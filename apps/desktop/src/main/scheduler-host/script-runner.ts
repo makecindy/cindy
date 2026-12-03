@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { eq } from 'drizzle-orm';
@@ -16,8 +17,10 @@ import type {
 
 import { sessions } from '../localDb/schema';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
+import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
 
@@ -107,6 +110,10 @@ export interface ScriptScheduleRunnerDeps {
   getDb?: () => SchedulerDrizzleDb;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** 当前 owner 的插件技能投影目标；执行前按同 owner 与注册表已确认逻辑身份重映射跨实例缺失的插件技能路径。 */
+  resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
+  /** Node Host injects a per-fire environment without its service credentials. */
+  hookEnv?: () => NodeJS.ProcessEnv;
 }
 
 interface CompleteFrame {
@@ -140,6 +147,15 @@ function safeError(error: unknown): { code: string; message: string } {
   };
 }
 
+function isSameOrChildPath(candidate: string, root: string): boolean {
+  const resolvedRoot = path.resolve(root);
+  const resolvedCandidate = path.resolve(candidate);
+  const relative = process.platform === 'win32'
+    ? path.win32.relative(resolvedRoot.toLowerCase(), resolvedCandidate.toLowerCase())
+    : path.relative(resolvedRoot, resolvedCandidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
 export class ScriptScheduleRunner {
   constructor(
     private readonly deps: ScriptScheduleRunnerDeps,
@@ -154,8 +170,12 @@ export class ScriptScheduleRunner {
   }
 
   async fire(schedule: Schedule, ctx: FireContext): Promise<FireResult> {
+    const hookState: {
+      quietFailure?: boolean;
+      preRunHookResult?: ScheduleRun['preRunHookResult'];
+    } = {};
     try {
-      return await this.fireInner(schedule, ctx);
+      return await this.fireInner(schedule, ctx, hookState);
     } catch (error) {
       // 用户主动 pause/delete 触发的中断不该发"失败"通知——engine 那侧本就会把
       // 这轮 run 记成 'aborted' 而非 'failed'(agent 模式 runner.ts 的 abort 路径
@@ -165,9 +185,14 @@ export class ScriptScheduleRunner {
       // 不代表这是我们的取消,按文本猜会把真实失败误吞成"已取消"而不通知
       // (codex review 三次发现:engine 侧那个 message 正则兜底,是因为它在事后
       // 才拿到 error 字符串、没有 signal 对象;这里有 signal 第一方引用,不需要
-      // 也不该退化到模糊匹配)。
-      if (!ctx.signal.aborted) {
-        await this.notifyFailure(schedule, ctx, error instanceof Error ? error.message : String(error));
+      // 也不该退化到模糊匹配)。静默期内的瞬时前置检查失败同样跳过外发通知。
+      if (!ctx.signal.aborted && !hookState.quietFailure) {
+        await this.notifyFailure(
+          schedule,
+          ctx,
+          error instanceof Error ? error.message : String(error),
+          hookState.preRunHookResult,
+        );
       }
       throw error;
     }
@@ -189,13 +214,28 @@ export class ScriptScheduleRunner {
         return { sessionId: '', skipped: true,
           resultText: `Script stopped: target session ${owner?.status ?? 'missing'}` };
       }
-      if (restore) await this.targets.restoreScheduledTarget(schedule.targetSessionId, owner, ctx.signal);
+      const scriptUsesOwnerWorktree =
+        !!owner.workingDir &&
+        !!schedule.workingDir?.trim() &&
+        isSameOrChildPath(schedule.workingDir, owner.workingDir);
+      if (restore) {
+        await this.targets.restoreScheduledTarget(
+          schedule.targetSessionId,
+          owner,
+          ctx.signal,
+          ...(scriptUsesOwnerWorktree ? [{ allowUnrestoredWorktreeFallback: false }] : []),
+        );
+      }
     }
 
     return null;
   }
 
-  private async fireInner(schedule: Schedule, ctx: FireContext): Promise<FireResult> {
+  private async fireInner(
+    schedule: Schedule,
+    ctx: FireContext,
+    hookState: { quietFailure?: boolean; preRunHookResult?: ScheduleRun['preRunHookResult'] },
+  ): Promise<FireResult> {
     const config = schedule.scriptConfig;
     if (schedule.executionMode !== 'script' || !config?.command.trim()) {
       throw new Error('script execution requires a non-empty command');
@@ -212,13 +252,19 @@ export class ScriptScheduleRunner {
       if (retired) return retired;
     }
 
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
+      return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
+    }
     if (schedule.preRunHook?.command?.trim()) {
+      const effectiveHookCommand = this.deps.resolvePluginSkillProjection
+        ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
+        : schedule.preRunHook.command;
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
-        command: schedule.preRunHook.command,
+        command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
         signal: ctx.signal,
+        env: this.deps.hookEnv?.(),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,
@@ -230,8 +276,9 @@ export class ScriptScheduleRunner {
           lastFinishedAt: schedule.lastFinishedAt,
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
         },
-      }), schedule.preRunHook.command, this.deps.diagnosePreRunHookFailure);
-      await ctx.onPreRunHookCompleted?.(hook);
+      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
@@ -254,6 +301,7 @@ export class ScriptScheduleRunner {
         };
       }
       if (hook.decision === 'block') {
+        hookState.quietFailure = hookOutcome?.quietFailure === true;
         const errMsg = formatPreRunHookFailure(hook);
         this.deps.logger.warn?.('[script-runner] pre-run hook failed; fail-closed (script blocked)', {
           scheduleId: schedule.id,
@@ -275,7 +323,9 @@ export class ScriptScheduleRunner {
 
     // A hook or owner lookup may outlive the deadline. Once spawned, the script
     // remains free to finish; this gate only controls starting a new process.
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
+      return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;
@@ -771,7 +821,12 @@ export class ScriptScheduleRunner {
     return result;
   }
 
-  private async notifyFailure(schedule: Schedule, ctx: FireContext, errMsg: string): Promise<void> {
+  private async notifyFailure(
+    schedule: Schedule,
+    ctx: FireContext,
+    errMsg: string,
+    preRunHookResult?: ScheduleRun['preRunHookResult'],
+  ): Promise<void> {
     if (!this.deps.notifier) return;
     const fauxRun: ScheduleRun = {
       id: ctx.runId,
@@ -780,6 +835,7 @@ export class ScriptScheduleRunner {
       finishedAt: Date.now(),
       status: 'failed',
       errorMsg: errMsg,
+      ...(preRunHookResult ? { preRunHookResult } : {}),
     };
     try {
       await this.deps.notifier.notify(schedule, fauxRun);

@@ -36,7 +36,8 @@ import type { Session } from '@/lib/ccAgent.types';
 import { onPatch as onSessionPatch } from '@/lib/sessionsBus';
 
 export interface UsageHistoryModel {
-  agentKind: 'claude-code' | 'codex' | 'pi' | 'media' | 'auxiliary';
+  acpMissingPrice?: boolean;
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp' | 'media' | 'auxiliary';
   model: string;
   money: RegionalMoney;
   estimatedMoney: RegionalMoney | null;
@@ -48,11 +49,13 @@ export interface UsageHistoryModel {
 
 /** 每日 × 模型明细 — 右栏堆叠柱状图分段。 */
 export interface UsageHistoryModelDay {
+  acpHasEstimate?: boolean;
+  acpMissingPrice?: boolean;
   source?: string;
   providerId?: string;
   requestCount?: number;
   day: string;
-  agentKind: 'claude-code' | 'codex' | 'pi' | 'media' | 'auxiliary';
+  agentKind: UsageHistoryModel['agentKind'];
   model: string;
   money: RegionalMoney;
   apiMoney: RegionalMoney;
@@ -162,6 +165,8 @@ interface StoredUsageHistoryDay {
 }
 
 interface StoredUsageHistoryModelDay {
+  acpHasEstimate?: boolean;
+  acpMissingPrice?: boolean;
   source?: unknown;
   providerId?: unknown;
   requestCount?: unknown;
@@ -182,6 +187,7 @@ interface StoredUsageHistoryModelDay {
 }
 
 interface StoredUsageHistoryModel {
+  acpMissingPrice?: boolean;
   agentKind?: unknown;
   model?: unknown;
   money?: unknown;
@@ -214,7 +220,8 @@ function finiteNumber(value: unknown, fallback = 0): number {
 }
 
 function isAgentKind(value: unknown): value is UsageHistoryModel['agentKind'] {
-  return value === 'claude-code' || value === 'codex' || value === 'pi' || value === 'media' || value === 'auxiliary';
+  return value === 'claude-code' || value === 'codex' || value === 'pi' ||
+    value === 'acp' || value === 'media' || value === 'auxiliary';
 }
 
 function parseDevices(value: unknown): UsageHistoryDevice[] | undefined {
@@ -305,6 +312,7 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
           (row.agentKind === 'codex'
             ? legacyEstimate(row.amountUsd)
             : legacyActual(row.amountUsd)),
+        ...(row.agentKind === 'acp' ? { acpHasEstimate: row.acpHasEstimate === true, acpMissingPrice: row.acpMissingPrice ?? !row.acpHasEstimate } : {}),
         apiMoney: normalizeRegionalMoney(row.apiMoney) ?? legacyActual(row.apiCostUsd),
         subscriptionEstimateMoney:
           normalizeRegionalMoney(row.subscriptionEstimateMoney) ??
@@ -333,6 +341,7 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
         agentKind: row.agentKind as UsageHistoryModel['agentKind'],
         model: row.model as string,
         money: normalizeRegionalMoney(row.money) ?? legacyActual(row.costUsd),
+        ...(row.acpMissingPrice ? { acpMissingPrice: true } : {}),
         estimatedMoney:
           normalizeRegionalMoney(row.estimatedMoney) ??
           (typeof row.estimatedCostUsd === 'number'

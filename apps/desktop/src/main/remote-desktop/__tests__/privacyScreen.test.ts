@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
+import { release } from 'node:os';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
 vi.mock('../../windowsTaskbarNative', () => ({
@@ -68,6 +70,7 @@ vi.mock('electron', () => ({
     async loadURL(url: string) { this.page = decodeURIComponent(url); }
     setContentProtection() {}
     setIgnoreMouseEvents = vi.fn();
+    setOpacity = vi.fn();
     setFocusable = vi.fn();
     setVisibleOnAllWorkspaces() {}
     setAlwaysOnTop() {}
@@ -147,6 +150,25 @@ it('relayouts the non-captured display and releases its listeners on stop', asyn
   expect(screen.listenerCount('display-metrics-changed')).toBe(0);
 });
 
+// Production entry: PrivacyScreen.set -> watchInput callback (4th arg maskWindowIds).
+// Basis: Linux X11 privacy helper needs the native XIDs of all mask windows so it
+// can re-raise them above newly mapped override-redirect popups via SubstructureNotify.
+// Gap: PrivacyScreen.watch previously forwarded only (localInput, failed, pointer).
+// Minimal failing input: two displays -> watchInput called with [1, 2] as 4th argument.
+// Tier: unit.
+it('passes native mask window IDs to the privacy input watcher for X11 z-order enforcement', async () => {
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  const h = fixture();
+  await h.masks.set(true, () => true);
+  expect(h.watch).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Function),
+    expect.any(Function),
+    [1, 2],
+  );
+  h.masks.stop();
+});
+
 // Unit: a second monitor rejecting capture exclusion must not acknowledge an
 // active privacy screen or leave the first mask and its input hook installed.
 it('rejects Windows privacy activation when one monitor cannot exclude its mask', async () => {
@@ -201,6 +223,28 @@ function fixture(heldInput?: () => void) {
 const settle = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
+
+// Unit: keep the Win32 layer opaque and excluded once build 26300 uses an
+// alpha-capable surface to let the covered taskbar receive pointer input.
+it('keeps the Windows 26300 taskbar-compatible mask opaque and capture-excluded', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+  vi.mocked(release).mockReturnValueOnce('10.0.26300');
+  excludeMask.mockClear();
+  const f = fixture();
+  try {
+    await f.masks.set(true, () => true);
+    const window = state.windows[0];
+    expect(window.options).toMatchObject({ transparent: true, backgroundColor: '#000000' });
+    expect(window.setOpacity).toHaveBeenCalledWith(1);
+    expect(window.setOpacity).toHaveBeenCalledBefore(excludeMask);
+    expect(excludeMask).toHaveBeenCalledWith(window.getNativeWindowHandle());
+    expect(window.getBounds()).toEqual(state.displays[0].bounds);
+    expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+  } finally {
+    f.masks.stop();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('keeps the full-display mask passive so injected input reaches underlying apps', async () => {
   const f = fixture();
@@ -500,8 +544,7 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     startAwayGuard({
       excludedWindows: () => {},
       notifyFailure: vi.fn(),
-      // Covers appear only while work needs the screen (displayDemand.ts).
-      needsDisplay: () => true,
+      needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
       screenLocked: () => false,

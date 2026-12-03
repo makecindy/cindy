@@ -16,6 +16,7 @@
 import { z } from 'zod';
 
 import { runOnDevice, writeDeviceShape } from './_devices.js';
+import { resolveScheduleStopExemptOptions } from './_shared.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
@@ -35,14 +36,11 @@ export function registerScheduleDeleteTool(
     },
     handler: async ({ id, device }) =>
       runOnDevice(deps, device, async (scheduler) => {
-        // 与 silenceCurrentRun 同源的 caller-ownership 解析:按调用方 session 反查
-        // in-flight runId。它可能属于别的 schedule(agent 在 A 的 run 里删 B)——
-        // 那种情况 runId 不在被删 schedule 的 inflight set 里,豁免天然不命中。
-        const sessionId = getSessionContext?.().sessionId;
-        const exemptRunId = sessionId
-          ? scheduler.resolveInflightRunForSession(sessionId)
-          : undefined;
-        const previousFailure = await scheduler.delete(id, exemptRunId ? { exemptRunId } : undefined);
+        // 与 silenceCurrentRun 同源的 caller-ownership 解析:按调用方 session(或插件
+        // 在途工具调用的宿主验身 session)反查 in-flight runId。若命中的 runId 属于
+        // 别的 schedule,它不在被删 schedule 的 inflight set 里,豁免天然不命中。
+        const exemptOpts = resolveScheduleStopExemptOptions(scheduler, deps, getSessionContext?.());
+        const previousFailure = await scheduler.delete(id, exemptOpts);
         return { deleted: id, ...(previousFailure ? { previousFailure } : {}) };
       }, { op: 'delete', args: [id], map: () => ({ deleted: id }) }),
   });

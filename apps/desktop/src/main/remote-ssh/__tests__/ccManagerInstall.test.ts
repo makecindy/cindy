@@ -9,6 +9,11 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
 }));
 
+vi.mock('../ssh-host-prefs-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../ssh-host-prefs-store.js')>(),
+  getSshHostAgentProxy: () => null,
+}));
+
 const channelRefused = () => Object.assign(
   new Error('(SSH) Channel open failure: open failed'),
   { reason: 2 },

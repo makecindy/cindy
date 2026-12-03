@@ -12,13 +12,13 @@ import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoor
  */
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from '@cindy/device-link';
 
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
-import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin } from '@cindy/maker-shared/message-source';
+import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
 import {
   formatAnnotationRegion,
@@ -168,10 +168,11 @@ export interface AgentInputChatMessage {
 }
 
 export interface AgentInputCreateOpts {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   workingDir: string;
   model: string;
   providerId?: string | null;
+  agentDeviceId?: string;
   orcaRole?: 'lead' | 'worker' | null;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
@@ -236,6 +237,11 @@ export interface AutoResumeInfo {
    * 旧端忽略该字段，显示成「重新连接中」。
    */
   groupSwitchPending?: AutoResumeGroupSwitch;
+  /**
+   * 只出现在进行中等待行：已收到对端供应商重启通知，静默等待其恢复并自动重试。
+   * 旧端忽略该字段，退回既有的「重新连接中 attempt/maxAttempts」。
+   */
+  providerRestarting?: true;
 }
 
 export interface AutoResumeGroupSwitch {
@@ -304,6 +310,9 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** A recovered direct agent message retains the original turn's lack of account authority. */
+  directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
+  waitingForRemoteAccount?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
   /** Main-owned delegation receipt; stripped from renderer/device-link input. */
@@ -318,6 +327,12 @@ export interface AgentInputQueuedMessage {
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
+  /**
+   * 用户设置的停点: 这一条及其之后的排队消息不再自动派发(queue-head-held),
+   * 当前轮照常执行完。队列里至多一条,由 coordinator 的 hold/release 原子维护;
+   * 随队列快照持久化,旧快照没有该字段即视为未挂起。
+   */
+  held?: true;
   /** Host-owned merged delivery identities survive edits without granting recovery. */
   mergedDeliveryClientIds?: string[];
   /** Main-only persistence fence retained by edits; never grants automatic recovery. */
@@ -416,6 +431,11 @@ export interface AgentInputQueuedMessage {
          * 「群里的 Cindy」）。标签与 `[消息来源]` 写出是谁、在哪个群；没有来源任务（senderSessionId 为空）。
          */
         groupRequest?: MessageSourceGroupRequest;
+        /**
+         * 来源任务是本任务回答插件转来的 IM 消息时开的，插件跟随这一轮，把最后回答发回那条消息的来处
+         * （plugin-agent-tasks.md「后续轮次」）。只进 `[消息来源]`，标签照旧是「由任务「X」发送」。
+         */
+        pluginReply?: MessageSourcePluginReply;
       };
   /**
    * 本条由**手机控制端**入队 / 插入。
@@ -507,6 +527,8 @@ export interface AgentInputQueuedMessage {
 
 export type AgentInputDelivery = 'turn' | 'steer';
 
+export type ReconnectHandoff = 'disabled' | 'exhausted';
+
 export type AgentInputRecovery =
   | { kind: 'queue-head'; clientId: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
@@ -536,8 +558,14 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-export interface AgentInputProjection {
+export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
+  /** Owner-only rows which cannot dispatch without an explicit retry. */
+  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
+  /** Recent explicit withdrawals. Older hosts omit this field. */
+  withdrawnQueueClientIds?: string[];
+  /** Snapshot order within a coordinator lifetime. Dispatch ownership is omitted until queue restore succeeds. */
+  queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
   /** Host still owns a turn/dispatch/interaction boundary. Older hosts may omit it. */
   turnInProgress?: boolean;
   pendingQueue: AgentInputQueuedMessage[];
@@ -575,6 +603,8 @@ export interface AgentInputProjection {
   errorPersistId?: string | null;
   /** Stable error reason for live clients; older controlled hosts may omit it. */
   errorReason?: string | null;
+  /** Why this reconnect timeout needs manual continuation, when decided by the execution host. */
+  reconnectHandoff?: ReconnectHandoff;
   /** Bounded details for tool-loop errors; never carries the raw provider message. */
   toolLoop?: AgentInputToolLoopDetails | null;
   /** Final-request output usage; optional for older controlled hosts. */
@@ -747,7 +777,7 @@ export function canEditQueuedMessage(
     && origin !== 'orca' && origin !== 'scheduler' && origin !== 'session'
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
-    && !isAnsweredAsyncQuestionClientId(entry.clientId);
+    && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
 export function updateQueuedMessageText(
@@ -873,6 +903,9 @@ export function updateQueuedMessageContent(
   else delete merged.sessionRefs;
   return merged;
 }
+
+/** Maximum structured task references accepted for a single input. */
+export const MAX_SESSION_REFERENCES = 8;
 
 const SESSION_REF_LINK_RE =
   /(?:cindy|xdt-maker):\/\/session\/([A-Za-z0-9%~_-]+)(?:\?([A-Za-z0-9%&=~._-]*))?/g;

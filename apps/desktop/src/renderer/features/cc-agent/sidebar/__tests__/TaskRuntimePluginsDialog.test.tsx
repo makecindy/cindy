@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import enCommon from '@/i18n/locales/en/common.json';
+import { GHOST_CONTROL_POINTS } from '../../../../../shared/ghost';
 import { TaskRuntimePluginsDialog } from '../TaskRuntimePluginsDialog';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -47,12 +49,29 @@ it('starts unselected and saves only explicit task choices', async () => {
   }]]);
 });
 
-it('does not save a stale owner selection and disables unsupported request control', async () => {
-  render(<TaskRuntimePluginsDialog session={{ ...session, agentKind: 'codex' }} onDismiss={dismiss} />);
-  const editor = await screen.findByRole('checkbox', { name: 'will-model-request' });
-  expect((editor as HTMLInputElement).disabled).toBe(true);
+it('enables request control on local codex, disables it on remote or acp tasks, and ignores stale owner saves', async () => {
+  const { rerender } = render(<TaskRuntimePluginsDialog session={{ ...session, agentKind: 'codex' }} onDismiss={dismiss} />);
+  const codexEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
+  expect((codexEditor as HTMLInputElement).disabled).toBe(false);
+
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, remoteHostId: 'ssh-box' }} onDismiss={dismiss} />);
+  const remoteEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
+  expect((remoteEditor as HTMLInputElement).disabled).toBe(true);
   setDataOwnerGeneration('other-owner');
   fireEvent.click(screen.getByRole('button', { name: 'runtimePlugins.save' }));
   expect(runtimePlugins).toHaveBeenCalledTimes(1);
   expect(dismiss).not.toHaveBeenCalled();
+});
+
+// Unit, production control-point spec vs real English locale: every failureAction rendered by
+// TaskRuntimePluginsDialog (including `skip-optimization` on optimizing points) must have a
+// translated label so the dropdown never leaks an internal i18n key.
+it('provides localized labels for every control point failureAction', () => {
+  const labels = enCommon.scheduler.editor.preRunPlugin.onFailure as Record<string, string>;
+  for (const spec of Object.values(GHOST_CONTROL_POINTS)) {
+    for (const action of spec.failureActions) {
+      expect(typeof labels[action]).toBe('string');
+      expect(labels[action].trim().length).toBeGreaterThan(0);
+    }
+  }
 });

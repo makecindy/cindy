@@ -34,8 +34,10 @@ export function useDevicesProviders(
   const idsKey = deviceIds.join('\n');
   const [version, setVersion] = useState(0);
   const errorsRef = useRef(new Map<string, string>());
-  // Display only: the shared cache still invalidates immediately. Only catalog
-  // refreshes may retain rows; disconnect/revocation evictions and errors clear them.
+  const staleIdleRef = useRef(new Set<string>());
+  // Display only: the shared cache still invalidates immediately. Catalog
+  // refreshes and transient disconnects retain bounded rows; revocation/removal
+  // evictions and permanent errors clear them.
   const displayRef = useRef(new Map<string, DeviceProvidersPayload>());
 
   useEffect(() => {
@@ -44,6 +46,9 @@ export function useDevicesProviders(
     for (const id of displayRef.current.keys()) {
       if (!ids.includes(id)) displayRef.current.delete(id);
     }
+    for (const id of staleIdleRef.current) {
+      if (!ids.includes(id)) staleIdleRef.current.delete(id);
+    }
     if (!idsKey) return;
     let cancelled = false;
     const bump = () => {
@@ -51,6 +56,17 @@ export function useDevicesProviders(
     };
     const unsubscribes = ids.map((deviceId) =>
       subscribeDeviceProviders(deviceId, (event) => {
+        if (event.status === 'stale') {
+          errorsRef.current.delete(deviceId);
+          if (retainDisplaySnapshot) staleIdleRef.current.add(deviceId);
+          else {
+            staleIdleRef.current.delete(deviceId);
+            displayRef.current.delete(deviceId);
+          }
+          bump();
+          return;
+        }
+        staleIdleRef.current.delete(deviceId);
         if (retainDisplaySnapshot && event.status === 'ready') displayRef.current.set(deviceId, event);
         // A retaining consumer keeps its rows through a temporary read failure, the same rule as the
         // single-device hook; refusals, expired budgets and real evictions still clear them.
@@ -65,6 +81,7 @@ export function useDevicesProviders(
     );
     for (const deviceId of ids) {
       if (getCachedDeviceProviders(deviceId)) continue;
+      staleIdleRef.current.delete(deviceId);
       // 结果(含失败)经上面的订阅事件回来;这里只负责发起。
       void prefetchDeviceProviders(deviceId).finally(bump);
     }
@@ -81,19 +98,23 @@ export function useDevicesProviders(
     if (!idsKey) return result;
     for (const deviceId of idsKey.split('\n')) {
       const cached = getCachedDeviceProviders(deviceId);
+      const retained = retainDisplaySnapshot
+        ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })
+        : null;
       if (cached && retainDisplaySnapshot) displayRef.current.set(deviceId, cached);
-      const display = cached ?? (retainDisplaySnapshot ? displayRef.current.get(deviceId) : undefined);
+      const display = cached ?? (retainDisplaySnapshot ? (retained ?? displayRef.current.get(deviceId)) : undefined);
       const failure = cached ? null : (errorsRef.current.get(deviceId) ?? null);
       // Rows retained through a temporary failure are shown as the bounded snapshot they are, not as
       // a failed source (no red mark, no greyed favorites).
       const retainedThroughFailure = !cached && !!display && isTemporaryCatalogFailure(failure);
+      const retainedIdle = !cached && !!display && staleIdleRef.current.has(deviceId);
       const error = retainedThroughFailure ? null : failure;
       result.set(deviceId, {
         providers: display?.providers ?? [],
         ...(display?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: display.modelVisibilityOverrides }
           : {}),
-        loading: !cached && !retainedThroughFailure && error === null,
+        loading: !cached && !retainedThroughFailure && !retainedIdle && error === null,
         error,
       });
     }

@@ -105,7 +105,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -253,8 +253,22 @@ export function prepareSessionEvent(
     });
   }
   if (event.type === 'account_usage' && event.source === 'codex' && !session.remoteHostId && !session.agentDeviceId
+      && (event.data as { type?: unknown } | undefined)?.type !== 'codex/usage_receipt'
       && !(event.data as { [NATIVE_SUBSCRIPTION_ACCOUNT]?: boolean })?.[NATIVE_SUBSCRIPTION_ACCOUNT]) {
     pendingCodexAccountUsageSnapshot = event.data;
+  }
+  if (event.type === 'status' || event.type === 'done') {
+    const rawDiscardedSteers = (
+      event.data as { discardedSteerMessageUuids?: unknown } | null | undefined
+    )?.discardedSteerMessageUuids;
+    if (Array.isArray(rawDiscardedSteers)) {
+      const discardedUuids = rawDiscardedSteers.filter(
+        (value): value is string => typeof value === 'string' && value.length > 0,
+      );
+      if (discardedUuids.length > 0) {
+        deps.agentInputCoordinatorHolder?.reclaimDiscardedSteers?.(session.id, discardedUuids);
+      }
+    }
   }
   if (event.type === 'status') {
     const data = event.data as {
@@ -263,14 +277,16 @@ export function prepareSessionEvent(
       contextTokens?: number;
       contextWindow?: number;
       contextSnapshotAuthoritative?: boolean;
+      manualCompact?: boolean;
     };
     // Remote event and state records can arrive in different poll chunks. Use
     // the confirmed status payload, never the proxy cache at compact_boundary.
     // A replayed boundary alone therefore cannot write an older watermark.
     const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
-    // Idle compact / late background work may still send isRunning for UI
-    // copy. It must not latch the product turn tracker or idle bookkeeping.
-    if (isForegroundRunningStatus(data, event)) {
+    // Codex manual compact stays running in the composer so Stop is available.
+    // Its busy status must not open a product turn or start an Orca Worker.
+    const isManualCompact = event.source === 'codex' && data.manualCompact === true;
+    if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
       const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
       if (!wasInTurn || event.sessionTurnGeneration !== undefined) {
@@ -288,7 +304,14 @@ export function prepareSessionEvent(
       noteClaudeSessionTurnState(session.id, true);
       if (!wasInTurn) {
         if (!deps.gitSnapshotCoordinator?.hasPendingTurnStart(session.id)) {
-          void deps.gitSnapshotCoordinator?.onTurnStart(session.id);
+          // 兜底 onTurnStart 会在记录 dispatch intent 前因会话关闭/中止而 reject（如 Snapshot cancelled）；
+          // 此处为 fire-and-forget，必须接住 rejection 避免主进程打出 unhandledRejection。
+          void Promise.resolve(deps.gitSnapshotCoordinator?.onTurnStart(session.id)).catch((error) => {
+            deps.log.debug('fallback git snapshot turn-start failed or cancelled', {
+              sessionId: session.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
         }
         deps.workerTurnStartSequencer.start(session.id, async () => {
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);

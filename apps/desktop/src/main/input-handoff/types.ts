@@ -46,6 +46,8 @@ export interface NativeAxNode {
 }
 
 export interface NativeWindowRef {
+  /** Window-server identity, only when uniquely associated with this AX window. Main/native only. */
+  windowId?: number;
   index: number;
   title: string;
 }
@@ -67,6 +69,8 @@ export interface NativeWindowList {
     pid: number;
     app: string;
     bundleId: string;
+    /** macOS refused to read AXWindows for this app. Older helpers omit this. */
+    controlDenied?: boolean;
     windows: Array<NativeWindowRef & { frame: number[]; focused: boolean; minimized: boolean }>;
   }>;
 }

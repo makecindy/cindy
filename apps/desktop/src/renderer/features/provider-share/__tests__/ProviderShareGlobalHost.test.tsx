@@ -209,12 +209,17 @@ describe('ProviderShareGlobalHost', () => {
   });
 
   it('queues pending requests found at startup and approves from the dialog', async () => {
+    const groups = Promise.withResolvers<Record<string, never>>();
+    vi.mocked(window.electronAPI.providerGroup.command).mockReturnValueOnce(groups.promise);
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    await act(async () => { groups.resolve({}); });
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
@@ -409,7 +414,7 @@ describe('ProviderShareGlobalHost', () => {
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutClaudeEmail');
   });
 
-  const groupConfig = { strategy: 'least', autoSwitch: true, members: [{ kind: 'local' }] };
+  const groupConfig = { strategy: 'expiring', autoSwitch: true, members: [{ kind: 'local' }] };
 
   it('waits for local group settings before enabling approval', async () => {
     let finish!: (groups: Record<string, unknown>) => void;

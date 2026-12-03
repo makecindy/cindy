@@ -294,6 +294,24 @@ describe('computeGatewayTurnCost', () => {
     ).toBe(5);
   });
 
+  // PR #14194 (unit): a dropped-frame delta may span two 150k requests. The
+  // production quote path must keep their tokens without guessing a 300k tariff.
+  it('leaves a cumulative gap unpriced for request-size tariffs', () => {
+    const baseline = quote('m', 5, 30);
+    const banded = {
+      ...baseline,
+      inputTokenPriceBands: [{ minInputTokens: 272_001, inputPerMtok: 10, outputPerMtok: 45 }],
+    };
+    const gap = { inputTokens: 300_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const last = { ...gap, inputTokens: 150_000 };
+    const totals = { ...gap, inputTokens: 450_000 };
+    const segments = normalizeTurnUsageSegments([{ ...gap, requestBoundaryUnknown: true }, last]);
+
+    expect(computePriceQuoteTurnMoney(totals, banded, segments)).toBeNull();
+    expect(computePriceQuoteTurnMoney(totals, baseline, segments)?.amount).toBe(2.25);
+    expect(computePriceQuoteTurnMoney(last, banded, [last])?.amount).toBe(0.75);
+  });
+
   it('replays the audited Codex turn as 92 baseline requests for $1.3124601', () => {
     const price = quote('codex/gpt-5.6-sol', 5, 30, {
       cacheReadPerMtok: 0.5,
@@ -1118,6 +1136,39 @@ describe('resolveClaudeTurnCostSinks', () => {
       deltas: { inputTokens: 500_000, outputTokens: 10_000 },
       segments: [],
     });
+  });
+
+  it('keeps one provider request when a proxied response repeats its usage across cycles', () => {
+    // The translator merges duplicated cycles into one request segment. The SDK's
+    // cumulative usage can still lag that segment (its per-message dedupe keeps the
+    // first cycle's output). Accounting must take the observed request, not add a
+    // residual from the repeated cumulative aggregate.
+    const pricing = catalog(quote('gpt-5.5', 5, 30, { cacheReadPerMtok: 0.5 }));
+    const result = resolveClaudeTurnCostSinks(
+      [delta('gpt-5.5', { inputTokensDelta: 1000, outputTokensDelta: 1, cacheReadTokensDelta: 50_000 })],
+      pricing,
+      XD_GATEWAY,
+      [
+        {
+          model: 'gpt-5.5',
+          inputTokens: 1000,
+          outputTokens: 120,
+          cacheReadTokens: 50_000,
+          cacheCreateTokens: 0,
+          complete: true,
+        },
+      ],
+      false,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]?.deltas).toEqual({
+      inputTokens: 1000,
+      outputTokens: 120,
+      cacheReadTokens: 50_000,
+      cacheCreateTokens: 0,
+    });
+    expect(result.turnMoney?.amount).toBeCloseTo(0.0336);
   });
 
   it('returns null total when the route is subscription-only', () => {

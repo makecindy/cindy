@@ -1,4 +1,5 @@
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
+export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 /**
@@ -13,7 +14,9 @@ export { remoteInvocationModels, withEffectiveModelContextWindows } from './remo
 export {
   BYOK_CREDENTIALS_PATH,
   BYOK_PROVIDERS_PATH,
+  BYOK_PROVIDERS_PATHS,
   BYOK_PROVIDERS_V1_PATH,
+  BYOK_PROVIDERS_V3_PATH,
   isByokImageMode,
   isByokProviderId,
   parseByokCredentialsResponse,
@@ -24,6 +27,7 @@ export type {
   ByokModel,
   ByokProvider,
   ByokProvidersResponse,
+  ByokUpstreamAccess,
 } from './byok.js';
 
 export type {
@@ -360,5 +364,5 @@ export {
   selectionAliasTargets, type SelectionAliasGroup, type SelectionAliasPreferences,
 } from './selectionAliasGroups.js';
 
-export { sameSubscriptionAccounts, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
+export { xaiAccountKey, effectiveSubscriptionAccountKeys, sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
 export type { ListedSourceComputer, ListedSourceRef, ListedSourcesInput, ListedSourceFolds } from './subscriptionIdentity.js';

@@ -12,9 +12,9 @@
  * its executing computer instead (`needsSubscriptionAccountHandoff`).
  */
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { readAccountBinding } from './store.js';
 import { accountProviderId, pinnedOwnAccount, resolveSubscriptionPoolProvider } from './placement.js';
+import { legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
 export interface TaskAccountSession {
   status: string;
@@ -53,6 +53,7 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
   if (binding && ref.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== ref.providerId) return null;
   const accountId = binding?.accountId
+    ?? (provider === 'openai' ? legacyApiKeyPoolBinding(sessionId, ref.providerId) : undefined)
     // Only the host-owned history lookup may supply this fallback; never infer pool order.
     ?? (ref.providerId === 'openai' && row.agentKind === 'codex' && row.sdkSessionId ? codexHistoryAccountId : undefined)
     // A merged connection that has not run since the merge still runs on its own account.
@@ -63,13 +64,4 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
   const providerId = accountProviderId(provider, accountId);
   return { provider, providerId, accountId,
     ...(ref.providerId !== providerId ? { previousProviderId: ref.providerId } : {}) };
-}
-
-/**
- * A task leaving a merged connection continues on the account's current provider. Moving must not
- * widen access: that provider's own provider and model switches still apply (the replacement
- * account's own grants are checked separately when it is selected).
- */
-export function taskPoolRouteAllowsModel(task: TaskPoolAccount, model: string | undefined): boolean {
-  return subscriptionRouteAllowsModel(task.providerId, model);
 }

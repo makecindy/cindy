@@ -39,9 +39,20 @@ export function useRemoteResourceSession(deviceId: string, deviceName: string, s
   const current = useRef(binding); current.current = binding;
   const required = !!(collectionId && resourceId && resourceKind && deviceId);
   const [verified, setVerified] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ binding: string; message: string } | null>(null);
+  const [failure, setFailure] = useState<{ binding: string; message: string; waitForDeleteReceipt: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
+  const deletion = useRef<{ identity: string; resourceGone: boolean } | null>(null);
+  const beginDeletion = useCallback(() => {
+    const operation = { identity, resourceGone: false };
+    deletion.current = operation;
+    // A failed write hands the deferred disappearance back to the ordinary resolver.
+    return () => {
+      if (deletion.current !== operation) return;
+      deletion.current = null;
+      if (operation.resourceGone) retry();
+    };
+  }, [identity, retry]);
   const cached = readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, collectionId)
     .find(row => row.host.deviceId === deviceId && row.item.ref.id === resourceId && row.item.ref.kind === resourceKind)?.item;
   const savedMatches = savedCompanion?.ref.id === resourceId && savedCompanion.ref.kind === resourceKind && collectionId === 'teammates';
@@ -160,11 +171,22 @@ export function useRemoteResourceSession(deviceId: string, deviceName: string, s
       } catch (error) {
         if (!valid()) return;
         setVerified(null);
-        setFailure({ binding, message: formatRemoteError(error) });
-        recovery.failed(error);
         const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        const operation = deletion.current;
+        const notFound = code === 'NOT_FOUND' ||
+          ((code == null || code === 'IPC_ERROR') && /^\[NOT_FOUND\](?:\s|$)/.test(message));
+        const waitForDeleteReceipt = operation?.identity === identity && notFound;
+        setFailure({ binding, message: formatRemoteError(error), waitForDeleteReceipt });
+        if (waitForDeleteReceipt) {
+          // The invalidation can arrive before the delete acknowledgement. Keep the
+          // settings mounted to finish the write, while verified controls stay locked.
+          operation.resourceGone = true;
+          return;
+        }
+        recovery.failed(error);
         const denied = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED'];
-        if (denied.includes(String(code)) || denied.some(value => String(error).includes(`[${value}]`))) {
+        if (denied.includes(String(code)) || denied.some(value => message.includes(`[${value}]`))) {
           setDisplay(null);
           if (user?.id) void forgetRemoteResource(user.id, resourceId);
           // A removed/hidden resource must leave the cached task view immediately.
@@ -191,5 +213,6 @@ export function useRemoteResourceSession(deviceId: string, deviceName: string, s
     refresh();
     return () => { disposed = true; recovery.dispose(); coordinator.setContext('disposed'); setVerified(null); offPush(); offTopic(); appState.remove(); if (timer) clearTimeout(timer); };
   }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onRemoteResourceChanged, resourceId, resourceKind, router, sessionId, status, subscribe, t, unsubscribe, user?.id]));
-  return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, error: failure?.binding === binding ? failure.message : null, retry };
+  const error = failure?.binding === binding && !failure.waitForDeleteReceipt ? failure.message : null;
+  return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
 }

@@ -5,16 +5,27 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('Xbox gamepad helper packaging contract', () => {
-  it('starts Windows input and ships a native helper for the requested architecture', () => {
+  it('starts Windows and Linux input and ships native helpers for the requested architecture', () => {
     const index = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
     const forge = readFileSync(new URL('../../../../forge.config.ts', import.meta.url), 'utf8');
-    expect(index).toContain("process.platform === 'darwin' || process.platform === 'win32'");
+    const linuxSource = readFileSync(
+      new URL('../../../../native/xbox-gamepad/linux-xbox-gamepad-helper.c', import.meta.url),
+      'utf8',
+    );
+    expect(index).toContain(
+      "process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'",
+    );
     expect(forge).toContain('buildWindowsGamepadHelper(platform, arch)');
+    expect(forge).toContain('buildLinuxXboxGamepadHelper(platform, arch)');
     expect(forge).toContain('aarch64-pc-windows-msvc');
     expect(forge).toContain('x86_64-pc-windows-msvc');
     expect(forge).toContain("buildWindowsInputHelper('gamepad', platform, arch)");
     expect(forge).toContain("buildWindowsInputHelper('micro', platform, arch)");
     expect(forge).toContain('cindy-windows-${kind}-helper.exe');
+    expect(forge).toContain('cindy-linux-xbox-gamepad-helper');
+    expect(linuxSource).toContain('EVIOCGABS');
+    expect(linuxSource).toContain('JSIOCGNAME');
+    expect(linuxSource).toContain('inotify_add_watch');
   });
   it('matches HID transport to the current controller instead of any Microsoft USB device', () => {
     const source = readFileSync(

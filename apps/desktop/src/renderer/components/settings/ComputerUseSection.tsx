@@ -18,7 +18,7 @@ import { computerUseSettings } from './ComputerUseSection.settings-search';
  * 浏览器开关读写完全复用 builtin plugin IPC, 不新造持久化通道。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
@@ -42,7 +42,8 @@ import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { DownloadMeter } from '@/components/ui/download-meter';
-import { SETTINGS_HINT, SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SETTINGS_HINT, SettingsBlock, SettingsCard, SettingsField, SettingsPageHeader, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { withDefaultOverride, type DefaultOverrideReset } from './DefaultOverrideControls';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
@@ -224,7 +225,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     'browser detection',
     useCallback(() => window.electronAPI.maker.browser.status(), []),
   );
-  const availability = availabilityRead.value;
+  const {
+    value: availability,
+    retry: retryAvailability,
+    refresh: refreshAvailability,
+  } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
@@ -466,6 +471,32 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const shouldRefreshAvailabilityOnReturn =
+    browserBackendKind === 'external' &&
+    availability !== null &&
+    (!availability.detected || availability.snapPackaged === true);
+
+  const previousBackendKindRef = useRef(browserBackendKind);
+
+  useEffect(() => {
+    const previousBackendKind = previousBackendKindRef.current;
+    previousBackendKindRef.current = browserBackendKind;
+    if (!shouldRefreshAvailabilityOnReturn) return;
+    // 从侧边栏等其它后端切回独立浏览器时，旧的探测结果可能已过期（期间可能装了原生浏览器），补读一次。
+    if (previousBackendKind !== null && previousBackendKind !== 'external') {
+      refreshAvailability();
+    }
+    const handleReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshAvailability();
+    };
+    window.addEventListener('focus', handleReturn);
+    document.addEventListener('visibilitychange', handleReturn);
+    return () => {
+      window.removeEventListener('focus', handleReturn);
+      document.removeEventListener('visibilitychange', handleReturn);
+    };
+  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));
@@ -767,6 +798,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       try {
         const res = await window.electronAPI.browserBackend.setUseRealProfile(next);
         setUseRealProfile(res.enabled);
+        retryAvailability();
         toast.success(
           res.enabled
             ? t('settings.computerUse.realProfile.toast.enabled')
@@ -786,7 +818,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setUseRealProfilePending(false);
       }
     },
-    [confirmDialog, setUseRealProfile, t, useRealProfilePending],
+    [confirmDialog, retryAvailability, setUseRealProfile, t, useRealProfilePending],
   );
 
   const handleRecoverBrowserBackend = useCallback(async () => {
@@ -1630,14 +1662,19 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
-                  ? t('settings.computerUse.browser.detected', {
-                      browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
-                        c.toUpperCase(),
-                      ),
-                    })
+                  ? t(
+                      availability.snapPackaged
+                        ? 'settings.computerUse.browser.snapDetected'
+                        : 'settings.computerUse.browser.detected',
+                      {
+                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
+                          c.toUpperCase(),
+                        ),
+                      },
+                    )
                   : t('settings.computerUse.browser.notDetected')}
               </p>
-              {availability.detected ? (
+              {availability.detected && !availability.snapPackaged ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
                   size="sm"
@@ -1648,6 +1685,31 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   <LogIn size={12} className="shrink-0" />
                   {t('settings.computerUse.browser.openForLogin')}
                 </Button>
+              ) : availability.detected && availability.snapPackaged ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    data-settings-search-action="Switch browser backend to the built-in sidebar browser when the resolved Linux external browser is Snap-packaged"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    disabled={browserBackendPending || browserBackendRecovering}
+                    onClick={() => void handleSelectBackend('rsb-webview')}
+                  >
+                    {t('settings.computerUse.browser.switchToSidebarBrowser')}
+                  </Button>
+                  <Button
+                    data-settings-search-action="Open Chrome download page to install a native non-Snap external browser on Linux"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    onClick={handleDownload}
+                  >
+                    <Download size={12} className="shrink-0" />
+                    {t('settings.computerUse.browser.download')}
+                  </Button>
+                </div>
               ) : (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
@@ -1664,7 +1726,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected ? (
+        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>
@@ -2214,5 +2276,111 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         </p>
       </SettingsSection>
     </SettingsSection>
+  );
+}
+
+// The cloud settings page shows the browser and computer cards with an optional reset and read status.
+export function BrowserAutomationHeader({
+  checked,
+  disabled,
+  onChange,
+  reset,
+  headingStatus,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  /** Optional: a saved override and how to clear it (the cloud page). */
+  reset?: DefaultOverrideReset;
+  /** Cloud settings: the card could not be read; this says so in place of the switch. */
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      lead={
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+            'bg-[var(--settings-input-bg)]',
+          )}
+        >
+          <Globe size={16} className="text-[var(--settings-section-title)]" />
+        </span>
+      }
+      title={
+        <span id={computerUseSettings.browserTitle.targetId}>
+          {t(computerUseSettings.browserTitle.titleKey)}
+        </span>
+      }
+      hint={t(computerUseSettings.browserTitle.descriptionKey)}
+      trailing={headingStatus ?? withDefaultOverride(
+        <Switch data-setting-id={computerUseSettings.browserTitle.id}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t('settings.computerUse.browser.toggleAria')}
+        />,
+        reset,
+      )}
+    />
+  );
+}
+
+export function ComputerAutomationHeader({
+  checked,
+  disabled,
+  onChange,
+  reset,
+  headingStatus,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  /** Optional: a saved override and how to clear it (the cloud page). */
+  reset?: DefaultOverrideReset;
+  /** Cloud settings: the card could not be read; this says so in place of the switch. */
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      lead={
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+            'bg-[var(--settings-input-bg)]',
+          )}
+        >
+          <MonitorCog size={16} className="text-[var(--settings-section-title)]" />
+        </span>
+      }
+      title={
+        <span id={computerUseSettings.directControlTitle.targetId}>
+          {t(computerUseSettings.directControlTitle.titleKey)}
+        </span>
+      }
+      hint={t(computerUseSettings.directControlTitle.descriptionKey)}
+      trailing={headingStatus ?? withDefaultOverride(
+        <Switch data-setting-id={computerUseSettings.directControlTitle.id}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t('settings.computerUse.directControl.toggleAria')}
+        />,
+        reset,
+      )}
+    />
+  );
+}
+
+/** 自动操作页标题与说明。 */
+export function ComputerUseSectionHeader() {
+  const { t } = useTranslation();
+  return (
+    <SettingsPageHeader
+      title={t(computerUseSettings.computerUse.sectionKey)}
+      description={t('settings.computerUse.description')}
+    />
   );
 }

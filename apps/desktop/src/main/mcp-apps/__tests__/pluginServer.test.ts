@@ -96,8 +96,10 @@ async function fixture() {
 describe('plugin virtual App server', () => {
   // Unit: real SDK resource/bridge/runner. A named installed page must work
   // without a legacy-page registry entry or an Agent permission interaction.
-  it.each([null, 'task'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
-    const { client, grant, events } = await fixture();
+  it.each([null, 'task', 'plugin-task'])('opens and calls a named plugin page outside legacy page approval (%s)', async sessionId => {
+    const pageSession = sessionId === 'plugin-task';
+    const caller = pageSession ? 'device:browser-provider' : 'renderer:1';
+    const { client, grant, events, grants } = await fixture();
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
         assertCurrent() {} } as AppServerConfig['plugin'] };
@@ -109,18 +111,21 @@ describe('plugin virtual App server', () => {
         listen: () => () => {}, close: async () => {} }) as unknown as AppConnection });
     const owner = {};
     try {
-      const document = await host.openResource('renderer:1', sessionId, { config, id: 'named', title: 'Named',
-        serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner', assertCurrent: grant.assertCurrent }, {});
-      await host.dispatch('renderer:1', sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      const document = await host.openResource(caller, sessionId, { config, id: 'named', title: 'Named',
+        serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner', assertCurrent: grant.assertCurrent,
+        readyWhen: 'document-load', ...(pageSession ? { pluginSession: true } : {}) }, {});
+      expect(document.readyWhen).toBe(pageSession ? 'document-load' : undefined);
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
         params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
-      const initial = await host.poll('renderer:1', sessionId, document.viewId, 0);
-      await host.dispatch('renderer:1', sessionId, document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
-      await host.dispatch('renderer:1', sessionId, document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
+      const initial = await host.poll(caller, sessionId, document.viewId, 0);
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+      await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
         params: { name: 'save', arguments: { value: 'saved' } } });
       await vi.waitFor(() => expect(events).toEqual([sessionId]));
-      const result = await host.poll('renderer:1', sessionId, document.viewId, initial.at(-1)!.seq);
+      const result = await host.poll(caller, sessionId, document.viewId, initial.at(-1)!.seq);
       expect(result).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 2,
         result: { content: [{ type: 'text', text: '{"value":"saved"}' }] } }) }));
+      expect(grants[0]?.pluginSession).toBe(pageSession ? true : undefined);
       expect(authorizeTool).not.toHaveBeenCalled();
     } finally { await host.reset(); }
   });

@@ -120,6 +120,7 @@ vi.mock('../index', () => ({
   isDeviceDataPathAvailable: () => false,
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   getDirectDataDeviceIds: () => [],

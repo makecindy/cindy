@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const platform = vi.hoisted(() => ({ os: 'web' }));
+const carPlay = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@/carplay/native', () => ({ native: carPlay }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'new-device' }));
 const secureStore = vi.hoisted(() => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 'after-first-device',
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
   deleteItemAsync: vi.fn(),
@@ -15,6 +19,7 @@ describe('secureStorage', () => {
 
   beforeEach(() => {
     platform.os = 'web';
+    carPlay.enabled = false;
     secureStore.getItemAsync.mockReset();
     secureStore.setItemAsync.mockReset();
     secureStore.deleteItemAsync.mockReset();
@@ -64,4 +69,41 @@ describe('secureStorage', () => {
     expect(secureStore.setItemAsync).toHaveBeenNthCalledWith(1, 'login', 'v', { keychainAccessible: 'after-first-unlock' });
     expect(secureStore.setItemAsync).toHaveBeenNthCalledWith(2, 'key', 'v', { keychainAccessible: 'this-device' });
   });
+
+  // Unit: CarPlay authorization covers exact connection slots, not arbitrary secrets.
+  // Existing tests do not cover the build switch or identity preservation on read errors.
+  it('uses device-only background protection only for CarPlay connection slots', async () => {
+    platform.os = 'ios'; carPlay.enabled = true;
+    const { setSecureItem } = await import('@/auth/secureStorage');
+    for (const key of ['xdt.mobile.deviceId', `cindy.agent-net.official.v2.${'a'.repeat(64)}`,
+      `cindy.selfHostedRelay.credential.v2.${'b'.repeat(32)}`]) {
+      await setSecureItem(key, 'existing-value', { thisDeviceOnly: true });
+      expect(secureStore.setItemAsync).toHaveBeenLastCalledWith(key, 'existing-value', { keychainAccessible: 'after-first-device' });
+    }
+    for (const key of ['profile', 'cindy.agent-net.official.v2.invalid', `cindy.selfHostedRelay.credential.v2.${'b'.repeat(33)}`]) {
+      await setSecureItem(key, 'v');
+      expect(secureStore.setItemAsync).toHaveBeenLastCalledWith(key, 'v');
+    }
+    carPlay.enabled = false;
+    await setSecureItem('xdt.mobile.deviceId', 'same');
+    expect(secureStore.setItemAsync).toHaveBeenLastCalledWith('xdt.mobile.deviceId', 'same');
+    carPlay.enabled = true; platform.os = 'android';
+    await setSecureItem('xdt.mobile.deviceId', 'same');
+    expect(secureStore.setItemAsync).toHaveBeenLastCalledWith('xdt.mobile.deviceId', 'same');
+  });
+
+  it('never replaces an existing device identity when its Keychain read fails', async () => {
+    platform.os = 'ios';
+    const { ensureDeviceId } = await import('@/auth/deviceId');
+    secureStore.getItemAsync.mockRejectedValueOnce(new Error('locked'));
+    await expect(ensureDeviceId()).rejects.toThrow('locked');
+    expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+    secureStore.getItemAsync.mockResolvedValueOnce('same-device');
+    await expect(ensureDeviceId()).resolves.toBe('same-device');
+    expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+    secureStore.getItemAsync.mockResolvedValueOnce(null);
+    await expect(ensureDeviceId()).resolves.toBe('new-device');
+    expect(secureStore.setItemAsync).toHaveBeenCalledWith('xdt.mobile.deviceId', 'new-device');
+  });
+
 });

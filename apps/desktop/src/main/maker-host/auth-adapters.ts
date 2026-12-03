@@ -42,7 +42,7 @@ import type {
 import { getCachedBinaryStatus, isVettedAgentBinaryPath } from '../agent-binaries/index.js';
 import { codexSharedAuthLinkUnavailableReason } from '../../shared/codexAuthReason.js';
 import { createLogger } from '../logger.js';
-import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
+import { codexGlobalSkillsPaths, prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
 import { prepareCodexGlobalRulesCopy } from './codex-global-rules.js';
 import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
@@ -794,6 +794,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private readonly pendingAssetsPrep = new PreparationCache(0);
 
   /**
+   * Palette listing (`maker:list-agent-skills`) only needs Codex's global skill links
+   * up to date. Every mutable input (owner/generation, root dir stats, and verified
+   * managed skill targets) is in the key; Codex launches still use `ensureGlobalCodexAssets`.
+   */
+  private readonly listingSkillsPrep = new PreparationCache(60_000);
+
+  /**
    * 进行中的 reconcileWithSystemCodex 调用 —— 多个调用点 (构造 / getState / getAuthEnv /
    * getAccessToken / getAccountId) 并发进入时复用同一次在途 reconcile, 避免它们同时去
    * 替换 auth.json 撞临时文件 / 反复 stat。reconcile 读的是实时文件状态, 合并并发调用
@@ -1290,6 +1297,52 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     });
   }
 
+  /**
+   * Lightweight skill-only preparation for `maker:list-agent-skills` palette reads.
+   * Skips repeated Codex link/rules/plugin walks when global roots and verified managed
+   * skills are unchanged; actual Codex app-server launches still run `ensureGlobalCodexAssets`.
+   */
+  async ensureGlobalCodexSkillsForListing(): Promise<void> {
+    const scope = preparationScope();
+    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+    const paths = codexGlobalSkillsPaths(this.codexHome);
+    const [managedSkills, dirStamps] = await Promise.all([
+      listCindyManagedSkills(),
+      Promise.all([
+        { dir: paths.skillsDir, followSymlink: false },
+        { dir: paths.legacyCodexSkillsDir, followSymlink: true },
+        { dir: paths.sharedAgentsSkillsDir, followSymlink: true },
+      ].map(async ({ dir, followSymlink }) => {
+        try {
+          const stat = followSymlink
+            ? await fsp.stat(dir, { bigint: true })
+            : await fsp.lstat(dir, { bigint: true });
+          return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+        } catch {
+          return null;
+        }
+      })),
+    ]);
+    const key = JSON.stringify([
+      scope.key,
+      paths.codexHome,
+      dirStamps,
+      managedSkills.map((skill) => [skill.claudeCommandName, skill.path ?? null]),
+    ]);
+    await this.listingSkillsPrep.ensure(key, async () => {
+      const outcome = await withSharedGlobalSkillProjectionMutation(scope.ownerId, async () =>
+        prepareCodexGlobalSkillsLinks(this.codexHome, {
+          managedRoots: await cindyManagedSkillRoots(),
+          managedSkills,
+        }),
+      );
+      for (const warning of outcome.warnings) {
+        assetPrepLog.warn('Codex global asset warning', { asset: 'skills', warning });
+      }
+      return outcome.warnings.length === 0 && scope.current();
+    });
+  }
+
   private async runEnsureGlobalCodexSkills(ownerId: string | null): Promise<boolean> {
     // Load-bearing order: prepare the private built-in roots and the ~/.agents/skills
     // projection before Codex snapshots discovery. That shared pass (same call, same
@@ -1472,6 +1525,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         if (accessToken) return this.withCodexRecoveryRequirement(localState);
       }
       if (this.oauthRecoveryRequiredReason) return this.codexRecoveryRequiredErrorState();
+      if (this.suppressSystemCodexReconcile && !localState.authenticated && !localState.errorReason) {
+        const marker = getActiveInvalidatedSystemCodexAuthMarker(
+          this.codexHome, getSystemCodexAuthPath(), path.join(this.codexHome, 'auth.json'),
+        );
+        if (marker?.reason === CODEX_USER_DISCONNECT_REASON) {
+          return { authenticated: false, errorReason: CODEX_USER_DISCONNECT_REASON };
+        }
+      }
       return {
         authenticated: false,
         errorReason: localState.errorReason ?? this.codexSharedAuthLinkUnavailableReason() ?? 'no_oauth',

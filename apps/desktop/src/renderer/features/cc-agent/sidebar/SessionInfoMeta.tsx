@@ -15,9 +15,9 @@ import { prNumberLabel } from '@cindy/maker-shared';
  *     裁决:仿顶栏,状态颜色只上在 icon 上,`#号` 文字用信息槽常规灰):形状表
  *     PR_STATUS_ICON + 侧栏 open 绿按表面取(prStatusIconColor;浅 `#2EA043` /
  *     深 `#3FB950`);其它三态仍走 PR_STATUS_COLOR。open/draft 且有未解决
- *     review thread 时 icon 右上角打 `--status-bar-accent` 静点。状态未加载 /
+ *     review thread 或 CI 检查失败时 icon 右上角打 `--status-bar-accent` 静点。状态未加载 /
  *     no-token / 查询失败时 icon 降级 GitPullRequest + tertiary 灰(号码本地
- *     就有)。文字状态与未解决条数放 hover。
+ *     就有)。文字状态、未解决条数与失败检查数放 hover。
  *   - tokens:session.totalTokenUsage,formatCompactTokens 缩写(1.4M / 320k),
  *     无单位后缀(与费用的货币前缀天然区分);0 视为无数据不显示。
  *   - cost:优先 totalMoney(区域币种 $/¥),回退 legacy totalCostUsd;
@@ -35,7 +35,7 @@ import { prNumberLabel } from '@cindy/maker-shared';
  * 等价于"只查可见行"(列表有 collapse 上限,数量有界)。
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Folders, GitPullRequest } from 'lucide-react';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { useTranslation } from 'react-i18next';
@@ -54,7 +54,7 @@ import {
   hslTripletLightness,
   prIconSurface,
   prStatusIconColor,
-  shouldShowPrUnresolvedDot,
+  shouldShowPrAttentionDot,
 } from '../gitContextPrVisuals';
 import { formatSidebarTime, formatSidebarTimeAbsolute } from '../lib/formatSidebarTime';
 import type { TaskInfoField } from '../hooks/useTaskInfoFields';
@@ -149,30 +149,79 @@ export function buildSessionInfoPieces(
  * 在 icon 上(open 按所在表面取,见 prStatusIconColor)。状态未加载时 icon
  * 灰色 GitPullRequest 占位;文字状态与未解决条数进 title。
  */
-function readSidebarSurfaceLightness(isActive: boolean): number | null {
-  if (typeof document === 'undefined') return null;
-  const token = isActive ? '--sidebar-item-active' : '--sidebar';
-  return hslTripletLightness(getComputedStyle(document.documentElement).getPropertyValue(token));
+interface SidebarSurfaceLightnessSnapshot {
+  inactive: number | null;
+  active: number | null;
 }
 
-function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
-  const { t } = useTranslation();
-  const themeIsDark = useIsDarkMode();
-  const [backgroundLightness, setBackgroundLightness] = useState(() =>
-    readSidebarSurfaceLightness(Boolean(isActive)),
-  );
-  useEffect(() => {
-    const read = () => setBackgroundLightness(readSidebarSurfaceLightness(Boolean(isActive)));
-    read();
-    const observer = new MutationObserver(read);
-    observer.observe(document.documentElement, {
+const EMPTY_SURFACE_LIGHTNESS: SidebarSurfaceLightnessSnapshot = { inactive: null, active: null };
+let cachedSurfaceLightness: SidebarSurfaceLightnessSnapshot = EMPTY_SURFACE_LIGHTNESS;
+let hasCachedSurfaceLightness = false;
+const surfaceLightnessListeners = new Set<() => void>();
+let surfaceLightnessObserver: MutationObserver | null = null;
+
+function readSidebarSurfaceLightnessSnapshot(): SidebarSurfaceLightnessSnapshot {
+  if (typeof document === 'undefined') return EMPTY_SURFACE_LIGHTNESS;
+  const style = getComputedStyle(document.documentElement);
+  const inactive = hslTripletLightness(style.getPropertyValue('--sidebar'));
+  const active = hslTripletLightness(style.getPropertyValue('--sidebar-item-active'));
+  if (
+    hasCachedSurfaceLightness &&
+    cachedSurfaceLightness.inactive === inactive &&
+    cachedSurfaceLightness.active === active
+  ) {
+    return cachedSurfaceLightness;
+  }
+  cachedSurfaceLightness = { inactive, active };
+  hasCachedSurfaceLightness = true;
+  return cachedSurfaceLightness;
+}
+
+function getSidebarSurfaceLightnessSnapshot(): SidebarSurfaceLightnessSnapshot {
+  if (typeof document === 'undefined') return EMPTY_SURFACE_LIGHTNESS;
+  if (surfaceLightnessListeners.size === 0 || !hasCachedSurfaceLightness) {
+    return readSidebarSurfaceLightnessSnapshot();
+  }
+  return cachedSurfaceLightness;
+}
+
+function subscribeSidebarSurfaceLightness(listener: () => void): () => void {
+  surfaceLightnessListeners.add(listener);
+  if (!surfaceLightnessObserver && typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    readSidebarSurfaceLightnessSnapshot();
+    surfaceLightnessObserver = new MutationObserver(() => {
+      const prev = cachedSurfaceLightness;
+      const next = readSidebarSurfaceLightnessSnapshot();
+      if (next === prev) {
+        return;
+      }
+      surfaceLightnessListeners.forEach((cb) => cb());
+    });
+    surfaceLightnessObserver.observe(document.documentElement, {
       attributes: true,
       // data-theme:同模式切社区/导入主题时 class 与 colorScheme 都不动,
       // applyTheme 只改 dataset.theme(2026-08-17 review P1)。
       attributeFilter: ['class', 'style', 'data-theme'],
     });
-    return () => observer.disconnect();
-  }, [isActive, themeIsDark]);
+  }
+  return () => {
+    surfaceLightnessListeners.delete(listener);
+    if (surfaceLightnessListeners.size === 0 && surfaceLightnessObserver) {
+      surfaceLightnessObserver.disconnect();
+      surfaceLightnessObserver = null;
+    }
+  };
+}
+
+function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
+  const { t } = useTranslation();
+  const themeIsDark = useIsDarkMode();
+  const surfaceLightness = useSyncExternalStore(
+    subscribeSidebarSurfaceLightness,
+    getSidebarSurfaceLightnessSnapshot,
+    () => EMPTY_SURFACE_LIGHTNESS,
+  );
+  const backgroundLightness = isActive ? surfaceLightness.active : surfaceLightness.inactive;
   // fetch 从恒定的 actions context 拿——经 usePrStatuses 拿会连带订阅整表快照,
   // 徽标就退化回"任一状态变化全体重渲染"。
   const { fetchStatusesForSession } = usePrActions();
@@ -184,7 +233,8 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
   const status = usePrStatus(prRef.sessionId, prStatusKey(prRef));
   const kind = status?.ok ? status.status : null;
   const unresolvedCount = status?.ok ? status.unresolvedCount : null;
-  const showDot = shouldShowPrUnresolvedDot(kind, unresolvedCount);
+  const failedChecksCount = status?.ok ? (status.checks?.failed ?? null) : null;
+  const showDot = shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount);
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
   const color = prStatusIconColor(
     kind,
@@ -195,13 +245,18 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
     }),
     status?.ok ? status.conflicts : null,
   );
-  const baseTitle = kind
-    ? `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)} · ${t(`ccAgent.gitContext.pr.status.${kind}`)}`
-    : `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)}`;
-  const title =
-    showDot && unresolvedCount
-      ? `${baseTitle} · ${t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount })}`
-      : baseTitle;
+  const titleParts = [
+    kind
+      ? `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)} · ${t(`ccAgent.gitContext.pr.status.${kind}`)}`
+      : `${prRef.owner}/${prRef.repo}${prNumberLabel(prRef)}`,
+  ];
+  if (showDot && unresolvedCount && unresolvedCount > 0) {
+    titleParts.push(t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount }));
+  }
+  if (showDot && failedChecksCount && failedChecksCount > 0) {
+    titleParts.push(t('ccAgent.gitContext.pr.checksFailed', { count: failedChecksCount }));
+  }
+  const title = titleParts.join(' · ');
   return (
     <span className="flex shrink-0 items-center gap-0.5 font-mono" title={title}>
       <span className="relative shrink-0">

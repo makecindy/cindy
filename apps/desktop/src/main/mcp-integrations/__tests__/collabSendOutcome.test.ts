@@ -58,6 +58,7 @@ vi.mock('../../logger.js', () => ({
 
 vi.mock('../../maker-ipc/register.js', () => ({
   tryGetOrcaCollabService: () => mockState.collabService,
+  readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
   getTaskActionInputState: () => mockState.invitationInput ?? ({ key: 'owner-input', ownerInput: mockState.invitationOwner, boundary: 'runtime-1' }),
   getTaskActionSession: () => mockState.invitationSession ?? undefined,
@@ -151,7 +152,9 @@ import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
+import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -203,6 +206,40 @@ it('records the same safe iLink rejection reason in the text result and log', as
 // fixed registry, so they miss providers constructed before login. Driver
 // factories are isolated; their injected call-time gates are also checked.
 describe('Desktop providers across account changes', () => {
+  // #12464 P1, unit: the ordinary task has no task-action context. Exercise
+  // the wired batch and its synchronous write guard with overlapping task IDs.
+  it.each(['owner', 'database'] as const)('stops local pin writes after a change of %s', async change => {
+    const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+    const patch = vi.spyOn(sessionMeta, 'patchSessionMetaInDb');
+    const written: string[] = [];
+    try {
+      commitVolatileAppSession('local');
+      setCurrentDbClient(db, 'local');
+      patch.mockImplementation(async (id, meta, options) => {
+        // Reinstall the client during patch-meta preparation to isolate the DB
+        // generation check from owner changes. A new binding may reuse a client.
+        if (change === 'database' && id === 'second') setCurrentDbClient(db, 'local');
+        options?.beforeWrite?.();
+        written.push(id);
+        if (change === 'owner' && id === 'first') commitVolatileAppSession('cloud', 'next-owner');
+        return { pinnedAt: meta.pinnedAt } as Awaited<ReturnType<typeof sessionMeta.patchSessionMetaInDb>>;
+      });
+      createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+        pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
+      });
+      const helper = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+      const result = await helper.setSessionsPinned!({ deviceId: null, sessionIds: ['first', 'second', 'third'], pinned: true });
+      expect(written).toEqual(['first']);
+      expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED', changed: [{ sessionId: 'first' }],
+        failedSessionId: 'second', remainingSessionIds: ['third'] });
+    } finally {
+      patch.mockRestore();
+      clearCurrentDbClient(db);
+      commitVolatileAppSession('signed-out');
+      await db.dispose();
+    }
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'reads the current owner for %s without widening frozen or bridge policy',
     async (agentKind) => {
@@ -346,18 +383,53 @@ describe('collab send outcome semantics', () => {
     vi.clearAllMocks();
   });
 
+  // #7720, unit: the service can reject after admission. Exercise the Desktop
+  // provider that translates that rejection into the local tool result.
+  it('preserves genuine authorization errors from local send_to_session', async () => {
+    const accepted = {
+      ok: true, targetSessionId: 'target', agentKind: 'codex', wakeKind: 'already-active',
+      targetTitle: null, targetLastUserSendAt: null,
+    };
+    const expired = new TaskActionAuthorizationError();
+    const lookalike = Object.assign(new Error(expired.message), { code: expired.code });
+    mockState.collabService = createCollabService({
+      sendToSession: vi.fn().mockResolvedValueOnce(accepted)
+        .mockRejectedValueOnce(expired).mockRejectedValueOnce(lookalike),
+    });
+    createDesktopMcpProviders({
+      botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
+    });
+    const helper = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const request = { targetSessionId: 'target', dispatcherSessionId: 'source', message: 'hello' };
+    await expect(helper.sendToSession!(request)).resolves.toEqual(accepted);
+    await expect(helper.sendToSession!(request)).resolves.toEqual({
+      ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: expired.message,
+    });
+    await expect(helper.sendToSession!(request)).resolves.toEqual({
+      ok: false, errorCode: 'INTERNAL', message: lookalike.message,
+    });
+  });
+
   // #12112, unit: a move requested in chat must surface the same skill and upgrade action as the settings UI.
   it('explains an incompatible skill when the owner moves the buddy from chat', async () => {
     const active = vi.spyOn(companionCloud, 'activeCompanionCloud');
     try {
-      vi.mocked(companionCloud.activeCompanionCloud, { partial: true }).mockReturnValue({ switchHome: vi.fn().mockResolvedValue({
+      const switchHome = vi.fn().mockResolvedValue({
         ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 },
-      }) });
+      });
+      vi.mocked(companionCloud.activeCompanionCloud, { partial: true }).mockReturnValue({ switchHome });
       createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
         pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
       const tools = (mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps).teammateHome!;
       const result = await tools.move({ callerSessionId: 'task', teammateId: 'bot', targetDeviceId: 'laptop' });
       expect(result).toMatchObject({ ok: false, errorCode: 'SKILL_TARGET_OUTDATED', message: expect.stringMatching(/research-paper-writing.*71560.*Update Cindy/) });
+      // #12842: a new home supplies the detail; an older home only reports FAILED.
+      switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' });
+      const move = () => tools.move({ callerSessionId: 'task', teammateId: 'bot', targetDeviceId: 'laptop' });
+      expect(await move()).toMatchObject({ ok: false, errorCode: 'HOME_NOT_READY', message: expect.stringMatching(/main computer.*original chat/) });
+      switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED' });
+      expect(await move()).toMatchObject({ ok: false, errorCode: 'FAILED' });
     } finally { active.mockRestore(); }
   });
 

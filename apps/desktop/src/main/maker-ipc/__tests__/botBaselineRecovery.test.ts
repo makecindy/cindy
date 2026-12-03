@@ -301,13 +301,14 @@ describe('SSH baseline restoration through production profile application', () =
     const resolveScheduledExecutionSelection = registeredFunction('resolveScheduledExecutionSelection', {
       getSessionRowSnapshotStrict: async () => ({ providerId: 'openai', agentKind: 'codex',
         remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }),
+      dbToMakerEngineKind: (kind: string) => kind,
     });
     const apply = registeredFunction('applyScheduledProfile', {
       resolveScheduledExecutionSelection,
       applyScheduledModelSelection, createScheduledModelSelectionResolver, resolveScheduledModelSelection,
       readSshCodexModelList, listSshCodexProviders: ssh,
       agentSwitchDeps: { getSessionRow: async () => ({ agentKind: 'codex', status: 'active', remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }) },
-      dbToMakerAgentKind: (kind: string) => kind,
+      dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
       assertModelRouteUsable: local, resolveScheduledModelSelectionLive: local,
@@ -348,6 +349,104 @@ describe('SSH baseline restoration through production profile application', () =
     expect(ssh).toHaveBeenCalledWith('ssh-builder');
     expect(local).not.toHaveBeenCalled();
   });
+
+  // Greptile P1 regression (production applyScheduledProfile): restoring permissionMode must work
+  // both when switching back from a plugin engine (switchHarness) AND when an intermediate built-in
+  // automation already returned to the owner's engine with the narrowed permissionMode (!needsSwitch).
+  it.each(['switch-back-from-acp', 'same-engine-after-intermediate-switch'] as const)(
+    'restores saved permissionMode via production applyScheduledProfile (%s)',
+    async (mode) => {
+      let currentAgentKind = mode === 'switch-back-from-acp' ? 'acp' : 'cc';
+      let currentPermissionMode = 'default';
+      const setPermissionMode = vi.fn(async (next: string) => { live.stablePermissionModeState = { mode: next }; });
+      const live = {
+        isTurnRunning: () => false,
+        stablePermissionModeState: { mode: 'default' },
+        setPermissionMode,
+        setPlanMode: vi.fn(async () => {}),
+      };
+      const persistSessionFields = vi.fn(async (_id: string, patch: { permissionMode?: string }) => {
+        if (patch.permissionMode) currentPermissionMode = patch.permissionMode;
+      });
+      const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: { permissionMode?: string }) => {
+        currentAgentKind = 'cc';
+        if (params.permissionMode) {
+          currentPermissionMode = params.permissionMode;
+          live.stablePermissionModeState = { mode: params.permissionMode };
+        }
+        return { switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true };
+      });
+      const baseline: ScheduledModelSelection = {
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'acceptEdits',
+      };
+      const apply = registeredFunction('applyScheduledProfile', {
+        resolveScheduledExecutionSelection: async (_id: string, route: ScheduledModelSelection) => route,
+        applyScheduledModelSelection,
+        createScheduledModelSelectionResolver,
+        readSshCodexModelList,
+        listSshCodexProviders: vi.fn(),
+        agentSwitchDeps: {
+          getSessionRow: async () => ({
+            agentKind: currentAgentKind,
+            providerId: currentAgentKind === 'acp' ? 'acp-plugin:agy:agy' : 'anthropic',
+            permissionMode: currentPermissionMode,
+            status: 'active',
+            source: 'desktop',
+            remoteHostId: null,
+            agentDeviceId: null,
+          }),
+        },
+        dbToMakerEngineKind: (kind: string) => (kind === 'cc' ? 'claude-code' : kind),
+        isSessionInTurn: () => false,
+        maker: { getSession: () => live },
+        readUsableAgentDeviceProviders: vi.fn(),
+        assertModelRouteUsable: async () => undefined,
+        shouldApplyExclusiveProviderRerouteLive: () => false,
+        resolveScheduledModelSelectionLive: async (route: ScheduledModelSelection) => route,
+        admitPluginEngineSwitchTarget: vi.fn(),
+        listPluginEngineViews: () => [],
+        isScheduledBaselinePermissionMode: (v: unknown) => typeof v === 'string',
+        getDbClient: () => ({
+          drizzle: {
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  limit: async () => [{ planMode: false }],
+                }),
+              }),
+            }),
+          },
+        }),
+        sessions: { planModeEnabled: 'plan_mode_enabled', id: 'id' },
+        eq: () => true,
+        performSessionAgentSwitch,
+        persistSessionFields,
+        applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
+        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      });
+
+      await apply('task-1', baseline);
+      expect(currentPermissionMode).toBe('acceptEdits');
+      expect(live.stablePermissionModeState.mode).toBe('acceptEdits');
+      if (mode === 'switch-back-from-acp') {
+        expect(performSessionAgentSwitch).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ targetAgentKind: 'claude-code', permissionMode: 'acceptEdits' }),
+        );
+        expect(persistSessionFields).not.toHaveBeenCalled();
+      } else {
+        expect(performSessionAgentSwitch).not.toHaveBeenCalled();
+        expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+        expect(persistSessionFields).toHaveBeenCalledWith('task-1', { permissionMode: 'acceptEdits' });
+      }
+    },
+  );
 });
 // #7471 review: entry existence in checkDeviceRoute does not establish payment
 // admission. Exercise the remote catalog resolver inside the real restore scope.
@@ -391,7 +490,9 @@ it.each([
 });
 describe('production restoration rejection classification', () => {
   const throwIpcError = (code: Parameters<typeof createIpcError>[0], message: string): never => { throw createIpcError(code, message); };
-  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
+  // upstream-application-required (BYOK v3 supplier lock) is a lock like payment-required, not a removal:
+  // restoration must keep the saved selection instead of treating it as recoverable.
+  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required', 'upstream-application-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
     // assertModelRouteUsable moved out of register.ts (modelRouteAdmission.ts): call it with the verdict as its port.
     const ports: ModelRouteAdmissionPorts = { listSshCodexProviders: vi.fn(),
       verdictForModelRoute: async () => ({ kind: 'reject', reason } as ModelRouteVerdict) };
@@ -399,7 +500,8 @@ describe('production restoration rejection classification', () => {
       unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE') => assertModelRouteUsableWith(ports, agent, model, providerId, remoteHostId, unavailableCode);
     await expect(guard('pi', 'saved', 'old')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     await expect(guard('pi', 'saved', 'old', undefined, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
-      code: reason === 'payment-required' ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
+      code: reason === 'payment-required' || reason === 'upstream-application-required'
+        ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
     });
   });
   it.each(['not-offered', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'unreachable', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(

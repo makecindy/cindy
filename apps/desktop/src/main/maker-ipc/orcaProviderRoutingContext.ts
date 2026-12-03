@@ -125,6 +125,17 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
   }));
 }
 
+export function deviceAvailableModelCatalog(
+  views: ProviderView[],
+  available: readonly AgentKind[],
+  agent?: AgentKind,
+) {
+  return Object.fromEntries((agent ? [agent] : available).map(kind => [
+    kind === 'claude-code' ? 'claude_code' : kind,
+    available.includes(kind) ? deviceAvailableModels(views, kind) : [],
+  ]));
+}
+
 /**
  * list_available_models 用：本机某种 Agent 的模型、提供它的来源与默认来源。
  * 没有任何已启用来源提供的模型(提供商被关/断连后只剩目录骨架)不进返回，

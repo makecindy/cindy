@@ -6,7 +6,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   expandMakerEventBatchPayload,
   fsWatchTopic,
@@ -54,6 +56,8 @@ describe('topicForPush', () => {
     expect(topicForPush('local-db:project-aliases:changed', {})).toBe('sessions');
     expect(topicForPush('maker:provider:changed', { revision: 42 })).toBe('sessions');
     expect(topicForPush('maker:agents:changed', {})).toBe('sessions');
+    expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
     expect(topicForPush('local-db:project-aliases:changed', undefined)).toBe('sessions');
     expect(topicForPush('maker:schedule:event', { kind: 'x' })).toBe('sessions');
     expect(topicForPush('maker:project-automation:event', {})).toBe('sessions');

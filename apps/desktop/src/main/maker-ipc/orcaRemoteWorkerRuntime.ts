@@ -11,6 +11,9 @@
  * 用户在运行设备上直接发的消息(插话)不会触发回报：只有本机派出、仍在等待回报的消息才会。
  */
 import {
+  type InputDeliveryProjection,
+  type OrcaRemoteWorkerModelIdentity,
+  readOrcaWorkerModelIdentity,
   DL_HISTORY_MESSAGES_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from '@cindy/device-link';
@@ -55,7 +58,7 @@ type SettleReport = (commit: (markWorkerDone: boolean) => Promise<boolean>) => P
 export type RemoteWorkerDispatchResult =
   | {
       ok: true;
-      mode: 'dispatched' | 'queued';
+      mode: 'dispatched' | 'queued' | 'unknown';
       /** Accepted input's Agent; queued deliveries retain the pre-enqueue Agent. */
       agentKind: AgentInputCreateOpts['agentKind'];
     }
@@ -79,6 +82,7 @@ export interface OrcaRemoteWorkerRuntimeDeps {
     markWorkerDone?: boolean,
   ): Promise<void>;
   isOwnerCurrent?(): boolean;
+  notifyBlockedInput(ref: RemoteWorkerRef, noticeId: string, message: string, isCurrent: () => boolean): Promise<boolean>;
   onTurnStarted(proxySessionId: string): Promise<void>;
   /** 同步冻结已完成宿主 accepted 生命周期的回报身份，异步收尾不得重新读取新派活身份。 */
   captureTurnEnded(proxySessionId: string): (turn: RemoteWorkerTurnEnd, report: RemoteWorkerReportContext) => Promise<boolean>;
@@ -138,11 +142,13 @@ interface ReportHistoryScan {
 }
 
 interface WorkerState {
+  blockedNotice?: { clientId: string; retryAt: number };
   ref: RemoteWorkerRef;
   inTurn: boolean;
   awaiting: AwaitingReport | null;
   /** 运行设备上的工作目录(只做展示)；重启后首次轮询时补读。 */
   workingDir: string | null;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   persistence: Promise<void>;
   reporting: Promise<void> | null;
   delivery: ReportDelivery | undefined;
@@ -187,10 +193,11 @@ function textOf(content: unknown): string {
 }
 
 function agentKindOf(value: unknown): AgentInputCreateOpts['agentKind'] {
-  return value === 'codex' || value === 'pi' ? value : 'claude-code';
+  return value === 'codex' || value === 'pi' || value === 'acp' ? value : 'claude-code';
 }
 
 interface RemoteSessionRow {
+  orcaRemoteLead?: { releasedAt?: number } | null;
   agentKind?: unknown;
   workingDir?: unknown;
   model?: unknown;
@@ -363,14 +370,16 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
   async function readDelivery(ref: RemoteWorkerRef, clientIds: string[]): Promise<{
     states: string[];
+    dispatchedInput?: InputDeliveryProjection['dispatchedInput'];
+    blockedHead?: string;
     waitingForTurn: boolean;
   }> {
     const projection = (await deps.invoke(ref.deviceId, 'maker:input:get-projection', [
       ref.remoteSessionId,
       { deliveryClientIds: clientIds },
     ])) as Partial<Pick<AgentInputProjection,
-      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery'
-    >> & { deliveryReceipts?: Array<{ clientId?: unknown; state?: unknown }> };
+      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error'
+    >> & InputDeliveryProjection;
     const receipts = Array.isArray(projection?.deliveryReceipts) ? projection.deliveryReceipts : [];
     const states = clientIds.map((id) => {
       const receipt = receipts.find((entry) => entry.clientId === id);
@@ -393,6 +402,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
+      blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
+        && projection?.error?.startsWith('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
+      dispatchedInput: projection?.dispatchedInput,
       // autoResumePending covers backoff and preparation; it is absent while the
       // hidden continuation is queued. turnInProgress also fences a stale idle
       // snapshot while the vendor/dispatch/terminal-persistence boundary is busy.
@@ -507,6 +520,19 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       awaiting.missingReplyPolls = 0;
       return;
     }
+    const blocked = delivery.blockedHead;
+    if (blocked && (state.blockedNotice?.clientId !== blocked || state.blockedNotice.retryAt <= deps.now())) {
+      const notice = { clientId: blocked, retryAt: deps.now() + 60_000 };
+      state.blockedNotice = notice;
+      const noticeId = `orca-blocked:${blocked}`;
+      const receipt = await deps.readLeadReportReceipt(state.ref.leadSessionId, noticeId);
+      const isCurrent = () => current(state) && state.awaiting === awaiting && awaiting.clientIds === pendingIds;
+      if (!isCurrent()) return;
+      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。请在运行设备的任务中检查账号后重试原消息，避免重复派活。`;
+      if (receipt !== 'unknown' || await deps.notifyBlockedInput(state.ref, noticeId, message, isCurrent)) {
+        notice.retryAt = Infinity;
+      }
+    }
     const { states } = delivery;
     // 仍在运行设备的队列里(排在用户插话之后等)，继续等。
     if (states.some((value) => value === 'pending')) return;
@@ -598,14 +624,20 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       }
     }
     let active: Map<string, boolean>;
+    let identities: Map<string, OrcaRemoteWorkerModelIdentity | undefined>;
     try {
       const result = (await deps.invoke(deviceId, 'maker:list-active', [
-        { summary: true, snapshotVersion: 2 },
-      ])) as { sessions?: Array<{ sessionId?: unknown; isTurnRunning?: unknown }> };
+        { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: states.map(state => state.ref.remoteSessionId) },
+      ])) as { sessions?: Array<{ sessionId?: unknown; isTurnRunning?: unknown; workerModelIdentity?: unknown }> };
       active = new Map(
         (Array.isArray(result?.sessions) ? result.sessions : [])
           .filter((entry) => typeof entry.sessionId === 'string')
           .map((entry) => [entry.sessionId as string, entry.isTurnRunning === true]),
+      );
+      identities = new Map(
+        (Array.isArray(result?.sessions) ? result.sessions : [])
+          .filter(entry => typeof entry.sessionId === 'string')
+          .map(entry => [entry.sessionId as string, readOrcaWorkerModelIdentity(entry.workerModelIdentity)]),
       );
       if (!states.some(current)) return;
       setReachable(deviceId, true);
@@ -620,7 +652,9 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       if (state.workingDir === null) await readWorkingDir(state);
       if (!current(state)) continue;
       const running = active.get(state.ref.remoteSessionId) === true;
-      const changed = running !== state.inTurn;
+      const identity = identities.get(state.ref.remoteSessionId);
+      const changed = running !== state.inTurn || JSON.stringify(identity) !== JSON.stringify(state.modelIdentity);
+      state.modelIdentity = identity;
       state.inTurn = running;
       try {
         await checkAwaiting(state, running);
@@ -870,6 +904,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       return workers.get(proxySessionId)?.awaiting != null;
     },
 
+    modelIdentity(proxySessionId: string): OrcaRemoteWorkerModelIdentity | undefined {
+      return workers.get(proxySessionId)?.modelIdentity;
+    },
+
     workingDir(proxySessionId: string): string | null {
       return workers.get(proxySessionId)?.workingDir ?? null;
     },
@@ -883,6 +921,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       proxySessionId: string;
       rawContent: string;
       clientId: string;
+      initialTask?: boolean;
       /** Lead 的 accepted 权限／状态复核必须先于运行设备持久入队。 */
       beforeEnqueue?: () => void | Promise<void>;
     }): Promise<RemoteWorkerDispatchResult> {
@@ -899,7 +938,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         ])) as (RemoteSessionRow & { status?: unknown }) | null;
         if (typeof row?.workingDir === 'string' && row.workingDir)
           state.workingDir = row.workingDir;
-        if (!row || (row.status !== undefined && row.status !== 'active')) {
+        if (!row || row.orcaRemoteLead?.releasedAt !== undefined || (row.status !== undefined && row.status !== 'active')) {
           return {
             ok: false,
             code: 'SESSION_NOT_FOUND',
@@ -937,9 +976,23 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         }
         if (!current(state) || state.awaiting !== prepared)
           throw new Error('remote worker owner or dispatch changed');
-        const accept = async (): Promise<RemoteWorkerDispatchResult> => {
+        const resolveReceipt = async (fallback: 'queued' | 'unknown', delivery?: Awaited<ReturnType<typeof readDelivery>> | null): Promise<RemoteWorkerDispatchResult> => {
           setReachable(ref.deviceId, true);
           schedule();
+          if (params.initialTask) {
+            // User history is durable before the execution host calls the engine.
+            // An older host or a different active input cannot confirm this task.
+            const snapshot = delivery === undefined
+              ? await readDelivery(ref, [params.clientId]).catch(() => null)
+              : delivery;
+            const started = snapshot?.dispatchedInput;
+            const kind = started?.agentKind;
+            if (started?.clientId === params.clientId && (kind === 'claude-code' || kind === 'codex' || kind === 'pi')) {
+              return { ok: true, mode: 'dispatched', agentKind: kind };
+            }
+            if (fallback === 'queued') return { ok: true, mode: 'queued', agentKind: createOpts.agentKind };
+            // An old peer can corroborate receipt through history; only dispatchedInput proves engine handoff.
+          }
           // Enqueue only acknowledges durable delivery. The send boundary can
           // still be applying a harness switch; neither the earlier session row
           // nor the last running-state poll identifies the accepting runtime.
@@ -954,6 +1007,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
               ? rows.find((entry) => entry.clientId === params.clientId && entry.role === 'user')
               : undefined;
             const kind = accepted?.agentKind;
+            if (params.initialTask && accepted) return { ok: true, mode: 'queued', agentKind: createOpts.agentKind };
             if (kind === 'cc' || kind === 'claude-code' || kind === 'codex' || kind === 'pi') {
               return { ok: true, mode: 'dispatched', agentKind: agentKindOf(kind === 'cc' ? 'claude-code' : kind) };
             }
@@ -961,7 +1015,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
             // The input may still be queued, or this read may be unavailable.
             // Existing polling owns recovery; do not re-enqueue or tear down the link.
           }
-          return { ok: true, mode: 'queued', agentKind: createOpts.agentKind };
+          return { ok: true, mode: fallback, agentKind: createOpts.agentKind };
         };
         try {
           await deps.invoke(ref.deviceId, 'maker:input:enqueue', [ref.remoteSessionId, item]);
@@ -969,18 +1023,18 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           // 请求可能已送达、只是回执丢了：按 clientId 查一次投递回执，已在队列或对话里就算送达，
           // 不重发(enqueue 按 clientId 幂等，但这里不做盲重试)。查不到再按失败处理。
           if (
-            errorCode(err) === 'INVOKE_TIMEOUT' ||
+            errorCode(err) === 'INVOKE_TIMEOUT' || errorCode(err) === 'DELIVERY_UNKNOWN' ||
             (err as { inFlight?: unknown })?.inFlight === true
           ) {
             const delivery = await readDelivery(ref, [params.clientId]).catch(() => null);
             const delivered = delivery?.states[0] ?? 'unknown';
-            if (delivered === 'pending' || delivered === 'accepted') return accept();
+            if (delivered === 'pending' || delivered === 'accepted') return resolveReceipt('queued', delivery);
             // 已发出但无法确认的请求保留身份，后续轮询核对，不让调用方重派同一工作。
-            if (delivered === 'unknown') return accept();
+            if (delivered !== 'removed') return resolveReceipt('unknown', delivery);
           }
           throw err;
         }
-        return accept();
+        return resolveReceipt('queued');
       } catch (err) {
         if (prepared && current(state) && state.awaiting === prepared) {
           state.awaiting = prepared.previous;

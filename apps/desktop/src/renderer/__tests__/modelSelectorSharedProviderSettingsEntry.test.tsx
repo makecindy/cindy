@@ -143,7 +143,7 @@ function renderPanel(
 ) {
   const onNavigateToProviders = vi.fn();
   const onUnifiedSelect = vi.fn(async () => true);
-  const panel = () => React.createElement(ModelSelectorContent, {
+  const panel = () => React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),

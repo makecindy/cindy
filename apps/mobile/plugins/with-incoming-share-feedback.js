@@ -42,11 +42,11 @@ function patchShareFeedback(source) {
   );
   replace(
     "      if !payload.isEmpty {",
-    "      guard !shareClosed else { return }\n      if !payload.isEmpty {",
+    "      guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty {",
   );
   replace(
     "          self.close()\n          return",
-    "          showShareFeedback(received: false)\n          return",
+    "          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)\n          return",
   );
   replace(
     "        self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)",

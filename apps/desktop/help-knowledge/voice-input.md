@@ -32,6 +32,7 @@ Voice input lets you dictate instead of typing. The recognized text goes into th
   - **Fast voice activation** (off by default) — keeps the microphone ready briefly after use so recording starts about 100 ms sooner; the mic is released after 30 minutes without use.
   - **Sound cues** (on by default) — short sounds when voice input starts and ends.
 - **Voiceprint filter → Recognize my voice** (off by default) — record your voiceprint (read three short passages) so only your voice is transcribed. The first use downloads a recognition model. **Strictness**: Relaxed / Standard / Strict. While recording, a short **Ignored someone else's voice** note appears each time a stretch of speech is filtered out; if your own words keep getting dropped, lower the strictness or record the voiceprint again. The voiceprint stays encrypted on this computer.
+- **Offline recognition → Offline voice recognition** (off by default) — turning it on downloads an on-device recognition model (about 230 MB, SenseVoice-Small by FunAudioLLM). Once it's downloaded, dictation keeps working on this computer when the network or the voice service is unavailable; your voice isn't uploaded. **Always recognize on this computer** then keeps all recognition local; with the Cindy service, voice refinement is off in that mode.
 - **Usage** — duration, count, and estimated cost, plus **Recent transcripts** you can copy or delete.
 
 **Permissions (macOS):**
@@ -39,7 +40,7 @@ Voice input lets you dictate instead of typing. The recognized text goes into th
 - **Microphone** — required. The page shows **Granted** or a **Grant** button.
 - **Shortcut listener** (Input Monitoring) — needed only for Fn, standalone Command / Option / Control, and standalone F1–F24 shortcuts. Regular key combinations don't need it.
 - **Automatic input** (Accessibility) — lets voice input type into other apps, read nearby text for refinement context, and learn from your edits there.
-  On macOS 27.3 and later the permission link opens **System & App Protection Override**. Select the running Cindy app and review the requested scope.
+  On macOS 27.3 and later the permission link opens **System & App Protection Override**. Select the running Cindy app and review the requested scope. If you allow Cindy to control only chosen apps, voice input still types into those apps; in any other app it tells you that app isn't allowed and keeps the text for you to copy.
 
 **Notes:**
 

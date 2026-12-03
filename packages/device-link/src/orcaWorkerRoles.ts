@@ -6,6 +6,14 @@
  */
 export const ORCA_WORKER_ROLES_GET = "maker:worker-roles:get";
 export const ORCA_WORKER_ROLES_APPLY = "maker:worker-roles:apply";
+export const ORCA_WORKER_PERMISSION_PREFERENCE = "maker:worker-permission-preference";
+/** Reason carried in the existing PRECONDITION_FAILED IPC message. */
+export const ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE = 'worker-prefs-window-unavailable';
+
+export function isOrcaWorkerPrefsWindowUnavailable(error: unknown): boolean {
+  return error instanceof Error
+    && error.message.endsWith(`[PRECONDITION_FAILED] ${ORCA_WORKER_PREFS_WINDOW_UNAVAILABLE}`);
+}
 
 export const ORCA_WORKER_ROLE_NAME_MAX_LENGTH = 32;
 /** 超过这个长度的任务不记：那样长的内容基本是一次性的。 */
@@ -15,6 +23,21 @@ export const ORCA_WORKER_ROLES_MAX = 32;
 const ID_MAX_LENGTH = 512;
 
 export type OrcaWorkerRolePermission = "auto" | "bypassPermissions";
+
+export interface OrcaWorkerPermissionPreference {
+  defaultMode: OrcaWorkerRolePermission;
+  override: OrcaWorkerRolePermission | null;
+  /** The execution computer can atomically recheck an existing Full access override. */
+  canSkipFullAccessConfirmation?: true;
+}
+
+export function parseOrcaWorkerPermissionPreference(value: unknown): OrcaWorkerPermissionPreference | null {
+  if (!value || typeof value !== 'object') return null;
+  const { defaultMode, override, canSkipFullAccessConfirmation } = value as Partial<OrcaWorkerPermissionPreference>;
+  const valid = (mode: unknown) => mode === 'auto' || mode === 'bypassPermissions';
+  if (!valid(defaultMode) || (override !== null && !valid(override))) return null;
+  return { defaultMode, override, ...(canSkipFullAccessConfirmation === true ? { canSkipFullAccessConfirmation } : {}) };
+}
 
 /** 手动选定并提交过的模型路线；agentDeviceId 为 null 表示 Agent 就在任务所在的电脑上。 */
 export interface OrcaWorkerRoleModel {

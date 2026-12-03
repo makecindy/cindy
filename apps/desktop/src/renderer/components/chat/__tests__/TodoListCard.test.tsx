@@ -204,9 +204,12 @@ describe('TodoListCard flyout interaction', () => {
     const positioner = document.getElementById(flyoutId) as HTMLElement;
 
     expect(positioner.dataset.planFlyoutPositioner).toBe('composer');
+    expect(positioner.dataset.wallpaperOpaque).toBe('true');
     expect(positioner.parentElement).toBe(pillAnchor.parentElement);
     expect(positioner.parentElement).not.toBe(pillAnchor);
     expect(pillAnchor.querySelector('.h-3')).not.toBeNull();
+    // 只有压在聊天正文上的浮层容器标不透明，胶囊按钮本身保持页面内抬高面材质。
+    expect(trigger.closest('[data-wallpaper-opaque="true"]')).toBeNull();
   });
 
   it('hides the flyout from assistive technology while its exit animation remains mounted', () => {

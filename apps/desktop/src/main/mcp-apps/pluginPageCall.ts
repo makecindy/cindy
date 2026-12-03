@@ -11,8 +11,13 @@ export interface PluginPageCall {
   instance: string;
   revision: string;
   sessionId: string | null;
+  /** Provider-owned page Session, with no live Agent or filesystem authority. */
+  pluginSession?: true;
   clientId: string;
   tool: string;
+  /** Tool visibility checked at dispatch: pages use `app` (default); answer components
+   * may reach only tools the task's Agent can call (`model`). */
+  audience?: 'app' | 'model';
   /** Native File bytes copied by Main; the plugin receives only the normal handoff. */
   attachmentBytes?: Uint8Array;
   assertCurrent(): Promise<void>;

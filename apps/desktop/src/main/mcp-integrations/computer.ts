@@ -32,6 +32,15 @@ import {
 import { computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget, isUnavailableDesktopObservation, isUnavailableWindowObservation } from '@cindy/mcps/computer';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
+import {
+  isLinuxX11EwmhSession,
+  LINUX_X11_EWMH_FALLBACK_SOURCE,
+  LINUX_X11_EWMH_PYTHON_PATH,
+  LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
+  LINUX_X11_EWMH_TIMEOUT_MS,
+  parseLinuxX11EwmhSnapshot,
+  type LinuxX11EwmhFallbackSnapshot,
+} from './linuxX11Ewmh.js';
 
 
 interface ExecResult {
@@ -243,6 +252,7 @@ function withStandardDriverProgress(
   };
 }
 export interface ComputerRuntimePorts {
+  downloadEdition: 'cn' | 'global' | 'dev';
   /** Host monitor liveness check; never treat unavailable OS facts as idle. */
   assertAvailable?(): void;
   /** Cross-process input coordinator readiness, checked before every write. */
@@ -293,20 +303,16 @@ const PERMISSIONS_GRANT_REUSE_MAX_AGE_MS = 15_000;
 const MAX_STDOUT_BYTES = 5 * 1024 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
 const DOCS_URL = 'https://cua.ai/docs/cua-driver';
-const UNIX_INSTALL_COMMAND =
-  '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)"';
-const WINDOWS_INSTALL_COMMAND =
-  'irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex';
-const UNIX_INSTALL_URL = 'https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh';
-const WINDOWS_INSTALL_URL = 'https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1';
-// 上游 trycua/cua 是 monorepo,cua-driver 的 release tag 前缀固定为 cua-driver-rs-v。
-// 版本发现只读上游的「已发布安装版本」清单文件,不打 api.github.com:未鉴权的 REST
-// 配额是 60/h 且按出口 IP 共享(NAT 后全公司共用),打满就只剩「GitHub 已限流」。
-// 该清单由上游发布流程在同一组提交里推进(发布 release 后再写,实测滞后约 20 分钟),
-// 所以读到的就是上游安装器默认装的版本;monorepo 里其它组件的 release 不会混进来。
-const CUA_DRIVER_PUBLISHED_VERSION_URL =
-  'https://raw.githubusercontent.com/trycua/cua/main/.github/release-state/cua-driver-rs-published-version';
-const CUA_DRIVER_RELEASE_DOWNLOAD_URL = 'https://github.com/trycua/cua/releases/download';
+// These origins serve executable scripts. Bind them to the installed edition rather
+// than accepting an account-, project- or environment-controlled URL in a shell.
+const mirrorBase = ports.downloadEdition === 'dev' ? null : ports.downloadEdition === 'cn'
+  ? 'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver'
+  : 'https://hotfix.cindy.app/cindy/dependencies/cua-driver';
+const upstreamScripts = 'https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts';
+const upstreamVersion = 'https://raw.githubusercontent.com/trycua/cua/main/.github/release-state/cua-driver-rs-published-version';
+const upstreamReleases = 'https://github.com/trycua/cua/releases/download';
+const unixInstallUrl = `${mirrorBase ?? upstreamScripts}/install.sh`;
+const windowsInstallUrl = `${mirrorBase ?? upstreamScripts}/install.ps1`;
 // SWR 后台刷新节流:打开面板即触发刷新,频繁开合面板会放大上游请求量。
 const UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS = 10 * 60_000;
 const CUA_DRIVER_RELEASE_TAG_PREFIX = 'cua-driver-rs-v';
@@ -362,7 +368,7 @@ const CLI_FALLBACK_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_cursor_position',
 ]);
 // The out-of-process driver cannot consume renderer theme tokens, so keep the
-// concrete Cindy brand palette here in sync with DESIGN.md §15.1 / §15.7.
+// concrete Cindy brand palette here in sync with DESIGN.md §15.16 and exceptions/brand-surfaces.md.
 const CINDY_CURSOR_STYLE = {
   gradient_colors: ['#DF0C27', '#A61629'],
   bloom_color: '#DF0C27',
@@ -648,8 +654,26 @@ const cuaDriverSessionNames = new Map<string, string>();
 let cuaDriverNamedRunSequence = 0;
 const cuaMcpSessionCloseVersions = new Map<string, number>();
 
-function getInstallCommand(): string {
-  return process.platform === 'win32' ? WINDOWS_INSTALL_COMMAND : UNIX_INSTALL_COMMAND;
+const INSTALL_SCRIPT_FETCH_FAILED = 75;
+
+function getInstallCommand(useUpstream = false): string {
+  if (process.platform === 'win32') {
+    const url = useUpstream ? `${upstreamScripts}/install.ps1` : windowsInstallUrl;
+    const download = `Invoke-RestMethod -ErrorAction Stop -Uri '${url}'`;
+    const fallback = mirrorBase && !useUpstream
+      ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
+      : `$cuaScript = ${download}`;
+    // Keep upstream install.ps1 from running `cua-driver connect` (which writes
+    // raw cua-driver MCP/Skill entries into other local agents) or `cua-driver test`.
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+  }
+  const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
+  const download = `curl -fsSL '${url}'`;
+  const fallback = mirrorBase && !useUpstream ? ` || cua_script="$(curl -fsSL '${upstreamScripts}/install.sh')"` : '';
+  // Capture each fetch separately: partial bytes from a failed mirror transfer
+  // must never be concatenated with a successful upstream script.
+  // Keep upstream install.sh from running `cua-driver connect` or `cua-driver test`.
+  return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1 /bin/bash -c "$cua_script"`;
 }
 
 function getPermissionPlatform(): ComputerDriverPermissionPlatform {
@@ -933,6 +957,12 @@ function runProcessWithActivityTimeout(
         ...process.env,
         CUA_DRIVER_NO_MODIFY_PATH: '1',
         CUA_DRIVER_RS_NO_MODIFY_PATH: '1',
+        // Cindy owns desktop automation via cindy_computer. Never let the
+        // upstream installer auto-run `cua-driver connect` (which registers raw
+        // cua-driver MCP in Claude/Codex/Cursor and links the cua-driver Skill
+        // into ~/.agents/skills + ~/.claude/skills) or `cua-driver test`.
+        CUA_DRIVER_NO_CONNECT: '1',
+        CUA_DRIVER_NO_TEST: '1',
         ...options.extraEnv,
       },
     });
@@ -1065,10 +1095,8 @@ async function runInstallCommand(
   targetVersion?: string,
 ): Promise<ExecResult> {
   clearStaleCuaInstallLock();
-  let extraEnv = process.platform === 'win32'
-    ? undefined
-    : await resolveCuaInstallerProxyEnv(UNIX_INSTALL_URL);
-  if (targetVersion) extraEnv = { ...extraEnv, CUA_DRIVER_RS_VERSION: targetVersion };
+  const useUpstream = Boolean(targetVersion && targetVersion === upstreamFallbackVersion);
+  const versionEnv: Record<string, string> = targetVersion ? { CUA_DRIVER_RS_VERSION: targetVersion } : {};
   const activityOptions: ActivityTimeoutOptions = {
     idleTimeoutMs: installIdleTimeoutForPlatform(),
     hardTimeoutMs: INSTALL_HARD_TIMEOUT_MS,
@@ -1077,7 +1105,7 @@ async function runInstallCommand(
     // 更新场景把检测到的版本 pin 给上游脚本(env 是其最高优先级版本源)。
     // 不 pin 时上游会用脚本内 baked 默认值,该值可能滞后于真实最新版,
     // 导致「更新到 0.7.0」实际装回旧版(review P1)。
-    ...(extraEnv ? { extraEnv } : {}),
+    extraEnv: versionEnv,
   };
   if (process.platform === 'win32') {
     return runProcessWithActivityTimeout(
@@ -1087,16 +1115,35 @@ async function runInstallCommand(
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `irm ${WINDOWS_INSTALL_URL} | iex`,
+        getInstallCommand(useUpstream),
       ],
       activityOptions,
     );
   }
-  return runProcessWithActivityTimeout(
-    '/bin/bash',
-    ['-c', `curl -fsSL ${UNIX_INSTALL_URL} | /bin/bash`],
-    activityOptions,
-  );
+  // A PAC can choose a different proxy for each origin. Keep the bootstrap
+  // fetch and its installer in the same environment, scoped to this attempt.
+  const deadline = Date.now() + INSTALL_HARD_TIMEOUT_MS;
+  const runFrom = async (url: string) => {
+    const proxyEnv = await resolveCuaInstallerProxyEnv(url);
+    // Reserve one status for bootstrap fetch failure. Once an installer starts,
+    // even a signature failure or an identical exit code must never retry it.
+    const command = `cua_script="$(curl -fsSL '${url}')" || exit ${INSTALL_SCRIPT_FETCH_FAILED}
+      /bin/bash -c "$cua_script"
+      status=$?
+      [ "$status" -ne ${INSTALL_SCRIPT_FETCH_FAILED} ] || exit 1
+      exit "$status"`;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new ComputerDriverError('CuaDriver installer timed out');
+    return runProcessWithActivityTimeout('/bin/bash', ['-c', command], {
+      ...activityOptions,
+      hardTimeoutMs: remaining,
+      extraEnv: { ...proxyEnv, ...versionEnv },
+    });
+  };
+  const upstreamUrl = `${upstreamScripts}/install.sh`;
+  if (useUpstream || !mirrorBase) return runFrom(upstreamUrl);
+  const regional = await runFrom(unixInstallUrl);
+  return regional.exitCode === INSTALL_SCRIPT_FETCH_FAILED ? runFrom(upstreamUrl) : regional;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1983,6 +2030,94 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
   };
 }
 
+async function readLinuxX11EwmhFallbackSnapshot(): Promise<LinuxX11EwmhFallbackSnapshot> {
+  if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+    throw new ComputerDriverError('Linux X11 EWMH fallback is only available on local X11 sessions');
+  }
+  const result = await runProcess(
+    LINUX_X11_EWMH_PYTHON_PATH,
+    ['-I', '-B', '-c', LINUX_X11_EWMH_SNAPSHOT_SCRIPT],
+    LINUX_X11_EWMH_TIMEOUT_MS,
+  );
+  if (result.exitCode !== 0) {
+    throw new ComputerDriverError(
+      result.stderr.trim() || result.stdout.trim() || `Linux X11 EWMH fallback exited ${result.exitCode}`,
+    );
+  }
+  try {
+    return parseLinuxX11EwmhSnapshot(result.stdout);
+  } catch (error) {
+    throw new ComputerDriverError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function buildLinuxX11EwmhListWindowsFallback(args: Record<string, unknown>): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  return enrichAndFilterListWindowsResult(
+    {
+      ok: true,
+      source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+      degraded: true,
+      accessibility_unavailable: true,
+      ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+      ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+        ? { total_window_count: fallbackSnapshot.totalWindowCount }
+        : {}),
+      windows: fallbackSnapshot.windows,
+    },
+    args,
+    {
+      processSnapshot: fallbackSnapshot.processSnapshot,
+      applyDriverSideFilters: true,
+    },
+  );
+}
+
+async function buildLinuxX11EwmhListAppsFallback(): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  const apps = Array.from(fallbackSnapshot.processSnapshot.processes.values())
+    .flatMap((processInfo): Record<string, unknown>[] => {
+      const windows = fallbackSnapshot.windows.filter((window) => window.pid === processInfo.pid);
+      if (windows.length === 0) return [];
+      return [{
+        pid: processInfo.pid,
+        name: processInfo.name ?? `pid:${processInfo.pid}`,
+        app_name: processInfo.name ?? `pid:${processInfo.pid}`,
+        process_name: processInfo.name,
+        executable: processInfo.executable,
+        is_running: true,
+        running_windows_only: true,
+        installed_app_metadata_unavailable: true,
+        source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+        accessibility_unavailable: true,
+        window_count: windows.length,
+        windows: windows.map((window) => ({
+          window_id: window.window_id,
+          title: window.title,
+          bounds: window.bounds,
+          z_index: window.z_index,
+          is_on_screen: window.is_on_screen,
+          source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+          accessibility_unavailable: true,
+        })),
+      }];
+    });
+
+  return {
+    ok: true,
+    source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+    degraded: true,
+    running_apps_only: true,
+    installed_app_metadata_unavailable: true,
+    accessibility_unavailable: true,
+    ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+    ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+      ? { total_window_count: fallbackSnapshot.totalWindowCount }
+      : {}),
+    apps,
+  };
+}
+
 /**
  * Cheap, read-only window catalog for the Composer's `@` palette.
  *
@@ -1990,6 +2125,8 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
  * MCP session. On macOS a cold app cache first refreshes permission state via
  * the driver's strictly read-only status command; unsupported/older drivers
  * fail closed, so opening the palette can never become a permission prompt.
+ * On local Linux X11 sessions, a failing/unavailable CUA CLI falls back to
+ * the read-only EWMH (_NET_CLIENT_LIST + /proc) snapshot.
  * Results are briefly cached because the palette rescans while the user types.
  */
 async function listComputerWindowsForAtMention(): Promise<unknown> {
@@ -2016,19 +2153,26 @@ async function listComputerWindowsForAtMention(): Promise<unknown> {
     ) {
       result = { ok: true, windows: [] };
     } else {
-      const response = await runDriver(
-        ['call', 'list_windows'],
-        WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
-        { stdin: '{}\n' },
-      );
-      if (response.exitCode !== 0) {
-        throw new ComputerDriverError(
-          response.stderr.trim()
-          || response.stdout.trim()
-          || `cua-driver call list_windows exited ${response.exitCode}`,
+      try {
+        const response = await runDriver(
+          ['call', 'list_windows'],
+          WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
+          { stdin: '{}\n' },
         );
+        if (response.exitCode !== 0) {
+          throw new ComputerDriverError(
+            response.stderr.trim()
+            || response.stdout.trim()
+            || `cua-driver call list_windows exited ${response.exitCode}`,
+          );
+        }
+        result = parseJsonOutput(response.stdout);
+      } catch (driverErr) {
+        if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+          throw driverErr;
+        }
+        result = await buildLinuxX11EwmhListWindowsFallback({});
       }
-      result = parseJsonOutput(response.stdout);
     }
   }
 
@@ -2242,8 +2386,10 @@ function shouldUseCliFallbackAfterError(name: ComputerMcpToolName, err: unknown)
   return /timed out after|not connected/i.test(message);
 }
 
-function shouldUseWindowsWin32FallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
-  if (process.platform !== 'win32' || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
+function shouldUsePlatformDegradedFallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
+  const supportedPlatform =
+    process.platform === 'win32' || isLinuxX11EwmhSession(process.platform, process.env);
+  if (!supportedPlatform || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
   const message = err instanceof Error ? err.message : String(err);
   if (!/timed out after/i.test(message)) return false;
   if (STALE_CUA_SESSION_MARKER_RE.test(message)) return false;
@@ -2259,18 +2405,28 @@ async function tryWindowsWin32Fallback(
   args: Record<string, unknown>,
   cause: unknown,
 ): Promise<unknown> {
-  if (!shouldUseWindowsWin32FallbackAfterError(name, cause)) {
+  if (!shouldUsePlatformDegradedFallbackAfterError(name, cause)) {
     throw cause;
   }
   try {
-    if (name === 'list_windows') {
-      return await buildWindowsWin32ListWindowsFallback(args);
-    }
-    if (name === 'list_apps') {
-      return await buildWindowsWin32ListAppsFallback();
+    if (process.platform === 'win32') {
+      if (name === 'list_windows') {
+        return await buildWindowsWin32ListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildWindowsWin32ListAppsFallback();
+      }
+    } else if (isLinuxX11EwmhSession(process.platform, process.env)) {
+      if (name === 'list_windows') {
+        return await buildLinuxX11EwmhListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildLinuxX11EwmhListAppsFallback();
+      }
     }
   } catch (fallbackErr) {
-    logger.warn('Win32 degraded computer-use fallback failed', {
+    logger.warn('Platform degraded computer-use fallback failed', {
+      platform: process.platform,
       tool: name,
       cause: cause instanceof Error ? cause.message : String(cause),
       error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
@@ -3114,11 +3270,20 @@ function toGitHubRateLimitError(res: {
 }
 
 /** 读上游「已发布安装版本」清单。格式不对就报错,不让一次上游改动静默变成「无更新」。 */
-async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<string> {
-  const res = await fetchImpl(CUA_DRIVER_PUBLISHED_VERSION_URL, {
+async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<{ version: string; upstream: boolean }> {
+  const request = (url: string) => fetchImpl(url, {
     headers: { 'User-Agent': 'xdt-maker' },
     signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
   });
+  let res: Response;
+  let fromMirror = false;
+  if (mirrorBase) {
+    const mirrored = await request(`${mirrorBase}/published-version`).catch(() => null);
+    fromMirror = Boolean(mirrored?.ok);
+    res = mirrored?.ok ? mirrored : await request(upstreamVersion);
+  } else {
+    res = await request(upstreamVersion);
+  }
   if (!res.ok) {
     const rateLimited = toGitHubRateLimitError(res);
     if (rateLimited) throw rateLimited;
@@ -3128,7 +3293,7 @@ async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<
   if (!isStableCuaDriverVersion(version)) {
     throw new Error(`unexpected cua-driver published version payload: ${version.slice(0, 32)}`);
   }
-  return version;
+  return { version, upstream: !fromMirror };
 }
 
 /**
@@ -3138,17 +3303,20 @@ async function fetchPublishedCuaDriverVersion(fetchImpl: typeof fetch): Promise<
 async function probeCuaDriverReleaseAsset(
   version: string,
   fetchImpl: typeof fetch,
+  useUpstream = version === upstreamFallbackVersion,
 ): Promise<CuaDriverReleaseAsset | null> {
   const name = getCuaDriverReleaseAssetName(version);
   if (!name) return null;
-  const res = await fetchImpl(
-    `${CUA_DRIVER_RELEASE_DOWNLOAD_URL}/${CUA_DRIVER_RELEASE_TAG_PREFIX}${version}/${name}`,
+  const request = (base: string) => fetchImpl(
+    `${base}/${CUA_DRIVER_RELEASE_TAG_PREFIX}${version}/${name}`,
     {
       method: 'HEAD',
       headers: { 'User-Agent': 'xdt-maker' },
       signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
     },
   );
+  const releaseBase = mirrorBase && !useUpstream ? `${mirrorBase}/releases/download` : upstreamReleases;
+  const res = await request(releaseBase);
   // 204 与 404 同义:这个版本没有可下载的平台包。
   if (res.status === 404 || res.status === 204) {
     logger.debug('skipping cua-driver release without a downloadable platform asset', { version, name });
@@ -3174,12 +3342,14 @@ let cachedDriverUpdateCheck: Omit<ComputerDriverUpdateCheck, 'updating'> | null 
 let driverUpdateCheckInFlight: Promise<Omit<ComputerDriverUpdateCheck, 'updating'>> | null = null;
 let driverUpdateInstallInFlight: Promise<ComputerDriverInstallResult> | null = null;
 // 当前更新目标的 asset(name + size),供更新进度采样换算总字节数。
+let upstreamFallbackVersion: string | null = null;
 let cachedDriverReleaseAssets: CuaDriverReleaseAsset[] = [];
 // 上次检查(成功或失败)完成时刻,自动检查节流用。
 let driverUpdateCheckLastFetchAt = 0;
 
 /** 测试隔离用:清空更新检查缓存与 in-flight 状态。 */
 function resetComputerDriverUpdateStateForTests(): void {
+  upstreamFallbackVersion = null;
   cachedDriverUpdateCheck = null;
   driverUpdateCheckInFlight = null;
   driverUpdateInstallInFlight = null;
@@ -3218,7 +3388,7 @@ async function fetchDriverUpdateCheck(
   }
 
   try {
-    const latestVersion = await fetchPublishedCuaDriverVersion(fetchImpl);
+    const { version: latestVersion, upstream } = await fetchPublishedCuaDriverVersion(fetchImpl);
     if (compareSemver(currentVersion, latestVersion) >= 0) {
       cachedDriverReleaseAssets = [];
       return done({ currentVersion, latestVersion, updateAvailable: false });
@@ -3230,7 +3400,7 @@ async function fetchDriverUpdateCheck(
       return done({ currentVersion, latestVersion: null, updateAvailable: false });
     }
 
-    const asset = await probeCuaDriverReleaseAsset(latestVersion, fetchImpl);
+    const asset = await probeCuaDriverReleaseAsset(latestVersion, fetchImpl, upstream);
     // 上游已推进版本号但安装包还没传全(或当前平台没有包):本次不给入口,
     // 下一次检查会重试。latestVersion 保持 null,由 commit 决定旧入口留不留。
     if (!asset) {
@@ -3245,6 +3415,7 @@ async function fetchDriverUpdateCheck(
       return done({ currentVersion, latestVersion: null, updateAvailable: false });
     }
 
+    upstreamFallbackVersion = upstream ? latestVersion : null;
     cachedDriverReleaseAssets = asset.size > 0 ? [asset] : [];
     return done({ currentVersion, latestVersion, updateAvailable: true });
   } catch (err) {
@@ -3516,6 +3687,7 @@ async function updateComputerDriver(
       }
       try {
         const result = await installComputerDriver((pid) => {
+          stopSampler();
           if (report) stopSampler = startInstallProgressSampler(pid, report);
         }, targetVersion);
         const installedVersion = extractDriverSemver(result.status.version);

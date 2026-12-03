@@ -26,6 +26,11 @@ let runPageTool:
 function setPluginPageToolRunner(runner: NonNullable<typeof runPageTool>): void {
   runPageTool = runner;
 }
+/** Same executor as plugin pages; answer components pass an already authorized grant. */
+async function runPluginSurfaceTool(grant: PluginPageCall, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult> {
+  if (!runPageTool) throw new Error('MCP_APP_HOST_NOT_READY');
+  return runPageTool(grant, args, signal);
+}
 /** Cold-path projection rebuilt by the existing plugin lifecycle, never per message. */
 const hostEntries = new Map<string, { ghost: InstalledGhost; host: GhostHostUi; config: AppServerConfig; owner: string; fingerprint: string }>();
 function readPluginHostUi(instance: string) { return hostEntries.get(instance); }
@@ -127,5 +132,5 @@ function refreshPluginApps(
   replacePluginAppServers(configs);
 }
 
-return { setPluginPageToolRunner, refreshPluginApps, readPluginHostUi, listPluginHostUi };
+return { setPluginPageToolRunner, runPluginSurfaceTool, refreshPluginApps, readPluginHostUi, listPluginHostUi };
 }

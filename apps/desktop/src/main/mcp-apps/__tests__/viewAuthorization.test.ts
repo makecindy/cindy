@@ -44,15 +44,38 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
   if (!declared) await expect(host.open('renderer:1', 'task', 'card', {})).rejects.toThrow('MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED');
   else {
     const document = await host.open('renderer:1', 'task', 'card', {});
+    const dispatch = (message: JSONRPCMessage) => host.dispatch('renderer:1', 'task', document.viewId, message);
+    await dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {
+      protocolVersion: '2026-01-26', appInfo: { name: 'Fixture', version: '1' }, appCapabilities: {},
+    } });
+    await vi.waitFor(async () => {
+      const events = await host.poll('renderer:1', 'task', document.viewId, 0);
+      expect(events.map(event => event.message)).toContainEqual(expect.objectContaining({ id: 1, result: expect.anything() }));
+    }, { interval: 1 });
+    await dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    // Session shutdown waits for the revoke already started by the registry.
+    // Hold one initialized document's acknowledgement past the connection exit.
+    const released = deferred<void>();
+    const teardown = vi.spyOn(AppBridge.prototype, 'teardownResource').mockImplementation(async () => {
+      await released.promise;
+      return {};
+    });
     const exited = deferred<void>();
     const originalClose = connection.close.bind(connection);
-    vi.spyOn(connection, 'close').mockImplementation(async () => { await exited.promise; await originalClose(); });
+    const close = vi.spyOn(connection, 'close').mockImplementation(async () => { await exited.promise; await originalClose(); });
     const disabled = host.revokePluginServers(new Set([config.id]));
-    let uninstalled = false;
-    const uninstalling = host.revokePluginConnections('fixture').then(() => { uninstalled = true; });
-    await Promise.resolve(); expect(uninstalled).toBe(false);
-    exited.resolve(); await Promise.all([disabled, uninstalling]);
-    expect(uninstalled).toBe(true);
+    const waiting = host.revokePluginConnections('fixture');
+    exited.resolve();
+    await close.mock.results[0].value;
+    let stopped = false;
+    const afterExit = host.revokePluginConnections('fixture').then(() => { stopped = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const stoppedBeforeTeardown = stopped;
+    released.resolve();
+    await Promise.all([disabled, waiting, afterExit]);
+    expect(teardown).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(stoppedBeforeTeardown).toBe(false);
     expect(disposeDocument).toHaveBeenCalledExactlyOnceWith(document.viewId, 'MCP_PLUGIN_UNAVAILABLE');
     await expect(host.poll('renderer:1', 'task', document.viewId, 0)).rejects.toThrow();
     expect(connection.isClosed).toBe(true);
@@ -733,6 +756,26 @@ describe('MCP App upstream result authorization', () => {
     expect(link).toEqual({ id: expect.any(String), url: 'https://example.invalid/' });
     return { op: 'open-link', url: link!.url, linkId: link!.id };
   }
+
+  // MCP Apps compatibility, unit: a legacy viewer or custom MCP can still
+  // receive RPC failures, but cannot receive an internal navigation event.
+  it.each([
+    { plugin: true, supported: false },
+    { plugin: false, supported: true },
+  ])('rejects an ungranted internal link ($plugin / $supported) without stalling HTTP', async ({ plugin, supported }) => {
+    const f = await fixture('device:phone', plugin);
+    const url = 'cindy://session/target';
+    if (supported) f.host.allowCindyLinks('device:phone', 'task', f.viewId, () => url);
+    await f.dispatch({ jsonrpc: '2.0', id: 5, method: 'ui/open-link', params: { url } });
+    await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+      id: 5, error: expect.objectContaining({ message: 'MCP_APP_INVALID_LINK' }),
+    })), { interval: 1 });
+    expect((await f.poll(0)).some(event => event.openLink)).toBe(false);
+    const web = await returnedLink(f);
+    expect(web.url).toBe('https://example.invalid/');
+    await f.host.authorizeLink('device:phone', 'task', f.viewId, web.linkId);
+    f.host.linkResult('device:phone', 'task', f.viewId, web.linkId, true);
+  });
 
   it.each(['card', 'owner', 'server', 'config'] as const)(
     'rejects remote link authorization after %s revocation following a returned poll',

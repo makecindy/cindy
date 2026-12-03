@@ -67,6 +67,16 @@ describe('opening a task on a plugin engine', () => {
     expect(admitPluginEngineSession(body({ model: ' deepseek-v4 ' }), [harness(availability)]).model).toBe(' deepseek-v4 ');
   });
 
+  // Unit: the actual task admission must use the saved default and keep explicit task choices.
+  it('uses the saved offered level when a task does not choose a level', () => {
+    const available = [harness({ state: 'available' })];
+    const config = () => ({ modelEfforts: { 'deepseek-v4': 'low' as const, 'no-levels': 'max' as const } });
+    const admit = (model: string, effort: string) => admitWith(body({ model, effort }), available, () => models, config).effort;
+    expect(admit('deepseek-v4', '')).toBe('low');
+    expect(admit('deepseek-v4', 'max')).toBe('max');
+    expect(admit('no-levels', '')).toBe('');
+  });
+
   // 2026-11-19 用户要求插件引擎可选思考深度：只保留该模型列出的档位，其余交给引擎自己的默认。
   it('keeps a reasoning level only when the engine lists it for the chosen model', () => {
     const available = [harness({ state: 'available' })];
@@ -130,6 +140,15 @@ describe('opening a task on a plugin engine', () => {
       fastMode: false,
     });
     expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
+  });
+
+  // 测试价值(2026-11-27)：本机在设置页停用自己另一台电脑的插件引擎后，新建任务准入必须拒绝该远端来源，但不影响
+  // 跨账号收到的分享(share:*)。生产入口：admitPluginEngineSession。最小失败输入：同账号设备停用回调返回 true。tier: unit。
+  it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
+    const disabled = (deviceId: string, providerId: string) =>
+      deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';
+    expect(() => admitWith(body({ agentDeviceId: 'mac-mini' }), [], () => models, undefined, disabled)).toThrow('停用');
+    expect(admitWith(body({ agentDeviceId: 'share:6f1c' }), [], () => models, undefined, () => true).agentDeviceId).toBe('share:6f1c');
   });
 });
 

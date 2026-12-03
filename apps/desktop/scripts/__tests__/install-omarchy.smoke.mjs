@@ -30,6 +30,8 @@ test('Arch / Omarchy bootstrap with verified native packages', { skip: process.p
   writeTool('pgrep', 'exit "${TEST_RUNNING_STATUS:-1}"');
   writeTool('pacman', 'case "$1" in -T) exit "${TEST_RUNTIME_STATUS:-0}" ;; -Qo) exit "${TEST_PACMAN_STATUS:-1}" ;; *) exit 90 ;; esac');
   writeTool('dpkg-query', 'exit "${TEST_DPKG_STATUS:-1}"');
+  // Registration now requires the MIME database tool; keep the smoke independent of host shared-mime-info.
+  writeTool('update-mime-database', 'exit 0');
   writeTool('xdg-mime', `printf '%s\\n' "$*" >> "$TEST_HOME/mime.log"; exit "\${TEST_MIME_STATUS:-0}"`);
   writeTool('curl', `
 output=''

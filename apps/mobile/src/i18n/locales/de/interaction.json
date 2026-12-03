@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Installieren",
+    "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
     "mcpComplete": "Fertig",
     "mcpCancel": "Abbrechen",
     "mode": {
@@ -89,7 +90,7 @@
     "submitAnswerAccessibility": "Antwort senden",
     "next": "Weiter",
     "answerRequired": "Wähle eine Antwort aus oder gib eine ein, um fortzufahren.",
-    "submit": "Absenden",
+    "submit": "Antwort senden",
     "sendAndContinue": "Senden und fortfahren",
     "closeAnswer": "Schließen",
     "planReviewTitle": "Claudes Plan prüfen",
@@ -119,7 +120,22 @@
       "tooShort": "Gib mindestens {{count}} Zeichen ein.",
       "tooLong": "Gib höchstens {{count}} Zeichen ein."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Übersprungen",
+    "answeredByCollaborator": "Von einem anderen Mitglied beantwortet",
+    "answeredByCollaboratorNamed": "Beantwortet von {{name}}",
+    "partiallyAnswered": "Teilweise beantwortet ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Nachträglich beantworten",
+    "cancelFollowUp": "Abbrechen",
+    "sendFollowUp": "Antwort senden",
+    "followUpDisclaimer": "Diese Frage ist abgelaufen. Deine Antwort wird zusammen mit der ursprünglichen Frage als neue Nachricht gesendet, damit der Agent prüfen kann, ob sie noch gilt.",
+    "answeredByOwner": "Vom Eigentümer beantwortet",
+    "closeAllAsync": "Alle schließen",
+    "jumpToSourceImages": "Zugehörige Bilder anzeigen",
+    "jumpToSourceContext": "Zur ursprünglichen Frage springen",
+    "followedUpBelow": "Unten nachträglich beantwortet",
+    "followUpSending": "Antwort wird gesendet…",
+    "addFollowUp": "Weiter ergänzen"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Eine Einstellung auf deinem Computer eingeben"
   },
   "inputHandoff": {
+    "refreshVerification": "QR-Code aktualisieren",
     "originWarning": {
       "insecure": "Diese Seite verwendet keine sichere Verbindung. Deine Eingaben könnten von anderen mitgelesen werden.",
       "ip-address": "Diese Seite verwendet eine IP-Adresse statt einer Domain. Prüfe, ob es die erwartete Website ist.",
@@ -296,7 +313,7 @@
       "expired": "Eingabeübergabe wegen zu langer Wartezeit beendet."
     },
     "failure": {
-      "permission": "Cindy kann die Oberfläche auf diesem Mac nicht lesen. Prüfe die Steuerungsberechtigung für die laufende Cindy-App. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
+      "permission": "Cindy kann die Oberfläche auf diesem Mac nicht lesen. Prüfe die Steuerungsberechtigung für die laufende Cindy-App. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“. Darf Cindy nur ausgewählte Apps steuern, füge auch diese App hinzu.",
       "target_gone": "Das Zielfenster wurde geschlossen.",
       "unreadable": "Dieser Bildschirm kann nicht gelesen werden. Du kannst den Schritt auf dem Host-Computer abschließen und dann an den Agent zurückgeben.",
       "action_failed": "Diese Aktion hatte keine Wirkung. Prüfe den Bildschirm und versuche es erneut.",

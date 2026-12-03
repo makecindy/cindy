@@ -1,6 +1,6 @@
 import {
-  PLUGIN_REFERENCE_MATERIAL_CLOSE,
-  PLUGIN_REFERENCE_MATERIAL_OPEN,
+  PLUGIN_CONTEXT_CLOSE,
+  PLUGIN_CONTEXT_OPEN,
 } from '@cindy/maker-shared/message-source';
 
 /**
@@ -10,7 +10,7 @@ import {
  */
 export { splitPluginMessage } from '@cindy/maker-shared/message-source';
 
-/** Plugin context remains ordinary, untrusted user-message material. */
+/** Plugin context accompanies a plugin-dispatched message; host permission gates govern execution. */
 export const PLUGIN_MESSAGE_CONTEXT_MAX_CHARS = 32768;
 
 export function validPluginMessageContext(text: string, context: unknown): context is string | undefined {
@@ -21,7 +21,7 @@ export function validPluginMessageContext(text: string, context: unknown): conte
 
 export function pluginMessageText(text: string, context?: string): string {
   if (!context) return text;
-  return `${text}\n\n${PLUGIN_REFERENCE_MATERIAL_OPEN}\n${context}\n${PLUGIN_REFERENCE_MATERIAL_CLOSE}`;
+  return `${text}\n\n${PLUGIN_CONTEXT_OPEN}\n${context}\n${PLUGIN_CONTEXT_CLOSE}`;
 }
 
 /** Reuse long-text atoms: one canonical body, plus display-only range metadata. */

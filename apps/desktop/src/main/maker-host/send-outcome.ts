@@ -40,6 +40,12 @@ export type HostSendOutcome = {
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
   startupAdmission?: 'subscription-account-limited';
+  /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
+  startupReplayScope?: 'full-bootstrap' | 'none';
+  /** Main-only reconciled remote agentDeviceId for a failed non-SSH startup (replaces parallel session->device maps). */
+  remoteAgentDeviceId?: string;
+  /** Local Codex admission stopped before dispatch. Shared account snapshot expiry. */
+  accountReadRetryAt?: number;
 };
 
 export type DesktopSessionDispatchSuccess = {
@@ -87,14 +93,17 @@ export interface SanitizedSendOutcomeError {
 export function createHostSendFailure(
   code: HostSendFailureCode,
   message: string,
-  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission'>,
+  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'startupReplayScope' | 'remoteAgentDeviceId' | 'accountReadRetryAt'>,
 ): HostSendOutcome {
   return {
     kind: 'host-send',
     accepted: false,
     code,
     message,
+    ...(extra?.accountReadRetryAt !== undefined ? { accountReadRetryAt: extra.accountReadRetryAt } : {}),
     ...(extra?.startupAdmission ? { startupAdmission: extra.startupAdmission } : {}),
+    ...(extra?.startupReplayScope ? { startupReplayScope: extra.startupReplayScope } : {}),
+    ...(extra?.remoteAgentDeviceId ? { remoteAgentDeviceId: extra.remoteAgentDeviceId } : {}),
     ...(extra?.busySessionIds ? { busySessionIds: [...extra.busySessionIds] } : {}),
   };
 }
