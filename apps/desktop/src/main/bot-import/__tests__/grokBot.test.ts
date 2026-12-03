@@ -28,6 +28,9 @@ afterEach(async () => {
   }
 });
 
+// Deliberately non-issued tokens for exercising the importer’s text redaction.
+const syntheticToken = (label: string) => `sk-${'fixture-'.repeat(3)}${label}`;
+
 describe('Grok Bot export parser, discovery and AI review draft', () => {
   // Unit, PR #14873: first-class connector data is private; a URL quoted
   // inside freeform memory is not and must receive the resource checks.
@@ -137,7 +140,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
 
     const safeBytes = encode('api_key=<placeholder>\n');
     zip.file('report/config.ini', safeBytes);
-    zip.file('report/notes.txt', encode('Note: sk-fixture0123456789'));
+    zip.file('report/notes.txt', encode(`Note: ${syntheticToken('attachment')}`));
     const [bot] = await parse();
     expect(bot?.skills[0]?.files.find(file => file.name === 'config.ini')?.bytes).toEqual(safeBytes);
     expect(bot?.skills[0]?.files.find(file => file.name === 'notes.txt')?.bytes).toEqual(encode('Note: [redacted]'));
@@ -159,6 +162,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
 
   it('parses fenced JSON with smart quotes and keeps memories/automations unselected by default for AI review', async () => {
     // Production entry: parseGrokBotExportFromText + inspectGrokBotSource + renderGrokBotReviewMarkdown.
+    const memoryToken = syntheticToken('memory');
     const reply = [
       'Here is your export:',
       '```json',
@@ -172,7 +176,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
       '      “instructions”: “Summarize weekly competitor launches concisely.”,',
       '      “memories”: [',
       '        { “content”: “Track Acme and Globex pricing changes.”, “topic”: “competitors”, “depends_on_grok_bot”: false },',
-      '        “Check cloud folder /workspace/reports every Friday. Token leak sk-proj-1234567890abcdef1234567890”,',
+      `        “Check cloud folder /workspace/reports every Friday. Token leak ${memoryToken}”,`,
       '      ],',
       '      “user_facts”: [“User prefers Chinese summaries.”],',
       '      “skills”: [',
@@ -228,7 +232,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
 
     // Inline secret-shaped tokens are redacted from both items and review draft.
     const serialized = JSON.stringify(snapshot);
-    expect(serialized).not.toContain('sk-proj-1234567890abcdef1234567890');
+    expect(serialized).not.toContain(memoryToken);
     expect(serialized).toContain('[redacted]');
 
     const saved = new Set(snapshot.items.filter(item => item.view.selected).map(item => item.view.id));
