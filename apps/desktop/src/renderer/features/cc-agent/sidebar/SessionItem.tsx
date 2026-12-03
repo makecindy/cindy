@@ -272,7 +272,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 export interface SessionItemProps {
   inboxMode?: boolean;
   inboxRemoteRank?: number;
-  /** 收件箱模式下的置顶区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
+  /** 收件箱模式下的置顶区与进行中分区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
   hideInboxActions?: boolean;
   /** Shared guests retain navigation and the leave-sharing menu, without owner actions or selection. */
   navigationOnly?: boolean;
@@ -1412,6 +1412,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           </DropdownMenuTrigger>
           <SessionTaskMenu key={`${session.deviceLinkDeviceId ?? ''}:${session.id}`}
             snoozeAction={inboxMode && !hideInboxActions && !navigationOnly ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
+            allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
             onRename={handleRenameSelect} onPin={handlePinSelect}

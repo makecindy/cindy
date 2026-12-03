@@ -343,7 +343,9 @@ describe('host model group strategies', () => {
     expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
     expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
     expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('secondaryFallback')).toBe('models.modelGroups.why.secondaryFallback');
     expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
+    expect(reason('tierFallback')).toBe('models.modelGroups.why.tierFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {

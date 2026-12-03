@@ -22,6 +22,7 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/ma
 import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
+import { applyQueueHold } from '../queueHoldHandler.js';
 import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_ORIGIN, hasTelegramQuestionRoute } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
@@ -2018,6 +2019,13 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
         return { stopOutcome: 'requested' as const, queuePaused: false };
       },
       getWorkerQueuePaused: () => h.coordinator.isQueuePaused(sid),
+      getWorkerQueueHeld: () => h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true),
+      holdQueuedMessage: (sessionId, clientId) => {
+        h.coordinator.hold(sessionId, clientId);
+      },
+      releaseQueueHold: (sessionId) => {
+        h.coordinator.releaseHold(sessionId);
+      },
       sendAutoBridgeToLead: vi.fn(async () => ({ accepted: true })),
       getSessionQueueSnapshot: async () => ({
         pendingQueue: h.coordinator.getQueueControlSnapshot(sid).pendingQueue,
@@ -7269,14 +7277,15 @@ describe('AgentInputCoordinator send transaction', () => {
     const sid = 'send-rollback';
     const first = makeItem('q-1', 'first');
 
-    h.sendToAgent.mockRejectedValueOnce(new Error('ipc down'));
+    const cleanupError = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+    h.sendToAgent.mockRejectedValueOnce(new Error(cleanupError));
 
     h.coordinator.enqueue(sid, first);
     await flush();
 
     let projection = latestProjection(h.projections);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
-    expect(projection.error).toBe('ipc down');
+    expect(projection.error).toBe(cleanupError);
     expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1' });
     expect(projection.errorRetryText).toBe('first');
     expect(mocks.createMessage).not.toHaveBeenCalled();
@@ -10374,6 +10383,7 @@ describe('AgentInputCoordinator steer transaction', () => {
       }),
       getQueueSnapshot: vi.fn(), replaceQueuedMessage: vi.fn(), removeQueuedMessage: vi.fn(),
       steerStoredQueuedMessage: vi.fn(), moveQueuedMessage: vi.fn(),
+      holdQueuedMessage: vi.fn(), releaseQueueHold: vi.fn(),
       createId: () => `unexpected-random-ID-${++allocatedIds}`,
     });
     const input = { callerSessionId: 'caller', targetSessionId: sid, message: 'urgent', queuedMessageId: 'stable-ID' };
@@ -10448,6 +10458,7 @@ describe('AgentInputCoordinator steer transaction', () => {
       }),
       getQueueSnapshot: vi.fn(), replaceQueuedMessage: vi.fn(), removeQueuedMessage: vi.fn(),
       steerStoredQueuedMessage: vi.fn(), moveQueuedMessage: vi.fn(),
+      holdQueuedMessage: vi.fn(), releaseQueueHold: vi.fn(),
       createId: () => `unexpected-random-ID-${++allocatedIds}`,
     });
     const input = { callerSessionId: 'caller', targetSessionId: sid, message: 'urgent', queuedMessageId: 'stable-ID' };
@@ -19378,7 +19389,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
   // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
   // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
   // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
-  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
+  it.each(['overload-resumable', 'script-overload', 'originless-overload', 'bot-direct-overload', 'provider-group-switch', 'non-resumable', 'originless-non-resumable'] as const)(
     'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
     async scenario => {
       const sid = `direct-send-${scenario}`;
@@ -19392,16 +19403,28 @@ describe('usage-limit wait (ordinary tasks)', () => {
       h.setResumableTurnErrorCandidate(signals =>
         resumable && signals.reason === 'upstream-overload');
       if (resumable) h.setResumableTurnErrorTakeover(INFO);
-      const item = makeItem('mail-direct', 'follow up PR #14052', {
-        ...(scenario.startsWith('originless-') ? {} : {
-          origin: scenario === 'script-overload'
-            ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
-            : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
-        }),
-        autoReviewUserText: { kind: 'agent-request' },
-      });
-      h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
-        { permissionMode: 'auto', planMode: false });
+      const item = makeItem(
+        scenario === 'bot-direct-overload' ? 'chat-direct:bot-1' : 'mail-direct',
+        'follow up PR #14052',
+        scenario === 'bot-direct-overload'
+          ? {}
+          : {
+              ...(scenario.startsWith('originless-') ? {} : {
+                origin: scenario === 'script-overload'
+                  ? { kind: 'scheduler', scheduleId: 'script', scheduleName: 'PR review' }
+                  : { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+              }),
+              autoReviewUserText: { kind: 'agent-request' },
+            },
+      );
+      h.coordinator.rememberDirectSessionInput(
+        runtime,
+        2,
+        item,
+        h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false },
+        scenario === 'bot-direct-overload' ? { allowTrustedHostDirect: true } : undefined,
+      );
       h.setRunning(false);
       const signals = nonResumable
         ? { sdkError: 'invalid_request', errorStatus: 400 }
@@ -19614,6 +19637,51 @@ describe('usage-limit wait (ordinary tasks)', () => {
       expect(h.sendToAgent.mock.calls[1][3].persistUserMessage).toMatchObject({ autoResume: true, autoResumeInfo: info });
       expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.autoResumeInfo?.error).toBe(action === 'other-error' ? 'supplier restarted' : undefined);
     }
+  });
+
+  // Unit regression (smart-routing + remote restart): remote_agent_restarted must first
+  // yield to provider-group same-computer reconnect; only after reconnect declines does
+  // resumeAfterProviderGroupDeclined hand off to smart-routing (onResumableTurnError).
+  it.each(['interactive', 'scheduled', 'scheduled-before-persist'] as const)('reconnects before smart routing on remote_agent_restarted (%s)', async input => {
+    const takeover = {
+      reason: 'remote_agent_restarted',
+      attempt: 1,
+      maxAttempts: 5,
+      sessionTotal: 1,
+      attemptToken: 1,
+      episodeAttempt: 1,
+      maxEpisodeAttempts: 5,
+    };
+    const h = createHarness({
+      providerGroupSwitchCandidate: () => 'unavailable',
+    });
+    h.onResumableTurnError.mockReturnValue(takeover);
+    const origin = { kind: 'scheduler', scheduleId: 'sch', scheduleName: 'Check', runId: 'run' } as const;
+    const persisted = input === 'scheduled-before-persist' ? deferred<Record<string, never>>() : null;
+    if (persisted) mocks.createMessage.mockImplementationOnce(() => persisted.promise);
+    const sid = 'restart-smart-routing';
+    h.coordinator.enqueue(sid, makeItem('original', 'continue task', input === 'interactive' ? {} : { origin }));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'supplier restarted', { reason: 'remote_agent_restarted' });
+    persisted?.resolve({});
+    if (persisted) await flush();
+    const candidate = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
+    h.coordinator.onTurnEvent(sid, 'done');
+    expect(h.onResumableTurnError).not.toHaveBeenCalled();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+    if (input !== 'interactive') expect(h.coordinator.scheduledQuotaOrigin(sid)).toEqual(origin);
+    const adopted = vi.fn();
+    expect(
+      h.coordinator.resumeAfterProviderGroupDeclined(
+        sid,
+        candidate,
+        { reason: 'remote_agent_restarted', message: 'supplier restarted' },
+        adopted,
+      ),
+    ).toBe(true);
+    expect(h.onResumableTurnError).toHaveBeenCalledOnce();
+    expect(adopted).toHaveBeenCalledWith(1);
   });
 
   const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
@@ -20755,6 +20823,585 @@ describe('provider group computer switch hold', () => {
     expect(eligibleAtSend).toEqual(expectedEligibility);
     h.coordinator.onSessionClosed(sid);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AgentInputCoordinator.retryLastError / ownsCompanionProviderGroupInput +
+  //   createAutomaticContinueEligibility + createProviderGroupService + runSessionExecutionAction；
+  //   验证伙伴会话(source='bot')中跨任务转发输入(origin.kind='session' + 非字符串 autoReviewUserText)
+  //   撞 usage-limit 后，无人操作仍拒绝换机；主人手动点重试保留原 origin/autoReviewUserText 与
+  //   directSessionRecovery 边界，并在 before-send 与 failure(共享组 guestFailover / 自有组 / 多跳)
+  //   触发换机；新到达的无人跨任务输入、非主人重试与 stop/clearError/模型保存均不继承。
+  // - Bug／规则依据：docs/product-rules/provider-groups.md §6.1「伙伴主聊天与话题的故障换机」及现场反馈。
+  // - 现有覆盖缺口：相邻 `companion group recovery: another task` 仅覆盖无人跨任务输入被拒绝，
+  //   未覆盖手动重试（active-turn 零产出/有产出、directSessionRecovery、queue-head、多跳与失效边界）。
+  // - 最小失败输入：source='bot' 活动伙伴收到 origin.kind='session' + autoReviewUserText={ kind: 'agent-request' }
+  //   撞限额失败后调用 retryLastError(sid)，再进入 before-send 或再次撞限额。
+  // - tier：unit（内存 fake + 真实协调器/资格/供应商组服务）。
+  it.each([
+    { name: 'shared group zero output', mode: 'shared' as const, progress: false },
+    { name: 'shared group with progress', mode: 'shared' as const, progress: true },
+    { name: 'shared group direct session input', mode: 'direct' as const, progress: false },
+    { name: 'own group before-send and multi-hop failover', mode: 'own' as const, progress: false },
+    { name: 'queue-head manual retry', mode: 'queue-head' as const, progress: false },
+  ])('companion manual retry enables provider-group failover on forwarded input: $name', async ({ mode, progress }) => {
+    const sid = `companion-manual-retry-${mode}-${progress ? 'progress' : 'zero'}`;
+    const limitMessage = 'You’ve hit your usage limit';
+    const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender-task', displayText: 'check remote report' };
+    const forwardedReviewText = { kind: 'agent-request' as const, request: { userText: null } };
+    let group!: ReturnType<typeof createProviderGroupService>;
+    let now = 1;
+    let offerToken = 'offer-1';
+    const guestSwitch = createProviderGroupGuestSwitch(() => now);
+    const ownGroup = mode === 'own' || mode === 'queue-head';
+    const members: ProviderGroupConfig['members'] = ['a', 'b', 'c'].map(device => ({
+      key: `device:${device}:openai`, kind: 'device', agentDeviceId: device, providerId: 'openai',
+      limit: 4, weight: 1, paused: false,
+    }));
+    const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members };
+    let binding = { providerId: 'openai', memberKey: members[0]!.key, at: now };
+    let activeDeviceId = ownGroup ? 'a' : 'share:group';
+    const h = createHarness({
+      providerGroupSwitchCandidate: (id, signals) =>
+        group.mayHandleTurnError(id, signals) ? providerGroupSwitchCause(signals, 'run') : null,
+    });
+    h.onResumableTurnError.mockReturnValue(null);
+    h.setHasAssistantProgressAfter(async () => progress);
+    const originalSend = h.sendToAgent.getMockImplementation()!;
+    const vendorSend = vi.fn(originalSend);
+    const beforeSendEligibility: boolean[] = [];
+    const ownerAuthoredAtSend: boolean[] = [];
+    const ownerContinuationAtSend: boolean[] = [];
+    let failFirstQueueHead = mode === 'queue-head';
+    h.sendToAgent.mockImplementation(async (id, message, createOpts, sendOpts) => {
+      const clientId = sendOpts.persistUserMessage?.clientId;
+      beforeSendEligibility.push(h.coordinator.ownsCompanionProviderGroupInput(id, { kind: 'before-send', clientId }));
+      ownerAuthoredAtSend.push(h.coordinator.isActiveInputOwnerAuthored(id));
+      ownerContinuationAtSend.push(h.coordinator.isActiveInputOwnerContinuation(id));
+      if (ownGroup) await group.beforeSend(id, { clientId });
+      if (failFirstQueueHead) {
+        failFirstQueueHead = false;
+        return hostSendFailure('SEND_FAILED', limitMessage);
+      }
+      return vendorSend(id, message, createOpts, sendOpts);
+    });
+    const eligibility = createAutomaticContinueEligibility({
+      ownerEpoch: () => 'owner',
+      isPaused: id => h.coordinator.isExecutionPaused(id),
+      readSession: async () => ({ source: 'bot', status: 'active', agentDeviceId: activeDeviceId }),
+      isShared: () => false,
+      goalOwnsRecovery: async () => false,
+      readCompanion: async () => ({ role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false }),
+      ownsCompanionInput: (id, context) => (context.kind === 'failure' || context.kind === 'before-send')
+        && h.coordinator.ownsCompanionProviderGroupInput(id, context),
+      ownsScheduledQuotaInput: (id, clientId) => !!h.coordinator.scheduledQuotaOrigin(id, clientId),
+    });
+    const switchAgentLocation = vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (id, next, opts) => {
+      if (!ownGroup) expect(guestSwitch.takeForOpen(id)).toBe(offerToken);
+      activeDeviceId = next.agentDeviceId ?? activeDeviceId;
+      h.coordinator.onSessionClosed(id, opts?.beforeSend ? { preserveInputBoundary: true } : undefined);
+      guestSwitch.release(id);
+    });
+    const directory: ProviderGroupServiceDeps['directory'] = {
+      resolveMembers: async () => members.map(member => ({
+        member, label: member.key, state: 'ok' as const,
+        view: {
+          id: 'openai', name: 'openai', source: 'builtin', auth: { method: 'oauth', native: 'codex' }, agents: ['codex'], connected: true,
+          models: { codex: [{ id: 'model', name: 'model', contextWindow: 200_000, efforts: [], defaultEffort: null }] },
+          routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } },
+        },
+      })),
+      listCandidates: async () => [], readDeviceCatalog: async () => [], probe: async () => 'ok',
+      memberLabel: member => member.key, invalidate: vi.fn(),
+    };
+    const router = createProviderGroupRouter({
+      directory, readGroup: () => config, listBindings: () => ({ [sid]: binding }), isTurnRunning: () => false, now: () => now,
+    });
+    const fallback = vi.fn();
+    group = createProviderGroupService({
+      router, directory, readGroup: () => config,
+      readBinding: () => ownGroup ? binding : null,
+      writeBinding: async (_id, next) => { if (next) binding = { ...next, at: now }; },
+      readResetAt: () => null,
+      isTurnRunning: () => false,
+      readSessionRow: async () => ({
+        agentKind: 'codex', model: 'model', providerId: 'openai', agentDeviceId: activeDeviceId, remoteHostId: null, sdkSessionId: null,
+      }),
+      isFailoverEligible: eligibility.providerGroup,
+      leaseRecovery: (id, token) => h.coordinator.leaseUsageLimitRecovery(id, token),
+      isLeaseCurrent: (id, lease) => h.coordinator.isUsageLimitRecoveryLeaseCurrent(id, lease),
+      rearmContinue: (id, lease, at) => h.coordinator.rearmUsageLimitWait(id, lease, at),
+      cancelContinue: (id, token) => h.coordinator.cancelUsageLimitWait(id, token),
+      continueSession: async (id, token, info) => {
+        expect(await eligibility.providerGroup(id, { kind: 'failure', token })).toBe(true);
+        return h.coordinator.continueAfterProviderGroupRecovery(id, token, info);
+      },
+      switchAgentLocation, guestSwitch, fallback, now: () => now, log: mocks.logger,
+    } satisfies Partial<ProviderGroupServiceDeps> as unknown as ProviderGroupServiceDeps);
+    h.onUiRetry.mockImplementation((id, _clientId, source) => {
+      if (source === 'manual') group.noteUserAction(id);
+    });
+    let handling: Promise<void> | undefined;
+    h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => {
+      const holdId = h.coordinator.getProviderGroupSwitchHoldId(id);
+      const release = () => h.coordinator.releaseProviderGroupSwitchHold(id, holdId ?? undefined);
+      handling = group.onTurnError(id, signals, token, { beforeFallback: release, resumed: release }).finally(release);
+    });
+
+    const initialItem = makeItem('forwarded-1', 'check remote report', {
+      origin: forwardedOrigin,
+      autoReviewUserText: forwardedReviewText,
+    });
+    if (mode === 'direct') {
+      const runtime = { instanceId: 'live-direct-bot' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      h.coordinator.rememberDirectSessionInput(runtime, 1, initialItem, h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false });
+      guestSwitch.offer(sid, offerToken);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage, undefined, { sessionInstanceId: 'live-direct-bot', sessionTurnGeneration: 1 });
+    } else {
+      h.coordinator.enqueue(sid, initialItem);
+      if (mode === 'queue-head') {
+        await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head'));
+      } else {
+        await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(1));
+        if (!ownGroup) guestSwitch.offer(sid, offerToken);
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      }
+    }
+    await flush();
+    await handling;
+    await flush();
+
+    // Unattended forwarded input must never auto-failover.
+    expect(switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).error).toContain(limitMessage);
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe(mode === 'queue-head' ? 'queue-head' : 'active-turn');
+    if (ownGroup) router.markCooling('openai', members[0]!.key, now + 60_000);
+
+    // Owner clicks manual Retry via real INPUT_RETRY_LAST_ERROR IPC handler: keeps original
+    // origin/autoReviewUserText/directSessionRecovery, does not promote owner-author boundaries,
+    // and enables companion group failover.
+    const sendsBeforeRetry = vendorSend.mock.calls.length;
+    await createInputRetryHarness(h.coordinator)(sid, {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: 'forwarded-1',
+    });
+    await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeRetry + 1));
+    await flush();
+    const retryCall = vendorSend.mock.calls.at(-1)!;
+    expect(retryCall[1]).toEqual({ type: 'user', content: progress ? CONTINUE_AFTER_ERROR_PROMPT : 'check remote report' });
+    expect(retryCall[3].persistUserMessage?.origin).toEqual(forwardedOrigin);
+    if (mode === 'direct') {
+      expect(retryCall[3].directSessionRecovery).toEqual({ permissionMode: 'auto', planMode: false });
+      expect(h.coordinator.isActiveInputAccountScoped(sid)).toBe(false);
+    }
+    expect(ownerAuthoredAtSend.every(v => v === false)).toBe(true);
+    expect(ownerContinuationAtSend.every(v => v === false)).toBe(true);
+    expect(beforeSendEligibility.at(-1)).toBe(true);
+
+    if (ownGroup) {
+      // before-send relocated away from cooling member `a` to `b` before dispatch.
+      expect(switchAgentLocation).toHaveBeenCalledTimes(1);
+      expect(binding.memberKey).toBe('device:b:openai');
+      expect(activeDeviceId).toBe('b');
+    }
+
+    // Now the retried turn hits usage-limit -> failure triggers failover (shared guestFailover or own group b -> c).
+    offerToken = 'offer-manual-retry';
+    if (!ownGroup) guestSwitch.offer(sid, offerToken);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+    await flush();
+    await handling;
+    await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeRetry + 2));
+    await flush();
+
+    expect(switchAgentLocation).toHaveBeenCalledTimes(ownGroup ? 2 : 1);
+    if (ownGroup) {
+      expect(binding.memberKey).toBe('device:c:openai');
+      expect(activeDeviceId).toBe('c');
+    }
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+    expect(beforeSendEligibility.at(-1)).toBe(true);
+    if (mode === 'direct') {
+      expect(vendorSend.mock.calls.at(-1)![3].directSessionRecovery).toEqual({ permissionMode: 'auto', planMode: false });
+    }
+
+    // Multi-hop: if the provider-group continuation derived from manual retry hits usage-limit again
+    // on the same turn, it still inherits companion failover ownership.
+    if (mode === 'shared' && !progress) {
+      offerToken = 'offer-hop-2';
+      guestSwitch.offer(sid, offerToken);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      await handling;
+      await flush();
+      expect(switchAgentLocation).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+    }
+
+    // Finish this turn, then verify a brand-new unattended forwarded input does NOT inherit eligibility.
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    const switchesBeforeNext = switchAgentLocation.mock.calls.length;
+    const sendsBeforeNext = vendorSend.mock.calls.length;
+    offerToken = 'offer-later-unattended';
+    if (!ownGroup) guestSwitch.offer(sid, offerToken);
+    h.coordinator.enqueue(sid, makeItem('forwarded-next', 'later unattended task', {
+      origin: forwardedOrigin,
+      autoReviewUserText: forwardedReviewText,
+    }));
+    await vi.waitFor(() => expect(vendorSend).toHaveBeenCalledTimes(sendsBeforeNext + 1));
+    await flush();
+    expect(beforeSendEligibility.at(-1)).toBe(false);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+    await flush();
+    await handling;
+    await flush();
+    expect(switchAgentLocation).toHaveBeenCalledTimes(switchesBeforeNext);
+    expect(h.coordinator.getProjection(sid).error).toBe(limitMessage);
+    h.coordinator.onSessionClosed(sid);
+  });
+
+  it.each([
+    'omitted ownerConfirmed',
+    'omitted IPC ownerConfirmed',
+    'missing confirmedRecoveryClientId on IPC retry',
+    'mismatched confirmedRecoveryClientId',
+    'session_control retry',
+    'shared-task caller',
+    'shared-task authored item',
+    'stop with keepQueue',
+    'clearError',
+    'clearError while retry active',
+    'model save',
+    'autoRetryLastError',
+    'new owner input while retry active',
+    'new owner input while retry queued',
+    'updateQueuedWorkingDir preserves failover eligibility',
+    'unattended queue traffic preserves confirmed retry',
+    'automated compact preserves confirmed retry',
+    'owner compact revokes confirmed retry',
+  ] as const)('companion manual-retry failover enforces boundary: %s', async scenario => {
+    const sid = `companion-manual-boundary-${scenario.replace(/\s+/g, '-')}`;
+    const forwardedOrigin = { kind: 'session' as const, senderSessionId: 'sender', displayText: 'forwarded' };
+    const forwardedReviewText = { kind: 'agent-request' as const, request: { userText: null } };
+    const limitMessage = 'You’ve hit your usage limit';
+    const h = createHarness();
+    h.onResumableTurnError.mockReturnValue(null);
+    h.setHasAssistantProgressAfter(async () => false);
+    const originalSend = h.sendToAgent.getMockImplementation()!;
+    const beforeSendEligible: boolean[] = [];
+    let failBeforePersist = scenario === 'stop with keepQueue' || scenario === 'clearError';
+    h.sendToAgent.mockImplementation(async (id, message, createOpts, sendOpts) => {
+      beforeSendEligible.push(h.coordinator.ownsCompanionProviderGroupInput(id, {
+        kind: 'before-send', clientId: sendOpts.persistUserMessage?.clientId,
+      }));
+      if (failBeforePersist) {
+        failBeforePersist = false;
+        return hostSendFailure('SEND_FAILED', limitMessage);
+      }
+      return originalSend(id, message, createOpts, sendOpts);
+    });
+
+    const item = makeItem('forwarded-boundary', 'forwarded', {
+      origin: forwardedOrigin,
+      autoReviewUserText: forwardedReviewText,
+      ...(scenario === 'shared-task authored item'
+        ? { sharedTaskAuthor: { sharedTaskId: 'st', sessionId: sid, memberId: 'm', accountId: 'guest', displayName: 'Guest' } }
+        : {}),
+    });
+    h.coordinator.enqueue(sid, item);
+    await flush();
+    if (scenario !== 'stop with keepQueue' && scenario !== 'clearError') {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+    }
+
+    if (scenario === 'omitted ownerConfirmed') {
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'omitted IPC ownerConfirmed') {
+      await createInputRetryHarness(h.coordinator)(sid, undefined);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'missing confirmedRecoveryClientId on IPC retry') {
+      await createInputRetryHarness(h.coordinator)(sid, { ownerConfirmed: true });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'mismatched confirmedRecoveryClientId') {
+      await createInputRetryHarness(h.coordinator)(sid, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'older-failed-item',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'session_control retry') {
+      await runSessionExecutionAction(
+        { targetSessionId: sid, action: 'retry', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} },
+      );
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'shared-task caller') {
+      const capture = {
+        author: { sharedTaskId: 'st', sessionId: sid, memberId: 'm', accountId: 'guest', displayName: 'Guest' },
+        isCurrent: () => true,
+        authorize: () => true,
+      } as unknown as NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['sharedTask'];
+      await runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'guest-device', channel: 'maker:input:retry-last-error', sharedTask: capture },
+        () => h.coordinator.retryLastError(sid, undefined, undefined, {
+          ownerConfirmed: true,
+          confirmedRecoveryClientId: 'forwarded-boundary',
+        }),
+      );
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'shared-task authored item') {
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'stop with keepQueue') {
+      // Manual retry queues the head; before dispatch completes, Stop(keepQueue, pauseQueue) revokes the mark.
+      h.setPendingInteraction(true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+      h.setPendingInteraction(false);
+      h.coordinator.resume(sid);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'clearError') {
+      failBeforePersist = true;
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('queue-head');
+      h.coordinator.clearError(sid);
+      h.coordinator.enqueue(sid, makeItem('ui-cont', CONTINUE_AFTER_ERROR_PROMPT, { originalSyntheticTrigger: 'continue' }));
+      await flush();
+      expect(beforeSendEligible).toEqual([false, true, false]);
+    } else if (scenario === 'clearError while retry active') {
+      // PR #14854 / r4773846460: clearError after a confirmed retry has already entered
+      // activeTurn must still revoke all in-flight failover markers immediately.
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.clearError(sid);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'model save') {
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      const lease = h.coordinator.leaseUsageLimitRecovery(sid, token)!;
+      const continueToken = h.coordinator.rearmUsageLimitWait(sid, lease, 100)!;
+      h.setPendingInteraction(true);
+      await h.coordinator.continueAfterProviderGroupRecovery(sid, continueToken, INFO);
+      await flush();
+      h.coordinator.cancelProviderGroupRecovery(sid);
+      h.setPendingInteraction(false);
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token: continueToken, lease })).toBe(false);
+    } else if (scenario === 'autoRetryLastError') {
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.setResumableTurnErrorTakeover(INFO);
+      h.onResumableTurnError.mockImplementationOnce(() => INFO);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'stream interrupted');
+      await flush();
+      await expect(h.coordinator.autoRetryLastError(sid, INFO.sessionTotal)).resolves.toBe('resumed');
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+    } else if (scenario === 'new owner input while retry active') {
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.enqueue(sid, makeItem('owner-newer-active', 'owner takes over'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'new owner input while retry queued') {
+      h.coordinator.setInteractionLock(sid, 'retry-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('owner-newer-queued', 'owner takes over while queued'));
+      h.coordinator.setInteractionLock(sid, 'retry-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    } else if (scenario === 'updateQueuedWorkingDir preserves failover eligibility') {
+      h.coordinator.setInteractionLock(sid, 'worktree-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      h.coordinator.updateQueuedWorkingDir(sid, '/rebased/worktree');
+      h.coordinator.setInteractionLock(sid, 'worktree-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'unattended queue traffic preserves confirmed retry') {
+      h.coordinator.setInteractionLock(sid, 'traffic-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      // Unattended cross-task, Orca, and plugin traffic arriving while queued or active
+      // must NOT strip failover eligibility from the already owner-confirmed retry.
+      h.coordinator.enqueue(sid, makeItem('forwarded-later', 'later cross-task', {
+        origin: forwardedOrigin,
+        autoReviewUserText: forwardedReviewText,
+      }));
+      h.coordinator.enqueue(sid, makeItem('plugin-task:later', 'plugin ping', {
+        sourcePlugin: { pluginId: 'demo-plugin', name: 'Demo' },
+      }));
+      h.coordinator.setInteractionLock(sid, 'traffic-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      h.coordinator.enqueue(sid, makeItem('orca-later', 'orca report', {
+        origin: { kind: 'orca', senderLabel: 'worker', displayText: 'orca' },
+      }));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'automated compact preserves confirmed retry') {
+      // PR #14854 / r4773000082: automated session_control compact (ownerConfirmed=false)
+      // must NOT strip failover eligibility from an owner-confirmed retry while queued or active.
+      h.coordinator.setInteractionLock(sid, 'compact-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      await h.coordinator.compact(sid, makeItem('compact-auto-queued', '').createOpts, { ownerConfirmed: false });
+      h.coordinator.setInteractionLock(sid, 'compact-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(true);
+      await h.coordinator.compact(sid, makeItem('compact-auto-active', '').createOpts, { ownerConfirmed: false });
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(true);
+    } else if (scenario === 'owner compact revokes confirmed retry') {
+      // Interactive /compact (ownerConfirmed=true) is an explicit owner takeover and revokes
+      // failover eligibility from an already confirmed retry.
+      h.coordinator.setInteractionLock(sid, 'compact-lock', true);
+      await h.coordinator.retryLastError(sid, undefined, undefined, {
+        ownerConfirmed: true,
+        confirmedRecoveryClientId: 'forwarded-boundary',
+      });
+      await flush();
+      await h.coordinator.compact(sid, makeItem('compact-owner-queued', '').createOpts, { ownerConfirmed: true });
+      h.coordinator.setInteractionLock(sid, 'compact-lock', false);
+      await flush();
+      expect(beforeSendEligible.at(-1)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', limitMessage);
+      await flush();
+      const token = h.onUsageLimitedTurnError.mock.calls.at(-1)![3];
+      expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token })).toBe(false);
+    }
+    h.coordinator.onSessionClosed(sid);
+  });
   const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
   const MESSAGE = "You've hit your session limit";
   const INFO = {
@@ -20972,7 +21619,7 @@ describe('provider group computer switch hold', () => {
     let handling: Promise<void> | undefined;
     h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => {
       handling = group.onTurnError(id, signals, token, {
-        notHandled: () => h.coordinator.resumeAfterProviderGroupDeclined(id, token, signals, adopted),
+        notHandled: fallbackToken => h.coordinator.resumeAfterProviderGroupDeclined(id, fallbackToken, signals, adopted),
       });
     });
     h.coordinator.enqueue(sid, makeItem('capacity', 'finish the task'));
@@ -21323,5 +21970,594 @@ describe('remote-exec background wakeup lifecycle in coordinator', () => {
     const afterStopMixed = latestProjection(h.projections);
     expect(afterStopMixed.pendingQueue.map((item) => item.clientId)).toEqual(['user-keep']);
     expect(afterStopMixed.queuePaused).toBe(true);
+  });
+});
+
+// 停点(held): 队列里至多一条被挂起的消息, 它和它之后的条目都不自动派发。
+describe('queue message hold (stop point)', () => {
+  const heldIds = (h: ReturnType<typeof createHarness>, sid: string) =>
+    h.coordinator
+      .getProjection(sid)
+      .pendingQueue.filter((item) => item.held === true)
+      .map((item) => item.clientId);
+  const queuedIds = (h: ReturnType<typeof createHarness>, sid: string) =>
+    h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId);
+
+  /** 当前轮在跑: 入队的消息都留在队列里,没有被派发过。 */
+  async function withQueued(ids: readonly string[]) {
+    const h = createHarness();
+    const sid = `hold-${ids.join('-')}`;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ids) h.coordinator.enqueue(sid, makeItem(id, `message ${id}`));
+    await flush();
+    expect(queuedIds(h, sid)).toEqual([...ids]);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    return { h, sid };
+  }
+
+  function finishTurn(h: ReturnType<typeof createHarness>, sid: string) {
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'turn-done');
+  }
+
+  it('keeps exactly one stop point and clears the previous one', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+
+    h.coordinator.hold(sid, 'b');
+    expect(heldIds(h, sid)).toEqual(['b']);
+    h.coordinator.hold(sid, 'c');
+    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
+  });
+
+  // 停点边界由宿主队列裁决：renderer 缓存、device-link 控制端或插件都可能拿着
+  // 过期投影发起重排。停点前的条目不许越过停点，停点后的条目不许提到停点前。
+  it('clamps or rejects a reorder that would cross the stop point', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'held', 'after']);
+    h.coordinator.hold(sid, 'held');
+
+    // a 想挪到末尾（跳过停点）：只能落到停点之前。
+    h.coordinator.move(sid, 'a', 4);
+    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+
+    // 停点后的条目被提到停点前会提前发送：拒绝。
+    h.coordinator.move(sid, 'after', 0);
+    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  // 停点不是正文编辑：自动回报经过挂起再恢复仍要能自动发送，凭证与
+  // 只挂在对象上的恢复标记都不能因为一次 hold 而作废。
+  it('keeps an automatic report delivery credential across hold and release', async () => {
+    const h = createHarness();
+    const sid = 'hold-report-credential';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('report-1', '[From Orca Worker (worker_id: w1)]\n回报', {
+      origin: { kind: 'orca', senderLabel: 'Worker', senderSessionId: 'worker-1' },
+      orcaReportDelivery: { workerId: 'worker-1' },
+    }));
+    await flush();
+
+    h.coordinator.hold(sid, 'report-1');
+    expect(heldIds(h, sid)).toEqual(['report-1']);
+    const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(held.orcaReportDelivery).toMatchObject({ workerId: 'worker-1' });
+    expect(held).not.toHaveProperty('orcaReportDeliveryFence');
+
+    h.coordinator.releaseHold(sid);
+    expect(heldIds(h, sid)).toEqual([]);
+    const released = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(released.orcaReportDelivery).toMatchObject({ workerId: 'worker-1' });
+    expect(released).not.toHaveProperty('orcaReportDeliveryFence');
+  });
+
+  // 自动合批只保留首条字段：把停点条目合进去会抹掉停点，被挂起的回报也会提前发出去。
+  it('does not coalesce a stop point into the head auto-bridge batch', async () => {
+    const h = createHarness();
+    const sid = 'hold-batch';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const autoBridge = (clientId: string, text: string) =>
+      makeItem(clientId, text, {
+        origin: { kind: 'orca', senderLabel: 'Worker', senderSessionId: 'worker-1', autoBridge: true, autoBridgeBatchCount: 1 },
+      });
+    h.coordinator.enqueue(sid, autoBridge('a', '[From Orca Worker (worker_id: w1)]\n回报一'));
+    h.coordinator.enqueue(sid, autoBridge('b', '[From Orca Worker (worker_id: w2)]\n回报二'));
+    await flush();
+
+    h.coordinator.hold(sid, 'b');
+    finishTurn(h, sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    const sentText = String((h.sendToAgent.mock.calls[0]![1] as { content?: unknown }).content ?? '');
+    expect(sentText).toContain('回报一');
+    expect(sentText).not.toContain('回报二');
+    expect(queuedIds(h, sid)).toEqual(['b']);
+    expect(heldIds(h, sid)).toEqual(['b']);
+  });
+
+  it('keeps every message after the stop point out of the queue note', async () => {
+    const h = createHarness();
+    const sid = 'hold-note';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const collab = (clientId: string, text: string) =>
+      makeItem(clientId, text, {
+        origin: { kind: 'orca', senderLabel: 'Worker', senderSessionId: 'worker-1' },
+      });
+    h.coordinator.enqueue(sid, collab('a', '来自 Worker 的第一条'));
+    h.coordinator.enqueue(sid, collab('b', '来自 Worker 的第二条'));
+    h.coordinator.enqueue(sid, collab('c', '来自 Worker 的第三条'));
+    await flush();
+
+    // 停点在 b：它及其之后的 c 都没到送达时机，Queue note 只能提到停点之前的消息。
+    h.coordinator.hold(sid, 'b');
+    finishTurn(h, sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    const sentText = String((h.sendToAgent.mock.calls[0]![1] as { content?: unknown }).content ?? '');
+    expect(sentText).toContain('来自 Worker 的第一条');
+    expect(sentText).not.toContain('来自 Worker 的第二条');
+    expect(sentText).not.toContain('来自 Worker 的第三条');
+    expect(queuedIds(h, sid)).toEqual(['b', 'c']);
+    expect(heldIds(h, sid)).toEqual(['b']);
+  });
+
+  it('ignores an unknown clientId without touching the queue', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'b');
+    const before = h.coordinator.getProjection(sid);
+
+    h.coordinator.hold(sid, 'missing');
+
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before.pendingQueue);
+    expect(heldIds(h, sid)).toEqual(['b']);
+  });
+
+  it('stops dispatch at the stop point and resumes the head on release', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.releaseHold(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
+    expect(queuedIds(h, sid)).toEqual(['b']);
+  });
+
+  it('dispatches the freed rows when the stop point moves further back', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'a');
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.hold(sid, 'c');
+    await flush();
+
+    // 停点后移到 c: 原来被挡住的 a 应立即派发, 不必等下一次发送或恢复。
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
+    expect(heldIds(h, sid)).toEqual(['c']);
+  });
+
+  it('still dispatches the head when the stop point sits behind it', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'b');
+
+    finishTurn(h, sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
+    expect(queuedIds(h, sid)).toEqual(['b']);
+    expect(heldIds(h, sid)).toEqual(['b']);
+  });
+
+  it('holds a queued compact request behind the stop point', async () => {
+    const { h, sid } = await withQueued(['a']);
+    h.coordinator.hold(sid, 'a');
+
+    await h.coordinator.compact(sid, makeItem('q-compact', 'ignored').createOpts);
+    finishTurn(h, sid);
+    await flush();
+    // 停点挡住整个队列: 连排队的 /compact 也不能越过它。
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.releaseHold(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls[0]![1]).toEqual({ type: 'user', content: 'message a' });
+  });
+
+  it('moves the stop point to the next row when the held row is removed', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'b');
+
+    h.coordinator.remove(sid, 'b');
+    expect(heldIds(h, sid)).toEqual(['c']);
+
+    finishTurn(h, sid);
+    await flush();
+    // 停点之前的条目照常跑,停点之后的不动。
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('a');
+    expect(queuedIds(h, sid)).toEqual(['c']);
+  });
+
+  it('clears the stop point with the queue and lets later messages run', async () => {
+    const { h, sid } = await withQueued(['a']);
+    h.coordinator.hold(sid, 'a');
+
+    h.coordinator.remove(sid, 'a');
+    expect(queuedIds(h, sid)).toEqual([]);
+    h.setRunning(false);
+    h.coordinator.enqueue(sid, makeItem('later', 'later'));
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('later');
+  });
+
+  it('keeps the stop point across Stop that preserves the queue', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+
+    expect(heldIds(h, sid)).toEqual(['a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('keeps queue-head recovery intact across hold and release', async () => {
+    const h = createHarness();
+    const sid = 'hold-recovery';
+    h.sendToAgent.mockImplementationOnce(async () => {
+      throw new Error('hook failed');
+    });
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'a',
+    });
+
+    h.coordinator.hold(sid, 'a');
+    h.coordinator.releaseHold(sid);
+
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'a',
+    });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+  });
+
+  it('keeps the stop point behind a reserved head insertion', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+
+    const reserved = h.coordinator.reserveNextInput(sid, makeItem('interrupt', 'interrupt'));
+
+    expect(reserved.reserved).toBe(true);
+    expect(queuedIds(h, sid)).toEqual(['interrupt', 'a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('keeps the restored-snapshot provenance of untouched rows across hold', async () => {
+    // 恢复队列里的条目带着 restoredFromSnapshot 标记(派发时据此补持久执行凭证)。
+    // 一次 hold 不能让其它条目丢掉它,否则伙伴委派会报“没有执行凭证”。
+    const h = createHarness();
+    const sid = 'hold-restored-provenance';
+    h.setLoadQueueSnapshot(async () => [makeItem('a', 'restored first')]);
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId)).toEqual(['a']);
+
+    const before = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    h.coordinator.hold(sid, 'a');
+    const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    h.coordinator.releaseHold(sid);
+    const released = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    // 停点只翻转标记，不重建条目对象：对象上记的恢复 provenance 原样保留。
+    expect(held).toBe(before);
+    expect(released).toBe(before);
+
+    // 恢复出来的队列原本是暂停的,点「继续」后才真正派发。
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.onAcceptedQueuedMessage).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: 'a' }),
+      true,
+    );
+  });
+
+  it('does not recreate untouched rows when a stop point moves', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    const rowsBefore = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+
+    h.coordinator.hold(sid, 'b');
+    const rowsAfter = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+
+    // 原地翻转停点：每一行都保持对象身份，按对象记账的恢复标记、去重窗口不会被冲掉。
+    expect(rowsAfter[0]).toBe(rowsBefore[0]);
+    expect(rowsAfter[2]).toBe(rowsBefore[2]);
+    expect(rowsAfter[1]).toBe(rowsBefore[1]);
+  });
+
+  it('moves the stop point without recreating the adopting row', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'a');
+    const adoptingRow = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[1]!;
+
+    h.coordinator.remove(sid, 'a');
+
+    // 继承停点是原地置位:同一个对象既接住停点,也保住它自己的恢复标记与凭证。
+    const adopted = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    expect(adopted).toBe(adoptingRow);
+    expect(adopted.held).toBe(true);
+  });
+
+  it('keeps the stop point behind a UI continue inserted at the head', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+
+    h.coordinator.enqueue(sid, makeItem('q-continue', CONTINUE_AFTER_APP_EXIT_PROMPT), {
+      resumeRestorePausedQueue: true,
+    });
+
+    expect(queuedIds(h, sid)).toEqual(['q-continue', 'a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('never steers a queued row that is already the stop point', async () => {
+    const h = createHarness();
+    const sid = 'hold-steer-held';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('report', 'worker report'));
+    await flush();
+    h.coordinator.hold(sid, 'report');
+
+    const outcome = await h.coordinator.steerControlInput(
+      sid,
+      { queuedClientId: 'report' },
+      { session: h.getTurnSessionIdentity(), turnGeneration: 0 },
+    );
+
+    expect(outcome).toBe('not-attempted');
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(true);
+  });
+
+  it('refuses a UI steer of a row paused from another window', async () => {
+    // 另一个窗口/设备先挂了停点,这个窗口的投影还没刷新、菜单里仍点了插话:
+    // 宿主按自己的队列拒绝,条目留在停点上,不会被送进当前轮。
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'b');
+
+    const row = h.coordinator.getProjection(sid).pendingQueue.find((item) => item.clientId === 'b')!;
+    await expect(h.coordinator.steer(sid, row, { removeFromQueue: true })).resolves.toBe(false);
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(heldIds(h, sid)).toEqual(['b']);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+  });
+
+  it('refuses to hold a row that is already being steered', async () => {
+    // 这条互斥是停点并发窗口的另一半:delivery 一旦开始,用户就不能再把它挂起,
+    // 于是「挂起中的条目被送进当前轮」不可能发生。
+    const h = createHarness();
+    const sid = 'hold-while-steering';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('report', 'worker report'));
+    await flush();
+    let rejected = false;
+    h.steerToAgent.mockImplementationOnce(async () => {
+      h.coordinator.hold(sid, 'report');
+      rejected = h.coordinator.getProjection(sid).pendingQueue.every((item) => item.held !== true);
+    });
+
+    await expect(
+      h.coordinator.steerControlInput(sid, { queuedClientId: 'report' }, {
+        session: h.getTurnSessionIdentity(),
+        turnGeneration: 0,
+      }),
+    ).resolves.toBe('steered');
+
+    expect(rejected).toBe(true);
+  });
+
+  it('ignores a forged stop point that arrives with enqueued input', async () => {
+    // 共享任务访客没有 set-hold 权限,但可以走允许的 enqueue;wire 载荷里的 held
+    // 不能让队列停在访客选的位置。
+    const h = createHarness();
+    const sid = 'hold-forged-enqueue';
+    await h.coordinator.ensureQueueRestored(sid);
+
+    h.coordinator.enqueue(sid, makeItem('forged', 'guest message', { held: true }));
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).pendingQueue).toHaveLength(0);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(
+      h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true),
+    ).toBe(false);
+  });
+
+  it('keeps a host-owned stop point through an edit and drops a forged one', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    const held = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+
+    // 编辑已挂起的那条:正文变了,停点必须还在。
+    expect(
+      h.coordinator.replaceQueuedMessage(sid, 'a', { ...held, text: 'edited', persistedContent: 'edited' }),
+    ).toBe(true);
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]?.held).toBe(true);
+
+    // 编辑未挂起的那条:载荷里带 held 也不算。
+    const plain = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[1]!;
+    expect(
+      h.coordinator.replaceQueuedMessage(sid, 'b', { ...plain, held: true as const }),
+    ).toBe(true);
+    expect(
+      h.coordinator.getProjection(sid).pendingQueue.filter((item) => item.held === true).map((item) => item.clientId),
+    ).toEqual(['a']);
+  });
+
+  it('restores a cold queue before writing the stop point', async () => {
+    const h = createHarness();
+    const sid = 'hold-cold-restore';
+    h.setLoadQueueSnapshot(async () => [
+      makeItem('a', 'first'),
+      makeItem('b', 'second', { held: true }),
+    ]);
+    const projection = await applyQueueHold(h.coordinator, sid, 'a');
+
+    // 快照里的旧停点已经被新的原子覆盖, 且恢复结果没有被丢。
+    expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('refuses a merge that would swallow the stop point', async () => {
+    // 合并会删掉被并条目并重建结果:停点行一旦被并进去,后面的人就被动恢复自动发送。
+    // 保护必须落在合并原语这唯一入口上,Lead 合并与 Worker 回报合并都走同一处。
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'b');
+
+    const merge = (ids: string[]) =>
+      h.coordinator.mergeQueuedMessagesAtomically(sid, ids, ([survivor]) => ({
+        ...survivor!,
+        text: 'merged',
+        persistedContent: 'merged',
+      })).merged;
+
+    expect(merge(['b', 'c'])).toBe(false);
+    expect(heldIds(h, sid)).toEqual(['b']);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
+
+    // 停点挪到队尾后,相邻两条照旧可合:保护只针对停点行,没把合并能力一并打死。
+    h.coordinator.hold(sid, 'c');
+    expect(merge(['a', 'b'])).toBe(true);
+    expect(heldIds(h, sid)).toEqual(['c']);
+  });
+
+  it('never leaves the stop point on an answered async question', async () => {
+    // 异步回答不出现在队列界面上,没有菜单入口;停点落上去就再也解不开。
+    const h = createHarness();
+    const sid = 'hold-async-tail';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('question-reply:answered:q1', 'hidden answer'));
+    await flush();
+    const hasHold = () => h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true);
+
+    // 直接挂到隐藏条目上:拒绝。
+    h.coordinator.hold(sid, 'question-reply:answered:q1');
+    expect(hasHold()).toBe(false);
+
+    // 删除持有停点的可见条目:停点不迁移到隐藏条目上。
+    h.coordinator.hold(sid, 'a');
+    expect(hasHold()).toBe(true);
+    h.coordinator.remove(sid, 'a');
+    expect(hasHold()).toBe(false);
+  });
+
+  it('moves the stop point past a hidden answer to the next visible message', async () => {
+    const h = createHarness();
+    const sid = 'hold-async-middle';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('question-reply:answered:q1', 'hidden answer'));
+    h.coordinator.enqueue(sid, makeItem('c', 'last'));
+    await flush();
+    h.coordinator.hold(sid, 'a');
+    h.coordinator.remove(sid, 'a');
+    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(queuedIds(h, sid)).toEqual(['question-reply:answered:q1', 'c']);
+  });
+
+  it('never leaves the stop point on a hidden background wakeup row', async () => {
+    // 后台命令唤醒行同样从队列界面隐藏:停点落上去既没有「继续发送」入口,
+    // 也不进持久化快照 —— 重启后停点还会静默消失。挂点与删除迁移共用
+    // acceptsQueueHold,一处拒绝两个入口都关死。
+    const h = createHarness();
+    const sid = 'hold-wakeup-hidden';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('remote-exec-bg:job-hold', `${UI_ACTION_TRIGGER_PREFIX}Background command job_h exited.`));
+    h.coordinator.enqueue(sid, makeItem('c', 'last'));
+    await flush();
+    const hasHold = () => h.coordinator.getProjection(sid).pendingQueue.some((item) => item.held === true);
+
+    // 直接挂到唤醒行上:拒绝。
+    h.coordinator.hold(sid, 'remote-exec-bg:job-hold');
+    expect(hasHold()).toBe(false);
+
+    // 删除持有停点的可见条目:停点越过隐藏的唤醒行,落到下一条可见消息。
+    h.coordinator.hold(sid, 'a');
+    expect(hasHold()).toBe(true);
+    h.coordinator.remove(sid, 'a');
+    expect(heldIds(h, sid)).toEqual(['c']);
+    expect(queuedIds(h, sid)).toEqual(['remote-exec-bg:job-hold', 'c']);
+  });
+
+  it('never hands the stop point to a row that is being steered', async () => {
+    // 插话回执会把这行从队列里滤掉;停点挂到它身上只会跟着消失,后面的消息
+    // 于是悄悄恢复自动发送。继承候选必须跳过正在投递的行。
+    const h = createHarness();
+    const sid = 'hold-steer-race';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    h.coordinator.enqueue(sid, makeItem('c', 'third'));
+    await flush();
+    h.coordinator.hold(sid, 'a');
+    h.steerToAgent.mockImplementationOnce(async () => {
+      // 插话回执还在路上时用户删掉停点行。
+      h.coordinator.remove(sid, 'a');
+    });
+
+    await expect(
+      h.coordinator.steerControlInput(sid, { queuedClientId: 'b' }, {
+        session: h.getTurnSessionIdentity(),
+        turnGeneration: 0,
+      }),
+    ).resolves.toBe('steered');
+
+    expect(heldIds(h, sid)).toEqual(['c']);
+  });
+
+  it('retries the freed queue after the stop point itself is moved back', async () => {
+    // 把停点条目移到最后会放出新的队首;重排不会触发 drain,
+    // 不在移动后补一次,队列要等到下次发送才动。
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'a');
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.move(sid, 'a', 3);
+    await flush();
+
+    expect(heldIds(h, sid)).toEqual(['a']);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('b');
   });
 });

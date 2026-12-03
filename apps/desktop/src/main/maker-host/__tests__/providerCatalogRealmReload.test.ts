@@ -67,6 +67,8 @@ const h = vi.hoisted(() => ({
   /** Error that subscription pool reads reject with after recording the read. */
   poolRefreshError: null as Error | null,
   openAiSiblingHealthy: false,
+  retainedProviderId: 'openai',
+  cachelessReadSucceeded: false,
   retainedOpenAiModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   poolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
   claudePoolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
@@ -125,13 +127,13 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
     ...actual,
     // A created provider is connected once its own accounts were read (the built-ins follow the pool).
     hasConnectedSubscriptionPool: (id: string, options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
-      id === 'openai' && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
+      id === 'openai' && h.retainedProviderId === id && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
       ? h.poolConnectionByProvider[id][options?.includeBoundAccounts ? 'bound' : 'serving']
       : (h.created[id] || h.pool?.legacyCodexAccounts?.[id]
         ? h.refreshed.has(id) || h.legacyLoggedIn.has(id)
         : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
-    hasUnavailableSubscriptionPoolAccount: (id: string) => id === 'openai' && h.retainedOpenAiModels !== null,
-    lastConfirmedSubscriptionModelsAt: (id: string) => id === 'openai' && h.retainedOpenAiModels ? 123 : undefined,
+    hasUnavailableSubscriptionPoolAccount: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels !== null && !h.cachelessReadSucceeded,
+    lastConfirmedSubscriptionModelsAt: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels ? 123 : undefined,
     // No real CLI homes here: a read only records which provider was read.
     refreshSubscriptionPool: async (id: string) => {
       await h.poolRead();
@@ -143,9 +145,9 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
     refreshSubscriptionPoolClaudeModels: h.claudeModelRefresh,
     readSubscriptionPoolClaudeModels: () => h.claudePoolModels,
     readSubscriptionPoolCodexModels: (providerId = 'openai', options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
-      (providerId === 'openai' && h.retainedOpenAiModels ? [
+      (providerId === h.retainedProviderId && h.retainedOpenAiModels ? [
         ...(options?.includeLastConfirmed ? h.retainedOpenAiModels : []),
-        ...(h.openAiSiblingHealthy ? h.poolModels ?? [] : []),
+        ...(h.poolModelsByProvider[providerId] ?? (h.openAiSiblingHealthy ? h.poolModels ?? [] : [])),
       ] : undefined)
       ?? (options?.includeBoundAccounts ? h.boundPoolModelsByProvider[providerId] : undefined)
       ?? h.poolModelsByProvider[providerId] ?? h.poolModels,
@@ -668,6 +670,17 @@ describe('provider catalog realm reload', () => {
       expect(models('openai-sub-a')).toEqual(['model-a']);
       expect(models('openai-sub-b')).toEqual(['model-b']);
       expect(models('legacy-target')).toEqual(['legacy-native', 'model-legacy']);
+      // A normal account placed here can also have a successful cacheless contraction.
+      h.retainedProviderId = legacy.id;
+      h.cachelessReadSucceeded = true;
+      h.retainedOpenAiModels = [model('retained-legacy')];
+      const local = await getDesktopProviderService({ allowSideEffects: false })
+        .listProviders({ snapshotOnly: true, includeSubscriptionDisplayModels: true });
+      const row = local.find(provider => provider.id === legacy.id);
+      expect(row?.subscriptionDisplayModels?.codex?.map(entry => entry.id)).toContain('retained-legacy');
+      expect(row?.subscriptionModelsConfirmedAt).toBe(123);
+      expect(row?.subscriptionReadUnavailable).toBeUndefined();
+      expect(row?.models.codex?.map(entry => entry.id)).toEqual(['legacy-native', 'model-legacy']);
       for (const state of ['signed-out', 'paused']) {
         const imported = h.pool.accounts.find(account => account.id === 'imported')!;
         if (state === 'signed-out') h.legacyLoggedIn.delete('legacy-target');
@@ -697,6 +710,9 @@ describe('provider catalog realm reload', () => {
       h.created = {};
       h.placement = {};
       h.poolModelsByProvider = {};
+      h.retainedProviderId = 'openai';
+      h.cachelessReadSucceeded = false;
+      h.retainedOpenAiModels = null;
       h.legacyLoggedIn.delete('legacy-target');
       setCustomProviders([]);
       setActiveCatalog(previous);
@@ -780,6 +796,14 @@ describe('provider catalog realm reload', () => {
         providers: local, model: retained.id, agent: 'codex', chosenByUser: false, providersLoading: false,
       })).toEqual(route);
 
+      if (siblingHealthy) {
+        h.cachelessReadSucceeded = true;
+        const views = await service.listProviders({ includeSubscriptionDisplayModels: true });
+        const view = views.find(provider => provider.id === 'openai');
+        expect(view?.subscriptionReadUnavailable).toBeUndefined();
+        expect(view?.subscriptionModelsConfirmedAt).toBe(123);
+        expect(view?.subscriptionDisplayModels?.codex).toEqual(expect.arrayContaining([expect.objectContaining({ id: retained.id })]));
+      }
       for (const options of [{}, { picker: { scope: 'available' as const } }]) {
         const remote = await service.listProviders(options);
         expect(remote.find(provider => provider.id === 'openai')?.subscriptionDisplayModels).toBeUndefined();
@@ -787,6 +811,7 @@ describe('provider catalog realm reload', () => {
           .toMatchObject(route);
       }
     } finally {
+      h.cachelessReadSucceeded = false;
       h.retainedOpenAiModels = null;
       h.openAiSiblingHealthy = false;
       h.poolModels = null;

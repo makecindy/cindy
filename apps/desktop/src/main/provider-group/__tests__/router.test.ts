@@ -132,6 +132,36 @@ describe('subscription pools within a group', () => {
     expect(keyOf(await pick())).toBe(remote.key);
   });
 
+  // PR #15216: a preview for a locally recovered pool must not reuse a zero-account result.
+  // Prior preview coverage only verified reusing healthy facts; no clock advance or dispatch. Tier: unit.
+  it('sees a recovered local subscription pool on the next preview', async () => {
+    let accounts = 0;
+    const router = harness({}, {}, [], { ...config, members: [LOCAL] }, {
+      readPoolScheduling: async () => summary(accounts, 0),
+    });
+    const input = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, localTask: true, preview: true } as const;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    accounts = 1;
+    expect(await router.pick(input)).toMatchObject({ kind: 'member', member: { key: 'local' } });
+  });
+
+  // PR #15216: remote account-change invalidation releases a negative preview for that
+  // computer only. A repeat preview before the change must still reuse the remote read. Tier: unit.
+  it('refreshes only the remote pool whose account facts were invalidated', async () => {
+    const other = member('another-remote', 'device', 'mac-second');
+    let accounts = 0;
+    const readPoolScheduling = vi.fn(async (m: ProviderGroupMember) => summary(m.key === remote.key ? accounts : 0, 0));
+    const router = harness({}, {}, [], { ...config, members: [remote, other] }, { readPoolScheduling });
+    const input = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, localTask: true, preview: true } as const;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    accounts = 1;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    expect(readPoolScheduling).toHaveBeenCalledTimes(2);
+    router.invalidatePreviewSchedules({ agentDeviceId: remote.agentDeviceId!, providerIds: [remote.providerId] });
+    expect(await router.pick(input)).toMatchObject({ kind: 'member', member: { key: remote.key } });
+    expect(readPoolScheduling).toHaveBeenCalledTimes(3);
+  });
+
   it('counts concurrent provisional picks even when a busy sibling hides them in the pool total', async () => {
     const router = harness({ local: 4, [remote.key]: 3 }, {}, [], config, {
       readPoolScheduling: async m => m.kind === 'local' ? summary(2, 0, 4) : summary(1, 3),

@@ -54,6 +54,36 @@
       "lastSeen": "Zuletzt online",
       "deviceId": "Geräte-ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Cloud-Computer",
+      "unknown": "Computer"
+    },
+    "connection": {
+      "direct": "E2EE direkt",
+      "relay": "E2EE Relay",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Pfad unbekannt"
+    },
+    "signal": {
+      "excellent": "Ausgezeichnet",
+      "good": "Gut",
+      "fair": "Mittel",
+      "slow": "Langsam",
+      "unavailable": "Latenz unbekannt",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Gegenstelle · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Schnellaktionen",
     "infoSection": "Geräteinfo",
     "manageSection": "Verwalten",
@@ -1065,7 +1095,8 @@
     "grokBotExportInvalid": "Es wurde kein gültiger Grok-Bot-Export erkannt. Kopiere die vollständige JSON-Antwort des Bots oder wähle eine Exportdatei (.json / .zip).",
     "grokBotExportSecrets": "Dieser Export enthält anscheinend Schlüssel oder Tokens und wurde blockiert. Entferne sensible Daten und exportiere erneut.",
     "grokBotReviewNote": "Nicht ausgewählte Erinnerungen und Automationen werden nicht blind übernommen – dein neuer Freund hilft dir im Chat beim Prüfen und Anpassen.",
-    "grokBotPausedNote": "Direkt importierte Automationen starten pausiert. Schalte die Originale in Grok Bot aus, bevor du sie hier aktivierst."
+    "grokBotPausedNote": "Direkt importierte Automationen starten pausiert. Schalte die Originale in Grok Bot aus, bevor du sie hier aktivierst.",
+    "loading": "Installierte Agents werden gesucht…"
   },
   "glance": {
     "open": "{{name}} auf einen Blick",
