@@ -12,7 +12,10 @@ const writeCodexMarker = vi.mocked(writeCodexHistoryHasProductPrompt);
 
 type InvalidationMaker = Pick<
   Maker,
-  'listActiveSessions' | 'getSessionMeta' | 'closeSessionIfCurrent'
+  | 'listActiveSessions'
+  | 'getSessionMeta'
+  | 'closeSessionIfCurrent'
+  | 'advanceLocalUserPromptRuntimeGeneration'
 >;
 
 function fakeSession(
