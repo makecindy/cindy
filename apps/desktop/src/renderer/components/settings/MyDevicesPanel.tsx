@@ -27,15 +27,26 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw, Pencil, Trash2, Check, X, Monitor } from 'lucide-react';
+import { useInRouterContext, useNavigate, type NavigateFunction } from 'react-router-dom';
+import { RefreshCw, Pencil, Trash2, Check, X, Monitor, Settings, ArrowUpCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 
 import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 import { useDeleteDeviceDialog } from './useDeleteDeviceDialog';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
+import {
+  DeviceUpdateDialog,
+  type DeviceUpdateDialogTarget,
+} from '@/features/device-link/DeviceUpdateDialog';
+import { peerUpdateStore } from '@/features/remote-connection-v2/peerAppUpdate';
+import {
+  deviceSettingsPath,
+  remoteControlReturnPath,
+} from '@/features/cloud-settings/cloudInstancesLink';
 import {
   canBeControlledPlatform,
   controlToggleState,
@@ -48,6 +59,8 @@ import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features
 import appI18n from 'i18next';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
 import { SshDeviceHostRow } from './SshDeviceHostRow';
+import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
+import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
 
 function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
   const label = deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim();
@@ -73,13 +86,13 @@ function deviceStatusLabel(
 function deviceSubtitle(
   device: DeviceLinkDeviceView,
   t: (k: string, o?: Record<string, unknown>) => string,
-  opts: { isControlling?: boolean; statusOverride?: string } = {},
+  opts: { isControlling?: boolean; statusOverride?: string; extraMeta?: string | null } = {},
 ): string {
   const parts = [
     platformLabel(device.platform),
     device.appVersion?.trim() ? `${appLabel(device.app, t)} ${device.appVersion.trim()}` : null,
-    hardwareLabel(device.deviceInfo),
-    memoryLabel(device.deviceInfo?.memoryGb),
+    opts.extraMeta || hardwareLabel(device.deviceInfo),
+    opts.extraMeta ? null : memoryLabel(device.deviceInfo?.memoryGb),
     opts.statusOverride ?? deviceStatusLabel(device, t),
   ].filter(Boolean);
   if (opts.isControlling) parts.push(t('settings.remoteControl.myDevices.controllingThisMac'));
@@ -87,19 +100,23 @@ function deviceSubtitle(
 }
 
 /**
- * Cloud instance operations on their device cards, supplied by features/cloud-settings only
- * for an admitted account. Absent, the panel renders exactly as for any other account.
+ * Cloud instance operations on their device cards, supplied by features/cloud-settings or
+ * features/cloud-computers. Absent, the panel renders ordinary devices only.
  */
 export interface MyDevicesCloudSlot {
   /**
-   * A cloud instance CIS still manages: pinned with this computer outside the collapsed list,
-   * and its directory entry cannot be deleted here.
+   * A cloud instance/computer still managed here: pinned with this computer outside the
+   * collapsed list, and its directory entry cannot be deleted directly here.
    */
   isManaged(deviceId: string): boolean;
-  /** CIS lifecycle allows connecting (not asleep, starting or waiting for login). */
+  /** Cloud lifecycle allows connecting remote desktop (not asleep, starting or waiting for login). */
   remoteDesktopReady(deviceId: string): boolean;
+  /** Optional: cloud lifecycle allows remote Settings & Update actions (defaults to true). */
+  remoteActionsReady?(deviceId: string): boolean;
+  /** Optional: suppress universal Settings & Update buttons when the slot owns its own menu (legacy CIS). */
+  hideUniversalActions?(deviceId: string): boolean;
   /**
-   * The instance's state from CIS, in place of the directory's online / last seen on its card;
+   * The instance's state from CIS or Cloud Computer, in place of the directory's online / last seen on its card;
    * null for other devices.
    */
   status(
@@ -113,6 +130,10 @@ export interface MyDevicesCloudSlot {
     /** Optional control right after the subtitle (a retry beside a read failure). */
     action?: ReactNode;
   } | null;
+  /** Optional small badge rendered right beside the device title (e.g. 「云主机」 / 「已停止发放」). */
+  titleBadge?(deviceId: string): ReactNode;
+  /** Optional extra spec/location summary shown in the card subtitle (e.g. 「4 vCPU · 8 GB · 新加坡」). */
+  subtitleMeta?(deviceId: string): string | null;
   /**
    * Optional: the name a managed cloud instance shows everywhere (its card, menu, dialogs, remote
    * desktop), with the usual 「(n)」 when another device has the same name; null for other devices.
@@ -129,14 +150,32 @@ export interface MyDevicesCloudSlot {
   extras(device: DeviceLinkDeviceView): ReactNode;
   /** Optional instance actions in the header row, before remote desktop; absent, the row is unchanged. */
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
-  /** Cards after the directory's instances: CIS-only instances and the claim entry. */
+  /** Optional footer below the access rows (e.g. Cloud Computer renewal strip and details). */
+  footer?(device: DeviceLinkDeviceView): ReactNode;
+  /** Cards after the directory's instances: unlinked/stopped cloud computers or CIS-only instances. */
   extraRows: readonly { deviceId: string; node: ReactNode }[];
-  /** CIS list read failure, shown above the extra rows. */
+  /** 尚未进入 Device Link 目录的云主机精简卡片模型，供统一网格与详情抽屉复用。 */
+  standaloneCards?: readonly MyDevicesStandaloneCloudCard[];
+  /** List read failure notice, shown above the extra rows. */
   notice: string | null;
   /** Optional: the list could not be read and there is no card; the device list's own error line. */
   listError?: ReactNode;
   /** Optional: the list's 「刷新」 also reads the instances again; absent, it reads the directory only. */
   refresh?(): void;
+}
+
+export interface MyDevicesStandaloneCloudCard {
+  deviceId: string;
+  name: string;
+  live: boolean;
+  progress?: boolean;
+  statusLabel: string;
+  specsMeta?: string | null;
+  systemLabel?: string | null;
+  badge?: ReactNode;
+  headerActions?: ReactNode;
+  extras?: ReactNode;
+  footer?: ReactNode;
 }
 
 /**
@@ -265,15 +304,7 @@ function AccessRow({
  * 'self' 与 'others' 成对使用时传同一个 s,数据单源;两实例的重命名编辑态互不相干
  * (同一时刻只会编辑其中一边的设备)。
  */
-export function MyDevicesPanel({
-  s,
-  variant = 'all',
-  selfSettings,
-  focusDeviceId,
-  focusRequestKey,
-  cloud,
-  sshHosts,
-}: {
+type MyDevicesPanelProps = {
   s: DeviceLinkSettings;
   variant?: 'all' | 'self' | 'others' | 'cloud';
   selfSettings?: ReactNode;
@@ -286,18 +317,64 @@ export function MyDevicesPanel({
   focusDeviceId?: string | null;
   /** 聚焦请求的唯一键;同一设备被再次请求时随之变化。 */
   focusRequestKey?: string | null;
-  /** 云实例运维(仅白名单账号);缺省时与普通账号完全一致。 */
+  /** 云主机 / 云实例运维槽位;缺省时与普通账号完全一致。 */
   cloud?: MyDevicesCloudSlot;
-}) {
+  /** 「我的设备」折叠态，供远程设置返回路径保留展开状态。 */
+  devicesOpen?: boolean;
+  /** 传入后「其它设备」区域直接复用与状态弹窗一致的卡片网格与详情面板。 */
+  peerLinks?: PeerLinksState;
+  relayName?: string;
+  onDeviceRemoved?: (deviceId: string) => void;
+};
+
+export function MyDevicesPanel(props: MyDevicesPanelProps) {
+  return useInRouterContext() ? (
+    <MyDevicesPanelWithRouter {...props} />
+  ) : (
+    <MyDevicesPanelBody {...props} navigate={null} />
+  );
+}
+
+function MyDevicesPanelWithRouter(props: MyDevicesPanelProps) {
+  const navigate = useNavigate();
+  return <MyDevicesPanelBody {...props} navigate={navigate} />;
+}
+
+function MyDevicesPanelBody({
+  s,
+  variant = 'all',
+  selfSettings,
+  focusDeviceId,
+  focusRequestKey,
+  cloud,
+  sshHosts,
+  devicesOpen = true,
+  peerLinks,
+  relayName,
+  onDeviceRemoved,
+  navigate,
+}: MyDevicesPanelProps & { navigate: NavigateFunction | null }) {
   const { t } = useTranslation();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
   const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(s.remove);
   // 被对方撤销了本机访问权限的设备(控制端内存推导)。
   const revokedByPeer = useSyncExternalStore(
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,
+    revokedDevicesStore.getSnapshot,
   );
+  const peerUpdateSnapshot = useSyncExternalStore(
+    peerUpdateStore.subscribe,
+    peerUpdateStore.getSnapshot,
+    peerUpdateStore.getSnapshot,
+  );
+  const openDeviceSettings = (deviceId: string) => {
+    navigate?.(deviceSettingsPath(deviceId), {
+      state: { returnTo: remoteControlReturnPath(devicesOpen) },
+    });
+  };
 
   const self = (s.devices ?? []).find((d) => d.isSelf);
   const selfName = self ? selfDeviceName(self) : '';
@@ -361,43 +438,74 @@ export function MyDevicesPanel({
     else await s.revoke(deviceId);
   };
 
+  if (variant === 'others' && peerLinks) {
+    return (
+      <DeviceManagementCards
+        s={s}
+        peerLinks={peerLinks}
+        relayName={relayName ?? t('settings.remoteControl.v2.relay.official')}
+        presentation="settings"
+        cloud={cloud}
+        sshHosts={sshHosts}
+        devicesOpen={devicesOpen}
+        focusDeviceId={focusDeviceId}
+        focusRequestKey={focusRequestKey}
+        onDeviceRemoved={onDeviceRemoved}
+      />
+    );
+  }
+
   const cardClass = 'rounded-xl border border-[var(--border-default)] px-4 py-3';
+
+  const updateDialog = (
+    <DeviceUpdateDialog
+      open={Boolean(updateDialogTarget)}
+      target={updateDialogTarget}
+      onOpenChange={(open) => {
+        if (!open) setUpdateDialogTarget(null);
+      }}
+      onOpenRemoteSettings={openDeviceSettings}
+    />
+  );
 
   if (variant === 'cloud') {
     if (!cloud) return null;
     return (
-      <ul className="flex flex-col gap-2" aria-label={t('cloudSettings.instance.title')}>
-        {cloud.notice ? (
-          <li className="px-1 text-12 text-[var(--text-tertiary)]" role="alert">
-            {cloud.notice}
-          </li>
-        ) : null}
-        {cloud.listError ? (
-          <li className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
-            {cloud.listError}
-          </li>
-        ) : null}
-        {/* Directory cards and CIS-only rows together, in the slot's order (stable otherwise). */}
-        {[
-          ...cloudDevices.map((d) => ({ deviceId: d.deviceId, node: () => renderDevice(d) })),
-          ...cloud.extraRows.map((row) => ({
-            deviceId: row.deviceId,
-            node: () => (
-              <li
-                key={row.deviceId}
-                ref={bindRow(row.deviceId)}
-                data-device-id={row.deviceId}
-                className={cardClass}
-              >
-                {row.node}
-              </li>
-            ),
-          })),
-        ]
-          .map((item, index) => ({ ...item, place: cloud.order?.(item.deviceId) ?? index, index }))
-          .sort((a, b) => a.place - b.place || a.index - b.index)
-          .map((item) => item.node())}
-      </ul>
+      <>
+        <ul className="flex flex-col gap-2" aria-label={t('cloudSettings.instance.title')}>
+          {cloud.notice ? (
+            <li className="px-1 text-12 text-[var(--text-tertiary)]" role="alert">
+              {cloud.notice}
+            </li>
+          ) : null}
+          {cloud.listError ? (
+            <li className="rounded-xl border border-[var(--border-default)] px-4 py-6 text-center text-12 text-[var(--text-tertiary)]">
+              {cloud.listError}
+            </li>
+          ) : null}
+          {/* Directory cards and standalone cloud rows together, in the slot's order (stable otherwise). */}
+          {[
+            ...cloudDevices.map((d) => ({ deviceId: d.deviceId, node: () => renderDevice(d) })),
+            ...cloud.extraRows.map((row) => ({
+              deviceId: row.deviceId,
+              node: () => (
+                <li
+                  key={row.deviceId}
+                  ref={bindRow(row.deviceId)}
+                  data-device-id={row.deviceId}
+                  className={cardClass}
+                >
+                  {row.node}
+                </li>
+              ),
+            })),
+          ]
+            .map((item, index) => ({ ...item, place: cloud.order?.(item.deviceId) ?? index, index }))
+            .sort((a, b) => a.place - b.place || a.index - b.index)
+            .map((item) => item.node())}
+        </ul>
+        {updateDialog}
+      </>
     );
   }
 
@@ -563,6 +671,7 @@ export function MyDevicesPanel({
         )}
       </ul>
       {dialog}
+      {updateDialog}
     </div>
   );
 
@@ -573,6 +682,8 @@ export function MyDevicesPanel({
             const inbound = inboundToggleState(s.enabled, revokedControllers.has(d.deviceId));
             const isControlling = controlling.has(d.deviceId);
             const cloudStatus = cloud?.status(d.deviceId) ?? null;
+            const titleBadge = cloud?.titleBadge?.(d.deviceId) ?? null;
+            const extraMeta = cloud?.subtitleMeta?.(d.deviceId) ?? null;
             const sshView = sshHosts?.hosts.get(d.deviceId) ?? null;
             // A cloud instance's own name (one per instance, as everywhere else it shows).
             const title =
@@ -581,6 +692,26 @@ export function MyDevicesPanel({
               control.reason === 'peer-off'
                 ? t('settings.remoteControl.myDevices.peerControlOff')
                 : null;
+            const showUniversalActions =
+              canBeControlledPlatform(d.platform, d.app)
+              && !peerRevoked
+              && !cloud?.hideUniversalActions?.(d.deviceId);
+            const remoteActionsReady =
+              d.online
+              && d.remoteControlEnabled
+              && d.controlEnabled
+              && (cloud?.remoteActionsReady ? cloud.remoteActionsReady(d.deviceId) : true);
+            const updateEntry = peerUpdateSnapshot.entries.get(d.deviceId);
+            const updateAvailable = updateEntry?.kind === 'available';
+            const remoteActionDisabledReason = !remoteActionsReady
+              ? !d.online
+                ? t('settings.devices.actions.offlineReason')
+                : !d.remoteControlEnabled
+                  ? t('settings.remoteControl.myDevices.peerControlOff')
+                  : !d.controlEnabled
+                    ? t('settings.devices.actions.controlOffReason')
+                    : t('settings.devices.actions.notReadyReason')
+              : null;
             return (
               <li
                 key={d.deviceId}
@@ -588,7 +719,7 @@ export function MyDevicesPanel({
                 data-device-id={d.deviceId}
                 className={cardClass}
               >
-                {/* header: 状态点 + 名字(可编辑) + 元信息 + 重命名/删除 */}
+                {/* header: 状态点 + 名字(可编辑) + 元信息 + 远程设置/更新/远程桌面/重命名/删除 */}
                 <div className="flex items-center gap-3">
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${isControlling ? 'animate-pulse' : ''}`}
@@ -635,15 +766,18 @@ export function MyDevicesPanel({
                         </button>
                       </div>
                     ) : (
-                      <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                        {title}
-                      </span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-13 font-medium text-[var(--text-primary)]">
+                          {title}
+                        </span>
+                        {titleBadge}
+                      </div>
                     )}
                     {cloudStatus?.pending ? (
                       // Still being read: the spinner goes right before the state, as the local
                       // version rows put it before their status (HarnessVersionMenuRow).
                       <span className="break-words text-11 text-[var(--text-tertiary)]">
-                        {deviceSubtitle(d, t, { isControlling, statusOverride: '' })}
+                        {deviceSubtitle(d, t, { isControlling, statusOverride: '', extraMeta })}
                         {' · '}
                         <Spinner size={10} className="mr-1 inline-block align-[-1px]" />
                         {cloudStatus.label}
@@ -651,19 +785,74 @@ export function MyDevicesPanel({
                     ) : cloudStatus?.action ? (
                       <span className="flex flex-wrap items-center gap-x-1">
                         <span className="break-words text-11 text-[var(--text-tertiary)]">
-                          {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus.label })}
+                          {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus.label, extraMeta })}
                         </span>
                         {cloudStatus.action}
                       </span>
                     ) : (
                       <span className="break-words text-11 text-[var(--text-tertiary)]">
-                        {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus?.label })}
+                        {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus?.label, extraMeta })}
                       </span>
                     )}
                   </div>
                   {editingId !== d.deviceId && (
                     <div className="flex shrink-0 items-center gap-1">
                       {cloud?.headerActions?.(d)}
+                      {showUniversalActions && (
+                        <>
+                          <Tip
+                            text={
+                              remoteActionDisabledReason
+                                ? `${t('settings.devices.actions.settings')} · ${remoteActionDisabledReason}`
+                                : t('settings.devices.actions.settings')
+                            }
+                          >
+                            <button
+                              data-settings-search-action="Open remote settings for this device"
+                              type="button"
+                              disabled={!remoteActionsReady}
+                              aria-label={t('settings.devices.actions.settingsAria', { name: title })}
+                              onClick={() => openDeviceSettings(d.deviceId)}
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                            >
+                              <Settings size={15} aria-hidden />
+                            </button>
+                          </Tip>
+                          <Tip
+                            text={
+                              remoteActionDisabledReason
+                                ? `${t('settings.devices.actions.update')} · ${remoteActionDisabledReason}`
+                                : t('settings.devices.actions.update')
+                            }
+                          >
+                            <button
+                              data-settings-search-action="Check and manage updates for this device"
+                              type="button"
+                              disabled={!remoteActionsReady}
+                              aria-label={t('settings.devices.actions.updateAria', { name: title })}
+                              onClick={() =>
+                                setUpdateDialogTarget({
+                                  deviceId: d.deviceId,
+                                  deviceName: title,
+                                  appVersion: d.appVersion,
+                                  platform: d.platform,
+                                })
+                              }
+                              className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                            >
+                              <span className="relative inline-flex">
+                                <ArrowUpCircle size={15} aria-hidden />
+                                {updateAvailable && (
+                                  <span
+                                    aria-hidden
+                                    className="absolute -right-[3px] -top-[3px] size-1.5 rounded-full bg-[var(--status-bar-accent)]"
+                                  />
+                                )}
+                              </span>
+                            </button>
+                          </Tip>
+                        </>
+                      )}
                       {canBeControlledPlatform(d.platform, d.app) && !peerRevoked && (
                         <button data-settings-search-action="Open a remote desktop session for this device" type="button" className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-[var(--text-primary)] hover:bg-[var(--surface-chip)] disabled:opacity-40"
                           disabled={
@@ -688,7 +877,7 @@ export function MyDevicesPanel({
                       >
                         <Pencil size={13} />
                       </button>
-                      {/* CIS 管理的云实例不提供删除:设备被删后实例不能自行重新登记,要主人重新登录才能恢复。 */}
+                      {/* CIS / 云主机不提供直接删除目录档案:通过云主机菜单或网页端释放。 */}
                       {!cloud?.isManaged(d.deviceId) && (
                       <button data-settings-search-action="Open confirmation to remove this device"
                         type="button"
@@ -738,6 +927,8 @@ export function MyDevicesPanel({
                     </AccessRow>
                   )}
                 </div>
+
+                {cloud?.footer?.(d) ?? null}
               </li>
             );
   }

@@ -273,7 +273,7 @@ describe('RemoteControlSection with Agent-Net on', () => {
     );
 
     expect(
-      screen.getByRole('switch', { name: 'settings.remoteControl.v2.switch.title' }).getAttribute('aria-checked'),
+      screen.getByRole('radio', { name: 'settings.remoteControl.v2.protocol.agentNet' }).getAttribute('aria-checked'),
     ).toBe('true');
     // The same collapsible list as with the switch off: this computer pinned, the others one click away.
     expect(devicesHeader().getAttribute('aria-expanded')).toBe('false');

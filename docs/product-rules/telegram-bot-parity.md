@@ -193,7 +193,9 @@ App 完成未读与提醒统一由 `renderer/hooks/useSessionRunningStatus.ts` �
 开始计时，包含在途进度、终稿分段与过程消息清理。期限内沿用共享发送判据；超时关闭
 该轮载体、取消退避，返回 `clientFinal.complete=false`，完整正文经既有 `turn.end`
 出箱交回服务端，释放同任务队列。不会截短 `retry_after` 后继续由旧载体重发，也不重新
-调用模型；实际送达仍取决于服务端与 Telegram 状态。个人 bot 没有服务端出箱，不套用
+调用模型；实际送达仍取决于服务端与 Telegram 状态。限流给出的等待（在途进度或终稿段，
+渠道 429 与服务端自判 `RATE_LIMITED` 同样）本身就越过期限时不把期限等满，立即按同一方式
+交回（2026-12-03）；期限内等得完的退避仍由本端等完后重试。个人 bot 没有服务端出箱，不套用
 此期限。实现与回归：`hook-control/telegramTurnCarrier.ts`、
 `__tests__/telegramTurnCarrier.test.ts`、`__tests__/dispatcher.test.ts`。
 
