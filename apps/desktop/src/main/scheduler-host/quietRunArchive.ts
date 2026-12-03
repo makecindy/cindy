@@ -3,8 +3,8 @@
  * the user, so it must not leave an open task behind:
  * - a bound target that was archived and only restored for this round goes back to archived;
  * - an automation that creates a new task per round archives that new task;
- * - if a per-round automation defers or aborts before dispatching a prompt, its unused
- *   zero-message session is discarded so it never sits empty in Task Inbox Pending.
+ * - if a per-round automation defers, aborts or is skipped before dispatching a prompt,
+ *   its unused zero-message session is discarded instead of appearing in the inbox.
  * Notified, failed, deferred bound targets and resumed rounds keep their task, and so does
  * any user activity in it meanwhile. Rules: docs/product-rules/archive-pauses-automations.md.
  */
@@ -44,6 +44,19 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
         ? await deps.targetArchivedAt(target).catch(() => null)
         : null;
       let boundSessionId: string | undefined;
+      const discardUnused = async (sessionId: string | undefined) => {
+        if (!sessionId || !deps.deleteUnusedIfUntouched) return;
+        try {
+          await deps.deleteUnusedIfUntouched(sessionId, ctx.firedAt);
+        } catch (error) {
+          deps.warn('[scheduler-host] cleanup unused per-round session failed (non-fatal)', {
+            scheduleId: schedule.id,
+            runId: ctx.runId,
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
       const fireCtx: FireContext = isPerRound
         ? {
             ...ctx,
@@ -67,22 +80,8 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
               error: archiveError instanceof Error ? archiveError.message : String(archiveError),
             });
           }
-        } else if (
-          (ctx.signal.aborted || isQueueInterruptedError(error)) &&
-          isPerRound &&
-          boundSessionId &&
-          deps.deleteUnusedIfUntouched
-        ) {
-          try {
-            await deps.deleteUnusedIfUntouched(boundSessionId, ctx.firedAt);
-          } catch (cleanupError) {
-            deps.warn('[scheduler-host] cleanup unused per-round session after abort failed (non-fatal)', {
-              scheduleId: schedule.id,
-              runId: ctx.runId,
-              sessionId: boundSessionId,
-              error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-            });
-          }
+        } else if (ctx.signal.aborted || isQueueInterruptedError(error)) {
+          await discardUnused(boundSessionId);
         }
         throw error;
       }
@@ -97,18 +96,11 @@ export function withQuietRunArchive(runner: ScheduleRunner, deps: QuietRunArchiv
           result.deferReason !== 'profile-held'
             ? (boundSessionId || result.sessionId || undefined)
             : undefined;
-        if (unusedPerRoundTask && deps.deleteUnusedIfUntouched) {
-          try {
-            await deps.deleteUnusedIfUntouched(unusedPerRoundTask, ctx.firedAt);
-          } catch (cleanupError) {
-            deps.warn('[scheduler-host] cleanup unused per-round session after defer/abort failed (non-fatal)', {
-              scheduleId: schedule.id,
-              runId: ctx.runId,
-              sessionId: unusedPerRoundTask,
-              error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-            });
-          }
-        }
+        await discardUnused(unusedPerRoundTask);
+        return result;
+      }
+      if (result.skipped && boundSessionId && result.sessionId === boundSessionId) {
+        await discardUnused(boundSessionId);
         return result;
       }
       if (!result.skipped && !deps.isRunSilenced(ctx.runId)) return result;

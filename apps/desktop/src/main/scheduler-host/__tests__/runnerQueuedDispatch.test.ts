@@ -38,6 +38,7 @@ import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
+import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
   resolveScheduledModelSelection,
   ScheduledModelSelectionBusyError,
@@ -4334,23 +4335,40 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     },
   );
 
-  it.each([true, false])('skips an ordinary accepted Stop (fresh=%s)', async (fresh) => {
+  it.each([true, false])('skips a Stop before vendor dispatch and only discards a fresh unused task (fresh=%s)', async (fresh) => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
-    const fire = runner.fire(
+    const archiveIfUntouched = vi.fn(async () => {});
+    const deleteUnusedIfUntouched = vi.fn(async () => {});
+    const wrapped = withQuietRunArchive(runner, {
+      targetStatus: async () => 'archived',
+      isRunSilenced: () => false,
+      archiveIfUntouched,
+      deleteUnusedIfUntouched,
+      warn: vi.fn(),
+    });
+    const ctx = createFireContext();
+    const fire = wrapped.fire(
       heartbeatSchedule({
         targetSessionId: fresh ? undefined : SESSION_ID,
         workingDir: '/work',
         // 新建会话的任务没接默认模型解析;显式给模型,本用例只关心 Stop 收口。
         ...(fresh ? { model: 'claude-opus-5-5' } : {}),
       }),
-      createFireContext(),
+      ctx,
     );
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
+    if (fresh) {
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(archiveIfUntouched).not.toHaveBeenCalled();
+    } else {
+      expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+    }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
   });
