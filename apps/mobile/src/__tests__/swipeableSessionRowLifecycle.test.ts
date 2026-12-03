@@ -20,7 +20,7 @@ interface BoundaryProps {
   children?: ReactNode;
   hitSlop?: unknown;
   renderLeftActions(progress: object, translation: BoundaryTranslation): ReactNode;
-  renderRightActions(progress: object, translation: BoundaryTranslation): ReactNode;
+  renderRightActions?: (progress: object, translation: BoundaryTranslation) => ReactNode;
   onSwipeableOpenStartDrag(): void;
   onSwipeableClose(): void;
   onSwipeableWillOpen(direction: 'left' | 'right'): void;
@@ -96,7 +96,7 @@ vi.mock('@/platform/gestureHandler', async () => {
     useImperativeHandle(ref, () => ({ close: runtime.close, reset: runtime.reset }));
     return el(Fragment, null,
       el('div', { 'data-side': 'left' }, props.renderLeftActions({}, runtime.translation)),
-      el('div', { 'data-side': 'right' }, props.renderRightActions({}, runtime.translation)),
+      el('div', { 'data-side': 'right' }, props.renderRightActions?.({}, runtime.translation)),
       props.children);
   }) };
 });
@@ -218,6 +218,27 @@ describe('classic swipe row lifecycle', () => {
     expect(runtime.removed).toHaveBeenCalledTimes(2);
     expect(runtime.stopped.mock.calls.length).toBeGreaterThan(stoppedBefore);
     expect(controls.registry.onRowClose).toHaveBeenCalledWith(expect.stringMatching(/:row$/));
+  });
+
+  // Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+  // Classic/Android SwipeableSessionRow omits renderRightActions and suppresses full left swipe
+  // for Inbox Working rows while keeping right swipe (Pin/MarkRead) intact.
+  it('omits right actions and ignores full left swipe when hideRightActions is enabled', () => {
+    render('working');
+    expect(runtime.props.renderRightActions).toBeTypeOf('function');
+    runtime.close.mockClear();
+    const session = { id: 'working', status: 'active' } as RemoteSession;
+    act(() => root.render(createElement(SwipeableSessionRow, {
+      ...controls, hideRightActions: true, session, testID: 'swipe', children: 'row',
+    })));
+    expect(runtime.close).toHaveBeenCalledOnce();
+    expect(runtime.props.renderRightActions).toBeUndefined();
+    runtime.release = -260;
+    act(() => runtime.props.onSwipeableWillOpen('right'));
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    runtime.release = 260;
+    act(() => runtime.props.onSwipeableWillOpen('left'));
+    expect(controls.onMarkRead).toHaveBeenCalledWith(session);
   });
 });
 

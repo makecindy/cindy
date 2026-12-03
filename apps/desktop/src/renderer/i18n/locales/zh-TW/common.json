@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -1826,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用上次選擇",
       "title": "新任務預設權限"
     },
     "imConnection": {
@@ -7245,7 +7247,9 @@
             "title": "自動選路規則",
             "faster": "優先選擇延遲更低的路線，低延遲微差時偏好直連。",
             "thresholds": "中轉比直連快 25–50 ms 以上自動切到中轉；直連恢復至相差 15 ms 以內時切回直連。",
-            "cooldown": "常規切換間隔 30 秒防抖；目前路線大幅劣化（慢 2 倍且超 100 ms）時立即切換。",
+            "idle": "兩條路線都按閒置時測得的延遲比較；傳大檔案等忙碌時不因延遲換線。",
+            "cooldown": "連續兩次判斷一致才切換；常規切換間隔 30 秒，大幅劣化（慢 2 倍且超 100 ms）時不等間隔。",
+            "returnToRelay": "應走中轉卻因中轉短暫中斷退回直連時，約 30 秒後自動回到中轉；反覆中斷時等待逐步拉長，最長 10 分鐘。",
             "peerOverride": "若對端手動鎖定了直連或中轉，或對端版本較舊，則以對端設定或能力為準。"
           }
         },
@@ -9558,8 +9562,8 @@
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLink": "點選卡片內的外部連結會直接開啟瀏覽器",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",
@@ -13484,6 +13488,7 @@
         "settings": {
           "assistantComputer": "執行電腦",
           "chooseComputer": "選擇電腦",
+          "thisComputer": "本機",
           "notifications": {
             "title": "訊息通知",
             "all": "所有訊息",
@@ -24906,7 +24911,11 @@
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
       "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
       "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
-      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到"
+      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
+      "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
+      "secondaryReserve": "備用層級，主力來源可用時暫不使用",
+      "tierFallback": "主力與備用來源暫不可用，改用兜底來源",
+      "tierReserve": "兜底層級，前序來源不可用時再使用"
     },
     "settings": {
       "autoSwitch": {
@@ -24991,7 +25000,17 @@
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
       },
       "sourceEffortFollow": "跟隨路由",
-      "sourceEffort": "這個來源的推理強度"
+      "sourceEffort": "這個來源的推理強度",
+      "tier": "優先順序",
+      "tierAria": "「{{name}}」的優先順序",
+      "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
+      "tierDefault": "預設",
+      "tierFollowSource": "跟隨來源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "備用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "現在怎麼走",

@@ -9,6 +9,7 @@ import {
   getMobileInboxCelebrationContext,
   inboxCelebrationRowKey,
   markInboxDisposition,
+  markInboxSwipeDisposition,
   notifyMobileSessionReplyStarted,
   observeInboxClear,
   publishMobileInboxCelebrationContext,
@@ -175,6 +176,14 @@ describe('inboxClearCelebration state machine', () => {
 
     // A second take cannot replay the same consumed disposition.
     expect(takeInboxClear([key], 1_300)).toEqual({ status: 'invalid' });
+
+    const dedupAttempt = markInboxSwipeDisposition(key, { x: 10, y: 20 }, 1_400);
+    settleInboxDisposition(key, dedupAttempt, true, undefined, 1_450);
+    expect(observeInboxClear(new Map(), [key], [], 1_500)).toEqual({
+      status: 'success',
+      origin: { x: 10, y: 20 },
+      skipCelebrationHaptic: true,
+    });
     unsub();
   });
 

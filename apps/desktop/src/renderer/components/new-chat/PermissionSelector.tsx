@@ -5,6 +5,7 @@ import {
   ClipboardList,
   Sparkles,
   LockOpen,
+  History,
   ChevronDown,
   Check,
 } from 'lucide-react';
@@ -69,6 +70,8 @@ interface PermissionSelectorProps {
   disabledModes?: Partial<Record<PermissionMode, string>>;
   /** Restrict the shared picker to a smaller product-approved subset. */
   allowedModes?: readonly PermissionMode[];
+  /** Settings-only policy, never passed to an engine as a permission mode. */
+  onFollowLast?: () => void;
   /** Show a retained legacy value honestly instead of presenting the first available mode as selected. */
   fallbackModeLabel?: string;
   /**
@@ -138,6 +141,7 @@ export function PermissionSelector({
   ariaContext,
   disabledModes,
   allowedModes,
+  onFollowLast,
   fallbackModeLabel,
   pluginEngineModes,
   shortcut,
@@ -163,18 +167,24 @@ export function PermissionSelector({
   const options: PermissionModeDescriptor[] = (pluginEngineModes ?? capabilities?.permissionModes ?? []).filter(
     (option) => allowedModes === undefined || allowedModes.includes(option.id),
   );
+  const followLastId = 'followLast';
+  const followingLast = Boolean(onFollowLast) && permissionMode === followLastId;
   const effectiveMode =
-    options.length > 0 && !fallbackModeLabel ? normalizeMode(permissionMode, options) : permissionMode;
+    options.length > 0 && !followingLast && !fallbackModeLabel ? normalizeMode(permissionMode, options) : permissionMode;
   const current = options.find((o) => o.id === effectiveMode);
-  const TriggerIcon = PERMISSION_ICONS[effectiveMode] ?? Hand;
+  const followLast = { id: followLastId, displayName: t('settings.newChatDefaults.followLast') };
+  const menuOptions = onFollowLast ? [followLast, ...options] : options;
+  const TriggerIcon = followingLast ? History : PERMISSION_ICONS[effectiveMode] ?? Hand;
   const labelOf = (option: PermissionModeDescriptor | undefined, fallbackId: string) => {
     const id = option?.id ?? fallbackId;
+    if (onFollowLast && id === followLastId) return followLast.displayName;
     return t(`newChat.permissionSelector.modes.${labelNamespace}.${id}.label`, {
       defaultValue: option?.displayName ?? fallbackId,
     });
   };
   const descriptionOf = (option: PermissionModeDescriptor | undefined, fallbackId: string) => {
     const id = option?.id ?? fallbackId;
+    if (onFollowLast && id === followLastId) return '';
     return t(`newChat.permissionSelector.modes.${labelNamespace}.${id}.description`, {
       defaultValue: option?.description ?? '',
     });
@@ -353,8 +363,8 @@ export function PermissionSelector({
         }}
       >
         <MenuHighlightLayer />
-        {options.map((option) => {
-          const Icon = PERMISSION_ICONS[option.id] ?? Hand;
+        {menuOptions.map((option) => {
+          const Icon = option === followLast ? History : PERMISSION_ICONS[option.id] ?? Hand;
           const isSelected = effectiveMode === option.id;
           const label = labelOf(option, option.id);
           const description = descriptionOf(option, option.id);
@@ -371,7 +381,8 @@ export function PermissionSelector({
                 disabled={Boolean(disabledReason) && !isSelected}
                 onClick={() => {
                   if (disabledReason) return;
-                  onPermissionModeChange(option.id);
+                  if (option === followLast && onFollowLast) onFollowLast();
+                  else onPermissionModeChange(option.id);
                   setOpen(false);
                 }}
                 aria-label={label}

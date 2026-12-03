@@ -122,12 +122,15 @@ vi.mock('../providerShareUsageStore.js', async (importOriginal) => ({
   providerUsageLocalDay: () => '2026-10-17',
 }));
 vi.mock('../settings-store.desktop.js', () => ({ onDeviceLinkSettingChanged: () => () => undefined, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }), readLastKnownDeviceNames: () => ({}) }));
+const legacyAvailability = vi.hoisted(() => ({ allowed: true }));
 vi.mock('../agentNetRuntime.js', () => ({
-  agentNetSelectionKey: () => 'test-legacy', isAgentNetActive: () => false, agentNetAllowsLegacy: () => true,
+  agentNetSelectionKey: () => 'test-legacy', isAgentNetActive: () => false, agentNetAllowsLegacy: () => legacyAvailability.allowed,
 }));
 vi.mock('../agentNetSharing.js', () => ({
   selectedAgentNetSharingRoute: () => null,
   agentNetSharingRoute: (_kind: string, resourceId: string) => agentNetRoutes.routes.get(resourceId) ?? null,
+  hasAgentNetProviderShareInLists: () => false,
+  agentNetProviderExecutorProof: () => null,
 }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://share.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
@@ -1813,5 +1816,72 @@ it('debounces policy edit bursts into publish-only sync and scopes provider back
   } finally {
     stopProviderShareRuntime();
     vi.useRealTimers();
+  }
+});
+
+// Unit (server-channel-review / sh-prod 60s policy + usage-read 404 polling):
+// unsorted share/member snapshots and transient partial omissions reset per-share
+// 404 backoff on every 60s poll, and encrypted-only mode still dispatched legacy sync.
+it('preserves 404 backoff across reordered snapshots and transient omissions, and skips legacy sync when encrypted-only', async () => {
+  const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  const shareA = {
+    shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'group-a',
+    members: [{ memberId: 'm1', joinedAt: '1', status: 'active' }, { memberId: 'm2', joinedAt: '2', status: 'paused' }],
+  };
+  const shareB = {
+    shareId: 'share-b', hostDeviceId: 'host-device', providerId: 'group-b',
+    members: [{ memberId: 'm3', joinedAt: '3', status: 'active' }],
+  };
+  try {
+    host.snapshot.mockReturnValue([shareA, shareB]);
+    startProviderShareRuntime(vi.fn());
+    const events = vi.mocked(startProviderShareHost).mock.lastCall![0];
+    events.changed(host.snapshot());
+    await flush();
+    standby.publish.mockClear();
+    standby.usage.mockClear();
+
+    const keyA = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a']);
+    standbyPublishBackoff.fail(keyA, 'not_found');
+    standbyUsageImportBackoff.fail(keyA, 'not_found');
+
+    // Reordered shares and reordered members must neither reset backoff nor re-queue sync.
+    host.snapshot.mockReturnValue([
+      shareB,
+      { ...shareA, members: [shareA.members[1], shareA.members[0]] },
+    ]);
+    events.changed(host.snapshot());
+    await flush();
+    expect(standbyPublishBackoff.remaining(keyA)).toBeGreaterThan(0);
+    expect(standbyUsageImportBackoff.remaining(keyA)).toBeGreaterThan(0);
+    expect(standby.publish).not.toHaveBeenCalled();
+    expect(standby.usage).not.toHaveBeenCalled();
+
+    // Transient omission of shareA followed by identical reappearance must preserve its backoff.
+    host.snapshot.mockReturnValue([shareB]);
+    events.changed(host.snapshot());
+    await flush();
+    host.snapshot.mockReturnValue([shareA, shareB]);
+    events.changed(host.snapshot());
+    await flush();
+    expect(standbyPublishBackoff.remaining(keyA)).toBeGreaterThan(0);
+    expect(standbyUsageImportBackoff.remaining(keyA)).toBeGreaterThan(0);
+
+    // Encrypted-only mode skips all legacy availability sync tasks.
+    legacyAvailability.allowed = false;
+    standby.publish.mockClear();
+    standby.refresh.mockClear();
+    standby.flush.mockClear();
+    standby.usage.mockClear();
+    host.snapshot.mockReturnValue([{ ...shareA, members: [{ memberId: 'm1', joinedAt: '9', status: 'active' }] }]);
+    events.changed(host.snapshot());
+    await flush();
+    expect(standby.publish).not.toHaveBeenCalled();
+    expect(standby.refresh).not.toHaveBeenCalled();
+    expect(standby.flush).not.toHaveBeenCalled();
+    expect(standby.usage).not.toHaveBeenCalled();
+  } finally {
+    legacyAvailability.allowed = true;
+    stopProviderShareRuntime();
   }
 });

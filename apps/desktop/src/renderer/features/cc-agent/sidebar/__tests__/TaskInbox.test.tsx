@@ -27,9 +27,9 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
   scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
 }));
 vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }: {
-  entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
-}) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
+vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, hideInboxActions, onAction }: {
+  entries: { session: Session }[]; hideInboxActions?: boolean; onAction: (id: string, action: 'complete') => unknown;
+}) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId} data-hide-inbox-actions={String(Boolean(hideInboxActions))}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
 vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { origin: { x: number; y: number } }) =>
   <div data-testid="confetti" data-origin={`${origin.x},${origin.y}`} /> }));
@@ -48,10 +48,12 @@ import {
   settleInboxDisposition,
 } from '../inboxClearCelebration';
 import { sessionRowKey } from '../sessionRowKey';
+import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
+import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
@@ -174,6 +176,20 @@ it('moves a remote task to Working immediately after sending, before its first h
   act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase: 'completed', attention: true }));
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   act(() => clearSessionStarting(task.id));
+});
+
+it('guards actions in a window without a sidebar while a remote task starts', () => {
+  const session = { id: 'remote-header-send', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const header = renderHook(() => useInboxWorkingTask(session, true, false));
+  expect(header.result.current).toBe(false);
+  try {
+    act(() => markSessionStarting(session.id, 'new-input'));
+    expect(header.result.current).toBe(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: true }));
+    expect(header.result.current).toBe(false);
+  } finally {
+    act(() => clearSessionStarting(session.id));
+  }
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
@@ -997,4 +1013,73 @@ it('keeps an in-flight local silenced per-round task out of Pending across start
   expect(idsIn(working)).toEqual(['local:s-kept']);
   act(() => scheduleClearSilencedRun('run-kept', 2000));
   expect(idsIn(pending)).toEqual(['local:s-kept']);
+});
+
+// Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+// Working-section tasks (running or quiet active-automation follow-up) suppress both
+// Done and Snooze via hideInboxActions=true and register in inboxWorkingRegistry so
+// header/shortcut handlers stay aligned; Pending/Snoozed/Handled keep hideInboxActions=false.
+it('hides inbox actions and tracks working row keys only for tasks in the Working section', () => {
+  const pendingTask = { id: 'p', title: 'Pending', status: 'active' } as Session;
+  const runningTask = { id: 'r', title: 'Running', status: 'active' } as Session;
+  const followingTask = { id: 'f', title: 'Following', status: 'active' } as Session;
+  const snoozedTask = {
+    id: 's',
+    title: 'Snoozed',
+    status: 'active',
+    snoozedAt: new Date(1000).toISOString(),
+    snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+  } as Session;
+  const archivedTask = { id: 'a', title: 'Archived', status: 'archived' } as Session;
+  following.add(followingTask);
+
+  const renderInbox = (sessions: Session[]) => (
+    <TaskInbox
+      sessions={sessions}
+      priorityContext={{ runningSessionIds: new Set(['r']), attentionSessionIds: new Set() }}
+      activeSessionId={undefined}
+      runningSessionIds={new Set(['r'])}
+      attachedSessionIds={new Set()}
+      notifications={new Set()}
+      selectedSessionIds={new Set()}
+      onSessionClick={() => {}}
+      onAction={() => {}}
+      onRename={() => {}}
+      onTogglePin={() => {}}
+      onScheduleAction={() => {}}
+    />
+  );
+  const visibleSessions = [pendingTask, snoozedTask, archivedTask];
+  const view = render(renderInbox([...visibleSessions, runningTask, followingTask]));
+
+  const hiddenFlag = (section: string, id: string) => {
+    const row = Array.from(
+      view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
+    ).find((node) => node.textContent?.startsWith(id));
+    return row?.getAttribute('data-hide-inbox-actions');
+  };
+
+  expect(hiddenFlag('inbox', 'p')).toBe('false');
+  expect(hiddenFlag('working', 'r')).toBe('true');
+  expect(hiddenFlag('working', 'f')).toBe('true');
+  expect(hiddenFlag('snoozed', 's')).toBe('false');
+  expect(hiddenFlag('archived', 'a')).toBe('false');
+
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(getInboxWorkingRow(sessionRowKey(snoozedTask))).toBe(false);
+
+  const followingHeader = renderHook(() => useInboxWorkingTask(followingTask, true, false));
+  const runningHeader = renderHook(() => useInboxWorkingTask(runningTask, true, true));
+
+  view.rerender(renderInbox(visibleSessions));
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(followingHeader.result.current).toBe(true);
+  expect(runningHeader.result.current).toBe(true);
+
+  view.unmount();
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
 });

@@ -17,11 +17,35 @@ export function useChatOutboxDelivery(accountId: string) {
     const current = () => active && api.current() && isMobileAuthOwnerCurrent(owner)
       && owner.accountKey === accountId && owner.accountId === api.userId;
     let foreground = AppState.currentState === 'active';
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDueAt = 0;
+    const clearRetry = () => {
+      if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
+      retryDueAt = 0;
+    };
+    const scheduleRetry = (waitMs: number) => {
+      if (!current() || !foreground) return;
+      const delay = Math.max(0, waitMs);
+      const dueAt = Date.now() + delay;
+      if (retryTimer !== undefined && retryDueAt <= dueAt) return;
+      clearRetry();
+      retryDueAt = dueAt;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        retryDueAt = 0;
+        if (current() && foreground) void delivery.runner.send(false).catch(() => undefined);
+      }, delay);
+    };
     const start = () => {
+      clearRetry();
       const controller = new AbortController();
       const live = () => current() && !controller.signal.aborted;
       const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client: api.client,
         current: live, canRun: () => foreground, signal: controller.signal,
+        onPosted: api.notifyPosted,
+        rateLimitRemainingMs: api.rateLimitRemainingMs,
+        respectBackoff: true,
+        onRetryScheduled: scheduleRetry,
         accessLost: async roomId => {
           if (live()) await Promise.all([forgetChatMessages(roomId), forgetRemoteResource(api.userId, roomId)]);
         } });
@@ -42,6 +66,9 @@ export function useChatOutboxDelivery(accountId: string) {
       for (const [item, row] of previous) {
         const old = before.get(item);
         if (row === old) continue;
+        if (old?.state === 'failed' && row.state === 'queued') {
+          delivery.runner.clearBackoff(row.chat!.roomId);
+        }
         if (!old || old.state === 'failed' && row.state === 'queued'
           || old.chat?.shareToMain?.state !== row.chat!.shareToMain?.state
           || old.chat?.messageId !== row.chat!.messageId) {
@@ -60,13 +87,13 @@ export function useChatOutboxDelivery(accountId: string) {
     const app = AppState.addEventListener('change', state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
-      if (!foreground) { delivery.controller.abort(); return; }
+      if (!foreground) { clearRetry(); delivery.controller.abort(); return; }
       if (current() && mobileDurableOutbox.getSnapshot().some(row => row.chat && !row.suspended))
         api.interruptDeliveryReads();
       delivery = start();
       run();
     });
     run();
-    return () => { active = false; delivery.controller.abort(); off(); offInvalidation(); clearInterval(timer); app.remove(); };
+    return () => { active = false; clearRetry(); delivery.controller.abort(); off(); offInvalidation(); clearInterval(timer); app.remove(); };
   }, [accountId, api]);
 }
