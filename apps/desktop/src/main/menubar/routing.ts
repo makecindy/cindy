@@ -18,6 +18,7 @@ import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  type MenubarExpiringItem,
   type MenubarLevel,
   type MenubarRouteNode,
   type MenubarRouting,
@@ -175,6 +176,12 @@ export interface MenubarRoutingHost {
   shortDuration(ms: number): string;
   /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
   providerName?(source: MenubarSourceInput): string | null;
+  /** Title, optional model/pool subtitle and detail pool id for an expiring account leaf. */
+  expiringMeta?(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
+    title: string;
+    subtitle?: string;
+    detailGroupId?: string;
+  };
   /** Headline of the flat view; scopes fall back to it when no subscription has headroom left. */
   flat: { primary: string; secondary: string | null; alert: boolean };
   /** Mark for a custom route, which belongs to no single provider. */
@@ -188,6 +195,8 @@ interface ExpiringLeaf {
   remaining: number;
   /** Reset timestamp in ms. */
   resetsAt: number;
+  /** Clickable item rendered inside the expiring focus layer. */
+  item: MenubarExpiringItem;
 }
 
 interface Built {
@@ -272,15 +281,29 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const isShared = source.kind === 'subscription' && Boolean(source.shared);
     const isExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
       && value !== null && liveReset !== null;
-    const expiring: ExpiringLeaf[] = isExpiring
-      ? [{ key: source.id, remaining: Math.round(value), resetsAt: liveReset }]
-      : [];
     const cell: MenubarSourceCell = {
       ...baseCell,
       id,
       emphasized: false,
       ...(isExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
+    const meta = isExpiring ? host.expiringMeta?.(source, models) : undefined;
+    const expiring: ExpiringLeaf[] = isExpiring
+      ? [{
+          key: source.id,
+          remaining: Math.round(value),
+          resetsAt: liveReset,
+          item: {
+            id: source.id,
+            cell: { ...cell, id: `exp:${source.id}`, emphasized: false },
+            title: meta?.title || cell.name,
+            ...(meta?.subtitle ? { subtitle: meta.subtitle } : {}),
+            detailId: source.id,
+            ...(meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+            resetsAtMs: liveReset,
+          },
+        }]
+      : [];
     const node: MenubarRouteNode = {
       id,
       cell,
@@ -322,8 +345,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const accountIds = new Set<string>();
     for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
     const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
-    const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring));
+    const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring))
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
     const expiringPercent = expiringLeft(uniqueExpiring);
+    const expiringItems = uniqueExpiring.map((entry) => entry.item);
     const earliestExpiringAtMs = uniqueExpiring.length > 0
       ? Math.min(...uniqueExpiring.map((item) => item.resetsAt))
       : null;
@@ -385,7 +410,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         ? expiringLine(uniqueExpiring.length)
         : best && valued > 1 ? t('headline.recommend', { name: best.node.title }) : null,
       headlineAlert: uniqueExpiring.length > 0,
-      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent, headlineExpiringBadge: expiringBadge(uniqueExpiring.length) } : {}),
+      ...(expiringPercent !== null ? {
+        headlineExpiringPercent: expiringPercent,
+        headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
+        expiringItems,
+      } : {}),
       childIds: children.map((child) => child.node.id),
     };
     return keep({ node, value, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
@@ -559,15 +588,21 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         keep(item);
       }
     }
-    const uniqueExpiring = earliestExpiringPerAccount(built.flatMap((item) => item.expiring));
+    const uniqueExpiring = earliestExpiringPerAccount(built.flatMap((item) => item.expiring))
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
     const expiringPercent = expiringLeft(uniqueExpiring);
+    const expiringItems = uniqueExpiring.map((entry) => entry.item);
     return {
       id,
       label,
       headlinePrimary: top ? t('headline.recommend', { name: top.node.title }) : host.flat.primary,
       headlineSecondary: uniqueExpiring.length > 0 ? expiringLine(uniqueExpiring.length) : host.flat.secondary,
       headlineAlert: uniqueExpiring.length > 0 ? true : host.flat.alert,
-      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent, headlineExpiringBadge: expiringBadge(uniqueExpiring.length) } : {}),
+      ...(expiringPercent !== null ? {
+        headlineExpiringPercent: expiringPercent,
+        headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
+        expiringItems,
+      } : {}),
       nodeIds: built.map((item) => item.node.id),
     };
   };

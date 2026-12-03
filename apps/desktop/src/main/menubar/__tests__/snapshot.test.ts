@@ -999,9 +999,18 @@ describe('buildMenubarView routing tree', () => {
     const view = buildMenubarView(input([own, shared, calm]));
     expect(view.routing).toBeUndefined();
     expect(view.providersLabel).toBe('Providers');
+    expect(view.expiringLabel).toBe('Expiring');
     expect(view.headlineExpiringPercent).toBe(80);
     expect(view.headlineExpiringBadge).toBe('1 expiring');
     expect(view.headlineExpiringDetail).toBe('1 quota expiring unused.');
+    expect(view.expiringItems).toHaveLength(1);
+    expect(view.expiringItems?.[0]).toMatchObject({
+      id: 'own',
+      title: 'Codex · own',
+      detailId: 'own',
+      resetsAtMs: NOW + 18 * HOUR,
+      cell: { value: '80', expiringPercent: 80, whenLevel: 'warn' },
+    });
     expect(view.sources.find((cell) => cell.id === 'own')?.expiringPercent).toBe(80);
     expect(view.sources.find((cell) => cell.id === 'shared')?.expiringPercent).toBeUndefined();
     expect(view.sources.find((cell) => cell.id === 'calm')?.expiringPercent).toBeUndefined();
@@ -1010,5 +1019,35 @@ describe('buildMenubarView routing tree', () => {
     expect(calmView.providersLabel).toBe('Providers');
     expect(calmView.headlineExpiringPercent).toBeUndefined();
     expect(calmView.headlineExpiringBadge).toBeUndefined();
+    expect(calmView.expiringItems).toBeUndefined();
+  });
+
+  it('deduplicates, urgency-sorts, and attaches detail pool ids to routing expiringItems', () => {
+    const engine: MenubarSubscriptionInput = { ...codex('plugin:antigravity', 0), providerId: 'plugin:antigravity', family: 'plugin', brand: 'Antigravity', account: 'sub1@example.com', windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 92, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', models: ['gemini-4-neon'], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', displayLabel: 'Claude and GPT models · weekly', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Claude and GPT models · 5h', displayLabel: 'Claude and GPT models · 5h', models: [fable.id], usedPercent: 20, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+    ] };
+    const laterCodex = pooled('openai:account:b', 'openai', 14, {
+      account: 'dash@example.com', plan: 'Pro',
+      windows: [{ kind: 'week', usedPercent: 14, resetsAtMs: NOW + 20 * HOUR, windowMinutes: 10_080 }],
+    });
+    const routing = routed([
+      codex('anthropic', 50, { providerId: 'anthropic' }),
+      engine,
+      pooled('openai', 'openai', 1, { windows: [{ kind: 'week', usedPercent: 1, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 }] }),
+      laterCodex,
+    ], [
+      { kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic'), member('plugin:antigravity', undefined, { models: [fable], partial: true })] },
+      { kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai', 'default'), member('openai', 'b')] },
+    ]).routing!;
+    const items = routing.scopes[0].expiringItems ?? [];
+    expect(items.map((item) => [item.id, item.title, item.subtitle, item.detailId, item.detailGroupId])).toEqual([
+      ['plugin:antigravity', 'Antigravity · sub1', 'Claude & GPT', 'plugin:antigravity', 'claude and gpt models'],
+      ['openai:account:b', 'Codex · dash', 'Pro', 'openai:account:b', undefined],
+    ]);
+    expect(routing.nodes['m:auto:anthropic'].expiringItems?.map((item) => item.id)).toEqual(['plugin:antigravity']);
+    expect(routing.nodes['m:auto:openai'].expiringItems?.map((item) => item.id)).toEqual(['openai:account:b']);
   });
 });

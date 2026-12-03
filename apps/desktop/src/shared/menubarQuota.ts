@@ -250,6 +250,23 @@ export interface MenubarManageRow {
 export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
 export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
 
+export interface MenubarExpiringItem {
+  /** Stable deduplicated key (account source id). */
+  id: string;
+  /** Leaf tube cell shown when inspecting expiring quotas (value, fill, level, yellow pie + countdown). */
+  cell: MenubarSourceCell;
+  /** Provider + account label ("Antigravity · sub1", "Codex · dash") so cross-provider items stay unmistakable. */
+  title: string;
+  /** Optional model/pool or plan context ("Claude & GPT", "Pro") shown in compact rows and tooltips. */
+  subtitle?: string;
+  /** Account detail page id (`MenubarView.details[detailId]`). */
+  detailId: string;
+  /** Optional model-pool id inside `MenubarDetail.groups` so opening the detail lands on the expiring pool. */
+  detailGroupId?: string;
+  /** Reset timestamp (ms) used to sort soonest-expiring first. */
+  resetsAtMs: number;
+}
+
 export interface MenubarRouteNode {
   id: string;
   /** How the node draws: one tube, whatever it stands for; `cell.id` equals `id`. */
@@ -266,6 +283,8 @@ export interface MenubarRouteNode {
   headlineExpiringPercent?: number;
   /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
+  /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
   /** Next layer, in display order; empty for a leaf. */
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
@@ -282,6 +301,8 @@ export interface MenubarRoutingScope {
   headlineExpiringPercent?: number;
   /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
+  /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
   /** Top layer, in display order. */
   nodeIds: string[];
 }
@@ -323,12 +344,16 @@ export interface MenubarView {
   headlineAlert: boolean;
   /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
   providersLabel?: string;
+  /** Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期"). */
+  expiringLabel?: string;
   /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
   headlineExpiringPercent?: number;
   /** Compact inline pill label ("1 份快过期", "1 expiring") for flat view; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
   headlineExpiringDetail?: string;
+  /** Deduplicated expiring accounts for the flat view, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
   sources: MenubarSourceCell[];
   /**
    * Present when the user has a merged provider or a custom route. `sources` and the headline

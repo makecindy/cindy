@@ -198,6 +198,17 @@ struct MBManageRow: Decodable, Identifiable, Equatable {
   let hidden: Bool
 }
 
+/// One deduplicated expiring-unused account surfaced when clicking the top-right expiring pill.
+struct MBExpiringItem: Decodable, Equatable, Identifiable {
+  let id: String
+  let cell: MBCell
+  let title: String
+  let subtitle: String?
+  let detailId: String
+  let detailGroupId: String?
+  let resetsAtMs: Double
+}
+
 /// A tube in the routing tree: a merged provider, a custom route, one of its rows, or an account.
 struct MBRouteNode: Decodable, Equatable, Identifiable {
   let id: String
@@ -209,6 +220,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let headlineAlert: Bool
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
+  let expiringItems: [MBExpiringItem]?
   let childIds: [String]
   let detailId: String?
 }
@@ -221,6 +233,7 @@ struct MBRoutingScope: Decodable, Equatable, Identifiable {
   let headlineAlert: Bool
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
+  let expiringItems: [MBExpiringItem]?
   let nodeIds: [String]
 }
 
@@ -262,9 +275,12 @@ struct MBView: Decodable, Equatable {
   let headlineAlert: Bool?
   /// Section label for the unified compact flat header ("Providers" / "供应商").
   let providersLabel: String?
+  /// Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期").
+  let expiringLabel: String?
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
   let headlineExpiringDetail: String?
+  let expiringItems: [MBExpiringItem]?
   let sources: [MBCell]
   /// Optional for older main: without it the quota area is the flat list of `sources`.
   let routing: MBRouting?
@@ -739,6 +755,10 @@ final class MenubarStore: ObservableObject {
   @Published var routeMotion: RouteMotion = .open
   /// The layer on screen is sliding back into the tube it came out of; the layer changes right after.
   @Published var routeCollapsing = false
+  /// True when the user tapped the top-right expiring pill to inspect expiring-unused quotas.
+  @Published var showingExpiring = false
+  /// Optional model-pool id to preselect when opening a grouped `DetailPage` (e.g. from an expiring item).
+  @Published var detailGroupId: String? = nil
 
   var strings: [String: String] { view?.strings ?? [:] }
 
@@ -782,6 +802,8 @@ final class MenubarStore: ObservableObject {
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
     reconcileRoute(next.routing)
+    let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routeLayer($0)?.expiringItems } ?? next.expiringItems ?? []
+    if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
     let width = Self.narrowWidth(tubes: next.gate == nil ? Self.widestLayer(next) : 0)
     if width != narrowWidth { narrowWidth = width }
   }
@@ -825,14 +847,32 @@ final class MenubarStore: ObservableObject {
   }
 
   func selectRouteScope(_ id: String) {
-    guard let routing = view?.routing, let current = routeLayer(routing)?.scope.id, current != id else { return }
+    guard let routing = view?.routing, let current = routeLayer(routing)?.scope.id, current != id || showingExpiring else { return }
     let order = routing.scopes.map(\.id)
     let forward = (order.firstIndex(of: id) ?? 0) >= (order.firstIndex(of: current) ?? 0)
     animateRoute(.scope(forward: forward)) {
+      showingExpiring = false
       routeScope = id
       routePath = []
     }
-    Bridge.emitSettings(["routingScope": id])
+    if current != id { Bridge.emitSettings(["routingScope": id]) }
+  }
+
+  func openExpiring() {
+    guard !showingExpiring else { return }
+    let change = { self.showingExpiring = true }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  func closeExpiring() {
+    guard showingExpiring else { return }
+    let change = { self.showingExpiring = false }
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { change() } else { withAnimation(Motion.route, change) }
+  }
+
+  func openDetail(_ id: String, groupId: String? = nil) {
+    detailGroupId = groupId
+    go(.detail(id))
   }
 
   static let routeInset: CGFloat = 16
@@ -861,15 +901,28 @@ final class MenubarStore: ObservableObject {
   func openRoute(_ node: MBRouteNode) {
     guard !routeCollapsing else { return }
     if !node.childIds.isEmpty {
-      animateRoute(.drill) { routePath.append(node.id) }
+      animateRoute(.drill) {
+        showingExpiring = false
+        routePath.append(node.id)
+      }
     } else if let detail = node.detailId, view?.details[detail] != nil {
-      go(.detail(detail))
+      openDetail(detail)
     }
   }
 
   /// Back out to `depth` layers deep (0 = the scope's own tubes). One step back first gathers the
   /// tubes into the one they came out of, then shows the layer that tube belongs to.
   func popRoute(to depth: Int? = nil) {
+    if showingExpiring {
+      let target = depth ?? routePath.count
+      if target >= routePath.count {
+        closeExpiring()
+        return
+      }
+      showingExpiring = false
+      finishPop(to: max(0, target))
+      return
+    }
     guard !routePath.isEmpty, !routeCollapsing else { return }
     let target = max(0, min(depth ?? routePath.count - 1, routePath.count - 1))
     let layer = view?.routing.flatMap { routeLayer($0) }
@@ -1188,6 +1241,8 @@ final class StatusController: NSObject, NSWindowDelegate {
     // A menu reopens at the top of the tree; the scope the user chose stays.
     store.routePath = []
     store.routeCollapsing = false
+    store.showingExpiring = false
+    store.detailGroupId = nil
     store.routeMotion = .open
     store.openTaskTab()
     store.fillToken += 1
@@ -1372,14 +1427,20 @@ final class StatusController: NSObject, NSWindowDelegate {
     let command = event.modifierFlags.contains(.command)
     let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
     if event.keyCode == 53 {
-      // Escape climbs one level at a time: detail, then each layer of the tree, then the panel.
-      if store.page != .main { store.go(.main) } else if !store.routePath.isEmpty { store.popRoute() } else { close() }
+      // Escape climbs one level at a time: detail, expiring focus, each layer of the tree, then the panel.
+      if store.page != .main { store.go(.main) }
+      else if store.showingExpiring { store.closeExpiring() }
+      else if !store.routePath.isEmpty { store.popRoute() }
+      else { close() }
       return true
     }
     guard command else { return false }
     switch key {
     case "[":
-      if store.page != .main { store.go(.main) } else if !store.routePath.isEmpty { store.popRoute() } else { return false }
+      if store.page != .main { store.go(.main) }
+      else if store.showingExpiring { store.closeExpiring() }
+      else if !store.routePath.isEmpty { store.popRoute() }
+      else { return false }
     case "r":
       store.refresh()
     case "o":
@@ -1419,9 +1480,10 @@ final class StatusController: NSObject, NSWindowDelegate {
 
   /// Preview mode only: open without a click so screenshots show the panel.
   /// `ready` runs once the requested page is showing, so a snapshot timed from it never
-  /// captures the main page instead.
-  func openForPreview(page: Page, route: [String] = [], ready: @escaping () -> Void) {
-    pinned = true
+  /// captures the main page instead. Only snapshot/recording runs pin the window; interactive
+  /// preview closes on outside clicks just like the real menu bar panel.
+  func openForPreview(page: Page, route: [String] = [], pinned: Bool = false, ready: @escaping () -> Void) {
+    self.pinned = pinned
     open()
     if let scope = route.first, !scope.isEmpty {
       store.routeScope = scope
@@ -1485,7 +1547,7 @@ struct PanelRoot: View {
           ))
       }
       if case .detail(let id) = store.page, let detail = view.details[id] {
-        DetailPage(store: store, detail: detail, controller: controller)
+        DetailPage(store: store, detail: detail, initialGroupId: store.detailGroupId, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
@@ -2357,46 +2419,56 @@ struct MainPage: View {
         // Unified compact header for flat users (no merged providers or custom routes): matches
         // single-scope RouteSection without the legacy display headline.
         let headerTitle = view.providersLabel ?? ""
+        let flatExpiring = view.expiringItems ?? []
+        let showFlatExpiring = store.showingExpiring && !flatExpiring.isEmpty
         let hasFlatHeader = !headerTitle.isEmpty || (view.headlineExpiringPercent != nil && !(view.headlineExpiringBadge ?? "").isEmpty)
         if hasFlatHeader {
           FlatHeaderBar(
+            store: store,
             title: headerTitle,
+            expiringLabel: view.expiringLabel ?? "",
             expiringPercent: view.headlineExpiringPercent,
             expiringBadge: view.headlineExpiringBadge,
-            expiringTooltip: view.headlineExpiringDetail ?? view.headlineSecondary
+            expiringTooltip: view.headlineExpiringDetail ?? view.headlineSecondary,
+            expiringItems: flatExpiring
           )
           .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
         }
 
-        // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
-        // listed as quiet rows so an empty tube never stands in for missing data.
-        let measured = view.sources.filter { $0.fill != nil }
-        let unmeasured = view.sources.filter { $0.fill == nil }
-        if !measured.isEmpty {
-          Color.clear
-            .frame(height: store.short ? 6 : 10)
-            .accessibilityHidden(true)
-          Cells(store: store, cells: measured)
-            .padding(.horizontal, 16)
-        }
-        if !unmeasured.isEmpty {
-          UnmeasuredSources(store: store, cells: unmeasured)
-            .padding(.horizontal, 10)
-            .padding(.top, measured.isEmpty ? (store.short ? 6 : 10) : 4)
-        }
-        if measured.isEmpty && unmeasured.isEmpty {
-          VStack(alignment: .leading, spacing: 3) {
-            Text(view.headlinePrimary)
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundStyle(Palette.ink2)
-            if let secondary = view.headlineSecondary, !secondary.isEmpty {
-              Text(secondary)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Palette.ink3)
-            }
+        if showFlatExpiring {
+          ExpiringLayerView(store: store, items: flatExpiring)
+            .transition(.opacity)
+        } else {
+          // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
+          // listed as quiet rows so an empty tube never stands in for missing data.
+          let measured = view.sources.filter { $0.fill != nil }
+          let unmeasured = view.sources.filter { $0.fill == nil }
+          if !measured.isEmpty {
+            Color.clear
+              .frame(height: store.short ? 6 : 10)
+              .accessibilityHidden(true)
+            Cells(store: store, cells: measured)
+              .padding(.horizontal, 16)
           }
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 10, leading: 18, bottom: 4, trailing: 18))
+          if !unmeasured.isEmpty {
+            UnmeasuredSources(store: store, cells: unmeasured)
+              .padding(.horizontal, 10)
+              .padding(.top, measured.isEmpty ? (store.short ? 6 : 10) : 4)
+          }
+          if measured.isEmpty && unmeasured.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(view.headlinePrimary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Palette.ink2)
+              if let secondary = view.headlineSecondary, !secondary.isEmpty {
+                Text(secondary)
+                  .font(.system(size: 11.5))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(EdgeInsets(top: 10, leading: 18, bottom: 4, trailing: 18))
+          }
         }
       }
 
@@ -2640,7 +2712,7 @@ struct Cells: View {
           tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
           allowEmphasis: showEmphasis
         ) {
-          store.go(.detail(cell.id))
+          store.openDetail(cell.id)
         }
       }
     }
@@ -2655,7 +2727,7 @@ struct UnmeasuredSources: View {
   var body: some View {
     VStack(spacing: 2) {
       ForEach(cells) { cell in
-        UnmeasuredRow(cell: cell) { store.go(.detail(cell.id)) }
+        UnmeasuredRow(cell: cell) { store.openDetail(cell.id) }
       }
     }
   }
@@ -2713,6 +2785,10 @@ struct CellView: View {
   var tubeHeight: CGFloat = 96
   /// False when a lone flat tube stands alone so it does not outline itself as "most left".
   var allowEmphasis = true
+  /// Optional override for the caption below the tube (e.g. "Antigravity · sub1" in the expiring view).
+  var displayName: String? = nil
+  /// Optional tooltip override when there is no routing context.
+  var tooltipOverride: String? = nil
   /// Set for a tube of the routing tree: it arrives from another layer, and may pour out of a tube.
   var route: RouteCellContext? = nil
   let action: () -> Void
@@ -2780,7 +2856,7 @@ struct CellView: View {
               }
             }
             HStack(spacing: 2) {
-              Text(cell.name)
+              Text(displayName ?? cell.name)
                 .font(.system(size: 10.5))
                 .foregroundStyle(Palette.ink2)
                 .lineLimit(1)
@@ -2820,8 +2896,8 @@ struct CellView: View {
       withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25)) { self.hovering = hovering }
     }
     .accessibilityLabel(cell.accessibilityLabel)
-    .accessibilityHint(route?.hint ?? "")
-    .help(route?.hint ?? "")
+    .accessibilityHint(route?.hint ?? tooltipOverride ?? "")
+    .help(route?.hint ?? tooltipOverride ?? "")
     .onAppear { arrive() }
   }
 
@@ -3043,6 +3119,7 @@ struct RouteLayer: Equatable {
   var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
   var headlineExpiringPercent: Double? { parent.map(\.headlineExpiringPercent) ?? scope.headlineExpiringPercent }
   var headlineExpiringBadge: String? { parent.map(\.headlineExpiringBadge) ?? scope.headlineExpiringBadge }
+  var expiringItems: [MBExpiringItem] { (parent?.expiringItems ?? scope.expiringItems) ?? [] }
 }
 
 /// The tube a layer came out of, as one of that layer's tubes sees it.
@@ -3091,57 +3168,261 @@ struct RouteCellContext {
 }
 
 /// Compact amber pill shared by both the routing header and the unified flat header whenever
-/// unused quota is resetting soon.
+/// unused quota is resetting soon. Interactive when expiring items are available: tapping opens
+/// the focused expiring layer so the user can jump straight to any expiring account/model.
 struct ExpiringPill: View {
   let percent: Double
   let badge: String
   let tooltip: String
+  var action: (() -> Void)? = nil
+  @State private var hovering = false
 
   var body: some View {
-    HStack(spacing: 5) {
+    if let action {
+      Button(action: action) {
+        pillBody(interactive: true)
+      }
+      .buttonStyle(PressScaleStyle())
+      .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+      .help(tooltip)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(tooltip)
+      .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    } else {
+      pillBody(interactive: false)
+        .help(tooltip)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(tooltip)
+        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+    }
+  }
+
+  private func pillBody(interactive: Bool) -> some View {
+    HStack(spacing: 4.5) {
       QuotaLeftPieView(percent: percent, size: 9)
       Text(badge)
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(Palette.warn)
         .lineLimit(1)
+      if interactive {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 7.5, weight: .bold))
+          .foregroundStyle(Palette.warn.opacity(hovering ? 1 : 0.72))
+          .offset(x: hovering ? 1.5 : 0)
+          .accessibilityHidden(true)
+      }
     }
     .padding(.leading, 6)
-    .padding(.trailing, 8)
+    .padding(.trailing, interactive ? 6.5 : 8)
     .frame(height: 22)
     .background(
       Capsule()
-        .fill(Palette.warn.opacity(0.13))
-        .overlay(Capsule().strokeBorder(Palette.warn.opacity(0.24), lineWidth: 0.5))
+        .fill(Palette.warn.opacity(hovering && interactive ? 0.21 : 0.13))
+        .overlay(Capsule().strokeBorder(Palette.warn.opacity(hovering && interactive ? 0.42 : 0.24), lineWidth: 0.5))
     )
+    .contentShape(Capsule())
     .fixedSize()
-    .help(tooltip)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(tooltip)
-    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+  }
+}
+
+/// Breadcrumb shown in Row 2 while inspecting the expiring focus layer (`‹ Providers › ◔ Expiring`).
+struct ExpiringBreadcrumb: View {
+  let backLabel: String
+  let crumbs: [String]
+  let expiringLabel: String
+  let expiringPercent: Double
+  let count: Int
+  let onBack: () -> Void
+  let onSelectCrumb: (Int) -> Void
+
+  var body: some View {
+    HStack(spacing: 2) {
+      IconButton(systemName: "chevron.left", label: backLabel, action: onBack)
+        .padding(.leading, -6)
+      ForEach(Array(crumbs.enumerated()), id: \.offset) { index, title in
+        if index > 0 {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(Palette.ink4)
+            .accessibilityHidden(true)
+        }
+        RouteCrumbButton(title: title) { onSelectCrumb(index) }
+      }
+      if !crumbs.isEmpty {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.ink4)
+          .accessibilityHidden(true)
+      }
+      HStack(spacing: 5) {
+        QuotaLeftPieView(percent: expiringPercent, size: 9)
+        Text(expiringLabel.isEmpty ? "Expiring" : expiringLabel)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        if count > 1 {
+          Text("\(count)")
+            .font(NumFont.font(13, .semibold))
+            .foregroundStyle(Palette.warn)
+            .lineLimit(1)
+            .fixedSize()
+        }
+      }
+      .layoutPriority(1)
+      .padding(.horizontal, 3)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+    }
+    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+  }
+}
+
+/// Focused expiring-quota view opened by tapping the top-right `ExpiringPill`.
+/// - 1–4 items: renders native glass tubes sorted soonest-expiring first (keeping panel height steady).
+/// - 5+ items: renders a compact urgency-sorted list so names and model pools never truncate away.
+/// Tapping any item opens its `DetailPage` (preselecting the expiring model pool when grouped).
+struct ExpiringLayerView: View {
+  @ObservedObject var store: MenubarStore
+  let items: [MBExpiringItem]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Color.clear
+        .frame(height: store.short ? 6 : 10)
+        .accessibilityHidden(true)
+      if items.count <= 4 {
+        HStack(alignment: .top, spacing: 8) {
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            let caption = items.count <= 3 || item.title.count <= 14 ? item.title : item.cell.name
+            let tooltip = [item.title, item.subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            CellView(
+              cell: item.cell,
+              index: index,
+              fillToken: store.fillToken,
+              tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
+              allowEmphasis: false,
+              displayName: caption,
+              tooltipOverride: tooltip
+            ) {
+              store.openDetail(item.detailId, groupId: item.detailGroupId)
+            }
+          }
+        }
+        .padding(.horizontal, MenubarStore.routeInset)
+      } else {
+        VStack(spacing: 2) {
+          ForEach(items) { item in
+            ExpiringItemRow(item: item) {
+              store.openDetail(item.detailId, groupId: item.detailGroupId)
+            }
+          }
+        }
+        .padding(.horizontal, 10)
+      }
+    }
+  }
+}
+
+struct ExpiringItemRow: View {
+  let item: MBExpiringItem
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        LogoView(svg: item.cell.logoSvg, size: 12)
+          .frame(width: 24, height: 24)
+          .background(RoundedRectangle(cornerRadius: 7, style: .circular).fill(Palette.ink5))
+        VStack(alignment: .leading, spacing: 1) {
+          Text(item.title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .tracking(-0.1)
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if let subtitle = item.subtitle, !subtitle.isEmpty {
+            Text(subtitle)
+              .font(.system(size: 10.5))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
+        }
+        Spacer(minLength: 8)
+        HStack(spacing: 6) {
+          if let value = item.cell.value {
+            Text(value + (item.cell.valueUnit ?? ""))
+              .font(NumFont.font(14, .semibold))
+              .foregroundStyle(Palette.level(item.cell.level) ?? Palette.ink)
+              .monospacedDigit()
+              .lineLimit(1)
+              .fixedSize()
+          }
+          HStack(spacing: 3) {
+            if let pct = item.cell.expiringPercent {
+              QuotaLeftPieView(percent: pct, size: 8.5)
+            }
+            Text(item.cell.when)
+              .font(.system(size: 11, weight: .medium))
+              .monospacedDigit()
+              .foregroundStyle(Palette.level(item.cell.whenLevel) ?? Palette.warn)
+              .lineLimit(1)
+          }
+          .frame(minWidth: 58, alignment: .trailing)
+          .fixedSize()
+        }
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink4)
+          .accessibilityHidden(true)
+      }
+      .padding(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+      .background(RoundedRectangle(cornerRadius: 10, style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 10, style: .circular))
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
+    .accessibilityLabel("\(item.title), \(item.cell.value ?? "")\(item.cell.valueUnit ?? ""), \(item.cell.when)")
   }
 }
 
 /// Compact section header for the flat view (no merged providers or custom routes), matching the
 /// single-scope `RouteBar` geometry and expiring pill so new and power users share one visual chrome.
 struct FlatHeaderBar: View {
+  @ObservedObject var store: MenubarStore
   let title: String
+  let expiringLabel: String
   let expiringPercent: Double?
   let expiringBadge: String?
   let expiringTooltip: String?
+  let expiringItems: [MBExpiringItem]
 
   var body: some View {
-    if let percent = expiringPercent, let badge = expiringBadge, !badge.isEmpty {
+    if store.showingExpiring, !expiringItems.isEmpty {
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: title.isEmpty ? [] : [title],
+        expiringLabel: expiringLabel,
+        expiringPercent: expiringPercent ?? expiringItems.first?.cell.expiringPercent ?? 0,
+        count: expiringItems.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { _ in store.closeExpiring() }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else if let percent = expiringPercent, let badge = expiringBadge, !badge.isEmpty {
+      let tap: (() -> Void)? = expiringItems.isEmpty ? nil : { store.openExpiring() }
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
           leading.fixedSize(horizontal: true, vertical: false)
           Spacer(minLength: 4)
-          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge, action: tap)
         }
         .frame(minHeight: 28)
 
         VStack(alignment: .leading, spacing: 4) {
           leading.frame(maxWidth: .infinity, alignment: .leading)
-          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge, action: tap)
         }
       }
     } else {
@@ -3160,27 +3441,51 @@ struct FlatHeaderBar: View {
 }
 
 /// Above the tubes: the scope switch at the top of the tree, the way back once inside it,
-/// with an inline expiring-quota pill on the right whenever unused quota is resetting soon.
+/// with an inline clickable expiring-quota pill on the right whenever unused quota is resetting soon.
 struct RouteBar: View {
   @ObservedObject var store: MenubarStore
   let routing: MBRouting
   let layer: RouteLayer
 
   var body: some View {
-    if let percent = layer.headlineExpiringPercent, let badge = layer.headlineExpiringBadge, !badge.isEmpty {
+    if store.showingExpiring, !layer.expiringItems.isEmpty {
+      let crumbTitles: [String] = [layer.scope.label] + layer.crumbs.enumerated().map { index, node in
+        let before = index == 0 ? layer.scope.label : layer.crumbs[index - 1].title
+        return node.title == before && !node.subtitle.isEmpty ? node.subtitle : node.title
+      }
+      ExpiringBreadcrumb(
+        backLabel: store.s("back"),
+        crumbs: crumbTitles,
+        expiringLabel: store.view?.expiringLabel ?? "",
+        expiringPercent: layer.headlineExpiringPercent ?? layer.expiringItems.first?.cell.expiringPercent ?? 0,
+        count: layer.expiringItems.count,
+        onBack: { store.closeExpiring() },
+        onSelectCrumb: { index in
+          if index == crumbTitles.count - 1 {
+            store.closeExpiring()
+          } else {
+            store.popRoute(to: index)
+          }
+        }
+      )
+      .transition(.asymmetric(
+        insertion: .offset(x: 14).combined(with: .opacity),
+        removal: .offset(x: 14).combined(with: .opacity).animation(Motion.routeExit)))
+    } else if let percent = layer.headlineExpiringPercent, let badge = layer.headlineExpiringBadge, !badge.isEmpty {
+      let tap: (() -> Void)? = layer.expiringItems.isEmpty ? nil : { store.openExpiring() }
       // Single row whenever tabs/breadcrumb and the expiring pill fit together; long locales
       // (Spanish, Portuguese) drop the pill cleanly underneath rather than clipping either side.
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
           leading.fixedSize(horizontal: true, vertical: false)
           Spacer(minLength: 4)
-          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge, action: tap)
         }
         .frame(minHeight: 28)
 
         VStack(alignment: .leading, spacing: 4) {
           leading.frame(maxWidth: .infinity, alignment: .leading)
-          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge, action: tap)
         }
       }
     } else {
@@ -3500,9 +3805,17 @@ struct RouteSection: View {
         .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
 
       ZStack(alignment: .top) {
-        RouteLayerView(store: store, layer: layer, motion: store.routeMotion, collapsing: store.routeCollapsing)
-          .id(layer.key)
-          .transition(.asymmetric(insertion: insertion, removal: .opacity.animation(Motion.routeExit)))
+        if store.showingExpiring, !layer.expiringItems.isEmpty {
+          ExpiringLayerView(store: store, items: layer.expiringItems)
+            .id("\(layer.key)\u{1F}expiring")
+            .transition(.asymmetric(
+              insertion: .offset(x: 16).combined(with: .opacity),
+              removal: .opacity.animation(Motion.routeExit)))
+        } else {
+          RouteLayerView(store: store, layer: layer, motion: store.routeMotion, collapsing: store.routeCollapsing)
+            .id(layer.key)
+            .transition(.asymmetric(insertion: insertion, removal: .opacity.animation(Motion.routeExit)))
+        }
       }
       .frame(maxWidth: .infinity, alignment: .top)
     }
@@ -4220,6 +4533,7 @@ struct DetailGroupPicker: View {
 struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
+  var initialGroupId: String? = nil
   let controller: StatusController
   @State private var offset: CGFloat = 0
   @State private var contentHeight: CGFloat = 0
@@ -4237,6 +4551,9 @@ struct DetailPage: View {
     let groups = poolGroups
     guard !groups.isEmpty else { return nil }
     if let selected = selectedGroupId, let match = groups.first(where: { $0.id == selected }) {
+      return match
+    }
+    if let initial = initialGroupId, let match = groups.first(where: { $0.id == initial }) {
       return match
     }
     if let fallback = detail.defaultGroupId, let match = groups.first(where: { $0.id == fallback }) {
@@ -4349,7 +4666,8 @@ struct DetailPage: View {
         })
     }
     .frame(maxHeight: .infinity, alignment: .top)
-    .onChange(of: detail.id) { selectedGroupId = detail.defaultGroupId }
+    .onChange(of: detail.id) { selectedGroupId = initialGroupId ?? detail.defaultGroupId }
+    .onChange(of: initialGroupId) { _, next in selectedGroupId = next ?? detail.defaultGroupId }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -5204,8 +5522,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if let index = args.firstIndex(of: "--delay"), index + 1 < args.count, let value = Double(args[index + 1]) {
       snapshotDelay = value
     }
+    let shouldPin = snapshotPath != nil || recordDir != nil
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-      self?.controller?.openForPreview(page: page, route: routeStart) {
+      self?.controller?.openForPreview(page: page, route: routeStart, pinned: shouldPin) {
         guard let window = NSApp.windows.first(where: { $0 is MenubarPanel }) else { return }
         FileHandle.standardError.write(Data("menubar: preview window \(window.windowNumber)\n".utf8))
         let shoot = {
@@ -5224,6 +5543,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
           if routeAction == "back" {
             store.popRoute()
+          } else if routeAction == "expiring" {
+            store.openExpiring()
           } else if routeAction.hasPrefix("scope:") {
             store.selectRouteScope(String(routeAction.dropFirst(6)))
           } else if routeAction.hasPrefix("open:"), let node = store.view?.routing?.nodes[String(routeAction.dropFirst(5))] {

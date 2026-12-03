@@ -86,9 +86,14 @@ only keeps which scope and layer the user is looking at.
     unmerged standalone provider) and **“Smart routing”** (`智能路由`) — with a sliding bottom underline matching the task
     tabs below. With a single scope there is no underline, only its quiet label. The scope picked in the panel is remembered
     (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
-  - When expiring-unused quota exists in the current layer, a compact amber pill (`QuotaLeftPie` + `headlineExpiringBadge`,
-    e.g. `1 份快过期` / `1 expiring`, tooltip carrying the full sentence) sits right-aligned on Row 2 (`ViewThatFits` drops
-    it neatly below the tabs only in long locales on narrow panels).
+  - When expiring-unused quota exists in the current layer, a clickable amber pill (`QuotaLeftPie` + `headlineExpiringBadge`
+    + subtle `›`, e.g. `1 份快过期 ›` / `1 expiring ›`, tooltip carrying the full sentence) sits right-aligned on Row 2
+    (`ViewThatFits` drops it neatly below the tabs only in long locales on narrow panels). Tapping the pill opens a focused
+    “Expiring” (`快过期`) layer in place with a clickable breadcrumb (`‹ 供应商 › ◔ 快过期`) and deduplicated accounts sorted
+    soonest-expiring first (owner request, 2026-12-04): 1–4 expiring items render as native glass tubes (keeping panel height
+    steady), and 5+ items switch to compact urgency-sorted rows so names and model pools stay readable. Tapping any expiring
+    item opens its account detail page (automatically preselecting the expiring model pool when grouped) and pressing back
+    returns to the expiring layer so multiple expiring items can be checked in turn (`Esc` / `⌘[` exits the layer).
   - Inside a drilled-in layer, Row 2's tabs give way to a clickable breadcrumb carrying the opened layer's aggregate
     percentage right beside its title (`‹ 供应商 › Anthropic 50%`), above a thin branch rail connecting down to the tubes.
 - **What each scope lists.** Providers: one tube per merged provider, plus every standalone provider/account no merged

@@ -28,6 +28,7 @@ import {
   type MenubarDetail,
   type MenubarDetailAction,
   type MenubarDetailGroup,
+  type MenubarExpiringItem,
   type MenubarFact,
   type MenubarGate,
   type MenubarLevel,
@@ -890,6 +891,47 @@ class Builder {
     return base.endsWith(suffix) ? base : `${base}${suffix}`;
   }
 
+  /** Provider + account label and expiring model-pool metadata for the expiring focus layer. */
+  private expiringMeta(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
+    title: string;
+    subtitle?: string;
+    detailGroupId?: string;
+  } {
+    if (source.kind !== 'subscription') return { title: this.sourceTitle(source) };
+    const account = this.who(source);
+    const provider = this.customProviderName(source) ?? source.brand;
+    const title = account.toLowerCase().includes(provider.toLowerCase()) || account.toLowerCase() === source.brand.toLowerCase()
+      ? account
+      : `${provider} · ${account}`;
+    const state = this.state(source);
+    const governing = models?.length ? this.routedLimit(source, models) : state.limit;
+    const pools = groupPoolWindows(source.family, state.windows);
+    let detailGroupId: string | undefined;
+    let subtitle: string | undefined;
+    if (pools && governing) {
+      const targetRaw = governing.window.displayLabel ?? governing.window.label ?? '';
+      const matched = pools.find((pool) =>
+        pool.entries.some((entry) =>
+          entry.state.window === governing.window
+          || (targetRaw && (entry.state.window.displayLabel ?? entry.state.window.label ?? '') === targetRaw && entry.state.window.windowMinutes === governing.window.windowMinutes)));
+      if (matched) {
+        detailGroupId = matched.id;
+        subtitle = matched.name;
+      }
+    }
+    if (!subtitle && governing?.window.kind === 'scoped' && governing.window.label?.trim()) {
+      subtitle = governing.window.label.trim();
+    }
+    if (!subtitle && source.plan?.trim()) {
+      subtitle = source.plan.trim();
+    }
+    return {
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(detailGroupId ? { detailGroupId } : {}),
+    };
+  }
+
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
     if (this.input.gate || routes.length === 0) return undefined;
@@ -904,6 +946,7 @@ class Builder {
       remaining: (source, models) => this.routedRemaining(source, models),
       shortDuration: (ms) => this.shortDuration(ms),
       providerName: (source) => this.providerLabel(source),
+      expiringMeta: (source, models) => this.expiringMeta(source, models),
       flat,
       routeLogo: MENUBAR_ROUTE_LOGO,
     });
@@ -1701,7 +1744,9 @@ class Builder {
     headlineExpiringPercent: number;
     headlineExpiringBadge: string;
     headlineExpiringDetail: string;
+    expiringItems: MenubarExpiringItem[];
   } | null {
+    const byId = new Map(this.visible.map((source) => [source.id, source]));
     const sharedIds = new Set(
       this.visible
         .filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription' && Boolean(source.shared))
@@ -1710,9 +1755,25 @@ class Builder {
     const items = sources.flatMap((cell) => {
       if (sharedIds.has(cell.id) || cell.stale || cell.unusedAtReset !== true || cell.whenLevel === 'normal') return [];
       if (typeof cell.expiringPercent !== 'number' || typeof cell.resetsAtMs !== 'number' || cell.resetsAtMs <= this.input.nowMs) return [];
-      return [{ key: cell.id, remaining: cell.expiringPercent, resetsAt: cell.resetsAtMs }];
+      const source = byId.get(cell.id);
+      const meta = source ? this.expiringMeta(source) : { title: cell.name };
+      return [{
+        key: cell.id,
+        remaining: cell.expiringPercent,
+        resetsAt: cell.resetsAtMs,
+        item: {
+          id: cell.id,
+          cell: { ...cell, id: `exp:${cell.id}`, emphasized: false },
+          title: meta.title || cell.name,
+          ...(meta.subtitle ? { subtitle: meta.subtitle } : {}),
+          detailId: cell.id,
+          ...(meta.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
+          resetsAtMs: cell.resetsAtMs,
+        },
+      }];
     });
-    const unique = earliestExpiringPerAccount(items);
+    const unique = earliestExpiringPerAccount(items)
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
     const percent = expiringLeft(unique);
     if (percent === null || unique.length === 0) return null;
     const count = unique.length;
@@ -1720,6 +1781,7 @@ class Builder {
       headlineExpiringPercent: percent,
       headlineExpiringBadge: this.t('routing.expiringBadge', { count, n: count }),
       headlineExpiringDetail: this.t('headline.sentence', { text: this.t('routing.expiring', { count, n: count }) }),
+      expiringItems: unique.map((entry) => entry.item),
     };
   }
 
@@ -1740,6 +1802,7 @@ class Builder {
       headlineSecondary: headline.secondary,
       headlineAlert: headline.alert,
       providersLabel: this.t('routing.scopeMerged'),
+      expiringLabel: this.t('routing.expiringShort'),
       ...(expiring ?? {}),
       sources,
       ...(routing ? { routing } : {}),
