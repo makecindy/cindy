@@ -58,6 +58,7 @@ export interface DeviceLinkInvokeContext {
   assertSessionDeleteAccess?: () => void;
   /** In-process authorization for this session mutation, rechecked inside the route lock. */
   assertSessionWriteAccess?: () => void;
+  assertSessionModelSelectionAccess?: () => void;
   /** Connection and owner scope captured at admission for account preferences. */
   assertWorkerPreferenceAccess?: () => void;
   /** Only an accepted Desktop link can carry Host-attributed PR writes. */

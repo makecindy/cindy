@@ -1,6 +1,6 @@
 import { win32 } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 /**
@@ -397,4 +397,120 @@ it.each([
   const quoted = /Preserved local file: ("(?:\\.|[^"\\])*")\./.exec(text)?.[1];
   expect(quoted).toBe(JSON.stringify(localPath));
   expect(JSON.parse(quoted!)).toBe(localPath);
+});
+
+// Buffer-level media scanner & COW parsedBody regression tests (unit tier):
+// protect byte-exact rewriting, key-order invariance, sibling fields, strict base64
+// validation, and lazy base64 cache-hit decoding after removing JsonScanner.
+describe('buffer-level media scanner and lazy base64 fast path', () => {
+  it.each([
+    { json: '{"type":"input_image"}', expected: true },
+    { json: '{"type" \n\t : \r "image_url"}', expected: true },
+    { json: '{"type":"document","note":"中文"}', expected: true },
+    { json: '{"type":"input_file"}', expected: true },
+    { json: '{"type":"image"}', expected: true },
+    { json: '{"type":"input_text","text":"not image"}', expected: false },
+    { json: '{"other":"image"}', expected: false },
+    { json: '', expected: false },
+  ])('detects media markers directly on Buffer without full string decode: $json', ({ json, expected }) => {
+    expect(hasRequestMediaMarkers(Buffer.from(json, 'utf8'))).toBe(expected);
+  });
+
+  it('preserves sibling block fields and leaves caller parsedBody unmutated via COW', async () => {
+    const original = {
+      model: 'claude-opus-4-6',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'keep-me' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: imageData(7, 400) },
+              cache_control: { type: 'ephemeral' },
+            },
+          ],
+        },
+      ],
+    };
+    const raw = Buffer.from(JSON.stringify(original));
+    const snapshot = structuredClone(original);
+    const compressed = Buffer.alloc(64, 3);
+    const result = await controlRequestSize(raw, 'anthropic', {
+      allowRemoval: false,
+      parsedBody: original,
+      preprocessor: {
+        async prepare() {
+          return { bytes: compressed, mimeType: 'image/webp', width: 8, height: 8, changed: true, cacheKey: 'cow-test' };
+        },
+      },
+    }, preserve);
+
+    expect(result).not.toBeNull();
+    expect(original).toEqual(snapshot); // Caller parsedBody must never be mutated in place.
+    expect(result!.parsedBody).toEqual(JSON.parse(result!.body.toString('utf8')));
+    const rewrittenBlock = (result!.parsedBody as typeof original).messages[0].content[1] as Record<string, unknown>;
+    expect(rewrittenBlock.cache_control).toEqual({ type: 'ephemeral' });
+    expect((rewrittenBlock.source as Record<string, unknown>).media_type).toBe('image/webp');
+    expect((rewrittenBlock.source as Record<string, unknown>).data).toBe(compressed.toString('base64'));
+  });
+
+  it('tracks assistant order even when content precedes role and handles strict base64 boundaries', async () => {
+    // Reversed key order: content appears before role="assistant".
+    const raw = Buffer.from(JSON.stringify({
+      input: [
+        { content: [{ type: 'input_image', image_url: `data:image/png;base64,${imageData(1, 300)}` }], role: 'user' },
+        { content: [{ type: 'output_text', text: 'seen' }], role: 'assistant' },
+        { content: [{ type: 'input_image', image_url: `data:image/png;base64,${imageData(2, 300)}` }], role: 'user' },
+      ],
+    }));
+    const result = await controlRequestSize(raw, 'responses', { triggerBytes: raw.length - 1, targetBytes: raw.length - 150 }, preserve);
+    expect(result?.body.toString()).toContain('An assistant response occurred before this media was removed.');
+
+    // Invalid base64 characters (including base64url '-' and '_') are ignored rather than counted or decoded.
+    const invalidChars = Buffer.from(JSON.stringify({
+      input: [{ role: 'user', content: [
+        { type: 'input_image', image_url: 'data:image/png;base64,ab-d' },
+        { type: 'input_image', image_url: 'data:image/png;base64,ab_d' },
+        { type: 'input_image', image_url: 'data:image/png;base64,ab!d' },
+        { type: 'input_image', image_url: 'data:image/png;base64,A===' },
+      ] }],
+    }));
+    expect(countInlineRequestImages(invalidChars, 'responses')).toBe(0);
+    expect(await controlRequestSize(invalidChars, 'responses', { allowRemoval: false }, preserve)).toBeNull();
+
+    // Valid strict base64 chars with non-multiple-of-4 length still fail decode with invalid image base64.
+    const badLen = Buffer.from(JSON.stringify({
+      input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAA' }] }],
+    }));
+    await expect(controlRequestSize(badLen, 'responses', { allowRemoval: false }, preserve)).rejects.toThrow('invalid image base64');
+  });
+
+  it('exposes raw base64 hint so cache-hit preprocessors skip base64 decoding', async () => {
+    const rawImage = Buffer.alloc(300, 9);
+    const raw = Buffer.from(JSON.stringify({
+      messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: rawImage.toString('base64') } },
+      ] }],
+    }));
+    const compressed = Buffer.alloc(50, 4);
+    let sawHint = false;
+    const preprocessor: InlineImagePreprocessor = {
+      async prepare(input) {
+        const hint = readInlineImageBase64Hint(input);
+        if (hint) {
+          sawHint = true;
+          expect(hint.base64.toString('ascii')).toBe(rawImage.toString('base64'));
+          hint.markValidated();
+          // Deliberately do NOT read input.bytes (lazy getter).
+          return { bytes: compressed, mimeType: 'image/webp', width: 4, height: 4, changed: true, cacheKey: 'hint-hit' };
+        }
+        return null;
+      },
+    };
+    const result = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor }, preserve);
+    expect(sawHint).toBe(true);
+    expect(result?.removedImages).toBe(0);
+    expect(result?.body.toString()).toContain(compressed.toString('base64'));
+  });
 });

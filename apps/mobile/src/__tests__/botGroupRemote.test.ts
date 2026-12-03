@@ -229,6 +229,9 @@ describe('parseBotGroupChatData', () => {
       members: [{ botId: 'human', actorId: 'actor', actorKind: 'human', isOwned: false, name: 'Person', status: 'active' }] }));
     expect(parsed).toMatchObject({ serverBacked: true, supportsMemberRemoval: true,
       members: [expect.objectContaining({ actorId: 'actor', actorKind: 'human', isOwned: false })] });
+    // Older local hosts return only bot profiles. An unknown server member has no such guarantee.
+    expect(parseBotGroupChatData(chatData())!.members[0]!.actorKind).toBe('bot');
+    expect(parseBotGroupChatData(chatData({ serverBacked: true }))!.members[0]!.actorKind).toBeUndefined();
   });
 
   it('keeps a validated 引用回复 and the tombstone it degrades to', () => {
