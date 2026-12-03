@@ -334,6 +334,7 @@ import {
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
+import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
 import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
@@ -3254,6 +3255,7 @@ export function resetMaker(): void {
   // Anthropic 清单探测同样捕获了旧 maker:注销后,旧实例的在途结果也不再生效。
   setAnthropicModelProbe(null);
   _initialCustomMcpRefresh = undefined;
+  clearHostToolProviders();
   resetPluginRegistry();
   resetCustomMcpRegistry();
   // 轮 27 MEDIUM-2:resetMaker 是 account 边界收口 —— PI bridge 必须一并

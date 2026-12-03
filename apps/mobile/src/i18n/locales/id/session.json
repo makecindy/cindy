@@ -519,6 +519,12 @@
     "recentDirRemoved": "Dihapus dari folder terbaru"
   },
   "menu": {
+    "fork": "Buat cabang tugas",
+    "forkDescription": "Mulai tugas baru dengan percakapan hingga balasan terakhir yang sudah selesai.",
+    "forkFailed": "Cabang tugas gagal dibuat",
+    "forkNoReply": "Tidak ada balasan yang sudah selesai dalam riwayat terbaru. Buka tugas untuk memilih balasan.",
+    "forkPending": "Komputer belum mengonfirmasi pembuatan tugas. Anda dapat memeriksa kembali permintaan ini.",
+    "forkCheckList": "Periksa daftar tugas sebelum membuat cabang lagi. Komputer mungkin sudah membuatnya.",
     "moveToProject": "Pindahkan sesi",
     "moveFailed": "Gagal memindahkan sesi",
     "moveRunning": "Sesi sedang berjalan. Pindahkan setelah selesai.",

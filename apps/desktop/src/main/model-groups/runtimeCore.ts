@@ -59,6 +59,7 @@ export interface ModelGroupRuntimePorts {
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
   quotaWindows: ModelGroupResolverDeps['quotaWindows'];
+  poolQuota?: ModelGroupResolverDeps['poolQuota'];
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null>;
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
@@ -255,6 +256,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views.find((item) => item.id === providerId) : undefined;
   }
 
+  function localProviderViews(): readonly ProviderView[] {
+    return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
+  }
+
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
       ? Promise.resolve()
@@ -281,7 +286,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     agents: () => ports.localAgents(),
     harnessInstalled: (agent, agentDeviceId) => ports.harnessInstalled(agent, agentDeviceId),
     quotaWindows: (options) => ports.quotaWindows(options),
-    localCandidateAvailable: ports.localCandidateAvailable ? (view, agent) => ports.localCandidateAvailable!(view, agent) : undefined,
+    poolQuota: ports.poolQuota ? (source, nowMs, quota) => ports.poolQuota!(source, nowMs, quota) : undefined,
+    localCandidateAvailable: ports.localCandidateAvailable ? (view, agent, model) => ports.localCandidateAvailable!(view, agent, model) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
     localPluginEngineAvailable: ports.localPluginEngineAvailable
       ? (providerId, model, accountId, options) => ports.localPluginEngineAvailable!(providerId, model, accountId, options)
@@ -315,8 +321,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     isShared: (sessionId: string) => ports.isShared(sessionId),
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
-    candidateFacts: (route: Parameters<typeof resolver.candidateFacts>[0], context?: ModelGroupResolveRequest['context'], options?: { sshHostId?: string; cachedQuota?: boolean }) =>
-      resolver.candidateFacts(route, context, options),
+    candidateFacts: (
+      route: Parameters<typeof resolver.candidateFacts>[0],
+      context?: ModelGroupResolveRequest['context'],
+      options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+    ) => resolver.candidateFacts(route, context, { ...options, freshQuota: options?.freshQuota ?? true }),
     now,
   };
 
@@ -393,6 +402,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   return {
     resolver,
     localProviderView,
+    localProviderViews,
     autoModelPriorities,
     refreshLocalPluginEngines,
     refreshLocalAccounts,

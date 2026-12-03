@@ -306,7 +306,9 @@ describe('icon-only button tooltip coverage', () => {
     expect(windowControls).not.toContain('<Tip');
     expect(windowControls.match(/data-tooltip-exempt="windows-system-control"/g)).toHaveLength(4);
     expect(windowControls).toContain("aria-label={t('titleBar.minimize')}");
-    expect(windowControls).toContain("aria-label={t('titleBar.maximizeOrRestore')}");
+    expect(windowControls).toContain(
+      "aria-label={t(isMaximized ? 'titleBar.restore' : 'titleBar.maximize')}",
+    );
     expect(windowControls).toContain("aria-label={t('titleBar.close')}");
     expect(windowControls).toContain("aria-label={t('titleBar.closing.title')}");
   });
