@@ -377,7 +377,7 @@ const delegationChecks = createProviderShareDelegationChecks({
       if (confirmed) return confirmed;
     }
     assertCurrent();
-    const privateCheck = await checkAgentNetProviderExecutor(input, signal);
+    const privateCheck = await checkAgentNetProviderExecutor(input, signal, background ? undefined : generation);
     assertCurrent();
     if (privateCheck) return privateCheck;
     if (!agentNetAllowsLegacy()) return { active: false };
@@ -411,10 +411,10 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
       const { active, generation: gen, expiresAt, ownerDeviceId, delegation } = linked;
       return Promise.resolve({ active, generation: gen, expiresAt, ownerDeviceId, proofId: delegation.id });
     }
+    if (!isAgentNetActive() || agentNetRelayConnected() !== true) {
+      return Promise.reject(new Error('AGENT_NET_EXECUTOR_OFFLINE'));
+    }
     if (options.background) {
-      if (!isAgentNetActive() || agentNetRelayConnected() !== true) {
-        return Promise.reject(new Error('AGENT_NET_EXECUTOR_OFFLINE'));
-      }
       return Promise.resolve({ active: false });
     }
     return waitLinkedProviderShareExecutorProof(input, generation, options.signal);

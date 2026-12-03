@@ -2693,9 +2693,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     onRoutingChange?.(true);
   }, [onRoutingChange]);
   const routingPaneRef = useRef<HTMLDivElement | null>(null);
-  // 进过一次智能路由就一直留着那一格(见右栏)；没进过时不加载它。
-  const [routingVisited, setRoutingVisited] = useState(routing);
-  if (routing && !routingVisited) setRoutingVisited(true);
   useEffect(() => {
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(preloadProviderDialogs, { timeout: 4_000 });
@@ -3151,21 +3148,52 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 会先推一份空列表表示「暂时读不到」(providerShareStore 同一口径)，这时保留参数，等列表回来再选中；
   // 等待期间用户自己改选了别的，就放弃这次跳转，不在列表回来时把右栏切走。
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
+  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
+  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
+  // 路由配置已读到时首帧即按智能路由渲染（并同步 URL），还没读到时右栏先不露出排名第一的供应商，等读到再定；
+  // 等待期间用户已经在页面上点过或按过键，就不再替他换。
+  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && Boolean(onRoutingChange)
+    && searchEntry?.tab !== 'providers'
+    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
+  const {
+    config: openRoutingConfig,
+    loaded: openRoutingLoaded,
+    loadFailed: openRoutingFailed = false,
+  } = useModelGroups(openOnRouting);
+  const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
+  const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
+  const effectiveRouting = routing || autoOpenRouting;
+  const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
+  // 进过一次智能路由就一直留着那一格(见右栏)；没进过时不加载它。
+  const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
+  if (effectiveRouting && !routingVisited) setRoutingVisited(true);
+  // 准备默认落到智能路由时，趁读配置的空档先把智能路由模块预取回来，避免路由读完后再串行等分包。
+  useEffect(() => {
+    if (!openOnRouting && !routing) return;
+    void loadModelGroupsSection().catch(() => undefined);
+    void loadOtherModelSettings().catch(() => undefined);
+  }, [openOnRouting, routing]);
   // 从智能路由点某个供应商进来(2026-11-28 用户裁决)：右栏换成它的详情，上方给一个「返回智能路由」，回到路由页原来的位置
   // (那一格一直留着，打开的路由详情与滚动位置都在)。记下点进来时选中的是谁：之后用户自己在左栏换了别的，
   // 就不再是「从智能路由进来的那一页」，返回入口随之消失。
-  const routingReturn = useRoutingReturn(routing, selectionKey);
-  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
-  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
-  // 路由配置通常早已读到(任务页就在用)；还没读到就等读到再定，在此之前用户已经在页面上点过或按过键，就不再替他换。
-  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && searchEntry?.tab !== 'providers'
-    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
-  const { config: openRoutingConfig, loaded: openRoutingLoaded } = useModelGroups(openOnRouting);
+  const routingReturn = useRoutingReturn(effectiveRouting, selectionKey);
+  const openRoutingRequestedRef = useRef(false);
   useEffect(() => {
-    if (!openOnRouting || !openRoutingLoaded) return;
+    if (!openOnRouting) return;
+    if (routing || openRoutingFailed) {
+      setOpenOnRouting(false);
+      return;
+    }
+    if (!openRoutingLoaded) return;
+    if (hasSmartRoutes(openRoutingConfig)) {
+      if (!openRoutingRequestedRef.current) {
+        openRoutingRequestedRef.current = true;
+        onRoutingChange?.(true);
+      }
+      return;
+    }
     setOpenOnRouting(false);
-    if (!routing && hasSmartRoutes(openRoutingConfig)) onRoutingChange?.(true);
-  }, [openOnRouting, openRoutingLoaded, openRoutingConfig, routing, onRoutingChange]);
+  }, [openOnRouting, openRoutingLoaded, openRoutingFailed, openRoutingConfig, routing, onRoutingChange]);
   const userActedOnOpen = useCallback(() => setOpenOnRouting(false), []);
   const routingReturnShown = routingReturn.shown;
   const endRoutingReturn = routingReturn.end;
@@ -3858,7 +3886,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       renderItem={(provider, index) => (
         <ListRow
           provider={provider}
-          selected={!routing && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
+          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
           reconnectRequired={
             (provider.id === 'openai' && openaiReconnectRequired) ||
             provider.openAiAccount?.reconnectRequired === true
@@ -3885,7 +3913,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderRemoteProviderRows = (entries: readonly OwnRemoteProvider[]) => (
     <OwnRemoteProviderRows
       entries={entries}
-      selectedKey={routing ? null : selectedRemote?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedRemote?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectRemote(key);
@@ -3896,7 +3924,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderEngineRows = (engines: readonly PluginEngineView[]) => (
     <PluginEngineProviderRows
       engines={engines}
-      selectedKey={routing ? null : selectedEngine?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedEngine?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectEngine(key);
@@ -3907,7 +3935,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderRemoteEngineRows = (entries: readonly OwnRemotePluginEngine[]) => (
     <OwnRemotePluginEngineRows
       entries={entries}
-      selectedKey={routing ? null : selectedRemoteEngine?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedRemoteEngine?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectEngine(key);
@@ -3954,8 +3982,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={openOnRouting ? userActedOnOpen : undefined}
-      onKeyDownCapture={openOnRouting ? userActedOnOpen : undefined}>
+    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
+      onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
       {/* Preserve both scroll panes and their filters while their subscriptions are paused. */}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
@@ -3996,11 +4024,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 data-settings-search-action="Open smart routing inside the model providers page"
                 type="button"
                 // 只在选中时标 current：没选中时它不是「供应商列表里的一行」，不带这个属性。
-                aria-current={routing ? 'true' : undefined}
-                onClick={() => onRoutingChange?.(true)}
+                aria-current={effectiveRouting ? 'true' : undefined}
+                onClick={() => {
+                  setOpenOnRouting(false);
+                  onRoutingChange?.(true);
+                }}
                 className={cn(
                   'flex w-full shrink-0 items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
-                  routing ? 'bg-[var(--settings-menu-bg-selected)]' : 'hover:bg-[var(--settings-menu-bg-hover)]',
+                  effectiveRouting ? 'bg-[var(--settings-menu-bg-selected)]' : 'hover:bg-[var(--settings-menu-bg-hover)]',
                 )}
               >
                 <span
@@ -4024,14 +4055,17 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
               // (它打开添加向导)不算选中供应商，留在智能路由。
               onClickCapture={(event) => {
-                if (routing && !(event.target as HTMLElement).closest(
+                if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
                   '[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
-                )) onRoutingChange?.(false);
+                )) {
+                  setOpenOnRouting(false);
+                  onRoutingChange?.(false);
+                }
               }}
             >
               {showCindySignin && (
                 <CindySigninRow
-                  selected={!routing && cindySigninActive && !otherDeviceSelected}
+                  selected={!hideProviderSelection && cindySigninActive && !otherDeviceSelected}
                   onSelect={() => {
                     selectProvider(CINDY_SIGNIN_ID);
                   }}
@@ -4073,7 +4107,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               <ProviderShareReceivedRailGroup
-                selectedShareId={routing ? null : selectedShare?.shareId ?? null}
+                selectedShareId={hideProviderSelection ? null : selectedShare?.shareId ?? null}
                 hiddenShareIds={groupedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
@@ -4132,7 +4166,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           {/* 智能路由与供应商详情各自一格，进过一次就留着(隐藏时不显示、效果暂停)：来回切换不重建，
               路由页里打开的详情、草稿、试一下的结果、展开的「最近的选择」都还在(2026-11-26 用户反馈)。 */}
           {routingVisited && (
-            <Activity mode={routing ? 'visible' : 'hidden'}>
+            <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
                   {/* 滚动的是这一格：进出某条路由的详情时，回到列表要落在原来的位置。 */}
@@ -4141,7 +4175,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               </div>
             </Activity>
           )}
-          <Activity mode={routing ? 'hidden' : 'visible'}>
+          {awaitingOpenRouting && (
+            <div
+              role="status"
+              data-testid="provider-routing-loading"
+              className="min-h-0 min-w-0 flex-1 px-5 py-5 text-13 leading-[1.5] text-[var(--text-secondary)]"
+            >
+              {t('ccAgent.common.loading')}
+            </div>
+          )}
+          <Activity mode={hideProviderSelection ? 'hidden' : 'visible'}>
           <div
             key={
               selectedShare || retryCatalogShareId

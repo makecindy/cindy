@@ -704,7 +704,15 @@ describe('delegated executor access', () => {
     const check = async () => ({ active: true, ownerDeviceId: 'owner-pc', expiresAt: Date.now() + 30 * 60_000,
       generation });
     await expect(applyProviderShareDelegation('owner-pc', { ...base, generation: '22222222-2222-4222-8222-222222222222',
-      sessionId: 'task_invalid', model: 'model-one' }, check)).rejects.toThrow('REMOTE_AGENT_INVALID');
+      sessionId: 'task_invalid', model: 'model-one' }, check)).rejects.toThrow('[REMOTE_AGENT_INVALID] delegation generation mismatch');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_inactive', model: 'model-one' },
+      async () => ({ active: false }))).rejects.toThrow('[REMOTE_AGENT_INVALID] delegation is not active');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_wrong_owner', model: 'model-one' },
+      async () => ({ active: true, ownerDeviceId: 'other-owner', expiresAt: Date.now() + 30 * 60_000, generation })))
+      .rejects.toThrow('[REMOTE_AGENT_INVALID] delegation owner device mismatch');
+    await expect(applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_expired', model: 'model-one' },
+      async () => ({ active: true, ownerDeviceId: 'owner-pc', expiresAt: Date.now() - 1, generation })))
+      .rejects.toThrow('[REMOTE_AGENT_INVALID] delegation has expired');
     await applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_one', model: 'model-one' }, check);
     await applyProviderShareDelegation('owner-pc', { ...base, sessionId: 'task_two', model: 'model-two' }, check);
     expect(providerShareGuestAccess(peer)).toMatchObject({ providerId: 'anthropic', memberId: 'm1' });
