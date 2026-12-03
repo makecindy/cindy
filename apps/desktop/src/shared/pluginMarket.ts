@@ -3,6 +3,22 @@ import type { GhostManifest, InstalledGhost } from './ghost';
 import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
 
+/** Local task card projection. Match inputs and publisher sorting data stay in Main. */
+export interface TaskPluginRecommendation {
+  pluginId: string;
+  releaseId: string;
+  name: string;
+}
+
+export interface TaskPluginRecommendationBatch {
+  taskId: string;
+  messageClientId: string;
+  items: TaskPluginRecommendation[];
+}
+
+/** Invalidate the displaying task on another owner-authorized Desktop. */
+export const PLUGIN_TASK_RECOMMENDATIONS_COLLECTION = 'plugin-task-recommendations';
+
 export type PluginMarketScope = 'public' | 'organization' | 'personal';
 export type PluginMarketInstallState =
   | 'not-installed'

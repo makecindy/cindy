@@ -1894,6 +1894,9 @@ interface ElectronAPI {
 
   /** Plugin Protocol v2 市场；网络、下载与安装全部在 main 进程完成。 */
   pluginMarket: {
+    taskRecommendations: (taskId: string) => Promise<import('../shared/pluginMarket').TaskPluginRecommendationBatch | null>;
+    muteTaskRecommendation: (taskId: string, pluginId: string) => Promise<void>;
+    onTaskRecommendationsChanged: (callback: (taskId: unknown, ownerStamp: unknown) => void) => () => void;
     cancelOfficialModelPlugins: () => Promise<void>;
     officialModelPlugins: (cursor: string | null) => Promise<import('../shared/pluginMarket').OfficialModelPluginPage>;
     query: (input: import('../shared/pluginMarket').PluginMarketQuery) => Promise<import('../shared/pluginMarket').PluginMarketPage>;

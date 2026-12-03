@@ -1396,6 +1396,7 @@ import {
   notifyPluginIdleGlobalBusyActivity,
   notifyPluginIdleOwnerChanged,
   notifyPluginIdleSystemResume,
+  invalidateTaskPluginRecommendations,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
@@ -3250,6 +3251,12 @@ setRemotePluginManagementServices({
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
+    taskRecommendations: taskId => getPluginMarketService().taskPluginRecommendations(taskId),
+    muteTaskRecommendation: async (taskId, pluginId, assertCurrent) => {
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      await getPluginMarketService().muteTaskPluginRecommendation(taskId, pluginId, assertCurrent);
+      invalidateTaskPluginRecommendations(taskId, ownerStamp);
+    },
     detail: id => getPluginMarketService().detail(id),
     install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
       getPluginMarketService().install(id, options, {

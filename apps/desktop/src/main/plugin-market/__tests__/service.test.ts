@@ -294,6 +294,7 @@ import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 
 import { createPluginMarketAgentTools } from '../agentTools';
+import sceneFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/scene-wire.v3.json';
 import { extractIpcError } from '../../../shared/ipcError';
 import { pluginMarketErrorKey } from '../../../renderer/features/plugin/lib/pluginMarketErrorKey';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
@@ -307,6 +308,23 @@ beforeEach(() => {
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
+
+// Unit, D6–D7: a file-only installed root copy has no market ledger ID. The
+// same root listing is excluded, while an independently installable org copy remains.
+it.each(sceneFixture.ranking.installedIdentityCases)('scene index: $case', async entry => {
+  const { candidate, installed } = entry;
+  runtime.ghosts = [{ ...ghostEntry(installed.ghostId), namespace: installed.namespace, enabled: installed.enabled }];
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({
+    schemaVersion: 1, nextCursor: null, plugins: [{
+      ...candidate, releaseId: 'release', name: 'Plugin', official: false, heatRank: null, linkHosts: ['docs.example.com'],
+    }],
+  }));
+  const service = new PluginMarketService(api);
+  const batch = await service.recommendPluginsForTask('task', 'message', { fileNames: [], hostnames: ['docs.example.com'] }, () => {});
+  if (entry.alreadyInstalled) expect(batch).toBeNull();
+  else expect(batch?.items).toEqual([{ pluginId: candidate.pluginId, releaseId: 'release', name: 'Plugin' }]);
+  expect(runtime.install).not.toHaveBeenCalled();
+});
 
 /** 手动可控 deferred,用于精确编排"安装在飞行中"的交错。 */
 function deferred(): { promise: Promise<void>; resolve: () => void } {

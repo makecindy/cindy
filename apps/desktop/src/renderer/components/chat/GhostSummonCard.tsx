@@ -31,7 +31,7 @@
  * 要求保留),新增终态编舞——见 SummonSeal 头注与 DESIGN.md §14.4 登记。
  */
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Ghost } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -91,6 +91,16 @@ export function hasGhostSummonFulfillment(
     isValidGhostId(ghostId) &&
     fulfilledIds.has(pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId })))
   );
+}
+
+/** Task plugin UI is omitted from shared conversation images. */
+export function GhostTaskCardFrame({ children, className, label }: {
+  children: ReactNode;
+  className?: string;
+  label?: string;
+}) {
+  return <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}
+    role={label ? 'group' : undefined} aria-label={label}>{children}</div>;
 }
 
 /**
@@ -463,7 +473,7 @@ export function GhostSummonCard({
 
   // 分享图不带插件标注(同来源标签):整行连同分隔线一起移除,气泡与普通消息一致。
   return (
-    <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}>
+    <GhostTaskCardFrame className={className}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -562,6 +572,6 @@ export function GhostSummonCard({
           )}
         </div>
       </Collapse>
-    </div>
+    </GhostTaskCardFrame>
   );
 }

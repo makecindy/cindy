@@ -7,12 +7,16 @@ import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@c
 import { evaluateGhostInstallConsent, type GhostInstallConsentRequest } from '../../../shared/ghostInstallConsent';
 import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostInstallConsentHost';
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
+import { TaskPluginRecommendationCard, useTaskPluginRecommendationBatch } from '@/components/chat/TaskPluginRecommendationCard';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
+  useOptionalConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
 
 vi.mock('react-i18next', async () => {
@@ -93,6 +97,108 @@ describe('GhostInstallConsentHost', () => {
   afterEach(() => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  // DOM, real task card and consent host. Candidate selection must go through
+  // existing confirmation once and leave the parent task in place after either answer.
+  it('lets the user choose a recommendation, cancel, and then install without leaving the task', async () => {
+    const items = [
+      { pluginId: 'provider-a', releaseId: 'one', name: 'Provider A' },
+      { pluginId: 'provider-b', releaseId: 'two', name: 'Provider B' },
+    ];
+    let answer: ((value: boolean) => void) | undefined;
+    mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { answer = resolve; }));
+    let complete: ((value: boolean) => void) | undefined;
+    const install = vi.fn(() => new Promise<void>((resolve, reject) => {
+      complete = allowed => allowed ? resolve() : reject(new Error('[MUTATION_CANCELLED] declined'));
+      push?.({ requestId: 'card-install', initiator: 'user', origin: 'market',
+        facts: { kind: 'install', ghostId: 'provider-b', name: 'Provider B', version: '2', permissions: [] } });
+    }));
+    resolveInstallConsent.mockImplementation(async (_id, allowed) => {
+      complete?.(allowed);
+      return { handled: true };
+    });
+    Object.assign(window.electronAPI, { pluginMarket: { install } });
+
+    render(<main aria-label="Original task"><GhostInstallConsentHost />
+      <TaskPluginRecommendationCard items={items} mute={vi.fn()} /></main>);
+    const card = within(screen.getByRole('main', { name: 'Original task' }));
+    const provider = card.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Provider B"}' });
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(provider);
+    fireEvent.click(provider);
+    expect(install).toHaveBeenCalledExactlyOnceWith('provider-b', { expectedReleaseId: 'two', allowSourceReplacement: false });
+    const { content } = mocks.confirm.mock.calls[0][0];
+    expect(content).toBeTruthy();
+    await act(async () => { answer?.(false); });
+    expect(resolveInstallConsent).toHaveBeenLastCalledWith('card-install', false);
+    expect((provider as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(provider);
+    await act(async () => { answer?.(true); });
+    expect(resolveInstallConsent).toHaveBeenLastCalledWith('card-install', true);
+    expect(card.getByText('chat.pluginRecommendation.installed')).toBeTruthy();
+  });
+
+  it.each([
+    ['PRECONDITION_FAILED', 'stateChanged', true],
+    ['GHOST_DOWNLOAD_FAILED', 'downloadFailed', false],
+  ])('handles a task recommendation installation failure (%s)', async (code, errorKey, disabled) => {
+    const install = vi.fn().mockRejectedValue(new Error(`[${code}] install failed`));
+    Object.assign(window.electronAPI, { pluginMarket: { install } });
+    render(<TaskPluginRecommendationCard items={[{ name: 'Board', pluginId: 'board', releaseId: 'release' }]} mute={vi.fn()} />);
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' });
+    fireEvent.click(button);
+    await screen.findByText(`settings.ghosts.market.errors.${errorKey}`);
+    expect(button.disabled).toBe(disabled);
+  });
+
+  it('drops a late task recommendation when the visible task changes devices', async () => {
+    setDataOwnerGeneration('local');
+    let resolve: ((batch: TaskPluginRecommendationBatch) => void) | undefined;
+    const taskRecommendations = vi.fn(() => new Promise<TaskPluginRecommendationBatch>(done => { resolve = done; }));
+    Object.assign(window.electronAPI, { pluginMarket: { taskRecommendations, onTaskRecommendationsChanged: () => () => {} } });
+    function Task({ taskId }: { taskId?: string }) {
+      const batch = useTaskPluginRecommendationBatch(taskId);
+      return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
+    }
+    try {
+      const view = render(<Task taskId="local-task" />);
+      view.rerender(<Task />);
+      await act(async () => { resolve?.({
+        taskId: 'local-task', messageClientId: 'old-message',
+        items: [{ pluginId: 'old-plugin', name: 'Previous device plugin', releaseId: 'old-release' }],
+      }); });
+      expect(taskRecommendations).toHaveBeenCalledExactlyOnceWith('local-task');
+      expect(screen.queryByText('Previous device plugin')).toBeNull();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('installs on the displayed owner-linked computer through its existing confirmation receipt', async () => {
+    let operationId: string | undefined;
+    const localInstall = vi.fn();
+    const invoke = vi.fn(async (_device: string, _channel: string, args: Array<{ actionId: string; input: Record<string, unknown> }>) => {
+      const [{ actionId, input }] = args;
+      if (actionId === 'management:begin') {
+        operationId = input.operationId as string;
+        expect(input).toMatchObject({ pluginId: 'board', expectedReleaseId: 'release', kind: 'install' });
+        return { result: { operationId, phase: 'confirmation', consent: { requestId: 'on-host', initiator: 'user', origin: 'market',
+          facts: { kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions: [] } } } };
+      }
+      expect(actionId).toBe('management:answer');
+      expect(input).toEqual({ operationId, requestId: 'on-host', confirmed: true });
+      return { result: { operationId, phase: 'succeeded' } };
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke }, pluginMarket: { install: localInstall } });
+    render(<TaskPluginRecommendationCard items={[{ name: 'Board', pluginId: 'board', releaseId: 'release' }]}
+      deviceId="task-host" mute={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' }));
+    await screen.findByText('chat.pluginRecommendation.installed');
+    expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(localInstall).not.toHaveBeenCalled();
   });
 
   // Node Host can retract a dialog when its controller disconnects or plugin

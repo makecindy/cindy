@@ -682,6 +682,8 @@ export interface AgentInputCoordinatorDeps {
    * per-clientId turn-start bookkeeping here rather than running it.
    */
   onSteerAccepted?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  /** A new input submitted at a trusted composer boundary and accepted by the provider. */
+  onFreshManualInputDispatched?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /** Host-verified Worker inputs eligible for event-stream recovery. */
   workerInputs?: WeakSet<object>;
   /**
@@ -1248,6 +1250,8 @@ interface SteerObservation {
 }
 
 interface SteerOptions {
+  /** Main stamps this only for a new explicit composer input. */
+  freshManualInput?: boolean;
   /** Host-only authority check after async preparation and before native injection. */
   beforeMutation?: () => Promise<void>;
   removeFromQueue?: boolean;
@@ -1587,6 +1591,7 @@ export class AgentInputCoordinator {
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  private readonly freshManualInputs = new WeakSet<AgentInputQueuedMessage>();
   /**
    * Host-confirmed owner manual retries (and their provider-group continuations)
    * may trigger companion provider-group failover without rewriting origin or
@@ -2453,6 +2458,7 @@ export class AgentInputCoordinator {
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
+      freshManualInput?: boolean;
       onDuplicate?: () => void;
     },
     sharedReconnectTarget?: Session,
@@ -2475,6 +2481,7 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     }
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
+    if (opts?.freshManualInput) this.freshManualInputs.add(item);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
     }
@@ -2954,10 +2961,14 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts: SteerOptions | undefined,
   ): Promise<SteerObservation & { accepted: boolean }> {
+    const generation = this.getGeneration(sessionId);
     const observation: SteerObservation = { providerAccepted: null, policyBlocked: false };
     const accepted = await this.steerWithinBoundary(sessionId, item, opts, observation);
     if (observation.providerAccepted) {
       await this.notifySteerAccepted(sessionId, observation.providerAccepted);
+      if (accepted && this.isGenerationCurrent(sessionId, generation)) {
+        this.notifyFreshManualInputDispatched(sessionId, observation.providerAccepted);
+      }
     }
     return { ...observation, accepted };
   }
@@ -2975,6 +2986,20 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
         error: errorMessage(err),
       });
+    }
+  }
+
+  private notifyFreshManualInputDispatched(sessionId: string, item: AgentInputQueuedMessage): void {
+    // Main also attaches the legacy desktop receipt, which isn't a wire origin.
+    const origin = item.origin as { kind: string } | undefined;
+    if (!this.freshManualInputs.has(item) ||
+        this.restoredQueueItems.has(item) || item.autoResume || item.originalSyntheticTrigger ||
+        item.retrySourceClientId || item.supersedesUserClientId || item.directSessionRecovery ||
+        (origin && origin.kind !== 'desktop')) return;
+    try {
+      this.deps.onFreshManualInputDispatched?.(sessionId, item);
+    } catch {
+      // Optional observers cannot fail, retry or disclose the accepted input.
     }
   }
 
@@ -3067,6 +3092,7 @@ export class AgentInputCoordinator {
     // composer steer has no host-owned row yet, so stamp it before any async
     // screening/dispatch work begins.
     if (!itemAlreadyOwnedByHost) item = stampHostAcceptedAt(item, steerClearBoundaryMs);
+    if (!steersStoredQueueItem && opts?.freshManualInput) this.freshManualInputs.add(item);
     if (
       state.steeringQueueClientIds.length > 0 ||
       state.queueAbortPending ||
@@ -4955,6 +4981,9 @@ export class AgentInputCoordinator {
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
       if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.add(replacement);
+      }
+      if (this.freshManualInputs.has(current) && !syntheticTriggerKind(replacement.text)) {
+        this.freshManualInputs.add(replacement);
       }
       if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
         this.ownerManualCompanionFailoverItems.add(replacement);
@@ -7106,6 +7135,7 @@ export class AgentInputCoordinator {
         return;
       }
       this.markActiveTurnDispatched(sessionId, active);
+      this.notifyFreshManualInputDispatched(sessionId, head);
       // 派发成功 = 凭证切换等待(若有)结束。
       this.clearCredentialSwitchWait(this.getState(sessionId));
       // vendor dispatch 已不可逆：此时再 durable-ack 旧中断。onAccepted 仍可能
