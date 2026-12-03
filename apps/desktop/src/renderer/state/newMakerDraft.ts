@@ -325,10 +325,13 @@ function syncPluginEnginePermission(
   permissionMode: PermissionMode | null,
 ): PluginEngineSelection | null {
   if (!pluginEngine) return null;
-  const { permissionMode: _ignored, ...rest } = pluginEngine;
-  return permissionMode && isPluginEnginePermissionModeId(permissionMode)
-    ? { ...rest, permissionMode }
-    : rest;
+  return {
+    providerId: pluginEngine.providerId,
+    ...(pluginEngine.deviceId ? { deviceId: pluginEngine.deviceId } : {}),
+    modelId: pluginEngine.modelId,
+    ...(permissionMode && isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
+    ...(pluginEngine.effort ? { effort: pluginEngine.effort } : {}),
+  };
 }
 
 /** 当前新建草稿跨引擎生效的权限偏好：显式选过的权限 > 设置里的新任务默认权限 > auto。 */
@@ -766,6 +769,10 @@ type StoredDefaultTuplePreference = Pick<
   | 'modelChosenByVendor'
   | 'newChatDefaultPermissionMode'
   | 'permissionMode'
+  | 'pluginModel'
+  | 'modelGroup'
+  | 'sourcePinned'
+  | 'pluginEngine'
   | 'defaultTupleCustomized'
   | 'defaultTupleSelectionCustomized'
 >;
@@ -780,6 +787,10 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     modelChosenByVendor: draft.modelChosenByVendor,
     newChatDefaultPermissionMode: draft.newChatDefaultPermissionMode ?? null,
     permissionMode: draft.permissionMode ?? null,
+    pluginModel: draft.pluginModel,
+    modelGroup: draft.modelGroup,
+    sourcePinned: draft.sourcePinned,
+    pluginEngine: draft.pluginEngine,
     defaultTupleCustomized: draft.defaultTupleCustomized,
     defaultTupleSelectionCustomized: draft.defaultTupleSelectionCustomized,
   };
@@ -856,14 +867,10 @@ let preferenceSyncFallback: PreferenceSyncFallback = null;
  */
 function mergeStoredTuple(stored: StoredDefaultTuplePreference): NewMakerDraft {
   const following = persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) !== currentDraft.vendor;
-  const shouldSyncPluginPermission =
-    stored.permissionMode != null
-    || stored.permissionMode !== currentDraft.permissionMode
-    || stored.newChatDefaultPermissionMode !== currentDraft.newChatDefaultPermissionMode;
   const pluginEngine =
-    currentDraft.pluginEngine && shouldSyncPluginPermission
-      ? syncPluginEnginePermission(currentDraft.pluginEngine, stored.permissionMode)
-      : currentDraft.pluginEngine;
+    stored.permissionMode != null
+      ? syncPluginEnginePermission(stored.pluginEngine, stored.permissionMode)
+      : stored.pluginEngine;
   const next = {
     ...currentDraft,
     ...stored,
@@ -887,6 +894,12 @@ function rebaseStoredDefaultTuplePreference(): void {
     // 等价于 storage event 已到达：即使后续显式操作因同值短路，订阅者也必须看到这次收敛。
     emit();
   }
+}
+
+/** 在读草稿做跨窗口互斥判断（如 onAttach / onSelect）前先对齐共享存储真相。 */
+export function rebaseDraftFromStorage(): NewMakerDraft {
+  rebaseStoredDefaultTuplePreference();
+  return currentDraft;
 }
 
 /**
