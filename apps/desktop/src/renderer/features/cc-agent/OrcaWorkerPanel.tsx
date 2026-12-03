@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore }
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
@@ -335,8 +336,8 @@ export function OrcaWorkerPanel({
         leadAgentDeviceId={workerAgentDevices.leadAgentDeviceId}
         remoteAgentDevices={workerAgentDevices.devices}
         catalogHostDeviceId={workerAgentDevices.catalogHostDeviceId}
-        // 本机 Lead 可以把 Worker 放在插件引擎上(docs/plans/acp-plugin-bridge.md)。
-        pluginEnginesEnabled={deviceId === null && !sshRemote}
+        // 本机与 Device Link 远端 Lead 均可选插件引擎；未解析、SSH 与共享访客保持关闭。
+        pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}
       />
       <EditWorkerPopover
         open={!!editWorker}

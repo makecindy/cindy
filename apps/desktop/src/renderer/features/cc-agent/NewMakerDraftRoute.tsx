@@ -570,7 +570,13 @@ function draftEnableOrcaOptions(
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
       effort: cfg?.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
-      agentDeviceId: null,
+      ...(cfg?.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
+      ...(cfg?.executionDeviceId
+        ? {
+            executionDeviceId: cfg.executionDeviceId,
+            ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
+          }
+        : {}),
       delegateTask: cfg?.initialTask,
       workerPermissionMode: cfg?.workerPermissionMode,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
@@ -9119,7 +9125,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           submitLabel={t('orca.createWorker.enableCollabSubmit')}
           requireWorkerPermissionModeSupport
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
-          pluginEnginesEnabled={!effectiveDeviceLinkDeviceId && !effectiveRemoteHostId}
+          pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}

@@ -28,7 +28,7 @@ import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import { leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
@@ -1022,22 +1022,68 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.invokeRemote).toHaveBeenCalledWith('host-b', 'maker:create-session', [expect.objectContaining({ agentDeviceId: 'source-a' })]);
   });
-  // Unit regression: the draft hid the engine picker and converted its ACP form
-  // to Claude. Exercise the popover bindings and first-send callback up to IPC.
-  it('offers local plugin engines and starts the first Worker with the selected agy model', async () => {
+  // 远控草稿与本机草稿均放开插件引擎，并完整透传 ACP Worker 的 agentDeviceId / executionDeviceId。
+  it('offers plugin engines on local and device-link drafts and preserves remote ACP locations', async () => {
     const enabled = executable('pluginEnginesEnabled');
-    for (const [device, ssh, expected] of [[null, null, true], ['peer', null, false], [null, 'host', false]] as const) {
-      expect(runInNewContext(enabled, { effectiveDeviceLinkDeviceId: device, effectiveRemoteHostId: ssh })).toBe(expected);
+    const sharedPeer = sharedTaskHostPeer('st-1', 'peer');
+    for (const [device, ssh, expected] of [
+      [null, null, true],
+      ['peer', null, true],
+      [sharedPeer, null, false],
+      [null, 'host', false],
+    ] as const) {
+      expect(
+        runInNewContext(enabled, { effectiveDeviceLinkDeviceId: device, effectiveRemoteHostId: ssh, isSharedTaskPeer }),
+      ).toBe(expected);
     }
     const patchCollab = vi.fn<(draft: CollabDraft) => void>();
     const { engine, modelId } = syntheticPluginEngine;
     runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
       role: 'developer', agent: 'acp', providerId: engine.providerId, model: modelId,
     });
-    const result = await submit({ entry: 'send', collab: patchCollab.mock.calls[0]![0] });
-    expect(result.errors).toEqual([]);
-    expect(result.enableOrca).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+    const localResult = await submit({ entry: 'send', collab: patchCollab.mock.calls[0]![0] });
+    expect(localResult.errors).toEqual([]);
+    expect(localResult.enableOrca).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
       workerAgent: 'acp', providerId: engine.providerId, model: modelId,
+    }));
+    expect(localResult.enableOrca.mock.calls[0]![1]).not.toHaveProperty('agentDeviceId');
+
+    // 本机草稿选择远程执行设备与远程插件引擎时，两者位置均原样透传。
+    runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
+      role: 'advisor', agent: 'acp', providerId: engine.providerId, model: modelId,
+      agentDeviceId: 'model-pc', executionDeviceId: 'work-pc', workingDir: '/worker',
+    });
+    const localRemoteResult = await submit({ entry: 'send', collab: patchCollab.mock.calls[1]![0] });
+    expect(localRemoteResult.errors).toEqual([]);
+    expect(localRemoteResult.enableOrca).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+      workerAgent: 'acp', providerId: engine.providerId, model: modelId,
+      agentDeviceId: 'model-pc', executionDeviceId: 'work-pc', workingDir: '/worker',
+    }));
+
+    // 远控草稿选择远端插件引擎：普通发送与新建目标均保留 agentDeviceId（不被覆写成 null）。
+    runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
+      role: 'advisor', agent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+    });
+    const remoteCollab = patchCollab.mock.calls[2]![0];
+    const remoteSend = await submit({ entry: 'send', deviceId: 'host-b', collab: remoteCollab });
+    expect(remoteSend.errors).toEqual([]);
+    expect(remoteSend.setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        deviceId: 'host-b',
+        options: expect.objectContaining({
+          workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+        }),
+      }),
+    }));
+    const remoteGoal = await submit({ entry: 'goal', deviceId: 'host-b', collab: remoteCollab });
+    expect(remoteGoal.errors).toEqual([]);
+    expect(remoteGoal.setPendingGoal).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        deviceId: 'host-b',
+        options: expect.objectContaining({
+          workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+        }),
+      }),
     }));
   });
   // PR #6787, unit: the form stored both computers but the real draft builder

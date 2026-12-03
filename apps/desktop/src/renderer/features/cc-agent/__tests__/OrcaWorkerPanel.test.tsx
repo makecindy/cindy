@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
 import { requestNewWorkerFromShortcut } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
@@ -246,6 +247,19 @@ describe('OrcaWorkerPanel settings navigation wiring', () => {
     render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
     expect(mocks.toolbarProps.onOpenSettings).toBeUndefined();
     expect(mocks.toolbarProps.onEditWorker).toBeUndefined();
+    expect(mocks.createProps.pluginEnginesEnabled).toBe(false);
+  });
+
+  // 远控 Lead 追加 Worker 开放插件引擎；归属未解析、SSH 与共享任务访客保持关闭。
+  it.each([
+    ['local', { deviceId: null, sshRemote: false }, true],
+    ['remote device-link', { deviceId: 'dev-1', sshRemote: false }, true],
+    ['unresolved', { deviceId: undefined, sshRemote: false }, false],
+    ['ssh', { deviceId: null, sshRemote: true }, false],
+    ['shared task peer', { deviceId: sharedTaskHostPeer('st-1', 'dev-1'), sshRemote: false }, false],
+  ] as const)('gates CreateWorkerPopover pluginEnginesEnabled for %s lead', (_label, props, expected) => {
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible {...props} />);
+    expect(mocks.createProps.pluginEnginesEnabled).toBe(expected);
   });
 });
 
