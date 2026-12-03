@@ -4,6 +4,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { buildMobileDeviceName } from '@/device-link/mobileDeviceIdentity';
 import { buildMobileSettingsOverview, relayStatusTone } from '@/settings/mobileSettings';
+import {
+  resolveMobileDownloadPageUrl,
+  shouldShowIosBetaWebsiteHint,
+} from '@/settings/betaPreviewHint';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
@@ -352,5 +356,38 @@ describe('mobile settings overview', () => {
     // expoClient.version(打热更时主仓 app.json 的旧值)覆盖,导致整包版本回退。
     expect(source).toContain("const appVersion = APP_BINARY_VERSION || '0.0.0';");
     expect(source).not.toContain("const appVersion = Constants.expoConfig?.version");
+  });
+
+  it('shows a subtle website preview hint under Version only on non-review non-TestFlight iOS builds', () => {
+    expect(resolveMobileDownloadPageUrl('cn')).toBe('https://cindy.cn/download#ios');
+    expect(resolveMobileDownloadPageUrl('dev')).toBe('https://cindy.cn/download#ios');
+    expect(resolveMobileDownloadPageUrl('global')).toBe('https://cindy.app/download#ios');
+
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: false,
+      isTestFlightBuild: false,
+    })).toBe(true);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: true,
+      isTestFlightBuild: false,
+    })).toBe(false);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'ios',
+      isReviewMode: false,
+      isTestFlightBuild: true,
+    })).toBe(false);
+    expect(shouldShowIosBetaWebsiteHint({
+      platform: 'android',
+      isReviewMode: false,
+      isTestFlightBuild: false,
+    })).toBe(false);
+
+    const source = readTextLf(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+    expect(source).toContain("testID: 'settings.version.betaWebsiteHint'");
+    expect(source).toContain('Linking.openURL(resolveMobileDownloadPageUrl())');
+    expect(source).not.toContain('itms-beta');
+    expect(source).not.toContain('testflight.apple.com');
   });
 });

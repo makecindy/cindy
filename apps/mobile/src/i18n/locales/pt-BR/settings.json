@@ -204,7 +204,9 @@
     "checkFailedDetail": "Falha ao verificar atualizações: {{detail}}",
     "checkFailed": "Falha ao verificar atualizações. Tente novamente mais tarde.",
     "currentLabel": "Versão atual",
-    "pairedDesktopLabel": "Versão do computador pareado"
+    "pairedDesktopLabel": "Versão do computador pareado",
+    "tryBetaHint": "Quer testar versões prévias? Veja no site oficial ›",
+    "tryBetaHintAccessibility": "Abrir a página oficial de download no navegador para versões prévias"
   },
   "betaChannel": {
     "title": "Canal beta",
