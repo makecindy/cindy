@@ -236,6 +236,20 @@ describe('buildDeliveryReceipt', () => {
     expect(receipt.verification.items).toEqual([
       { command: 'print-report', outcome: '', failed: false },
     ]);
+    const printedError = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't2',
+          content: { toolName: 'exec', toolUseId: 't2', input: { command: 'print-json' } },
+        },
+        { role: 'tool_result', toolUseId: 't2', content: '{"isError":true}' },
+      ],
+    });
+    expect(printedError.verification.items).toEqual([
+      { command: 'print-json', outcome: '', failed: false },
+    ]);
   });
 
   it('keeps a truncated persisted failure marker as failed', () => {

@@ -291,13 +291,22 @@ function outcomeText(content: unknown, record: Record<string, unknown>): string 
   return '';
 }
 
+function persistedFailureDiagnostics(content: string): { isError?: boolean } | undefined {
+  const trimmed = content.trim();
+  const hasFooter = content.includes('\n\n[tool result diagnostics: ')
+    && content.endsWith(']\n\n[tool result truncated: stored first 8KB]');
+  const wrapped = trimmed.startsWith('<tool_use_error>') && trimmed.endsWith('</tool_use_error>');
+  if (!hasFooter && !wrapped) return undefined;
+  return extractToolResultDiagnostics(content);
+}
+
 function commandOutcomeOf(content: unknown): string | undefined {
   const compacted = parseToolResultCompactionMarker(content);
   if (compacted) return judgeCommandOutcome({ isError: compacted.diagnostics?.isError });
-  // 字符串是命令输出本身。失败事实只认落库诊断，不把输出 JSON 里的字段当成退出码。
+  // 字符串是命令输出本身。只认整段失败包裹和截断诊断脚注，不解析普通 JSON 输出。
   if (typeof content === 'string') {
     return judgeCommandOutcome({
-      isError: extractToolResultDiagnostics(content)?.isError,
+      isError: persistedFailureDiagnostics(content)?.isError,
       text: content,
     });
   }
