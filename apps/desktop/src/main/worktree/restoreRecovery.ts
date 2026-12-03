@@ -15,7 +15,8 @@ import {
 } from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
-import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
+import { sameWorktreeFiles } from './recoveryArchiveIO';
+import { restoreRecoveryPorts } from './restoreRecoveryPorts';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import {
@@ -24,7 +25,6 @@ import {
   isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import * as store from './worktreeStore';
-import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import {
   checkoutMissingSnapshotFiles, liveConflictStateMatches,
   presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
@@ -165,7 +165,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
   // Keep ordinary present/legacy lookups free of Windows helper processes.
   const pending = await readRecycleRecord(worktreePath, sessionId);
   if (!restorableRecord(pending)) return null;
-  return withWorktreeResourceLock(worktreePath, () => withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
+  return withWorktreeResourceLock(worktreePath, () => restoreRecoveryPorts().withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
     const record = await readRecycleRecord(worktreePath, sessionId);
     if (!record?.snapshot || !restorableRecord(record)) return null;
     if ([record.snapshot.head, record.snapshot.tree, record.snapshot.indexTree, record.snapshot.commit]
@@ -223,7 +223,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
           // A rounded identity alone cannot authorize releasing the only saved copy.
           await assertWorktreeGitIdentity(record.meta);
           const sameContent = record.archive
-            ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+            ? sameWorktreeFiles(await restoreRecoveryPorts().inventoryWorktree(worktreePath), record.archive.files)
             : await worktreeContentMatches(worktreePath, record.snapshot);
           if (!sameContent || !legacyGuardHeld()) return false;
         }
@@ -234,14 +234,14 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
       if (record.archive) {
-        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+        if (!sameWorktreeFiles(await restoreRecoveryPorts().inventoryWorktree(worktreePath), record.archive.files, true)) return false;
       } else if (await gitMetadataUsable(worktreePath)
         && !(await recordedFilesMatch(record, worktreePath))) {
         return false;
       }
     }
     if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
-    if (record.archive) await verifyRecoveryArchive(record.archive);
+    if (record.archive) await restoreRecoveryPorts().verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
       try {
@@ -328,7 +328,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const allowPartialRestore = record.phase === 'restoring';
     if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
     if (record.archive) {
-      await extractRecoveryArchive(record.archive, worktreePath, true);
+      await restoreRecoveryPorts().extractRecoveryArchive(record.archive, worktreePath, true);
     } else {
       // Recheck after the Git link was repaired: surviving files must still be snapshot bytes.
       if (!(await recordedFilesMatch(record, worktreePath))) return false;

@@ -44,13 +44,8 @@ export type GitWatchSubscribeFn = (
   onError: (message: string) => void,
 ) => Promise<WatcherHostSubscription>;
 
-/**
- * 默认订阅实现。动态 import 保证本模块在单测环境可加载(watcher-host/index
- * 顶层 import electron;运行时 main 进程首次 watch 时才真正加载)。
- */
-const defaultSubscribeFn: GitWatchSubscribeFn = async (dir, ignore, onEvents, onError) => {
-  const { watcherHostClient } = await import('../watcher-host/index.js');
-  return watcherHostClient.subscribe(dir, ignore, onEvents, onError);
+const defaultSubscribeFn: GitWatchSubscribeFn = async () => {
+  throw new Error('GitContextService requires subscribeFn');
 };
 
 /** 广播给 renderer 的分支上下文(null = 非 git 目录)。 */
@@ -86,13 +81,17 @@ export class GitContextService {
   private readonly lastSnapshot = new Map<string, GitHeadInfo | null>();
   private readonly onChanged: (snapshot: GitContextSnapshot) => void;
   private readonly subscribeFn: GitWatchSubscribeFn;
+  private readonly unwatchGraceMs: number;
 
   constructor(opts: {
     onChanged: (snapshot: GitContextSnapshot) => void;
     subscribeFn?: GitWatchSubscribeFn;
+    /** Override grace delay before unsubscribing an idle watch (tests only; defaults to UNWATCH_GRACE_MS). */
+    unwatchGraceMs?: number;
   }) {
     this.onChanged = opts.onChanged;
     this.subscribeFn = opts.subscribeFn ?? defaultSubscribeFn;
+    this.unwatchGraceMs = opts.unwatchGraceMs ?? UNWATCH_GRACE_MS;
   }
 
   /** 按需读取 workdir 当前分支。永不抛错;非 git 目录返回 head=null。 */
@@ -149,13 +148,14 @@ export class GitContextService {
     entry.graceTimer = setTimeout(() => {
       entry.graceTimer = null;
       void this.teardownIfIdle(key, entry);
-    }, UNWATCH_GRACE_MS);
+    }, this.unwatchGraceMs);
     entry.graceTimer.unref?.();
   }
 
   /** 应用退出时清理全部订阅(无视宽限期)。 */
   async dispose(): Promise<void> {
     const keys = [...this.watches.keys()];
+    this.lastSnapshot.clear();
     await Promise.all(
       keys.map(async (key) => {
         const entry = this.watches.get(key);
@@ -225,12 +225,14 @@ export class GitContextService {
     if (entry.debounce) clearTimeout(entry.debounce);
     entry.debounce = setTimeout(() => {
       entry.debounce = null;
-      void this.rereadAndBroadcast(key);
+      void this.rereadAndBroadcast(key, entry);
     }, HEAD_REREAD_DEBOUNCE_MS);
   }
 
-  private async rereadAndBroadcast(key: string): Promise<void> {
+  private async rereadAndBroadcast(key: string, entry: WatchEntry): Promise<void> {
     const head = await readGitHead(key);
+    // Drop late reads that settle after dispose() or teardown replaced this watch entry.
+    if (this.watches.get(key) !== entry) return;
     const prev = this.lastSnapshot.get(key);
     // 浅比较去重:HEAD 临时写(如 rebase 中间态)可能触发多次事件但分支没变。
     if (prev !== undefined && headEquals(prev, head)) return;

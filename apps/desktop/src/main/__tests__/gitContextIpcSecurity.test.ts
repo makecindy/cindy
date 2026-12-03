@@ -50,4 +50,16 @@ describe('git-context remote IPC security contract', () => {
     expect(forceRefreshDecl).toBeGreaterThanOrEqual(0);
     expect(forceRefreshGuard).toBeGreaterThan(forceRefreshDecl);
   });
+
+  it('isolates remote controller watch/unwatch refcounts and hooks permanent controller release', () => {
+    const watchHandler = ipcSource.indexOf('GIT_CONTEXT_INVOKE.WATCH');
+    const unwatchHandler = ipcSource.indexOf('GIT_CONTEXT_INVOKE.UNWATCH');
+    expect(watchHandler).toBeGreaterThanOrEqual(0);
+    expect(unwatchHandler).toBeGreaterThan(watchHandler);
+    expect(ipcSource).toContain('onDeviceLinkControllerReleased');
+    expect(ipcSource).toContain('gitContextCore?.releaseController(peer)');
+    expect(ipcSource).toContain('gitContextCore?.releaseAllControllers()');
+    expect(ipcSource.indexOf('watchForController(controllerId, workdir)', watchHandler)).toBeGreaterThan(watchHandler);
+    expect(ipcSource.indexOf('unwatchForController(controllerId, workdir)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
+  });
 });

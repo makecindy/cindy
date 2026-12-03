@@ -151,13 +151,17 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
 
   it('允许同账号远程任务读取 Git / GitHub 上下文并管理 PR 关联', () => {
     for (const ch of [
+      'git-context:get',
       'git-context:get-for-session',
+      'git-context:watch',
+      'git-context:unwatch',
       'git-context:pr-refs:list',
       'git-context:pr-refs:manage',
       'git-context:pr-status',
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(ch)).toBe(true);
     }
+    expect(PUSH_FORWARD_ALLOWLIST.has('git-context:changed')).toBe(true);
   });
 
   it('放行订阅价值历史汇总只读聚合(远程会话底部 $ chip 的历史初值查被控端)', () => {

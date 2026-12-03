@@ -6,6 +6,7 @@
  */
 
 import { recycleManagedWorktree } from './managedRecycle.js';
+import './restoreRecoveryPorts.desktop.js';
 import {
   assertPrecreatedSessionNotCancelled,
   sealPrecreatedSessionCancellation,
