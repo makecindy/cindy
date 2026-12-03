@@ -4145,15 +4145,10 @@ async function handleInvoke(
     }
     return;
   }
-  if (payload && (payload.channel === DL_SUBSCRIBE_CHANNEL || payload.channel === DL_UNSUBSCRIBE_CHANNEL)) {
-    // Only a shared-task workdir watch awaits; every other frame stays synchronous.
-    const admitting = admitSharedTaskSubscription(src, payload);
-    const settle = admitting ? await admitting : null;
-    // The workdir lookup is an await boundary; a frame from a replaced link must not subscribe.
-    if (settle && (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
-    // Settled synchronously with the install below: no workdir move can slip between them.
-    const admission = settle?.();
-    const result = handleSubscriptionFrame(src, admission?.payload ?? payload, admission?.verifiedFsWatchTopics);
+  if (payload && isSubscriptionChannel(payload.channel)) {
+    const dispatch = dispatchSubscriptionInvoke(src, payload, () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch);
+    const result = dispatch instanceof Promise ? await dispatch : dispatch;
+    if (!result) return;
     if (!await sendAuthorizedInvokeResultSafe(
       client,
       src,
@@ -5372,6 +5367,25 @@ function safeJsonStringify(value: unknown): string | null {
   }
 }
 
+function isSubscriptionChannel(channel: string): boolean {
+  return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
+}
+
+function dispatchSubscriptionInvoke(
+  src: string,
+  payload: InvokePayload,
+  isCurrent: () => boolean,
+): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
+  if (!isCurrent()) return null;
+  const admitting = admitSharedTaskSubscription(src, payload);
+  if (!admitting) return handleSubscriptionFrame(src, payload);
+  return admitting.then((settle) => {
+    if (!isCurrent()) return null;
+    const admission = settle();
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics);
+  });
+}
+
 /** 处理 subscribe / unsubscribe 控制帧;返回 invoke-result。 */
 function isRemoteSubscriptionTopic(value: unknown): value is Topic {
   if (typeof value !== 'string') return false;
@@ -5564,8 +5578,21 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
   }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
-  const result = await runInvoke(src, { channel, args });
-  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) {
+  const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
+  const payload = { channel, args };
+  let result: InvokeResultPayload;
+  if (isSubscriptionChannel(channel)) {
+    const linkIsCurrent = captureInboundController(src);
+    const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
+      ownerIsCurrent() && linkIsCurrent() && !!activeClient && canUsePeerDataPath(activeClient, src));
+    if (!subscription || !linkIsCurrent()) {
+      throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
+    }
+    result = subscription;
+  } else {
+    result = await runInvoke(src, payload);
+  }
+  if (!ownerIsCurrent()) {
     throw new Error('[NOT_FOUND] Session does not exist');
   }
   const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;

@@ -30,6 +30,7 @@ import {
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
@@ -322,6 +323,27 @@ describe('daemon business dispatch', () => {
 
   it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
     await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
+
+  it('installs and removes subscriptions only for a current push link (#15119)', async () => {
+    const client = mkClient();
+    const topics = [{ topics: ['sessions'] }];
+    __testing.setActiveClient(client as never);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    __testing.handleLinkOpen(client as never, 'phone', 'open', {
+      controllerName: 'Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+    });
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual(['phone']);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_UNSUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    client.getPeerLinkGeneration.mockReturnValue(2);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
   });
 });
 
