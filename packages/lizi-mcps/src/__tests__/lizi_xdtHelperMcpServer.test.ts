@@ -2631,7 +2631,7 @@ describe('cindy_helper groups progressive tools', () => {
       expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
       expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
 
-      for (const query of ['老对话', '查老对话', '历史对话', '历史', '聊天记录', '历史消息']) {
+      for (const query of ['老对话', '查老对话', '历史对话', '聊天记录']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
@@ -2639,7 +2639,19 @@ describe('cindy_helper groups progressive tools', () => {
         expect(res.items.map(i => i.key), `query=${query}`).not.toContain('groups.messages');
       }
 
-      for (const query of ['群聊消息搜索', '搜群', '群消息']) {
+      for (const query of ['历史', '历史消息']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('tasks.history');
+      }
+
+      const groupHistoryDialogue = parsePayload(
+        await client.callTool({ name: 'list_tools', arguments: { query: '查询群历史对话' } }),
+      ) as { items: Array<{ key: string }> };
+      expect(groupHistoryDialogue.items.map(i => i.key)).toContain('groups.messages');
+
+      for (const query of ['群历史', '回复话题', '生成话题', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
