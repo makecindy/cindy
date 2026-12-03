@@ -445,7 +445,14 @@ function reconcileSettledProxyUsage(
     uncertain.add(segment);
     return true;
   });
-  for (const record of ledger.requests.values()) record.baseline = modelSnapshot(modelUsage?.[record.model]);
+  // Sparse modelUsage can omit an idle model for several turns. Only advance
+  // its baseline on a report; an unreported intervening request makes the
+  // next cumulative increase unsafe to attribute to the current turn alone.
+  const observedModels = new Set(segments.map(segment => segment.model));
+  for (const record of ledger.requests.values()) {
+    const report = modelUsage?.[record.model];
+    if (report !== undefined || observedModels.has(record.model)) record.baseline = modelSnapshot(report);
+  }
   for (const segment of segments) {
     const origin = segment.id && origins.get(segment.id);
     if (!origin || !segment.model || (!complete && !segment.complete)) continue;

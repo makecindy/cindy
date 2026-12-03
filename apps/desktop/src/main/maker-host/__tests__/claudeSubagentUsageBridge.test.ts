@@ -555,7 +555,7 @@ it.each([
 );
 
 // #12626: a proxy-only request can be reported again by the SDK in a later turn.
-it.each(['late', 'new request', 'missing delta', 'other session'])(
+it.each(['late', 'new request', 'late after gap', 'new request after gap', 'active gap', 'missing delta', 'other session'])(
   'reconciles previously priced proxy requests with later SDK usage (%s)', async mode => {
     const { bridge, queue, ctx, sdkSessionId } = billingFixture();
     const model = 'child-model';
@@ -582,9 +582,18 @@ it.each(['late', 'new request', 'missing delta', 'other session'])(
     result(1, true);
     ctx.turn.generation++;
     ctx.tracker.beginTurn();
+    const gap = mode.endsWith('gap');
+    if (gap) {
+      if (mode === 'active gap') {
+        emit({ type: 'assistant', parent_tool_use_id: 'tool', message: { ...message, id: 'intervening-request' } });
+      }
+      emit({ type: 'result', result: 'done', usage, modelUsage: {} });
+      ctx.turn.generation++;
+      ctx.tracker.beginTurn();
+    }
     if (mode === 'other session') session = 'different-session';
     emit({ type: 'assistant', parent_tool_use_id: 'tool', message });
-    result(mode === 'new request' ? 2 : 1, mode !== 'missing delta');
+    result(mode.startsWith('new request') || mode === 'active gap' ? 2 : 1, mode !== 'missing delta');
     queue.end();
 
     let previous: Map<string, ModelUsageCumulative> | undefined;
@@ -601,7 +610,9 @@ it.each(['late', 'new request', 'missing delta', 'other session'])(
       normalizeTurnUsageSegments(done.usageSegments), done.usageSegmentsComplete);
       charges.push(perModel.map(row => row.money?.amount ?? null));
     }
-    expect(charges).toEqual([[0.002], mode === 'late' ? [] : mode === 'missing delta' ? [null] : [0.002]]);
+    const middle = gap ? [mode === 'active gap' ? [0.002] : []] : [];
+    const last = mode.startsWith('late') ? [] : ['missing delta', 'active gap'].includes(mode) ? [null] : [0.002];
+    expect(charges).toEqual([[0.002], ...middle, last]);
   },
 );
 
