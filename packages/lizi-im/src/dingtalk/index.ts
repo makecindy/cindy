@@ -979,7 +979,7 @@ interface MarkdownChunkSpan {
 
 interface MarkdownBlocks {
   boundaries: Set<number>;
-  prefixes: Map<number, string>;
+  prefixes: Map<number, { source: string; lazyQuote: string }>;
   code: Array<{ start: number; end: number; block: boolean }>;
 }
 
@@ -1004,18 +1004,15 @@ function chunkMarkdownText(text: string): string[] | null {
   let start = 0;
   let continuationPrefix = "";
 
-  while (
-    start < text.length &&
-    text.length - start + activeFormatting.reduce(
-      (length, span) => length + span.opening.length,
-      0,
-    ) + continuationPrefix.length > OUTBOUND_CHUNK_SIZE
-  ) {
+  while (start < text.length) {
+    const sourcePrefix = sourceMarkdownPrefix(text, start, text.slice(start), blocks.prefixes);
+    const lazyQuoteLength = continuationPrefix ? 0 : sourcePrefix.lazyQuote.length;
     const openingLength = activeFormatting.reduce(
       (length, span) => length + span.opening.length,
       0,
     );
-    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength - continuationPrefix.length);
+    if (text.length - start + openingLength + continuationPrefix.length + lazyQuoteLength <= OUTBOUND_CHUNK_SIZE) break;
+    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - openingLength - continuationPrefix.length - lazyQuoteLength);
     let splitAt = text.lastIndexOf("\n", start + maxSourceLength);
     if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) {
       splitAt = start + maxSourceLength;
@@ -1040,7 +1037,7 @@ function chunkMarkdownText(text: string): string[] | null {
         .map((span) => span.closing)
         .join("");
 
-      const encodedLength = continuationPrefix.length + reopening.length + splitAt - start + closing.length;
+      const encodedLength = continuationPrefix.length + lazyQuoteLength + reopening.length + splitAt - start + closing.length;
       if (encodedLength <= OUTBOUND_CHUNK_SIZE) break;
 
       const nextSplitAt = safeMarkdownChunkBoundary(
@@ -1083,14 +1080,15 @@ function chunkMarkdownText(text: string): string[] | null {
 
     const rawChunk = text.slice(start, splitAt);
     const chunk = formatMarkdownChunk(rawChunk, reopening, closing, continuationPrefix,
-      sourceMarkdownPrefix(text, start, rawChunk, blocks.prefixes));
+      sourcePrefix);
     if (splitAt <= start || chunk.length > OUTBOUND_CHUNK_SIZE) return null;
     chunks.push(chunk);
     activeFormatting = chunkFormatting.filter((span) => span.end > splitAt);
     start = splitAt;
     const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+    const linePrefix = blocks.prefixes.get(lineStart);
     continuationPrefix = lineStart < start && text[start] !== "\n"
-      ? blocks.prefixes.get(lineStart) ?? ""
+      ? (linePrefix ? linePrefix.lazyQuote + linePrefix.source : "")
       : "";
   }
   if (start < text.length) {
@@ -1112,7 +1110,7 @@ function formatMarkdownChunk(
   reopening: string,
   closing: string,
   continuationPrefix = "",
-  sourcePrefix = "",
+  sourcePrefix = { source: "", lazyQuote: "" },
 ): string {
   const leadingWhitespace = rawChunk.match(/^\s*/)?.[0] ?? "";
   const remainder = rawChunk.slice(leadingWhitespace.length);
@@ -1121,11 +1119,11 @@ function formatMarkdownChunk(
     0,
     remainder.length - trailingWhitespace.length,
   );
-  let blockPrefix = continuationPrefix ? "" : sourcePrefix;
+  let blockPrefix = continuationPrefix ? "" : sourcePrefix.source;
   if (blockPrefix) blockPrefix += formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "";
   const hasFormattedText = formattedText.length > blockPrefix.length;
   return (
-    continuationPrefix + leadingWhitespace +
+    continuationPrefix + leadingWhitespace + (continuationPrefix ? "" : sourcePrefix.lazyQuote) +
     blockPrefix +
     (hasFormattedText ? reopening : "") +
     formattedText.slice(blockPrefix.length) +
@@ -1142,11 +1140,15 @@ function markdownListPrefix(text: string): { length: number; marker: string; ind
   return { length: item[1].length + item[2].length + padding, marker: item[2], indent: item[1].length };
 }
 
-function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, prefixes: Map<number, string>): string {
+function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, prefixes: MarkdownBlocks["prefixes"]): { source: string; lazyQuote: string } {
   const contentStart = start + (rawChunk.match(/^\s*/)?.[0].length ?? 0);
   const lineStart = text.lastIndexOf("\n", contentStart - 1) + 1;
-  const prefix = prefixes.get(lineStart) ?? "";
-  return prefix.slice(contentStart - lineStart);
+  const prefix = prefixes.get(lineStart);
+  const offset = contentStart - lineStart;
+  return {
+    source: prefix?.source.slice(offset) ?? "",
+    lazyQuote: offset <= (prefix?.source.length ?? 0) ? prefix?.lazyQuote ?? "" : "",
+  };
 }
 
 function safeMarkdownChunkBoundary(
@@ -1334,7 +1336,11 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
         openers.splice(openerIndex + 1);
         for (const [otherMarker, otherOpeners] of active) {
           if (otherMarker !== marker) {
-            active.set(otherMarker, otherOpeners.filter((candidate) => candidate.start < opener.start));
+            // Positions are ordered. Each discarded opener is popped once;
+            // older unmatched openers need not be scanned for every match.
+            while (otherOpeners.length && otherOpeners[otherOpeners.length - 1].start >= opener.start) {
+              otherOpeners.pop();
+            }
           }
         }
         // Consume the opening run from the inside out. A triple run can
@@ -1391,7 +1397,7 @@ function expandMarkdownTabs(line: string): string {
 
 function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const boundaries = new Set<number>();
-  const prefixes = new Map<number, string>();
+  const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
@@ -1495,8 +1501,10 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     }
     // Missing quote markers can be lazy paragraph continuation, including
     // indented text. Keep the logical depth until a real block interrupts it.
+    let lazyQuote = "";
     if (previous && quoteDepth < previous.quoteDepth && !startsList && !previous.indentedCode &&
       previous.content.trim() && content.trim() && !startsBlock(previous.content) && !startsBlock(content)) {
+      lazyQuote = "> ".repeat(previous.quoteDepth - quoteDepth);
       quoteDepth = previous.quoteDepth;
     }
     if (previous && quoteDepth !== previous.quoteDepth && !startsList) lists = [];
@@ -1518,14 +1526,14 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       }
     }
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
-    if (hasContainers || startsList || headingPrefix) {
+    if (hasContainers || startsList || headingPrefix || lazyQuote) {
       const prefixColumns = containerIndent + headingPrefix.length;
       let column = 0;
       let end = 0;
       while (column < prefixColumns && end < line[0].length) {
         column += line[0][end++] === "\t" ? 4 - column % 4 : 1;
       }
-      prefixes.set(line.index, line[0].slice(0, end));
+      prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote });
     }
     previous = { content, quoteDepth, indentedCode };
   }

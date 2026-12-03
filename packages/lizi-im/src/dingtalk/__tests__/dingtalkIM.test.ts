@@ -523,6 +523,63 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each(["> intro\n", "> > intro\n", "> > intro\n> ", "> - intro\n"])("reopens a long lazy quote after %s", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${prefix}${"x".repeat(8000)}`;
+    const depth = prefix.startsWith("> >") ? 2 : 1;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.length).toBeGreaterThan(2);
+      for (const chunk of chunks.slice(1)) {
+        expect(chunk.trimStart().startsWith("> ".repeat(depth))).toBe(true);
+      }
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^x]/g, "")).toBe("x".repeat(8000));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("budgets a lazy quote prefix when a chunk starts at a soft line break", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `> ${"a".repeat(2000)}\n${"b".repeat(3500)}`, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toEqual([`> ${"a".repeat(2000)}`, `\n> ${"b".repeat(3497)}`, "> bbb"]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([["_", "*"], ["*", "_"]])("retains older unmatched %s openers while matching %s spans", async (outer, inner) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${`${outer}a `.repeat(600)}${`${inner}x${inner} `.repeat(600)}`.trimEnd();
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replaceAll(inner, "")).toBe(text.replaceAll(inner, ""));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it("preserves emphasis across a lazy quoted list continuation", async () => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
