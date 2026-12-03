@@ -1227,6 +1227,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
       "open": "Buka desktop jarak jauh",
@@ -1250,6 +1251,7 @@
       "controlMode": "Kontrol",
       "settings": "Kontrol",
       "sound": "Suara",
+      "showConnectionInfo": "Tampilkan info koneksi di layar",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -1360,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
+    "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -1854,6 +1857,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Gunakan pilihan terakhir",
       "title": "Izin bawaan untuk tugas baru"
     },
     "imConnection": {
@@ -2884,7 +2888,39 @@
         "errorFailed": "Unggah log gagal. Periksa jaringan lalu coba lagi",
         "unavailableNotConfigured": "Unggah log belum dikonfigurasi di versi ini.",
         "unavailableNoConsent": "Kamu harus menyetujui Kebijakan Privasi dulu.",
-        "consentPrompt": "Sebelum mengunggah, baca <policy>Kebijakan Privasi</policy> dan pilih <accept>Setuju</accept>."
+        "consentPrompt": "Sebelum mengunggah, baca <policy>Kebijakan Privasi</policy> dan pilih <accept>Setuju</accept>.",
+        "previewButton": "Pratinjau",
+        "previewTooltip": "Periksa catatan operasi yang disamarkan dan metadata perangkat sebelum mengunggah",
+        "errorPreviewExpired": "Pratinjau sudah kedaluwarsa atau akunmu berubah. Pratinjau telah disegarkan — periksa dulu sebelum mengunggah.",
+        "preview": {
+          "title": "Pratinjau data diagnostik",
+          "description": "Ini adalah catatan dalam daftar izin yang disamarkan serta metadata persis seperti yang akan diunggah. Pratinjau hanya berjalan lokal dan tidak mengirim apa pun.",
+          "loading": "Mengumpulkan dan menyamarkan catatan operasi…",
+          "loadFailed": "Gagal memuat pratinjau data diagnostik",
+          "refresh": "Segarkan",
+          "confirmUpload": "Unggah log ini",
+          "summaryKept": "{{count}} catatan",
+          "summaryLookback": "{{days}} hari terakhir",
+          "summaryFiltered": "{{count}} di luar daftar izin disaring",
+          "summaryTrimmed": "{{count}} dipangkas karena batas",
+          "metaAppVersion": "Versi aplikasi",
+          "metaPlatform": "Platform",
+          "metaOsVersion": "Versi OS",
+          "metaRegion": "Wilayah",
+          "metaLanguage": "Bahasa",
+          "metaDeviceId": "ID perangkat",
+          "metaUserId": "ID akun",
+          "metaSignedOut": "Belum masuk (kosong)",
+          "readOnlyNotice": "Hanya pratinjau lokal — unggah saat ini tidak tersedia.",
+          "empty": "Tidak ditemukan catatan operasi dalam daftar izin pada rentang waktu terbaru.",
+          "searchPlaceholder": "Saring berdasarkan cakupan, level, atau teks…",
+          "levelFilterAria": "Saring berdasarkan level log",
+          "filterAll": "Semua ({{count}})",
+          "filterWarn": "Peringatan ({{count}})",
+          "filterError": "Error ({{count}})",
+          "noMatches": "Tidak ada catatan yang cocok.",
+          "showMore": "Tampilkan lebih banyak ({{count}} tersisa)"
+        }
       },
       "openLogsDirError": "Gagal membuka direktori log",
       "autoUpdateLabel": "Instal pembaruan otomatis ketika idle",
@@ -18825,6 +18861,8 @@
         "title": "Hapus sesi",
         "description": "Hapus sesi ini? Tindakan ini tidak bisa dibatalkan.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "gitOperationWorktreeWarning": "Worktree sesi ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "unknownWorktreeWarning": "Status worktree sesi ini tidak dapat diverifikasi; perubahan yang belum di-commit akan dilindungi sebelum dihapus.",
         "confirm": "Hapus",
         "cancel": "Batal"
       },
@@ -18833,6 +18871,9 @@
         "description": "Arsipkan sesi ini? Setelah diarsipkan, sesi akan dihapus dari daftar.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan, lalu bisa dipulihkan dari sesi ini.",
         "unmergedWorktreeWarning": "Tugas ini punya konflik merge Git yang belum selesai. Mengarsipkan tetap menyimpan direktori worktree agar kamu bisa menyelesaikannya, atau centang di bawah untuk membuang perubahan yang belum di-commit.",
+        "gitOperationWorktreeWarning": "Tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai. Mengarsipkan akan menyimpan status ini secara default agar kamu bisa memulihkannya nanti dari tugas.",
+        "timedOutWorktreeWarning": "Status worktree tugas ini tidak dapat diperiksa tepat waktu. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
+        "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
         "discardChanges": "Buang perubahan yang belum di-commit",
         "discardWarning": "Perubahan yang belum di-commit dan berkas baru tidak dapat dipulihkan.",
         "discardAndArchive": "Buang & arsipkan",
@@ -18928,6 +18969,8 @@
           "title": "Hapus sesi terpilih",
           "description": "Akan menghapus {{count}} sesi terpilih. Tindakan ini tidak bisa dibatalkan.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; perubahan yang ada akan dilindungi sebelum dihapus.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -18936,6 +18979,8 @@
           "description": "Akan mengarsipkan {{count}} sesi terpilih. Setelah diarsipkan, sesi akan dihapus dari daftar.",
           "descriptionWithSkip": "Akan mengarsipkan {{count}} sesi terpilih; {{skip}} akan dilewati. Setelah diarsipkan, sesi dihapus dari daftar.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; mengarsipkan tetap menjaga worktree tersebut dengan aman secara default.",
           "confirm": "Arsipkan",
           "cancel": "Batal"
         }

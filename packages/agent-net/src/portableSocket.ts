@@ -485,7 +485,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   pathTo(deviceId: string): 'direct' | 'relay' | null { return this.peers.get(this.sessionDevice(deviceId) ?? deviceId)?.channel.path?.() ?? null; }
   /** A local dial can be in progress even when the cached directory marks the peer offline. */
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
-  peerSnapshot(deviceId: string): {
+  peerSnapshot(deviceId: string, mode?: 'passive'): {
     path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
     /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`), or `'webrtc'` for TURN; null until known. */
     peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
@@ -495,12 +495,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     const channel = this.peers.get(resolvedId)?.channel, path = channel?.path?.();
     if (!channel || !path) return null;
+    const metrics = channel.pathMetrics?.(mode);
     const rtt = channel.stats?.()?.srttUs;
-    const metrics = channel.pathMetrics?.();
+    const rttMs = metrics?.webrtcRttMs !== undefined
+      ? metrics.webrtcRttMs
+      : typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null;
     const usesSharedRelay = channel.usesSharedRelay?.() ?? (path === 'relay');
     return {
       path,
-      rttMs: typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null,
+      rttMs,
       usesSharedRelay,
       ...(metrics ? {
         directRttMs: metrics.directRttMs,

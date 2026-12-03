@@ -1228,6 +1228,7 @@
     "directConnection": "Direkt zum Computer",
     "videoRelay": "Videoübertragung über Server",
     "screenshotRelay": "Screenshot-Übertragung über Server",
+    "packetLoss": "Paketverlust {{value}}",
     "shortcut": {
       "open": "Remotedesktop öffnen",
       "checking": "Remotedesktop wird geprüft…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Steuerung",
       "settings": "Steuerung",
       "sound": "Ton",
+      "showConnectionInfo": "Verbindungsinfos im Bild anzeigen",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",
@@ -1360,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
+    "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
@@ -1854,6 +1857,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Letzte Auswahl verwenden",
       "title": "Standardberechtigung für neue Aufgaben"
     },
     "imConnection": {
@@ -2884,7 +2888,39 @@
         "errorFailed": "Hochladen der Protokolle fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuche es erneut",
         "unavailableNotConfigured": "Der Protokollupload ist in diesem Build nicht konfiguriert.",
         "unavailableNoConsent": "Du musst zuerst die Datenschutzerklärung akzeptieren.",
-        "consentPrompt": "Lies vor dem Hochladen die <policy>Datenschutzerklärung</policy> und wähle <accept>Zustimmen</accept>."
+        "consentPrompt": "Lies vor dem Hochladen die <policy>Datenschutzerklärung</policy> und wähle <accept>Zustimmen</accept>.",
+        "previewButton": "Vorschau",
+        "previewTooltip": "Schwärzte Laufzeitprotokolle und Gerätemetadaten vor dem Hochladen prüfen",
+        "errorPreviewExpired": "Die Vorschau ist abgelaufen oder das Konto hat gewechselt. Aktualisiert – bitte vor dem Hochladen erneut prüfen.",
+        "preview": {
+          "title": "Vorschau der Diagnosedaten",
+          "description": "Dies sind die exakt gefilterten und geschwärzten Einträge und Metadaten für den Upload. Die Vorschau bleibt lokal und sendet nichts.",
+          "loading": "Laufzeitprotokolle werden gesammelt und geschwärzt…",
+          "loadFailed": "Diagnosevorschau konnte nicht geladen werden",
+          "refresh": "Aktualisieren",
+          "confirmUpload": "Diese Protokolle hochladen",
+          "summaryKept": "{{count}} Einträge",
+          "summaryLookback": "Letzte {{days}} Tage",
+          "summaryFiltered": "{{count}} nicht zugelassene gefiltert",
+          "summaryTrimmed": "{{count}} wegen Limit gekürzt",
+          "metaAppVersion": "App-Version",
+          "metaPlatform": "Plattform",
+          "metaOsVersion": "OS-Version",
+          "metaRegion": "Region",
+          "metaLanguage": "Sprache",
+          "metaDeviceId": "Geräte-ID",
+          "metaUserId": "Konto-ID",
+          "metaSignedOut": "Abgemeldet (leer)",
+          "readOnlyNotice": "Nur lokale Vorschau – Hochladen ist derzeit nicht verfügbar.",
+          "empty": "Im aktuellen Zeitraum wurden keine zugelassenen Laufzeitprotokolle gefunden.",
+          "searchPlaceholder": "Nach Bereich, Stufe oder Text filtern…",
+          "levelFilterAria": "Nach Protokollstufe filtern",
+          "filterAll": "Alle ({{count}})",
+          "filterWarn": "Warnung ({{count}})",
+          "filterError": "Fehler ({{count}})",
+          "noMatches": "Keine passenden Einträge.",
+          "showMore": "Mehr anzeigen ({{count}} verbleibend)"
+        }
       },
       "openLogsDirError": "Protokollverzeichnis konnte nicht geöffnet werden",
       "autoUpdateLabel": "Updates bei Inaktivität installieren",
@@ -9567,8 +9603,8 @@
         "subscribeStartTask": "Kann das Modell für neue Aufgaben wählen",
         "subscribeStartTaskDetail": "Wenn eine neue Aufgabe ein Modell dieses Plugins nutzt, liest es die erste Nachricht und wählt eines deiner verbundenen Modelle. Dieser Einstieg wird nur einmal vor der ersten Nachricht ausgeführt.",
         "card": "Stellt Nachrichtenkarten dar",
-        "cardExternalLink": "Karten können externe Links enthalten, die nach Bestätigung deinen Browser öffnen",
-        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks erscheint ein Bestätigungsdialog. Die URL öffnet sich erst nach deiner Zustimmung im Systembrowser. Nur http/https-Adressen sind erlaubt.",
+        "cardExternalLink": "Externe Links in Karten öffnen sich beim Anklicken direkt im Browser",
+        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks wird die URL direkt im Systembrowser geöffnet. Nur http/https-Adressen sind erlaubt.",
         "notify": "Kann Systemhinweise anzeigen (dezentes Banner am oberen Bildschirmrand)",
         "notifyDetail": "Der Hinweistext stammt von diesem Plugin und ist mit dessen Namen gekennzeichnet. Hinweise werden automatisch ausgeblendet und blockieren nie deine Arbeit.",
         "badge": "Kann am Eintrag „Plugins“ eine Ungelesen-Markierung anzeigen",
@@ -18827,6 +18863,8 @@
         "title": "Sitzung löschen",
         "description": "Diese Sitzung löschen? Das kann nicht rückgängig gemacht werden.",
         "dirtyWorktreeWarning": "Der Worktree dieser Sitzung enthält nicht committete Änderungen. Sie werden vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "gitOperationWorktreeWarning": "Das Worktree dieser Sitzung enthält eine laufende Git-Operation oder ungelöste Konflikte. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert (der Branch bleibt erhalten und kann über git wiederhergestellt werden).",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Sitzung konnte nicht überprüft werden. Eventuelle nicht committete Änderungen werden vor dem Löschen geschützt.",
         "confirm": "Bestätigen",
         "cancel": "Abbrechen"
       },
@@ -18835,6 +18873,9 @@
         "description": "Diese Sitzung archivieren? Sie wird aus der Liste entfernt.",
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
         "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
+        "gitOperationWorktreeWarning": "Diese Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Beim Archivieren wird dieser Zustand standardmäßig gespeichert, damit du ihn später in der Aufgabe wiederherstellen kannst.",
+        "timedOutWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht rechtzeitig geprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
+        "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
         "discardAndArchive": "Verwerfen und archivieren",
@@ -18930,6 +18971,8 @@
           "title": "Ausgewählte Sitzungen löschen",
           "description": "{{count}} ausgewählte Sitzungen löschen? Das kann nicht rückgängig gemacht werden.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Löschen als Git-Snapshots gespeichert.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Löschen als Git-Snapshot gespeichert.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Eventuelle Änderungen werden vor dem Löschen geschützt.",
           "confirm": "Löschen",
           "cancel": "Abbrechen"
         },
@@ -18938,6 +18981,8 @@
           "description": "{{count}} ausgewählte Sitzungen archivieren? Sie werden aus der Liste entfernt.",
           "descriptionWithSkip": "{{count}} ausgewählte Sitzungen archivieren; {{skip}} werden übersprungen. Archivierte Sitzungen werden aus der Liste entfernt.",
           "dirtyWorktreeWarning": "{{count}} davon haben Worktrees mit nicht committeten Änderungen. Die Änderungen werden vor dem Archivieren als Git-Snapshots gespeichert und können später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "gitOperationWorktreeWarning": "{{count}} davon haben Worktrees mit einer laufenden Git-Operation oder ungelösten Konflikten. Dieser Zustand wird vor dem Archivieren als Git-Snapshot gespeichert und kann später über die jeweiligen Sitzungen wiederhergestellt werden.",
+          "unverifiedWorktreeWarning": "Bei {{count}} davon konnte der Worktree-Status nicht überprüft werden. Beim Archivieren bleiben diese Worktrees standardmäßig geschützt.",
           "confirm": "Archivieren",
           "cancel": "Abbrechen"
         }

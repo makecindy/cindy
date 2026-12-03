@@ -1216,6 +1216,7 @@
     "directConnection": "電腦直連",
     "videoRelay": "伺服器影片中繼",
     "screenshotRelay": "伺服器截圖中繼",
+    "packetLoss": "封包遺失 {{value}}",
     "shortcut": {
       "open": "開啟遠端桌面",
       "checking": "正在檢查遠端桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "控制",
       "settings": "操作",
       "sound": "聲音",
+      "showConnectionInfo": "在畫面上顯示連線資訊",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -1347,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -1824,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用上次選擇",
       "title": "新任務預設權限"
     },
     "imConnection": {
@@ -2854,7 +2858,39 @@
         "errorFailed": "日誌上傳失敗，請檢查網路後重試",
         "unavailableNotConfigured": "當前版本未配置日誌上傳。",
         "unavailableNoConsent": "需要先同意《隱私政策》。",
-        "consentPrompt": "上傳前請閱讀<policy>《隱私政策》</policy>並<accept>同意</accept>。"
+        "consentPrompt": "上傳前請閱讀<policy>《隱私政策》</policy>並<accept>同意</accept>。",
+        "previewButton": "預覽",
+        "previewTooltip": "上傳前檢視實際將傳送的脫敏執行記錄與裝置環境資訊",
+        "errorPreviewExpired": "預覽內容已過期或帳號已變更，已為你重新整理，請確認後再上傳",
+        "preview": {
+          "title": "預覽將上傳的診斷資料",
+          "description": "以下為本次經白名單過濾與脫敏後的實際上傳內容；本機預覽不會傳送任何網路請求。",
+          "loading": "正在採集並脫敏執行記錄…",
+          "loadFailed": "載入診斷資料預覽失敗",
+          "refresh": "重新整理",
+          "confirmUpload": "確認上傳",
+          "summaryKept": "共 {{count}} 筆記錄",
+          "summaryLookback": "最近 {{days}} 天",
+          "summaryFiltered": "已過濾 {{count}} 筆非白名單記錄",
+          "summaryTrimmed": "超出上限裁剪 {{count}} 筆",
+          "metaAppVersion": "應用程式版本",
+          "metaPlatform": "平臺架構",
+          "metaOsVersion": "系統版本",
+          "metaRegion": "服務區域",
+          "metaLanguage": "介面語言",
+          "metaDeviceId": "裝置 ID",
+          "metaUserId": "帳號 ID",
+          "metaSignedOut": "未登入（留空）",
+          "readOnlyNotice": "目前僅可本機預覽，暫不可上傳。",
+          "empty": "最近區間內沒有可上傳的白名單執行記錄。",
+          "searchPlaceholder": "搜尋來源、等級或內容…",
+          "levelFilterAria": "依日誌等級篩選",
+          "filterAll": "全部 ({{count}})",
+          "filterWarn": "警告 ({{count}})",
+          "filterError": "錯誤 ({{count}})",
+          "noMatches": "沒有符合條件的記錄。",
+          "showMore": "顯示更多（剩餘 {{count}} 筆）"
+        }
       },
       "openLogsDirError": "開啟日誌目錄失敗",
       "autoUpdateLabel": "空閒時自動安裝更新",
@@ -9524,8 +9560,8 @@
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLink": "點選卡片內的外部連結會直接開啟瀏覽器",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",
@@ -18745,6 +18781,8 @@
         "title": "刪除任務",
         "description": "確定要刪除這個任務嗎？刪除後無法恢復。",
         "dirtyWorktreeWarning": "該任務的 worktree 有未提交的更改；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
+        "gitOperationWorktreeWarning": "該任務的 worktree 有進行中的 Git 操作或未解決的衝突；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
+        "unknownWorktreeWarning": "未能確認該任務的 worktree 狀態；刪除前會自動保護其中可能存在的未提交更改。",
         "confirm": "確認",
         "cancel": "取消"
       },
@@ -18753,6 +18791,9 @@
         "description": "確定要歸檔這個任務嗎？歸檔後將從列表中移除。",
         "dirtyWorktreeWarning": "目前的任務有尚未提交的檔案變更。歸檔時預設會儲存這些變更，之後可在任務中還原。",
         "unmergedWorktreeWarning": "目前的任務存在未解決的 Git 合併衝突。歸檔時會保留該 worktree 目錄以便後續處理，也可以勾選下方選項捨棄未提交變更。",
+        "gitOperationWorktreeWarning": "目前的任務有進行中的 Git 操作或未解決的衝突。歸檔時預設會儲存這些狀態，之後可在任務中還原。",
+        "timedOutWorktreeWarning": "未能及時確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
+        "unknownWorktreeWarning": "無法確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "discardChanges": "捨棄未提交的變更",
         "discardWarning": "未提交的變更和新檔案將無法復原。",
         "discardAndArchive": "捨棄並歸檔",
@@ -18848,6 +18889,8 @@
           "title": "刪除所選任務",
           "description": "將刪除 {{count}} 個已選任務。刪除後無法恢復。",
           "dirtyWorktreeWarning": "其中 {{count}} 個任務的 worktree 有未提交更改，刪除前會自動儲存為 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個任務的 worktree 有進行中的 Git 操作或未解決的衝突，刪除前會自動儲存為 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個任務未能確認 worktree 狀態，刪除前會自動保護其中的工作內容。",
           "confirm": "刪除",
           "cancel": "取消"
         },
@@ -18856,6 +18899,8 @@
           "description": "將歸檔 {{count}} 個已選任務。歸檔後將從列表中移除。",
           "descriptionWithSkip": "將歸檔 {{count}} 個已選任務，{{skip}}的任務會被跳過。歸檔後將從列表中移除。",
           "dirtyWorktreeWarning": "其中 {{count}} 個任務的 worktree 有未提交更改，歸檔前會自動儲存為 git 快照，之後可在任務內一鍵恢復。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個任務的 worktree 有進行中的 Git 操作或未解決的衝突，歸檔前會自動儲存為 git 快照，之後可在任務內一鍵恢復。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個任務未能確認 worktree 狀態，歸檔時會預設保留其工作內容。",
           "confirm": "歸檔",
           "cancel": "取消"
         }

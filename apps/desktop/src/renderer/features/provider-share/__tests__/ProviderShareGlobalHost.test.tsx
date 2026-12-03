@@ -209,13 +209,16 @@ describe('ProviderShareGlobalHost', () => {
   });
 
   it('queues pending requests found at startup and approves from the dialog', async () => {
+    const groups = Promise.withResolvers<Record<string, never>>();
+    vi.mocked(window.electronAPI.providerGroup.command).mockReturnValueOnce(groups.promise);
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'providerShare.approve.approve' });
-    await waitFor(() => expect(approve.disabled).toBe(false));
+    await act(async () => { groups.resolve({}); });
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
     fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
