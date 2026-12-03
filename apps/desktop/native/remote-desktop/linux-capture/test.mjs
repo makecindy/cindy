@@ -23,6 +23,13 @@ test('native capture bounds buffers and scales padded rows without distortion', 
     fs.writeFileSync(
       testSource,
       `
+#define _GNU_SOURCE
+#include ${JSON.stringify(path.join(source, 'jpeg.h'))}
+#include ${JSON.stringify(path.join(source, 'encode.h'))}
+// Count calls to the real codecs while the production request emits its response.
+static unsigned jpeg_calls, png_calls;
+#define jpeg_encode(...) (++jpeg_calls, jpeg_encode(__VA_ARGS__))
+#define cindy_png_base64(...) (++png_calls, cindy_png_base64(__VA_ARGS__))
 #define main capture_entry
 #include ${JSON.stringify(path.join(source, 'main.c'))}
 #undef main
@@ -84,6 +91,36 @@ int main(void) {
   cc.scale=1;cc.x=1280;cc.y=800;cursor_json(2560,1600);puts("");
   cc.scale=1.6;cc.x=800;cc.y=500;cursor_json(2560,1600);puts("");
   cc.x=-20;cc.y=2000;cursor_json(2560,1600);puts("");
+  // Native integration. A second frame with only padding/cursor movement used
+  // to run both codecs again. Reusing an old layout can also produce a stale JPEG.
+  uint32_t pointer[2]={0xff0080ff,0};
+  cc.png=NULL;cc.pixels=pointer;cc.size=sizeof(pointer);
+  cc.allocated_width=2;cc.allocated_height=1;cc.scale=1;
+  cursor_update_image();assert(png_calls==1 && cc.png && cc.has_image);
+  struct capture video={.width=8,.height=2,.stride=36,.overlay=1,.cursor_free=1,
+                        .quality=95,.format=WL_SHM_FORMAT_XRGB8888};
+  unsigned char screen[72]={0};
+  video.pixels=screen;
+  assert(!send_jpeg(&video) && jpeg_calls==1);
+  screen[32]=255; // producer-owned padding at the end of the first row
+  cc.x=4;cc.y=1;cc.pending_hot_x=1;cursor_update_image();
+  assert(!send_jpeg(&video) && jpeg_calls==1 && png_calls==1);
+  screen[36]=255;pointer[0]=0xffff0000;cursor_update_image();
+  assert(!send_jpeg(&video) && jpeg_calls==2 && png_calls==2);
+  video.flags=ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT;
+  assert(!send_jpeg(&video) && jpeg_calls==3);
+  video.transform=WL_OUTPUT_TRANSFORM_90;
+  assert(!send_jpeg(&video) && jpeg_calls==4);
+  video.format=WL_SHM_FORMAT_XBGR8888;
+  assert(!send_jpeg(&video) && jpeg_calls==5);
+  video.quality=45;
+  assert(!send_jpeg(&video) && jpeg_calls==6);
+  video.width=4;video.height=4;video.stride=16;
+  assert(!send_jpeg(&video) && jpeg_calls==7);
+  video.output_name++;
+  assert(!send_jpeg(&video) && jpeg_calls==8);
+  video.pixels=NULL;release_buffer(&video);free(video.oriented);
+  cc.pixels=NULL;cursor_destroy();
   // Both CSS and legacy cursor-font names map to the viewer's keywords.
   const char *shapes[][2]={{"left_ptr","default"},{"xterm","text"},{"text","text"},
     {"hand2","pointer"},{"sb_h_double_arrow","ew-resize"},{"bottom_right_corner","nwse-resize"},
@@ -137,17 +174,51 @@ int main(void) {
       '-o',
       path.join(output, 'test'),
     ]);
-    const cursors = run(path.join(output, 'test'), [])
+    const responses = run(path.join(output, 'test'), [])
       .split('\n')
       .map((line) => JSON.parse(line));
     assert.deepEqual(
-      cursors.map(({ x, y }) => [x, y]),
+      responses.slice(0, 3).map(({ x, y }) => [x, y]),
       [
         [0.5, 0.5],
         [0.5, 0.5],
         [0, 1],
       ],
     );
+    const [first, moved, changed] = responses.slice(3);
+    assert.equal(moved.jpeg, first.jpeg);
+    assert.equal(moved.cursor.png, first.cursor.png);
+    assert.deepEqual([moved.cursor.x, moved.cursor.y, moved.cursor.hotX], [0.5, 0.5, 1]);
+    assert.notEqual(changed.jpeg, moved.jpeg);
+    assert.notEqual(changed.cursor.png, moved.cursor.png);
+    // The optional GNOME helper is built only on hosts with PipeWire headers.
+    if (fs.existsSync(path.join(output, 'cindy-linux-gnome-capture'))) {
+      const flags = run('pkg-config', [
+        '--cflags',
+        '--libs',
+        'gio-2.0',
+        'libpipewire-0.3',
+        'xcursor',
+        'libpng',
+      ]).split(/\s+/);
+      const binary = path.join(output, 'gnome-buffer-test');
+      run('cc', [
+        '-std=gnu11',
+        '-fsanitize=address,undefined',
+        path.join(source, 'gnome-buffer-test.c'),
+        ...flags,
+        '-lm',
+        '-ldl',
+        '-o',
+        binary,
+      ]);
+      const [initial, padded, repaired, moved] = run(binary, []).split('\n').map(JSON.parse);
+      assert.equal(initial.jpeg, padded.jpeg);
+      assert.notEqual(initial.jpeg, repaired.jpeg);
+      assert.equal(moved.jpeg, repaired.jpeg);
+      assert.equal(repaired.cursor?.visible ?? false, false);
+      assert.deepEqual(moved.cursor, { ...initial.cursor, visible: true, x: 0, y: 1 });
+    }
   } finally {
     fs.rmSync(output, { recursive: true, force: true });
   }

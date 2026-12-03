@@ -8,8 +8,8 @@
  *   - 宽限过后才真正 unsubscribe
  *   - 宽限期定时器已入队的 stop 被复活后作废(状态守卫)
  */
-import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -34,44 +34,17 @@ vi.mock('@cindy/file-browser-core', async (importOriginal) => {
 import { WatcherManager, type WatcherSubscribeFn } from '../watcher';
 import type { WatchedFsEvent } from '../../watcher-host/protocol';
 
-class FakeBrowserWindow extends EventEmitter {
-  private readonly _id: number;
-  private destroyed = false;
-
-  constructor(id = 1) {
-    super();
-    this._id = id;
-  }
-
-  get id(): number {
-    // 对齐 Electron BrowserWindow：窗口销毁后再访问 .id 会抛 Object has been destroyed。
-    if (this.destroyed) {
-      throw new TypeError('Object has been destroyed');
-    }
-    return this._id;
-  }
-
-  isDestroyed(): boolean {
-    return this.destroyed;
-  }
-
-  markDestroyed(): void {
-    this.destroyed = true;
-  }
-
-  closeAndDestroy(): void {
-    this.destroyed = true;
-    this.emit('closed');
-  }
-}
-
-function makeWindow(id = 1): BrowserWindow & FakeBrowserWindow {
-  return new FakeBrowserWindow(id) as unknown as BrowserWindow & FakeBrowserWindow;
+function makeWindow(id = 1): BrowserWindow {
+  return Object.assign(new EventEmitter(), {
+    id,
+    isDestroyed: () => false,
+  }) as unknown as BrowserWindow;
 }
 
 function setup() {
   const unsubscribe = vi.fn(async () => undefined);
-  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> = [];
+  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> =
+    [];
   const subscribeFn: WatcherSubscribeFn = vi.fn(async (dir, ignore, onEvents) => {
     calls.push({ dir, ignore, onEvents });
     return { unsubscribe };
@@ -101,17 +74,27 @@ describe('WatcherManager stop 宽限期', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
+    expect(win.listenerCount('closed')).toBe(1);
   });
 
   it('stop 宽限过后真正 unsubscribe;再 start 重新 subscribe', async () => {
-    const { manager, subscribeFn, unsubscribe } = setup();
+    const { manager, subscribeFn, unsubscribe, calls } = setup();
     const win = makeWindow();
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    await manager.stop(win.id, 'D:/repo');
-    await vi.advanceTimersByTimeAsync(2_000); // > STOP_GRACE_MS(1500)
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    expect(subscribeFn).toHaveBeenCalledTimes(2);
+    win.on('closed', vi.fn());
+    const onEvent = vi.fn();
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await manager.start(win, 'D:/repo', {}, onEvent);
+      await manager.stop(win.id, 'D:/repo');
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(win.listenerCount('closed')).toBe(1);
+    await manager.start(win, 'D:/repo', {}, onEvent);
+    calls[20].onEvents([{ type: 'create', path: 'D:/repo/a.txt' }]);
+    expect(onEvent).toHaveBeenCalledOnce();
+    win.emit('closed');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).toHaveBeenCalledTimes(21);
+    expect(subscribeFn).toHaveBeenCalledTimes(21);
   });
 
   it('宽限定时器触发后再 start → 先停旧订阅再重新 subscribe', async () => {
@@ -157,9 +140,10 @@ describe('WatcherManager stop 宽限期', () => {
     const unsubscribe = vi.fn(async () => undefined);
     let resolveSubscribe!: (handle: { unsubscribe: () => Promise<void> }) => void;
     const subscribeFn: WatcherSubscribeFn = vi.fn(
-      () => new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
-        resolveSubscribe = resolve;
-      }),
+      () =>
+        new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
+          resolveSubscribe = resolve;
+        }),
     );
     const manager = new WatcherManager(subscribeFn);
     const win = makeWindow();
@@ -178,11 +162,30 @@ describe('WatcherManager stop 宽限期', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('窗口在订阅启动期间关闭，立即释放迟到的句柄', async () => {
+    const win = makeWindow();
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async () => {
+      vi.spyOn(win, 'isDestroyed').mockReturnValue(true);
+      win.emit('closed');
+      return { unsubscribe };
+    });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(win.listenerCount('closed')).toBe(0);
+    await manager.stop(win.id, 'D:/repo');
+    await vi.runAllTimersAsync();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('hideMetaFiles 变化触发完整重建(先拆后建,不吃宽限复用)', async () => {
     const { manager, subscribeFn, unsubscribe } = setup();
     const win = makeWindow();
     await manager.start(win, 'D:/repo', { hideMetaFiles: true }, vi.fn());
     await manager.start(win, 'D:/repo', { hideMetaFiles: false }, vi.fn());
+    expect(win.listenerCount('closed')).toBe(1);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(subscribeFn).toHaveBeenCalledTimes(2);
   });
@@ -298,80 +301,69 @@ describe('WatcherManager stop 宽限期', () => {
   });
 
   /**
-   * 回归(#14944)：doStop 停止订阅时必须摘除挂在 BrowserWindow 上的 closed 监听器，
-   * 否则反复启停或切换过滤选项会持续累积监听器并在主进程触发 MaxListenersExceededWarning。
+   * 回归(#14944)：真实 Electron BrowserWindow 在销毁后访问 .id 或调用 removeListener
+   * 会抛 TypeError('Object has been destroyed')。已销毁窗口调用 start 必须直接跳过，
+   * 启动期间或启动后窗口销毁也不能再触碰已销毁窗口 API。
    */
-  it('同一窗口连续启停及选项重建 20 次后 closed 监听器数保持不变且无超限警告', async () => {
-    const { manager } = setup();
-    const win = makeWindow(1);
-    const baselineListener = vi.fn();
-    win.on('closed', baselineListener);
-    const warnings: unknown[] = [];
-    const onWarning = (w: unknown) => warnings.push(w);
-    process.on('warning', onWarning);
-    try {
-      expect(win.listenerCount('closed')).toBe(1);
-      for (let i = 0; i < 20; i++) {
-        await manager.start(win, 'D:/repo', {}, vi.fn());
-        expect(win.listenerCount('closed')).toBe(2);
-        await manager.stop(win.id, 'D:/repo');
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(win.listenerCount('closed')).toBe(1);
+  it('已销毁窗口调用 start 直接跳过，启动期间或关闭销毁后不触碰已销毁窗口 API', async () => {
+    class DestroyableBrowserWindow extends EventEmitter {
+      private destroyed = false;
+      constructor(private readonly _id: number) {
+        super();
       }
-
-      // 选项变化走强制重建路径 doStop({ onlyIfScheduled: false }) → doStart，同样不能累积。
-      for (let i = 0; i < 20; i++) {
-        await manager.start(win, 'D:/repo', { showIgnoredDirs: i % 2 === 0 }, vi.fn());
-        expect(win.listenerCount('closed')).toBe(2);
+      get id(): number {
+        if (this.destroyed) throw new TypeError('Object has been destroyed');
+        return this._id;
       }
-      await manager.stop(win.id, 'D:/repo');
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(win.listenerCount('closed')).toBe(1);
-      expect(
-        warnings.filter(
-          (w) => typeof w === 'object' && w !== null && (w as { name?: unknown }).name === 'MaxListenersExceededWarning',
-        ),
-      ).toHaveLength(0);
-    } finally {
-      process.removeListener('warning', onWarning);
+      isDestroyed(): boolean {
+        return this.destroyed;
+      }
+      override removeListener(eventName: string | symbol, listener: (...args: unknown[]) => void): this {
+        if (this.destroyed) throw new TypeError('Object has been destroyed');
+        return super.removeListener(eventName, listener);
+      }
+      markDestroyed(): void {
+        this.destroyed = true;
+      }
+      closeAndDestroy(): void {
+        const listeners = this.rawListeners('closed');
+        this.removeAllListeners('closed');
+        this.destroyed = true;
+        for (const fn of listeners) {
+          const target = (fn as { listener?: () => void }).listener ?? (fn as () => void);
+          target.call(this);
+        }
+      }
     }
-  });
 
-  it('窗口销毁时 closed 回调不读取已销毁窗口 id，订阅完成前窗口已销毁则立即退订且不挂监听', async () => {
-    const unsubscribe = vi.fn(async () => undefined);
-    let resolveSubscribe!: (handle: { unsubscribe: () => Promise<void> }) => void;
-    let markSubscribeEntered!: () => void;
-    const subscribeEntered = new Promise<void>((resolve) => {
-      markSubscribeEntered = resolve;
+    // 1. 启动前窗口已销毁：直接 no-op，不读 .id、不发起订阅。
+    const { manager: m1, subscribeFn: sub1 } = setup();
+    const alreadyDestroyed = new DestroyableBrowserWindow(10);
+    alreadyDestroyed.markDestroyed();
+    await expect(
+      m1.start(alreadyDestroyed as unknown as BrowserWindow, 'D:/repo', {}, vi.fn()),
+    ).resolves.toBeUndefined();
+    expect(sub1).not.toHaveBeenCalled();
+
+    // 2. 启动期间窗口销毁：立即退订，且不因调用已销毁窗口的 removeListener 抛错。
+    const unsub2 = vi.fn(async () => undefined);
+    const destroyingDuringStart = new DestroyableBrowserWindow(11);
+    const m2 = new WatcherManager(async () => {
+      destroyingDuringStart.closeAndDestroy();
+      return { unsubscribe: unsub2 };
     });
-    const subscribeFn: WatcherSubscribeFn = vi.fn(
-      () =>
-        new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
-          resolveSubscribe = resolve;
-          markSubscribeEntered();
-        }),
-    );
-    const manager = new WatcherManager(subscribeFn);
+    await expect(
+      m2.start(destroyingDuringStart as unknown as BrowserWindow, 'D:/repo', {}, vi.fn()),
+    ).resolves.toBeUndefined();
+    expect(unsub2).toHaveBeenCalledOnce();
 
-    // 场景 1：订阅完成前窗口已被销毁 → 立刻退订，不挂 closed 监听器。
-    const destroyedDuringStart = makeWindow(10);
-    const startPending = manager.start(destroyedDuringStart, 'D:/repo', {}, vi.fn());
-    await subscribeEntered;
-    destroyedDuringStart.markDestroyed();
-    resolveSubscribe({ unsubscribe });
-    await startPending;
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-    expect(destroyedDuringStart.listenerCount('closed')).toBe(0);
-
-    // 场景 2：正常启动后窗口关闭并销毁 → cleanup 使用预捕获的 windowId 正常退订。
-    const { manager: mgr2, unsubscribe: unsub2 } = setup();
-    const liveWin = makeWindow(11);
-    await mgr2.start(liveWin, 'D:/repo', {}, vi.fn());
-    expect(liveWin.listenerCount('closed')).toBe(1);
+    // 3. 正常启动后窗口关闭销毁：宽限期后正常退订，不因 .id 或 removeListener 抛错。
+    const { manager: m3, unsubscribe: unsub3 } = setup();
+    const liveWin = new DestroyableBrowserWindow(12);
+    await m3.start(liveWin as unknown as BrowserWindow, 'D:/repo', {}, vi.fn());
     liveWin.closeAndDestroy();
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(unsub2).toHaveBeenCalledTimes(1);
-    expect(liveWin.listenerCount('closed')).toBe(0);
+    expect(unsub3).toHaveBeenCalledOnce();
   });
 });
 

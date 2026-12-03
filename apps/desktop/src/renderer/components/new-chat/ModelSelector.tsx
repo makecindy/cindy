@@ -4237,7 +4237,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
-            keepWidthSizer={purpose === 'route-source' && !quickConfig}
+            sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             // 选中插件模型、插件引擎（含待用合并插件引擎路由）或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，
             // 普通模型行不再同时显示选中底色。首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。
@@ -5436,13 +5436,15 @@ export function ModelSelector({
     : shownModelGroupEffortLabel ?? null;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
   // 草稿处于未隐藏的供应商路由下时，单个成员断开由路由在发送时改走其他可用成员，不误报整条断连。
-  const showSourceDisconnected = !noSource && !!currentProviderId &&
+  // 任务已登记切换到新的延迟智能路由(pendingSwitch)时，下一条消息将按新路由重选来源，不再把旧失效来源标红。
+  const pendingManagedRouteSwitch = modelGroups?.managedMeta?.pendingSwitch === true && !pluginEnginePending;
+  const showSourceDisconnected = !noSource && !!currentProviderId && !pendingManagedRouteSwitch &&
     (savedSourceDisconnected || (sourceDisconnected && (actualRoute || !activeSourceRouteName)));
   // A connected provider lacking this model is unavailable, not signed out.
   const selectedSourceUnavailable = showSourceDisconnected && disconnectedProvider?.connected === true &&
     !!currentAgentKind && chatEligibleSourcesForModel([disconnectedProvider], modelId, currentAgentKind, { includeDisabled: true }).length === 0;
   const lastConfirmedAt = unconfirmedList ? routeProvider?.subscriptionModelsConfirmedAt : undefined;
-  const showStaleList = unconfirmedList && (showSourceDisconnected || lastConfirmedAt !== undefined);
+  const showStaleList = !pendingManagedRouteSwitch && unconfirmedList && (showSourceDisconnected || lastConfirmedAt !== undefined);
   // The read failed because the provider's service could not be reached: say that, not "not updated".
   const staleUnreachable = showStaleList && routeProvider?.subscriptionReadUnreachable === true;
   const showSourceIssue = showSourceDisconnected || showStaleList;

@@ -37,7 +37,6 @@ interface RegistryEntry {
   workdir: string;
   offEvent: () => void;
   offReconnect: () => void;
-  /** 摘除挂在 BrowserWindow 上的 closed 监听器（幂等）。 */
   offClosed: () => void;
 }
 
@@ -88,23 +87,30 @@ export class RemoteWatchRegistry {
         .request(hostId, 'watchStart', watchOpts)
         .catch((err) => log.warn('watch replay failed', { hostId, workdir, error: String(err) }));
     });
-    let closedDetached = false;
-    const onWindowClosed = () => {
-      closedDetached = true;
+    const onClosed = () => {
       void this.stop(windowId, hostId, workdir);
     };
-    const offClosed = () => {
-      if (closedDetached) return;
-      closedDetached = true;
-      if (window.isDestroyed()) return;
-      window.removeListener('closed', onWindowClosed);
+    const entry: RegistryEntry = {
+      hostId,
+      workdir,
+      offEvent,
+      offReconnect,
+      offClosed: () => {
+        if (!window.isDestroyed()) window.removeListener('closed', onClosed);
+      },
     };
-    const entry: RegistryEntry = { hostId, workdir, offEvent, offReconnect, offClosed };
     this.entries.set(k, entry);
-    window.once('closed', onWindowClosed);
+
+    window.once('closed', onClosed);
 
     try {
       await this.mgr.request(hostId, 'watchStart', watchOpts);
+      if (window.isDestroyed()) {
+        if (this.entries.get(k) === entry) {
+          await this.stop(windowId, hostId, workdir);
+        }
+        return;
+      }
       log.info('remote watch started', { hostId, workdir, windowId });
     } catch (err) {
       // 启动失败(host 不可达等):清掉本次注册,renderer 靠聚焦刷新兜底。
@@ -114,10 +120,12 @@ export class RemoteWatchRegistry {
       // 注册之后才 reject,无条件 delete 会把新注册变成孤儿 —— 之后 stop() 直接
       // 提前返回,新注册的事件/重连 listener 泄漏,daemon 侧 watch 也不会停,
       // 反复切换会累积重复订阅。
-      if (this.entries.get(k) === entry) this.entries.delete(k);
+      if (this.entries.get(k) === entry) {
+        this.entries.delete(k);
+        entry.offClosed();
+      }
       offEvent();
       offReconnect();
-      offClosed();
       // 本地最后一个订阅者也没能站起来:撤回 daemon 侧的 consumer 注册。
       //
       // 为什么必须补这一发:同 (host, workdir) 的多个窗口共用一个 consumerId,
@@ -143,9 +151,9 @@ export class RemoteWatchRegistry {
     const entry = this.entries.get(k);
     if (!entry) return;
     this.entries.delete(k);
+    entry.offClosed();
     entry.offEvent();
     entry.offReconnect();
-    entry.offClosed();
     // 同 host 其它 window/workdir 还在 watch 时不能全局 watchStop;仅当这是该
     // (host, workdir) 的最后一个订阅者才让 daemon 停 watch。
     const stillWatching = [...this.entries.values()].some(

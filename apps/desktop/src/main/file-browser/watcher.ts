@@ -98,6 +98,7 @@ const defaultSubscribeFn: WatcherSubscribeFn = async (dir, ignore, onEvents, onE
 const STOP_GRACE_MS = 1500;
 
 interface WatcherEntry {
+  offClosed: () => void;
   /** 订阅句柄;starting 完成前为 null。 */
   handle: WatcherHostSubscription | null;
   matcher: Matcher;
@@ -113,8 +114,6 @@ interface WatcherEntry {
   state: 'active' | 'stop-scheduled';
   /** 宽限期定时器;仅 state === 'stop-scheduled' 时非 null。 */
   graceTimer: ReturnType<typeof setTimeout> | null;
-  /** 摘除挂在 BrowserWindow 上的 closed 监听器（幂等）。 */
-  detachWindowClosed: () => void;
 }
 
 /**
@@ -251,8 +250,7 @@ export class WatcherManager {
     onEvent: (event: FileTreeEvent) => void,
   ): Promise<void> {
     if (window.isDestroyed()) return;
-    const windowId = window.id;
-    const k = this.key(windowId, workdir);
+    const k = this.key(window.id, workdir);
     const hideMetaFiles = opts.hideMetaFiles ?? true;
     const showIgnoredDirs = opts.showIgnoredDirs === true;
     await this.enqueue(k, async () => {
@@ -279,7 +277,7 @@ export class WatcherManager {
         // 过滤选项变了:走完整重建(先拆后建,串行链保证不交错)
         await this.doStop(k, { onlyIfScheduled: false });
       }
-      await this.doStart(window, windowId, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
+      await this.doStart(window, workdir, k, hideMetaFiles, showIgnoredDirs, onEvent);
     });
   }
 
@@ -314,7 +312,6 @@ export class WatcherManager {
 
   private async doStart(
     window: BrowserWindow,
-    windowId: number,
     workdir: string,
     k: string,
     hideMetaFiles: boolean,
@@ -333,7 +330,13 @@ export class WatcherManager {
     });
     const ignore = buildIgnoreList({ showIgnoredDirs });
 
+    const onClosed = () => {
+      void this.enqueue(k, () => this.scheduleStop(k));
+    };
     const entry: WatcherEntry = {
+      offClosed: () => {
+        if (!window.isDestroyed()) window.removeListener('closed', onClosed);
+      },
       handle: null,
       matcher,
       hideMetaFiles,
@@ -341,7 +344,6 @@ export class WatcherManager {
       onEvent,
       state: 'active',
       graceTimer: null,
-      detachWindowClosed: () => undefined,
     };
 
     const startedAt = Date.now();
@@ -391,30 +393,15 @@ export class WatcherManager {
       throw err;
     }
 
+    entry.handle = handle;
+    this.entries.set(k, entry);
+
+    // The window can close while the matcher or native subscription is starting.
     if (window.isDestroyed()) {
-      try {
-        await handle.unsubscribe();
-      } catch (err) {
-        log.warn(`watcher close after window destroyed failed for ${k}:`, err);
-      }
+      await this.doStop(k, { onlyIfScheduled: false });
       return;
     }
-
-    entry.handle = handle;
-    // Window closed → tear down (covers refresh / quit without explicit stop)
-    let closedDetached = false;
-    const cleanup = () => {
-      closedDetached = true;
-      void this.stop(windowId, workdir);
-    };
-    entry.detachWindowClosed = () => {
-      if (closedDetached) return;
-      closedDetached = true;
-      if (window.isDestroyed()) return;
-      window.removeListener('closed', cleanup);
-    };
-    this.entries.set(k, entry);
-    window.once('closed', cleanup);
+    window.once('closed', onClosed);
 
     log.info(
       `watcher started: ${k} via=watcher-host subscribe=${Date.now() - startedAt}ms ignorePrefilter=${ignore.length}`,
@@ -431,8 +418,8 @@ export class WatcherManager {
     if (!entry) return;
     if (opts.onlyIfScheduled && entry.state !== 'stop-scheduled') return;
     this.entries.delete(k);
+    entry.offClosed();
     if (entry.graceTimer) clearTimeout(entry.graceTimer);
-    entry.detachWindowClosed();
     try {
       await entry.handle?.unsubscribe();
       log.info(`watcher stopped: ${k}`);

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 
 import { REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPeerRestartNoticeTracker } from '../../device-link/peerRestartNotice.js';
 
 import {
   REMOTE_AGENT_CONGESTED_GIVE_UP_MS,
@@ -883,5 +884,138 @@ describe('link errors', () => {
     expect(seenInInvoke.length).toBeGreaterThanOrEqual(2);
     expect(seenInInvoke.every((flag) => flag === false)).toBe(true);
     expect(seenInOnData).toEqual([false, false]);
+  });
+
+  // Unit: when a restarting direct-share executor reconnects before the first poll
+  // (`noteRecovered` already cleared `isRestarting` and woke waiters), its new process
+  // has lost the in-memory grant and rejects the first poll with ACCESS_REVOKED.
+  // Because `wasRecentlyRestarted` remains true until a valid poll succeeds, the poller
+  // still enters authorization recovery, wakes immediately on recovery, and clears the
+  // grace once the poll succeeds.
+  it('recovers authorization on fast-restart ACCESS_REVOKED even after noteRecovered and clears grace on poll success', async () => {
+    vi.useFakeTimers();
+    const clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'exec-fast-restart';
+    tracker.noteRestarting(peerId);
+    // Simulate link re-accepted BEFORE the first poll hits the new process:
+    tracker.noteRecovered(peerId);
+    expect(tracker.isRestarting(peerId)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(true);
+
+    let reauthorized = false;
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async (options?: { force?: boolean }) => {
+      if (options?.force) reauthorized = true;
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    const poller = new RemoteAgentPoller(
+      async () => {
+        if (!reauthorized) throw Object.assign(new Error('grant lost on restart'), { code: 'ACCESS_REVOKED' });
+        return { runs: [{ runId: sink.run.runId, cursor: 0, missing: true }] };
+      },
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    // ACCESS_REVOKED must trigger forced reauthorization (`{ force: true }`) and wake immediately once granted.
+    expect(recoverAuthorization).toHaveBeenCalledOnce();
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
+    expect(sink.lost?.reason).toBe('missing');
+    expect(poller.size).toBe(0);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+  });
+
+  // Regression (Carbon P1-1): if forced reauthorization through O returns an authoritative
+  // share revocation (paused/removed/denied), poller must clear restart grace and terminate
+  // immediately instead of looping for 2 minutes.
+  it('terminates immediately and clears restart grace when forced reauthorization returns authoritative revocation', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'ps:share-revoked:exec-1';
+    tracker.noteRestarting(peerId);
+    tracker.noteRecovered(peerId);
+
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async () => {
+      throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    sink.run.canRecoverAuthorization = () => true;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('Provider share access is unavailable'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
+    expect(sink.lost?.reason).toBe('read-failed');
+    expect(sink.lost?.error.code).toBe('REMOTE_AGENT_SHARE_PAUSED');
+    expect(poller.size).toBe(0);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  // Regression (R6-B #3): after a same-account peer sends `link-close('shutdown')` and
+  // restarts, an explicit controller revocation/blacklist (`ACCESS_REVOKED`) on a run without
+  // shared-task reauthorization must terminate immediately instead of entering the shared-grant
+  // recovery branch and spinning for 2 minutes on `unreachableSince`.
+  it('terminates immediately on post-restart ACCESS_REVOKED for non-share / non-reauthorizable runs', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const ownDeviceId = 'own-device-revoked';
+    tracker.noteRestarting(ownDeviceId);
+    tracker.noteRecovered(ownDeviceId);
+    expect(tracker.wasRecentlyRestarted(ownDeviceId)).toBe(true);
+
+    const sink = collector(randomUUID());
+    // Same-account run has no share reauthorization (`canRecoverAuthorization: () => false` / no handler).
+    sink.run.recoverAuthorization = vi.fn(async () => undefined);
+    sink.run.canRecoverAuthorization = () => false;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(ownDeviceId),
+      (cb) => tracker.onRecovered(ownDeviceId, cb),
+      () => tracker.noteAuthorized(ownDeviceId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sink.lost).toEqual({
+      reason: 'read-failed',
+      error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' },
+    });
+    expect(poller.size).toBe(0);
+    // Must not keep polling for 2 minutes.
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

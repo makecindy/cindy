@@ -41,6 +41,7 @@ import {
   pushRemoteCodexAuth,
   expandHome,
   effectiveAuthenticationFingerprint,
+  redactAuthFailureDetail,
   redactSshSensitiveText,
   MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE,
   MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
@@ -49,6 +50,7 @@ import {
   hostKeyId,
   RemoteHost,
   type AddHostInput,
+  type AuthFailureDetail,
   type ConnectOpts,
   type CodexAuthState,
   type HostConfig,
@@ -115,6 +117,7 @@ import {
   getRemoteAgentProxyEnvUppercase,
   handleAgentProxyMainHostDown,
   initAgentProxy,
+  getInstallerProxySetup,
   killRemoteCodexDaemon,
   reconcileCodexAgentProxyEnv,
   teardownAgentProxyOnUserDisconnect,
@@ -164,7 +167,7 @@ async function installRemoteAgent(
     hasLiveTurn: () => getRemoteCodexLiveTurnChecker()?.(host.id) ?? true,
     stopDaemon: () => killRemoteCodexDaemon(host),
   });
-  return installRemoteAgentPackage(host, agentKind, onProgress);
+  return installRemoteAgentPackage(host, agentKind, onProgress, getInstallerProxySetup(host));
 }
 /**
  * pi-manager daemon 的空闲回收阈值(与 packages/maker-pi-manager 的
@@ -916,9 +919,11 @@ type RendererHostConfig = Pick<HostConfig,
   deviceHost?: true;
 };
 
-export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError'> & {
+export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError' | 'authFailure'> & {
   config: RendererHostConfig;
   lastError?: string;
+  /** Structured auth failure for renderer-side i18n; redacted like lastError. */
+  authFailure?: AuthFailureDetail;
   autoConnect: boolean;
   /** 未开启 / 未配置 → null。 */
   agentProxy: SshHostAgentProxyPref | null;
@@ -972,6 +977,9 @@ function withPrefs(snapshot: HostSnapshot): HostSnapshotWithPrefs {
     ...(snapshot.lastError
       ? { lastError: redactHostLocalPaths(snapshot.config, snapshot.lastError) }
       : {}),
+    authFailure: snapshot.authFailure
+      ? redactAuthFailureDetail(snapshot.config, snapshot.authFailure)
+      : undefined,
     autoConnect: getSshHostAutoConnect(id),
     agentProxy: getSshHostAgentProxy(id),
     agentProxyTunnel: getAgentProxyTunnelState(id),
