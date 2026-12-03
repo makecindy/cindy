@@ -114,6 +114,7 @@ import {
 } from './ghostAgentModels.js';
 import { createGhostModelPreferencesProvider } from './ghostModelPreferences.js';
 import { applyHostModelFavorite, readHostModelPreferences } from '../maker-ipc/modelFavoritesSync.js';
+import { tokenMeter, tokenMeterTurnUsageOf } from '../maker-ipc/tokenMeter/index.js';
 import { modelDescriptionKey } from '../../shared/modelDescriptionKey.js';
 import {
   GhostModelPicker,
@@ -3387,6 +3388,18 @@ type PendingActivityRequest = {
 };
 
 /**
+ * 真实用量到达时把逐请求输入 Token 交给 TokenMeter。
+ *
+ * 配对靠“数量相等”，不等就整回合弃样：宁可少一个样本，也不能把别的轮次（如
+ * 子代理、断点续跑）的用量算到本回合的请求上。
+ */
+function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void {
+  if (ev.type !== 'done') return;
+  const usage = tokenMeterTurnUsageOf(ev);
+  if (usage) tokenMeter().noteTurnUsage(sessionId, usage);
+}
+
+/**
  * 会话事件 tap 工厂(register.ts wireSessionToIpc 对每个新会话叠加一个
  * onEvent 监听):把 AgentEvent 折叠成 did-turn-* 发进网关。
  * - 只投用户主会话(desktop、非 orca;资格 DB 现查,判定期事件小缓冲回放);
@@ -3522,7 +3535,9 @@ export function createGhostSessionTap(sessionId: string): {
           },
           turnEnd: (d) => {
             activity?.finishTurn();
-            gw.publish('turn', 'did-turn-end', d);
+            // TokenMeter 的配对结果只在真实用量到达后才产生,回合末尾一次性送出。
+            const requests = tokenMeter().takeSettlements(sessionId);
+            gw.publish('turn', 'did-turn-end', requests.length > 0 ? { ...d, usage: { ...d.usage, requests } } : d);
           },
         },
       });
@@ -3538,6 +3553,7 @@ export function createGhostSessionTap(sessionId: string): {
       for (const item of replay) {
         if (item.type === 'event') {
           activity.handleEvent(item.event);
+          noteTokenMeterTurnUsage(sessionId, item.event);
           translator.handleEvent(item.event);
         } else {
           applyActivity(item.phase, item.request);
@@ -3565,6 +3581,7 @@ export function createGhostSessionTap(sessionId: string): {
       if (state === 'eligible') {
         if (isUserTurn) {
           activity?.handleEvent(ev);
+          noteTokenMeterTurnUsage(sessionId, ev);
           translator?.handleEvent(ev);
         }
         if (isPrTurn) dispatchPrPublishEvent(ev);

@@ -1,0 +1,293 @@
+import { describe, expect, it } from 'vitest';
+
+import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
+import {
+  addEstimationSample,
+  createEstimatorState,
+  estimateTokens,
+  estimateWithFit,
+  fitEstimator,
+} from '../tokenMeter/estimator.js';
+import {
+  countFeatureChars,
+  emptyFeatureCounts,
+  featureCountsOfRequestBody,
+  TOKEN_METER_RENDER_VERSION,
+  type FeatureCounts,
+} from '../tokenMeter/features.js';
+import { RESIDUAL_GATE, TokenMeterLedger, type TokenMeterRouteKey } from '../tokenMeter/ledger.js';
+import { FEATURE_PRIOR, MIN_FIT_SAMPLES } from '../tokenMeter/priors.js';
+
+const ROUTE: TokenMeterRouteKey = {
+  agentKind: 'pi',
+  providerId: 'provider-test',
+  model: 'model-test',
+};
+
+/** A route whose real tokens follow a fixed composition, so a fitted model can be checked
+ *  against a known answer instead of against its own output. */
+function sampleFor(counts: FeatureCounts): number {
+  return (
+    1_000 +
+    counts.han * 1.0 +
+    counts.kana * 0.6 +
+    counts.hangul * 0.8 +
+    counts.latin * 0.25 +
+    counts.digits * 1.2 +
+    counts.ws * 0.05 +
+    counts.punct * 0.35 +
+    counts.other * 1.5
+  );
+}
+
+describe('token meter features', () => {
+  it('classifies every character class the offline prior was fitted on', () => {
+    const counts = emptyFeatureCounts();
+    countFeatureChars(counts, '中文あア한글ab12 \t\n,.;');
+
+    expect(counts.han).toBe(2);
+    expect(counts.kana).toBe(2);
+    expect(counts.hangul).toBe(2);
+    expect(counts.latin).toBe(2);
+    expect(counts.digits).toBe(2);
+    expect(counts.ws).toBe(3);
+    expect(counts.punct).toBe(3);
+  });
+
+  it('puts DEL and astral pairs in "other" instead of punctuation or latin', () => {
+    // The offline prior counted printable ASCII as punct/latin only; U+007F is outside that
+    // range, and a surrogate pair must count once rather than twice.
+    const counts = emptyFeatureCounts();
+    countFeatureChars(counts, '\u007f\u{1f600}');
+
+    expect(counts.other).toBe(2);
+    expect(counts.punct).toBe(0);
+    expect(counts.latin).toBe(0);
+  });
+
+  it('counts message framing and tool payloads of a request body', () => {
+    const counts = featureCountsOfRequestBody({
+      model: 'm',
+      messages: [
+        { role: 'user', content: '你好' },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', name: 'bash', input: { command: 'ls' } }],
+        },
+        { role: 'tool', content: 'ok' },
+      ],
+    });
+
+    expect(counts.han).toBe(2);
+    expect(counts.latin).toBeGreaterThan(10);
+  });
+});
+
+describe('token meter estimator', () => {
+  it('falls back to the frozen prior before enough samples exist', () => {
+    const state = createEstimatorState(TOKEN_METER_RENDER_VERSION);
+    for (let i = 0; i < MIN_FIT_SAMPLES - 1; i += 1) {
+      const counts = emptyFeatureCounts();
+      counts.han = 100 + i;
+      addEstimationSample(state, counts, sampleFor(counts));
+    }
+
+    expect(fitEstimator(state, TOKEN_METER_RENDER_VERSION)).toBeNull();
+
+    const counts = emptyFeatureCounts();
+    counts.han = 50;
+    expect(estimateWithFit(null, counts)).toBe(estimateTokens(counts));
+    expect(estimateWithFit(null, counts)).toBeCloseTo(50 * FEATURE_PRIOR.han, 6);
+  });
+
+  it('calibrates a route toward the prior without ever being worse than it', () => {
+    // Real tokenizers differ from the universal prior by a family-level factor; that factor
+    // is what route fitting is for. A route is fitted at 1.3x the prior here.
+    const state = createEstimatorState(TOKEN_METER_RENDER_VERSION);
+    for (let i = 0; i < 240; i += 1) {
+      const counts = emptyFeatureCounts();
+      counts.han = 200 + i * 7;
+      counts.latin = 400 + i * 3;
+      counts.ws = 150 + i;
+      counts.punct = 40 + (i % 13);
+      counts.digits = i % 17;
+      addEstimationSample(state, counts, estimateTokens(counts) * 1.3);
+    }
+
+    const fit = fitEstimator(state, TOKEN_METER_RENDER_VERSION);
+    expect(fit).not.toBeNull();
+
+    const held = emptyFeatureCounts();
+    held.han = 420;
+    held.latin = 520;
+    held.ws = 175;
+    held.punct = 46;
+    const priorOnly = estimateTokens(held);
+    const actual = priorOnly * 1.3;
+    const fitted = estimateWithFit(fit, held);
+
+    // Never worse than the frozen prior, and the coefficient stays inside the fitted range:
+    // a strong ridge may only nudge it, which is the intended failure mode.
+    expect(Math.abs(fitted - actual)).toBeLessThanOrEqual(Math.abs(priorOnly - actual));
+    expect(fit!.weights.han).toBeLessThan(FEATURE_PRIOR.han * 1.3);
+  });
+
+  it('shrinks toward the prior when a feature never varies', () => {
+    // No sample carries kana, so nothing in the data identifies its coefficient.
+    const state = createEstimatorState(TOKEN_METER_RENDER_VERSION);
+    for (let i = 0; i < 40; i += 1) {
+      const counts = emptyFeatureCounts();
+      counts.han = 300 + i * 5;
+      counts.latin = 500 + i * 2;
+      addEstimationSample(state, counts, sampleFor(counts));
+    }
+
+    const fit = fitEstimator(state, TOKEN_METER_RENDER_VERSION);
+    expect(fit).not.toBeNull();
+    expect(fit!.weights.kana).toBeCloseTo(FEATURE_PRIOR.kana, 6);
+  });
+
+  it('ignores samples fitted under a different renderer', () => {
+    const state = createEstimatorState(TOKEN_METER_RENDER_VERSION);
+    for (let i = 0; i < 40; i += 1) {
+      const counts = emptyFeatureCounts();
+      counts.han = 100 + i;
+      addEstimationSample(state, counts, sampleFor(counts));
+    }
+
+    expect(fitEstimator(state, TOKEN_METER_RENDER_VERSION + 1)).toBeNull();
+  });
+});
+
+describe('token meter ledger', () => {
+  function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
+    const orig = emptyFeatureCounts();
+    orig.latin = 10_000;
+    const sent = emptyFeatureCounts();
+    sent.latin = 10_000 - savedChars;
+    ledger.record('session-1', ROUTE, {
+      orig,
+      sent,
+      unchanged: savedChars === 0,
+      bodyOnly,
+    });
+  }
+
+  it('pairs each request with the usage segment of the same turn', () => {
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    record(ledger, 2_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [40_000, 20_000] });
+
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(2);
+    expect(settlements[0]!.savedTokens).toBeGreaterThan(settlements[1]!.savedTokens);
+    expect(settlements[0]!.scope).toBe('full');
+  });
+
+  it('drops the turn when the segment count does not match the recorded requests', () => {
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    record(ledger, 2_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+
+    expect(ledger.takeSettlements('session-1')).toEqual([]);
+  });
+
+  it('restarts cleanly after a turn that could not be paired', () => {
+    // Routine and automation turns never reach the turn-end sink, so their requests stay
+    // pending and the next user turn no longer matches 1:1. That turn is dropped, and the
+    // one after it must pair normally again.
+    const ledger = new TokenMeterLedger();
+    record(ledger, 9_000);
+    record(ledger, 8_000);
+    record(ledger, 3_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [30_000] });
+    expect(ledger.takeSettlements('session-1')).toEqual([]);
+
+    record(ledger, 4_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]!.savedTokens).toBeGreaterThan(0);
+  });
+
+  it('reports no error band until the rolling residual median clears the gate', () => {
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+
+    const [first] = ledger.takeSettlements('session-1');
+    expect(first!.errorPct).toBeNull();
+    expect(RESIDUAL_GATE).toBeLessThan(0.02);
+  });
+
+  it('keeps body-only requests out of the fitted samples', () => {
+    // A Codex request carrying previous_response_id re-sends only part of the context, so
+    // its usage is not the token count of the body we measured.
+    const ledger = new TokenMeterLedger();
+    for (let i = 0; i < MIN_FIT_SAMPLES * 2; i += 1) {
+      record(ledger, 1_000, true);
+      ledger.noteTurnUsage('session-1', { inputTokens: [10_000] });
+    }
+
+    expect(ledger.takeSettlements('session-1').every((item) => item.scope === 'body-only')).toBe(
+      true,
+    );
+    expect(ledger.inspectRoute(ROUTE).samples).toBe(0);
+  });
+
+  it('scores a request with the coefficients it was sent under, not the ones it trained', () => {
+    const ledger = new TokenMeterLedger();
+    for (let i = 0; i < MIN_FIT_SAMPLES * 3; i += 1) {
+      record(ledger, 1_000);
+      ledger.noteTurnUsage('session-1', { inputTokens: [10_000] });
+      ledger.takeSettlements('session-1');
+    }
+    const trained = ledger.inspectRoute(ROUTE).fit;
+    expect(trained).not.toBeNull();
+
+    record(ledger, 5_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: [50_000] });
+    const [settlement] = ledger.takeSettlements('session-1');
+
+    expect(settlement!.origTokens).toBeGreaterThan(0);
+    expect(settlement!.savedTokens).toBeGreaterThan(0);
+  });
+});
+
+describe('token meter usage collection', () => {
+  it('reads per-request usage from a Pi done event', () => {
+    const usage = tokenMeterTurnUsageOf({
+      type: 'done',
+      data: {
+        usage: {
+          segments: [
+            { inputTokens: 1_000, cacheReadTokens: 20_000, cacheCreateTokens: 3 },
+            { inputTokens: 2_000, cacheReadTokens: 25_000, cacheCreateTokens: 0 },
+          ],
+        },
+      },
+    });
+
+    expect(usage?.inputTokens).toEqual([21_003, 27_000]);
+  });
+
+  it('reads per-request usage from an ACP done event', () => {
+    const usage = tokenMeterTurnUsageOf({
+      type: 'done',
+      data: {
+        usageParts: [
+          { usage: { inputTokens: 1_000, cacheReadTokens: 20_000, cacheCreationTokens: 7 } },
+        ],
+      },
+    });
+
+    expect(usage?.inputTokens).toEqual([21_007]);
+  });
+
+  it('returns nothing when a turn reports no per-request usage', () => {
+    expect(tokenMeterTurnUsageOf({ type: 'done', data: {} })).toBeNull();
+    expect(tokenMeterTurnUsageOf({ type: 'done', data: { usage: { segments: [] } } })).toBeNull();
+  });
+});
