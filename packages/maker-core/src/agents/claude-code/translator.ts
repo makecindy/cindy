@@ -381,6 +381,16 @@ function ccLiveStatus(
   };
 }
 
+// A complete snapshot bounds the other observation of the same request.
+// Partial snapshots alone cannot rule each other out on missing counters.
+function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
+  return (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const).every(key => {
+    const proxyCount = receipt[key] ?? 0;
+    const sdkCount = sdk[key] ?? 0;
+    return (!receipt.complete || proxyCount >= sdkCount) && (!sdk.complete || sdkCount >= proxyCount);
+  });
+}
+
 /** A completed proxy response supplies a request boundary for background agents
  * whose SDK events never reached the parent. Keep SDK identities and scope for
  * any request already present, including a parent request matching a child prompt. */
@@ -457,7 +467,8 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         // a request if an eligible receipt for this model contradicts that tariff.
         if (index === undefined) continue;
         const observed = sdk[index]!;
-        if (group.some(receipt => receipt.model === observed.model && receipt.priceVariant !== observed.priceVariant)) {
+        if (group.some(receipt => receipt.model === observed.model && receipt.priceVariant !== observed.priceVariant &&
+            compatibleReceiptCounts(receipt, observed))) {
           merged[index] = { ...observed, ambiguousPriceVariant: true };
         }
         continue;
@@ -477,14 +488,7 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
             proxy1h < sdk1h || proxy5m < sdk5m) continue;
         // A complete receipt can fill missing counters, but a lower counter can
         // belong to an earlier HTTP request that reused this provider message ID.
-        if (request.complete && (
-          request.inputTokens < previous.inputTokens ||
-          request.outputTokens < previous.outputTokens ||
-          (request.cacheReadTokens ?? 0) < (previous.cacheReadTokens ?? 0) ||
-          (request.cacheCreateTokens ?? 0) < (previous.cacheCreateTokens ?? 0)
-        )) {
-          continue;
-        }
+        if (!compatibleReceiptCounts(request, previous)) continue;
         merged[index] = request.complete ? { ...request, id } : {
           ...request, id,
           inputTokens: Math.max(previous.inputTokens, request.inputTokens),

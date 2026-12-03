@@ -692,12 +692,13 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
 
 // #12615 unit regression: existing reused-ID coverage forwards both requests through
 // the SDK. Price two observed HTTP receipts with one or zero SDK boundaries instead.
-it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-partial', 'old-model-complete', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
+it.each(['sdk-sees-later', 'confirmed-fast', 'same-count-tariffs', 'truncated-later', 'larger-old-receipt', 'old-model-partial', 'old-model-complete', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
   'settles same-ID receipts using their owner and unambiguous usage (%s)', async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
     const largerOldReceipt = mode === 'larger-old-receipt';
     const oldModel = mode === 'old-model-partial' || mode === 'old-model-complete';
-    const sdkSeesLater = oldModel || largerOldReceipt || mode === 'sdk-sees-later' || mode === 'truncated-later' || mode === 'ambiguous-tariff';
+    const confirmedFast = mode === 'confirmed-fast' || mode === 'same-count-tariffs';
+    const sdkSeesLater = confirmedFast || oldModel || largerOldReceipt || mode === 'sdk-sees-later' || mode === 'truncated-later' || mode === 'ambiguous-tariff';
     const separate = mode === 'two-owners' || mode === 'one-owner-streamed';
     const models = separate ? ['model-a', 'model-b'] : [oldModel ? 'model-b' : 'model-a'];
     const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
@@ -712,7 +713,7 @@ it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-p
     for (const reqId of [1, 2]) {
       const model = models[reqId - 1] ?? models[0]!;
       const largerRequest = reqId === (largerOldReceipt ? 1 : 2);
-      const input = largerRequest && !oldModel && !separate && mode !== 'duplicate' ? 200 : 100;
+      const input = mode === 'same-count-tariffs' || largerRequest && !oldModel && !separate && mode !== 'duplicate' ? 200 : 100;
       const usage = { input_tokens: input, output_tokens: input / 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
       const message = {
         id: 'reused',
@@ -721,20 +722,20 @@ it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-p
           ? { input_tokens: input, output_tokens: input / 10 }
           : usage,
       };
-      createClaudeSubagentUsageRequestTransform(bridge)({ ...requestPayload(model, model), speed: mode === 'ambiguous-tariff' ? 'fast' : 'standard' }, {
+      createClaudeSubagentUsageRequestTransform(bridge)({ ...requestPayload(model, model), speed: mode === 'ambiguous-tariff' || (confirmedFast && reqId === 2) ? 'fast' : 'standard' }, {
         reqId, method: 'POST', url: '/v1/messages',
         headers: { 'x-claude-code-session-id': sdkSessionId, 'x-claude-code-agent-id': `agent-${model}` },
       });
       const sink = openObservation(bridge, reqId, model, model);
       const frames = [
         { type: 'message_start', message },
-        { type: 'message_delta', usage: { output_tokens: usage.output_tokens } },
+        { type: 'message_delta', usage: confirmedFast ? usage : { output_tokens: usage.output_tokens } },
         ...((oldModel || largerOldReceipt || mode === 'truncated-later') && reqId === 2 ? [] : [{ type: 'message_stop' }]),
       ];
       sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
       sink?.onEnd?.();
       if ((sdkSeesLater && reqId === 2) || (mode === 'one-owner-streamed' && reqId === 1)) {
-        for (const event of frames) emit({ type: 'stream_event', parent_tool_use_id: model, event });
+        for (const event of frames) translateSdkMessage({ type: 'stream_event', parent_tool_use_id: model, event }, queue, { ...ctx, getFastMode: () => confirmedFast });
       }
     }
     const perModelInput = mode === 'conflicting-proxy-only' ? 300 : sdkSeesLater && !largerOldReceipt && !oldModel ? 200 : 100;
@@ -753,7 +754,7 @@ it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-p
         cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0, costUsdDelta: 0,
       })), { supplier: Object.fromEntries(models.map(modelId => [modelId, {
         modelId, providerId: 'supplier', source: 'user-override', currency: 'USD', approximate: true,
-        inputPerMtok: oldModel ? 40 : 20, outputPerMtok: 0,
+        inputPerMtok: oldModel ? 40 : 20, outputPerMtok: 0, priority: { inputPerMtok: 40, outputPerMtok: 0 },
       }])) }, { providerId: 'supplier', billingRoute: 'provider-api', region: 'global' }, segments, done.usageSegmentsComplete);
       if (mode === 'ambiguous-tariff') {
         // An independently reported model cost still follows the existing non-opaque SDK route.
@@ -768,7 +769,7 @@ it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'old-model-p
         mode === 'conflicting-proxy-only' ? [] : models.map(model => [model, perModelInput, perModelInput / 10]),
       );
     }
-    expect(amounts).toEqual(models.map(() => mode === 'conflicting-proxy-only' || mode === 'ambiguous-tariff' ? null : perModelInput * (oldModel ? 0.00004 : 0.00002)));
+    expect(amounts).toEqual(models.map(() => mode === 'conflicting-proxy-only' || mode === 'ambiguous-tariff' || mode === 'same-count-tariffs' ? null : perModelInput * (oldModel || confirmedFast ? 0.00004 : 0.00002)));
   },
 );
 
