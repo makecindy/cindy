@@ -10,7 +10,7 @@ import { useAutoResumeNewSessionDraft, useNewSessionDurableEdit } from '@/sessio
 const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], listeners: new Set<() => void>(),
   ready: vi.fn(), claim: vi.fn(), release: vi.fn(), find: vi.fn(), merge: vi.fn(),
-  saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(),
+  saveEdit: vi.fn(), findFailed: vi.fn(), returnToEdit: vi.fn(), recoverComposer: vi.fn(async () => {}),
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
@@ -26,6 +26,7 @@ vi.mock('@/session/newSessionCreation', () => ({
   completeNewSessionDurableEdit: outbox.claim,
   findNewSessionEditDraft: outbox.find,
   findFailedCreationForEditor: outbox.findFailed,
+  recoverSavedCreationComposer: outbox.recoverComposer,
   subscribeNewSessionCreationTasks: (listener: () => void) => {
     outbox.listeners.add(listener);
     return () => outbox.listeners.delete(listener);

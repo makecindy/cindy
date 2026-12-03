@@ -29,6 +29,7 @@ export interface DurableOutboxDeliveryDeps {
   store: ReturnType<typeof createDurableOutbox>;
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
+  observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
@@ -51,7 +52,7 @@ export interface DurableOutboxDeliveryDeps {
     record: DurableOutboxRecord,
     upload: DurableUpload,
   ): Promise<RemoteSerializedAttachment>;
-  enqueue(record: DurableOutboxRecord, preSend?: () => void): Promise<InputProjection>;
+  enqueue(record: DurableOutboxRecord, preSend?: () => void, onRequestWritten?: () => void): Promise<InputProjection>;
   /** Recheck resource ownership before recording that an external write has started. */
   validateResource?(record: DurableOutboxRecord, ref: NonNullable<DurableOutboxRecord["resourceRef"]>): Promise<void>;
   onHandedOff?(record: DurableOutboxRecord): void;
@@ -142,6 +143,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const hasHistory = async (record: DurableOutboxRecord) => await readHistory(record) === 'found';
   async function deliver(initial: DurableOutboxRecord) {
     let record = initial;
+    const creationStatusCurrent = record.creation ? deps.observeCreationStatus?.(record) : undefined;
     let resending = false;
     let retryWithDurableDelivery = false;
     // The upload in progress when an attempt throws is the image that did not get through.
@@ -590,10 +592,29 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       preparation = undefined;
       const applyEnqueueProjection = deps.bindProjection(record);
       let result: InputProjection;
-      try {
+      let blockedByStatus = false;
+      let requestWritten = false;
+      const preSend = () => {
+        if (creationStatusCurrent && !creationStatusCurrent()) {
+          blockedByStatus = true;
+          throw new Error('OUTBOX_CREATION_STATUS_CHANGED');
+        }
         if (resending) assertResendCurrent();
-        result = await (resending ? deps.enqueue(record, assertResendCurrent) : deps.enqueue(record));
+      };
+      try {
+        preSend();
+        if (creationStatusCurrent) {
+          result = await deps.enqueue(record, preSend, () => { requestWritten = true; });
+        } else {
+          result = await (resending ? deps.enqueue(record, preSend) : deps.enqueue(record));
+        }
       } catch (error) {
+        if (blockedByStatus && current(record)) {
+          // This attempt never left the phone. Leave its input available for an explicit retry.
+          if (requestWritten || !hadNeverEnqueued) return await holdForHistoryConfirmation();
+          await update({ state: 'failed', enqueueStarted: false, error: undefined });
+          return;
+        }
         // The host refused the known boundary before accepting anything. Undo
         // only that local preparation and ask the host once, like the first send
         // would have; a second refusal follows the ordinary cleared-task path.

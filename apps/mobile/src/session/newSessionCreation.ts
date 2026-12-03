@@ -55,9 +55,11 @@ import {
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
-import { isDurableCreationDraft, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
+import { isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
 import { mergeAttachmentsWithinLimit } from './attachments';
+import { composerDocumentProjectedText, textComposerDocument } from './composerDocument';
+import { readComposerDocumentDraft, readComposerDraft, reconcileCommittedComposerDraft } from './composerDraftStore';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
 import { noteLocalSend } from './localSendMotion';
 import {
@@ -735,20 +737,33 @@ export async function withNewSessionCreationRemoval<T>(
   const localFailure = task?.deviceId === deviceId && task.status === 'create-failed' && isTaskOwnerCurrent(task);
   const savedDraft = getCurrentMobileOutboxRecords().find(record => record.deviceId === deviceId
     && record.item.sessionId === sessionId && isDurableEditRecord(record));
+  const isCommittedCreationInput = (record: DurableOutboxRecord) =>
+    !!record.creation && !!(record.template || record.prepared || record.creation.hostCreated)
+    && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record) && !record.cancelRequested;
   const removableCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
     && record.item.sessionId === sessionId && record.creation && (record.state === 'failed'
+      || (status === 'archived' && isCommittedCreationInput(record))
       || (!hasLiveNewSessionCreation(sessionId) && (isInterruptedCreationDraft(record) || needsHostCreation(record)))));
   if (!localFailure && !savedDraft && !removableCreation) return remove();
   const release = localFailure ? beginNewSessionReturnToEdit(sessionId) : null;
   if (localFailure && !release) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
-  const retire = async () => {
+  const retire = async (preserveUnsent = false) => {
     if (!isCurrent()) return;
+    const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
+    const preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
     let hasRecovery = localFailure || !!savedDraft;
-    for (const record of getCurrentMobileOutboxRecords()) {
+    for (const record of group) {
       if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
       if (!isCurrent()) return;
-      if (record.deviceId !== deviceId || record.item.sessionId !== sessionId) continue;
+      if (preserveFollowUps && !record.creation) continue;
       hasRecovery = true;
+      if (preserveUnsent && isCommittedCreationInput(record)) {
+        await mobileDurableOutbox.update(record, { state: 'failed', error: undefined });
+        continue;
+      }
+      // An in-flight creation send must retain evidence until its reply
+      // or write-boundary callback reconciles it.
+      if (preserveUnsent && record.creation && record.enqueueStarted) continue;
       await mobileDurableOutbox.update(record, {
         suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
       });
@@ -778,7 +793,7 @@ export async function withNewSessionCreationRemoval<T>(
       if (isMissingRow(error)) await retire();
       throw error;
     }
-    await retire();
+    await retire(status === 'archived');
     return result;
   } finally {
     release?.();
@@ -925,11 +940,34 @@ export function drainStashedNewSessionDraft(sessionId?: string, deviceId?: strin
   return value;
 }
 
+/** Move text saved under the old task ID before a recovered editor takes ownership. */
+export async function recoverSavedCreationComposer(sessionId: string, deviceId: string): Promise<void> {
+  const owner = getMobileAuthOwner();
+  const guard = () => {
+    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
+  await mobileDurableOutbox.reconcileDrafts(sessionId);
+  guard();
+  const [document, legacyText] = await Promise.all([
+    readComposerDocumentDraft(sessionId),
+    readComposerDraft(sessionId),
+  ]);
+  guard();
+  const before = document ?? textComposerDocument(legacyText ?? '');
+  const text = composerDocumentProjectedText(before);
+  if (!text) return;
+  const after = { ...before, nodes: before.nodes.filter(node => node.type === 'quote') };
+  await appendNewSessionEditComposer(sessionId, deviceId, {
+    text, attachments: [], draftHandoff: { before, after },
+  });
+}
+
 /** Save the visible, unsent composer before the failed chat is unmounted. */
 export async function appendNewSessionEditComposer(sessionId: string, deviceId: string, input: {
   text: string;
   attachments: readonly RemoteSerializedAttachment[];
   notice?: string | null;
+  draftHandoff?: DurableOutboxRecord['draftHandoff'];
   getUploadedSource?: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
 }): Promise<RemoteSerializedAttachment[]> {
   const owner = getMobileAuthOwner();
@@ -966,6 +1004,7 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
         throw new Error('OUTBOX_STALE_WRITE');
       }
       await mobileDurableOutbox.update(record, {
+        ...(input.draftHandoff ? { draftHandoff: input.draftHandoff } : {}),
         creation: { ...record.creation, draft: nextDraft, notice },
         uploads: [...record.uploads, ...copies.uploads],
         item: { ...record.item,
@@ -981,8 +1020,14 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
       await removeRetainedOutboxFiles(copies).catch(() => undefined);
       throw error;
     }
+    if (input.draftHandoff) await mobileDurableOutbox.reconcileDrafts(sessionId);
   } else {
     stashNewSessionDraftForEdit(task!, { draft: nextDraft, attachments: merged, notice });
+    if (input.draftHandoff) {
+      await reconcileCommittedComposerDraft(sessionId, input.draftHandoff, () => {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+      });
+    }
   }
   return dropped;
 }

@@ -59,7 +59,7 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
 } from "./sessionReferences";
-import { remoteSessionStore, sessionPendingWrites } from "./remoteSessionStore";
+import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from "./remoteSessionStore";
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, hasObservedOutboxHistory } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
@@ -200,6 +200,11 @@ export function MobileOutboxBridge() {
       store: mobileDurableOutbox,
       isCurrent,
       canRun,
+      observeCreationStatus: (record) => {
+        const sessionId = record.item.sessionId;
+        const statusWrite = sessionMetaWriteGuard.begin(sessionId, [], ['status', 'archive-preflight']);
+        return () => statusWrite.isLatest() && !sessionPendingWrites.pendingFields(sessionId).includes('status');
+      },
       createMissingDialogue: async (record) => {
         if (hidden(record)) return false;
         const draft = record.creation!.draft;
@@ -365,8 +370,8 @@ export function MobileOutboxBridge() {
         endOutboxBackgroundSend(record);
         settleMobileOutboxReplyDisposition(record.item.clientId, true);
       },
-      enqueue: async (r, preSend) => {
-        const projection = await maker(r, preSend ? { preSend } : undefined).input.enqueue(
+      enqueue: async (r, preSend, onRequestWritten) => {
+        const projection = await maker(r, preSend ? { preSend, onRequestWritten } : undefined).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {
@@ -378,6 +383,8 @@ export function MobileOutboxBridge() {
         );
         endOutboxBackgroundSend(r);
         settleMobileOutboxReplyDisposition(r.item.clientId, true);
+        // An automatic first-message delivery must not undo a later archive.
+        if (r.creation) return projection;
         // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
         // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(

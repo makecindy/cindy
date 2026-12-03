@@ -23,6 +23,10 @@ const disk = vi.hoisted(() => ({ data: new Map<string, string>(), fail: false, f
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...disk.data.keys()],
   getItem: async (key: string) => disk.data.get(key) ?? null,
+  multiGet: async (keys: string[]) => keys.map(key => [key, disk.data.get(key) ?? null]),
+  multiSet: async (entries: [string, string][]) => {
+    for (const [key, value] of entries) disk.data.set(key, value);
+  },
   setItem: async (key: string, value: string) => {
     if (disk.fail) throw new Error('disk unavailable');
     disk.data.set(key, value);
@@ -63,7 +67,8 @@ import { completeNewSessionDurableEdit, getNewSessionCreationTask, hasLiveNewSes
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { listPendingPrecreatedWorktrees, recoverPendingPrecreatedWorktrees, registerPendingPrecreatedWorktree } from '../session/precreatedWorktreeRecovery';
 import { completePrecreatedWorktreeRecovery } from '../session/completePrecreatedWorktreeRecovery';
-import { appendNewSessionEditComposer, findNewSessionEditDraft, withNewSessionCreationRemoval } from '../session/newSessionCreation';
+import { __testing as composerKeys } from '../session/composerDraftStore';
+import { appendNewSessionEditComposer, findNewSessionEditDraft, recoverSavedCreationComposer, withNewSessionCreationRemoval } from '../session/newSessionCreation';
 
 // Unit: call the production submission boundary with real durable storage and file retention.
 // Creation-recovery rules require bytes to survive reservation failures, lost replies,
@@ -712,6 +717,54 @@ it('reopens an unconfirmed creation from the blank editor with its original mess
   const selected = findNewSessionEditDraft('pc', '/repo')!;
   const draft = await mergeNewSessionEditFollowUps(selected.item.sessionId, 'pc');
   expect(draft).toMatchObject({ suspended: true, creation: { editReady: true }, item: saved.item, uploads: saved.uploads });
+});
+
+// Unit: a lost create reply may still name an archived task. Resubmitting
+// its editor copy must leave the original durable input suspended.
+it.each(['active', 'archived'] as const)('resumes the restored draft only when the original host task is active: %s', async status => {
+  const first = await saveDraftFixture();
+  const saved = await mobileDurableOutbox.update(first, { state: 'failed', suspended: true,
+    creation: { ...first.creation!, editReady: true } });
+  const { bindings } = harness(saved);
+  vi.mocked(bindings.maker.getSession).mockResolvedValueOnce({ id: saved.item.sessionId, status } as never);
+  await expect(reserveNewSessionCreation({ ...bindings, onHoldDurableCreation: vi.fn(),
+    onHoldPrecreatedRegistration: vi.fn() })).rejects.toThrow(status === 'archived'
+    ? 'session.screen.firstMessageNotSent' : 'session.outbox.taskAlreadyCreated');
+  const [stored] = getCurrentMobileOutboxRecords();
+  if (status === 'archived') expect(stored).toEqual(saved);
+  else expect(stored).toMatchObject({ state: 'queued', suspended: false,
+    creation: { editReady: undefined }, item: saved.item });
+});
+
+// Unit: archiving before the runner starts must retire automatic delivery,
+// while keeping the input attached to the real task for manual recovery.
+it('stops a queued first message after archive without discarding it', async () => {
+  const saved = await saveDraftFixture();
+  await mobileDurableOutbox.update(saved, { creation: { ...saved.creation!, hostCreated: true } });
+  const followUp = await saveFollowUpFixture(saved);
+  const archive = vi.fn(async () => ({ id: saved.item.sessionId, status: 'archived' }));
+  await withNewSessionCreationRemoval(saved.item.sessionId, 'pc', 'archived', archive);
+  expect(archive).toHaveBeenCalledOnce();
+  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({
+    state: 'failed', item: saved.item, uploads: saved.uploads, creation: { hostCreated: true },
+  });
+  expect(getCurrentMobileOutboxRecords()[0].cleanupOutcome).toBeUndefined();
+  expect(getCurrentMobileOutboxRecords()[1]).toMatchObject({ item: followUp.item, state: 'queued' });
+});
+
+// Unit: the hidden preview can have text that was never added to the outbox.
+// Use the real persisted draft and receipt and reopen twice.
+it('moves saved composer text into the recovered draft once before its old task is retired', async () => {
+  const first = await saveDraftFixture();
+  await mobileDurableOutbox.update(first, cancelledCreationDraft(first));
+  const key = composerKeys.storageKeyForSession(first.item.sessionId);
+  disk.data.set(key, 'text typed after submitting');
+  await recoverSavedCreationComposer(first.item.sessionId, 'pc');
+  await recoverSavedCreationComposer(first.item.sessionId, 'pc');
+  const recovered = findNewSessionEditDraft('pc');
+  expect(recovered?.creation?.draft.firstMessage).toBe('keep my input\n\ntext typed after submitting');
+  expect(recovered?.item.text).toBe(recovered?.creation?.draft.firstMessage);
+  expect(disk.data.get(key)).toBe('');
 });
 
 // Unit regression for manual edits after recovery (2026-10-17): the old form
