@@ -30,11 +30,48 @@ export function udpCredentialsAllowed(wsUrl: string): boolean {
 const MAX_ACCEPTED_DELEGATION_REQUESTS = 512;
 
 export class AgentNetClientError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code); }
+}
+function retryDeadline(headers?: Headers): number | undefined {
+  const value = headers?.get?.('retry-after')?.trim();
+  if (!value) return;
+  const now = Date.now();
+  const serverTime = Date.parse(headers?.get?.('date') ?? '');
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000
+    : Date.parse(value) - (Number.isFinite(serverTime) ? serverTime : now);
+  if (Number.isFinite(delay) && delay >= 0) return now + delay;
 }
 // This Node client is also type-checked by React Native consumers of its types.
 function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
+}
+const GRACEFUL_CLOSE_TIMEOUT_MS = 1_500;
+function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
+  if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.off?.('close', finish);
+      ws.off?.('error', finish);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      finish();
+      try { ws.terminate(); } catch { /* ignore */ }
+    }, timeoutMs);
+    unrefTimer(timer);
+    ws.once?.('close', finish);
+    ws.once?.('error', finish);
+    try {
+      ws.close(code, reason);
+      return;
+    } catch {
+      finish();
+    }
+  }
+  ws.terminate();
 }
 export interface AgentNetClientTransport {
   /** Private relay selected by the owner: signed controls + pinned device certificates, encrypted business payloads. */
@@ -133,11 +170,11 @@ export class AgentNetClient {
     const abort = () => controller.abort();
     if (options?.signal?.aborted) controller.abort();
     else options?.signal?.addEventListener('abort', abort, { once: true });
-    const readTransport = async <R>(read: () => Promise<R>, status?: number): Promise<R> => {
+    const readTransport = async <R>(read: () => Promise<R>, status?: number, retryAt?: number): Promise<R> => {
       try { return await read(); }
       catch (error) {
         if (!options?.signal?.aborted) {
-          if (status && status >= 400) throw new AgentNetClientError(status, 'AGENT_NET_REQUEST_FAILED');
+          if (status && status >= 400) throw new AgentNetClientError(status, 'AGENT_NET_REQUEST_FAILED', retryAt);
           if (controller.signal.aborted) throw new AgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
           if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
             throw new AgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
@@ -151,8 +188,9 @@ export class AgentNetClient {
         method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
-      const result = await readTransport(() => response.json(), response.status) as { error?: { code?: string } };
-      if (!response.ok) throw new AgentNetClientError(response.status, result.error?.code ?? 'AGENT_NET_REQUEST_FAILED');
+      const retryAt = response.status === 429 || response.status === 503 ? retryDeadline(response.headers) : undefined;
+      const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
+      if (!response.ok) throw new AgentNetClientError(response.status, result.error?.code ?? 'AGENT_NET_REQUEST_FAILED', retryAt);
       return result as T;
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
   }
@@ -446,6 +484,7 @@ export class AgentNetUplink extends EventEmitter {
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled = false;
+  private closing = false;
   private constructor(private readonly ws: WebSocket) { super(); }
   static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
     // Asking for UDP credentials is harmless on an older relay: it ignores the header and the session stays on WebSocket.
@@ -542,7 +581,15 @@ export class AgentNetUplink extends EventEmitter {
       platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
       ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
-  close(): void { this.pending = []; this.queues.clear(); this.ws.terminate(); }
+  close(): void {
+    this.pending = [];
+    this.pendingBytes = 0;
+    this.queues.clear();
+    this.queuedBytes = 0;
+    if (this.closing) return;
+    this.closing = true;
+    closeWebSocketGracefully(this.ws);
+  }
 }
 /** Media is encrypted before upload. A relay stores only an ephemeral X25519 key, nonce and ciphertext. */
 export function encryptMedia(recipientTransportKey: string, plaintext: Uint8Array): Uint8Array {
