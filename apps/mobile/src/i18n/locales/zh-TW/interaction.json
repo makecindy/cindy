@@ -45,6 +45,7 @@
     "exit": "退出計劃模式"
   },
   "panel": {
+    "recommended": "推薦",
     "recommendedOption": "{{label}}（推薦）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "無需再回答",

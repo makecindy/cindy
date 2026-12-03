@@ -45,6 +45,7 @@
     "exit": "플랜 모드 종료"
   },
   "panel": {
+    "recommended": "추천",
     "recommendedOption": "{{label}} (추천)",
     "questionUnanswered": "답변 없음",
     "questionWithdrawn": "더 이상 답변이 필요하지 않습니다",

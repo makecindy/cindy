@@ -16,7 +16,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
 import { Text, TextInput } from '@/components/AppText';
-import { AskOptionTitle, makeAskOptionRecommendationStyles } from './AskOptionRecommendation';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -127,7 +127,6 @@ export function AskUserHistoryCard({
   onFollowUp,
 }: AskUserHistoryCardProps) {
   const styles = useThemedStyles(makeStyles);
-  const recommendationStyles = useThemedStyles(makeAskOptionRecommendationStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [followUpOpen, setFollowUpOpen] = useState(false);
@@ -323,8 +322,7 @@ export function AskUserHistoryCard({
                   item.answerItems.map((answer, ansIndex) => {
                     const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
                     return recommended ? (
-                      <View key={ansIndex} accessible accessibilityLabel={t('interaction.panel.recommendedOption', { label: displayLabel })}
-                        style={[styles.recommendedAnswer, recommendationStyles.surface]}>
+                      <View key={ansIndex} accessible accessibilityLabel={t('interaction.panel.recommendedOption', { label: displayLabel })}>
                         <AskOptionTitle displayLabel={displayLabel} recommended selectable style={styles.answerText} />
                       </View>
                     ) : <Text key={ansIndex} selectable style={styles.answerText}>{displayLabel}</Text>;
@@ -366,8 +364,6 @@ export function AskUserHistoryCard({
                       style={({ pressed }) => [
                         styles.optionCard,
                         selected && styles.optionCardSelected,
-                        recommended && recommendationStyles.surface,
-                        recommended && selected && recommendationStyles.selected,
                         pressed && styles.pressed,
                       ]}
                     >
@@ -542,11 +538,6 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.medium,
-    },
-    recommendedAnswer: {
-      borderRadius: radius.control,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
     },
     mutedStatusText: {
       color: colors.textSecondary,

@@ -45,6 +45,7 @@
     "exit": "Keluar dari mode rencana"
   },
   "panel": {
+    "recommended": "Disarankan",
     "recommendedOption": "{{label}} (Disarankan)",
     "questionUnanswered": "Belum dijawab",
     "questionWithdrawn": "Tidak perlu dijawab lagi",

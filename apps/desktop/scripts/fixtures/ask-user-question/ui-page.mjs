@@ -252,14 +252,22 @@ export default {
       return;
     }
     if (ui.case.startsWith('option-preview')) {
-      // P3-3: verify the themed tint in Chromium. A class name alone can't
-      // catch CSS that silently discards opacity on a color variable.
+      const badgeLabel = await ui.t('chat.askUserQuestion.recommended');
       const recommended = page.getByRole('button', { name: /发送/ }).filter({
-        has: page.getByRole('img', { name: await ui.t('chat.askUserQuestion.recommended') }),
+        has: page.getByText(badgeLabel, { exact: true }),
       });
       assert.equal(await recommended.getByText('发送', { exact: true }).count(), 1);
-      const background = (node) => getComputedStyle(node).backgroundColor;
-      assert.notEqual(await recommended.evaluate(background), await page.getByRole('button', { name: /先不发/ }).evaluate(background));
+      const rowAppearance = (node) => ({
+        background: getComputedStyle(node).backgroundColor,
+        leftBorder: getComputedStyle(node, '::before').borderLeftWidth,
+      });
+      const ordinary = page.getByRole('button', { name: /先不发/ });
+      assert.deepEqual(await recommended.evaluate(rowAppearance), await ordinary.evaluate(rowAppearance));
+      const badge = recommended.getByText(badgeLabel, { exact: true });
+      assert.ok(await badge.isVisible());
+      const badgeBox = await badge.boundingBox();
+      const descriptionBox = await recommended.getByText('按预览原文发到群里。', { exact: true }).boundingBox();
+      assert.ok(badgeBox && descriptionBox && descriptionBox.x + descriptionBox.width >= badgeBox.x + badgeBox.width);
       const previewBox = page.getByTestId('ask-user-option-preview-1');
       await previewBox.waitFor();
       assert.ok((await previewBox.textContent()).includes('镜像与自动更新'), 'Option preview markdown renders visibly');

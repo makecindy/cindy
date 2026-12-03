@@ -405,7 +405,7 @@ describe('AskUserQuestionPrompt action labels', () => {
     expect(view.queryByText('Skipped')).toBeNull();
     // P3-3: only an offered answer is projected in history; a literal custom answer survives.
     expect(view.getByText('Done')).toBeTruthy();
-    expect(view.getByRole('img', { name: 'Recommended' })).toBeTruthy();
+    expect(view.getByText('Recommended', { exact: true })).toBeTruthy();
     expect(view.getByText(custom)).toBeTruthy();
 
     // Inline follow-up answers unanswered sub-questions without faking live RPC approval.

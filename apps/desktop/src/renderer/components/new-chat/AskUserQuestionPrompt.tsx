@@ -7,7 +7,7 @@ import {
 } from "@cindy/maker-shared";
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { AskOptionRecommendationBadge, recommendedOptionHover, recommendedOptionSelected, recommendedOptionSurface } from '@/components/chat/AskOptionRecommendation';
+import { AskOptionRecommendationBadge } from '@/components/chat/AskOptionRecommendation';
 import { Spinner } from '@/components/ui/spinner';
 /**
  * AskUserQuestionPrompt
@@ -1935,14 +1935,16 @@ function AskUserQuestionForm({
               const rowClassName = cn(
                 'flex w-full items-center justify-between px-4 py-3.5 text-left',
                 'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
-                recommended && recommendedOptionSurface,
-                recommended ? recommendedOptionHover : 'hover:bg-[var(--ask-option-hover)]',
-                selected && (recommended ? recommendedOptionSelected : !isMultiSelect && 'bg-[var(--ask-option-hover)]'),
+                'hover:bg-[var(--ask-option-hover)]',
+                selected && !isMultiSelect && 'bg-[var(--ask-option-hover)]',
               );
               const optionText = (
                 <div className="min-w-0 flex-1">
-                  <div className="break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
-                    {displayLabel}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
+                      {displayLabel}
+                    </div>
+                    {recommended && <AskOptionRecommendationBadge />}
                   </div>
                   {opt.description && (
                     <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
@@ -1951,12 +1953,9 @@ function AskUserQuestionForm({
                   )}
                 </div>
               );
-              const rowEnd = (
-                <div className="ml-3 flex shrink-0 items-center gap-2 self-stretch">
-                  {recommended && <AskOptionRecommendationBadge />}
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
-                    {idx + 1}
-                  </div>
+              const numberBadge = (
+                <div className="ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
+                  {idx + 1}
                 </div>
               );
               const preview = opt.preview?.trim() ? opt.preview : undefined;
@@ -1981,7 +1980,7 @@ function AskUserQuestionForm({
                         />
                         {optionText}
                       </div>
-                      {rowEnd}
+                      {numberBadge}
                     </label>
                   ) : (
                     <button
@@ -2000,7 +1999,7 @@ function AskUserQuestionForm({
                         )}
                         {optionText}
                       </div>
-                      {rowEnd}
+                      {numberBadge}
                     </button>
                   )}
                   {preview && (

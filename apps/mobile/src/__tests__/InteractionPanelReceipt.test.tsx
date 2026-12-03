@@ -63,9 +63,11 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel }, children);
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+    'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   // Text keeps its onTextLayout so a test can report how many lines a label took.
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
@@ -96,7 +98,7 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption'
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -877,8 +879,9 @@ it('reads recommended options without markers and keeps original labels through 
     resolveInteraction.mockResolvedValue({ accepted: true });
     await act(async () => root.render(<Harness />));
     const option = host.querySelector('[data-testid="interaction.ask.option.1"]')!;
-    expect(option.textContent).toBe('Blue');
+    expect(option.textContent).toBe('BlueRecommended');
     expect(option.getAttribute('aria-label')).toBe('Select answer Blue (Recommended)');
+    expect(option.querySelector('[aria-hidden="true"][data-important-for-accessibility="no-hide-descendants"]')?.textContent).toBe('Recommended');
     expect(option.querySelector('[data-icon="sparkles"]')).toBeTruthy();
     const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
     await say('Blue');
@@ -907,12 +910,12 @@ it('marks only offered answers in history and sends the original follow-up optio
   const onFollowUp = vi.fn(async () => true);
   await act(async () => root.render(<AskUserHistoryCard requestId={requestId} classification={classification} onFollowUp={onFollowUp} />));
   const saved = host.querySelector('[data-testid="message.askUserCard.item.0"]')!;
-  expect(saved.querySelector('[aria-label="Apply (Recommended)"]')?.textContent).toBe('Apply');
+  expect(saved.querySelector('[aria-label="Apply (Recommended)"]')?.textContent).toBe('ApplyRecommended');
   expect(saved.textContent).toContain(custom);
   expect(saved.querySelectorAll('[data-icon="sparkles"]')).toHaveLength(1);
   await click('message.askUserCard.followUpToggle');
   const choice = host.querySelector<HTMLButtonElement>('button[aria-label="Apply (Recommended)"]')!;
-  expect(choice.textContent).toBe('Apply');
+  expect(choice.textContent).toBe('ApplyRecommended');
   await act(async () => choice.click());
   await click('message.askUserCard.followUpSubmit');
   expect(onFollowUp).toHaveBeenCalledWith({ requestId, questions: [followUp], answers: { again: raw } });

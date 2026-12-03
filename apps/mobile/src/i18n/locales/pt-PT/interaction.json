@@ -45,6 +45,7 @@
     "exit": "Sair do modo de planeamento"
   },
   "panel": {
+    "recommended": "Recomendado",
     "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sem resposta",
     "questionWithdrawn": "Já não precisa de resposta",

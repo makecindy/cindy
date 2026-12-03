@@ -112,8 +112,8 @@ describe('AskUserQuestionPrompt identity', () => {
     }
     // P3-3: the visible title is clean and the badge is announced, but the receipt retains the raw label.
     const option = view.getByRole('button', { name: /Send.*Recommended/ });
-    expect(option.textContent).not.toContain('Recommended');
-    expect(view.getByRole('img', { name: 'Recommended' })).toBeTruthy();
+    expect(option.textContent).not.toContain('Send (Recommended)');
+    expect(option.contains(view.getByText('Recommended', { exact: true }))).toBe(true);
     fireEvent.click(option);
     expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
       'Send this group message?': 'Send (Recommended)',

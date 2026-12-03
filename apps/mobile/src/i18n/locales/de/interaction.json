@@ -45,6 +45,7 @@
     "exit": "Planmodus beenden"
   },
   "panel": {
+    "recommended": "Empfohlen",
     "recommendedOption": "{{label}} (Empfohlen)",
     "questionUnanswered": "Unbeantwortet",
     "questionWithdrawn": "Keine Antwort mehr nötig",

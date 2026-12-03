@@ -35,7 +35,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/lib/makerChatStore';
 import { ChatImageView } from './ChatImageView';
-import { AskOptionRecommendationBadge, recommendedOptionHover, recommendedOptionSelected, recommendedOptionSurface } from './AskOptionRecommendation';
+import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
 /** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
@@ -381,9 +381,9 @@ export function AskUserQuestionBubble({
                           return (
                             <span key={ansIndex} className={cn(
                               'whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]',
-                              recommended && [recommendedOptionSurface, 'flex items-start justify-between gap-2 rounded-lg px-3 py-1.5'],
+                              recommended && 'flex items-start justify-between gap-2',
                             )}>
-                              {displayLabel}
+                              {recommended ? <span className="min-w-0">{displayLabel}</span> : displayLabel}
                               {recommended && <AskOptionRecommendationBadge />}
                             </span>
                           );
@@ -436,7 +436,6 @@ export function AskUserQuestionBubble({
                         selected
                           ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
                           : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
-                        recommended && [recommendedOptionSurface, selected ? recommendedOptionSelected : recommendedOptionHover],
                       );
                       const optionCopy = (
                         <div className="min-w-0 flex-1">

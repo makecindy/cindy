@@ -60,7 +60,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
-import { AskOptionTitle, makeAskOptionRecommendationStyles } from './AskOptionRecommendation';
+import { AskOptionTitle } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -1319,7 +1319,6 @@ function AskUserQuestionForm({
   const { t, i18n: i18nInstance } = useTranslation();
   const companion = useContext(CompanionInteractionContext);
   const requestId = readRequestId(item) ?? '';
-  const recommendationStyles = useThemedStyles(makeAskOptionRecommendationStyles);
   const voiceCallTarget = useMobileVoiceCallState().target;
   const draftCompletedRef = useRef(false);
   // 表单按 requestId + 问题内容挂载,草稿在首帧同步恢复,
@@ -1899,8 +1898,6 @@ function AskUserQuestionForm({
                       paddingHorizontal: touchLayout.cardPadding,
                     },
                     selected && styles.optionRowSelected,
-                    recommended && recommendationStyles.surface,
-                    recommended && selected && recommendationStyles.selected,
                   ]}
                   testID={`interaction.ask.option.${index + 1}`}
                 >
