@@ -77,6 +77,53 @@ export default {
       assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
       assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
       assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
+      await page.locator('[data-model-group-node="route:code"]').click();
+      // Real Settings → Model providers → Smart routing right pane is ~700px wide (748px minus p-6).
+      // Both TierSelect and sourceEffort Select use width="xs" (120px) so a regular candidate row with
+      // ModelSelector stays on one line; when a narrower window does force a wrap, trailing stays right-aligned.
+      await page.setViewportSize({ width: 748, height: 980 });
+      const editableRow = page.locator('[data-model-group-candidate="2"]');
+      await editableRow.waitFor();
+      const singleLine = await page.locator('[data-model-group-candidate]').evaluateAll((rows) => rows.map((row) => {
+        const titleBlock = row.children[1]?.getBoundingClientRect();
+        const tier = row.querySelector('[data-model-group-candidate-tier] [role="combobox"]')?.getBoundingClientRect();
+        const effort = row.querySelector('[data-model-group-candidate-effort] [role="combobox"]')?.getBoundingClientRect();
+        const toggle = row.querySelector('[role="switch"]')?.getBoundingClientRect();
+        return { titleBlock, tier, effort, toggle };
+      }));
+      assert.equal(singleLine.length, 3);
+      for (const [index, row] of singleLine.entries()) {
+        assert.ok(row.titleBlock && row.tier && row.effort && row.toggle, `candidate row ${index} controls should render`);
+        assert.ok(Math.abs(row.tier.width - row.effort.width) <= 1, `row ${index}: tier and effort selects should share width="xs"`);
+        assert.ok(row.tier.left >= row.titleBlock.right - 1 && row.tier.top < row.titleBlock.bottom, `row ${index}: tier select should share one line with title at ~700px card width`);
+        assert.ok(Math.abs(row.effort.top - row.tier.top) <= 2, `row ${index}: effort select should share the same line as tier select`);
+        assert.ok(Math.abs((row.toggle.top + row.toggle.height / 2) - (row.tier.top + row.tier.height / 2)) <= 4, `row ${index}: switch should stay vertically aligned on the same line`);
+      }
+      await ui.capture('route-detail-700px');
+      await page.setViewportSize({ width: 620, height: 980 });
+      const wrapped = await editableRow.evaluate((row) => {
+        const rowRect = row.getBoundingClientRect();
+        const field = row.querySelector('[data-model-field]')?.getBoundingClientRect();
+        const toggle = row.querySelector('[role="switch"]')?.getBoundingClientRect();
+        const padRight = parseFloat(getComputedStyle(row).paddingRight);
+        return { rowRight: rowRect.right - padRight, fieldBottom: field?.bottom ?? 0, toggleTop: toggle?.top ?? 0, toggleRight: toggle?.right ?? 0 };
+      });
+      assert.ok(wrapped.toggleTop >= wrapped.fieldBottom - 2, 'narrow viewport should still wrap trailing below the 200px model field');
+      assert.ok(Math.abs(wrapped.rowRight - wrapped.toggleRight) <= 4, 'wrapped trailing controls should stay right-aligned');
+      await ui.capture('route-detail-narrow-wrap');
+      await page.setViewportSize({ width: 1100, height: 980 });
+      const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
+      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
+      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      await mergedTier.click();
+      const options = page.getByRole('listbox').getByRole('option');
+      assert.deepEqual(await options.allTextContents(), [
+        followSource,
+        await ui.t('modelGroups.settings.tierOptions.primary'),
+        await ui.t('modelGroups.settings.tierOptions.secondary'),
+        await ui.t('modelGroups.settings.tierOptions.fallback'),
+      ]);
+      await ui.capture('merged-tier-options');
       return;
     }
     if (ui.case === 'merged-source') {

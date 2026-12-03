@@ -2227,6 +2227,18 @@
         "trust": "Percayai kunci baru dan sambungkan lagi",
         "updateFailed": "Gagal memperbarui catatan kepercayaan host. Detail koneksi atau kunci yang tersimpan mungkin sudah berubah, atau berkas catatan tidak dapat ditulis. Sambungkan ulang untuk menyegarkan fingerprint dan periksa izin berkas."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Autentikasi untuk {{target}} gagal: tidak ada identitas yang dikonfigurasi{{identitySet}} yang sedang dimuat di ssh-agent, jadi tidak ada kunci yang ditawarkan. Muat dengan `ssh-add`, atau tambahkan ulang host ini dengan identitas yang sudah dimuat.",
+        "agentSignFailed": "Autentikasi untuk {{target}} gagal: ssh-agent tidak dapat menandatangani dengan identitas yang dikonfigurasi{{identitySet}} (agen terkunci, konfirmasi kunci perangkat keras ditolak, atau penanda tangan error). Buka kunci agen atau konfirmasi ulang kuncinya, lalu coba lagi.",
+        "agentSignedNotAccepted": "Autentikasi untuk {{target}} gagal: remote bersedia menerima kunci dari kumpulan identitas yang dikonfigurasi{{identitySet}} dan ssh-agent sudah menandatanganinya, tetapi autentikasi tetap tidak selesai. Server mungkin meminta metode autentikasi tambahan atau menolak tanda tangannya; periksa log sshd di server.",
+        "agentPinned": "Autentikasi untuk {{target}} gagal dengan kumpulan identitas yang dikonfigurasi{{identitySet}}. Pastikan kunci publik identitas itu sudah terpasang di remote, tambahkan ulang host ini dengan identitas yang benar, atau muat kunci yang cocok dengan `ssh-add` jika belum ada di agen.",
+        "agentUnpinned": "ssh-agent tidak punya kunci yang diterima remote. Jalankan `{{command}}` di terminal untuk memasang kunci publik Anda, atau tambahkan ulang host ini dengan autentikasi “Berkas kunci privat”.",
+        "keyRejected": "Berkas kunci privat yang dikonfigurasi{{identitySet}} ditolak oleh remote. Pastikan itu kunci yang benar untuk {{target}}, atau jalankan `{{command}}` dengan kunci publik yang cocok.",
+        "generic": "Autentikasi gagal saat terhubung sebagai {{target}}."
+      },
       "fromMyDevice": "Dari perangkat saya",
       "fromMyDeviceKeyPinned": "Dari perangkat saya · Sidik jari terverifikasi",
       "deviceUnavailable": "Tidak tersedia"
@@ -3677,7 +3689,13 @@
         "end": "Semua di atas diimpor dari {{source}}",
         "endHandoff": "Semua di atas diimpor dari {{source}}. {{harness}} melanjutkan dari sini."
       },
-      "projectMenu": "Impor sesi proyek ini dari alat lain…"
+      "projectMenu": "Impor sesi proyek ini dari alat lain…",
+      "timeRangeAria": "Rentang waktu",
+      "timeRangeAll": "Semua waktu",
+      "timeRange7d": "7 hari terakhir",
+      "timeRange30d": "30 hari terakhir",
+      "quickSelect7d": "Pilih 7 hari terakhir ({{count}})",
+      "quickSelectExistingDir": "Hanya folder yang ada"
     },
     "connections": {
       "codex": {
@@ -7291,7 +7309,9 @@
             "title": "Aturan perutean otomatis",
             "faster": "Memilih jalur dengan latensi lebih rendah, mengutamakan langsung bila keduanya hampir sama cepat.",
             "thresholds": "Beralih ke relay bila relay lebih cepat 25–50 ms+; kembali ke langsung setelah langsung dalam 15 ms dari relay.",
-            "cooldown": "Memakai jeda 30 dtk untuk mencegah bolak-balik; jeda dilewati langsung saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "idle": "Kedua jalur dibandingkan berdasarkan latensi saat senggang; tidak beralih karena latensi saat sibuk, misalnya saat mentransfer file besar.",
+            "cooldown": "Hanya beralih bila dua pemeriksaan berturut-turut sepakat; peralihan normal berjarak minimal 30 dtk, lebih cepat saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "returnToRelay": "Jika relay adalah jalur pilihan tetapi gangguan singkat pada relay memindahkan koneksi ke langsung, koneksi kembali ke relay setelah sekitar 30 dtk; bila gangguan berulang, waktu tunggu makin lama, paling lama 10 menit.",
             "peerOverride": "Jika perangkat lain menyematkan langsung/relay secara manual atau memakai versi lama, pengaturan atau kemampuan perangkat itulah yang berlaku."
           }
         },
@@ -10799,6 +10819,30 @@
     },
     "navigation": {
       "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."
+    },
+    "worktreeStorage": {
+      "title": "Penyimpanan worktree",
+      "description": "Kelola worktree menganggur di proyek lokal dan pembersihan otomatis.",
+      "autoCleanTitle": "Bersihkan worktree menganggur otomatis",
+      "autoCleanDesc": "Hanya menghapus worktree bersih, sudah push atau gabung, dan tanpa tugas berjalan.",
+      "idleDaysTitle": "Menganggur lebih dari",
+      "idleDaysDesc": "Hanya worktree yang tidak berubah lebih lama dari ini yang dibersihkan.",
+      "daysOption": "{{days}} hari",
+      "daysRecommended": "{{days}} hari (disarankan)",
+      "deleteBranchesTitle": "Hapus branch yang sudah digabung",
+      "deleteBranchesDesc": "Hapus juga branch cindy/* yang sudah aman digabung.",
+      "overviewTitle": "Penggunaan proyek lokal",
+      "overviewNotScanned": "Memindai worktree menganggur pada proyek lokal.",
+      "overviewEmpty": "Tidak ada worktree menganggur.",
+      "overviewSummary": "{{count}} worktree menganggur (~{{size}}), {{safeCount}} aman dibersihkan (~{{safeSize}}).",
+      "rescan": "Pindai ulang",
+      "cleanAllSafe": "Bersihkan semua yang aman",
+      "repoSummary": "{{idle}} menganggur (~{{size}}) · {{safe}} aman (~{{safeSize}})",
+      "cleanRepoSafe": "Bersihkan yang aman",
+      "cleanedToast": "Membersihkan {{count}} worktree, membebaskan ~{{size}}",
+      "nothingCleanedToast": "Tidak ada worktree aman untuk dibersihkan",
+      "cleanFailed": "Gagal membersihkan worktree",
+      "policySaveFailed": "Gagal menyimpan aturan pembersihan otomatis"
     }
   },
   "remoteDevice": {
@@ -11598,7 +11642,9 @@
     "historyBackUnavailable": "Tidak ada tugas sebelumnya",
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
-    "maximizeOrRestore": "Perbesar atau kembalikan jendela",
+    "maximize": "Perbesar",
+
+    "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
       "settings": "Pengaturan",
@@ -13537,6 +13583,7 @@
         "settings": {
           "assistantComputer": "Komputer pelaksana",
           "chooseComputer": "Pilih komputer",
+          "thisComputer": "Komputer ini",
           "notifications": {
             "title": "Notifikasi pesan",
             "all": "Semua pesan",
@@ -13918,7 +13965,8 @@
       "bots": "Bot pesan",
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
-      "botOwner": "ID pemilik {{id}}"
+      "botOwner": "ID pemilik {{id}}",
+      "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
       "memory": "Diingat: {{title}}",
@@ -16574,12 +16622,12 @@
       "moreFiles_many": "{{count}} berkas lagi",
       "question": "Perubahan ini mau diapakan?",
       "noLoss": "Pilihan apa pun tidak ada yang hilang",
-      "worktree": "Biarkan semua, pakai worktree",
-      "worktreeDescription": "Mulai di salinan terpisah dari {{branch}}; yang ini tidak berubah",
+      "worktree": "Biarkan utama, pakai worktree sekali ini",
+      "worktreeDescription": "Buat salinan sekali pakai dari {{branch}}; folder utama dan bawaan tidak berubah",
       "carryConfirm": "Pindah dengan membawa perubahan",
       "stashConfirm": "Simpan lalu pindah",
       "startWorktree": "Mulai dengan worktree",
-      "remoteAutoWorktreeSub": "Memulai worktree baru dari kode terbaru yang sudah di-merge",
+      "remoteAutoWorktreeSub": "Mulai worktree sekali pakai dari kode terbaru; bawaan tetap",
       "autoWorktreeEnabled": "Worktree aktif — mulai dari {{branch}}",
       "autoWorktreeSaveFailed": "Pengaturan worktree tidak dapat disimpan",
       "showFiles": "Tinjau",
@@ -16599,7 +16647,8 @@
       "runningWithWorktree": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
       "runningWithWorktree_one": "Tunggu sampai selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
       "runningWithWorktree_other": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
-      "runningWithWorktree_many": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi."
+      "runningWithWorktree_many": "Tunggu sampai semuanya selesai sebelum memindah branch. Dengan worktree kamu bisa mulai sekarang di salinan terpisah tanpa saling memengaruhi.",
+      "oneOffWorktreeEnabled": "Memakai worktree kali ini saja (dari {{branch}}); bawaan tetap"
     },
     "sendDelivery": {
       "menuAria": "Cara mengirim pesan ini",
@@ -16627,18 +16676,18 @@
       "checkUpdatesAria": "Periksa status branch jarak jauh terbaru",
       "openGuideAria": "Baru dengan branch & worktree? Panduan visual singkat",
       "back": "Kembali",
-      "worktreeTitle": "Jalankan di salinan terisolasi",
-      "worktreeOnDesc": "Membuat salinan kerja terpisah agar folder saat ini tetap utuh",
-      "worktreeOffDesc": "Mengedit folder saat ini langsung; berganti branch memengaruhi berkas lokal",
-      "worktreeCompareToggle": "Apa bedanya?",
-      "compareDirectTitle": "Mati · Edit langsung",
-      "compareIsolatedTitle": "Aktif · Salinan terisolasi",
+      "worktreeTitle": "Salinan terpisah baru",
+      "worktreeOnDesc": "Kerjakan di salinan baru tanpa menyentuh folder utama",
+      "worktreeOffDesc": "Edit folder utama langsung, atau masuk ke worktree yang ada",
+      "worktreeCompareToggle": "Apa beda 3 mode ini?",
+      "compareDirectTitle": "Folder utama",
+      "compareIsolatedTitle": "worktree baru",
       "badgeCurrent": "Aktif",
       "badgeOff": "Mati",
       "badgeRecommended": "Disarankan",
       "compareMainDir": "Folder utama",
       "compareDirectWrite": "Edit langsung",
-      "compareDirectNote": "Cepat untuk satu tugas, tetapi tugas paralel bisa saling menimpa",
+      "compareDirectNote": "Edit folder utama langsung; cocok untuk satu tugas",
       "compareUntouched": "Tidak tersentuh",
       "compareTaskCopy": "Salinan tugas",
       "compareIsolatedRun": "Terisolasi",
@@ -16668,7 +16717,7 @@
       "branchSwitchReadOnly": "Saat ini di {{branch}}; aktifkan salinan terisolasi di atas untuk memilih branch sumber lain",
       "remoteGroupHint": "Kode tim terbaru yang sudah di-merge",
       "localGroupHint": "Branch di komputer ini",
-      "remoteOptionSub": "Mulai bersih dari kode jarak jauh terbaru yang sudah di-merge",
+      "remoteOptionSub": "Mulai dari kode terbaru yang sudah digabung",
       "footerGuideCta": "Baru dengan branch & worktree? Panduan 30 dtk",
       "guideTitle": "Panduan branch & worktree",
       "guideBranchTitle": "1. Apa itu branch?",
@@ -16682,11 +16731,45 @@
       "guideRemoteDesc": "Terbaik saat memulai tugas baru dari kode tim terbaru yang sudah di-merge.",
       "guideLocalLabel": "Branch lokal:",
       "guideLocalDesc": "Terbaik saat melanjutkan pekerjaan yang masih hanya ada di komputermu.",
-      "guideProHint": "Sudah paham Git? Buka “Detail teknis” di bilah status kapan saja untuk memeriksa ref dan perintah."
+      "guideProHint": "Sudah paham Git? Buka “Detail teknis” di bilah status kapan saja untuk memeriksa ref dan perintah.",
+      "worktreeOneOffDesc": "Buat salinan hanya untuk tugas ini tanpa mengubah bawaan proyek",
+      "worktreeExistingDesc": "Bekerja langsung di worktree terpilih tanpa membuat salinan baru",
+      "oneOffBadge": "Kali ini saja",
+      "oneOffDefaultUnchanged": "Bawaan tidak berubah",
+      "setAsDefault": "Jadikan bawaan",
+      "perProjectScopeHint": "Disimpan per proyek",
+      "compareExistingTitle": "worktree ada",
+      "compareExistingNote": "Lanjutkan di salinan yang ada beserta perubahan belum commit",
+      "compareIsolatedNote": "Buat salinan terpisah untuk tugas paralel",
+      "pillExisting": "worktree ada",
+      "pillNew": "worktree baru",
+      "pillOneOff": "worktree sekali",
+      "exitExistingAria": "Keluar dari worktree dan kembali ke folder utama",
+      "exitNewAria": "Matikan worktree baru dan kembali ke folder utama",
+      "exitOneOffAria": "Batalkan worktree sekali pakai dan kembali ke folder utama",
+      "tooltipExisting": "Berjalan langsung di worktree yang ada ({{path}})",
+      "tooltipOneOff": "Membuat worktree untuk tugas ini saja; bawaan proyek tetap mati",
+      "dirtySourceTitle": "{{count}} perubahan belum commit di worktree branch ini",
+      "dirtySourceDesc": "Salinan baru hanya membawa kode yang sudah di-commit. Masuk ke worktree yang ada untuk melanjutkan.",
+      "dirtySourceEnterAction": "Masuk ke worktree ini",
+      "existingWorktreeGroup": "worktree yang ada",
+      "existingGroupHintEnter": "Klik untuk masuk",
+      "existingGroupHintCopy": "Klik sebagai basis",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "Utama",
+      "uncommittedCount": "{{count}} belum commit",
+      "workingTreeClean": "Bersih",
+      "notCarriedOverShort": "Tidak disalin",
+      "existingBusyHint": "Ada tugas berjalan di worktree ini. Apa yang ingin dilakukan?",
+      "useOnceNewCopy": "Salinan baru (kali ini)",
+      "enterAnyway": "Tetap masuk",
+      "enteredExistingToast": "Memilih worktree yang ada untuk {{branch}}",
+      "enteredExistingDirtyToast": "Memilih worktree untuk {{branch}} ({{count}} belum commit)",
+      "returnedToMainToast": "Kembali ke folder utama ({{branch}})"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "Minta AI merapikan branch & worktree lokal",
-      "entryUrgentTitle": "Disarankan merapikan branch & worktree",
+      "entrySuggestTitle": "Bersihkan worktree & branch menganggur",
+      "entryUrgentTitle": "Bersihkan worktree menganggur",
       "entrySub": "{{cindyBranches}} branch historis & {{idleWorktrees}} salinan menganggur menumpuk",
       "entrySubWithFailed": "{{cindyBranches}} branch historis, {{idleWorktrees}} salinan menganggur & {{failed}} sisa",
       "entryCountBadge": "{{branches}} branch · {{worktrees}} menganggur",
@@ -16717,7 +16800,38 @@
       "promptStepFocus": "1. Cakupan audit: {{focus}}.",
       "promptStepProtect": "2. Lindungi dan kecualikan lewat verifikasi tiga lapis: (a) tugas Cindy yang belum diarsipkan (termasuk tugas baru bersih ahead=0, bedakan Worker lama yang sudah berakhir); (b) direktori yang dipegang proses OS aktif (cek lsof/handle) atau .worktree-keep; (c) branch/worktree yang tertaut ke PR OPEN/DRAFT atau berisi perubahan belum di-commit/belum di-merge.",
       "promptStepOutput": "3. Laporkan jelas dalam tiga keranjang (“Aman dibersihkan”, “Perlu konfirmasiku”, “Dilindungi / aktif”); gabungkan per awalan/direktori dan sorot pemakan ruang terbesar saat jumlahnya banyak, lalu akhiri dengan opsi pembersihan bernomor dan tunggu konfirmasiku.",
-      "promptProtectedList": "4. Cindy mendeteksi {{count}} worktree tugas aktif yang belum diarsipkan dan HARUS tetap di “Dilindungi / aktif”: {{paths}}."
+      "promptProtectedList": "4. Cindy mendeteksi {{count}} worktree tugas aktif yang belum diarsipkan dan HARUS tetap di “Dilindungi / aktif”: {{paths}}.",
+      "entrySubWithSize": "{{idleWorktrees}} worktree menganggur · ~{{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} · {{size}}",
+      "tabDirect": "Bersihkan langsung",
+      "tabAi": "Audit AI",
+      "scanning": "Memindai worktree menganggur…",
+      "reclaimableLabel": "Aman dibersihkan",
+      "safeCountLabel": "{{count}} aman",
+      "apfsEstimateNote": "Ukuran disk di macOS adalah perkiraan; blok klon dihitung per file.",
+      "selectSafeOnly": "Pilih yang aman",
+      "clearSelection": "Hapus pilihan",
+      "groupSafe": "Aman dibersihkan ({{count}})",
+      "groupCaution": "Periksa dulu ({{count}})",
+      "noSafeItems": "Belum ada worktree menganggur yang aman dibersihkan.",
+      "badgeMerged": "Digabung",
+      "badgeClean": "Bersih",
+      "badgeDirty": "{{count}} belum commit (tangani dulu)",
+      "badgeUnpushed": "{{count}} belum push",
+      "badgeUnmanaged": "Eksternal",
+      "badgeResidual": "Sisa",
+      "idleDaysLabel": "Menganggur {{days}} hr",
+      "protectedSummary": "{{count}} worktree aktif atau disimpan dilindungi",
+      "autoPolicyOffSummary": "Pembersihan otomatis: Mati",
+      "autoPolicyOnSummary": "Pembersihan otomatis: > {{days}} hr",
+      "autoPolicyConfigure": "Atur",
+      "confirmUnpushedDesc": "Termasuk {{count}} worktree dengan commit belum push. Snapshot pemulihan lokal akan disimpan dulu. Lanjutkan?",
+      "confirmCleanAction": "Simpan snapshot & bersihkan",
+      "directCleanAction": "Bersihkan {{count}} terpilih (~{{size}})",
+      "selectFirstHint": "Pilih worktree untuk dibersihkan",
+      "directDoneToast": "Membersihkan {{count}} worktree, membebaskan ~{{size}}",
+      "directNothingRemoved": "worktree terpilih tidak dapat dibersihkan dengan aman",
+      "directFailed": "Gagal membersihkan worktree"
     }
   },
   "onboarding": {
@@ -16752,6 +16866,17 @@
       },
       "detectedLabel": "Terdeteksi",
       "oauthSub": "Membuka halaman otorisasi di browser — tersambung otomatis setelah masuk"
+    },
+    "homeEmptyImport": {
+      "title": "Lanjutkan sesi terbaru dari alat lain",
+      "desc": "Cindy menemukan pekerjaan terbaru di komputer ini. Data asli tetap tidak diubah.",
+      "dismiss": "Tutup",
+      "pick": "Pilih di Pengaturan",
+      "importRecent_one": "Impor sesi terbaru ini",
+      "importRecent_other": "Impor {{count}} sesi terbaru ini",
+      "started_one": "Mengimpor 1 sesi di latar belakang.",
+      "started_other": "Mengimpor {{count}} sesi di latar belakang.",
+      "startFailed": "Tidak dapat memulai impor. Coba lagi di Pengaturan → Impor Sesi."
     }
   },
   "voiceInputOverlay": {
@@ -18854,6 +18979,17 @@
       "deleteFailed": "Gagal menghapus. Coba lagi.",
       "deleteUnconfirmed": "Penghapusan belum terkonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
       "archiveFailed": "Gagal mengarsipkan. Coba lagi.",
+      "offlineArchive": {
+        "queued": "Diarsipkan di komputer ini. Akan disinkronkan saat komputernya kembali online.",
+        "queuedMany": "{{count}} di antaranya ada di komputer yang offline dan akan disinkronkan saat kembali online.",
+        "automationNeedsOnline": "Tugas ini terhubung ke otomatisasi aktif. Arsipkan setelah komputernya kembali online.",
+        "rejectedDirty": "“{{title}}” tidak diarsipkan: ada perubahan yang belum di-commit di worktree-nya yang perlu dikonfirmasi.",
+        "rejectedNewActivity": "“{{title}}” tidak diarsipkan: ada aktivitas baru saat komputernya offline.",
+        "rejectedRunning": "“{{title}}” tidak diarsipkan: tugas sedang berjalan.",
+        "rejectedAttached": "“{{title}}” tidak diarsipkan: tugas sedang terhubung atau dibagikan.",
+        "rejectedPreflight": "“{{title}}” tidak diarsipkan: worktree-nya tidak dapat diverifikasi. Arsipkan lagi untuk mengonfirmasi.",
+        "rejectedAutomation": "“{{title}}” tidak diarsipkan: terhubung ke otomatisasi aktif. Arsipkan lagi untuk mengonfirmasi."
+      },
       "unarchiveFailed": "Gagal memulihkan. Coba lagi.",
       "archiveBlocked": {
         "running": "Sesi ini sedang berjalan. Hentikan dulu sebelum mengarsipkan.",
@@ -21937,6 +22073,7 @@
       "registrationFailed": "Gagal membuat. Coba lagi nanti.",
       "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
+      "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
       "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
       "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
@@ -24586,13 +24723,22 @@
       "body": "Berikut yang Cindy temukan di alat AI lain di komputer ini. Cindy hanya membaca data aslinya dan tidak mengubahnya.",
       "empty": "Tidak ada konten yang bisa diimpor di komputer ini.",
       "tasksHeading": "Tugas",
-      "tasksHint": "Pilih alat untuk membawa sesinya ke Cindy dan melanjutkan pekerjaan.",
+      "tasksHint": "Pilih sesi terbaru atau alat untuk dibawa ke Cindy dan lanjutkan pekerjaan.",
       "pick": "Pilih satu per satu",
       "started": "Impor dimulai di latar belakang. Lihat progresnya di “Pengaturan → Impor sesi”.",
       "startFailed": "Impor tidak dimulai. Impor lagi dari “Pengaturan → Impor sesi”.",
       "teammatesHeading": "Rekan",
       "teammatesHint": "Impor Agent dari alat lain sebagai Rekan, beserta memori, Skill, dan otomasinya.",
-      "importTeammate": "Impor sebagai Rekan"
+      "importTeammate": "Impor sebagai Rekan",
+      "viewModeAria": "Mode tampilan sesi",
+      "recentTab": "Aktif baru-baru ini ({{count}})",
+      "byToolTab": "Berdasarkan alat ({{count}})",
+      "clearSelection": "Hapus pilihan",
+      "runningProgress": "Mengimpor di latar belakang…",
+      "readySummary_one": "1 sesi siap dilanjutkan",
+      "readySummary_other": "{{count}} sesi siap dilanjutkan",
+      "buddyImported_one": "1 rekan diimpor",
+      "buddyImported_other": "{{count}} rekan diimpor"
     },
     "finish": {
       "title": "Semua sudah siap",
@@ -24600,8 +24746,15 @@
       "modelReady": "Model sudah terhubung",
       "modelMissing": "Belum ada model terhubung. Kamu bisa menghubungkannya kapan saja saat membuat sesi baru.",
       "importStarted": "Sesi dari alat lain sedang diimpor di latar belakang",
-      "native": "Skill dan MCP di Claude Code dan Codex langsung bisa dipakai di sini, tidak perlu diimpor.",
-      "start": "Mulai sesi pertama"
+      "native": "Keterampilan dan server MCP Anda di Claude Code, Codex, dan Pi langsung berfungsi di sini; tidak perlu diimpor.",
+      "start": "Mulai sesi pertama",
+      "importReady_one": "1 sesi yang diimpor siap dilanjutkan",
+      "importReady_other": "{{count}} sesi yang diimpor siap dilanjutkan",
+      "importRunning": "Mengimpor sesi di latar belakang ({{done}} / {{total}})",
+      "buddyImported_one": "1 rekan diimpor dari alat lain",
+      "buddyImported_other": "{{count}} rekan diimpor dari alat lain",
+      "openImported": "Buka sesi impor terbaru",
+      "newBlank": "Mulai sesi kosong"
     },
     "resume": {
       "label": "Panduan berjalan · {{step}}",
@@ -25012,7 +25165,11 @@
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
       "paygReserve": "Cadangan bayar-per-pakai; hanya dipakai saat sumber lain tidak tersedia",
-      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini"
+      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini",
+      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "secondaryReserve": "Tingkat cadangan; disimpan selama sumber utama tersedia",
+      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat",
+      "tierReserve": "Tingkat darurat; hanya dipakai saat tingkat lebih tinggi tidak tersedia"
     },
     "settings": {
       "autoSwitch": {
@@ -25097,7 +25254,17 @@
         "needOtherRoute": "Buat mode lain agar bisa beralih ke mode itu sesuai waktu."
       },
       "sourceEffortFollow": "Ikuti rute",
-      "sourceEffort": "Tingkat penalaran untuk sumber ini"
+      "sourceEffort": "Tingkat penalaran untuk sumber ini",
+      "tier": "Prioritas",
+      "tierAria": "Prioritas untuk “{{name}}”",
+      "tierHint": "Menggunakan Utama, lalu Cadangan, lalu Darurat. Di dalam tingkat yang sama, dipilih berdasarkan kuota dan beban.",
+      "tierDefault": "Bawaan",
+      "tierFollowSource": "Ikuti sumber",
+      "tierOptions": {
+        "primary": "Utama",
+        "secondary": "Cadangan",
+        "fallback": "Darurat"
+      }
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",

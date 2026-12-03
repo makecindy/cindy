@@ -821,6 +821,7 @@ export class AcpSession {
   private directoryGeneration = 0;
   private directoryGrantsDirty = false;
   private initialDirectoryBriefingPending: boolean;
+  private compactionDirectoryBriefingPending = false;
   private readonly captureSessionId: string;
   private readonly cindySessionId: string | undefined;
   private readonly providerId: string | null | undefined;
@@ -932,8 +933,10 @@ export class AcpSession {
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
       ? []
       : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
-    this.writableDirs = this.reviewMode ? [] : [...(init.options.writableDirs ?? [])];
-    this.libraryRoot = this.reviewMode ? undefined : init.options.libraryRoot;
+    this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
+    this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
+      ? undefined
+      : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
@@ -991,7 +994,7 @@ export class AcpSession {
       if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
         this.durableBriefingRefreshPending = true;
         if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-          this.initialDirectoryBriefingPending = true;
+          this.compactionDirectoryBriefingPending = true;
         }
         void this.prefetchDurableBriefingRefresh();
       }
@@ -1397,7 +1400,11 @@ export class AcpSession {
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     if (this.reviewMode) return;
+    const previousEffective = this.permissionMode;
     this.applyPermissionMode(mode);
+    if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
+      this.directoryGrantsDirty = true;
+    }
     await this.applyAgentMode(mode);
   }
 
@@ -1440,7 +1447,10 @@ export class AcpSession {
   async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
     if (this.reviewMode) return;
     const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
-    const nextLibraryRoot = libraryRoot !== undefined ? libraryRoot : this.libraryRoot;
+    const noPriorLibraryMapping = this.resumeOutcome === 'new' && this.libraryRoot === undefined;
+    const nextLibraryRoot = libraryRoot === undefined || (libraryRoot === null && noPriorLibraryMapping)
+      ? this.libraryRoot
+      : libraryRoot;
     const nextAdditionalDirs = userExtraDirsForHandshake(dirs, nextLibraryRoot);
     const additionalDirsUnchanged = nextAdditionalDirs.length === this.boundAdditionalDirs.length
       && nextAdditionalDirs.every((dir, index) => dir === this.boundAdditionalDirs[index]);
@@ -1469,7 +1479,11 @@ export class AcpSession {
 
   async setWritableDirs(dirs: string[]): Promise<void> {
     if (this.reviewMode) return;
-    this.writableDirs = [...dirs];
+    const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
+    const unchanged = normalized.length === this.writableDirs.length
+      && normalized.every((dir, index) => dir === this.writableDirs[index]);
+    if (unchanged) return;
+    this.writableDirs = normalized;
     this.directoryGeneration += 1;
     this.autoReviewDecisionCache.clear();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
@@ -1983,10 +1997,13 @@ export class AcpSession {
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {
+        const grantOptions = { bypassPermissions: this.permissionMode === 'bypassPermissions' };
         if (this.initialDirectoryBriefingPending) {
-          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         } else if (this.directoryGrantsDirty) {
-          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot));
+          hostParts.push(formatPluginEngineDirectoryGrantsUpdate(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
+        } else if (this.compactionDirectoryBriefingPending) {
+          hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot, grantOptions));
         }
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
@@ -2055,6 +2072,7 @@ export class AcpSession {
       if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
+      this.compactionDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
@@ -2323,7 +2341,7 @@ export class AcpSession {
       this.pendingDurableBriefingRefresh = null;
       this.durableBriefingRefreshPromise = null;
       if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
-        this.initialDirectoryBriefingPending = true;
+        this.compactionDirectoryBriefingPending = true;
       }
       void this.prefetchDurableBriefingRefresh();
     }

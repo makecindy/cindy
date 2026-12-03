@@ -19,6 +19,7 @@ function jobView(job: ImportJobView) {
       status: it.status,
       mode: it.mode,
       harness: it.harness,
+      ...(it.harnessLabel ? { harnessLabel: it.harnessLabel } : {}),
       issue: it.issue,
       sessionId: it.sessionId,
       messagesWritten: it.messagesWritten,

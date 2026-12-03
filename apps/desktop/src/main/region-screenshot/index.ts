@@ -52,8 +52,8 @@ import { registerRecordingAudioIpc } from './recordingAudio';
  * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)、添加到输入框。
  * 主窗口输入框「+」菜单也能发起截图, 完成 (✓) 时除复制外还添加到发起的输入框。
  *
- * 只在 macOS / Windows 启用 (快捷键由 registry 的 platforms 决定, 输入框入口同样只认这两个平台):
- * Linux 没有窗口识别 helper, 也未验证 Wayland 下的屏幕捕获。快捷键在设置页录制
+ * 快捷键仅在 macOS / Windows / Linux X11 启用; 输入框「+」入口只认 macOS / Windows
+ * (Linux 没有窗口识别 helper, 该入口也未在 Linux 验证)。快捷键在设置页录制
  * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
  * app-shortcuts, 设置页在该行提示。
  */
