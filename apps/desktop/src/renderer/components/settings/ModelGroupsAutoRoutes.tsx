@@ -261,9 +261,9 @@ const usableLocalPluginEngine = (engine: PluginEngineView) =>
 const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
-export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []): SourceOption[] {
+export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
   const { t } = useTranslation();
-  const { providers } = useProviders();
+  const { providers, loading, loadFailed, error } = useProviders();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
   const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
@@ -323,7 +323,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     };
   }, [poolProviderKey]);
 
-  return useMemo(() => [
+  const options = useMemo(() => [
     ...providers.filter((provider) => !provider.removed).flatMap((provider): SourceOption[] => {
       // A detached Key may still have a cached pool view, but no longer owns it.
       const pool = !provider.subscriptionPoolAlias && (provider.subscriptionPool || provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2)
@@ -462,6 +462,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
       }];
     }),
   ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, receivedShares, t]);
+  return { options, localProvidersLoaded: loading === false && !loadFailed && !error };
 }
 
 export interface StandaloneSharedPluginEngine extends StandaloneProvider {
@@ -673,10 +674,11 @@ export function WholeProviderAddRow({ options, taken, onAdd }: {
 }
 
 /** 一条合并了整个供应商的路由的编辑页。自动合成的成员不能改，其余与用户自己建的一样。 */
-export function SourceRouteDetail({ route, config, options, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: {
+export function SourceRouteDetail({ route, config, options, localProvidersLoaded = false, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: {
   route: ModelGroupSourceRoute;
   config: ModelGroupsConfig;
   options: readonly SourceOption[];
+  localProvidersLoaded?: boolean;
   save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<boolean>;
   onBack(): void;
   onSwitchToModel?: (fromKeyboard: boolean) => void;
@@ -840,7 +842,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 const key = optionKey(source);
                 const option = optionOf(source);
                 const label = sourceLabel(source);
-                const reason = !source.off && wholeSourceStatus(options, source, t);
+                const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 // 与按模型排的路由里来源那一行同一套：拖动手柄与序号、(按权重时)权重、(自己建的)移出、启用开关。
                 // 所有真实来源（本机单账号、本机多账号拆平后的每个账号、其他电脑、分享来源）一律平铺在这一张卡片里，
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。

@@ -269,7 +269,7 @@ it('lists local and shared ACP plugin engines in WholeProviderAddRow and emits t
   Element.prototype.scrollIntoView ??= () => undefined;
   const onAdd = vi.fn();
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     return <WholeProviderAddRow options={options} taken={[]} onAdd={onAdd} />;
   }
   render(<Harness />);
@@ -408,7 +408,7 @@ it('renders flattened local accounts as individual toggleable sources with flat 
     };
     const onAdd = vi.fn();
     function Harness() {
-      const options = useSourceOptions();
+      const { options } = useSourceOptions();
       return (
         <>
           <SourceRouteDetail
@@ -498,7 +498,7 @@ it('lets the user choose which models a provider route shows, following the memb
   const changes: ModelGroupsConfig[] = [];
   const save = vi.fn(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => { changes.push(change(config)); return true; });
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     return (<>
       <SourceRouteRow route={route as never} config={config} options={options} onOpen={() => undefined} />
       <SourceRouteDetail route={route as never} config={config} options={options} save={save} onBack={() => undefined} />
@@ -694,9 +694,9 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
       ownerDisplayName: '朋友',
       paused: true,
     }];
-    let capturedOptions: ReturnType<typeof useSourceOptions> = [];
+    let capturedOptions: SourceOption[] = [];
     function OptionsProbe() {
-      capturedOptions = useSourceOptions([shareDeviceId]);
+      capturedOptions = useSourceOptions([shareDeviceId]).options;
       return null;
     }
     const probe = render(<OptionsProbe />);
@@ -760,7 +760,7 @@ it('displays default priority tiers per source in automatic routes and persists 
       return true;
     });
     function Harness({ strategy = 'expiring' as const }: { strategy?: 'expiring' | 'order' }) {
-      const options = useSourceOptions();
+      const { options } = useSourceOptions();
       const base = latestConfig.sourceRoutes![0];
       const route = { ...base, strategy, sources: latestConfig.autoSources?.['auto:openai'] ?? base.sources };
       return <SourceRouteDetail route={route} config={latestConfig} options={options} save={save} onBack={() => undefined} />;
@@ -817,7 +817,7 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
   });
   const source = () => config.autoSources?.[routeId]?.[0] ?? config.sourceRoutes![0].sources[0];
   function Harness() {
-    const options = useSourceOptions();
+    const { options } = useSourceOptions();
     const route = { ...config.sourceRoutes![0], sources: [source()] };
     return <SourceRouteDetail route={route} config={config} options={options} save={save} onBack={() => undefined} />;
   }
@@ -887,6 +887,27 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
     checks: [{ agent: 'codex' as const, result: { ok: false, code: 'RATE_LIMITED' as const } }] } }] };
   view.rerender(<SourceRouteDetail {...props} route={route} options={[{ ...options[0]!, pool: limitedPool }, ...options.slice(1)]} />);
   expect(screen.getByText('modelGroups.settings.rateLimited')).toBeTruthy();
+});
+
+// A saved source stays in the route after local removal. Wait for its own catalog
+// before reporting a disconnect; a remote catalog or an unread pool proves nothing.
+it('marks a removed local provider and named account once their catalogs are known', () => {
+  const route = { id: 'auto:demo', name: 'Demo', strategy: 'order' as const, sources: [
+    { providerId: 'deleted' }, { providerId: 'pool', accountId: 'gone' }, { providerId: 'remote', agentDeviceId: 'elsewhere' },
+  ] };
+  const parent = { key: modelGroupSourceKey({ providerId: 'pool' }), providerId: 'pool', label: 'Pool', usable: true };
+  const detail = (localProvidersLoaded: boolean, options: SourceOption[]) => <SourceRouteDetail route={route}
+    config={{ routes: [], sourceRoutes: [route] }} options={options} localProvidersLoaded={localProvidersLoaded}
+    save={async () => true} onBack={() => {}} />;
+  const view = render(detail(false, [parent]));
+  expect(screen.queryByText('modelGroups.settings.notConnected')).toBeNull();
+  view.rerender(detail(true, [parent]));
+  const row = (index: number) => view.container.querySelector(`[data-source-route-member="${index}"]`)!;
+  expect(row(0).textContent).toContain('modelGroups.settings.notConnected');
+  expect(row(1).textContent).not.toContain('modelGroups.settings.notConnected');
+  view.rerender(detail(true, [{ ...parent, pool: { providerId: 'pool', configured: true, strategy: 'order', accounts: [] } }]));
+  expect(row(1).textContent).toContain('modelGroups.settings.notConnected');
+  expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
 });
 
 // Tier: unit. The combined-provider detail must show a spent subscription’s reset time and

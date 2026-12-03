@@ -179,22 +179,22 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
     () => sourceRoutes.flatMap((item) => item.sources.flatMap((source) => (source.agentDeviceId ? [source.agentDeviceId] : []))),
     [sourceRoutes],
   );
-  const sourceOptions = useSourceOptions(rememberedSourceDeviceIds);
+  const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
   const availability = useMemo(() => ({
     candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate) => {
       const merged = candidate.merged;
-      if (!merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t);
+      if (!merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded);
       const child = config.routes.find(item => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
       if (!child) return undefined;
-      const states = child.candidates.filter(member => !member.off).map(member => wholeSourceStatus(sourceOptions, member, t));
+      const states = child.candidates.filter(member => !member.off).map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded));
       if (states.includes(null)) return null;
       if (states.includes(undefined) || !states.length) return undefined;
       return states.every(reason => reason === states[0]) ? states[0] : t('modelGroups.settings.temporarilyUnavailable');
     },
-    source: (source: ModelGroupSource) => wholeSourceStatus(sourceOptions, source, t),
-  }), [config.routes, sourceOptions, live.traces, t]);
+    source: (source: ModelGroupSource) => wholeSourceStatus(sourceOptions, source, t, localProvidersLoaded),
+  }), [config.routes, sourceOptions, localProvidersLoaded, live.traces, t]);
   // 时段例外可能改走别的路线：「试一下」里会出现别的路线的来源，名字一起备好。
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
@@ -455,6 +455,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
         route={sourceRoute}
         config={config}
         options={sourceOptions}
+        localProvidersLoaded={localProvidersLoaded}
         save={save}
         onBack={back}
         switchingKind={switchingKind}

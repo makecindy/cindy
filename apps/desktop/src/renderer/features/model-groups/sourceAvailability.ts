@@ -4,6 +4,7 @@ import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
 // null = known usable, undefined = no reliable observation.
@@ -14,7 +15,7 @@ function quotaResetText(resetAt: number, t: TFunction) {
   return t('modelGroups.settings.quotaResetTime', { time });
 }
 
-export function wholeSourceStatus(options: readonly SourceOption[], source: ModelGroupSource, t: TFunction, agent?: ModelGroupCandidate['agentKind']): Availability {
+export function wholeSourceStatus(options: readonly SourceOption[], source: ModelGroupSource, t: TFunction, localProvidersLoaded: boolean, agent?: ModelGroupCandidate['agentKind']): Availability {
   const key = modelGroupSourceKey(source);
   const option = options.find(item => item.key === key);
   const parent = source.accountId ? options.find(item => item.key === modelGroupSourceKey({ ...source, accountId: undefined })) : option;
@@ -22,6 +23,11 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   const pool = parent?.pool;
   const account = source.accountId ? pool?.accounts.find(item => item.id === source.accountId)
     : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
+  // A local catalog or pool can confirm removal. An unread pool or remote device cannot.
+  if (!source.agentDeviceId && (
+    (source.accountId && pool && !account) ||
+    (!option && !parent && localProvidersLoaded && !pluginEngineKeyFromProviderId(source.providerId))
+  )) return t('modelGroups.settings.notConnected');
   if (account?.paused || option?.provider?.suspended || option?.pluginEngine?.suspended) return t('settings.remoteControl.v2.providers.status.paused');
   // Imported keys also occur as standalone connection rows. Their existing pool view
   // carries the last checks, scoped by harness. A partial hold cannot disable a whole source.
@@ -66,8 +72,8 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   return null;
 }
 
-export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction): Availability {
-  const whole = wholeSourceStatus(options, candidate, t, candidate.agentKind);
+export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
+  const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind);
   if (whole) return whole;
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
