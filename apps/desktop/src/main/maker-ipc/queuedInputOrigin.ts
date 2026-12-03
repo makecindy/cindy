@@ -8,6 +8,10 @@ export function isIndependentSchedulerOrigin(origin: AgentInputQueuedMessage['or
   return origin?.kind === 'scheduler' && !origin.runId && !isHookSchedulerOrigin(origin);
 }
 
+export function canRecoverDirectSessionOrigin(origin: AgentInputQueuedMessage['origin']): boolean {
+  return !origin || origin.kind === 'session' || isIndependentSchedulerOrigin(origin);
+}
+
 export const TRUSTED_DESKTOP_QUEUE_ORIGIN = Symbol('trusted-desktop-queue-origin');
 export const TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT = 'trustedDesktopPiCommandAuthorization';
 export interface TrustedDesktopQueueOriginReceipt {

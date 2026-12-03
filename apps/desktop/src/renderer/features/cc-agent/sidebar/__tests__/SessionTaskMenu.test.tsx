@@ -53,7 +53,19 @@ vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
 }));
 
 const session = { id: 'task', title: 'Task', status: 'active' } as Session;
-function Harness({ target = session, blocked = false, snooze = false }: { target?: Session; blocked?: boolean; snooze?: boolean }) {
+function Harness({
+  target = session,
+  blocked = false,
+  snooze = false,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+}: {
+  target?: Session;
+  blocked?: boolean;
+  snooze?: boolean;
+  allowSnoozeWhenWriteBlocked?: boolean;
+  allowUnarchiveWhenWriteBlocked?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const slot = (text: string) => <DropdownMenuItem>{text}</DropdownMenuItem>;
@@ -66,6 +78,8 @@ function Harness({ target = session, blocked = false, snooze = false }: { target
           open={open}
           writeBlocked={blocked}
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
+          allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
+          allowUnarchiveWhenWriteBlocked={allowUnarchiveWhenWriteBlocked}
           returnFocus={() => trigger.current?.focus()}
           onRename={state.rename}
           onPin={state.pin}
@@ -527,6 +541,46 @@ it('does not reopen custom snooze after remote write access recovers', async () 
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   view.rerender(<Harness target={target} snooze />);
   expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+// Unit regression for offline inbox task context menu (docs/product-rules/task-inbox.md):
+// disconnected own-account remote tasks in Inbox mode allow queuing snooze and undoing
+// offline completion from the task menu while keeping other write actions and guest tasks blocked.
+it('allows snooze when writeBlocked with offline inbox opt-in, while keeping other owner actions disabled', async () => {
+  const target = { ...session, deviceLinkDeviceId: 'device-offline', deviceLinkConnectionStatus: 'disconnected' } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  const snoozeTrigger = await screen.findByRole('menuitem', { name: 'snooze' });
+  expect(snoozeTrigger.getAttribute('aria-disabled')).not.toBe('true');
+  for (const name of ['pin', 'rename', 'archived', 'delete', 'openInNewWindow']) {
+    expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+  }
+  fireEvent.keyDown(snoozeTrigger, { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'custom' }));
+  expect(await screen.findByRole('alertdialog')).toBeTruthy();
+});
+
+it('keeps snooze hidden for shared-task guests even when offline snooze opt-in is passed', () => {
+  const target = { ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device-offline') } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'snooze' })).toBeNull();
+});
+
+it('enables unarchive when writeBlocked for an offline-completed task while keeping delete disabled', () => {
+  const target = {
+    ...session,
+    status: 'archived',
+    deviceLinkDeviceId: 'device-offline',
+    deviceLinkConnectionStatus: 'disconnected',
+  } as Session;
+  render(<Harness target={target} blocked allowUnarchiveWhenWriteBlocked />);
+  openMenu();
+  const unarchiveItem = screen.getByRole('menuitem', { name: 'unarchive' });
+  expect(unarchiveItem.getAttribute('aria-disabled')).not.toBe('true');
+  expect(screen.getByRole('menuitem', { name: 'delete' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(unarchiveItem);
+  expect(state.unarchive).toHaveBeenCalledTimes(1);
 });
 
 // Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,

@@ -666,10 +666,11 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       return mapSelection(pluginEngines.active);
     })();
     const wrapPluginSelect = (
-      delegate: (selection: PluginEngineSelection) => void | boolean | Promise<boolean>,
+      selectDirect: PluginEnginesPickerProps['onSelect'],
+      selectMerged: PluginEnginesPickerProps['onSelect'] = selectDirect,
     ) => (selection: PluginEngineSelection) => {
       const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
-      if (!hit) return delegate(selection);
+      if (!hit) return selectDirect(selection);
       if (pickMerged) {
         return invokeMergedRoutePick(
           pickMerged,
@@ -677,7 +678,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           selection.effort ? { effort: selection.effort, taskEffort: true } : {},
         );
       }
-      const applied = delegate({
+      const applied = selectMerged({
         ...selection,
         providerId: hit.candidate.providerId,
         modelId: hit.candidate.model,
@@ -691,7 +692,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       active,
       running: mapSelection(pluginEngines.running ?? null),
       onSelect: wrapPluginSelect(pluginEngines.onSelect),
-      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(pluginEngines.onSelectEffort) } : {}),
+      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort) } : {}),
     };
   }, [
     pluginEngines,
@@ -700,6 +701,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     pickMerged,
     attachSourceRoute,
     customRouteActive,
+    activeSourceRoute,
     pendingManagedRoute,
     deferredManagedEffort,
   ]);

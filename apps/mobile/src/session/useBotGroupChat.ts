@@ -38,8 +38,8 @@ const cachedGroups = new Map<string, BotGroupRemoteChatData>();
  * re-reads the whole projection on it, never patches the timeline locally. Actions go
  * through the same resource and are followed by a read.
  */
-export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string, threadRootId?: string) {
-  const server = useChatServerGroup(groupId, !host.deviceId, threadRootId);
+export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string, threadRootId?: string, notificationResponse?: string) {
+  const server = useChatServerGroup(groupId, !host.deviceId, threadRootId, notificationResponse);
   const { invoke, openLink, status, connectionEpoch, presenceVersion, getPresenceAvailability, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const revoked = useRevokedDevices().has(host.deviceId);
@@ -49,7 +49,11 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   const { i18n } = useTranslation();
   const identity = JSON.stringify([accountGeneration, host.deviceId, groupId]);
   const identityRef = useRef(identity); identityRef.current = identity;
-  const [state, setState] = useState<{ identity: string; value: BotGroupChatState; verified?: boolean }>(() => ({ identity,
+  const notificationKey = notificationResponse || '';
+  const notificationRef = useRef({ identity, key: notificationKey, triggeredKey: '' });
+  if (notificationRef.current.identity !== identity) notificationRef.current = { identity, key: notificationKey, triggeredKey: '' };
+  else notificationRef.current.key = notificationKey;
+  const [state, setState] = useState<{ identity: string; value: BotGroupChatState; verified?: boolean; verifiedNotification?: string }>(() => ({ identity,
     value: !revoked && cachedGroups.has(cacheKey) ? { kind: 'ready', group: cachedGroups.get(cacheKey)! } : { kind: 'loading' } }));
   // A queued read may fail before React commits the previous successful snapshot.
   const recovery = useRef({ identity, hasGroup: false });
@@ -88,6 +92,8 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
 
   const read = useCallback(async (isStale: () => boolean) => {
     const owner = identity;
+    const requestNotification = notificationRef.current.key;
+    if (requestNotification) notificationRef.current.triggeredKey = requestNotification;
     const authority = historyDiskAuthority(namespace, groupId);
     const valid = () => !isStale() && identityRef.current === owner && authority.current();
     if (recoveryControl.current?.identity === owner) recoveryControl.current.clear();
@@ -105,8 +111,8 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       fresh.current++; cachedGroups.set(cacheKey, group);
       void writeConversationDisk(authority, resource);
       recovery.current.hasGroup = true;
-      setState(previous => previous.identity === owner && previous.verified && previous.value.kind === 'ready' && previous.value.group === group
-        ? previous : { identity: owner, value: { kind: 'ready', group }, verified: true });
+      setState(previous => previous.identity === owner && previous.verified && previous.verifiedNotification === requestNotification && previous.value.kind === 'ready' && previous.value.group === group
+        ? previous : { identity: owner, value: { kind: 'ready', group }, verified: true, verifiedNotification: requestNotification });
     } catch (error) {
       if (!valid()) return;
       if (['NOT_FOUND', 'PERMISSION_DENIED'].includes(botGroupErrorCode(error) ?? '')) {
@@ -175,6 +181,13 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     };
   }, [connectionEpoch, groupId, host.deviceId, identity, onRemoteResourceChanged, reload, status, subscribe, unsubscribe]));
 
+  useFocusEffect(useCallback(() => {
+    if (!host.deviceId || !groupId || status !== 'online' || !notificationKey) return;
+    if (notificationRef.current.triggeredKey === notificationKey || AppState.currentState !== 'active') return;
+    notificationRef.current.triggeredKey = notificationKey;
+    reload();
+  }, [host.deviceId, groupId, status, notificationKey, reload]));
+
   /** Run a group action; rejects with the host's error (see `botGroupErrorCode`). */
   const act = useCallback(async (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>): Promise<RemoteActionInvokeResponse> => {
     if (actionId === 'mask' && input?.action && !BOT_GROUP_PERSONAL_REPLIES_ENABLED) throw new Error('UNSUPPORTED_OPERATION');
@@ -233,6 +246,6 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   // attachment through the existing room-authorized Chat Server path, after a verified read.
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
     && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
-  return !host.deviceId ? { ...server, server: true } : { state: value, reload, act, online, verified: value.kind === 'ready' && state.verified === true, server: false, listHidden: server.listHidden, loadOlder: undefined, loadingOlder: false, media: serverMedia, markRead,
+  return !host.deviceId ? { ...server, server: true } : { state: value, reload, act, online, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false, listHidden: server.listHidden, loadOlder: undefined, loadingOlder: false, media: serverMedia, markRead,
     uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, backfillThreads: undefined, threadsSyncing: false };
 }
