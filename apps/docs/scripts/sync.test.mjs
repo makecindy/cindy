@@ -329,16 +329,19 @@ test('pre-publication secret guard rejects literal, encoded, obfuscated, and pat
     SecretLeakError,
   );
 
-  for (const patternLeak of [
-    'sk-ant-api03-FakePatternLeak1234567890',
-    'ghp_1234567890abcdefghij1234567890abcdef',
-    'github_pat_1234567890abcdefghij1234567890',
-    '-----BEGIN OPENSSH PRIVATE KEY-----',
-  ]) {
+  // Exercise the publication guard with deterministic dummy data and an empty key envelope.
+  const dummyTokenBody = 'TESTONLY'.repeat(5);
+  const credentialSamples = [
+    ['Anthropic key', `sk-ant-api03-${dummyTokenBody}`],
+    ['GitHub classic token', `ghp_${dummyTokenBody}`],
+    ['GitHub fine-grained token', `github_pat_${dummyTokenBody}`],
+    ['OpenSSH key envelope', ['-----BEGIN', 'OPENSSH', 'PRIVATE', 'KEY-----'].join(' ')],
+  ];
+  for (const [label, sample] of credentialSamples) {
     assert.throws(
-      () => planUpdates(result([{ ...guide, en: { ...guide.en, body: `Token ${patternLeak}` } }]), opts),
+      () => planUpdates(result([{ ...guide, en: { ...guide.en, body: `Token ${sample}` } }]), opts),
       SecretLeakError,
-      patternLeak,
+      label,
     );
   }
 
