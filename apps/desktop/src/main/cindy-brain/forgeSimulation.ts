@@ -186,7 +186,11 @@ export async function simulateForgePlugin(
       readSettings: () => settings,
       readTaskSettings: () => selected,
       captureOwner: () => ownerCurrent,
-      screen: (name, input, selection, ms) => gateway.screenControlPoint(name, input, selection, timeout(ms)),
+      screen: async (name, input, selection, ms) => {
+        const answer = await gateway.screenControlPoint(name, input, selection, timeout(ms));
+        if ('failure' in answer && answer.failure) failure = true;
+        return answer;
+      },
     });
     if (point === 'will-tool-call' || point === 'did-tool-result') {
       if (settings?.[point]?.length) {
@@ -195,7 +199,7 @@ export async function simulateForgePlugin(
           const result = await tools.run(sessionId, data as GhostToolPointData, signal);
           resultType = result.degraded ? 'skip-optimization' : result.decision ??
             (Object.keys(result).length > 0 ? 'tool' : 'allow');
-          failure = result.degraded === true || timedOut();
+          failure ||= result.degraded === true || timedOut();
         } catch (error) {
           if (!(error instanceof RuntimePluginControlError)) throw error;
           resultType = error.action;

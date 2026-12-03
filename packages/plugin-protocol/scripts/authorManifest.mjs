@@ -98,9 +98,17 @@ for (const field of Object.values(cindy.fields)) {
   if (field.shape.items) field.shape = { items: { type: 'string' } };
 }
 cindy.index = { type: 'unknown' };
+definitions.get('GhostNetworkNeeds').fields.hosts.optional = true;
+definitions.get('GhostSetupGroup').fields.anyOf.shape.items = {
+  variants: [
+    { template: '`secret:${string}` | `connection:${string}`', pattern: '^(?:secret|connection):.+$' },
+    { fields: { kv: authorField({ type: 'string' }, false), label: authorField({ type: 'string' }, false) } },
+  ],
+};
 
 function declarationType(node, depth) {
   if (node.ref) return node.ref;
+  if (node.template) return node.template;
   if ('value' in node) return JSON.stringify(node.value);
   if (node.type) return node.type;
   if (node.variants) return node.variants.map(variant => declarationType(variant, depth)).join(' | ');
@@ -122,6 +130,7 @@ function declarationType(node, depth) {
 
 function jsonSchema(node) {
   if (node.ref) return { $ref: `#/definitions/${node.ref}` };
+  if (node.template) return { type: 'string', pattern: node.pattern };
   if ('value' in node) return { const: node.value };
   if (node.type === 'unknown') return {};
   if (node.type === 'never') return false;
@@ -199,6 +208,20 @@ Object.assign(schema.definitions.GhostFileOpenerDecl.properties.extensions, {
   items: { type: 'string', pattern: regexp('pluginFileOpener.ts', 'GHOST_FILE_OPENER_EXTENSION_RE') },
 });
 const has = field => ({ required: [field] });
+const network = schema.definitions.GhostNetworkNeeds;
+Object.assign(network.properties.hosts, { maxItems: number('manifest.ts', 'GHOST_NETWORK_MAX_HOSTS') });
+Object.assign(network.properties.connections, { minItems: 1, maxItems: number('manifest.ts', 'GHOST_NETWORK_MAX_CONNECTION_DECLS') });
+network.anyOf = [
+  has('connections'),
+  { ...has('hosts'), properties: { hosts: { minItems: 1 } } },
+];
+const setupGroups = schema.definitions.GhostSetupDecl.properties.requires;
+setupGroups.maxItems = number('manifest.ts', 'GHOST_SETUP_MAX_GROUPS');
+const setupItems = schema.definitions.GhostSetupGroup.properties.anyOf;
+Object.assign(setupItems, { minItems: 1, maxItems: number('manifest.ts', 'GHOST_SETUP_MAX_ITEMS_PER_GROUP') });
+const kv = setupItems.items.anyOf[1].properties;
+Object.assign(kv.kv, { pattern: regexp('manifest.ts', 'GHOST_SETUP_KV_KEY_RE'), not: { enum: ['__proto__', 'constructor', 'prototype'] } });
+Object.assign(kv.label, nonblank(64));
 const whenPresentRequire = (field, needed) => ({ if: has(field), then: has(needed) });
 const sourceStrings = name => {
   const initializer = declaration('manifest.ts', name).initializer;

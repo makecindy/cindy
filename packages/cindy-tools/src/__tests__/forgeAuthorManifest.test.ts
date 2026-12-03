@@ -15,8 +15,18 @@ it('validates the author example and structural invalid variants in both readers
   const schema = readJson(artifacts, 'ghost.schema.json');
   const validate = new AjvJsonSchemaValidator().getValidator(schema);
   const example = readJson(fixture, 'ghost.json');
+  const dynamic = { ...example, settingsHtml: 'settings.html', network: {
+    connections: [{ key: 'service', label: 'Service', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+  } };
+  const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
   const samples = [
     [true, example],
+    [true, dynamic],
+    [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],
+    [true, { ...dynamic, setup }],
+    [false, { ...dynamic, network: {} }],
+    [false, { ...dynamic, network: { hosts: [], connections: [] } }],
+    [false, { ...dynamic, setup: { requires: [{ anyOf: [{ kind: 'connection', key: 'service' }] }] } }],
     [true, { ...example, cindy: { image: ['future-action'] }, unknownCapability: { future: true } }],
     [false, readJson(fixture, 'manifest-invalid.json')],
     [false, { ...example, entry: 'code/Con.js' }],

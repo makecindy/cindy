@@ -1378,16 +1378,14 @@
     },
     "GhostNetworkNeeds": {
       "type": "object",
-      "required": [
-        "hosts"
-      ],
       "properties": {
         "hosts": {
           "description": "静态域名白名单(装入时钉死;运行期主机逐请求校验)。常规必填 1–8 条;\n声明了 connections(动态连接地址)时可缺省/空数组——静态域名与动态\n连接至少有其一(校验保证),归一化后恒为数组(可能为空)。",
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "maxItems": 8
         },
         "secrets": {
           "description": "凭证声明(0–4 条;用户填值,主机加密保管并按 inject 声明注入)。",
@@ -1401,9 +1399,28 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/GhostConnectionDecl"
+          },
+          "minItems": 1,
+          "maxItems": 2
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "connections"
+          ]
+        },
+        {
+          "required": [
+            "hosts"
+          ],
+          "properties": {
+            "hosts": {
+              "minItems": 1
+            }
           }
         }
-      }
+      ]
     },
     "GhostSecretDecl": {
       "type": "object",
@@ -2025,7 +2042,8 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/GhostSetupGroup"
-          }
+          },
+          "maxItems": 8
         }
       }
     },
@@ -2040,56 +2058,38 @@
           "items": {
             "anyOf": [
               {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "key"
-                ],
-                "properties": {
-                  "kind": {
-                    "const": "secret"
-                  },
-                  "key": {
-                    "type": "string"
-                  }
-                }
+                "type": "string",
+                "pattern": "^(?:secret|connection):.+$"
               },
               {
                 "type": "object",
                 "required": [
-                  "kind",
-                  "key"
-                ],
-                "properties": {
-                  "kind": {
-                    "const": "connection"
-                  },
-                  "key": {
-                    "type": "string"
-                  }
-                }
-              },
-              {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "key",
+                  "kv",
                   "label"
                 ],
                 "properties": {
-                  "kind": {
-                    "const": "kv"
-                  },
-                  "key": {
-                    "type": "string"
+                  "kv": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+                    "not": {
+                      "enum": [
+                        "__proto__",
+                        "constructor",
+                        "prototype"
+                      ]
+                    }
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "\\S",
+                    "maxLength": 64
                   }
                 }
               }
             ]
-          }
+          },
+          "minItems": 1,
+          "maxItems": 8
         }
       }
     },

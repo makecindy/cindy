@@ -337,7 +337,7 @@ export type GhostNetworkNeeds = {
   /** 静态域名白名单(装入时钉死;运行期主机逐请求校验)。常规必填 1–8 条;
    * 声明了 connections(动态连接地址)时可缺省/空数组——静态域名与动态
    * 连接至少有其一(校验保证),归一化后恒为数组(可能为空)。 */
-  hosts: Array<string>;
+  hosts?: Array<string>;
   /** 凭证声明(0–4 条;用户填值,主机加密保管并按 inject 声明注入)。 */
   secrets?: Array<GhostSecretDecl>;
   /** 多连接声明(0–2 条;地址+凭证成对多条,用户在设置页添加,见 GhostConnectionDecl)。 */
@@ -574,15 +574,8 @@ export type GhostSetupDecl = {
 };
 
 export type GhostSetupGroup = {
-  anyOf: Array<{
-    kind: "secret";
-    key: string;
-  } | {
-    kind: "connection";
-    key: string;
-  } | {
-    kind: "kv";
-    key: string;
+  anyOf: Array<`secret:${string}` | `connection:${string}` | {
+    kv: string;
     label: string;
   }>;
 };

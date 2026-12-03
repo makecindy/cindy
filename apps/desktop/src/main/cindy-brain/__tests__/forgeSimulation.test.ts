@@ -22,6 +22,19 @@ const point = read('control-point.json');
 
 afterEach(() => vi.useRealTimers());
 
+// Unit: a rejected gateway verdict and an intentional denial have the same
+// native decision, but must have different failure flags in the Forge report.
+it('reports a rejected tool verdict as a failed denial', async () => {
+  const ghost: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { hooks: ['will-tool-call'] } } };
+  const data = { engine: 'claude-code', toolName: 'ExampleTool', input: {} } as const;
+  const scenario = { kind: 'control-point', name: 'will-tool-call', data } as const;
+  const deps = { isCurrent: () => true, readInstall: () => ghost };
+  await expect(simulateForgePlugin({ instanceId, scenario: { ...scenario, reply: { action: 'skip' } } }, deps))
+    .resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'deny', failure: true });
+  await expect(simulateForgePlugin({ instanceId, scenario: { ...scenario, reply: { action: 'tool', tool: { decision: 'deny' } } } }, deps))
+    .resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'deny', failure: false });
+});
+
 // Value: the Forge tool uses the production gateway and runtime policy with a
 // synthetic transport. Existing gateway tests have no Forge installation fence.
 // Minimum failure: a valid Forge sample is not delivered or an unapproved point is
