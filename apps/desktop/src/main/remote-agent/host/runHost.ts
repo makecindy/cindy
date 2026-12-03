@@ -128,10 +128,11 @@ import {
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
 import {
-  isExecMcpHandshakeIncomplete,
   isRemoteExecMcpUnreadyError,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  unreadyStartupMcpServers,
 } from '../execMcpHandshake';
+import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
@@ -2117,6 +2118,35 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return deps.pluginEngines.start(input);
   }
 
+  /**
+   * 请任务所在电脑在它本机预备插件引擎要连的 MCP 握手。只一次往返、不受引擎 5 秒预加载的限制，
+   * 按拥塞的中继放宽等待；链路很快报错时再试一次，等满上限就不再等。旧版任务所在电脑不认识这条路径
+   * （404）或预备失败时返回 null，引擎的握手照旧逐条转发，由启动期门禁判定。
+   */
+  async function prewarmRunMcp(run: Run): Promise<ReturnType<typeof createMcpPrewarmReplay> | null> {
+    for (let attempt = 1; attempt <= 2 && !run.closing; attempt += 1) {
+      const deadline = AbortSignal.timeout(MCP_PREWARM_TIMEOUT_MS);
+      try {
+        const response = await reverseHttp(run, {
+          method: 'POST', path: MCP_PREWARM_PATH, headers: [['content-type', 'application/json']], body: Buffer.from('{}'),
+        }, deadline);
+        if (response.status === 404) return null;
+        if (response.status === 200) {
+          const prewarm = decodeMcpPrewarm(response.body);
+          deps.log?.info('remote agent: plugin engine MCP handshakes prepared by the task computer', {
+            runId: run.id, servers: Object.keys(prewarm).length, attempt,
+          });
+          return Object.keys(prewarm).length ? createMcpPrewarmReplay(prewarm) : null;
+        }
+      } catch {
+        /* 链路中断：再试一次，仍不行就照常转发。 */
+      }
+      if (deadline.aborted) break;
+    }
+    deps.log?.warn('remote agent: plugin engine MCP handshakes could not be prepared; forwarding them', { runId: run.id });
+    return null;
+  }
+
   async function startRun(run: Run, payload: RemoteAgentOpenPayload): Promise<void> {
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
@@ -2190,8 +2220,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      // 插件引擎启动期的 MCP 握手由本机按任务所在电脑预备的结果答复（见 mcpStartupPrewarm.ts）。
+      let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
+          trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
           http: async (request, signal) => {
             // Pi API-key providers keep their native transports. Their adapter
             // checks this authenticated, run-local endpoint before opening a stream.
@@ -2223,6 +2256,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const localToolResult = await toolResultsInterceptor(request);
               if (localToolResult) return localToolResult;
             }
+            const replayed = mcpReplay?.(request, !startupComplete);
+            if (replayed) return replayed;
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
@@ -2347,6 +2382,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!provider || provider !== run.providerId || run.closing ||
           !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)) failProviderNotAllowed();
       }
+      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+        mcpReplay = await timing.measure('mcp-prewarm', () => prewarmRunMcp(run));
+        if (run.closing) return;
+      }
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
@@ -2394,11 +2433,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
-        const execMcp = tunnel.execMcpHandshake?.();
-        if (execMcp && isExecMcpHandshakeIncomplete(execMcp)) {
-          deps.log?.warn('remote agent: plugin engine started with incomplete cindy_exec MCP handshake; rejecting run', {
+        // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
+        const handshakes = tunnel.mcpHandshakes();
+        const unready = unreadyStartupMcpServers(handshakes);
+        if (unready.length) {
+          // 只记个数：自定义 MCP 的名字由用户起，不进日志。
+          deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            ...execMcp,
+            execReady: !unready.includes('cindy_exec'),
+            unreadyServers: unready.length,
+            attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
           throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);

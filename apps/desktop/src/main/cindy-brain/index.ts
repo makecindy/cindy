@@ -10433,7 +10433,10 @@ export function registerGhostIpc(): void {
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,
-    ownerScopeKey: () => JSON.stringify(captureDataOwnerBroadcastScope()),
+    ownerScopeKey: () => JSON.stringify({
+      ...captureDataOwnerBroadcastScope(),
+      boundaryPending: isAppSessionBoundaryPending(),
+    }),
     spawn: (ghostId, harnessId, options) => getGhostNodeRuntimeBroker().spawnHarness(ghostId, harnessId, options),
     requestRefresh: (ghostId) => sendToGhostLogic(ghostId, { type: 'harnesses-refresh-requested' }),
     readUsage: async (ghostId, harnessId, accountDir) => {
@@ -10679,7 +10682,11 @@ export function registerGhostIpc(): void {
   // 旧凭证迁移保持 best-effort，不阻塞其他插件；任一迁移异常会把本 owner scope
   // 保持为 retry-pending，避免被 coordinator 误记为完成。
   const activateGhostsAndMigrateLegacyAccounts = (): 'completed' | 'retry-pending' => {
-    for (const ghost of manager.list()) spawnIfResident(ghost);
+    const ghosts = manager.list();
+    // 内置插件无变更时 builtinReconcile 会跳过 broadcastGhostsChanged；这里主动对账一次，
+    // 确保重启后已安装的插件引擎立刻注册到 Maker，避免恢复中的 ACP 任务命中启动空窗。
+    reconcilePluginHarnesses(ghosts);
+    for (const ghost of ghosts) spawnIfResident(ghost);
     void manager.reconcilePendingRootNamespaces(false).catch((error) => {
       log.warn('namespace migration reconcile failed', {
         err: error instanceof Error ? error.message : String(error),
