@@ -36,6 +36,11 @@ export interface PrepareGhostPanelsForDetachOptions {
   deadlineMs?: number;
   /** Optional DOM containers used to match mounted panels without tab IDs (e.g. root swap). */
   withinElements?: readonly (Element | null | undefined)[];
+  /**
+   * Optional plugin instance IDs used to match full-page `GhostMainViewHost` panels
+   * (those registered without a `tabId`), without touching sidebar/task tabs of the same plugin.
+   */
+  mainViewInstanceIds?: readonly string[];
 }
 
 export type GhostPanelDetachOutcomeStatus =
@@ -58,6 +63,8 @@ export interface PrepareGhostPanelsForDetachResult {
   outcomes: GhostPanelDetachOutcome[];
 }
 
+const MERGE_BACK_DEDUP_WINDOW_MS = 5_000;
+
 interface RegisteredGhostPanelEntry {
   webview: GhostPanelWebviewHandle;
   instanceId: string;
@@ -66,6 +73,7 @@ interface RegisteredGhostPanelEntry {
   isAlive: () => boolean;
   inFlight: Promise<GhostPanelDetachOutcome> | null;
   lastPreparedReason: GhostPanelDetachReason | null;
+  lastPreparedAt: number | null;
   unregisterListeners: Set<() => void>;
 }
 
@@ -106,8 +114,10 @@ function isWebviewWithinElements(
 function findMatchingEntries(
   tabIds: readonly string[],
   withinElements?: readonly (Element | null | undefined)[],
+  mainViewInstanceIds?: readonly string[],
 ): RegisteredGhostPanelEntry[] {
   const tabIdSet = new Set(tabIds);
+  const mainViewInstanceIdSet = mainViewInstanceIds ? new Set(mainViewInstanceIds) : null;
   const matches: RegisteredGhostPanelEntry[] = [];
   for (const entry of registeredPanels) {
     if (!entry.getSupportsDetachHandshake()) continue;
@@ -115,22 +125,25 @@ function findMatchingEntries(
     const tabId = entry.getTabId();
     const matchedByTab = tabId !== undefined && tabIdSet.has(tabId);
     const matchedByElement = isWebviewWithinElements(entry.webview, withinElements);
-    if (matchedByTab || matchedByElement) {
+    const matchedByMainView =
+      tabId === undefined &&
+      mainViewInstanceIdSet !== null &&
+      mainViewInstanceIdSet.has(entry.instanceId);
+    if (matchedByTab || matchedByElement || matchedByMainView) {
       matches.push(entry);
     }
   }
   return matches;
 }
 
-function isSkippedTeardownEntry(
+function isSkippedPreparedEntry(
   entry: RegisteredGhostPanelEntry,
   reason: GhostPanelDetachReason,
 ): boolean {
-  return (
-    reason === 'teardown' &&
-    entry.lastPreparedReason === 'merge-back' &&
-    entry.inFlight === null
-  );
+  if (reason !== 'teardown' && reason !== 'merge-back') return false;
+  if (entry.lastPreparedReason !== 'merge-back' || entry.inFlight !== null) return false;
+  if (entry.lastPreparedAt === null) return false;
+  return Date.now() - entry.lastPreparedAt <= MERGE_BACK_DEDUP_WINDOW_MS;
 }
 
 /**
@@ -149,6 +162,7 @@ export function registerGhostPanelForDetach(
     isAlive: input.isAlive ?? (() => true),
     inFlight: null,
     lastPreparedReason: null,
+    lastPreparedAt: null,
     unregisterListeners: new Set(),
   };
   registeredPanels.add(entry);
@@ -202,11 +216,14 @@ export function getMountedGhostPanelTabIds(): string[] {
  */
 export function hasGhostPanelsForDetach(
   tabIds: readonly string[],
-  options: Pick<PrepareGhostPanelsForDetachOptions, 'reason' | 'withinElements'> = {},
+  options: Pick<
+    PrepareGhostPanelsForDetachOptions,
+    'reason' | 'withinElements' | 'mainViewInstanceIds'
+  > = {},
 ): boolean {
   const reason = options.reason ?? 'move';
-  const matches = findMatchingEntries(tabIds, options.withinElements);
-  return matches.some((entry) => !isSkippedTeardownEntry(entry, reason));
+  const matches = findMatchingEntries(tabIds, options.withinElements, options.mainViewInstanceIds);
+  return matches.some((entry) => !isSkippedPreparedEntry(entry, reason));
 }
 
 /** Clear the merge-back deduplication marker if the merge IPC fails and the panel stays mounted. */
@@ -216,6 +233,7 @@ export function clearGhostPanelDetachPrepared(tabIds: readonly string[]): void {
     const tabId = entry.getTabId();
     if (tabId !== undefined && tabIdSet.has(tabId)) {
       entry.lastPreparedReason = null;
+      entry.lastPreparedAt = null;
     }
   }
 }
@@ -229,14 +247,19 @@ function waitForSinglePanelDetach(
     return entry.inFlight;
   }
   const tabId = entry.getTabId();
-  if (isSkippedTeardownEntry(entry, reason)) {
+  if (isSkippedPreparedEntry(entry, reason)) {
     return Promise.resolve({ tabId, instanceId: entry.instanceId, status: 'already-prepared' });
   }
+  entry.lastPreparedReason = null;
+  entry.lastPreparedAt = null;
   if (!isEntryAlive(entry)) {
     return Promise.resolve({ tabId, instanceId: entry.instanceId, status: 'unmounted' });
   }
   if (typeof entry.webview.send !== 'function') {
-    if (reason === 'merge-back') entry.lastPreparedReason = 'merge-back';
+    if (reason === 'merge-back') {
+      entry.lastPreparedReason = 'merge-back';
+      entry.lastPreparedAt = Date.now();
+    }
     return Promise.resolve({ tabId, instanceId: entry.instanceId, status: 'error' });
   }
 
@@ -271,6 +294,7 @@ function waitForSinglePanelDetach(
       if (pending !== null && entry.inFlight === pending) entry.inFlight = null;
       if (reason === 'merge-back' && status !== 'unmounted') {
         entry.lastPreparedReason = 'merge-back';
+        entry.lastPreparedAt = Date.now();
       }
       if (status === 'timeout') {
         log.warn('plugin panel detach handshake timed out', {
@@ -336,7 +360,7 @@ export async function prepareGhostPanelsForDetach(
 ): Promise<PrepareGhostPanelsForDetachResult> {
   const reason = options.reason ?? 'move';
   const deadlineMs = resolveDeadlineMs(options.deadlineMs);
-  const targets = findMatchingEntries(tabIds, options.withinElements);
+  const targets = findMatchingEntries(tabIds, options.withinElements, options.mainViewInstanceIds);
   if (targets.length === 0) {
     return { waitedCount: 0, ackedCount: 0, timedOutCount: 0, outcomes: [] };
   }

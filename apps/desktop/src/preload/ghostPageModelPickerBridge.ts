@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { ipcRenderer } from 'electron';
 import type {
   PluginPageModelPickerOptions,
   PluginModelPickerResult,
@@ -34,9 +34,4 @@ export function createPluginPageModelPickerApi(): PluginPageModelPickerApi {
       }
     },
   };
-}
-
-export function exposePluginPageModelPicker(): void {
-  if (!process.isMainFrame) return;
-  contextBridge.exposeInMainWorld('cindyUI', createPluginPageModelPickerApi());
 }

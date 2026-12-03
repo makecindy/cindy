@@ -20,6 +20,7 @@ import {
   createPluginPageLifecycleApi,
   type GhostPageLifecycleIpc,
 } from '../ghostPageLifecycleBridge';
+import { exposeGhostPageUi } from '../ghostPagePreload';
 
 function makeMockIpc() {
   const handlers = new Map<string, Array<(_event: unknown, ...args: unknown[]) => void>>();
@@ -77,32 +78,46 @@ describe('createPluginPageLifecycleApi', () => {
     expect(sendToHost).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores malformed lifecycle messages and isolates listener exceptions', () => {
+  it('ignores malformed lifecycle messages and isolates sync throws and async rejections', async () => {
     const { ipc, sendToHost, emit } = makeMockIpc();
     const api = createPluginPageLifecycleApi(ipc);
     const second = vi.fn((_msg, ack: () => void) => ack());
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
 
-    api.onPanelLifecycle(() => {
-      throw new Error('listener boom');
-    });
-    api.onPanelLifecycle(second);
+    try {
+      api.onPanelLifecycle(() => {
+        throw new Error('listener boom');
+      });
+      api.onPanelLifecycle(async () => {
+        throw new Error('async flush boom');
+      });
+      api.onPanelLifecycle(second);
 
-    emit(GHOST_PANEL_LIFECYCLE_CHANNEL, { type: 'panel-lifecycle', phase: 'invalid' });
-    expect(second).not.toHaveBeenCalled();
-    expect(sendToHost).not.toHaveBeenCalled();
+      emit(GHOST_PANEL_LIFECYCLE_CHANNEL, { type: 'panel-lifecycle', phase: 'invalid' });
+      expect(second).not.toHaveBeenCalled();
+      expect(sendToHost).not.toHaveBeenCalled();
 
-    emit(GHOST_PANEL_LIFECYCLE_CHANNEL, {
-      type: GHOST_PANEL_LIFECYCLE_CHANNEL,
-      phase: 'will-detach',
-      reason: 'merge-back',
-      deadlineMs: 1500,
-      requestId: 'panel-detach-7',
-    });
-    expect(second).toHaveBeenCalledTimes(1);
-    expect(sendToHost).toHaveBeenCalledExactlyOnceWith(GHOST_PANEL_DETACH_READY_CHANNEL, {
-      type: GHOST_PANEL_DETACH_READY_CHANNEL,
-      requestId: 'panel-detach-7',
-    });
+      emit(GHOST_PANEL_LIFECYCLE_CHANNEL, {
+        type: GHOST_PANEL_LIFECYCLE_CHANNEL,
+        phase: 'will-detach',
+        reason: 'merge-back',
+        deadlineMs: 1500,
+        requestId: 'panel-detach-7',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(sendToHost).toHaveBeenCalledExactlyOnceWith(GHOST_PANEL_DETACH_READY_CHANNEL, {
+        type: GHOST_PANEL_DETACH_READY_CHANNEL,
+        requestId: 'panel-detach-7',
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('validates requestId in notifyDetachReady', () => {
@@ -119,5 +134,21 @@ describe('createPluginPageLifecycleApi', () => {
       type: GHOST_PANEL_DETACH_READY_CHANNEL,
       requestId: 'panel-detach-42',
     });
+  });
+
+  it('exposes cindyUI only on main frames and refuses sub-frames', () => {
+    const exposeInMainWorld = vi.fn();
+    const { ipc } = makeMockIpc();
+
+    expect(exposeGhostPageUi({ isMainFrame: false, exposeInMainWorld, ipc })).toBe(false);
+    expect(exposeInMainWorld).not.toHaveBeenCalled();
+
+    expect(exposeGhostPageUi({ isMainFrame: true, exposeInMainWorld, ipc })).toBe(true);
+    expect(exposeInMainWorld).toHaveBeenCalledTimes(1);
+    const [apiKey, exposed] = exposeInMainWorld.mock.calls[0];
+    expect(apiKey).toBe('cindyUI');
+    expect(typeof (exposed as Record<string, unknown>).pickModel).toBe('function');
+    expect(typeof (exposed as Record<string, unknown>).onPanelLifecycle).toBe('function');
+    expect(typeof (exposed as Record<string, unknown>).notifyDetachReady).toBe('function');
   });
 });

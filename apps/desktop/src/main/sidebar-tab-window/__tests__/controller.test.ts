@@ -727,14 +727,15 @@ describe('SidebarTabWindowsController', () => {
   });
 
   // 测试价值
-  // - 生产入口与可观察结果:mergeBack / returnGlobalTab 在 1.5s 未收到 teardown-done 时退回
-  //   destroy() 并记 warn;destroyAllWindows(应用退出路径)仍直接 destroy() 且清理拆卸中窗口。
-  // - Bug / 规则依据:makecindy/cindy#14942(1.5s 超时兜底防止挂死窗口泄漏;destroyAllWindows
-  //   应用退出路径保持不变)。
+  // - 生产入口与可观察结果:mergeBack / returnGlobalTab 在 2s(1.5s will-detach 握手上限 + 0.5s
+  //   卸载回执余量)未收到 teardown-done 时退回 destroy() 并记 warn;destroyAllWindows(应用退出路径)
+  //   仍直接 destroy() 且清理拆卸中窗口。
+  // - Bug / 规则依据:makecindy/cindy#14942 与 #14945(超时兜底既要防止挂死窗口泄漏,又要为 1500ms
+  //   插件存盘握手留足 React 卸载与 IPC 回执余量;destroyAllWindows 应用退出路径保持不变)。
   // - 现有覆盖缺口:此前 mergeBack 直接同步 destroy(),没有超时兜底与拆卸中退出路径。
-  // - 最小失败输入:mergeBack 后不发 teardown-done 并推进 1500ms;以及拆卸途中调用 destroyAllWindows。
+  // - 最小失败输入:mergeBack 后不发 teardown-done 并推进 2000ms;以及拆卸途中调用 destroyAllWindows。
   // - tier:unit(mock deps + fake timers)。
-  it('falls back to destroy with warn if teardown times out after 1.5s, and keeps direct destroy on destroyAllWindows', () => {
+  it('falls back to destroy with warn if teardown times out after 2s, and keeps direct destroy on destroyAllWindows', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));
     const win = h.created[0];
@@ -746,21 +747,21 @@ describe('SidebarTabWindowsController', () => {
     expect(win.close).not.toHaveBeenCalled();
     expect(win.destroy).not.toHaveBeenCalled();
 
-    // 1499ms 时仍在等回执。
-    vi.advanceTimersByTime(1_499);
+    // 1999ms 时仍在等回执(确保 1500ms will-detach 握手后仍有 500ms 卸载与回执余量)。
+    vi.advanceTimersByTime(1_999);
     expect(win.destroy).not.toHaveBeenCalled();
     expect(h.log.warn).not.toHaveBeenCalled();
 
-    // 到达 1500ms 退回 destroy() 并记 warn。
+    // 到达 2000ms 退回 destroy() 并记 warn。
     vi.advanceTimersByTime(1);
     expect(win.destroy).toHaveBeenCalledOnce();
     expect(win.close).not.toHaveBeenCalled();
     expect(h.log.warn).toHaveBeenCalledWith(
       expect.stringContaining('teardown timed out'),
-      expect.objectContaining({ windowId: 'w1', reason: 'merge-back', timeoutMs: 1_500 }),
+      expect.objectContaining({ windowId: 'w1', reason: 'merge-back', timeoutMs: 2_000 }),
     );
 
-    // 拆卸中遇到应用退出(destroyAllWindows):直接 destroy() 不再等待 1.5s。
+    // 拆卸中遇到应用退出(destroyAllWindows):直接 destroy() 不再等待。
     h.controller.open(request('tab-g', null));
     const win2 = h.created[1];
     h.controller.markRendererReady(h.wc(win2));
@@ -802,7 +803,7 @@ describe('SidebarTabWindowsController', () => {
     asyncClose.controller.destroyAllWindows();
     expect(winAsync.destroy).toHaveBeenCalledOnce();
 
-    // 2) win.close() 卡住永不发 closed:1.5s 后兜底 destroy() 并记 warn。
+    // 2) win.close() 卡住永不发 closed:2s 后兜底 destroy() 并记 warn。
     const stalledClose = makeHarness();
     stalledClose.controller.open(request('tab-b'));
     const winStalled = stalledClose.created[0];
@@ -813,7 +814,7 @@ describe('SidebarTabWindowsController', () => {
     vi.advanceTimersByTime(1_000);
     stalledClose.controller.markTeardownDone(stalledClose.wc(winStalled));
     expect(winStalled.close).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(1_499);
+    vi.advanceTimersByTime(1_999);
     expect(winStalled.destroy).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(winStalled.destroy).toHaveBeenCalledOnce();

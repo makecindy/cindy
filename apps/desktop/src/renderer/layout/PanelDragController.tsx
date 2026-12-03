@@ -203,11 +203,21 @@ function collectSwappedRootElements(
   targetKind: string,
 ): Element[] {
   if (layoutContent.type !== 'split') return [];
+  let sourceIdx = -1;
+  let targetIdx = -1;
+  for (let i = 0; i < layoutContent.children.length; i += 1) {
+    const kinds = collectPaneKinds(layoutContent.children[i].node);
+    if (sourceIdx === -1 && kinds.includes(sourceKind)) sourceIdx = i;
+    if (targetIdx === -1 && kinds.includes(targetKind)) targetIdx = i;
+  }
+  if (sourceIdx === -1 || targetIdx === -1) return [];
+  // 非相邻换位(如 [right-tabs, tab-group:left, chat-main])经 React keyed diff 时,
+  // 夹在中间的子节点也会触发 DOM insertBefore 导致内部 <webview> 重载,必须一并纳入握手范围。
+  const from = Math.min(sourceIdx, targetIdx);
+  const to = Math.max(sourceIdx, targetIdx);
   const elements: Element[] = [];
-  for (const child of layoutContent.children) {
-    const kinds = collectPaneKinds(child.node);
-    if (!kinds.includes(sourceKind) && !kinds.includes(targetKind)) continue;
-    const el = queryRootChildElement(child.node);
+  for (let i = from; i <= to; i += 1) {
+    const el = queryRootChildElement(layoutContent.children[i].node);
     if (el) elements.push(el);
   }
   return elements;
@@ -227,6 +237,17 @@ export function PanelDragController({
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const geometryRef = useRef<DragGeometry | null>(null);
+
+  // 组件卸载或拖拽被禁用时作废任何在途的 will-detach 延迟提交,但不因无关的 t 变更误取消。
+  useEffect(() => {
+    if (!enabled) {
+      commitSeqRef.current += 1;
+      return;
+    }
+    return () => {
+      commitSeqRef.current += 1;
+    };
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -378,10 +399,10 @@ export function PanelDragController({
               );
               const affectedTabIds = collectGhostPanelTabIdsInElements(swappedRootElements);
               const seq = ++commitSeqRef.current;
-              const commitLayout = () => {
+              const commitLayout = (nextLayout: typeof op.layout) => {
                 if (commitSeqRef.current !== seq) return;
                 void window.electronAPI.layout
-                  .set(op.layout)
+                  .set(nextLayout)
                   .then((result) =>
                     result.persisted
                       ? toast.success(t('settings.appearance.layout.saved'))
@@ -404,10 +425,22 @@ export function PanelDragController({
                   } catch {
                     // 握手异常不改变原布局换位结果。
                   }
-                  commitLayout();
+                  if (commitSeqRef.current !== seq) return;
+                  try {
+                    const latestLayout = window.electronAPI.layout.getStateSync().layout;
+                    const latestOp = swapRootSplitChildrenByKind(
+                      latestLayout,
+                      sourceKind,
+                      targetKindNow,
+                    );
+                    if (!latestOp.applied) return;
+                    commitLayout(latestOp.layout);
+                  } catch {
+                    toast.error(t('settings.appearance.layout.saveFailed'));
+                  }
                 })();
               } else {
-                commitLayout();
+                commitLayout(op.layout);
               }
             }
           } catch {

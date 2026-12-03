@@ -26,6 +26,7 @@
  */
 
 import type { BrowserWindow, WebContents } from 'electron';
+import { GHOST_PANEL_DETACH_DEADLINE_MS } from '@cindy/plugin-protocol';
 
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
@@ -68,7 +69,8 @@ export interface SidebarTabWindowsControllerDeps {
 }
 
 const DEFAULT_OPEN_TIMEOUT_MS = 5000;
-const TEARDOWN_TIMEOUT_MS = 1_500;
+// 1500ms 插件 will-detach 握手上限 + 500ms React 卸载、pagehide 与 IPC 回执余量(仍低于单活槽 3s 上限)。
+const TEARDOWN_TIMEOUT_MS = GHOST_PANEL_DETACH_DEADLINE_MS + 500;
 const SPARE_REPLENISH_DELAY_MS = 1_500;
 const MAX_SPARE_RECOVERY_ATTEMPTS = 1;
 
@@ -799,9 +801,9 @@ export class SidebarTabWindowsController {
   }
 
   /**
-   * 正常关窗路径:先发 SIDEBAR_TAB_WINDOW_TEARDOWN 给独立窗卸载全部插件面板
+   * 正常关窗路径:先发 SIDEBAR_TAB_WINDOW_TEARDOWN 给独立窗完成 will-detach 握手并卸载全部插件面板
    * (触发正常 webview.remove() 与 pagehide),等回执 teardown-done 后再 win.close();
-   * 1.5s 超时或无法投递时才退回 destroy() 并记 warn。
+   * 2s 超时(1.5s 握手上限 + 0.5s 卸载回执余量)或无法投递时才退回 destroy() 并记 warn。
    */
   private teardownAndCloseSlot(slot: WindowSlot, reason: string): void {
     if (slot.tearingDown) return;

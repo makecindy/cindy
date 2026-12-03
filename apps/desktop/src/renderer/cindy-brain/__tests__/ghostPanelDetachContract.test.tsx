@@ -68,12 +68,15 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', async () => {
   const { GhostWebviewBody: RealGhostWebviewBody } = await import('../ghostPanelBody');
   return {
     RightSidebarShell: ({
+      hostedTabIds,
       onActiveTabChange,
       topbarTrailing,
     }: {
+      hostedTabIds?: ReadonlySet<string>;
       onActiveTabChange?: (tabId: string | null) => void;
       topbarTrailing?: React.ReactNode;
     }) => {
+      const showHostedPlugin = !hostedTabIds || hostedTabIds.has(harness.shellTabId);
       useEffect(() => {
         onActiveTabChange?.(harness.shellTabId);
         harness.onShellMount?.();
@@ -85,27 +88,31 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', async () => {
         'div',
         null,
         topbarTrailing,
-        createElement(RealGhostWebviewBody, {
-          ghost: {
-            manifest: {
-              schemaVersion: 3,
-              id: 'mivo',
-              name: 'Mivo',
-              version: '1.0.0',
-              kind: 'chip',
-              entry: 'main.js',
-              minCindyVersion: '1.2.3',
-              mainView: {
-                html: 'main-view.html',
-                ...(harness.shellSupportsDetachHandshake ? { detachHandshake: true as const } : {}),
+        showHostedPlugin
+          ? createElement(RealGhostWebviewBody, {
+              ghost: {
+                manifest: {
+                  schemaVersion: 3,
+                  id: 'mivo',
+                  name: 'Mivo',
+                  version: '1.0.0',
+                  kind: 'chip',
+                  entry: 'main.js',
+                  minCindyVersion: '1.2.3',
+                  mainView: {
+                    html: 'main-view.html',
+                    ...(harness.shellSupportsDetachHandshake
+                      ? { detachHandshake: true as const }
+                      : {}),
+                  },
+                },
+                dir: '/plugins/mivo',
               },
-            },
-            dir: '/plugins/mivo',
-          },
-          html: 'main-view.html',
-          tabId: harness.shellTabId,
-          supportsDetachHandshake: harness.shellSupportsDetachHandshake,
-        }),
+              html: 'main-view.html',
+              tabId: harness.shellTabId,
+              supportsDetachHandshake: harness.shellSupportsDetachHandshake,
+            })
+          : null,
       );
     },
   };
@@ -113,7 +120,10 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', async () => {
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { GhostWebviewBody } from '../ghostPanelBody';
-import { __resetGhostPanelDetachRegistryForTest } from '../ghostPanelDetach';
+import {
+  __resetGhostPanelDetachRegistryForTest,
+  hasGhostPanelsForDetach,
+} from '../ghostPanelDetach';
 import { PanelDragController } from '@/layout/PanelDragController';
 import { SidebarTabWindowLayout } from '@/components/layout/SidebarTabWindowLayout';
 import { moveTabToGroup } from '@/features/right-sidebar/moveTab';
@@ -121,9 +131,24 @@ import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '@/features/ri
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
+  findGlobalTab,
+  rememberPluginWindowPlacement,
+  removeGlobalTab,
 } from '@/features/right-sidebar/globalTabs';
-import { openPluginInWindow } from '@/features/right-sidebar/pluginPlacement';
-import { __resetSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
+import { openPluginInSidebar, openPluginInWindow } from '@/features/right-sidebar/pluginPlacement';
+import { detachRightSidebarTab } from '@/features/right-sidebar/lib/detachSidebarTab';
+import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
+import { importTabSnapshot } from '@/features/right-sidebar/store';
+import {
+  __resetSidebarTabWindowsStateForTest,
+  __setSidebarTabWindowsStateForTest,
+} from '@/lib/sidebarTabWindowState';
+import { SidebarTabWindowsController } from '../../../main/sidebar-tab-window/controller';
+import {
+  SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL,
+  type SidebarTabWindowAssignmentPayload,
+} from '../../../shared/sidebarTabWindow';
+import type { BrowserWindow, WebContents } from 'electron';
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
 import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
 
@@ -328,37 +353,166 @@ describe('PanelDragController detach handshake contract (SC2)', () => {
     expect(legacy.spy.sent).toHaveLength(0);
     expect(legacy.layoutSet).toHaveBeenCalledTimes(1);
   });
+
+  it('notifies intervening tab-group:left panels on non-adjacent root swap and re-applies swap onto latest layout', async () => {
+    const base = createDefaultLayout();
+    const content = base.content as Extract<Layout['content'], { type: 'split' }>;
+    // 构造非相邻根子节点：[right-tabs, tab-group:left, chat-main]
+    const makeThreeWayLayout = (fractions: [number, number, number]): Layout => ({
+      ...base,
+      content: {
+        ...content,
+        children: [
+          {
+            fraction: fractions[0],
+            node: { type: 'pane', id: 'right', panelKind: 'right-tabs' },
+          },
+          {
+            fraction: fractions[1],
+            node: { type: 'pane', id: 'left-grp', panelKind: 'tab-group:left' },
+          },
+          {
+            fraction: fractions[2],
+            node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 },
+          },
+        ],
+      },
+    });
+    let currentLayout = makeThreeWayLayout([0.3, 0.2, 0.5]);
+    const layoutSet = vi.fn(async (next: Layout) => ({ layout: next, persisted: true }));
+    window.electronAPI = {
+      layout: {
+        getStateSync: () => ({ layout: currentLayout }),
+        set: layoutSet,
+      },
+    } as unknown as Window['electronAPI'];
+
+    const rowRef = createRef<HTMLDivElement>();
+    const sidebarBlockRef = createRef<HTMLDivElement>();
+    const ghost = makeOptInGhost('mivo', true);
+    const rendered = render(
+      createElement(
+        'div',
+        { ref: rowRef },
+        createElement(
+          'aside',
+          { 'data-panel-drag-root': 'right-tabs' },
+          createElement('div', { 'data-panel-drag-handle': 'true' }),
+        ),
+        createElement(
+          'section',
+          { 'data-panel-drag-root': 'tab-group:left' },
+          createElement(GhostWebviewBody, {
+            ghost,
+            html: 'main-view.html',
+            tabId: 'g_mivo',
+            supportsDetachHandshake: true,
+          }),
+        ),
+        createElement('main', { 'data-panel-drag-root': 'chat-main' }),
+        createElement(PanelDragController, { rowRef, sidebarBlockRef, enabled: true }),
+      ),
+    );
+    const rightEl = rendered.container.querySelector('[data-panel-drag-root="right-tabs"]')!;
+    const leftGroupEl = rendered.container.querySelector('[data-panel-drag-root="tab-group:left"]')!;
+    const chatEl = rendered.container.querySelector('[data-panel-drag-root="chat-main"]')!;
+    vi.spyOn(rightEl, 'getBoundingClientRect').mockReturnValue(makeRect(0, 0, 320, 600));
+    vi.spyOn(leftGroupEl, 'getBoundingClientRect').mockReturnValue(makeRect(320, 0, 260, 600));
+    vi.spyOn(chatEl, 'getBoundingClientRect').mockReturnValue(makeRect(580, 0, 600, 600));
+    const spy = attachSendSpy(rendered.container);
+    const handle = rendered.container.querySelector('[data-panel-drag-handle]')!;
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(document, { clientX: 900, clientY: 100 });
+    fireEvent.pointerUp(document, { clientX: 900, clientY: 100 });
+
+    // 夹在中间的 tab-group:left 里的插件必须收到 will-detach。
+    expect(spy.sent).toHaveLength(1);
+    expect(layoutSet).not.toHaveBeenCalled();
+
+    // 握手期间外部调整了分栏比例：提交时必须基于最新布局重算，不能覆盖新比例。
+    currentLayout = makeThreeWayLayout([0.25, 0.25, 0.5]);
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(layoutSet).toHaveBeenCalledTimes(1);
+    const committedContent = layoutSet.mock.calls[0][0].content as Extract<
+      Layout['content'],
+      { type: 'split' }
+    >;
+    expect(committedContent.children.map((c) => c.fraction)).toEqual([0.5, 0.25, 0.25]);
+  });
 });
 
-describe('moveTabToGroup & openPluginInWindow detach handshake contract (SC2)', () => {
+describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSidebarWindowBack contract (SC2)', () => {
   it('waits for detach-ready (or 1500ms) before committing cross-group moveTabToGroup', async () => {
     const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
     const { container } = render(
       createElement(GhostWebviewBody, {
         ghost,
         html: 'main-view.html',
-        tabId: 'g_mivo',
+        tabId: tab.id,
         supportsDetachHandshake: true,
       }),
     );
     const spy = attachSendSpy(container);
-    setTabGroup('g_mivo', 'left');
+    setTabGroup(tab.id, 'left');
 
-    moveTabToGroup('g_mivo', 'right', null);
+    moveTabToGroup(tab.id, 'right', null);
     expect(spy.sent).toHaveLength(1);
     expect(spy.sent[0].payload).toMatchObject({
       phase: 'will-detach',
       reason: 'move',
       deadlineMs: 1500,
     });
-    expect(getTabGroup('g_mivo')).toBe('left');
+    expect(getTabGroup(tab.id)).toBe('left');
 
     spy.replyDetachReady(spy.sent[0].payload.requestId);
     await flushMicrotasks();
-    expect(getTabGroup('g_mivo')).toBe('right');
+    expect(getTabGroup(tab.id)).toBe('right');
   });
 
-  it('waits for detach-ready before popping out a mounted opt-in plugin via openPluginInWindow', async () => {
+  it('aborts moveTabToGroup when cancelled back, closed, or popped out during handshake', async () => {
+    const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    const { container } = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: tab.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spy = attachSendSpy(container);
+    setTabGroup(tab.id, 'left');
+
+    // 1) left -> right 握手途中又取消回 left：不能被旧 await 搬去 right。
+    moveTabToGroup(tab.id, 'right', null);
+    expect(moveTabToGroup(tab.id, 'left', null)).toBe(false);
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(getTabGroup(tab.id)).toBe('left');
+
+    // 2) 握手途中页签被关闭：不写入目标分组 bottom。
+    moveTabToGroup(tab.id, 'bottom', null);
+    removeGlobalTab(tab.id);
+    spy.replyDetachReady(spy.sent[1].payload.requestId);
+    await flushMicrotasks();
+    expect(getTabGroup(tab.id)).not.toBe('bottom');
+
+    // 3) 握手途中页签被弹出：不覆盖归属。
+    const tab2 = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    setTabGroup(tab2.id, 'left');
+    moveTabToGroup(tab2.id, 'right', null);
+    __setSidebarTabWindowsStateForTest({
+      [tab2.id]: { windowId: 'w-pop', sessionId: null, open: true },
+    });
+    spy.replyDetachReady(spy.sent[2].payload.requestId);
+    await flushMicrotasks();
+    expect(getTabGroup(tab2.id)).toBe('left');
+  });
+
+  it('waits for detach-ready before popping out a mounted opt-in plugin via openPluginInWindow and deduplicates re-entry', async () => {
     const open = vi.fn(async () => {});
     window.electronAPI = {
       sidebarTabWindow: { open, focus: vi.fn() },
@@ -376,6 +530,8 @@ describe('moveTabToGroup & openPluginInWindow detach handshake contract (SC2)', 
     const spy = attachSendSpy(container);
 
     openPluginInWindow(ghost);
+    // 握手途中重复触发：不发第二轮、不开两次窗。
+    openPluginInWindow(ghost);
     expect(spy.sent).toHaveLength(1);
     expect(spy.sent[0].payload).toMatchObject({
       phase: 'will-detach',
@@ -388,10 +544,163 @@ describe('moveTabToGroup & openPluginInWindow detach handshake contract (SC2)', 
     await flushMicrotasks();
     expect(open).toHaveBeenCalledTimes(1);
   });
+
+  it('waits for full-page GhostMainViewHost detach handshake before addGlobalPluginTab/open in openPluginInWindow and openPluginInSidebar', async () => {
+    const open = vi.fn(async () => {});
+    window.electronAPI = {
+      sidebarTabWindow: { open, focus: vi.fn(), returnTab: vi.fn() },
+    } as unknown as Window['electronAPI'];
+    const ghost = makeOptInGhost('mivo', true);
+    // 模拟整页视图(/apps/mivo)：无 tabId。
+    const { container } = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spy = attachSendSpy(container);
+
+    openPluginInWindow(ghost);
+    expect(spy.sent).toHaveLength(1);
+    expect(spy.sent[0].payload.reason).toBe('popout');
+    // 握手未完前不得先建全局页签（否则 useSingleInstanceViewGuard 会立刻 unmount 整页）。
+    expect(findGlobalTab('g_mivo')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+
+    // 握手途中用户改为放回侧边栏记忆：取消本次弹出。
+    rememberPluginWindowPlacement('mivo', false);
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(open).not.toHaveBeenCalled();
+    expect(findGlobalTab('g_mivo')).toBeNull();
+
+    // 从整页切到侧边栏：同样先等 will-detach(move) 再建全局页签。
+    const sidebarPromise = openPluginInSidebar(ghost, 'main');
+    expect(spy.sent).toHaveLength(2);
+    expect(spy.sent[1].payload.reason).toBe('move');
+    expect(findGlobalTab('g_mivo')).toBeNull();
+    spy.replyDetachReady(spy.sent[1].payload.requestId);
+    await sidebarPromise;
+    expect(findGlobalTab('g_mivo')).not.toBeNull();
+  });
+
+  it('waits for detach-ready in detachRightSidebarTab and aborts on data owner generation switch', async () => {
+    const open = vi.fn(async (_req: unknown) => {});
+    window.electronAPI = {
+      sidebarTabWindow: { open },
+    } as unknown as Window['electronAPI'];
+    const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    const { container } = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: tab.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spy = attachSendSpy(container);
+
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(spy.sent).toHaveLength(1);
+    expect(spy.sent[0].payload.reason).toBe('popout');
+    expect(open).not.toHaveBeenCalled();
+
+    // 握手期间切换账号代次：不得向新账号弹出旧页签。
+    setDataOwnerGeneration('owner-next', 2);
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(open).not.toHaveBeenCalled();
+
+    // 恢复原账号代次后正常弹出。
+    setDataOwnerGeneration('owner-contract', 3);
+    detachRightSidebarTab({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(spy.sent).toHaveLength(2);
+    spy.replyDetachReady(spy.sent[1].payload.requestId);
+    await flushMicrotasks();
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // 会话级 plugin-task 页签弹出：同样先等 detach-ready 再调 openTabWindow。
+    importTabSnapshot({
+      sessionId: 'sess-1',
+      persistable: false,
+      activeTabId: 'task-tab-1',
+      tabs: [{ id: 'task-tab-1', kind: 'plugin-task', state: { instanceId: 'mivo', taskId: 't1' } }],
+    });
+    const taskRender = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'task-view.html',
+        tabId: 'task-tab-1',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const taskSpy = attachSendSpy(taskRender.container);
+    detachRightSidebarTab({
+      tabId: 'task-tab-1',
+      sessionId: 'sess-1',
+      context: { workdir: null, remoteHostId: null },
+    });
+    expect(taskSpy.sent).toHaveLength(1);
+    expect(taskSpy.sent[0].payload.reason).toBe('popout');
+    expect(open).toHaveBeenCalledTimes(1);
+    taskSpy.replyDetachReady(taskSpy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls[1][0]).toMatchObject({ tabId: 'task-tab-1', sessionId: 'sess-1' });
+  });
+
+  it('waits for detach-ready before setDetached(false) in mergeSidebarWindowBack and clears prepared state on failure', async () => {
+    let rejectNext = true;
+    const setDetached = vi.fn(async () => {
+      if (rejectNext) {
+        rejectNext = false;
+        throw new Error('ipc failed');
+      }
+    });
+    window.electronAPI = {
+      rightSidebarWindow: { setDetached },
+    } as unknown as Window['electronAPI'];
+    const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    const { container } = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: tab.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const spy = attachSendSpy(container);
+
+    const firstMerge = mergeSidebarWindowBack(null).catch((err) => err);
+    expect(spy.sent).toHaveLength(1);
+    expect(spy.sent[0].payload.reason).toBe('merge-back');
+    expect(setDetached).not.toHaveBeenCalled();
+
+    spy.replyDetachReady(spy.sent[0].payload.requestId);
+    const err = await firstMerge;
+    expect(err).toBeInstanceOf(Error);
+    expect(setDetached).toHaveBeenCalledTimes(1);
+    // 失败后去重标记已清理，后续 teardown / merge-back 仍会正常触发握手。
+    expect(hasGhostPanelsForDetach([tab.id], { reason: 'teardown' })).toBe(true);
+  });
 });
 
 describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contract (SC2)', () => {
-  function mountTabWindow(opts: { supportsDetachHandshake: boolean }) {
+  function mountTabWindow(opts: {
+    supportsDetachHandshake: boolean;
+    extraTabIds?: string[];
+  }) {
     harness.isTabWindow = true;
     harness.shellSupportsDetachHandshake = opts.supportsDetachHandshake;
     const ghost = makeOptInGhost('mivo', opts.supportsDetachHandshake);
@@ -400,6 +709,7 @@ describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contra
 
     const order: string[] = [];
     let triggerTeardown: (() => void) | undefined;
+    let triggerAssigned: ((next: SidebarTabWindowAssignmentPayload) => void) | undefined;
     const subscribe = () => () => {};
     const mergeBack = vi.fn(async () => {
       order.push('mergeBack');
@@ -408,6 +718,11 @@ describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contra
       order.push('teardown-done');
     });
     harness.onShellUnmount = () => order.push('shell-unmounted');
+
+    const initialTabs = [
+      { tabId: tab.id, sessionId: null },
+      ...(opts.extraTabIds ?? []).map((tabId) => ({ tabId, sessionId: null })),
+    ];
 
     window.electronAPI = {
       platform: 'darwin',
@@ -419,11 +734,14 @@ describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contra
         getAssignment: async () => ({
           windowId: 'w1',
           sessionId: null,
-          tabs: [{ tabId: tab.id, sessionId: null }],
+          tabs: initialTabs,
           context: { workdir: null, remoteHostId: null, deviceLinkDeviceId: null },
           handoff: null,
         }),
-        onAssigned: subscribe,
+        onAssigned: (cb: (next: SidebarTabWindowAssignmentPayload) => void) => {
+          triggerAssigned = cb;
+          return () => {};
+        },
         rendererReady: async () => {},
         presentationReady: async () => {},
         mergeBack,
@@ -441,11 +759,13 @@ describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contra
 
     const rendered = render(createElement(SidebarTabWindowLayout));
     return {
+      tabId: tab.id,
       rendered,
       order,
       mergeBack,
       teardownDone,
       triggerTeardown: () => triggerTeardown?.(),
+      triggerAssigned: (next: SidebarTabWindowAssignmentPayload) => triggerAssigned?.(next),
     };
   }
 
@@ -532,5 +852,184 @@ describe('SidebarTabWindowLayout mergeBackTab & teardown detach handshake contra
       'shell-unmounted',
       'teardown-done',
     ]);
+  });
+
+  it('defers unmounting an opt-in tab removed via onAssigned in a multi-tab window until detach-ready (and skips double wait after mergeBackTab)', async () => {
+    const otherGhost = makeOptInGhost('other', false);
+    const otherTab = addGlobalPluginTab('other', { ghost: otherGhost, view: 'main' })!;
+    const scene = mountTabWindow({
+      supportsDetachHandshake: true,
+      extraTabIds: [otherTab.id],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const spy = attachSendSpy(scene.rendered.container);
+
+    // 模拟主窗 returnGlobalTab 摘掉 g_mivo（窗口里还剩 otherTab，所以走 onAssigned 而非整窗 teardown）。
+    await act(async () => {
+      scene.triggerAssigned({
+        windowId: 'w1',
+        sessionId: null,
+        tabs: [{ tabId: otherTab.id, sessionId: null }],
+        context: { workdir: null, remoteHostId: null, deviceLinkDeviceId: null },
+        handoff: null,
+      });
+    });
+
+    // 插件未回执前，<webview> 必须仍留在 DOM 中等待存盘，不可立刻卸载。
+    expect(spy.sent).toHaveLength(1);
+    expect(spy.sent[0].payload).toMatchObject({
+      phase: 'will-detach',
+      reason: 'merge-back',
+      deadlineMs: 1500,
+    });
+    expect(scene.rendered.container.querySelector('webview')).not.toBeNull();
+
+    await act(async () => {
+      spy.replyDetachReady(spy.sent[0].payload.requestId);
+      await flushMicrotasks();
+    });
+    expect(scene.rendered.container.querySelector('webview')).toBeNull();
+
+    // 若多页签窗口里先点 mergeBackTab 再收到 onAssigned 摘掉该页签，不应等第二轮。
+    scene.rendered.unmount();
+    const scene2 = mountTabWindow({
+      supportsDetachHandshake: true,
+      extraTabIds: [otherTab.id],
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const spy2 = attachSendSpy(scene2.rendered.container);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabWindow.mergeBack' }));
+    await Promise.resolve();
+    expect(spy2.sent).toHaveLength(1);
+    spy2.replyDetachReady(spy2.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(scene2.mergeBack).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      scene2.triggerAssigned({
+        windowId: 'w1',
+        sessionId: null,
+        tabs: [{ tabId: otherTab.id, sessionId: null }],
+        context: { workdir: null, remoteHostId: null, deviceLinkDeviceId: null },
+        handoff: null,
+      });
+    });
+    expect(spy2.sent).toHaveLength(1);
+    expect(scene2.rendered.container.querySelector('webview')).toBeNull();
+  });
+
+  it('completes direct H1 teardown with win.close() (not win.destroy()) even when opt-in plugin reaches full 1500ms deadline', async () => {
+    harness.isTabWindow = true;
+    harness.shellSupportsDetachHandshake = true;
+    const ghost = makeOptInGhost('mivo', true);
+    const tab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    harness.shellTabId = tab.id;
+
+    let destroyed = false;
+    const winListeners = new Map<string, Array<() => void>>();
+    const wc = {
+      id: 99,
+      isDestroyed: () => destroyed,
+      on: vi.fn(),
+      once: vi.fn(),
+      send: vi.fn(),
+    } as unknown as WebContents;
+    const fakeWin = {
+      webContents: wc,
+      isDestroyed: () => destroyed,
+      isVisible: () => true,
+      isMinimized: () => false,
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+      close: vi.fn(() => {
+        destroyed = true;
+        for (const cb of winListeners.get('closed') ?? []) cb();
+      }),
+      destroy: vi.fn(() => {
+        destroyed = true;
+      }),
+      on: vi.fn((event: string, cb: () => void) => {
+        const list = winListeners.get(event) ?? [];
+        list.push(cb);
+        winListeners.set(event, list);
+      }),
+      once: vi.fn(),
+    } as unknown as BrowserWindow;
+
+    let triggerTeardown: (() => void) | undefined;
+    const controller = new SidebarTabWindowsController({
+      createWindow: () => fakeWin,
+      broadcastState: vi.fn(),
+      sendToWindow: (_win, channel) => {
+        if (channel === SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL) {
+          triggerTeardown?.();
+        }
+      },
+      notifyTabReturned: vi.fn(),
+      isQuitting: () => false,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+
+    controller.open({
+      tabId: tab.id,
+      sessionId: null,
+      context: { workdir: null, remoteHostId: null },
+      handoff: null,
+    });
+    controller.markRendererReady(wc);
+    controller.markPresentationReady(wc);
+
+    const subscribe = () => () => {};
+    window.electronAPI = {
+      platform: 'darwin',
+      sidebarTabWindow: {
+        getState: async () => ({}),
+        onStateChanged: subscribe,
+        focus: async () => {},
+        closeForTab: async () => {},
+        getAssignment: async () => controller.getAssignment(wc),
+        onAssigned: subscribe,
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        mergeBack: async () => {},
+        adoptTab: async () => {},
+        onCloseRequested: subscribe,
+        onTeardown: (cb: () => void) => {
+          triggerTeardown = cb;
+          return () => {};
+        },
+        teardownDone: async () => {
+          controller.markTeardownDone(wc);
+        },
+        onVisibilityChanged: subscribe,
+        onLocaleChanged: subscribe,
+      },
+    } as unknown as Window['electronAPI'];
+
+    const rendered = render(createElement(SidebarTabWindowLayout));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const spy = attachSendSpy(rendered.container);
+
+    // 主窗发起 returnGlobalTab → controller 发 SIDEBAR_TAB_WINDOW_TEARDOWN 并启动 2s 兜底计时器。
+    expect(controller.returnGlobalTab(tab.id)).toBe(true);
+    expect(spy.sent).toHaveLength(1);
+    expect(fakeWin.close).not.toHaveBeenCalled();
+    expect(fakeWin.destroy).not.toHaveBeenCalled();
+
+    // 插件未回执一直走到 1500ms 截止：renderer 卸载并回执 teardownDone，controller 必须走 win.close() 而非 win.destroy()！
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(GHOST_PANEL_DETACH_DEADLINE_MS);
+    });
+    await flushMicrotasks();
+    expect(rendered.container.querySelector('webview')).toBeNull();
+    expect(fakeWin.close).toHaveBeenCalledTimes(1);
+    expect(fakeWin.destroy).not.toHaveBeenCalled();
   });
 });

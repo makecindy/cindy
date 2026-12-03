@@ -108,19 +108,55 @@ export function SidebarTabWindowLayout() {
   // 单调不可逆:窗口进入拆卸后永不恢复活跃,避免 React 18 混合优先级 lane 渲染把 ref 覆写回 false。
   const tearingDownRef = useRef(false);
   const mergingTabIdsRef = useRef(new Set<string>());
+  const deferredRemovalIdsRef = useRef(new Set<string>());
+  const unmountedRef = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
     const previousIds = lastAssignedIdsRef.current;
     const nextIds = new Set(next.tabs.map((tab) => tab.tabId));
     const addedIds = new Set([...nextIds].filter((id) => !previousIds?.has(id)));
+    const removedIds = previousIds ? [...previousIds].filter((id) => !nextIds.has(id)) : [];
     lastAssignedIdsRef.current = nextIds;
+    for (const id of nextIds) deferredRemovalIdsRef.current.delete(id);
     // 必须早于 Shell 的 ensureHydrated:不可持久化会话只能从这份快照水合。首次指派整桶导入;
     // 后续指派(搬入新页签)只并入新增页签的数据,不抹掉窗口里已有页签刚改的状态。
     if (next.handoff) {
       importTabSnapshot(next.handoff, previousIds === null ? {} : { onlyTabIds: addedIds });
     }
-    setHostedTabIds(next.tabs.map((tab) => tab.tabId));
+    // 多页签独立窗被主窗 returnGlobalTab 等路径摘掉某个页签时不会进入整窗 teardown;
+    // 若被摘页签声明了 detachHandshake 且尚未经 mergeBackTab 握手,先保留在 hostedTabIds 中
+    // 完成 will-detach(≤1500ms)后再卸载,避免绕过存盘握手。
+    const pendingDetachIds = removedIds.filter((id) =>
+      hasGhostPanelsForDetach([id], { reason: 'merge-back' }),
+    );
+    for (const id of pendingDetachIds) deferredRemovalIdsRef.current.add(id);
+    const effectiveHostedIds = new Set<string>(nextIds);
+    for (const id of deferredRemovalIdsRef.current) effectiveHostedIds.add(id);
+    setHostedTabIds([...effectiveHostedIds]);
+    if (pendingDetachIds.length > 0) {
+      void (async () => {
+        try {
+          await prepareGhostPanelsForDetach(pendingDetachIds, { reason: 'merge-back' });
+        } catch {
+          // 握手异常不阻塞页签从独立窗卸载。
+        }
+        if (tearingDownRef.current || unmountedRef.current) return;
+        for (const id of pendingDetachIds) deferredRemovalIdsRef.current.delete(id);
+        const latestIds = lastAssignedIdsRef.current;
+        if (!latestIds) return;
+        const merged = new Set<string>(latestIds);
+        for (const id of deferredRemovalIdsRef.current) merged.add(id);
+        setHostedTabIds([...merged]);
+      })();
+    }
     const now = Date.now();
     for (const id of addedIds) assignedAtRef.current.set(id, now);
     // 搬入的任务页签在主窗刚改过的数据可能还没通过数据库广播传到本窗口缓存:按数据库强制取一次最新,

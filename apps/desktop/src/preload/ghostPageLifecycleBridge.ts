@@ -11,7 +11,7 @@ import {
 export type GhostPanelLifecycleListener = (
   message: GhostPanelLifecycleMessage,
   ack: () => void,
-) => void;
+) => void | Promise<void>;
 
 export interface GhostPageLifecycleIpc {
   on(channel: string, listener: (_event: unknown, ...args: unknown[]) => void): unknown;
@@ -57,7 +57,12 @@ export function createPluginPageLifecycleApi(
       };
       for (const listener of [...listeners]) {
         try {
-          listener(message, ack);
+          const result = listener(message, ack);
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            void Promise.resolve(result).catch(() => {
+              // Isolate async listener rejections so preload does not emit unhandled rejections.
+            });
+          }
         } catch {
           // A faulty plugin listener must not prevent sibling listeners or break the host deadline.
         }

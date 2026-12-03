@@ -18,6 +18,10 @@ import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { createLogger } from '@/lib/logger';
 import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import {
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
 } from '@/cindy-brain/ghostPanelDetach';
@@ -25,6 +29,7 @@ import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import {
   addGlobalPluginTab,
+  findGlobalTab,
   findGlobalTabByInstance,
   resetPluginPlacement,
   tabShowsPluginView,
@@ -40,6 +45,7 @@ import { requestRightSidebarVisibility } from './lib/sidebarCommands';
 import { getTabGroup } from './tabGroups';
 
 const log = createLogger('rightSidebar.pluginPlacement');
+const poppingOutInstanceIds = new Set<string>();
 
 export type PluginOpenTarget = 'page' | 'sidebar' | 'window';
 
@@ -82,6 +88,19 @@ export async function openPluginInSidebar(
   view: PluginViewKind = 'main',
 ): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
+  // 若当前整页视图(/apps/<id>)正挂载且声明了 detachHandshake,先完成存盘握手再建侧栏页签,
+  // 避免 useSingleInstanceViewGuard 同步 navigate('/') 直接卸载整页。
+  if (
+    view === 'main' &&
+    hasGhostPanelsForDetach([], { reason: 'move', mainViewInstanceIds: [instanceId] })
+  ) {
+    const ownerGen = getDataOwnerGeneration();
+    await prepareGhostPanelsForDetach([], {
+      reason: 'move',
+      mainViewInstanceIds: [instanceId],
+    }).catch(() => undefined);
+    if (!isDataOwnerGenerationCurrent(ownerGen)) return;
+  }
   const tab = addGlobalPluginTab(instanceId, { ghost, view });
   if (!tab) return;
   await returnPluginTabFromWindow(tab.id);
@@ -94,45 +113,76 @@ export async function openPluginInSidebar(
 export function openPluginInWindow(ghost: InstalledGhost): void {
   const instanceId = installedGhostStoragePart(ghost);
   const api = window.electronAPI?.sidebarTabWindow;
-  const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
-  if (!tab || !api) return;
+  if (!api) {
+    addGlobalPluginTab(instanceId, { ghost, view: 'main' });
+    return;
+  }
   // 弹出窗口里的 preload 同样暴露 api.open,但 main 只接受主窗 sender:副窗口退回侧边栏,
   // 且不记「窗口放置」(记了用户看不到窗口,后续点击还会按这份记忆继续尝试开窗)。
   const openApi = api.open;
   if (isSidebarTabWindow() || !openApi) {
-    setActiveGlobalTabId(tab.id);
+    const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
+    if (tab) setActiveGlobalTabId(tab.id);
     return;
   }
-  rememberPluginWindowPlacement(instanceId, true);
-  if (isTabPoppedOut(tab.id)) {
+  const existing = findGlobalTabByInstance(instanceId);
+  if (existing && isTabPoppedOut(existing.id)) {
+    const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
+    if (!tab) return;
+    rememberPluginWindowPlacement(instanceId, true);
     void api.focus(tab.id).catch((err) => log.warn('focus plugin window failed', { err }));
     return;
   }
-  const openWindow = () => {
+  if (poppingOutInstanceIds.has(instanceId)) return;
+
+  const openWindow = (tabId: string) => {
     void openApi({
-      tabId: tab.id,
+      tabId,
       sessionId: null,
       context: { workdir: null, remoteHostId: null },
       handoff: null,
     }).catch((err) => {
-        // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
-        log.warn('pop out plugin view failed', { instanceId, err });
-        rememberPluginWindowPlacement(instanceId, false);
-        setActiveGlobalTabId(tab.id);
-      });
+      // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
+      log.warn('pop out plugin view failed', { instanceId, err });
+      rememberPluginWindowPlacement(instanceId, false);
+      setActiveGlobalTabId(tabId);
+    });
   };
-  if (hasGhostPanelsForDetach([tab.id], { reason: 'popout' })) {
-    void (async () => {
-      try {
-        await prepareGhostPanelsForDetach([tab.id], { reason: 'popout' });
-      } catch {
-        // 握手异常不改变原弹出结果。
-      }
-      openWindow();
-    })();
-  } else {
-    openWindow();
+
+  const tabIdsToDetach = existing ? [existing.id] : [];
+  if (
+    !hasGhostPanelsForDetach(tabIdsToDetach, {
+      reason: 'popout',
+      mainViewInstanceIds: [instanceId],
+    })
+  ) {
+    const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
+    if (!tab) return;
+    rememberPluginWindowPlacement(instanceId, true);
+    openWindow(tab.id);
+    return;
   }
+
+  const ownerGen = getDataOwnerGeneration();
+  const hadExistingTabId = existing?.id ?? null;
+  poppingOutInstanceIds.add(instanceId);
+  rememberPluginWindowPlacement(instanceId, true);
+  void (async () => {
+    try {
+      await prepareGhostPanelsForDetach(tabIdsToDetach, {
+        reason: 'popout',
+        mainViewInstanceIds: [instanceId],
+      }).catch(() => undefined);
+      if (!isDataOwnerGenerationCurrent(ownerGen)) return;
+      if (!isPluginWindowPlacement(instanceId)) return;
+      if (hadExistingTabId && !findGlobalTab(hadExistingTabId)) return;
+      const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
+      if (!tab || isTabPoppedOut(tab.id)) return;
+      openWindow(tab.id);
+    } finally {
+      poppingOutInstanceIds.delete(instanceId);
+    }
+  })();
 }
 
 /**

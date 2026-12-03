@@ -306,6 +306,55 @@ describe('prepareGhostPanelsForDetach (SC1)', () => {
     // 若 merge IPC 失败清除了标记，后续 teardown 仍会正常握手。
     clearGhostPanelDetachPrepared(['tab-mivo']);
     expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'teardown' })).toBe(true);
+
+    // merge-back 去重标记带有 5s 窗口：窗口内跳过重复 merge-back/teardown，过期后恢复正常握手。
+    const secondMerge = prepareGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' });
+    const req2 = (panel.sent[1].payload as GhostPanelLifecycleMessage).requestId;
+    panel.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: req2,
+    });
+    await secondMerge;
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(false);
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'teardown' })).toBe(false);
+
+    vi.advanceTimersByTime(5_001);
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'teardown' })).toBe(true);
+    expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(true);
+  });
+
+  it('matches full-page GhostMainViewHost via mainViewInstanceIds without touching tabbed panels of the same plugin', async () => {
+    const mainView = createMockWebview();
+    const taskTab = createMockWebview();
+    registerGhostPanelForDetach({
+      webview: mainView.webview,
+      instanceId: 'mivo',
+      supportsDetachHandshake: true,
+    });
+    registerGhostPanelForDetach({
+      webview: taskTab.webview,
+      instanceId: 'mivo',
+      tabId: 'task-tab-1',
+      supportsDetachHandshake: true,
+    });
+
+    expect(hasGhostPanelsForDetach([], { reason: 'popout', mainViewInstanceIds: ['mivo'] })).toBe(
+      true,
+    );
+    const promise = prepareGhostPanelsForDetach([], {
+      reason: 'popout',
+      mainViewInstanceIds: ['mivo'],
+    });
+    expect(mainView.sent).toHaveLength(1);
+    expect(taskTab.sent).toHaveLength(0);
+
+    const reqId = (mainView.sent[0].payload as GhostPanelLifecycleMessage).requestId;
+    mainView.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {
+      type: GHOST_PANEL_DETACH_READY_CHANNEL,
+      requestId: reqId,
+    });
+    const result = await promise;
+    expect(result.ackedCount).toBe(1);
   });
 
   it('wires real GhostWebviewBody mount/unmount into the detach registry based on supportsDetachHandshake', async () => {

@@ -7,6 +7,7 @@
 
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import {
+  clearGhostPanelDetachPrepared,
   getMountedGhostPanelTabIds,
   hasGhostPanelsForDetach,
   prepareGhostPanelsForDetach,
@@ -21,6 +22,9 @@ export async function mergeSidebarWindowBack(
   // 页签独立窗口:只交回指定的那个页签(不可持久化会话附内存态);窗口清空后 main 关窗。
   if (isSidebarTabWindow()) {
     if (!tabId) return;
+    if (hasGhostPanelsForDetach([tabId], { reason: 'merge-back' })) {
+      await prepareGhostPanelsForDetach([tabId], { reason: 'merge-back' }).catch(() => undefined);
+    }
     const snapshot = getSingleTabSnapshot(sessionId, tabId);
     // 多页签窗口合并回去后窗口往往还在:必须先把这个页签的浏览器 guest 释放掉,否则它在
     // 本窗口后台继续跑,主窗又按同一状态新建一份,两份页面写同一个页签状态。
@@ -30,7 +34,12 @@ export async function mergeSidebarWindowBack(
     ) {
       browserWebviewPool.release(tabId);
     }
-    await window.electronAPI.sidebarTabWindow?.mergeBack?.({ tabId, snapshot });
+    try {
+      await window.electronAPI.sidebarTabWindow?.mergeBack?.({ tabId, snapshot });
+    } catch (err) {
+      clearGhostPanelDetachPrepared([tabId]);
+      throw err;
+    }
     return;
   }
   const mountedTabIds = getMountedGhostPanelTabIds();
@@ -41,5 +50,10 @@ export async function mergeSidebarWindowBack(
   }
   const snapshot = getTabSnapshot(sessionId);
   const handoff = snapshot ? { snapshots: [snapshot] } : undefined;
-  await window.electronAPI.rightSidebarWindow.setDetached(false, handoff);
+  try {
+    await window.electronAPI.rightSidebarWindow.setDetached(false, handoff);
+  } catch (err) {
+    clearGhostPanelDetachPrepared(mountedTabIds);
+    throw err;
+  }
 }

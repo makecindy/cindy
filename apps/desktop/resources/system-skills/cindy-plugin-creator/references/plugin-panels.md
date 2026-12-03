@@ -65,6 +65,8 @@ window.cindyUI?.onPanelLifecycle?.(async (msg, ack) => {
   // reason: 'move' | 'popout' | 'merge-back' | 'teardown' | 'foreground-recover'
   try {
     await flushPendingEditsAndReleaseWriter();
+  } catch (err) {
+    console.warn('will-detach flush failed', err);
   } finally {
     ack(); // 等价于 window.cindyUI.notifyDetachReady(msg.requestId)
   }
@@ -72,7 +74,7 @@ window.cindyUI?.onPanelLifecycle?.(async (msg, ack) => {
 ```
 
 - 宿主等待上限为 `deadlineMs`（最大 `1500` ms）；超时、页面未回执或抛错时宿主自动放行原操作，绝不卡死用户手势；
-- 回执必须绑定本次通知的 `requestId`（直接调用 `ack()` 或 `window.cindyUI.notifyDetachReady(msg.requestId)`）；
+- 回执必须绑定本次通知的 `requestId`（直接调用 `ack()` 或 `window.cindyUI.notifyDetachReady(msg.requestId)`）；同一页面内多个 `onPanelLifecycle` 监听共享该次 `ack()`，任一监听首次调用即视为本页面存盘完成；
 - 页面仍须保留 `pagehide` / 防抖保存等兜底逻辑，不可假设每次关闭都走握手（例如进程崩溃或应用强退）。
 
 ### 可选的 Mac 原生双指输入
