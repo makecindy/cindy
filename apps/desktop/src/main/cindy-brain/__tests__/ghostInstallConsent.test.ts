@@ -20,7 +20,6 @@ import {
   confirmedCindyModelActions,
   confirmedHarnesses,
   confirmedFileOpenerExtensions,
-  verifyGhostPackageApproval,
   confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,

@@ -307,6 +307,8 @@
       "pickDetail": "Saat ia meminta, Cindy menampilkan pemilih folder dari sistem; kamu sendiri yang menentukan folder mana dan apakah diberi, dan kalau dibatalkan ia tidak mendapat apa pun.",
       "workspace": "Dapat meminta pembuatan entri sesi untuk folder proyek di sidebar",
       "workspaceDetail": "Saat Plugin meminta, kamu memilih foldernya sendiri atau melihat path lengkap di kartu konfirmasi sebelum memutuskan; selama Plugin menangani panggilan yang kamu mulai, subfolder di dalam direktori kerja sesi saat ini langsung dipakai tanpa konfirmasi tambahan. Folder yang sudah punya sesi dipakai ulang, dan yang dibuat hanyalah sesi kosong — tidak ada yang mulai berjalan sendiri.",
+      "viewDirectoryContext": "Konteks direktori proyek dan tugas",
+      "viewDirectoryContextDetail": "Saat halaman Plugin ini dibuka dari proyek atau tugas lokal, Cindy membagikan path folder terkait. Tugas dapat menggunakan Git worktree terpisah. Akses file tetap memerlukan izin tersendiri.",
       "sessionContext": "Dapat mengetahui folder proyek mana yang sedang dipakai sesi saat ini",
       "sessionContextDetail": "Hanya membagikan fakta lokasi (ID sesi dan path folder proyek) selama Plugin bekerja untuk sesi saat ini — tanpa isi berkas, dan tanpa hak akses berkas.",
       "liveScreen": "Lihat dan kendalikan layar perangkat di ponsel atau komputer lain",
