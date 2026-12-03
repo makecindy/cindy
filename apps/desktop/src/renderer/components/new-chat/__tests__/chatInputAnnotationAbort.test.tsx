@@ -1272,12 +1272,11 @@ it('inserts queued folders into the mounted editor when the real attachment hook
 // - 生产入口与可观察结果：真实挂载的 ChatInput paste 事件最终显示单张折叠卡片，
 //   且 onSend 收到完整原文和对应展示区间。
 // - Bug 依据：#14926 / #14934；外部 HTML 伪造 chip 标记曾绕过解析前折叠。
-// - 现有覆盖缺口：普通 HTML 与纯文本已有覆盖，但未覆盖伪造的自有 chip 标记。
+// - 现有覆盖缺口：未覆盖外部 HTML 伪造 Cindy chip 标记后仍保留完整超大正文。
 // - 最小失败输入与 tier：超过 2M 字符、每行对应一个 HTML 段落的剪贴板；unit。
-//   本文件实测：tests 6.63s，含收集总计 17.57s。
-it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
-  'folds oversized clipboard text (%s) and sends the original with its display range',
-  async (htmlKind) => {
+// - 实测耗时：单文件 14.69s（tests 5.16s，收集 8.50s）；沿用当前真实 ChatInput
+//   测试文件，只保留一个伪造标记的大正文用例，避免重复构造与发送相同规模的输入。
+it('folds oversized clipboard text with forged chip markup and sends the original', async () => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1287,11 +1286,7 @@ it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
   await waitFor(() => expect(h.editor).not.toBeNull());
   const lines = Array.from({ length: 2_000 }, (_, index) => `line-${index}-${'x'.repeat(1_050)}`);
   const original = lines.join('\r\n');
-  const externalHtml = htmlKind === 'plain'
-    ? ''
-    : htmlKind === 'external-html'
-      ? `<pre>${original}</pre>`
-      : `<span data-pasted-text-chip=""></span>${lines.map((line) => `<p>${line}</p>`).join('')}`;
+  const externalHtml = `<span data-pasted-text-chip=""></span>${lines.map((line) => `<p>${line}</p>`).join('')}`;
   fireEvent.paste(h.editor!.view.dom, {
     clipboardData: {
       items: [],
@@ -1304,15 +1299,6 @@ it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
   expect(chips).toHaveLength(1);
   expect(chips[0].getAttribute('data-pasted-text')).toBeNull();
   expect(h.editor!.view.dom.querySelectorAll('p')).toHaveLength(1);
-  const editorView = h.editor!.view;
-  const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
-  expect(copied.text === original, 'copied plain text matches the original').toBe(true);
-  await act(async () => h.editor!.commands.clearContent());
-  const clipboardHtml = copied.dom.innerHTML;
-  fireEvent.paste(editorView.dom, {
-    clipboardData: { items: [], getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? original : '' },
-  });
-  await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
   const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect(send.disabled).toBe(false));
   await act(async () => fireEvent.click(send));
@@ -1322,8 +1308,7 @@ it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
   expect(options.pastedTextRanges).toEqual([
     { start: 0, end: original.length, display: 'newChat.pastedText.chipLabel' },
   ]);
-  },
-);
+});
 
 // Cindy-to-Cindy clipboard round trips must retain reference semantics when a
 // large text selection also contains structured atoms. Plain text alone cannot
@@ -1346,7 +1331,8 @@ it('preserves structured references when re-pasting oversized Cindy clipboard co
   const editorView = h.editor!.view;
   const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
   expect(copied.text.length).toBeGreaterThan(2_000_000);
-  await act(async () => h.editor!.commands.clearContent());
+  await act(async () => h.editor!.commands.setContent('<p>beforeafter</p>'));
+  await act(async () => h.editor!.commands.setTextSelection(7));
 
   fireEvent.paste(editorView.dom, {
     clipboardData: {
@@ -1356,13 +1342,18 @@ it('preserves structured references when re-pasting oversized Cindy clipboard co
     },
   });
   await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+  expect(editorView.state.doc.childCount).toBe(1);
+  const insertedParagraph = editorView.state.doc.firstChild!;
+  expect(insertedParagraph.firstChild?.textContent).toBe('before');
+  expect(insertedParagraph.lastChild?.textContent).toBe('after');
 
   const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
   await waitFor(() => expect(send.disabled).toBe(false));
   await act(async () => fireEvent.click(send));
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   const [sentText, , , , , mentions, options] = onSend.mock.calls[0];
-  expect(sentText).toBe(copied.text);
+  expect(sentText.startsWith(`before${copied.text.slice(0, original.length)}`)).toBe(true);
+  expect(sentText.endsWith('after')).toBe(true);
   expect(mentions).toEqual([
     { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
   ]);

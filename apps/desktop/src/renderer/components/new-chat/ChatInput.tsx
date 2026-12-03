@@ -261,6 +261,7 @@ import {
   isLongPasteText,
   countPasteLines,
   htmlCarriesOwnChipMarkup,
+  findUniquePasteAtomOffset,
   LONG_PASTE_MAX_CHARS,
   segmentPastedContent,
   pastedProjectChipAttrs,
@@ -1459,8 +1460,8 @@ function parseOversizedStructuredClipboard(
       return null;
     }
     if (!projection) return null;
-    const atomStart = text.indexOf(projection, cursor);
-    if (atomStart < 0) return null;
+    const atomStart = findUniquePasteAtomOffset(text, projection, cursor);
+    if (atomStart === null) return null;
 
     let textEnd = atomStart;
     let nextCursor = atomStart + projection.length;
@@ -1491,7 +1492,11 @@ function parseOversizedStructuredClipboard(
   const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(output));
   if (!paragraph) return null;
   const candidate = new Slice(Fragment.from(paragraph), 0, 0);
-  return serializeEditorSlice(editor, candidate) === text ? candidate : null;
+  if (serializeEditorSlice(editor, candidate) !== text) return null;
+  // The paragraph is only a serialization context. Keep its contents open so
+  // the paste joins an existing paragraph at the caret like a pasted inline
+  // chip, rather than splitting the surrounding paragraph into blocks.
+  return new Slice(candidate.content, 1, 1);
 }
 
 export function ChatInput({

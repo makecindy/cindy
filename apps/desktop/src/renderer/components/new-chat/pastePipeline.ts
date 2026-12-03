@@ -45,6 +45,19 @@ export function htmlCarriesOwnChipMarkup(html: string): boolean {
   return /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/.test(html);
 }
 
+/**
+ * Find a text projection only when it identifies one exact clipboard position.
+ * Repeated projections are ambiguous: assigning atom metadata to the first
+ * match can move a reference from its actual occurrence, so callers should
+ * preserve the clipboard as plain text in that case.
+ */
+export function findUniquePasteAtomOffset(text: string, projection: string, from = 0): number | null {
+  if (!projection) return null;
+  const first = text.indexOf(projection, from);
+  if (first < 0 || text.indexOf(projection, first + 1) >= 0) return null;
+  return first;
+}
+
 
 
 export type PastedContentSegment =
