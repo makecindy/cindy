@@ -5105,6 +5105,97 @@ it('refreshes server-indexed thread PR refs on mobile when a live reply is edite
   }
 });
 
+// Unit, PR #15099 Codex Wave-9 (pause mobile thread-index 429 retries in background, resume coalesced on foreground):
+// Existing mobile thread-index tests never toggled AppState while a 429 retry timer was pending.
+// Minimal input: open sheet -> live refresh 429 with 5s retryAt -> background past cooldown + live invalidation -> foreground.
+it('pauses mobile thread-index 429 retries while backgrounded and resumes with one coalesced refresh on foreground', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = Date.now();
+    const makeSummary = (replyCount: number, text: string) => ({
+      rootId: 'root-bg-retry',
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: text,
+      rootCreatedAt: now - 60_000,
+      replyCount,
+      following: false,
+      participated: true,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: String(10 + replyCount),
+      lastReply: { authorName: 'Bob', text: `Reply ${replyCount}`, createdAt: now - 5_000 + replyCount * 1000 },
+    });
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({ threads: [makeSummary(1, 'Initial topic')], hasMore: false, nextBefore: null })
+      .mockImplementationOnce(() => Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 5_000 })))
+      .mockResolvedValueOnce({ threads: [makeSummary(3, 'Foreground updated topic')], hasMore: false, nextBefore: null });
+    h.chat.server = true;
+    h.chat.listThreads = listThreads;
+    h.appState = 'active';
+    await render(group({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeSummary(1, 'Initial topic')],
+    }), 'ready', undefined, '');
+
+    await click('botGroup.threadsButton');
+    expect(listThreads).toHaveBeenCalledTimes(1);
+
+    // Live update triggers debounced refresh -> 429 arms a 5s cooldown retry timer.
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(2, 'Initial topic')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+
+    // Move app to background before 429 cooldown expires: no retries may fire while backgrounded.
+    await act(async () => {
+      h.appState = 'background';
+      for (const listener of h.appStateListeners) listener('background');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(3, 'Foreground updated topic')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+
+    // Returning to active foreground fires exactly one coalesced refresh.
+    await act(async () => {
+      h.appState = 'active';
+      for (const listener of h.appStateListeners) listener('active');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(3);
+    expect(byId('botGroup.threadIndex.row.root-bg-retry')?.textContent).toContain('Foreground updated topic');
+  } finally {
+    h.appState = 'active';
+    vi.useRealTimers();
+  }
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

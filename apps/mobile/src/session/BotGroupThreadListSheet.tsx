@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
@@ -197,9 +197,22 @@ export function BotGroupThreadListSheet({
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rateLimitUntilRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const activeVisible = visible && appActive;
+  const activeVisibleRef = useRef(activeVisible);
+  activeVisibleRef.current = activeVisible;
+  const pendingQueryRef = useRef(false);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
+
+  useEffect(() => {
+    setAppActive(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', nextState => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     refreshing: boolean;
@@ -228,7 +241,7 @@ export function BotGroupThreadListSheet({
   }, []);
 
   const scheduleAfterRateLimit = useCallback(() => {
-    if (!visibleRef.current || !pendingLiveRefreshRef.current) return;
+    if (!activeVisibleRef.current || !pendingLiveRefreshRef.current) return;
     const remaining = rateLimitUntilRef.current - Date.now();
     if (remaining <= 0) {
       if (!headInFlightRef.current) {
@@ -240,7 +253,7 @@ export function BotGroupThreadListSheet({
     if (rateLimitTimerRef.current) return;
     rateLimitTimerRef.current = setTimeout(() => {
       rateLimitTimerRef.current = null;
-      if (!visibleRef.current || !pendingLiveRefreshRef.current || headInFlightRef.current) return;
+      if (!activeVisibleRef.current || !pendingLiveRefreshRef.current || headInFlightRef.current) return;
       if (Date.now() < rateLimitUntilRef.current) {
         scheduleAfterRateLimit();
         return;
@@ -258,7 +271,7 @@ export function BotGroupThreadListSheet({
   runHeadFetchRef.current = (mode: 'query' | 'live') => {
     if (!visibleRef.current || !serverIndexEnabled || !listThreads) return;
     if (mode === 'live') {
-      if (headInFlightRef.current) {
+      if (!activeVisibleRef.current || headInFlightRef.current) {
         pendingLiveRefreshRef.current = true;
         return;
       }
@@ -267,8 +280,12 @@ export function BotGroupThreadListSheet({
         scheduleAfterRateLimit();
         return;
       }
+    } else if (!activeVisibleRef.current) {
+      pendingQueryRef.current = true;
+      return;
     }
     if (mode === 'query') {
+      pendingQueryRef.current = false;
       headControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
@@ -340,7 +357,7 @@ export function BotGroupThreadListSheet({
             loadMoreError: false,
           });
         }
-        if (pendingLiveRefreshRef.current && visibleRef.current) {
+        if (pendingLiveRefreshRef.current && activeVisibleRef.current) {
           scheduleAfterRateLimit();
         }
       })
@@ -356,11 +373,34 @@ export function BotGroupThreadListSheet({
         setServerState(previous => (mode === 'live' && previous.items.length > 0
           ? previous
           : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
-        if (pendingLiveRefreshRef.current && visibleRef.current) {
+        if (pendingLiveRefreshRef.current && activeVisibleRef.current) {
           scheduleAfterRateLimit();
         }
       });
   };
+
+  useEffect(() => {
+    if (!visible || !serverIndexEnabled) return;
+    if (!appActive) {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+        pendingLiveRefreshRef.current = true;
+      }
+      if (rateLimitTimerRef.current) {
+        clearTimeout(rateLimitTimerRef.current);
+        rateLimitTimerRef.current = null;
+      }
+      return;
+    }
+    if (pendingQueryRef.current) {
+      runHeadFetchRef.current('query');
+      return;
+    }
+    if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
+      scheduleAfterRateLimit();
+    }
+  }, [appActive, scheduleAfterRateLimit, serverIndexEnabled, visible]);
 
   useEffect(() => {
     if (!visible || !serverIndexEnabled) {
@@ -369,7 +409,7 @@ export function BotGroupThreadListSheet({
     }
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
-    if (headInFlightRef.current) {
+    if (!activeVisibleRef.current || headInFlightRef.current) {
       pendingLiveRefreshRef.current = true;
       return;
     }
@@ -407,6 +447,7 @@ export function BotGroupThreadListSheet({
       loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
+      pendingQueryRef.current = false;
       setServerState(previous => (previous.refreshing || previous.loadingMore
         ? { ...previous, refreshing: false, loadingMore: false }
         : previous));
@@ -424,6 +465,7 @@ export function BotGroupThreadListSheet({
       loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
+      pendingQueryRef.current = false;
     };
   }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, listThreads, reloadNonce, serverIndexEnabled, visible]);
 
