@@ -1870,11 +1870,13 @@ export class GoalController {
         if (d && typeof d.text === 'string') {
           if (d.isFinal) turn.text = d.text;
           else turn.text += d.text;
+          if (d.text.trim()) this.networkOutageState.delete(sessionId);
         }
         return;
       }
       case 'tool_use': {
         turn.sawToolUse = true;
+        this.networkOutageState.delete(sessionId);
         return;
       }
       case 'status': {

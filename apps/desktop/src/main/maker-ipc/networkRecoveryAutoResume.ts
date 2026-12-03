@@ -318,9 +318,8 @@ export class NetworkRecoveryAutoResume {
       return false;
     }
 
-    const hardOffline = isHardOfflineFailure({ ...signals, isOffline });
     const onlineAttempts = existingTrack ? existingTrack.onlineAttempts : 0;
-    if (!hardOffline && onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) {
+    if (onlineAttempts >= NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS) {
       this.deps.log('network-recovery online attempts exhausted', {
         sessionId,
         onlineAttempts,
@@ -474,7 +473,9 @@ export class NetworkRecoveryAutoResume {
 
   /** Called on OS network/proxy change or system wake: reset backoff and probe after a short settle delay. */
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
-    if (this.disposed || this.waits.size === 0) return;
+    if (this.disposed) return;
+    this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
+    if (this.waits.size === 0) return;
     this.probeStep = 0;
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
@@ -579,15 +580,7 @@ export class NetworkRecoveryAutoResume {
         const recentlyConfirmed = now - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
         let online = recentlyConfirmed;
         if (!online) {
-          if (this.deps.isLocallyOffline?.()) {
-            online = false;
-          } else {
-            try {
-              online = await this.deps.probeConnectivity();
-            } catch {
-              online = false;
-            }
-          }
+          online = await this.deps.probeConnectivity().catch(() => false);
         }
         if (this.disposed) return;
         if (online) {

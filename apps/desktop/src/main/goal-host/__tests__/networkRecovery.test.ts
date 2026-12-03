@@ -165,6 +165,45 @@ describe('GoalController network outage auto-recovery', () => {
     await controller.dispose();
   });
 
+  it.each([
+    { type: 'text', data: { text: 'Completed one step' } },
+    { type: 'tool_use', data: { name: 'read' } },
+  ])('starts a new outage budget after substantive $type', async (progress) => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-progress');
+    const controller = new GoalController({
+      storage,
+      getSession: () => session,
+      ensureSession: async () => session,
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => {},
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      continuationDebounceMs: 0,
+      probeConnectivity: async () => true,
+    });
+    await controller.setGoal({ sessionId: session.id, objective: 'finish in stages' });
+
+    const terminal = {
+      type: 'error', source: 'codex', turnOrigin: { kind: 'goal' },
+      data: { message: 'connect ECONNREFUSED', isTerminal: true },
+    } as AgentEvent;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      session.emit(terminal);
+      await vi.advanceTimersByTimeAsync(10);
+      await controller.notifyConnectivityRecovered();
+      await vi.advanceTimersByTimeAsync(1_600);
+    }
+    expect(session.sendCount).toBe(4);
+    session.emit({ ...terminal, ...progress } as AgentEvent);
+    session.emit(terminal);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await storage.get(session.id)).toMatchObject({ status: 'usageLimited', lastReason: NETWORK_OUTAGE_LAST_REASON });
+    await controller.dispose();
+  });
+
   it('reschedules network-waiting Goal instead of stranding it when ensureSession returns null (e.g. remote device offline)', async () => {
     vi.useFakeTimers();
     let now = 3_000_000;

@@ -9915,7 +9915,9 @@ export class AgentInputCoordinator {
       state.recovery ||
       state.error ||
       this.isExecutionPaused(sessionId) ||
-      state.pendingQueue.some((queued) => queued.clientId !== snapshot.item.clientId)
+      state.pendingQueue.some((queued) =>
+        queued.clientId !== snapshot.item.clientId &&
+        !(state.queuePausedByRestore && this.restoredQueueItems.has(queued)))
     ) {
       return null;
     }
@@ -9928,8 +9930,8 @@ export class AgentInputCoordinator {
       item.origin = undefined;
     }
     if (snapshot.kind === 'queue-head') {
-      if (queued) state.pendingQueue[state.pendingQueue.indexOf(queued)] = item;
-      else state.pendingQueue.unshift(item);
+      if (queued) state.pendingQueue.splice(state.pendingQueue.indexOf(queued), 1);
+      state.pendingQueue.unshift(item);
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
     } else {
       state.recovery = { kind: 'active-turn', item };

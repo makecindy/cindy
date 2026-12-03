@@ -266,6 +266,7 @@ describe('NetworkRecoveryAutoResume', () => {
     let remoteOnline = false;
     const h = createHarness({
       probeConnectivity: vi.fn(async () => true),
+      isLocallyOffline: () => true,
       getAgentDeviceId: vi.fn(async () => 'device-b'),
       isRemoteDeviceReachable: (deviceId) => deviceId === 'device-b' && remoteOnline,
     });
@@ -291,6 +292,7 @@ describe('NetworkRecoveryAutoResume', () => {
     await h.service.onRecoverableError('net-session', { message: 'ECONNREFUSED' }, t2);
     h.service.notifyNetworkChanged('system-resume');
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.probeConnectivity).toHaveBeenCalledOnce();
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
   });
 
@@ -316,11 +318,11 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).not.toHaveBeenCalled();
     expect(h.deps.cancel).toHaveBeenCalledWith('restored-session', restoredToken);
 
-    // 2. Online 503 stop-loss: 3 attempts allowed, 4th without progress stops.
+    const upstreamRefused = { message: 'connect ECONNREFUSED' };
     for (let i = 0; i < NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS; i += 1) {
       const tok = h.nextToken();
       expect(
-        await h.service.onRecoverableError('flaky-session', { errorStatus: 503, message: '503' }, tok),
+        await h.service.onRecoverableError('flaky-session', upstreamRefused, tok),
       ).toBe(true);
       await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
     }
@@ -328,7 +330,7 @@ describe('NetworkRecoveryAutoResume', () => {
 
     const blockedTok = h.nextToken();
     expect(
-      await h.service.onRecoverableError('flaky-session', { errorStatus: 503, message: '503' }, blockedTok),
+      await h.service.onRecoverableError('flaky-session', upstreamRefused, blockedTok),
     ).toBe(false);
     expect(h.deps.cancel).toHaveBeenCalledWith('flaky-session', blockedTok);
 
@@ -524,6 +526,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       }),
     );
 
+    await coordinator.ensureQueueRestored('s-restore');
     const gen = coordinator.getGeneration('s-restore');
     const token = coordinator.restoreNetworkRecovery(
       's-restore',
@@ -535,7 +538,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       gen,
     );
     expect(token).not.toBeNull();
-    await coordinator.ensureQueueRestored('s-restore');
     expect(coordinator.getProjection('s-restore').queuePaused).toBe(true);
 
     const expiresAt = Date.now() + NETWORK_RECOVERY_MAX_WAIT_MS;
