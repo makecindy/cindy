@@ -778,7 +778,6 @@ import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 // 设备互联(跨设备远程控制): relay 连接 host + 开关/设备列表 IPC
 import {
-  buildDesktopRemoteDaemonEdgeConfig,
   initDeviceLinkService,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
@@ -11764,7 +11763,6 @@ app.on('ready', async () => {
         const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
       },
-      getEdgeConfig: buildDesktopRemoteDaemonEdgeConfig,
       onRemoteDesktopChanged: syncControlledOverlay,
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,

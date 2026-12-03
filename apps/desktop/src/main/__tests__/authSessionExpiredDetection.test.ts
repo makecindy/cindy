@@ -40,6 +40,79 @@ describe('desktop auth session-expiry detection', () => {
   }).outputText;
 
   it.each([
+    [false, false, 'delegated-relay', false],
+    [true, false, 'self-hosted-relay', false],
+    [false, true, 'agent-net', false],
+    [true, true, 'agent-net', false],
+    [false, false, null, false],
+    [true, false, null, false],
+    [false, true, 'agent-net', true],
+    [true, true, 'agent-net', true],
+  ] as const)('selects a permitted daemon transport (self-hosted=%s, enrolled=%s, mode=%s, fallback=%s)', async (
+    selfHosted, enrolled, expectedMode, fallback,
+  ) => {
+    const allowsLegacy = expectedMode !== null && (fallback || expectedMode !== 'agent-net');
+    const names = new Set(['buildDesktopRemoteDaemonEdgeConfig', 'decodeJwtExpiresAtMs']);
+    const source = linkSource.statements.filter((node) =>
+      ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text),
+    ).map((node) => node.getText(linkSource).replace(/^export /, '')).join('\n');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const ports = {
+      authManager: { getAuthState: () => ({ isAuthenticated: true }), getAccessToken: vi.fn(() => 'fixture-access'), refresh: vi.fn() },
+      isAppSessionBoundaryPending: () => false,
+      normalizeAgentNetReportedName: (name: string) => name,
+      deviceName: () => 'fixture',
+      activeSelfHostedRelay: () => selfHosted ? {
+        relayId: 'test-relay', baseUrl: 'https://relay.example.test', credential: 'fixture-relay',
+      } : null,
+      agentNetAllowsLegacy: () => allowsLegacy,
+      isAgentNetActive: () => true,
+      readRelaySecrets: () => ({ agentNet: enrolled ? { certificate: { expiresAt: Date.now() + 60_000 } } : undefined }),
+      officialAgentNetBase: () => 'https://official.example.test',
+      officialAgentNetSlot: () => 'official',
+      officialWsUrl: () => 'wss://official.example.test',
+      wsUrl: () => 'wss://relay.example.test',
+    };
+    const build = new Function(...Object.keys(ports), code + '\nreturn buildDesktopRemoteDaemonEdgeConfig;')(...Object.values(ports));
+    const config = await build();
+    expect(config?.mode ?? null).toBe(expectedMode);
+    expect(Boolean(config?.fallbackWsUrl)).toBe(fallback);
+    if (!allowsLegacy) expect(ports.authManager.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('drops a legacy config that finishes after encryption is required and withdraws the old edge without an encrypted identity', async () => {
+    const declaration = linkSource.statements.find((node) =>
+      ts.isFunctionDeclaration(node) && node.name?.text === 'syncDesktopEdgeConfigToDaemon',
+    )!;
+    const code = ts.transpileModule(declaration.getText(linkSource).replace(/^export /, ''), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    let allowsLegacy = true;
+    const legacyConfig = { mode: 'delegated-relay' };
+    let completeConfig!: (config: typeof legacyConfig) => void;
+    const inFlight = new Promise<typeof legacyConfig>((resolve) => { completeConfig = resolve; });
+    const send = vi.fn();
+    const ports = {
+      delegatedToDaemon: true,
+      isRemoteDesktopDelegatedToDaemon: () => true,
+      authManager: { getAuthState: () => ({ isAuthenticated: true }) },
+      isAppSessionBoundaryPending: () => false,
+      activeOwnerScopeKey: () => 'fixture-owner',
+      agentNetSelectionKey: () => allowsLegacy ? 'normal' : 'encrypted-only',
+      agentNetAllowsLegacy: () => allowsLegacy,
+      buildDesktopRemoteDaemonEdgeConfig: () => allowsLegacy ? inFlight : Promise.resolve(null),
+      syncEdgeConfigToRemoteDaemon: send,
+    };
+    const sync = new Function(...Object.keys(ports), code + '\nreturn syncDesktopEdgeConfigToDaemon;')(...Object.values(ports));
+    const stale = sync();
+    allowsLegacy = false;
+    await sync();
+    completeConfig(legacyConfig);
+    await stale;
+    expect(send.mock.calls).toEqual([[null]]);
+  });
+
+  it.each([
     ['official', false],
     ['official', true],
     ['self-hosted', false],

@@ -329,7 +329,16 @@ export class RemoteDaemonEdgeManager {
   async applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
     if (this.disposed) return;
     if (!this.daemon.hasAuthorizationSettings()) throw new Error('DAEMON_AUTHORIZATION_REQUIRED');
-    const next = this.validateConfig(raw);
+    let next: RemoteDaemonEdgeConfig;
+    try {
+      next = this.validateConfig(raw);
+    } catch (error) {
+      if (raw?.mode === 'agent-net' && !raw.fallbackWsUrl && this.activeConfig &&
+          (this.activeConfig.mode !== 'agent-net' || this.activeConfig.fallbackWsUrl)) {
+        await this.revoke('disabled');
+      }
+      throw error;
+    }
 
     // Zero-drop in-place refresh for short-lived delegated V1 tokens on the same relay.
     if (

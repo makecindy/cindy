@@ -455,8 +455,9 @@ export function syncSettingsToRemoteDaemon(settings: Partial<RemoteDaemonSetting
   activeClient?.syncSettings(settings);
 }
 
-export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig): void {
-  activeClient?.syncEdgeConfig(config);
+export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | null): void {
+  if (config) activeClient?.syncEdgeConfig(config);
+  else activeClient?.revokeEdge('disabled');
 }
 
 export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {

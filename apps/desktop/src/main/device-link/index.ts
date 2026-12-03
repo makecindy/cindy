@@ -1081,6 +1081,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
   }
   const reportedName = normalizeAgentNetReportedName(deviceName(), 'Cindy');
   const relay = activeSelfHostedRelay();
+  const allowsLegacy = agentNetAllowsLegacy();
   const now = Date.now();
 
   if (isAgentNetActive()) {
@@ -1096,7 +1097,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
           rootPublicKey: enrolled.rootPublicKey,
           signingPrivateKey: enrolled.signingPrivateKey,
           transportPrivateKey: enrolled.transportPrivateKey,
-          ...(relay.credential
+          ...(allowsLegacy && relay.credential
             ? {
                 fallbackWsUrl: wsUrl(),
                 fallbackAuthorizationScheme: 'CindyRelay',
@@ -1111,7 +1112,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
         const secrets = readRelaySecrets(officialAgentNetSlot(base));
         const enrolled = secrets?.agentNet;
         if (enrolled && enrolled.certificate.expiresAt > now) {
-          const fallbackToken = agentNetAllowsLegacy() ? authManager.getAccessToken() : null;
+          const fallbackToken = allowsLegacy ? authManager.getAccessToken() : null;
           return {
             mode: 'agent-net',
             deviceName: reportedName,
@@ -1120,7 +1121,7 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
             rootPublicKey: enrolled.rootPublicKey,
             signingPrivateKey: enrolled.signingPrivateKey,
             transportPrivateKey: enrolled.transportPrivateKey,
-            ...(agentNetAllowsLegacy() && fallbackToken
+            ...(fallbackToken
               ? {
                   fallbackWsUrl: officialWsUrl(),
                   fallbackAuthorizationScheme: 'Bearer',
@@ -1133,6 +1134,8 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
       }
     }
   }
+
+  if (!allowsLegacy) return null;
 
   if (relay && relay.credential) {
     return {
@@ -1162,10 +1165,15 @@ export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemon
 }
 
 export async function syncDesktopEdgeConfigToDaemon(): Promise<void> {
-  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon()) return;
+  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
+      !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return;
+  const owner = activeOwnerScopeKey();
+  const selection = agentNetSelectionKey();
   const config = await buildDesktopRemoteDaemonEdgeConfig();
-  if (!config || !delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon()) return;
-  syncEdgeConfigToRemoteDaemon(config);
+  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon() ||
+      !authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending() ||
+      owner !== activeOwnerScopeKey() || selection !== agentNetSelectionKey()) return;
+  if (config || !agentNetAllowsLegacy()) syncEdgeConfigToRemoteDaemon(config);
 }
 
 /**
@@ -1174,7 +1182,10 @@ export async function syncDesktopEdgeConfigToDaemon(): Promise<void> {
  * registers this device identity with the relay / Agent-Net at any time.
  */
 export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
-  if (delegatedToDaemon === delegated) return;
+  if (delegatedToDaemon === delegated) {
+    if (delegated) void syncDesktopEdgeConfigToDaemon();
+    return;
+  }
   delegatedToDaemon = delegated;
   if (delegated) {
     // Release Desktop's embedded connection ownership before daemon takes over.

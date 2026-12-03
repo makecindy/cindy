@@ -412,6 +412,9 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     // 2. Tampered or expired Agent-Net DeviceCertificate must fail closed.
     const tampered = createSignedAgentNetConfig({ relayUrl: relay.httpBase, tamperSignature: true });
     await expect(edgeManager.applyConfig(tampered)).rejects.toThrow('AGENT_NET_IDENTITY_INVALID');
+    expect(daemon.getStatus().deviceLinkConnected).toBe(false);
+    expect(edgeManager.authMode).toBeNull();
+    expect(credStore.stored).toBeNull();
 
     const expired = createSignedAgentNetConfig({ relayUrl: relay.httpBase, expiresInMs: -5_000 });
     await expect(edgeManager.applyConfig(expired)).rejects.toThrow('AGENT_NET_CERTIFICATE_EXPIRED');
@@ -429,6 +432,10 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       (credStore.stored as Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>)
         .fallbackAccessToken,
     ).toBeUndefined();
+    const legacyEdge = edgeManager.edge;
+    await edgeManager.applyConfig(validCert);
+    expect(edgeManager.edge).not.toBe(legacyEdge);
+    expect(credStore.stored).not.toHaveProperty('fallbackWsUrl');
 
     // Revoking clears stored Agent-Net device certificate.
     await edgeManager.revoke('logout');
