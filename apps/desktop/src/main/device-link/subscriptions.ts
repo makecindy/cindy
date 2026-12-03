@@ -29,10 +29,15 @@ interface ControllerEntry {
   capabilities: Set<string>;
 }
 
+/** 控制本机的活动强度：viewing = 仅查看任务/屏幕；executing = 发出命令正在本机执行或操控桌面。 */
+export type ControllerActivity = 'viewing' | 'executing';
+
 /** 控制本机的控制端信息(被控端可见性状态条用)。 */
 export interface ActiveController {
   deviceId: string;
   name: string;
+  /** 省略时等价于 `'viewing'`，保持与旧快照/单测兼容。 */
+  activity?: ControllerActivity;
 }
 
 const registry = new Map<string, ControllerEntry>();

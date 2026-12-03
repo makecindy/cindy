@@ -2264,6 +2264,18 @@
         "trust": "Approuver la nouvelle clé et se reconnecter",
         "updateFailed": "Impossible de mettre à jour la confiance de l'hôte. Les détails de connexion ou la clé enregistrée ont peut-être changé, ou le fichier de confiance n'a pas pu être écrit. Reconnectez-vous pour actualiser les empreintes et vérifiez les autorisations du fichier."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile : {{identities}})",
+        "cause": "ssh : {{cause}}",
+        "agentNotLoaded": "Échec de l’authentification pour {{target}} : aucune des identités configurées{{identitySet}} n’est chargée dans ssh-agent, aucune clé n’a donc été proposée. Chargez-la avec `ssh-add`, ou ajoutez à nouveau cet hôte avec l’identité chargée.",
+        "agentSignFailed": "Échec de l’authentification pour {{target}} : ssh-agent n’a pas pu signer avec l’identité configurée{{identitySet}} (agent verrouillé, confirmation de la clé matérielle refusée ou erreur du signataire). Déverrouillez l’agent ou confirmez à nouveau la clé, puis réessayez.",
+        "agentSignedNotAccepted": "Échec de l’authentification pour {{target}} : l’hôte distant était prêt à accepter une clé de l’ensemble d’identités configuré{{identitySet}} et ssh-agent a signé avec elle, mais l’authentification n’a pas abouti. Le serveur exige peut-être une méthode d’authentification supplémentaire ou a refusé la signature ; consultez le journal sshd du serveur.",
+        "agentPinned": "Échec de l’authentification pour {{target}} avec l’ensemble d’identités configuré{{identitySet}}. Vérifiez que la clé publique de cette identité est installée sur l’hôte distant, ajoutez à nouveau cet hôte avec la bonne identité, ou chargez la clé correspondante avec `ssh-add` si elle n’est pas dans l’agent.",
+        "agentUnpinned": "ssh-agent ne contient aucune clé acceptée par l’hôte distant. Exécutez `{{command}}` dans le terminal pour installer votre clé publique, ou ajoutez à nouveau cet hôte avec l’authentification « Fichier d'identité ».",
+        "keyRejected": "Le fichier d’identité configuré{{identitySet}} a été refusé par l’hôte distant. Vérifiez qu’il s’agit de la bonne clé pour {{target}}, ou exécutez `{{command}}` avec la clé publique correspondante.",
+        "generic": "Échec de l’authentification lors de la connexion en tant que {{target}}."
+      },
       "fromMyDevice": "De mes appareils",
       "fromMyDeviceKeyPinned": "De mes appareils · Empreinte de l'hôte vérifiée",
       "deviceUnavailable": "Indisponible"
@@ -2525,6 +2537,10 @@
         "label": "Carte de la zone de notification",
         "hint": "Survolez l’icône Cindy dans la zone de notification pour voir le quota restant et les tâches non lues."
       },
+      "linuxTrayCard": {
+        "label": "Carte de quota de la zone de notification",
+        "hint": "Cliquez sur l’icône Cindy dans la zone de notification pour voir le quota restant et les tâches non lues."
+      },
       "menubar": {
         "label": "Afficher la consommation restante dans la barre des menus",
         "hint": "Ajoute une icône Cindy à la barre des menus de macOS. Cliquez dessus pour voir ce qu'il reste sur vos abonnements, votre solde Cindy et la consommation du jour."
@@ -2555,6 +2571,7 @@
         "linuxDetail": "Les tâches continuent de s'exécuter sans la fenêtre. Ouvrez à nouveau Cindy pour ramener la fenêtre ou modifiez ce choix ultérieurement dans Paramètres."
       },
       "trayMenu": {
+        "quota": "Quota et tâches",
         "show": "Ouvrir Cindy",
         "quit": "Quitter Cindy"
       },
@@ -3320,7 +3337,7 @@
       "shortcut": {
         "label": "Raccourci",
         "hint": "Utilisez une combinaison de touches, une touche F1-F24 seule, ou maintenez Command, Option, Control ou Fn gauche/droite.",
-        "linuxUnsupported": "La première version Linux ne prend pas encore en charge le raccourci global de saisie vocale. Utilisez plutôt le bouton de saisie vocale dans l'application.",
+        "linuxUnsupported": "Les sessions Wayland ne prennent pas encore en charge le raccourci global de saisie vocale. Choisissez une session X11 (Xorg) à la connexion ou utilisez plutôt le bouton de saisie vocale dans l'application.",
         "ariaLabel": "Définir le raccourci",
         "recording": "Appuyez sur un nouveau raccourci",
         "none": "Non défini",
@@ -6192,6 +6209,8 @@
         "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos sessions et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur au démarrage ou au redémarrage de leurs sessions.",
         "noProjectHint": "Ouvrez les Paramètres depuis une session de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
+        "snapDetected": "{{browser}} au format Snap détecté. Le bac à sable Snap empêche le navigateur autonome d’accéder au répertoire de profil de Cindy ; passez au navigateur de la barre latérale ou installez un paquet natif (comme Google Chrome .deb).",
+        "switchToSidebarBrowser": "Utiliser le navigateur de la barre latérale",
         "notDetected": "Aucun navigateur local détecté. Installez Chrome pour utiliser l'automatisation du navigateur.",
         "download": "Télécharger Chrome",
         "toast": {
@@ -7865,7 +7884,7 @@
         "hostNote": "Mettez à jour le service d’arrière-plan de Cindy avec le gestionnaire de paquets ou la ligne de commande de l’ordinateur. Pour mettre à jour le noyau Pi, ouvrez les paramètres distants.",
         "openRemoteSettings": "Ouvrir les paramètres distants",
         "availableNote": "Mise à jour disponible de {{current}} vers {{target}}. Lancer maintenant télécharge la version sur cet appareil et redémarre Cindy.",
-        "busyHint": "Cet appareil a des tâches en cours d'exécution ou un travail en arrière-plan. Mettre à jour maintenant les interrompra.",
+        "busyHint": "Cet appareil exécute actuellement des tâches ou des traitements en arrière-plan. Mettre à jour maintenant les interrompra ; les tâches de conversation pourront être reprises ensuite via « Continuer la tâche ».",
         "downloadingNote": "Téléchargement de {{version}} sur cet appareil. Cindy redémarrera automatiquement une fois prêt. Vous pouvez fermer cette fenêtre.",
         "relaunchingNote": "Redémarrage pour appliquer {{version}}. La connexion sera brièvement interrompue.",
         "upToDateNote": "La version {{version}} est déjà la dernière sur le canal de cet appareil.",
@@ -7878,7 +7897,15 @@
         "legacyPolicyNote": "Mettez à jour Cindy sur cet appareil vers une version plus récente pour configurer les mises à jour automatiques et leur plage horaire à distance.",
         "policySaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
         "installNow": "Mettre à jour vers {{version}}",
-        "done": "Terminé"
+        "done": "Terminé",
+        "activityIdle": "Aucune tâche en cours. Prêt pour la mise à jour.",
+        "activityTasksOnly_one": "{{count}} tâche est actuellement en cours. Le redémarrage la mettra en pause temporairement ; vous pourrez la reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksOnly_other": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_one": "{{count}} tâche et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. La tâche pourra être reprise après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityTasksAndBackground_other": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
+        "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
       }
     },
     "imBot": {
@@ -10968,9 +10995,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} consulte des tâches sur cet ordinateur",
+      "tooltipViewingMany": "{{count}} appareils (dont {{name}}) consultent des tâches sur cet ordinateur",
+      "tooltipExecutingOne": "{{name}} exécute une tâche sur cet ordinateur",
+      "tooltipExecutingMany": "{{count}} appareils (dont {{name}}) exécutent des tâches sur cet ordinateur"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -11005,15 +11034,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Consultation",
+        "viewingBadge": "Consultation",
+        "executingThisMac": "Exécution ici",
+        "executingBadge": "Exécution ici"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Consulte des tâches sur cet ordinateur",
+        "executingThisMac": "Exécute une tâche sur cet ordinateur"
       },
       "thisDeviceTitle": "Cet appareil",
       "thisDeviceDisabledHint": "Activez le contrôle à distance ci-dessus pour configurer le Bureau à distance et l’accès SSH.",
@@ -11344,7 +11377,14 @@
     "confirm": "Continuer",
     "migrating": "Migration des données, veuillez patienter…",
     "failedTitle": "Migration incomplète",
-    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion."
+    "failedDescription": "La migration des données n'a pas pu aboutir cette fois-ci. Vous pouvez continuer à utiliser {{appName}} ; la migration sera relancée automatiquement à votre prochaine connexion.",
+    "continueUsing": "Continuer à utiliser",
+    "stage": {
+      "db": "Migration de la base de données…",
+      "media": "Migration des fichiers multimédias…",
+      "dialogues": "Migration de l’historique des discussions…",
+      "browser": "Migration du profil du navigateur…"
+    }
   },
   "splash": {
     "tips": {
@@ -11763,7 +11803,9 @@
     "historyBackUnavailable": "Aucune tâche précédente",
     "historyForwardUnavailable": "Aucune tâche suivante",
     "minimize": "Réduire",
-    "maximizeOrRestore": "Agrandir ou restaurer la fenêtre",
+    "maximize": "Agrandir",
+
+    "restore": "Restaurer",
     "close": "Fermer",
     "menuItems": {
       "settings": "Paramètres",
@@ -13555,6 +13597,7 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
@@ -14048,7 +14091,7 @@
     "import": {
       "title": "Importer un ami",
       "entry": "Importer un Agent",
-      "description": "Choisissez ce que vous souhaitez reprendre de Hermes ou OpenClaw.",
+      "description": "Choisissez ce que vous souhaitez importer depuis Hermes, OpenClaw ou Grok Bot.",
       "empty": "Aucun Agent installé n'a été trouvé sur cet ordinateur.",
       "personality": "Personnalité et habitudes",
       "memory": "Mémoires",
@@ -14116,6 +14159,21 @@
       "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
       "sourceDisabled": "Déjà désactivé",
       "botOwner": "ID du propriétaire {{id}}",
+      "grokBotTitle": "Importer depuis Grok Bot",
+      "grokBotHint": "Grok Bot stocke les souvenirs et compétences dans le cloud. Copiez le prompt d’export dans votre Bot : les fichiers enregistrés dans Téléchargements apparaissent ici automatiquement, ou collez la réponse ou choisissez un fichier.",
+      "grokBotCopyPrompt": "Copier le prompt d’export",
+      "grokBotPromptCopied": "Prompt copié",
+      "grokBotOpenApp": "Ouvrir Grok Bot",
+      "grokBotImportClipboard": "Importer du presse-papiers",
+      "grokBotPasteToggle": "Coller la réponse",
+      "grokBotPastePlaceholder": "Collez la réponse JSON de Grok Bot…",
+      "grokBotPasteSubmit": "Analyser et continuer",
+      "grokBotChooseFile": "Choisir un fichier d’export",
+      "grokBotExportInvalid": "Impossible de lire un export Grok Bot valide. Copiez la réponse JSON complète du Bot ou choisissez un fichier (.json / .zip).",
+      "grokBotExportSecrets": "Cet export semble contenir des clés ou des jetons et a été bloqué. Supprimez les données sensibles puis exportez à nouveau.",
+      "grokBotReviewNote": "Les souvenirs et automatisations non cochés ne sont pas enregistrés aveuglément : votre nouvel ami vous aidera à les trier et adapter dans le chat.",
+      "grokBotPausedNote": "Les automatisations importées directement démarrent en pause. Désactivez les originales dans Grok Bot avant de les activer ici.",
+      "chatGrokBotReview": "Votre ami est prêt avec sa personnalité et les compétences sélectionnées. Pour éviter les souvenirs obsolètes ou des automatisations inadaptées, les {{memories}} souvenirs et {{automations}} automatisations restants (ainsi que la liste des connecteurs) ont été enregistrés dans {{file}} dans cet espace de travail.\n\nRépondez « commencer le tri » pour passer en revue ce qu’il faut garder en mémoire et adapter chaque automatisation aux outils et au contexte de Cindy.",
       "loading": "Recherche des Agents installés…"
     },
     "learning": {
@@ -17466,7 +17524,7 @@
       "piManagerUnavailable": "Le gestionnaire Pi distant n'est pas prêt. Réessayez dans un instant ; si l'échec persiste, réinstallez Pi dans Paramètres → Machines distantes.",
       "piBundledNodeMissing": "Il manque l'environnement d'exécution (Node.js) sur l'hôte distant. Développez l'hôte dans Paramètres → Machines distantes et cliquez d'abord sur Installer pour Claude Code ou Codex (ils incluent Node.js), puis démarrez une tâche Pi.",
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
-      "contextOverflow": "Ce message dépasse à lui seul la fenêtre de contexte du modèle : Cindy ne peut donc pas le poursuivre dans une nouvelle session Agent. Raccourcissez la saisie ou retirez une pièce jointe volumineuse, puis réessayez.",
+      "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
@@ -17989,7 +18047,9 @@
         "label": "Reconnexion",
         "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnexion {{attempt}}/{{total}}",
-        "groupSwitch": "Passage à un autre ordinateur"
+        "groupSwitch": "Passage à un autre ordinateur",
+        "providerRestarting": "Le fournisseur redémarre — en attente de reconnexion…",
+        "providerRestartingWithProgress": "Le fournisseur redémarre — en attente de reconnexion ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Passage de {{from}} à {{to}}",
@@ -22331,6 +22391,7 @@
       "registrationFailed": "Échec de la création, veuillez réessayer plus tard",
       "silentStopExhausted": "Une réponse vide a été détectée. La poursuite automatique est en pause.",
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
+      "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
       "outputLimit": "Le modèle a atteint sa limite de sortie ; cette réponse peut être incomplète. Envoyez un nouveau message pour continuer. Si cela se répète, réduisez l’effort de raisonnement ou compactez d’abord l’historique de la conversation.",
       "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie de cette requête ; la réponse peut être incomplète. Réduisez l’effort de raisonnement ou compactez l’historique de la conversation avant de continuer.",
@@ -24668,7 +24729,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Les identifiants peuvent être copiés avec Clés",
       "checklistDescriptionWithKeys": "Les connexions et les autorisations système restent sur l'ordinateur d'origine ; les clés ne sont copiées qu'après autorisation sur « {{name}} ». Après le transfert, terminez le reste depuis cette liste.",
       "partialSections": "Une partie du contenu de cet ordinateur-là n'a pas pu être lue cette fois ({{sections}}). Seul ce qui a été lu est listé ci-dessous.",
-      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)"
+      "skillLocalTransfer": "Transfert chiffré depuis « {{name}} » (confirmé sur cet ordinateur-là)",
+      "expandDetails": "Afficher les détails",
+      "collapseDetails": "Masquer les détails"
     },
     "permissions": {
       "title": "Confirmer les autorisations des plugins",
@@ -24678,13 +24741,15 @@
       "pluginTitle": "{{name}} · Version {{version}}",
       "confirm_one": "Autoriser et installer {{count}} plugin",
       "confirm_other": "Autoriser et installer {{count}} plugins",
-      "confirm_many": "Autoriser et installer {{count}} plugins"
+      "confirm_many": "Autoriser et installer {{count}} plugins",
+      "skipAll": "Ignorer les plugins et continuer"
     },
     "running": {
       "progress": "Transfert : {{completed}} sur {{total}} terminés",
       "label": "Transfert en cours…",
       "confirm": "Choisissez Autoriser sur « {{name}} ».",
-      "confirmCode": "Les deux ordinateurs doivent afficher le même code :"
+      "confirmCode": "Les deux ordinateurs doivent afficher le même code :",
+      "confirmRemaining": "Expire dans {{time}}"
     },
     "done": {
       "summary_one": "{{count}} élément transféré depuis « {{name}} »",
@@ -24699,7 +24764,10 @@
       "checklistDescription": "Vous retrouverez aussi cette liste plus tard dans Paramètres → Général.",
       "restartHint": "Certains réglages prennent effet après la réouverture de Cindy.",
       "finish": "Terminé",
-      "finishReload": "Terminer et recharger"
+      "finishReload": "Terminer et recharger",
+      "retryFailed_one": "Réessayer {{count}} élément en échec",
+      "retryFailed_other": "Réessayer {{count}} éléments en échec",
+      "retryFailed_many": "Réessayer {{count}} éléments en échec"
     },
     "failure": {
       "generic": "Transfert impossible ({{code}})",
@@ -24820,6 +24888,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} élément terminé",
+      "completedGroup_other": "{{count}} éléments terminés",
+      "completedGroup_many": "{{count}} éléments terminés",
+      "android-automation": {
+        "title": "Activer l’automatisation Android",
+        "detail": "Configurez ADB et autorisez votre appareil Android sur cet ordinateur",
+        "action": "Activer"
       }
     },
     "settingsGroups": {
@@ -24960,7 +25036,8 @@
     "legacy": {
       "title": "Vos données de la version précédente sont là",
       "body": "Les sessions passées, les fichiers multimédias et les connexions du navigateur de l’Agent ont été transférés vers cette version et sont prêts à l’emploi.",
-      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages."
+      "note": "Les clés et identifiants tiers que vous aviez autorisés ne sont pas transférés avec les données. Autorisez-les ou saisissez-les à nouveau dans les Réglages.",
+      "openSettings": "Vérifier les identifiants dans Réglages"
     },
     "intro": {
       "lead": "Cindy est l’assistant IA qui vous aide à concrétiser ce que vous avez en tête.",
@@ -24985,7 +25062,35 @@
       "manualBody": "Si vous avez utilisé Cindy sur un autre ordinateur, l’Assistant de migration peut copier ses plugins, skills, réglages et connexions sur cet ordinateur.",
       "done": "Migré depuis « {{name}} »",
       "from": "Ancien ordinateur",
-      "to": "Cet ordinateur"
+      "to": "Cet ordinateur",
+      "readyBody": "« {{name}} » est déjà configuré sur votre compte. L’assistant de migration peut copier sa configuration vers cet ordinateur ; les clés ne sont copiées qu’après avoir choisi Autoriser sur cet autre ordinateur.",
+      "unavailableBody": "Les autres ordinateurs de votre compte sont hors ligne ou leur connexion à distance est désactivée. Ouvrez Cindy sur l’autre ordinateur et vérifiez à nouveau, ou ouvrez l’assistant de migration.",
+      "startFrom": "Migrer depuis « {{name}} »",
+      "chooseOther": "Choisir un autre ordinateur",
+      "recheck": "Vérifier à nouveau",
+      "finishChecklist_one": "Terminer {{count}} élément restant",
+      "finishChecklist_other": "Terminer {{count}} éléments restants",
+      "finishChecklist_many": "Terminer {{count}} éléments restants",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "plugins_many": "{{count}} plugins",
+        "skills_one": "{{count}} skill",
+        "skills_other": "{{count}} skills",
+        "skills_many": "{{count}} skills",
+        "providers_one": "{{count}} fournisseur",
+        "providers_other": "{{count}} fournisseurs",
+        "providers_many": "{{count}} fournisseurs",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "mcpServers_many": "{{count}} MCP",
+        "sshHosts_one": "{{count}} serveur SSH",
+        "sshHosts_other": "{{count}} serveurs SSH",
+        "sshHosts_many": "{{count}} serveurs SSH",
+        "settings_one": "{{count}} groupe de réglages",
+        "settings_other": "{{count}} groupes de réglages",
+        "settings_many": "{{count}} groupes de réglages"
+      }
     },
     "models": {
       "title": "Donner un modèle à Cindy",
@@ -25053,6 +25158,12 @@
     "settings": {
       "title": "Guide de démarrage",
       "description": "Revoir comment découvrir Cindy, migrer depuis un autre ordinateur, connecter un modèle et importer l’existant.",
+      "open": "Ouvrir le guide"
+    },
+    "offerBanner": {
+      "ready": "« {{name}} » est prêt à être migré vers cet ordinateur.",
+      "generic": "Terminez la configuration de Cindy sur cet ordinateur.",
+      "migrate": "Migrer maintenant",
       "open": "Ouvrir le guide"
     }
   },

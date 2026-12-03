@@ -228,6 +228,8 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       agentInputCoordinatorHolder: coordinator,
       pendingSchedulerAutoResumeRunBySession,
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      pendingRuntimeRebuildAutoResumes: new WeakMap(),
+      shouldPreserveRuntimeRebuildAutoResume: () => false,
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
       shouldPreservePreSendAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: (session: FakeSession) => shouldPreserveWaitingContinuationOnlyAutoResume({
@@ -817,6 +819,8 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
         agentInputCoordinatorHolder: coordinator,
         pendingSchedulerAutoResumeRunBySession,
         pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+        pendingRuntimeRebuildAutoResumes: new WeakMap(),
+        shouldPreserveRuntimeRebuildAutoResume: () => false,
         shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
         shouldPreservePreSendAutoResume: (session: FakeSession, reason: string) =>
           shouldPreservePreSendAutoResumeRebuild({

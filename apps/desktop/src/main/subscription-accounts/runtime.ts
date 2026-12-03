@@ -584,19 +584,30 @@ function persistCooling(state: OwnerRuntime): void {
   }
   void writeSubscriptionAccountCooling(cooling);
 }
-function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
-  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
-  let until = 0;
-  let modelLimited = false;
+function accountCoolingScopes(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const merged: Record<string, number> = {};
   for (const accountId of accountProfilePeers(state, provider, id)) {
     const key = keyOf(provider, accountId);
-    const scopes = currentCooling(state.quotaCooling.get(key), Date.now());
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
     if (Object.keys(scopes).length) state.quotaCooling.set(key, scopes);
     else state.quotaCooling.delete(key);
-    until = Math.max(until, scopes[''] ?? 0, scopes[scope] ?? 0);
-    if (scope && scopes[scope]) modelLimited = true;
+    for (const [scope, until] of Object.entries(scopes)) {
+      merged[scope] = Math.max(merged[scope] ?? 0, until);
+    }
   }
-  return until ? { until, modelLimited } : undefined;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
+  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
+  const scopes = accountCoolingScopes(state, provider, id);
+  if (!scopes) return undefined;
+  const until = Math.max(scopes[''] ?? 0, scopes[scope] ?? 0);
+  return until ? { until, modelLimited: Boolean(scope && scopes[scope]) } : undefined;
 }
 function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
   return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
@@ -1721,6 +1732,32 @@ export function isSubscriptionPoolAccountCooling(providerId: string, accountId: 
   if (!found || found.off) return false;
   if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
   return accountCooling(currentRuntime(), found.kind, accountId, model) !== undefined;
+}
+
+/** Synchronous read of active cooling scopes for a pooled subscription account (`''` = account-wide, else `claude:*` / `model:*`). */
+export function readSubscriptionPoolAccountCoolingScopes(
+  providerId: string,
+  accountId: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const found = poolFor(providerId);
+  if (!found || found.off) return undefined;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return undefined;
+  return accountCoolingScopes(currentRuntime(), found.kind, accountId, now);
+}
+
+/** Synchronous, side-effect-free read of an account's cached quota snapshot (cold-start fallback for Smart Routing). */
+export function readCachedSubscriptionPoolUsage(
+  providerId: string,
+  accountId: string,
+): SubscriptionAccountUsage | null {
+  const found = poolFor(providerId);
+  if (!found || found.off) return null;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return null;
+  if (disconnectedFor(found.pool, found.kind, accountId)) return null;
+  const cached = currentRuntime().cache.get(keyOf(found.kind, accountId));
+  if (!cached || !cached.auth.authenticated || cached.unavailable) return null;
+  return accountUsage(cached.usage).usage ?? null;
 }
 
 /** The account this task is bound to in a provider's pool (its saved `task:` binding), if any. */
@@ -2984,6 +3021,12 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? (() => {
+              const coolingScopes = accountCoolingScopes(state, provider, account.id);
+              return coolingScopes ? { coolingScopes } : {};
+            })()
+          : {}),
       };
     }),
   );

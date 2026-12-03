@@ -23,18 +23,7 @@ import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
-import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
-import {
-  markInboxDisposition,
-  observeInboxClear,
-  recordInboxKeyboard,
-  recordInboxPointer,
-  settleInboxDisposition,
-  subscribeInboxDispositions,
-  type InboxClearOrigin,
-  type InboxDisposition,
-} from './inboxClearCelebration';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
@@ -58,10 +47,6 @@ export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'>
   sessions: readonly Session[];
   now?: number;
   contentFiltered?: boolean;
-  /** True while the sidebar search overlay hides the inbox list. */
-  searchActive?: boolean;
-  /** Serialized scope (owner / selected machines / hide switches); changes reset clear tracking. */
-  celebrationScope?: string;
   priorityContext: MainListPriorityContext;
   /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
@@ -98,8 +83,6 @@ export function TaskInbox({
   sessions,
   now = Date.now(),
   contentFiltered,
-  searchActive = false,
-  celebrationScope,
   localUrgentSessionIds = EMPTY_KEYS,
   priorityContext,
   isTeammateTask,
@@ -144,14 +127,9 @@ export function TaskInbox({
     const input = actionInputs.current;
     const id = session.id;
     const key = sessionRowKey(session);
-    // Only the user's own Done / archive counts toward the clear celebration.
-    const isDisposition = action === 'complete' || action === 'archive' || action === 'archive-now';
-    const attempt = isDisposition ? markInboxDisposition(key) : null;
     if (action === 'complete') setCompleting(previous => new Set(previous).add(key));
-    let succeeded = false;
     try {
       const result = await input.onAction(id, action, session);
-      succeeded = result === 'handled' || result === 'marked-read';
       if (result === 'marked-read') {
         if (actionInputs.current.viewedId === input.viewedId) {
           setSettlement(previous => ({
@@ -163,7 +141,6 @@ export function TaskInbox({
       }
       return result;
     } finally {
-      if (attempt) settleInboxDisposition(key, attempt, succeeded);
       if (action === 'complete') {
         setCompleting(previous => {
           const next = new Set(previous);
@@ -213,9 +190,8 @@ export function TaskInbox({
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return { groups: result, workingByRow };
   }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
-  // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
-  // cancelled at the archive confirmation or blocked remotely must not celebrate.
-  const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const pendingCount = groups.get('inbox')!.length;
+  const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});
   useEffect(() => {
     publishInboxWorkingRows(workingRegistryOwnerRef.current, workingByRow);
@@ -224,55 +200,15 @@ export function TaskInbox({
     const owner = workingRegistryOwnerRef.current;
     return () => clearInboxWorkingRows(owner);
   }, []);
-  const celebrationEligible = !contentFiltered && !searchActive;
-  const effectiveCelebrationScope = JSON.stringify([celebrationScope ?? '', celebrationEligible]);
-  const lastCelebrationScope = useRef(effectiveCelebrationScope);
-  const lastPendingKeys = useRef(pendingKeys);
-  const departures = useRef(new Map<string, InboxDisposition | null>());
-  const pendingHeaderRef = useRef<HTMLButtonElement>(null);
-  const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
-  const [dispositionRevision, setDispositionRevision] = useState(0);
   const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
-  useEffect(() => {
-    // Input modality comes from the actual press/keystroke, including an archive confirmation dialog.
-    const onPointerDown = (event: PointerEvent) => recordInboxPointer(event.clientX, event.clientY);
-    const onKeyDown = () => recordInboxKeyboard();
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, []);
-  useEffect(() => {
-    return subscribeInboxDispositions(() => setDispositionRevision(value => value + 1));
-  }, []);
   useLayoutEffect(() => {
-    const scopeChanged = lastCelebrationScope.current !== effectiveCelebrationScope;
-    if (scopeChanged || !celebrationEligible) {
-      lastCelebrationScope.current = effectiveCelebrationScope;
-      lastPendingKeys.current = pendingKeys;
-      departures.current.clear();
-      if (scopeChanged) setCelebration(null);
-      return;
-    }
-    const previousKeys = lastPendingKeys.current;
-    if (pendingKeys.length > 0 && previousKeys.length === 0) {
+    if (pendingCount > 0 && lastPendingCount.current === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the write settles.
       setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    lastPendingKeys.current = pendingKeys;
-    const clear = observeInboxClear(departures.current, previousKeys, pendingKeys);
-    if (clear?.status !== 'success') return;
-    let origin = clear.origin;
-    if (!origin) {
-      const rect = pendingHeaderRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    }
-    setCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
-  }, [pendingKeys, celebrationEligible, effectiveCelebrationScope, dispositionRevision]);
+    lastPendingCount.current = pendingCount;
+  }, [pendingCount]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
@@ -348,7 +284,6 @@ export function TaskInbox({
         return (
           <section key={section} data-task-inbox-section={section}>
             <button
-              ref={section === 'inbox' ? pendingHeaderRef : undefined}
               type="button"
               aria-expanded={!closed}
               className={cn(
@@ -422,9 +357,6 @@ export function TaskInbox({
           </section>
         );
       })}
-      {celebration && (
-        <ConfettiBurst key={celebration.nonce} origin={celebration.origin} onDone={() => setCelebration(null)} />
-      )}
     </div>
   );
   return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;
