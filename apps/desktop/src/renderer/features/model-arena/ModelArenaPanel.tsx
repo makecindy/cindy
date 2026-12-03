@@ -55,13 +55,18 @@ export function ModelArenaPanel() {
 
   // 前台路线必须取自目录里真实存在的档位：DeepSeek V4.1 Flash 只提供 low/high/max，
   // 写死 medium 会让前台被判成“不可用”，把结果误导成“前台缺能力”。
+  // 前台取本机真实存在的路线：预设里同一个模型可能有别名 ID（deepseek-v4-flash /
+  // deepseek-v4.1-flash），写死一个 ID 会在别名环境下让前台被判成"不可用"。
   const frontDesk = useMemo<RouteTuple>(() => {
-    const entry = entries?.find((item) => item.engine === 'pi'
-      && item.provider === 'opencode-go'
-      && item.model === 'deepseek-v4.1-flash');
-    const efforts = entry?.efforts ?? [];
-    const effort = efforts.includes('high') ? 'high' : (efforts[0] ?? 'high');
-    return ['pi', 'opencode-go', 'deepseek-v4.1-flash', effort];
+    const list = entries ?? [];
+    const piOpenCode = list.filter((item) => item.engine === 'pi' && item.provider === 'opencode-go');
+    const entry = piOpenCode.find((item) => /deepseek-v4(\.1)?-flash/.test(item.model))
+      ?? piOpenCode[0]
+      ?? list[0];
+    const effort = entry?.efforts.includes('max')
+      ? 'max'
+      : entry?.efforts.includes('high') ? 'high' : (entry?.efforts[0] ?? 'high');
+    return [entry?.engine ?? 'pi', entry?.provider ?? 'opencode-go', entry?.model ?? 'deepseek-v4.1-flash', effort] as RouteTuple;
   }, [entries]);
 
   const leaderboard: Leaderboard | null = useMemo(

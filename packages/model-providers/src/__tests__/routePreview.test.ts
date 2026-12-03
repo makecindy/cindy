@@ -114,7 +114,18 @@ describe('榜与档位对齐', () => {
     expect(normalizeEffort(null)).toBeNull();
   });
 
-  it('没声明档位的模型不替任何带档位的行背书', () => {
+  it('榜上没写档位的行，本机任何可执行档位都算可用', () => {
+    // Hy4 / MiMo 这类行评的是模型本身，没有档位主张。
+    const board = buildLeaderboard(
+      [{ engine: 'pi', provider: 'opencode-go', model: 'hy4-preview', efforts: ['max'] }],
+      'code',
+      { onlyAvailable: true },
+    );
+    expect(board.rows.length).toBe(1);
+    expect(board.rows[0]?.routes).toEqual([{ engine: 'pi', provider: 'opencode-go', effort: 'max' }]);
+  });
+
+  it('目录里没声明档位的路线不替任何带档位的行背书', () => {
     const board = buildLeaderboard(
       [{ engine: 'claude-code', provider: 'anthropic', model: 'anthropic/claude-opus-5-5', efforts: [] }],
       'code',
