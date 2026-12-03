@@ -205,6 +205,23 @@ it('saves a proposed local program without stale HTTP credentials and validates 
   expect(api.create).toHaveBeenCalledWith({ id: 'custom_local', name: 'Local', transport: 'stdio', url: '', headers: {}, stdio }, '');
 });
 
+// Codex P1: the managed-cloud persistence adapter only sends name/url/transport (HTTP or
+// SSE). Offering stdio there built a config it could never save, so the option stays local.
+it('offers the local command form only when this computer owns the configuration', () => {
+  const { unmount } = render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole('radio', { name: 'stdio' })).toBeTruthy();
+  unmount();
+  render(
+    <McpServerDialog
+      persistence={{ create: vi.fn(), update: vi.fn(), credentialsNote: <p>Elsewhere</p> }}
+      onSaved={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole('radio', { name: 'stdio' })).toBeNull();
+  expect(screen.getByRole('radio', { name: 'http' })).toBeTruthy();
+});
+
 it('saves through a supplied persistence without touching this computer or its credentials', async () => {
   const persistence = { create: vi.fn(async () => {}), update: vi.fn(async () => {}) };
   const onSaved = vi.fn();

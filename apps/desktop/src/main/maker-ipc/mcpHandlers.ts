@@ -16,6 +16,7 @@ import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isCloudManagementInvocation } from '../host-settings/managementCalls.js';
 import type { CustomMcpListContext } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, type BotModelRoute } from '../../shared/botModelChain.js';
@@ -123,7 +124,12 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     // command's args/env, decrypted so the user can see their own configuration. It is
     // only for the app's own renderer — plugin frames and remote senders must not read
     // credentials that the store encrypted for Main.
-    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    // A managed cloud instance reads the same catalog through Main's own cloud-management
+    // adapter (host-settings/managementData.ts) instead of a renderer sender; that path
+    // never carries the renderer payload this check protects.
+    if (!isCloudManagementInvocation(event)) {
+      assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
     const parsed = context === undefined ? undefined : listContextSchema.safeParse(context);
     if (parsed && !parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid MCP catalog context');
     const input = parsed?.data;

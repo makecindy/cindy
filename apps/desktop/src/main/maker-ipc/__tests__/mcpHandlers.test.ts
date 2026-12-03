@@ -26,8 +26,13 @@ import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
 import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+import { isCloudManagementInvocation } from '../../host-settings/managementCalls.js';
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../host-settings/managementCalls.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../host-settings/managementCalls.js')>()),
+  isCloudManagementInvocation: vi.fn(() => false),
+}));
 
 // This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
 vi.mock('electron', async (importOriginal) => {
@@ -95,6 +100,7 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
 
 afterEach(() => {
   vi.mocked(assertTrustedAppRendererEvent).mockReset();
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
   resetCustomMcpRegistry();
   if (client) clearCurrentDbClient(client);
   raw?.close();
@@ -451,6 +457,22 @@ describe('MCP setup creation receipt', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'public-failure' })).rejects.toThrow('fake public refresh failure');
     expect(await listCustomMcpServers()).toHaveLength(3);
   });
+});
+
+// Codex P1: a managed cloud instance reads the same catalog through Main's own
+// cloud-management adapter (host-settings/managementData.ts), whose invocation is not a
+// renderer sender. Refusing it left Cloud Settings unable to load its MCP section at all.
+it('lets the cloud-management adapter read the catalog without a renderer sender', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).resolves.toMatchObject({ servers: [] });
+  // A bare event still is not a renderer: the payload stays closed to everything else.
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
 });
 
 // Codex P1: the list payload carries the local command's decrypted args/env (and HTTP

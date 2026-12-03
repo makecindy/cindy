@@ -84,8 +84,18 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   const { t } = useTranslation();
   const editing = !!initial;
 
+  // A remote persistence adapter only carries name/url/transport (the managed-cloud
+  // management protocol is HTTP/SSE), so offering stdio there would build a config it
+  // cannot save. Keep the local command form for local storage only.
+  const transports = persistence
+    ? MCP_TRANSPORTS.filter((tp) => tp !== 'stdio')
+    : MCP_TRANSPORTS;
+
   const [name, setName] = useState(initial?.name ?? proposal?.name ?? '');
-  const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? proposal?.transport ?? 'http');
+  const [transport, setTransport] = useState<McpTransport>(() => {
+    const wanted = initial?.transport ?? proposal?.transport ?? 'http';
+    return persistence && wanted === 'stdio' ? 'http' : wanted;
+  });
   const [url, setUrl] = useState(initial?.url ?? proposal?.url ?? '');
   const [localConfig, setLocalConfig] = useState(() => JSON.stringify(initial?.stdio ?? {
     command: proposal?.command ?? '', args: proposal?.args ?? [], env: {},
@@ -278,7 +288,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                   aria-label={t('settings.mcp.fields.transport')}
                   value={transport}
                   onValueChange={setTransport}
-                  options={MCP_TRANSPORTS.map((tp) => ({
+                  options={transports.map((tp) => ({
                     value: tp,
                     label: <span className="uppercase">{tp}</span>,
                   }))}
