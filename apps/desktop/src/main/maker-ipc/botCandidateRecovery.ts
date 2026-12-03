@@ -5,7 +5,12 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
-import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
+import {
+  isAcceptedTurnContinuationOnlyReason,
+  isAcpTransientEntityNotFoundError,
+  isRemoteAgentRouteLostReason,
+  type InterruptedTurnErrorSignals,
+} from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
@@ -74,6 +79,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   // A known input/control error must not be reclassified from this text alone.
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
+    || isAcpTransientEntityNotFoundError(signals)
     || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
 }
 
