@@ -1966,6 +1966,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
     access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
   }
+  let delegatedToDaemon = false;
+  let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
+  const decodeJwtExpMs = (token: string): number | undefined => {
+    const parts = token.split('.');
+    if (parts.length < 2) return undefined;
+    try {
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+      return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+        ? claims.exp * 1000
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let onDaemonSettingsSync: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null = null;
   const sync = () => {
     if (!current()) return;
     sshAccess?.settingsChanged();
@@ -1974,6 +1989,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     for (const id of value.revokedControllers) {
       dispatch.purgeRevokedController(id);
       if (appCallers.has(id)) releaseAppsInBackground([id]);
+    }
+    onDaemonSettingsSync?.({
+      remoteControlEnabled: value.remoteControlEnabled && deps.canRegister(),
+      remoteDesktopEnabled: value.remoteControlEnabled && value.remoteDesktopEnabled && deps.canRegister(),
+      revokedControllers: [...value.revokedControllers],
+    });
+    if (delegatedToDaemon) {
+      // Single-owner invariant: while the independent Remote Daemon owns this
+      // device's external Device Link connection, keep Host's embedded client stopped.
+      dispatch.dropAllControllers(client, 'shutdown');
+      client.stop();
+      return;
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off'); client.stop();
@@ -2067,12 +2094,66 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,
-      status: client.getStatus(), issue: deps.canRegister() ? issue : 'host-login-required',
-      ...(deps.canRegister() && issue === 'device-removed' && deps.officialDeviceLinkFetch
+      status: delegatedToDaemon
+        ? (daemonEdgeStatus?.connected ? 'online' : 'connecting')
+        : client.getStatus(),
+      issue: delegatedToDaemon
+        ? (deps.canRegister() ? (daemonEdgeStatus?.issue ?? null) : 'host-login-required')
+        : (deps.canRegister() ? issue : 'host-login-required'),
+      ...(deps.canRegister() && (delegatedToDaemon ? daemonEdgeStatus?.issue : issue) === 'device-removed' && deps.officialDeviceLinkFetch
         ? { hint: 'This Host was removed from the account. Run cindy-host remote rejoin to bring it back.' } : {}),
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
+    dispatchDaemonBusinessInvoke: (src: string, channel: string, args: unknown[]) =>
+      dispatch.dispatchDaemonBusinessInvoke(src, channel, args),
+    setDelegatedToDaemon(
+      delegated: boolean,
+      settingsSync?: ((patch: { remoteControlEnabled: boolean; remoteDesktopEnabled: boolean; revokedControllers: string[] }) => void) | null,
+    ) {
+      delegatedToDaemon = delegated;
+      onDaemonSettingsSync = delegated ? (settingsSync ?? null) : null;
+      dispatch.setRemoteDesktopDelegatedCheck(delegated ? () => true : null);
+      if (!delegated) daemonEdgeStatus = null;
+      sync();
+    },
+    setDaemonEdgeStatus(edge: { connected: boolean; issue: string | null }) {
+      daemonEdgeStatus = edge;
+    },
+    async buildRemoteDaemonEdgeConfig() {
+      if (!current() || !deps.canRegister()) return null;
+      const reportedName = normalizeAgentNetReportedName(deviceName());
+      const enrolled = await agentNet?.exportEnrolledIdentity().catch(() => null);
+      if (enrolled && current() && deps.canRegister()) {
+        const fallbackToken = await deps.getToken().catch(() => null);
+        return {
+          mode: 'agent-net' as const,
+          deviceName: reportedName,
+          relayUrl: enrolled.relayUrl,
+          certificate: enrolled.certificate,
+          rootPublicKey: enrolled.rootPublicKey,
+          signingPrivateKey: enrolled.signingPrivateKey,
+          transportPrivateKey: enrolled.transportPrivateKey,
+          ...(fallbackToken
+            ? {
+                fallbackWsUrl: deps.getWsUrl(),
+                fallbackAuthorizationScheme: 'Bearer' as const,
+                fallbackAccessToken: fallbackToken,
+                fallbackExpiresAt: decodeJwtExpMs(fallbackToken),
+              }
+            : {}),
+        };
+      }
+      const accessToken = await deps.getToken();
+      if (!accessToken || !current() || !deps.canRegister()) return null;
+      return {
+        mode: 'delegated-relay' as const,
+        deviceName: reportedName,
+        wsUrl: deps.getWsUrl(),
+        accessToken,
+        expiresAt: decodeJwtExpMs(accessToken),
+      };
+    },
     async setEnabled(enabled: boolean) {
       assertCurrent();
       // Turning remote control on writes the profile's device-link settings outside the service gate, so it

@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "@cindy/agent-net": "workspace:*",
+    "@cindy/agent-net-protocol": "workspace:*",
+    "@cindy/agent-net-relay": "workspace:*",
     "@cindy/device-link": "workspace:*",
     "@cindy/maker-shared": "workspace:*",
     "ws": "^8.18.0"

@@ -5573,6 +5573,11 @@ async function runInvoke(
   }
 }
 
+let remoteDesktopDelegatedCheck: (() => boolean) | null = null;
+function setRemoteDesktopDelegatedCheck(check: (() => boolean) | null): void {
+  remoteDesktopDelegatedCheck = check;
+}
+
 async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: unknown[]): Promise<unknown> {
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
@@ -6441,6 +6446,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (remoteDesktopDelegatedCheck?.() === true) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
+    }
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
@@ -7036,6 +7044,7 @@ configureStandbyGuestCleanup?.((controller, reapproved) => {
 });
 return {
   dispatchDaemonBusinessInvoke,
+  setRemoteDesktopDelegatedCheck,
   drainInboundExecutions,
   setHistoryToolNameReader,
   setRemoteWorkingDirGuard,

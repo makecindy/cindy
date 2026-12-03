@@ -21,6 +21,15 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 uuid = { version = "1", features = ["v4"] }
 webrtc = "0.17.1"
 
+[target.'cfg(windows)'.dependencies]
+jpeg-encoder = "0.6"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.release]
 lto = "thin"
 opt-level = 3

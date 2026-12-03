@@ -88,7 +88,19 @@ import {
   SSH_ACCESS_ANNOUNCE_CHANNEL,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
-import { syncSettingsToRemoteDaemon } from '../remote-daemon-bridge/index.desktop.js';
+import {
+  isRemoteDesktopDelegatedToDaemon,
+  notifyRemoteDaemonNetworkChanged,
+  revokeRemoteDaemonEdge,
+  syncEdgeConfigToRemoteDaemon,
+  syncSettingsToRemoteDaemon,
+} from '../remote-daemon-bridge/index.desktop.js';
+import type {
+  RemoteDaemonEdgeConfig,
+  RemoteDaemonEdgeState,
+} from '../../../../remote-daemon/src/protocol.js';
+import { readRelaySecrets } from './selfHostedRelayConfig.js';
+import { officialAgentNetBase, officialAgentNetSlot } from './agentNetOfficial.js';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
@@ -992,6 +1004,10 @@ function recoverFromRelayAuthFailure(crossAccount = false, freshRejection = true
 
 /** Only revive currently owned, officially authenticated connections rejected with 401. */
 function reconnectAfterAccessTokenRefresh(): void {
+  if (delegatedToDaemon) {
+    void syncDesktopEdgeConfigToDaemon();
+    return;
+  }
   // Read the live client synchronously: no captured client/owner may survive a
   // teardown, account transition or ownership demotion while refresh was pending.
   if (!client || linkTornDown || isAppSessionBoundaryPending() || !arbiter?.isOwner()) return;
@@ -1033,8 +1049,163 @@ export interface DeviceLinkServiceOptions {
 let stopNetworkWatch: (() => void) | null = null;
 /** Re-uploads this computer's phone share when the remote-control switch decides whether it counts. */
 let taskActivityShareChanged: (() => void) | null = null;
+let delegatedToDaemon = false;
+let daemonEdgeState: RemoteDaemonEdgeState | null = null;
+let onOnlineCallback: (() => void) | undefined;
+
+function decodeJwtExpiresAtMs(token: string): number | undefined {
+  const parts = token.split('.');
+  if (parts.length < 2) return undefined;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof claims.exp === 'number' && Number.isFinite(claims.exp) && claims.exp > 0
+      ? claims.exp * 1000
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Build revocable, remote-connection-only edge authorization for the independent
+ * Cindy Remote Daemon (Scheme B-精简):
+ *   1. Official or self-hosted Agent-Net V2: enrolled revocable device certificate
+ *      (Ed25519/X25519, expiresAt verified, no account refresh token).
+ *   2. Self-hosted V1 relay: revocable relay credential + frame-auth seed.
+ *   3. Legacy official V1 relay: short-lived access token kept in daemon memory ONLY.
+ * Never reads or exports `refreshToken`.
+ */
+export async function buildDesktopRemoteDaemonEdgeConfig(): Promise<RemoteDaemonEdgeConfig | null> {
+  if (!authManager.getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
+    return null;
+  }
+  const reportedName = normalizeAgentNetReportedName(deviceName(), 'Cindy');
+  const relay = activeSelfHostedRelay();
+  const now = Date.now();
+
+  if (isAgentNetActive()) {
+    if (relay) {
+      const secrets = readRelaySecrets(relay.relayId);
+      const enrolled = secrets?.agentNet;
+      if (enrolled && enrolled.certificate.expiresAt > now) {
+        return {
+          mode: 'agent-net',
+          deviceName: reportedName,
+          relayUrl: relay.baseUrl,
+          certificate: enrolled.certificate,
+          rootPublicKey: enrolled.rootPublicKey,
+          signingPrivateKey: enrolled.signingPrivateKey,
+          transportPrivateKey: enrolled.transportPrivateKey,
+          ...(relay.credential
+            ? {
+                fallbackWsUrl: wsUrl(),
+                fallbackAuthorizationScheme: 'CindyRelay',
+                fallbackAccessToken: relay.credential,
+              }
+            : {}),
+        };
+      }
+    } else {
+      const base = officialAgentNetBase();
+      if (base) {
+        const secrets = readRelaySecrets(officialAgentNetSlot(base));
+        const enrolled = secrets?.agentNet;
+        if (enrolled && enrolled.certificate.expiresAt > now) {
+          const fallbackToken = agentNetAllowsLegacy() ? authManager.getAccessToken() : null;
+          return {
+            mode: 'agent-net',
+            deviceName: reportedName,
+            relayUrl: base,
+            certificate: enrolled.certificate,
+            rootPublicKey: enrolled.rootPublicKey,
+            signingPrivateKey: enrolled.signingPrivateKey,
+            transportPrivateKey: enrolled.transportPrivateKey,
+            ...(agentNetAllowsLegacy() && fallbackToken
+              ? {
+                  fallbackWsUrl: officialWsUrl(),
+                  fallbackAuthorizationScheme: 'Bearer',
+                  fallbackAccessToken: fallbackToken,
+                  fallbackExpiresAt: decodeJwtExpiresAtMs(fallbackToken),
+                }
+              : {}),
+          };
+        }
+      }
+    }
+  }
+
+  if (relay && relay.credential) {
+    return {
+      mode: 'self-hosted-relay',
+      deviceName: reportedName,
+      relayId: relay.relayId,
+      baseUrl: relay.baseUrl,
+      wsUrl: wsUrl(),
+      deviceId: relay.deviceId,
+      ownerPublicKey: relay.ownerPublicKey,
+      credential: relay.credential,
+      ...(relay.signingSeed ? { signingSeed: relay.signingSeed } : {}),
+    };
+  }
+
+  const accessToken =
+    authManager.getAccessToken() ??
+    ((await authManager.refresh().catch(() => false)) ? authManager.getAccessToken() : null);
+  if (!accessToken) return null;
+  return {
+    mode: 'delegated-relay',
+    deviceName: reportedName,
+    wsUrl: officialWsUrl(),
+    accessToken,
+    expiresAt: decodeJwtExpiresAtMs(accessToken),
+  };
+}
+
+export async function syncDesktopEdgeConfigToDaemon(): Promise<void> {
+  if (!delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon()) return;
+  const config = await buildDesktopRemoteDaemonEdgeConfig();
+  if (!config || !delegatedToDaemon || !isRemoteDesktopDelegatedToDaemon()) return;
+  syncEdgeConfigToRemoteDaemon(config);
+}
+
+/**
+ * Hand off single-owner Device Link connection ownership between Desktop's
+ * embedded client and the independent Remote Daemon so at most one process
+ * registers this device identity with the relay / Agent-Net at any time.
+ */
+export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
+  if (delegatedToDaemon === delegated) return;
+  delegatedToDaemon = delegated;
+  if (delegated) {
+    // Release Desktop's embedded connection ownership before daemon takes over.
+    void stopArbitrationAndTeardown().finally(() => {
+      if (delegatedToDaemon && authManager.getAuthState().isAuthenticated) {
+        void syncDesktopEdgeConfigToDaemon();
+      }
+    });
+  } else {
+    daemonEdgeState = null;
+    if (client && arbiter && authManager.getAuthState().isAuthenticated) {
+      syncWithAuthState(true);
+    }
+  }
+}
+
+export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState): void {
+  const wasConnected = daemonEdgeState?.connected === true;
+  daemonEdgeState = edge;
+  if (!delegatedToDaemon) return;
+  broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
+    status: getDeviceLinkStatus(),
+    directDataDeviceIds: getDirectDataDeviceIds(),
+  });
+  if (edge.connected && !wasConnected) {
+    onOnlineCallback?.();
+  }
+}
 
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
+  onOnlineCallback = options.onOnline;
   installAgentNetMediaRouting();
   // 「保持电脑唤醒」按持久化偏好在启动时应用(与登录 / relay 无关,幂等)。
   const initialKeepAwake = readDeviceLinkSettings().keepAwake;
@@ -2147,6 +2318,20 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
 }
 
 function syncWithAuthState(isAuthenticated: boolean, realmChanged = false): void {
+  if (!isAuthenticated) {
+    void revokeRemoteDaemonEdge('logout');
+  } else if (delegatedToDaemon) {
+    if (realmChanged) {
+      void revokeRemoteDaemonEdge('account-switch').finally(() => {
+        if (delegatedToDaemon && authManager.getAuthState().isAuthenticated) {
+          void syncDesktopEdgeConfigToDaemon();
+        }
+      });
+    } else {
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || !arbiter) return;
   if (isAuthenticated) {
     if (realmChanged) {
@@ -2193,6 +2378,12 @@ function restartDeviceLinkForAuthRealmChange(): void {
  * 再按最新地址 / 凭证重新参与仲裁。不重连就会一直连着旧中转。
  */
 export function restartDeviceLinkForRelayChange(): void {
+  if (delegatedToDaemon) {
+    if (authManager.getAuthState().isAuthenticated) {
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || !arbiter) return;
   if (!authManager.getAuthState().isAuthenticated) return;
   const generation = ++authRealmReconnectGeneration;
@@ -2227,6 +2418,7 @@ function stopArbitrationAndTeardown(): Promise<void> {
  * 这里 await DELETE 真正落盘(带 1.5s 超时兜底,worker 卡死不阻塞登出)。
  */
 export async function releaseDeviceLinkOwnershipBeforeLogout(): Promise<void> {
+  await revokeRemoteDaemonEdge('logout');
   const released = stopArbitrationAndTeardown();
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
@@ -2347,6 +2539,10 @@ function cancelSubscriptionReplay(deviceId: string): void {
 }
 
 export function getDeviceLinkStatus(): DeviceLinkStatus {
+  if (delegatedToDaemon) {
+    if (!authManager.getAuthState().isAuthenticated) return 'stopped';
+    return daemonEdgeState?.connected ? 'online' : 'connecting';
+  }
   return client?.getStatus() ?? 'stopped';
 }
 
@@ -2451,6 +2647,13 @@ export function clearDeviceResponsiveness(deviceId: string): void {
  * client 不拉起,但持有权 / 登录双闸仍在前面,不绕过仲裁。
  */
 export function handleDeviceLinkSystemResume(): void {
+  if (delegatedToDaemon) {
+    if (authManager.getAuthState().isAuthenticated) {
+      notifyRemoteDaemonNetworkChanged();
+      void syncDesktopEdgeConfigToDaemon();
+    }
+    return;
+  }
   if (!client || linkTornDown) return;
   if (arbiter && !arbiter.isOwner()) return;
   if (!authManager.getAuthState().isAuthenticated) return;

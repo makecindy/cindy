@@ -86,6 +86,7 @@ vi.mock('../sharedTaskDispatch.js', async (original) => ({
 import {
   __testing,
   dispatchDaemonBusinessInvoke,
+  setRemoteDesktopDelegatedCheck,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -323,6 +324,41 @@ describe('daemon business dispatch', () => {
 
   it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
     await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
+
+  it('refuses duplicate Electron-local REMOTE_DESKTOP_CHANNEL invokes when delegated to independent daemon (#15119)', async () => {
+    const relay = new DispatchTestRelay(false);
+    const target = makeDispatchTestClient(relay, 'target-pc');
+    const controller = makeDispatchTestClient(relay, 'controller-phone');
+    const unwire = wireInboundDispatch(target);
+    setRemoteDesktopDelegatedCheck(() => true);
+    try {
+      target.start();
+      controller.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await controller.openLink('target-pc', {
+        controllerName: 'Phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+      const res = await controller.invoke('target-pc', {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'list-displays' }],
+      });
+      expect(res).toEqual({
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: 'DESKTOP_DELEGATED_TO_DAEMON',
+        },
+      });
+    } finally {
+      setRemoteDesktopDelegatedCheck(null);
+      target.stop();
+      controller.stop();
+      unwire();
+    }
   });
 
   it('installs and removes subscriptions only for a current push link (#15119)', async () => {

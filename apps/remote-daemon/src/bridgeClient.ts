@@ -7,6 +7,9 @@ import {
   type DaemonEndpointRecord,
   type DaemonStatusSnapshot,
   type DaemonToUpstreamMessage,
+  type RemoteDaemonEdgeConfig,
+  type RemoteDaemonEdgeRevokeReason,
+  type RemoteDaemonEdgeState,
   type RemoteDaemonSettings,
   type StageUpgradeRequest,
   type UpgradeStateSnapshot,
@@ -21,6 +24,7 @@ export interface RemoteDaemonBridgeClientOptions {
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
+  onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
   onDisconnected?: (reason: string) => void;
 }
 
@@ -72,6 +76,7 @@ export class RemoteDaemonBridgeClient {
   private daemonVersion: string | null = null;
   private activeRemoteDesktop: ActiveRemoteDesktopSummary | null = null;
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
+  private edgeState: RemoteDaemonEdgeState | null = null;
   private intentionalDisconnect = false;
 
   constructor(options: RemoteDaemonBridgeClientOptions) {
@@ -92,6 +97,10 @@ export class RemoteDaemonBridgeClient {
 
   get currentUpgradeState(): UpgradeStateSnapshot | null {
     return this.upgradeSnapshot;
+  }
+
+  get currentEdgeState(): RemoteDaemonEdgeState | null {
+    return this.edgeState;
   }
 
   async connect(): Promise<{
@@ -173,6 +182,11 @@ export class RemoteDaemonBridgeClient {
           this.options.onUpgradeStateChanged?.(msg.upgrade);
           return;
         }
+        if (msg.type === 'edge-state-changed') {
+          this.edgeState = msg.edge;
+          this.options.onEdgeStateChanged?.(msg.edge);
+          return;
+        }
         if (msg.type === 'invoke') {
           void this.handleInvoke(msg.id, msg.srcDeviceId, msg.channel, msg.args);
         }
@@ -227,6 +241,66 @@ export class RemoteDaemonBridgeClient {
 
   syncSettings(settings: Partial<RemoteDaemonSettings>): void {
     this.send({ type: 'settings-sync', settings });
+  }
+
+  /**
+   * Push revocable, remote-connection-only edge authorization to the daemon.
+   * Also supports synchronous HTTP confirmation via `configureEdge()`.
+   */
+  syncEdgeConfig(config: RemoteDaemonEdgeConfig): void {
+    this.send({ type: 'edge-config-sync', config });
+  }
+
+  async configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState> {
+    if (!this.endpoint) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+    const res = await fetch(`${this.endpoint.url}/api/edge/config`, {
+      method: 'POST',
+      headers: {
+        ...this.authHeaders(),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(config),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`REMOTE_DAEMON_EDGE_CONFIG_FAILED: ${res.status} ${text}`);
+    }
+    const payload = (await res.json()) as { edge: RemoteDaemonEdgeState };
+    this.edgeState = payload.edge;
+    return payload.edge;
+  }
+
+  revokeEdge(reason: RemoteDaemonEdgeRevokeReason): void {
+    this.send({ type: 'edge-revoke', reason });
+  }
+
+  async revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+    if (!this.endpoint) {
+      this.revokeEdge(reason);
+      return;
+    }
+    const res = await fetch(`${this.endpoint.url}/api/edge/revoke`, {
+      method: 'POST',
+      headers: {
+        ...this.authHeaders(),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) {
+      this.revokeEdge(reason);
+      return;
+    }
+    const payload = (await res.json()) as { edge?: RemoteDaemonEdgeState };
+    if (payload.edge) this.edgeState = payload.edge;
+  }
+
+  sendPush(targetDeviceId: string, channel: string, payload: unknown): void {
+    this.send({ type: 'push', targetDeviceId, channel, payload });
+  }
+
+  notifyNetworkChanged(): void {
+    this.send({ type: 'network-changed' });
   }
 
   /**

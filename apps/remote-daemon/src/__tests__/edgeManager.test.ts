@@ -1,0 +1,532 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：验证独立守护进程的 `RemoteDaemonEdgeManager` 与生产 CLI `start` 入口：
+ *   (1) 严格执行方案 B-精简：拒绝任何含 `refreshToken`/`accountRefreshToken` 的配置（`DAEMON_REFRESH_TOKEN_FORBIDDEN`）；
+ *       `delegated-relay` 仅存内存、永不落盘，支持在途无断连刷新短效 token，过期后拒绝重连；
+ *   (2) 支持可撤销设备凭据（`self-hosted-relay` 帧签名认证 + `agent-net` 真实 Ed25519/X25519 设备证书验签与过期拦截），
+ *       且在收到 `edge-revoke`（退出登录）或 relay `4410`（设备已移除）时立即停连、清存储并终止远桌会话；
+ *   (3) 生产入口 `dist/daemon.mjs start` 启动即自动挂载 `RemoteDaemonEdgeManager`，收到桥接配置后主动连上 relay，
+ *       且在上游退出升级期间持续本地响应远程桌面。
+ * - Bug／规则依据：PR #15119 review thread `PRRT_kwDOTgdRUs6_A6-F` & docs/dev-rules/credentials-and-local-storage.md。
+ * - 现有覆盖缺口：此前缺少 `RemoteDaemonEdgeManager` 与生产 CLI 入口拉起网络边缘的端到端回归测试。
+ * - 最小失败输入：传入含 `refreshToken` 的配置若未抛出，或 `4410`/`edge-revoke` 未停远桌与清凭据即违反安全边界。
+ * - tier：unit（本地 loopback 0 端口 WS relay + 内存凭据存储 + 真实生产 bundle 子进程，无固定 sleep，运行 < 3s）。
+ */
+import crypto from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
+import {
+  certificatePayload,
+  type DeviceCertificate,
+} from '@cindy/agent-net-protocol';
+import { publicBytes } from '@cindy/agent-net-relay';
+import {
+  PROTOCOL_VERSION,
+  REMOTE_DESKTOP_CHANNEL,
+  type Envelope,
+} from '@cindy/device-link';
+import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
+import { RemoteDaemonServer } from '../edge/daemonServer.js';
+import {
+  RemoteDaemonEdgeManager,
+  type RevocableEdgeCredentialStore,
+} from '../edge/edgeManager.js';
+import type { RemoteDaemonEdgeConfig } from '../protocol.js';
+import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
+
+interface TestRelay {
+  url: string;
+  httpBase: string;
+  connections: number;
+  authHeaders: string[];
+  nextFrame: (predicate: (env: Envelope) => boolean) => Promise<Envelope>;
+  send: (env: Envelope) => void;
+  closeActive: (code: number, reason: string) => void;
+  close: () => Promise<void>;
+}
+
+async function createTestRelay(): Promise<TestRelay> {
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  const addr = wss.address();
+  if (!addr || typeof addr === 'string') throw new Error('relay bind failed');
+
+  let activeSocket: WsSocket | null = null;
+  let connections = 0;
+  const authHeaders: string[] = [];
+  const receivedFrames: Envelope[] = [];
+  const waiters: Array<{
+    predicate: (env: Envelope) => boolean;
+    resolve: (env: Envelope) => void;
+  }> = [];
+
+  wss.on('connection', (sock, req) => {
+    connections += 1;
+    activeSocket = sock;
+    authHeaders.push(String(req.headers.authorization ?? ''));
+    sock.on('message', (raw) => {
+      const env = JSON.parse(raw.toString('utf8')) as Envelope;
+      if (env.kind === 'hello') {
+        sock.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'daemon-edge-1',
+              userId: 'user-dash',
+              serverTime: Date.now(),
+            },
+          } satisfies Envelope),
+        );
+      }
+      const idx = waiters.findIndex((w) => w.predicate(env));
+      if (idx >= 0) {
+        const [matched] = waiters.splice(idx, 1);
+        matched.resolve(env);
+      } else {
+        receivedFrames.push(env);
+      }
+    });
+  });
+
+  return {
+    url: `ws://127.0.0.1:${addr.port}`,
+    httpBase: `http://127.0.0.1:${addr.port}`,
+    get connections() {
+      return connections;
+    },
+    authHeaders,
+    nextFrame: (predicate) => {
+      const idx = receivedFrames.findIndex(predicate);
+      if (idx >= 0) {
+        const [found] = receivedFrames.splice(idx, 1);
+        return Promise.resolve(found);
+      }
+      return new Promise<Envelope>((resolve) => waiters.push({ predicate, resolve }));
+    },
+    send: (env) => {
+      if (!activeSocket) throw new Error('no active socket');
+      activeSocket.send(JSON.stringify(env));
+    },
+    closeActive: (code, reason) => {
+      activeSocket?.close(code, reason);
+    },
+    close: async () => {
+      activeSocket?.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    },
+  };
+}
+
+function createMemoryCredentialStore() {
+  let stored: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' | 'self-hosted-relay' }> | null =
+    null;
+  let writes = 0;
+  let clears = 0;
+  const store: RevocableEdgeCredentialStore = {
+    read: async () => stored,
+    write: async (cfg) => {
+      writes += 1;
+      stored = structuredClone(cfg);
+    },
+    clear: async () => {
+      clears += 1;
+      stored = null;
+    },
+  };
+  return {
+    store,
+    get stored() {
+      return stored;
+    },
+    get writes() {
+      return writes;
+    },
+    get clears() {
+      return clears;
+    },
+  };
+}
+
+function createSignedAgentNetConfig(options: {
+  relayUrl: string;
+  now?: number;
+  expiresInMs?: number;
+  tamperSignature?: boolean;
+}): Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }> {
+  const now = options.now ?? Date.now();
+  const rootKeys = crypto.generateKeyPairSync('ed25519');
+  const signingKeys = crypto.generateKeyPairSync('ed25519');
+  const transportKeys = crypto.generateKeyPairSync('x25519');
+  const unsigned: Omit<DeviceCertificate, 'signature'> = {
+    v: 2,
+    networkId: 'account:user-dash',
+    subject: 'user-dash',
+    deviceId: 'dev-daemon-cert-1',
+    signingKey: publicBytes(signingKeys.privateKey),
+    transportKey: publicBytes(transportKeys.privateKey),
+    role: 'owner',
+    issuedAt: now - 60_000,
+    expiresAt: now + (options.expiresInMs ?? 7 * 24 * 60 * 60 * 1000),
+    serial: 'cert-serial-1',
+  };
+  const signature = options.tamperSignature
+    ? Buffer.alloc(64, 7).toString('base64url')
+    : crypto
+        .sign(null, Buffer.from(certificatePayload(unsigned)), rootKeys.privateKey)
+        .toString('base64url');
+
+  return {
+    mode: 'agent-net',
+    deviceName: 'Dash-Mac-Studio',
+    relayUrl: options.relayUrl,
+    certificate: { ...unsigned, signature },
+    rootPublicKey: publicBytes(rootKeys.privateKey),
+    signingPrivateKey: signingKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    transportPrivateKey: transportKeys.privateKey
+      .export({ type: 'pkcs8', format: 'pem' })
+      .toString(),
+  };
+}
+
+async function waitForCondition(check: () => boolean, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startup', () => {
+  let tmpRoot = '';
+  let relay: TestRelay | null = null;
+  let daemon: RemoteDaemonServer | null = null;
+  let edgeManager: RemoteDaemonEdgeManager | null = null;
+  let bridge: RemoteDaemonBridgeClient | null = null;
+  let spawnedCli: ChildProcess | null = null;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-edge-mgr-'));
+  });
+
+  afterEach(async () => {
+    bridge?.disconnect();
+    bridge = null;
+    edgeManager?.dispose();
+    edgeManager = null;
+    if (daemon) {
+      await daemon.close();
+      daemon = null;
+    }
+    if (spawnedCli && spawnedCli.exitCode === null && spawnedCli.signalCode === null) {
+      spawnedCli.kill('SIGTERM');
+      await new Promise((resolve) => spawnedCli!.once('close', resolve));
+    }
+    spawnedCli = null;
+    if (relay) {
+      await relay.close();
+      relay = null;
+    }
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('rejects refreshToken, keeps delegated-relay memory-only with zero-drop token refresh, and revokes on logout or 4410', async () => {
+    relay = await createTestRelay();
+    const credStore = createMemoryCredentialStore();
+    const adapter: PlatformDesktopAdapter = {
+      platform: 'darwin',
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+    };
+
+    const daemonRoot = path.join(tmpRoot, 'daemon');
+    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    // 1. Refresh token must NEVER be accepted anywhere in edge config.
+    await expect(
+      edgeManager.applyConfig({
+        mode: 'delegated-relay',
+        deviceName: 'Mac',
+        wsUrl: relay.url,
+        accessToken: 'short-lived-jwt',
+        refreshToken: 'FORBIDDEN_REFRESH_TOKEN',
+      } as unknown as RemoteDaemonEdgeConfig),
+    ).rejects.toThrow('DAEMON_REFRESH_TOKEN_FORBIDDEN');
+
+    await expect(
+      edgeManager.applyConfig({
+        mode: 'delegated-relay',
+        deviceName: 'Mac',
+        wsUrl: relay.url,
+        accessToken: 'expired-jwt',
+        expiresAt: Date.now() - 10_000,
+      }),
+    ).rejects.toThrow('DELEGATED_TOKEN_EXPIRED');
+
+    // 2. Apply delegated-relay: connects to relay, NEVER writes to credentialStore.
+    const hello1 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Studio',
+      wsUrl: relay.url,
+      accessToken: 'short-jwt-v1',
+      expiresAt: Date.now() + 60_000,
+    });
+    await hello1;
+    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    expect(credStore.writes).toBe(0);
+    expect(credStore.stored).toBeNull();
+    expect(relay.connections).toBe(1);
+    expect(relay.authHeaders[0]).toBe('Bearer short-jwt-v1');
+
+    // Start an active remote desktop session over relay.
+    const rdStartPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'rd-1');
+    relay.send({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'rd-1',
+      src: 'viewer-iphone',
+      dst: 'daemon-edge-1',
+      payload: { channel: REMOTE_DESKTOP_CHANNEL, args: [{ op: 'start', displayId: '1', control: true }] },
+    });
+    const rdStart = (await rdStartPromise).payload as { ok: boolean; result: { lease: string } };
+    expect(rdStart.ok).toBe(true);
+    expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
+
+    // 3. Refresh short-lived access token in-place: MUST NOT tear down active connection or session!
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Studio',
+      wsUrl: relay.url,
+      accessToken: 'short-jwt-v2',
+      expiresAt: Date.now() + 120_000,
+    });
+    expect(relay.connections).toBe(1);
+    expect(daemon.remoteDesktop.hasActiveSession()).toBe(true);
+    expect(credStore.writes).toBe(0);
+
+    // 4. Settings sync revoking active controller immediately stops remote desktop and closes inbound link.
+    const linkCloseRevoked = relay.nextFrame(
+      (e) => e.kind === 'link-close' && e.dst === 'viewer-iphone',
+    );
+    relay.send({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-v',
+      src: 'viewer-iphone',
+      dst: 'daemon-edge-1',
+      payload: {
+        controllerName: 'iPhone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      },
+    });
+    await relay.nextFrame((e) => e.kind === 'link-accept' && e.dst === 'viewer-iphone');
+    await daemon.updateSettings({ revokedControllers: ['viewer-iphone'] });
+    const closed = await linkCloseRevoked;
+    expect((closed.payload as { reason?: string }).reason).toBe('revoked');
+    expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
+
+    // 5. Explicit logout revocation stops edge immediately and clears credentialStore.
+    await edgeManager.revoke('logout');
+    expect(daemon.getStatus().deviceLinkConnected).toBe(false);
+    expect(edgeManager.authMode).toBeNull();
+    expect(credStore.clears).toBeGreaterThanOrEqual(1);
+
+    // 6. Relay close 4410 (device-removed) auto-revokes edge, stops remote desktop, and clears store!
+    await daemon.updateSettings({ revokedControllers: [] });
+    const hello2 = relay.nextFrame((e) => e.kind === 'hello');
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Mac-Studio',
+      wsUrl: relay.url,
+      accessToken: 'short-jwt-v3',
+      expiresAt: Date.now() + 60_000,
+    });
+    await hello2;
+    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    const rd2 = await daemon.routeInboundInvoke('viewer-iphone', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', control: true },
+    ]);
+    expect((rd2 as { lease: string }).lease).toBeTruthy();
+    const clearsBefore4410 = credStore.clears;
+
+    relay.closeActive(4410, 'device-removed');
+    await waitForCondition(() => edgeManager!.authMode === null);
+    expect(edgeManager.issue).toBe('device-removed');
+    expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
+    expect(credStore.clears).toBeGreaterThan(clearsBefore4410);
+  });
+
+  it('persists only revocable self-hosted / agent-net credentials, rejects tampered/expired certs, and restores from store', async () => {
+    relay = await createTestRelay();
+    const credStore = createMemoryCredentialStore();
+    const adapter: PlatformDesktopAdapter = {
+      platform: 'linux',
+      listDisplays: async () => [{ id: 'x11:screen0', name: 'screen0', width: 1280, height: 720 }],
+      canControl: async () => true,
+    };
+    const daemonRoot = path.join(tmpRoot, 'daemon-revocable');
+    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    // 1. Self-hosted relay config persists into OS credentialStore and connects with CindyRelay scheme.
+    const selfHostedHello = relay.nextFrame((e) => e.kind === 'hello');
+    const seed = crypto.randomBytes(32).toString('base64');
+    await edgeManager.applyConfig({
+      mode: 'self-hosted-relay',
+      deviceName: 'Ubuntu-Box',
+      relayId: 'relay-1',
+      baseUrl: relay.httpBase,
+      wsUrl: relay.url,
+      deviceId: 'daemon-edge-1',
+      ownerPublicKey: '',
+      credential: 'self-hosted-device-cred-1',
+      signingSeed: seed,
+    });
+    await selfHostedHello;
+    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    expect(relay.authHeaders.at(-1)).toBe('CindyRelay self-hosted-device-cred-1');
+    expect(credStore.stored?.mode).toBe('self-hosted-relay');
+
+    // Restart edgeManager from store without Desktop online.
+    edgeManager.dispose();
+    edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
+    daemon.attachEdgeManager(edgeManager);
+    const restoredHello = relay.nextFrame((e) => e.kind === 'hello');
+    const startedFromStore = await edgeManager.startFromEnvOrStore();
+    expect(startedFromStore).toBe(true);
+    await restoredHello;
+    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+
+    // 2. Tampered or expired Agent-Net DeviceCertificate must fail closed.
+    const tampered = createSignedAgentNetConfig({ relayUrl: relay.httpBase, tamperSignature: true });
+    await expect(edgeManager.applyConfig(tampered)).rejects.toThrow('AGENT_NET_IDENTITY_INVALID');
+
+    const expired = createSignedAgentNetConfig({ relayUrl: relay.httpBase, expiresInMs: -5_000 });
+    await expect(edgeManager.applyConfig(expired)).rejects.toThrow('AGENT_NET_CERTIFICATE_EXPIRED');
+
+    // 3. Valid Agent-Net DeviceCertificate passes cryptographic verification and persists without fallback token.
+    const validCert = createSignedAgentNetConfig({ relayUrl: relay.httpBase });
+    await edgeManager.applyConfig({
+      ...validCert,
+      fallbackWsUrl: relay.url,
+      fallbackAccessToken: 'memory-only-fallback-token',
+    });
+    expect(edgeManager.authMode).toBe('agent-net');
+    expect(credStore.stored?.mode).toBe('agent-net');
+    expect(
+      (credStore.stored as Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>)
+        .fallbackAccessToken,
+    ).toBeUndefined();
+
+    // Revoking clears stored Agent-Net device certificate.
+    await edgeManager.revoke('logout');
+    expect(credStore.stored).toBeNull();
+  });
+
+  it('starts RemoteDaemonEdgeManager from the production CLI bundle and keeps remote desktop alive after bridge disconnects', async () => {
+    relay = await createTestRelay();
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const bundlePath = path.resolve(here, '../../dist/daemon.mjs');
+    const daemonRoot = path.join(tmpRoot, 'cli-daemon-root');
+
+    spawnedCli = spawn(
+      process.execPath,
+      [bundlePath, 'start', '--root', daemonRoot, '--synthetic', '--version', '0.9.9'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    const startedLine = await new Promise<string>((resolve, reject) => {
+      const rl = readline.createInterface({ input: spawnedCli!.stdout! });
+      const timer = setTimeout(() => reject(new Error('CLI daemon did not emit started event')), 8_000);
+      rl.once('line', (line) => {
+        clearTimeout(timer);
+        rl.close();
+        resolve(line);
+      });
+      spawnedCli!.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`CLI daemon exited early with code ${code}`));
+      });
+    });
+    const startedEvent = JSON.parse(startedLine) as { event: string };
+    expect(startedEvent.event).toBe('started');
+
+    // Attach bridge client, push delegated-relay config over bridge, verify CLI daemon connects to relay!
+    const edgeStates: string[] = [];
+    bridge = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      onInvoke: async (_src, channel) => ({ bridged: true, channel }),
+      onEdgeStateChanged: (state) => {
+        edgeStates.push(`${state.mode}:${state.connected}`);
+      },
+    });
+    await bridge.connect();
+
+    const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
+    bridge.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'CLI-Daemon',
+      wsUrl: relay.url,
+      accessToken: 'cli-short-jwt',
+      expiresAt: Date.now() + 60_000,
+    });
+    await helloPromise;
+    await waitForCondition(() => bridge!.currentEdgeState?.connected === true);
+    expect(edgeStates).toContain('delegated-relay:true');
+
+    // Start remote desktop over relay, disconnect bridge (simulating Desktop upgrade), verify heartbeat succeeds!
+    const startResPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-1');
+    relay.send({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'cli-rd-1',
+      src: 'viewer-cli',
+      dst: 'daemon-edge-1',
+      payload: {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'start', displayId: 'synthetic-1', control: true }],
+      },
+    });
+    const startPayload = (await startResPromise).payload as { ok: boolean; result: { lease: string } };
+    expect(startPayload.ok).toBe(true);
+
+    bridge.prepareForAppUpgrade('2.1.0');
+    await new Promise((r) => setTimeout(r, 30));
+    bridge.disconnect();
+    bridge = null;
+
+    const hbPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-hb');
+    relay.send({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'cli-rd-hb',
+      src: 'viewer-cli',
+      dst: 'daemon-edge-1',
+      payload: {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'heartbeat', lease: startPayload.result.lease }],
+      },
+    });
+    const hbPayload = (await hbPromise).payload as { ok: boolean; result: { controlling: boolean } };
+    expect(hbPayload.ok).toBe(true);
+    expect(hbPayload.result.controlling).toBe(true);
+  });
+});

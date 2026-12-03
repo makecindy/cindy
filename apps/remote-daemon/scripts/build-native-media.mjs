@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = path.resolve(root, '../..');
+const desktopNativeDir = path.join(repoRoot, 'apps', 'desktop', 'native', 'remote-desktop');
 const nativeMediaDir = path.join(root, 'native-media');
 const outNativeDir = path.join(root, 'dist', 'native');
 fs.mkdirSync(outNativeDir, { recursive: true });
@@ -12,6 +14,8 @@ fs.mkdirSync(outNativeDir, { recursive: true });
 const cargoEnv = {
   ...process.env,
   PATH: `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${process.env.PATH || ''}`,
+  // Avoid MSVC link.exe LNK1000 / linker-plugin-lto crashes under thin LTO on Windows x64.
+  ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
 };
 
 execFileSync('cargo', ['build', '--release'], {
@@ -61,6 +65,67 @@ if (process.platform === 'darwin') {
     { stdio: 'inherit' },
   );
   fs.chmodSync(macDest, 0o755);
+}
+
+if (process.platform === 'win32') {
+  const winInputDir = path.join(desktopNativeDir, 'windows-input');
+  const winInputManifest = path.join(winInputDir, 'Cargo.toml');
+  if (fs.existsSync(winInputManifest)) {
+    const winInputTarget = path.join(nativeMediaDir, 'target', 'windows-input');
+    const cargoConfig = path.join(desktopNativeDir, '.cargo', 'config.toml');
+    const cargoArgs = [
+      'build',
+      '--release',
+      '--locked',
+      ...(fs.existsSync(cargoConfig) ? ['--config', cargoConfig] : []),
+      '--manifest-path',
+      winInputManifest,
+      '--target-dir',
+      winInputTarget,
+    ];
+    execFileSync('cargo', cargoArgs, {
+      cwd: winInputDir,
+      env: cargoEnv,
+      stdio: 'inherit',
+    });
+    const winInputBuilt = path.join(winInputTarget, 'release', 'cindy-windows-desktop-input.exe');
+    fs.copyFileSync(winInputBuilt, path.join(outNativeDir, 'cindy-windows-desktop-input.exe'));
+  }
+}
+
+if (process.platform === 'linux') {
+  const linuxBuildDir = path.join(nativeMediaDir, 'target', 'linux-helpers');
+  const captureBuildScript = path.join(desktopNativeDir, 'linux-capture', 'build.mjs');
+  if (fs.existsSync(captureBuildScript)) {
+    const captureStage = path.join(linuxBuildDir, 'capture');
+    execFileSync(process.execPath, [captureBuildScript, captureStage], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    });
+    for (const name of ['cindy-linux-desktop-capture', 'cindy-linux-gnome-capture']) {
+      const builtBin = path.join(captureStage, name);
+      if (fs.existsSync(builtBin)) {
+        const stagedBin = path.join(outNativeDir, name);
+        fs.copyFileSync(builtBin, stagedBin);
+        fs.chmodSync(stagedBin, 0o755);
+      }
+    }
+  }
+
+  const inputBuildScript = path.join(desktopNativeDir, 'linux-input', 'build.mjs');
+  if (fs.existsSync(inputBuildScript)) {
+    const inputStage = path.join(linuxBuildDir, 'input');
+    execFileSync(process.execPath, [inputBuildScript, inputStage], {
+      cwd: repoRoot,
+      stdio: 'inherit',
+    });
+    const builtInput = path.join(inputStage, 'cindy-linux-desktop-input');
+    if (fs.existsSync(builtInput)) {
+      const stagedInput = path.join(outNativeDir, 'cindy-linux-desktop-input');
+      fs.copyFileSync(builtInput, stagedInput);
+      fs.chmodSync(stagedInput, 0o755);
+    }
+  }
 }
 
 console.log(`[remote-daemon] native binaries staged to ${outNativeDir}`);

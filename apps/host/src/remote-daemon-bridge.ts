@@ -2,9 +2,19 @@ import { RemoteDaemonBridgeClient } from '../../remote-daemon/src/bridgeClient.j
 import { resolveRemoteDaemonRoot } from '../../remote-daemon/src/paths.js';
 import type {
   ActiveRemoteDesktopSummary,
+  RemoteDaemonEdgeConfig,
+  RemoteDaemonEdgeRevokeReason,
+  RemoteDaemonEdgeState,
   RemoteDaemonSettings,
   UpgradeStateSnapshot,
 } from '../../remote-daemon/src/protocol.js';
+
+export function isHostRemoteDaemonOptIn(): boolean {
+  return (
+    process.env.CINDY_REMOTE_DAEMON_MODE === '1' ||
+    Boolean(process.env.CINDY_REMOTE_DAEMON_ROOT?.trim())
+  );
+}
 
 export interface HostRemoteDaemonBridgeOptions {
   rootDir?: string;
@@ -12,22 +22,35 @@ export interface HostRemoteDaemonBridgeOptions {
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
+  onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
+  onDisconnected?: (reason: string) => void;
+}
+
+export interface AttachedHostRemoteDaemonBridge {
+  client: RemoteDaemonBridgeClient;
+  daemonVersion: string;
+  syncSettings(patch: Partial<RemoteDaemonSettings>): void;
+  syncEdgeConfig(config: RemoteDaemonEdgeConfig): void;
+  configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState>;
+  revokeEdge(reason: RemoteDaemonEdgeRevokeReason): void;
+  revokeEdgeAndWait(reason: RemoteDaemonEdgeRevokeReason): Promise<void>;
+  sendPush(targetDeviceId: string, channel: string, payload: unknown): void;
+  notifyNetworkChanged(): void;
+  prepareForHostUpgrade(targetVersion: string): void;
+  dispose(): void;
 }
 
 /**
  * Attaches `cindy-host` as the upstream runtime behind an independent Cindy Remote Daemon.
  * Enables cloud desktops and Host-mode machines to serve native WebRTC remote desktop
  * through the independent daemon while keeping `cindy-host` free to upgrade independently.
+ *
+ * Security boundary (Scheme B-精简): only revocable device-scoped authorization or
+ * short-lived memory-only access tokens are synced to the daemon; never refreshToken.
  */
 export async function attachHostToRemoteDaemon(
   options: HostRemoteDaemonBridgeOptions,
-): Promise<{
-  client: RemoteDaemonBridgeClient;
-  daemonVersion: string;
-  syncSettings(patch: Partial<RemoteDaemonSettings>): void;
-  prepareForHostUpgrade(targetVersion: string): void;
-  dispose(): void;
-} | null> {
+): Promise<AttachedHostRemoteDaemonBridge | null> {
   const rootDir = resolveRemoteDaemonRoot({
     overrideRoot: options.rootDir ?? process.env.CINDY_REMOTE_DAEMON_ROOT,
   });
@@ -38,6 +61,8 @@ export async function attachHostToRemoteDaemon(
     onInvoke: options.onInvoke,
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
+    onEdgeStateChanged: options.onEdgeStateChanged,
+    onDisconnected: options.onDisconnected,
   });
   try {
     const info = await client.connect();
@@ -45,6 +70,13 @@ export async function attachHostToRemoteDaemon(
       client,
       daemonVersion: info.daemonVersion,
       syncSettings: (patch) => client.syncSettings(patch),
+      syncEdgeConfig: (config) => client.syncEdgeConfig(config),
+      configureEdge: (config) => client.configureEdge(config),
+      revokeEdge: (reason) => client.revokeEdge(reason),
+      revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
+      sendPush: (targetDeviceId, channel, payload) =>
+        client.sendPush(targetDeviceId, channel, payload),
+      notifyNetworkChanged: () => client.notifyNetworkChanged(),
       prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
       dispose: () => client.disconnect(),
     };

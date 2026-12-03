@@ -1,3 +1,5 @@
+import type { DeviceCertificate } from '@cindy/agent-net-protocol';
+
 /**
  * Local bridge protocol between the independent Cindy Remote Daemon
  * and attached Cindy runtimes (Cindy Desktop Electron or cindy-host).
@@ -61,6 +63,68 @@ export interface ActiveRemoteDesktopSummary {
 
 export type DeviceLinkTransportMode = 'agent-net' | 'relay-ws' | 'disconnected';
 
+export type RemoteDaemonEdgeRevokeReason =
+  | 'logout'
+  | 'account-switch'
+  | 'device-removed'
+  | 'disabled'
+  | 'user';
+
+/**
+ * Revocable, remote-connection-only edge authorization passed from an attached
+ * Cindy runtime (Desktop or Host) to the independent Remote Daemon.
+ *
+ * Security boundary (Scheme B-精简):
+ * - NEVER contains account refresh tokens (`refreshToken` / `accountRefreshToken`).
+ * - `agent-net` & `self-hosted-relay`: revocable device-scoped credentials (device
+ *   certificate or self-hosted relay credential) that survive Cindy restarts and can
+ *   be revoked per-device (`DEVICE_REVOKED` / 4410 / logout).
+ * - `delegated-relay`: legacy official V1 relay compatibility using a short-lived
+ *   access token kept STRICTLY IN MEMORY ONLY (never persisted to disk).
+ */
+export type RemoteDaemonEdgeConfig =
+  | {
+      mode: 'agent-net';
+      deviceName: string;
+      relayUrl: string;
+      certificate: DeviceCertificate;
+      rootPublicKey: string;
+      signingPrivateKey: string;
+      transportPrivateKey: string;
+      /** Optional fallback relay WS URL when Agent-Net is unreachable. */
+      fallbackWsUrl?: string;
+      fallbackAuthorizationScheme?: 'Bearer' | 'CindyRelay';
+      /** Memory-only short-lived fallback token; never persisted to disk. */
+      fallbackAccessToken?: string;
+      fallbackExpiresAt?: number;
+    }
+  | {
+      mode: 'self-hosted-relay';
+      deviceName: string;
+      relayId: string;
+      baseUrl: string;
+      wsUrl: string;
+      deviceId: string;
+      ownerPublicKey: string;
+      credential: string;
+      signingSeed?: string;
+    }
+  | {
+      mode: 'delegated-relay';
+      deviceName: string;
+      wsUrl: string;
+      accessToken: string;
+      expiresAt?: number;
+    };
+
+export interface RemoteDaemonEdgeState {
+  connected: boolean;
+  transport: DeviceLinkTransportMode;
+  selfDeviceId: string | null;
+  mode: RemoteDaemonEdgeConfig['mode'] | null;
+  issue: string | null;
+}
+
 export interface DaemonStatusSnapshot {
   protocolVersion: number;
   supportedProtocolVersions: readonly number[];
@@ -70,6 +134,8 @@ export interface DaemonStatusSnapshot {
   uptimeMs: number;
   deviceLinkConnected: boolean;
   deviceLinkTransport: DeviceLinkTransportMode;
+  edgeAuthMode: RemoteDaemonEdgeConfig['mode'] | null;
+  edgeIssue: string | null;
   selfDeviceId: string | null;
   activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
   upstream: {
@@ -123,6 +189,17 @@ export type UpstreamToDaemonMessage =
       settings: Partial<RemoteDaemonSettings>;
     }
   | {
+      type: 'edge-config-sync';
+      config: RemoteDaemonEdgeConfig;
+    }
+  | {
+      type: 'edge-revoke';
+      reason: RemoteDaemonEdgeRevokeReason;
+    }
+  | {
+      type: 'network-changed';
+    }
+  | {
       type: 'prepare-app-upgrade';
       targetAppVersion: string;
     }
@@ -155,6 +232,10 @@ export type DaemonToUpstreamMessage =
   | {
       type: 'upgrade-state-changed';
       upgrade: UpgradeStateSnapshot;
+    }
+  | {
+      type: 'edge-state-changed';
+      edge: RemoteDaemonEdgeState;
     }
   | {
       type: 'pong';

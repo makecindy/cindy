@@ -64,6 +64,7 @@ struct ActiveSession {
     gathering_complete: Arc<AtomicBool>,
     viewer_hidden: Arc<AtomicBool>,
     background: Arc<AtomicBool>,
+    keyframe_needed: Arc<AtomicBool>,
     settings: Arc<Mutex<VideoSettings>>,
     latest_cursor: Arc<Mutex<Option<Value>>>,
     h264_stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -223,6 +224,7 @@ impl MediaHost {
         let stopped = Arc::new(AtomicBool::new(false));
         let viewer_hidden = Arc::new(AtomicBool::new(false));
         let bg_flag = Arc::new(AtomicBool::new(background));
+        let keyframe_needed = Arc::new(AtomicBool::new(true));
         let local_candidates = Arc::new(Mutex::new(Vec::<IceCandidateWire>::new()));
         let seen_remote_candidates = Arc::new(Mutex::new(HashSet::<String>::new()));
         let gathering_complete = Arc::new(AtomicBool::new(false));
@@ -242,6 +244,7 @@ impl MediaHost {
         {
             let encoder_ref = Arc::clone(&encoder);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
+            let keyframe_ref = Arc::clone(&keyframe_needed);
             let stopped_ref = Arc::clone(&stopped);
             let events_tx = self.events_tx.clone();
             let lease_ref = lease.clone();
@@ -258,6 +261,7 @@ impl MediaHost {
                                 }
                             }
                             if needs_idr {
+                                keyframe_ref.store(true, Ordering::SeqCst);
                                 encoder_ref.lock().await.request_keyframe();
                                 send_h264_child_cmd(&h264_stdin_ref, b'k').await;
                                 let _ = events_tx.send(HostEvent::KeyframeNeeded {
@@ -834,6 +838,132 @@ impl MediaHost {
                         }
                     }));
                 }
+                VideoSourceConfig::WindowsDisplay {
+                    x,
+                    y,
+                    width,
+                    height,
+                    scale_factor,
+                    fps,
+                    max_edge,
+                    cursor_overlay: source_cursor_overlay,
+                } => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let track_ref = Arc::clone(&video_track);
+                        let enc_ref = Arc::clone(&encoder);
+                        let stopped_ref = Arc::clone(&stopped);
+                        let hidden_ref = Arc::clone(&viewer_hidden);
+                        let bg_ref = Arc::clone(&bg_flag);
+                        let kf_ref = Arc::clone(&keyframe_needed);
+                        let cursor_ref = Arc::clone(&latest_cursor);
+                        let events_tx = self.events_tx.clone();
+                        let lease_ref = lease.clone();
+                        let effective_cursor_overlay = source_cursor_overlay || cursor_overlay;
+                        let target_fps = fps.clamp(5, 60);
+                        tasks.lock().await.push(tokio::spawn(async move {
+                            let capturer = match crate::windows_capture::WindowsScreenCapturer::new(
+                                x,
+                                y,
+                                width,
+                                height,
+                                scale_factor,
+                                max_edge as i32,
+                                effective_cursor_overlay,
+                            ) {
+                                Ok(c) => Arc::new(Mutex::new(c)),
+                                Err(_) => {
+                                    if !stopped_ref.swap(true, Ordering::SeqCst) {
+                                        let _ = events_tx.send(HostEvent::Stopped {
+                                            lease: lease_ref,
+                                            reason: "windows-capture-init-failed".to_string(),
+                                        });
+                                    }
+                                    return;
+                                }
+                            };
+                            let mut last_hash: Option<u64> = None;
+                            let mut consecutive_errors: u32 = 0;
+                            while !stopped_ref.load(Ordering::SeqCst) {
+                                let is_bg = bg_ref.load(Ordering::SeqCst);
+                                let step_fps = if is_bg { target_fps.min(15) } else { target_fps };
+                                let frame_dur = Duration::from_millis((1000 / u64::from(step_fps)).max(16));
+                                if hidden_ref.load(Ordering::SeqCst) {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                    continue;
+                                }
+                                let cap_clone = Arc::clone(&capturer);
+                                let capture_res = tokio::task::spawn_blocking(move || {
+                                    cap_clone.blocking_lock().capture()
+                                })
+                                .await;
+                                match capture_res {
+                                    Ok(Ok(frame)) => {
+                                        consecutive_errors = 0;
+                                        if let Some(c) = frame.cursor {
+                                            *cursor_ref.lock().await = Some(c);
+                                        }
+                                        let force_kf = kf_ref.swap(false, Ordering::SeqCst);
+                                        let (rgb, hash) =
+                                            crate::windows_capture::bgra_to_rgb24_and_hash(&frame.bgra);
+                                        if !force_kf && last_hash == Some(hash) {
+                                            tokio::time::sleep(frame_dur).await;
+                                            continue;
+                                        }
+                                        last_hash = Some(hash);
+                                        let enc_clone = Arc::clone(&enc_ref);
+                                        let w = frame.width as usize;
+                                        let h = frame.height as usize;
+                                        let encoded = tokio::task::spawn_blocking(move || {
+                                            let mut enc = enc_clone.blocking_lock();
+                                            if force_kf {
+                                                enc.request_keyframe();
+                                            }
+                                            enc.encode_rgb(&rgb, w, h)
+                                        })
+                                        .await
+                                        .ok()
+                                        .and_then(|r| r.ok());
+                                        if let Some(nal) = encoded {
+                                            if !nal.is_empty() {
+                                                let _ = track_ref
+                                                    .write_sample(&Sample {
+                                                        data: Bytes::from(nal),
+                                                        duration: frame_dur,
+                                                        ..Default::default()
+                                                    })
+                                                    .await;
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        consecutive_errors = consecutive_errors.saturating_add(1);
+                                        if consecutive_errors >= 10 {
+                                            if !stopped_ref.swap(true, Ordering::SeqCst) {
+                                                let _ = events_tx.send(HostEvent::Stopped {
+                                                    lease: lease_ref,
+                                                    reason: "windows-capture-failed".to_string(),
+                                                });
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                tokio::time::sleep(frame_dur).await;
+                            }
+                        }));
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let _ = (x, y, width, height, scale_factor, fps, max_edge, source_cursor_overlay);
+                        if !stopped.swap(true, Ordering::SeqCst) {
+                            let _ = self.events_tx.send(HostEvent::Stopped {
+                                lease: lease.clone(),
+                                reason: "windows-capture-unsupported".to_string(),
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -848,6 +978,7 @@ impl MediaHost {
             gathering_complete,
             viewer_hidden,
             background: bg_flag,
+            keyframe_needed,
             settings: shared_settings,
             latest_cursor,
             h264_stdin,
@@ -1017,6 +1148,7 @@ impl MediaHost {
         } else {
             // Resume upstream capture AND force an immediate IDR keyframe for instant paint.
             send_h264_child_cmd(&session.h264_stdin, b'r').await;
+            session.keyframe_needed.store(true, Ordering::SeqCst);
             session.encoder.lock().await.request_keyframe();
             let _ = self.events_tx.send(HostEvent::KeyframeNeeded {
                 lease: lease.to_string(),

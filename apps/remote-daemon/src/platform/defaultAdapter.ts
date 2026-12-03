@@ -11,13 +11,35 @@ import type {
   RemoteDesktopLease,
   RemoteDesktopVideoSettings,
 } from '@cindy/device-link';
-import type { NativeVideoSource } from '../media/nativeMediaClient.js';
+import {
+  resolveDefaultNativeMediaBinary,
+  type NativeVideoSource,
+} from '../media/nativeMediaClient.js';
 import { resolveBundledNativePath } from '../paths.js';
 import type {
+  ExternalVideoSink,
   PlatformDesktopAdapter,
   ResolveVideoSourceContext,
 } from '../remoteDesktopService.js';
+import {
+  buildLinuxCaptureSpawnSpec,
+  buildLinuxInputCheckArgs,
+  buildLinuxInputServeArgs,
+  computeHyprlandInputPoint,
+  detectLinuxSessionKind,
+  LinuxCaptureSession,
+  probeLinuxDisplays,
+  resolveLinuxCaptureBinary,
+  resolveLinuxGnomeCaptureBinary,
+  type LinuxNativeDisplay,
+} from './linuxPlatform.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
+import {
+  buildWindowsVideoSource,
+  probeWindowsDisplays,
+  readWindowsSnapshot,
+  type WindowsNativeDisplay,
+} from './windowsPlatform.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,9 +61,10 @@ export function resolveMacOsH264CaptureBinary(): string | null {
 }
 
 /**
- * Resolve optional native Windows (`windows-host`) or Linux (`linux-capture`) capture binary
- * staged alongside the independent daemon so PR #15068's static-frame & cursor-cache protocol
- * can be reused directly without Electron.
+ * Resolve the platform's native desktop capture executable (zero Electron):
+ * - macOS: `cindy-macos-h264-capture`
+ * - Windows: `cindy-windows-desktop-host.exe` (optional SYSTEM broker) or `cindy-remote-media.exe`
+ * - Linux: `cindy-linux-gnome-capture` (GNOME Wayland) or `cindy-linux-desktop-capture` (X11 / Hyprland)
  */
 export function resolveNativePlatformCaptureBinary(
   platform: NodeJS.Platform = process.platform,
@@ -52,27 +75,21 @@ export function resolveNativePlatformCaptureBinary(
     const envPath = process.env.CINDY_WINDOWS_HOST_BIN?.trim();
     if (envPath && fs.existsSync(envPath)) return envPath;
     const bundledPath = resolveBundledNativePath('cindy-windows-desktop-host.exe');
-    if (bundledPath) return fs.existsSync(bundledPath) ? bundledPath : null;
+    if (bundledPath && fs.existsSync(bundledPath)) return bundledPath;
     for (const candidate of [
       path.resolve(here, '../../dist/native/cindy-windows-desktop-host.exe'),
       path.resolve(here, '../native/cindy-windows-desktop-host.exe'),
     ]) {
       if (fs.existsSync(candidate)) return candidate;
     }
-    return null;
+    const mediaBin = resolveDefaultNativeMediaBinary();
+    return mediaBin && fs.existsSync(mediaBin) ? mediaBin : null;
   }
   if (platform === 'linux') {
-    const envPath = process.env.CINDY_LINUX_CAPTURE_BIN?.trim();
-    if (envPath && fs.existsSync(envPath)) return envPath;
-    const bundledPath = resolveBundledNativePath('cindy-linux-desktop-capture');
-    if (bundledPath) return fs.existsSync(bundledPath) ? bundledPath : null;
-    for (const candidate of [
-      path.resolve(here, '../../dist/native/cindy-linux-desktop-capture'),
-      path.resolve(here, '../native/cindy-linux-desktop-capture'),
-    ]) {
-      if (fs.existsSync(candidate)) return candidate;
+    if (detectLinuxSessionKind() === 'gnome-wayland') {
+      return resolveLinuxGnomeCaptureBinary() ?? resolveLinuxCaptureBinary();
     }
-    return null;
+    return resolveLinuxCaptureBinary();
   }
   return null;
 }
@@ -161,16 +178,32 @@ export function buildMacOsH264CaptureArgs(
   return args;
 }
 
-/**
- * Default OS platform adapter for Cindy Remote Daemon (zero Electron imports).
- */
-export function createDefaultPlatformAdapter(options: {
+export interface DefaultPlatformAdapterOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
   synthetic?: boolean;
   iceServers?: DesktopIceServer[];
   onInput?: (events: DesktopInput[]) => void;
   inputBinaryPath?: string;
-} = {}): PlatformDesktopAdapter {
-  const platform = process.platform;
+  mediaBinaryPath?: string;
+  linuxCaptureBinaryPath?: string;
+  linuxGnomeCaptureBinaryPath?: string;
+  /** Optional display probe override for deterministic cross-platform tests. */
+  probeDisplaysOverride?: () => Promise<
+    Array<NativeInputDisplayBounds | WindowsNativeDisplay | LinuxNativeDisplay>
+  >;
+}
+
+/**
+ * Default OS platform adapter for Cindy Remote Daemon (zero Electron imports).
+ * Supports real native screen capture, display bounds, cursor overlays, and input
+ * injection across macOS, Windows, and Linux (X11 / GNOME Wayland / Hyprland).
+ */
+export function createDefaultPlatformAdapter(
+  options: DefaultPlatformAdapterOptions = {},
+): PlatformDesktopAdapter {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
   if (options.synthetic) {
     return {
       platform,
@@ -197,13 +230,61 @@ export function createDefaultPlatformAdapter(options: {
     };
   }
 
-  const resolveDisplays = async (): Promise<NativeInputDisplayBounds[]> => {
-    return platform === 'darwin' ? probeMacDisplays() : [];
+  const mediaBinaryPath = options.mediaBinaryPath ?? resolveDefaultNativeMediaBinary();
+  let lastLinuxDisplays: LinuxNativeDisplay[] = [];
+  let lastWindowsDisplays: WindowsNativeDisplay[] = [];
+
+  const resolveDisplays = async (): Promise<
+    Array<NativeInputDisplayBounds | WindowsNativeDisplay | LinuxNativeDisplay>
+  > => {
+    if (options.probeDisplaysOverride) {
+      const list = await options.probeDisplaysOverride();
+      if (platform === 'linux') lastLinuxDisplays = list as LinuxNativeDisplay[];
+      if (platform === 'win32') lastWindowsDisplays = list as WindowsNativeDisplay[];
+      return list;
+    }
+    if (platform === 'darwin') return probeMacDisplays();
+    if (platform === 'win32') {
+      lastWindowsDisplays = await probeWindowsDisplays(mediaBinaryPath);
+      return lastWindowsDisplays;
+    }
+    if (platform === 'linux') {
+      lastLinuxDisplays = await probeLinuxDisplays(env);
+      return lastLinuxDisplays;
+    }
+    return [];
   };
+
+  const linuxCapture =
+    platform === 'linux'
+      ? new LinuxCaptureSession({
+          env,
+          captureBinaryPath: options.linuxCaptureBinaryPath,
+          gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+        })
+      : null;
 
   const nativeInput = new NativeInputBridge({
     platform,
+    env,
     binaryPath: options.inputBinaryPath,
+    coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
+    ...(platform === 'linux'
+      ? {
+          resolveCheckArgs: () => buildLinuxInputCheckArgs(detectLinuxSessionKind(env)),
+          resolveServeArgs: (display) => {
+            const linuxDisplay = display as LinuxNativeDisplay;
+            return linuxDisplay.sessionKind ? buildLinuxInputServeArgs(linuxDisplay) : null;
+          },
+          mapNormalizedPoint: (display, x, y) => {
+            const linuxDisplay = display as LinuxNativeDisplay;
+            if (linuxDisplay.sessionKind === 'hyprland') {
+              return computeHyprlandInputPoint(lastLinuxDisplays, display.id, x, y);
+            }
+            return { x, y };
+          },
+        }
+      : {}),
     resolveDisplay: async (displayId) => {
       const displays = await resolveDisplays();
       return displays.find((display) => display.id === displayId) ?? null;
@@ -213,10 +294,36 @@ export function createDefaultPlatformAdapter(options: {
   return {
     platform,
     async listDisplays() {
-      return (await resolveDisplays()).map(({ id, name, width, height }) => ({ id, name, width, height }));
+      return (await resolveDisplays()).map(({ id, name, width, height }) => ({
+        id,
+        name,
+        width,
+        height,
+      }));
     },
     async canControl() {
-      return platform === 'darwin' && nativeInput.canControl();
+      return nativeInput.canControl();
+    },
+    async readFrame(displayId, cursorOverlay = false) {
+      if (platform === 'win32') {
+        const displays =
+          lastWindowsDisplays.length > 0
+            ? lastWindowsDisplays
+            : ((await resolveDisplays()) as WindowsNativeDisplay[]);
+        const display = displays.find((d) => d.id === displayId);
+        if (!display) return null;
+        return readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
+      }
+      if (platform === 'linux' && linuxCapture) {
+        const displays =
+          lastLinuxDisplays.length > 0
+            ? lastLinuxDisplays
+            : ((await resolveDisplays()) as LinuxNativeDisplay[]);
+        const display = displays.find((d) => d.id === displayId);
+        if (!display) return null;
+        return linuxCapture.readFrame(display, cursorOverlay);
+      }
+      return null;
     },
     async startInput(displayId) {
       if (nativeInput.getBinaryPath()) {
@@ -239,7 +346,7 @@ export function createDefaultPlatformAdapter(options: {
     async releaseInput() {
       await nativeInput.release();
     },
-    ...(nativeInput.getBinaryPath()
+    ...(nativeInput.getBinaryPath() && platform !== 'linux'
       ? {
           lockScreen: (isCurrent, signal) => nativeInput.lockScreen(isCurrent, signal),
         }
@@ -249,16 +356,78 @@ export function createDefaultPlatformAdapter(options: {
       settings?: RemoteDesktopVideoSettings,
       context?: ResolveVideoSourceContext,
     ): Promise<NativeVideoSource> {
-      const macH264 = resolveMacOsH264CaptureBinary();
-      if (platform === 'darwin' && macH264 && /^\d+$/.test(lease.display.id)) {
-        return {
-          kind: 'h264-command',
-          executable: macH264,
-          args: buildMacOsH264CaptureArgs(lease.display.id, settings, context),
-        };
+      if (platform === 'darwin') {
+        const macH264 = resolveMacOsH264CaptureBinary();
+        if (macH264 && /^\d+$/.test(lease.display.id)) {
+          return {
+            kind: 'h264-command',
+            executable: macH264,
+            args: buildMacOsH264CaptureArgs(lease.display.id, settings, context),
+          };
+        }
+        throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
       }
+
+      if (platform === 'win32') {
+        const displays = (await resolveDisplays()) as WindowsNativeDisplay[];
+        const target = displays.find((d) => d.id === lease.display.id);
+        if (!target || !mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) {
+          throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        }
+        return buildWindowsVideoSource(target, settings, context);
+      }
+
+      if (platform === 'linux' && linuxCapture) {
+        const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
+        const target = displays.find((d) => d.id === lease.display.id);
+        if (!target) {
+          throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        }
+        const spec = buildLinuxCaptureSpawnSpec(target, {
+          cursorOverlay: context?.cursorOverlay === true,
+          captureBinaryPath: options.linuxCaptureBinaryPath,
+          gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+        });
+        if (!spec) {
+          throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        }
+        return { kind: 'external' };
+      }
+
       throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
     },
+    ...(platform === 'linux' && linuxCapture
+      ? {
+          async startVideoPump(
+            lease: RemoteDesktopLease,
+            sink: ExternalVideoSink,
+            settings?: RemoteDesktopVideoSettings,
+            context?: ResolveVideoSourceContext,
+          ) {
+            const displays =
+              lastLinuxDisplays.length > 0
+                ? lastLinuxDisplays
+                : ((await resolveDisplays()) as LinuxNativeDisplay[]);
+            const target = displays.find((d) => d.id === lease.display.id);
+            if (!target) {
+              throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+            }
+            linuxCapture.startPump(lease.lease, target, sink, settings, context);
+          },
+          setVideoPumpHidden(lease: string, hidden: boolean) {
+            linuxCapture.setHidden(lease, hidden);
+          },
+          setVideoPumpBackground(lease: string, background: boolean) {
+            linuxCapture.setBackground(lease, background);
+          },
+          requestKeyframe(lease: string) {
+            linuxCapture.requestKeyframe(lease);
+          },
+          stopVideoPump(lease?: string) {
+            linuxCapture.stop(lease);
+          },
+        }
+      : {}),
     ...(options.iceServers ? { loadIceServers: async () => options.iceServers! } : {}),
   };
 }

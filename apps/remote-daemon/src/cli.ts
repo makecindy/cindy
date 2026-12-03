@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveRemoteDaemonRoot, buildRemoteDaemonPaths } from './paths.js';
 import { REMOTE_DAEMON_VERSION, type DaemonEndpointRecord } from './protocol.js';
 import { RemoteDaemonServer } from './edge/daemonServer.js';
+import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
@@ -88,10 +89,17 @@ export async function runCli(argv: string[]): Promise<number> {
         }, 25).unref();
       },
     });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
 
     const endpoint = await daemon.start({ requireMedia: !synthetic }).catch(async (error) => {
       await daemon.close().catch(() => {});
       throw error;
+    });
+    await edgeManager.startFromEnvOrStore().catch((error) => {
+      process.stderr.write(
+        `[cindy-remote-daemon] initial edge startup skipped: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
     });
     process.stdout.write(`${JSON.stringify({ event: 'started', endpoint })}\n`);
 

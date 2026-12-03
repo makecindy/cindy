@@ -14,10 +14,14 @@ import {
   type DaemonStatusSnapshot,
   type DaemonToUpstreamMessage,
   type DeviceLinkTransportMode,
+  type RemoteDaemonEdgeConfig,
+  type RemoteDaemonEdgeRevokeReason,
+  type RemoteDaemonEdgeState,
   type RemoteDaemonSettings,
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
+import type { RemoteDaemonEdgeManager } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import {
@@ -62,11 +66,11 @@ interface PendingUpstreamInvoke {
 const DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS = 30_000;
 
 class HttpBodyError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -156,6 +160,9 @@ export class RemoteDaemonServer {
   private upstreamDetachedAt: number | null = null;
   private deviceLinkConnected = false;
   private deviceLinkTransport: DeviceLinkTransportMode = 'disconnected';
+  private edgeAuthMode: RemoteDaemonEdgeConfig['mode'] | null = null;
+  private edgeIssue: string | null = null;
+  private edgeManager: RemoteDaemonEdgeManager | null = null;
   private selfDeviceId: string | null = null;
   private activeMediaTransfers = 0;
   private inFlightCriticalOps = 0;
@@ -228,14 +235,50 @@ export class RemoteDaemonServer {
     return this.endpoint;
   }
 
+  attachEdgeManager(manager: RemoteDaemonEdgeManager): void {
+    this.edgeManager = manager;
+  }
+
+  getEdgeState(): RemoteDaemonEdgeState {
+    return {
+      connected: this.deviceLinkConnected,
+      transport: this.deviceLinkTransport,
+      selfDeviceId: this.selfDeviceId,
+      mode: this.edgeAuthMode,
+      issue: this.edgeIssue,
+    };
+  }
+
+  private emitEdgeState(): void {
+    this.sendToUpstream({ type: 'edge-state-changed', edge: this.getEdgeState() });
+  }
+
   setDeviceLinkState(
     connected: boolean,
     selfDeviceId: string | null = this.selfDeviceId,
     transport: DeviceLinkTransportMode = connected ? 'relay-ws' : 'disconnected',
   ): void {
+    const nextTransport = connected ? transport : 'disconnected';
+    const changed =
+      this.deviceLinkConnected !== connected ||
+      this.selfDeviceId !== selfDeviceId ||
+      this.deviceLinkTransport !== nextTransport;
     this.deviceLinkConnected = connected;
     this.selfDeviceId = selfDeviceId;
-    this.deviceLinkTransport = connected ? transport : 'disconnected';
+    this.deviceLinkTransport = nextTransport;
+    if (changed) this.emitEdgeState();
+  }
+
+  setEdgeAuthMode(mode: RemoteDaemonEdgeConfig['mode'] | null): void {
+    if (this.edgeAuthMode === mode) return;
+    this.edgeAuthMode = mode;
+    this.emitEdgeState();
+  }
+
+  setEdgeIssue(issue: string | null): void {
+    if (this.edgeIssue === issue) return;
+    this.edgeIssue = issue;
+    this.emitEdgeState();
   }
 
   setActiveMediaTransfers(count: number): void {
@@ -264,6 +307,7 @@ export class RemoteDaemonServer {
     }
     this.remoteDesktop.controller.tick();
     const updated = this.getSettings();
+    this.edgeManager?.handleSettingsChanged(updated);
     this.onSettingsChanged?.(updated);
     return updated;
   }
@@ -278,6 +322,8 @@ export class RemoteDaemonServer {
       uptimeMs: Math.max(0, this.now() - this.startedAt),
       deviceLinkConnected: this.deviceLinkConnected,
       deviceLinkTransport: this.deviceLinkTransport,
+      edgeAuthMode: this.edgeAuthMode,
+      edgeIssue: this.edgeIssue,
       selfDeviceId: this.selfDeviceId,
       activeRemoteDesktop: this.remoteDesktop.getActiveSummary(),
       upstream: {
@@ -561,6 +607,40 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/edge/config') {
+        if (!this.edgeManager) {
+          sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
+          return;
+        }
+        const body = (await readJsonBody(req)) as unknown as RemoteDaemonEdgeConfig;
+        try {
+          await this.edgeManager.applyConfig(body);
+          sendJson(200, { ok: true, edge: this.getEdgeState() });
+        } catch (err) {
+          sendJson(400, { error: err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG' });
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/edge/revoke') {
+        if (!this.edgeManager) {
+          sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
+          return;
+        }
+        const body = (await readJsonBody(req)) as { reason?: unknown };
+        const reason =
+          body.reason === 'logout' ||
+          body.reason === 'account-switch' ||
+          body.reason === 'device-removed' ||
+          body.reason === 'disabled' ||
+          body.reason === 'user'
+            ? (body.reason as RemoteDaemonEdgeRevokeReason)
+            : 'user';
+        await this.edgeManager.revoke(reason);
+        sendJson(200, { ok: true, edge: this.getEdgeState() });
+        return;
+      }
+
       sendJson(404, { error: 'NOT_FOUND' });
     } catch (err) {
       if (err instanceof HttpBodyError) {
@@ -636,6 +716,7 @@ export class RemoteDaemonServer {
           activeRemoteDesktop: this.remoteDesktop.getActiveSummary(),
           upgrade: this.upgradeController.getSnapshot(),
         });
+        this.emitEdgeState();
         return;
       }
 
@@ -653,6 +734,29 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (msg.type === 'edge-config-sync') {
+        if (this.edgeManager) {
+          void this.edgeManager.applyConfig(msg.config).catch((err) => {
+            this.setEdgeIssue(err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG');
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'edge-revoke') {
+        if (this.edgeManager) {
+          void this.edgeManager.revoke(msg.reason);
+        } else {
+          this.remoteDesktop.stop(undefined, undefined, 'host-stop');
+        }
+        return;
+      }
+
+      if (msg.type === 'network-changed') {
+        this.edgeManager?.notifyNetworkChanged();
+        return;
+      }
+
       if (msg.type === 'prepare-app-upgrade') {
         // Cindy Desktop / cindy-host is about to quit and replace itself.
         // Mark upstream upgrading so business RPCs return transient CINDY_APP_UPGRADING
@@ -662,7 +766,11 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'push') {
-        this.onPushToRemote?.(msg.targetDeviceId, msg.channel, msg.payload);
+        if (this.onPushToRemote) {
+          this.onPushToRemote(msg.targetDeviceId, msg.channel, msg.payload);
+        } else {
+          this.edgeManager?.sendPush(msg.targetDeviceId, msg.channel, msg.payload);
+        }
         return;
       }
 
@@ -694,6 +802,7 @@ export class RemoteDaemonServer {
   }
 
   async close(): Promise<void> {
+    this.edgeManager?.dispose();
     this.upgradeController.dispose();
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');

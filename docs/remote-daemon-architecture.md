@@ -11,11 +11,14 @@
 
 ## 当前验收边界
 
-目前可验证的是独立媒体进程、已建立的 WebRTC 会话在测试上游重启时不断流，以及守护进程的空闲升级和回滚。这些测试不等于从已安装的 Cindy 连接真实设备并完成升级。
+已完成独立守护进程的**生产网络边缘接管（方案 B-精简）**与 **macOS / Windows / Linux 三端真实采集、光标叠加与原生输入映射**，以下为已落盘实现与剩余正式发版边界：
 
-- **生产连接**：守护进程的 CLI 尚未启动 Device Link 边缘入口；Desktop 附着本地桥不等于移交了设备连接，Host 的桥接也未接入启动流程。验收时同一设备注册只能有一个连接所有者，并验证真实升级后的重连、退出账号和撤销控制；不能仅凭桥接就绪或假中转通过就标记完成。
-- **真实桌面**：Windows／Linux 尚未把采集帧送进独立媒体引擎。三端验收须在真实会话中验证画面、键鼠、会话结束后的资源释放，以及主程序升级时画面和键鼠仍可用。守护进程自身的升级须等到该会话结束并经过完整的静默宽限期。
-- **正式发行**：生产自动解锁不能仅借用原生助手的开发路径。须验证正式签名产物、系统录屏和输入授权以及原生凭据调用方校验，不提前放宽受信任调用方或持久化长期凭据。
+- **生产连接与单所有者接管（方案 B-精简）**：守护进程生产 CLI `start` 已挂载 `RemoteDaemonEdgeManager`（`apps/remote-daemon/src/edge/edgeManager.ts`），绝不接收或存储账号 `refreshToken`；Agent-Net V2（Ed25519/X25519 `DeviceCertificate`）与自建中转（`CindyRelay` + 帧签名）使用可撤销设备凭据独立运行，旧官方 V1 中转通过仅存内存的短效访问令牌支持在途无断连刷新。Desktop 与 `cindy-host` 启用独立模式时自动停止各自内嵌的 Device Link 连接与 Electron 本地远桌处理，确保同一设备注册只有一个连接所有者；退出账号、关闭远控或收到中转 `4410`（设备已移除）时立即停连、停远桌并清凭据。
+- **三端真实桌面采集与输入**：
+  - **macOS**：`cindy-macos-h264-capture`（ScreenCaptureKit + VideoToolbox 硬件 H.264、静止帧跳编、独立光标缓存、解锁延迟）+ `cindy-macos-desktop-input`（逻辑屏幕点坐标）。
+  - **Windows**：`cindy-remote-media.exe` 内置 PerMonitorV2 `EnumDisplayMonitors` 物理显示器边界探测（支持负原点多屏）、GDI 实时抓帧 + 静止帧哈希跳过 + 光标合成 PNG 缓存 + OpenH264 WebRTC 推流与 `--snapshot` 快照，配合 `cindy-windows-desktop-input.exe`（物理虚拟屏坐标）。
+  - **Linux**：支持 X11（`xrandr` 多屏/无头 Xvfb 回退 + `cindy-linux-desktop-capture`）、GNOME Wayland（`cindy-linux-gnome-capture` PipeWire）与 Hyprland（`hyprctl` 旋转/缩放逻辑坐标 + `cindy-linux-desktop-capture`），通过外部帧泵送接入 `cindy-remote-media`（静止帧去重、独立光标更新、`viewerHidden` 暂停/恢复关键帧），配合 `cindy-linux-desktop-input` 归一化 `[0, 1]` 坐标。
+- **剩余正式发行边界**：生产自动解锁（`DesktopNativeCaller.swift` 白名单放开）仍严格等待守护进程成为正式签名封闭可执行体（如 Node SEA / 签名内嵌运行时并完成 macOS 公证）后随正式发版流程启用，不提前放宽受信任调用方或持久化长期账号凭据。
 
 ## 目标架构拓扑
 
@@ -32,7 +35,7 @@
 │  • cindy-remote-media (Rust)：原生 WebRTC + H.264 + DC     │
 │  • 平台原生采集/输入/隐私屏适配                              │
 │    - macOS: ScreenCaptureKit + VideoToolbox H.264 + Swift  │
-│    - Windows: DXGI SYSTEM broker + windows-input           │
+│    - Windows: PerMonitorV2 GDI capture (in media) + input  │
 │    - Linux: X11/Wayland/GNOME capture + linux-input        │
 │    - 通用软编保底: OpenH264（无 GPU 云桌面/Xvfb 可用）      │
 │  • RemoteDaemonUpgradeController：空闲延迟升级与自动回滚    │
@@ -125,7 +128,9 @@ remote-daemon/
    - **解锁缓冲与 `code=5` 有限重试**：支持 `--post-unlock-delay-ms 750`（刚完成自动解锁后由 `RemoteDesktopService` 自动注入），以及 `SCShareableContent` 4 次退避重试 + `SCStream` 最多 3 次重建退避。
    - **独立光标缓存与推送**：启用 `--cursor-overlay` 时使用 `CindyCursorImageCache` 缓存光标 PNG + 热点与 CSS shape，仅在变化时以 stdout 二进制帧 `kFlagCursorJson (0x02)` 推送给 `cindy-remote-media` 更新 `latest_cursor`。
    - **`viewer-hidden` 上游暂停**：`peer.rs` 在隐藏时向子进程 stdin 发送 `'p'` 暂停抓帧与光标轮询，回前台发送 `'r'` 恢复并立即强制产出 SPS/PPS + IDR 关键帧；RTCP PLI/FIR 同时转发 `'k'`。
-4. **Windows / Linux 对齐 `#15068` 静止帧与光标复用**
-   - `defaultAdapter.ts` 提供 `resolveNativePlatformCaptureBinary` 与 `StaticFrameCache`，供后续对接 `windows-host`（Windows）与 `linux-capture`（Linux）的静态画面和光标复用。独立模式尚无这两端的画面来源，不通告占位显示器，也不接受无法供帧的 WebRTC 请求；原有 Desktop 路径不变。
+4. **Windows / Linux 对齐 `#15068` 静止帧、光标复用与原生输入**
+   - Windows 由 `cindy-remote-media.exe` 内置 `windows_capture.rs` 直接完成 PerMonitorV2 物理显示器枚举（`--list-displays`）、实时 GDI 抓帧与 FNV-1a 静止帧检测、光标 PNG 缓存与独立光标推送、以及 `--snapshot` 单帧回退；`defaultAdapter.ts` 通过 `windowsPlatform.ts` 与 `NativeInputBridge`（物理虚拟屏坐标）对接 `cindy-windows-desktop-input.exe`。
+   - Linux 由 `linuxPlatform.ts` 识别 X11 / GNOME Wayland / Hyprland 会话、解析真实多屏边界（含 Xvfb `Screen 0` 与 Hyprland 旋转/缩放），通过 `LinuxCaptureSession` 驱动 `cindy-linux-desktop-capture` / `cindy-linux-gnome-capture` 向 `cindy-remote-media` 推送视频帧（SHA-256 静止帧跳过 + 独立光标更新 + `viewerHidden` 暂停/恢复关键帧），并由 `NativeInputBridge` 按 `--x11`/`--gnome`/Hyprland 契约发送归一化 `[0, 1]` 坐标。
+   - 缺少原生二进制或显示器边界无效时严格 fail-closed（`DESKTOP_VIDEO_UNAVAILABLE` / `DESKTOP_INPUT_UNAVAILABLE`），不通告占位显示器。
 5. **零空闲 1 秒常驻轮询（对齐 `#15021`）**
    - `RemoteDesktopService` 仅在存在活跃远桌会话或离席隐私遮罩时启动 1 秒 `controller.tick()`；0 会话时立刻 `clearInterval`，与 `NativeRemoteCredentialProvider` 的按需状态轮询共同保证空闲 CPU 零唤醒。

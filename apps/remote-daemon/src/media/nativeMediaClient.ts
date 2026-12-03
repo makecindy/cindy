@@ -16,7 +16,18 @@ import { resolveBundledNativePath } from '../paths.js';
 export type NativeVideoSource =
   | { kind: 'external' }
   | { kind: 'synthetic'; width?: number; height?: number; fps?: number }
-  | { kind: 'h264-command'; executable: string; args?: string[] };
+  | { kind: 'h264-command'; executable: string; args?: string[] }
+  | {
+      kind: 'windows-display';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scaleFactor: number;
+      fps: number;
+      maxEdge: number;
+      cursorOverlay: boolean;
+    };
 
 export interface NativeMediaReadyInfo {
   version: string;

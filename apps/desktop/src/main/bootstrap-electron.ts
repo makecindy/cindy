@@ -777,9 +777,12 @@ import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { configureProjectDirectoryProbe } from './projectDirectoryValidation.js';
 // 设备互联(跨设备远程控制): relay 连接 host + 开关/设备列表 IPC
 import {
+  buildDesktopRemoteDaemonEdgeConfig,
   initDeviceLinkService,
   getDeviceLinkStatus,
   getDeviceLinkConnectionIssue,
+  setDeviceLinkDelegatedToDaemon,
+  updateRemoteDaemonEdgeState,
   rejoinThisDevice,
   restartDeviceLinkForRelayChange,
   isSharedTaskAvailable,
@@ -798,6 +801,7 @@ import { readDeviceLinkSettings } from './device-link/settings-store.desktop.js'
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
+  isRemoteDesktopDelegatedToDaemon,
   registerActiveViewerTargetProvider,
   restoreViewerResumeAfterUpgrade,
 } from './remote-daemon-bridge/index.desktop.js';
@@ -821,6 +825,7 @@ import {
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   setHistoryToolNameReader,
+  setRemoteDesktopDelegatedCheck,
   setUsageWidgetSnapshotReader,
   publishHostTaskActivity,
   pushSessionActivityToController,
@@ -11751,12 +11756,16 @@ app.on('ready', async () => {
     },
   });
   if (isIndependentRemoteDaemonOptIn()) {
+    setRemoteDesktopDelegatedCheck(isRemoteDesktopDelegatedToDaemon);
     void ensureAndAttachIndependentRemoteDaemon({
       onInvoke: dispatchDaemonBusinessInvoke,
       getSettings: () => {
         const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
         return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
       },
+      getEdgeConfig: buildDesktopRemoteDaemonEdgeConfig,
+      onEdgeStateChanged: updateRemoteDaemonEdgeState,
+      onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
   }
   const instance = getInstanceConfig();

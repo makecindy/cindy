@@ -55,9 +55,26 @@ export function resolveNativeInputBinary(
 export interface NativeInputBridgeOptions {
   binaryPath?: string;
   platform?: NodeJS.Platform;
-  /** Optional extra CLI args when spawning the helper (e.g. `['--x11']` or `['--gnome']` on Linux). */
+  env?: NodeJS.ProcessEnv;
+  /** Optional static CLI args when spawning the helper. */
   serveArgs?: string[];
-  /** Resolve the active display logical bounds for normalizing `[0..1]` coordinates to screen points. */
+  /** Optional per-display CLI args resolver (e.g. `['--x11', x, y, w, h]` or `['--gnome', connector]`). */
+  resolveServeArgs?: (display: NativeInputDisplayBounds) => string[] | null;
+  /** Optional CLI args resolver for `--check` (e.g. `['--x11', '--check']` on Linux). */
+  resolveCheckArgs?: () => string[] | null;
+  /**
+   * Coordinate space expected by the native input helper:
+   * - `'screen-points'` (macOS logical points, Windows physical virtual screen pixels)
+   * - `'normalized'` (Linux `cindy-linux-desktop-input`, `[0, 1]`)
+   */
+  coordinateMode?: 'screen-points' | 'normalized';
+  /** Optional transform for normalized coordinates (e.g. Hyprland multi-monitor logical layout). */
+  mapNormalizedPoint?: (
+    display: NativeInputDisplayBounds,
+    x: number,
+    y: number,
+  ) => { x: number; y: number } | null;
+  /** Resolve the active display bounds for coordinate mapping & validation. */
   resolveDisplay: (displayId: string) => Promise<NativeInputDisplayBounds | null>;
 }
 
@@ -77,8 +94,13 @@ export interface NativeInputBridgeOptions {
  */
 export class NativeInputBridge {
   private readonly platform: NodeJS.Platform;
+  private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
   private readonly serveArgs: string[];
+  private readonly resolveServeArgs?: NativeInputBridgeOptions['resolveServeArgs'];
+  private readonly resolveCheckArgs?: NativeInputBridgeOptions['resolveCheckArgs'];
+  private readonly coordinateMode: 'screen-points' | 'normalized';
+  private readonly mapNormalizedPoint?: NativeInputBridgeOptions['mapNormalizedPoint'];
   private readonly resolveDisplay: NativeInputBridgeOptions['resolveDisplay'];
   private child: ChildProcessWithoutNullStreams | null = null;
   private activeDisplay: NativeInputDisplayBounds | null = null;
@@ -91,8 +113,14 @@ export class NativeInputBridge {
 
   constructor(options: NativeInputBridgeOptions) {
     this.platform = options.platform ?? process.platform;
+    this.env = options.env ?? process.env;
     this.explicitBinaryPath = options.binaryPath;
     this.serveArgs = options.serveArgs ? [...options.serveArgs] : [];
+    this.resolveServeArgs = options.resolveServeArgs;
+    this.resolveCheckArgs = options.resolveCheckArgs;
+    this.coordinateMode =
+      options.coordinateMode ?? (this.platform === 'linux' ? 'normalized' : 'screen-points');
+    this.mapNormalizedPoint = options.mapNormalizedPoint;
     this.resolveDisplay = options.resolveDisplay;
   }
 
@@ -106,9 +134,16 @@ export class NativeInputBridge {
   async canControl(): Promise<boolean> {
     const bin = this.getBinaryPath();
     if (!bin) return false;
-    if (this.platform !== 'darwin') return true;
+    if (this.platform === 'win32') return true;
+    const checkArgs = this.resolveCheckArgs
+      ? this.resolveCheckArgs()
+      : this.platform === 'darwin'
+        ? ['--check']
+        : null;
+    if (!checkArgs) return false;
     try {
-      const { stdout } = await execFileAsync(bin, ['--check'], {
+      const { stdout } = await execFileAsync(bin, checkArgs, {
+        env: this.env,
         timeout: 5000,
         maxBuffer: 1024,
       });
@@ -167,10 +202,16 @@ export class NativeInputBridge {
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
     this.activeDisplay = display;
+    const spawnArgs = this.resolveServeArgs ? this.resolveServeArgs(display) : this.serveArgs;
+    if (!spawnArgs) {
+      this.activeDisplay = null;
+      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    }
     // Matches Desktop inputHost.ts: macos-input / windows-input take `[]` by default;
-    // Linux helpers receive `--x11` / `--gnome` via `serveArgs`.
-    const child = spawn(bin, this.serveArgs, {
+    // Linux helpers receive `--x11 <x> <y> <w> <h>` / `--gnome <connector>` / `[]` via `resolveServeArgs`.
+    const child = spawn(bin, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: this.env,
       windowsHide: true,
     });
     this.child = child;
@@ -225,16 +266,34 @@ export class NativeInputBridge {
 
     const spanX = display.width - 1;
     const spanY = display.height - 1;
-    const mapped = events.map((ev) => {
+    const mapped: DesktopInput[] = [];
+    for (const ev of events) {
       if (ev.kind === 'move' || ev.kind === 'button') {
-        return {
-          ...ev,
-          x: Math.round(display.x + Math.max(0, Math.min(1, ev.x)) * spanX),
-          y: Math.round(display.y + Math.max(0, Math.min(1, ev.y)) * spanY),
-        };
+        const clampedX = Math.max(0, Math.min(1, ev.x));
+        const clampedY = Math.max(0, Math.min(1, ev.y));
+        if (this.coordinateMode === 'normalized') {
+          const pt = this.mapNormalizedPoint
+            ? this.mapNormalizedPoint(display, clampedX, clampedY)
+            : { x: clampedX, y: clampedY };
+          if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+            return Promise.resolve(false);
+          }
+          mapped.push({
+            ...ev,
+            x: Math.max(0, Math.min(1, pt.x)),
+            y: Math.max(0, Math.min(1, pt.y)),
+          });
+        } else {
+          mapped.push({
+            ...ev,
+            x: Math.round(display.x + clampedX * spanX),
+            y: Math.round(display.y + clampedY * spanY),
+          });
+        }
+      } else {
+        mapped.push(ev);
       }
-      return ev;
-    });
+    }
 
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);

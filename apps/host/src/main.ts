@@ -36,6 +36,11 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import {
+  attachHostToRemoteDaemon,
+  isHostRemoteDaemonOptIn,
+  type AttachedHostRemoteDaemonBridge,
+} from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
@@ -675,6 +680,7 @@ async function resolveAccountUser(expectedOwner: string | null = runtime.owner):
   }
   if (expectedOwner && expectedOwner !== membership.id) throw new HostAccountMismatchError();
   currentSessionToken = sessionToken;
+  void syncHostRemoteDaemonEdgeConfig();
   if (process.platform==='linux' && endpoints.modelAccessApiBaseUrl) {
     const base=endpoints.modelAccessApiBaseUrl;
     confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
@@ -690,6 +696,41 @@ let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
+
+async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
+  if (!remoteDaemonBridge || !deviceLink || !account.authenticated || !remoteIdentityReady) return;
+  const config = await deviceLink.buildRemoteDaemonEdgeConfig().catch(() => null);
+  if (config && remoteDaemonBridge) {
+    remoteDaemonBridge.syncEdgeConfig(config);
+  }
+}
+
+async function maybeAttachHostRemoteDaemon(): Promise<void> {
+  if (!isHostRemoteDaemonOptIn() || !deviceLink || remoteDaemonBridge) return;
+  const activeDeviceLink = deviceLink;
+  const attached = await attachHostToRemoteDaemon({
+    hostVersion: layout.version,
+    onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
+    onEdgeStateChanged: (edge) => {
+      activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+    },
+    onDisconnected: () => {
+      if (remoteDaemonBridge === attached) {
+        remoteDaemonBridge = null;
+        activeDeviceLink.setDelegatedToDaemon(false, null);
+      }
+    },
+  });
+  if (!attached) return;
+  if (shuttingDown || deviceLink !== activeDeviceLink) {
+    attached.dispose();
+    return;
+  }
+  remoteDaemonBridge = attached;
+  activeDeviceLink.setDelegatedToDaemon(true, (patch) => attached.syncSettings(patch));
+  await syncHostRemoteDaemonEdgeConfig();
+}
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
@@ -2403,6 +2444,9 @@ const serverDeps = {
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
         beforeDispose: async () => {
+          await remoteDaemonBridge?.revokeEdgeAndWait('logout').catch(() => undefined);
+          remoteDaemonBridge?.dispose();
+          remoteDaemonBridge = null;
           // Signing out: this profile's SSH keys leave the authorized keys file (ssh-access.ts); never fails the logout.
           await deviceLink?.sshAccessSignedOut().catch(() => undefined);
           return authRefreshFlight;
@@ -3665,6 +3709,7 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     await ensureRuntime(owner);
     startDeviceLink();
+    void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
@@ -3709,6 +3754,11 @@ const stop = () => {
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       // Always drain every in-flight writer before releasing the profile lease,
       // including when another startup/auth operation rejected.
+      if (remoteDaemonBridge) {
+        remoteDaemonBridge.prepareForHostUpgrade(layout.version);
+        remoteDaemonBridge.dispose();
+        remoteDaemonBridge = null;
+      }
       const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },

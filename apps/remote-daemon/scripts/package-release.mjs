@@ -176,19 +176,23 @@ if (!skipNative) {
 }
 
 const nativeSrcDir = path.join(root, 'dist', 'native');
-const mediaExe = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-const captureExe = {
-  darwin: 'cindy-macos-h264-capture',
-  win32: 'cindy-windows-desktop-host.exe',
-  linux: 'cindy-linux-desktop-capture',
+const platformSpec = {
+  darwin: {
+    required: ['cindy-remote-media', 'cindy-macos-h264-capture'],
+    optional: ['cindy-macos-desktop-input', 'cindy-macos-remote-credentials'],
+  },
+  win32: {
+    // Windows native capture + display enumeration are built directly into cindy-remote-media.exe.
+    required: ['cindy-remote-media.exe', 'cindy-windows-desktop-input.exe'],
+    optional: ['cindy-windows-desktop-host.exe'],
+  },
+  linux: {
+    required: ['cindy-remote-media', 'cindy-linux-desktop-capture'],
+    optional: ['cindy-linux-gnome-capture', 'cindy-linux-desktop-input'],
+  },
 }[process.platform];
-if (!captureExe) throw new Error('REMOTE_DAEMON_RELEASE_PLATFORM_UNSUPPORTED');
-const inputExe = {
-  darwin: 'cindy-macos-desktop-input',
-  win32: 'cindy-windows-desktop-input.exe',
-  linux: 'cindy-linux-desktop-input',
-}[process.platform];
-for (const name of [mediaExe, captureExe]) {
+if (!platformSpec) throw new Error('REMOTE_DAEMON_RELEASE_PLATFORM_UNSUPPORTED');
+for (const name of platformSpec.required) {
   const stat = fs.lstatSync(path.join(nativeSrcDir, name), { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size === 0) throw new Error('REMOTE_DAEMON_RELEASE_FILE_INVALID: ' + name);
 }
@@ -203,9 +207,9 @@ fs.writeFileSync(
   `${JSON.stringify({ version, platform: process.platform, arch: process.arch }, null, 2)}\n`,
   'utf8',
 );
-for (const name of [mediaExe, captureExe, inputExe]) {
+for (const name of [...platformSpec.required, ...platformSpec.optional]) {
   const src = path.join(nativeSrcDir, name);
-  if (name === inputExe && !fs.existsSync(src)) continue;
+  if (!platformSpec.required.includes(name) && !fs.existsSync(src)) continue;
   const dest = path.join(releaseDir, 'native', name);
   fs.copyFileSync(src, dest);
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);

@@ -13,8 +13,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { WebSocketServer } from 'ws';
+import { PROTOCOL_VERSION, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../../remote-daemon/src/edge/daemonServer.ts';
+import { RemoteDaemonEdgeManager } from '../../remote-daemon/src/edge/edgeManager.ts';
 import { attachHostToRemoteDaemon } from './remote-daemon-bridge.ts';
 
 test('attachHostToRemoteDaemon returns null cleanly when no remote daemon is running', async () => {
@@ -31,8 +33,32 @@ test('attachHostToRemoteDaemon returns null cleanly when no remote daemon is run
   }
 });
 
-test('attachHostToRemoteDaemon attaches as host upstream and keeps remote desktop live across host upgrade', async () => {
+test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge config, and keeps remote desktop live across host upgrade', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-live-'));
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', resolve));
+  const addr = wss.address();
+  assert.ok(addr && typeof addr !== 'string');
+  wss.on('connection', (sock) => {
+    sock.on('message', (raw) => {
+      const env = JSON.parse(raw.toString('utf8'));
+      if (env.kind === 'hello') {
+        sock.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'host-daemon-1',
+              userId: 'user-dash',
+              serverTime: Date.now(),
+            },
+          }),
+        );
+      }
+    });
+  });
+
   const daemon = new RemoteDaemonServer({
     rootDir: tmpRoot,
     version: '0.1.0',
@@ -42,8 +68,12 @@ test('attachHostToRemoteDaemon attaches as host upstream and keeps remote deskto
       canControl: async () => true,
     },
   });
+  const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+  daemon.attachEdgeManager(edgeManager);
   let hostV1 = null;
   let hostV2 = null;
+  const edgeStates = [];
+  let disconnectCount = 0;
   try {
     await daemon.start();
 
@@ -51,10 +81,29 @@ test('attachHostToRemoteDaemon attaches as host upstream and keeps remote deskto
       rootDir: tmpRoot,
       hostVersion: '2.0.0',
       onInvoke: async (_src, channel) => ({ host: '2.0.0', channel }),
+      onEdgeStateChanged: (state) => edgeStates.push(state),
+      onDisconnected: () => {
+        disconnectCount += 1;
+      },
     });
     assert.ok(hostV1, 'host v1 must attach to running daemon');
     assert.equal(hostV1.daemonVersion, '0.1.0');
     assert.equal(daemon.getStatus().upstream.kind, 'host');
+
+    // Sync delegated-relay edge config from Host -> Daemon connects to relay!
+    hostV1.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: `ws://127.0.0.1:${addr.port}`,
+      accessToken: 'host-short-jwt',
+      expiresAt: Date.now() + 60_000,
+    });
+    const waitDeadline = Date.now() + 4_000;
+    while (Date.now() < waitDeadline && !daemon.getStatus().deviceLinkConnected) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(daemon.getStatus().deviceLinkConnected, true);
+    assert.ok(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected));
 
     const started = await daemon.routeInboundInvoke('viewer-1', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: 'cloud-1', control: true },
@@ -64,7 +113,7 @@ test('attachHostToRemoteDaemon attaches as host upstream and keeps remote deskto
     const biz1 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz1, { host: '2.0.0', channel: 'maker:list-active' });
 
-    // Upgrade cindy-host from 2.0.0 -> 2.1.0 while remote desktop stays live!
+    // Upgrade cindy-host from 2.0.0 -> 2.1.0 while remote desktop & relay edge stay live!
     hostV1.prepareForHostUpgrade('2.1.0');
     await new Promise((r) => setImmediate(r));
     hostV1.dispose();
@@ -74,6 +123,7 @@ test('attachHostToRemoteDaemon attaches as host upstream and keeps remote deskto
       { op: 'heartbeat', lease: started.lease },
     ]);
     assert.equal(hb.controlling, true);
+    assert.equal(daemon.getStatus().deviceLinkConnected, true);
 
     hostV2 = await attachHostToRemoteDaemon({
       rootDir: tmpRoot,
@@ -83,10 +133,19 @@ test('attachHostToRemoteDaemon attaches as host upstream and keeps remote deskto
     assert.ok(hostV2, 'host v2 must reattach to same running daemon');
     const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
     assert.deepEqual(biz2, { host: '2.1.0', channel: 'maker:list-active' });
+
+    // Logout revocation from Host stops daemon edge and remote desktop immediately!
+    await hostV2.revokeEdgeAndWait('logout');
+    assert.equal(daemon.getStatus().deviceLinkConnected, false);
+    assert.equal(daemon.remoteDesktop.hasActiveSession(), false);
+    assert.equal(disconnectCount, 0);
   } finally {
     hostV1?.dispose();
     hostV2?.dispose();
+    edgeManager.dispose();
     await daemon.close();
+    for (const sock of wss.clients) sock.terminate();
+    await new Promise((resolve) => wss.close(resolve));
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

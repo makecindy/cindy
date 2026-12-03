@@ -50,6 +50,8 @@ export interface DeviceLinkEdgeOptions {
    * first auto-unlock.
    */
   agentNet?: AgentNetEdgeConfig;
+  /** Optional connection issue listener (e.g. `device-removed`, `auth-failed`). */
+  onConnectionIssue?: (issue: { kind: string; detail?: string } | null) => void;
 }
 
 /**
@@ -69,6 +71,7 @@ export class DeviceLinkEdge {
   readonly client: DeviceLinkClient;
   private readonly daemon: RemoteDaemonServer;
   private readonly unbind: Array<() => void> = [];
+  private readonly inboundControllers = new Set<string>();
   private activeAgentNetSocket: AgentNetAppSocket | null = null;
   private activeTransport: DeviceLinkTransportMode = 'disconnected';
 
@@ -133,6 +136,9 @@ export class DeviceLinkEdge {
     this.unbind.push(
       this.client.onStatusChange((status: DeviceLinkStatus) => {
         const connected = status === 'online';
+        if (!connected) {
+          this.inboundControllers.clear();
+        }
         this.daemon.setDeviceLinkState(
           connected,
           this.client.getSelfDeviceId(),
@@ -145,9 +151,19 @@ export class DeviceLinkEdge {
       }),
     );
 
+    if (typeof this.client.onConnectionIssue === 'function') {
+      this.unbind.push(
+        this.client.onConnectionIssue((issue) => {
+          this.daemon.setEdgeIssue(issue?.kind ?? null);
+          options.onConnectionIssue?.(issue);
+        }),
+      );
+    }
+
     this.unbind.push(
       this.client.onPresenceChanged((presence) => {
         if (!presence.online) {
+          this.inboundControllers.delete(presence.deviceId);
           this.daemon.remoteDesktop.signalingLost(presence.deviceId);
         }
       }),
@@ -166,10 +182,31 @@ export class DeviceLinkEdge {
 
   stop(): void {
     for (const off of this.unbind.splice(0)) off();
+    this.inboundControllers.clear();
     this.client.stop();
     this.activeAgentNetSocket = null;
     this.activeTransport = 'disconnected';
     this.daemon.setDeviceLinkState(false, null, 'disconnected');
+  }
+
+  connectNow(reason: string): void {
+    this.client.connectNow?.(reason);
+  }
+
+  sendPush(targetDeviceId: string, channel: string, payload: unknown): void {
+    this.client.sendPush(targetDeviceId, channel, payload);
+  }
+
+  closeInboundLinks(reason: 'toggle-off' | 'revoked' | 'shutdown', targetIds?: readonly string[]): void {
+    const targets = targetIds ? [...targetIds] : [...this.inboundControllers];
+    for (const deviceId of targets) {
+      this.inboundControllers.delete(deviceId);
+      try {
+        this.client.closeLink(deviceId, reason, 'inbound');
+      } catch {
+        /* best-effort link close */
+      }
+    }
   }
 
   getTransportMode(): DeviceLinkTransportMode {
@@ -213,6 +250,7 @@ export class DeviceLinkEdge {
         this.client.closeLink(src, revoked ? 'revoked' : 'toggle-off', 'inbound');
         return;
       }
+      this.inboundControllers.add(src);
       this.client.sendLinkAccept(src, env.id, {
         appVersion: this.daemon.version,
         allowlistHash: computeAllowlistHash(),
@@ -224,6 +262,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'link-close') {
       const reason = (env.payload as LinkClosePayload | undefined)?.reason;
       if (reason === 'transport-timeout') return;
+      this.inboundControllers.delete(src);
       this.daemon.remoteDesktop.stop(src, undefined, 'peer-closed');
       return;
     }

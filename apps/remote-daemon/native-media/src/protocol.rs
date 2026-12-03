@@ -119,6 +119,30 @@ pub enum VideoSourceConfig {
         #[serde(default)]
         args: Vec<String>,
     },
+    /// Native Windows physical monitor capture (PerMonitorV2 GDI + cursor + stationary-frame skip).
+    #[serde(rename_all = "camelCase")]
+    WindowsDisplay {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        #[serde(default = "default_scale_factor")]
+        scale_factor: f64,
+        #[serde(default = "default_fps")]
+        fps: u32,
+        #[serde(default = "default_max_edge")]
+        max_edge: u32,
+        #[serde(default)]
+        cursor_overlay: bool,
+    },
+}
+
+fn default_scale_factor() -> f64 {
+    1.0
+}
+
+fn default_max_edge() -> u32 {
+    2560
 }
 
 fn default_width() -> u32 {

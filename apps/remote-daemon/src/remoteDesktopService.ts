@@ -32,6 +32,12 @@ export interface ResolveVideoSourceContext {
   postUnlockDelayMs?: number;
 }
 
+export interface ExternalVideoSink {
+  pushJpegFrame(lease: string, jpegBase64: string, durationMs?: number, cursor?: unknown): void;
+  pushH264Frame(lease: string, data: Buffer | Uint8Array, durationMs?: number, cursor?: unknown): void;
+  updateCursor(lease: string, cursor: unknown): void;
+}
+
 export interface PlatformDesktopAdapter {
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
@@ -47,6 +53,20 @@ export interface PlatformDesktopAdapter {
     settings?: RemoteDesktopVideoSettings,
     context?: ResolveVideoSourceContext,
   ): Promise<NativeVideoSource>;
+  /**
+   * Optional producer started when `resolveVideoSource` returns `{ kind: 'external' }`
+   * (e.g., Linux `cindy-linux-desktop-capture` / `cindy-linux-gnome-capture` pumping frames
+   * into `cindy-remote-media`'s OpenH264 WebRTC pipeline).
+   */
+  startVideoPump?(
+    lease: RemoteDesktopLease,
+    sink: ExternalVideoSink,
+    settings?: RemoteDesktopVideoSettings,
+    context?: ResolveVideoSourceContext,
+  ): Promise<void> | void;
+  setVideoPumpHidden?(lease: string, hidden: boolean): void;
+  setVideoPumpBackground?(lease: string, background: boolean): void;
+  stopVideoPump?(lease?: string): void;
   loadIceServers?(): Promise<DesktopIceServer[]>;
   requestKeyframe?(lease: string): void;
   isAwayPrivacyCoverActive?(): boolean;
@@ -125,6 +145,7 @@ export class RemoteDesktopService {
             this.adapter.requestKeyframe?.(lease);
           },
           onStopped: (lease) => {
+            this.adapter.stopVideoPump?.(lease);
             if (this.activeLease === lease) {
               this.activeLease = null;
             }
@@ -194,14 +215,16 @@ export class RemoteDesktopService {
         const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
         const recentlyUnlocked =
           lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
+        const videoContext: ResolveVideoSourceContext = {
+          cursorOverlay: cursorOverlay === true,
+          postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
+        };
         const videoSource = this.adapter.resolveVideoSource
-          ? await this.adapter.resolveVideoSource(lease, settings, {
-              cursorOverlay: cursorOverlay === true,
-              postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
-            })
+          ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
           : { kind: 'external' as const };
+        this.adapter.stopVideoPump?.();
         this.activeLease = lease.lease;
-        return this.media.offer({
+        const answer = await this.media.offer({
           lease: lease.lease,
           attemptId,
           sdp,
@@ -210,6 +233,23 @@ export class RemoteDesktopService {
           cursorOverlay: cursorOverlay === true,
           videoSource,
         });
+        if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
+          const sink: ExternalVideoSink = {
+            pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
+              this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
+            pushH264Frame: (targetLease, data, durationMs, cursor) =>
+              this.media.pushH264Frame(targetLease, data, durationMs, cursor),
+            updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+          };
+          try {
+            await this.adapter.startVideoPump(lease, sink, settings, videoContext);
+          } catch (err) {
+            this.adapter.stopVideoPump?.(lease.lease);
+            void this.media.stop(lease.lease);
+            throw err;
+          }
+        }
+        return answer;
       },
       ice: async (request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> => {
         return this.media.ice({
@@ -222,12 +262,15 @@ export class RemoteDesktopService {
       stopVideo: () => {
         const lease = this.activeLease;
         this.activeLease = null;
+        this.adapter.stopVideoPump?.(lease ?? undefined);
         void this.media.stop(lease ?? undefined);
       },
       viewerHidden: async (lease, hidden) => {
+        this.adapter.setVideoPumpHidden?.(lease, hidden);
         await this.media.setViewerHidden(lease, hidden);
       },
       videoBackground: async (lease, background) => {
+        this.adapter.setVideoPumpBackground?.(lease, background);
         await this.media.setBackgroundViewing(lease, background);
       },
       changed: () => {
@@ -420,6 +463,7 @@ export class RemoteDesktopService {
       this.tickTimer = null;
     }
     this.controller.stop(undefined, undefined, 'shutdown');
+    this.adapter.stopVideoPump?.();
     this.credentialProvider?.dispose();
     this.media.dispose();
   }

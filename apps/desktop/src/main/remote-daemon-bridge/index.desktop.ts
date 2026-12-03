@@ -12,6 +12,9 @@ import {
 } from '../../../../remote-daemon/src/paths.js';
 import type {
   ActiveRemoteDesktopSummary,
+  RemoteDaemonEdgeConfig,
+  RemoteDaemonEdgeRevokeReason,
+  RemoteDaemonEdgeState,
   RemoteDaemonSettings,
   StageUpgradeRequest,
   UpgradeStateSnapshot,
@@ -46,6 +49,7 @@ export interface ActiveViewerTargetSnapshot {
 export type BundledRemoteDaemonRelease = DaemonRelease;
 
 let activeClient: RemoteDaemonBridgeClient | null = null;
+let activeEdgeState: RemoteDaemonEdgeState | null = null;
 let activeViewerTargetProvider: (() => ActiveViewerTargetSnapshot | null) | null = null;
 
 export function isIndependentRemoteDaemonOptIn(): boolean {
@@ -61,6 +65,10 @@ export function isRemoteDesktopDelegatedToDaemon(): boolean {
 
 export function getActiveRemoteDaemonBridge(): RemoteDaemonBridgeClient | null {
   return activeClient;
+}
+
+export function getRemoteDaemonEdgeState(): RemoteDaemonEdgeState | null {
+  return activeEdgeState;
 }
 
 export function resolveDesktopRemoteDaemonRoot(): string {
@@ -226,7 +234,11 @@ interface DesktopBridgeOptions {
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
+  onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
+  onDelegationChanged?: (delegated: boolean) => void;
   getSettings?: () => Partial<RemoteDaemonSettings>;
+  /** Build revocable, remote-connection-only edge authorization (never refreshToken). */
+  getEdgeConfig?: () => Promise<RemoteDaemonEdgeConfig | null>;
   /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
   bundledRelease?: BundledRemoteDaemonRelease | null;
 }
@@ -267,15 +279,26 @@ async function connectDesktopBridge(
     onInvoke: options.onInvoke,
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
+    onEdgeStateChanged: (edge) => {
+      if (activeClient !== client) return;
+      activeEdgeState = edge;
+      options.onEdgeStateChanged?.(edge);
+    },
     onDisconnected: (reason) => {
       if (activeClient !== client) return;
       log.info('detached from independent remote daemon', { reason });
       if (reason === 'daemon-shutdown') {
         void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
-          if (!next && activeClient === client) activeClient = null;
+          if (!next && activeClient === client) {
+            activeClient = null;
+            activeEdgeState = null;
+            options.onDelegationChanged?.(false);
+          }
         });
       } else {
         activeClient = null;
+        activeEdgeState = null;
+        options.onDelegationChanged?.(false);
       }
     },
   });
@@ -293,6 +316,25 @@ async function connectDesktopBridge(
   }
   activeClient?.disconnect();
   activeClient = client;
+  activeEdgeState = client.currentEdgeState;
+  options.onDelegationChanged?.(true);
+  if (activeEdgeState) {
+    options.onEdgeStateChanged?.(activeEdgeState);
+  }
+  if (options.getEdgeConfig) {
+    void Promise.resolve()
+      .then(() => options.getEdgeConfig!())
+      .then((edgeConfig) => {
+        if (edgeConfig && activeClient === client && client.isConnected) {
+          client.syncEdgeConfig(edgeConfig);
+        }
+      })
+      .catch((err) => {
+        log.warn('failed to sync edge config to independent remote daemon', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
   log.info('attached to independent remote daemon', {
     daemonVersion: info.daemonVersion,
     hasActiveRemoteDesktop: Boolean(info.activeRemoteDesktop),
@@ -407,6 +449,34 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
 
 export function syncSettingsToRemoteDaemon(settings: Partial<RemoteDaemonSettings>): void {
   activeClient?.syncSettings(settings);
+}
+
+export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig): void {
+  activeClient?.syncEdgeConfig(config);
+}
+
+export async function revokeRemoteDaemonEdge(reason: RemoteDaemonEdgeRevokeReason): Promise<void> {
+  if (!activeClient) return;
+  try {
+    await activeClient.revokeEdgeAndWait(reason);
+  } catch {
+    activeClient.revokeEdge(reason);
+  }
+  activeEdgeState = null;
+}
+
+export function sendPushViaRemoteDaemon(
+  targetDeviceId: string,
+  channel: string,
+  payload: unknown,
+): boolean {
+  if (!activeClient || !activeClient.isConnected) return false;
+  activeClient.sendPush(targetDeviceId, channel, payload);
+  return true;
+}
+
+export function notifyRemoteDaemonNetworkChanged(): void {
+  activeClient?.notifyNetworkChanged();
 }
 
 /**

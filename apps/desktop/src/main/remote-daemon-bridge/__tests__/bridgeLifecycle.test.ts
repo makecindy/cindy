@@ -31,7 +31,7 @@ async function writeBundleFixture(root: string, includeNative = true) {
   await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify({ version, ...target }));
   if (includeNative) {
     const media = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-    const capture = process.platform === 'win32' ? 'cindy-windows-desktop-host.exe'
+    const capture = process.platform === 'win32' ? 'cindy-windows-desktop-input.exe'
       : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
     await fs.writeFile(path.join(native, media), 'media');
     await fs.writeFile(path.join(native, capture), 'capture');
@@ -258,5 +258,105 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     await fs.appendFile(path.join(complete.sourceDir, 'daemon.mjs'), '\n// changed after manifest\n');
     await expect(stageRemoteDaemonExtraResource(complete.sourceDir, path.join(tmpRoot, 'tampered'), target))
       .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+  });
+
+  it('pushes edge config on attach/reattach, notifies single-owner delegation transitions, and revokes on logout (#15119)', async () => {
+    const mod = await import('../index.desktop.js');
+    const { RemoteDaemonEdgeManager } = await import(
+      '../../../../../remote-daemon/src/edge/edgeManager.js'
+    );
+    const { WebSocketServer } = await import('ws');
+    const { PROTOCOL_VERSION } = await import('@cindy/device-link');
+
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const addr = wss.address();
+    if (!addr || typeof addr === 'string') throw new Error('relay bind failed');
+    wss.on('connection', (sock) => {
+      sock.on('message', (raw) => {
+        const env = JSON.parse(raw.toString('utf8')) as { kind?: string };
+        if (env.kind === 'hello') {
+          sock.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'hello-ack',
+              payload: {
+                serverProtocolVersion: PROTOCOL_VERSION,
+                deviceId: 'desktop-delegated-1',
+                userId: 'user-dash',
+                serverTime: Date.now(),
+              },
+            }),
+          );
+        }
+      });
+    });
+
+    const rootDir = path.join(tmpRoot, 'daemon-edge-handoff');
+    const adapter = {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => true,
+    };
+    const delegations: boolean[] = [];
+    const edgeStates: Array<{ mode: string | null; connected: boolean }> = [];
+    let currentEdgeToken = 'short-jwt-initial';
+
+    try {
+      daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.1.0' });
+      const edge1 = new RemoteDaemonEdgeManager({ daemon });
+      daemon.attachEdgeManager(edge1);
+      await daemon.start();
+
+      const attached = await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir,
+        autoStart: false,
+        bundledRelease: null,
+        onInvoke: async () => ({ ok: true }),
+        getEdgeConfig: async () => ({
+          mode: 'delegated-relay',
+          deviceName: 'Dash-Mac',
+          wsUrl: `ws://127.0.0.1:${addr.port}`,
+          accessToken: currentEdgeToken,
+          expiresAt: Date.now() + 60_000,
+        }),
+        onDelegationChanged: (delegated) => delegations.push(delegated),
+        onEdgeStateChanged: (state) => edgeStates.push({ mode: state.mode, connected: state.connected }),
+      });
+      expect(attached).toBe(true);
+      expect(delegations).toEqual([true]);
+
+      await vi.waitFor(() => {
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+        expect(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected)).toBe(true);
+      });
+
+      // Logout revokes the daemon edge cleanly.
+      await mod.revokeRemoteDaemonEdge('logout');
+      await vi.waitFor(() => {
+        expect(daemon?.getStatus().deviceLinkConnected).toBe(false);
+        expect(daemon?.getStatus().edgeAuthMode).toBeNull();
+        expect(mod.getRemoteDaemonEdgeState()).toBeNull();
+      });
+
+      // Restart daemon -> Desktop reattaches and re-pushes current edge config automatically!
+      currentEdgeToken = 'short-jwt-after-restart';
+      await daemon.close();
+      expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
+
+      daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.2.0' });
+      const edge2 = new RemoteDaemonEdgeManager({ daemon });
+      daemon.attachEdgeManager(edge2);
+      await daemon.start();
+
+      await vi.waitFor(() => {
+        expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+        expect(mod.getRemoteDaemonEdgeState()?.connected).toBe(true);
+      });
+      expect(delegations).toEqual([true, true]);
+    } finally {
+      for (const sock of wss.clients) sock.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
   });
 });

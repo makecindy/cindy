@@ -1,6 +1,7 @@
 mod encoder;
 mod peer;
 mod protocol;
+mod windows_capture;
 
 use std::io::Write;
 
@@ -24,6 +25,59 @@ fn emit_event(event: &HostEvent) {
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--list-displays") {
+        let displays = windows_capture::list_windows_displays();
+        println!("{}", serde_json::to_string(&displays).unwrap_or_else(|_| "[]".to_string()));
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--snapshot") {
+        let parse_i32 = |idx: usize| args.get(idx).and_then(|v| v.parse::<i32>().ok());
+        let (Some(x), Some(y), Some(width), Some(height)) =
+            (parse_i32(2), parse_i32(3), parse_i32(4), parse_i32(5))
+        else {
+            std::process::exit(2);
+        };
+        let mut scale_factor = 1.0_f64;
+        let mut quality = 70_u8;
+        let mut cursor_overlay = false;
+        let mut idx = 6;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "--cursor-overlay" => {
+                    cursor_overlay = true;
+                    idx += 1;
+                }
+                "--scale" => {
+                    if let Some(val) = args.get(idx + 1).and_then(|v| v.parse::<f64>().ok()) {
+                        scale_factor = val;
+                    }
+                    idx += 2;
+                }
+                "--quality" => {
+                    if let Some(val) = args.get(idx + 1).and_then(|v| v.parse::<u8>().ok()) {
+                        quality = val;
+                    }
+                    idx += 2;
+                }
+                _ => idx += 1,
+            }
+        }
+        match windows_capture::snapshot_windows_display(
+            x,
+            y,
+            width,
+            height,
+            scale_factor,
+            cursor_overlay,
+            quality,
+        ) {
+            Ok(line) => {
+                println!("{line}");
+                return;
+            }
+            Err(_) => std::process::exit(1),
+        }
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!(
             "{}",
