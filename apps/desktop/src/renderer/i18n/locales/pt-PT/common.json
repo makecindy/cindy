@@ -2536,6 +2536,10 @@
         "label": "Cartão da área de notificação",
         "hint": "Passe o ponteiro sobre o ícone da Cindy na área de notificação para ver a cota restante e as tarefas por ler."
       },
+      "linuxTrayCard": {
+        "label": "Cartão de quota na área de notificação",
+        "hint": "Clique no ícone da Cindy na área de notificação para ver a quota restante e as tarefas por ler."
+      },
       "menubar": {
         "label": "Mostrar utilização restante na barra de menus",
         "hint": "Adiciona um ícone do Cindy à barra de menus do macOS. Clique nele para ver o que resta nas suas subscrições, o seu saldo Cindy e a utilização de hoje."
@@ -2566,6 +2570,7 @@
         "linuxDetail": "As tarefas continuam em execução com a janela oculta. Abra novamente o Cindy para voltar a mostrar a janela ou altere esta escolha mais tarde nas Definições."
       },
       "trayMenu": {
+        "quota": "Quota e tarefas",
         "show": "Abrir Cindy",
         "quit": "Sair de Cindy"
       },
@@ -6203,6 +6208,8 @@
         "userDefaultToggleHint": "Ao alterar a predefinição do navegador, o Codex local é atualizado automaticamente quando fica inativo. As suas sessões e o histórico de conversas são preservados. O Codex volta a carregar as definições de todas as ferramentas integradas e dá prioridade às do projeto. O Pi e os restantes Agents usam a predefinição do navegador ao iniciar ou reiniciar as respetivas sessões.",
         "noProjectHint": "Abra as Definições a partir de uma sessão de projeto para ativar ou desativar a automatização do navegador nesse projeto.",
         "detected": "{{browser}} detetado",
+        "snapDetected": "{{browser}} empacotado via Snap detetado. A sandbox do Snap impede o navegador autónomo de aceder ao diretório de perfil do Cindy; mude para o navegador da barra lateral ou instale um pacote nativo (como o Google Chrome .deb).",
+        "switchToSidebarBrowser": "Usar navegador da barra lateral",
         "notDetected": "Não foi detetado nenhum navegador local. Instale o Chrome para usar a automatização do navegador.",
         "download": "Transferir Chrome",
         "toast": {
@@ -14007,7 +14014,7 @@
     "import": {
       "title": "Importar um amigo",
       "entry": "Importar um Agent",
-      "description": "Escolha o que pretende trazer do Hermes ou do OpenClaw.",
+      "description": "Escolha o que trazer do Hermes, OpenClaw ou Grok Bot.",
       "empty": "Não foi encontrado nenhum Agent instalado neste computador.",
       "personality": "Personalidade e hábitos",
       "memory": "Memórias",
@@ -14075,6 +14082,21 @@
       "botsNote": "Após a importação, estes bots param em {{source}} e o amigo assume o controlo.",
       "sourceDisabled": "Já desligado",
       "botOwner": "ID do proprietário {{id}}",
+      "grokBotTitle": "Importar do Grok Bot",
+      "grokBotHint": "O Grok Bot guarda memórias e competências na nuvem. Copie o prompt de exportação para o seu Bot—os ficheiros guardados em Transferências aparecem aqui automaticamente, ou cole a resposta ou escolha um ficheiro.",
+      "grokBotCopyPrompt": "Copiar prompt de exportação",
+      "grokBotPromptCopied": "Prompt copiado",
+      "grokBotOpenApp": "Abrir Grok Bot",
+      "grokBotImportClipboard": "Importar da área de transferência",
+      "grokBotPasteToggle": "Colar resposta",
+      "grokBotPastePlaceholder": "Cole a resposta JSON do Grok Bot…",
+      "grokBotPasteSubmit": "Analisar e continuar",
+      "grokBotChooseFile": "Escolher ficheiro de exportação",
+      "grokBotExportInvalid": "Não foi possível ler uma exportação válida do Grok Bot. Copie a resposta JSON completa do Bot ou escolha um ficheiro (.json / .zip).",
+      "grokBotExportSecrets": "Esta exportação parece conter chaves ou tokens e foi bloqueada. Remova os dados sensíveis e volte a exportar.",
+      "grokBotReviewNote": "As memórias e automações não selecionadas não são gravadas cegamente—o seu novo amigo ajuda-o a rever e adaptar o contexto na conversa.",
+      "grokBotPausedNote": "As automações importadas diretamente começam em pausa. Desative as originais no Grok Bot antes de as ativar aqui.",
+      "chatGrokBotReview": "O seu amigo está pronto com a personalidade e as competências selecionadas. Para evitar memórias desatualizadas ou automações sem contexto, as restantes {{memories}} memórias e {{automations}} automações (bem como os conectores originais) foram guardadas em {{file}} nesta área de trabalho.\n\nResponda «iniciar revisão» para revermos o que manter na memória e adaptarmos cada automação às ferramentas e entrega do Cindy.",
       "loading": "A verificar Agents instalados…"
     },
     "learning": {

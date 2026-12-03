@@ -2468,6 +2468,10 @@
         "label": "盤中浮箋",
         "hint": "移標駐 Cindy 盤中圖記，可覽餘額及未閱之務。"
       },
+      "linuxTrayCard": {
+        "label": "盤中餘量箋",
+        "hint": "點 Cindy 盤中圖記，可覽餘額及未閱之務。"
+      },
       "menubar": {
         "label": "於選單列顯餘量",
         "hint": "於 macOS 選單列置一 Cindy 圖示，點之可觀訂閱餘量、Cindy 餘資與今日耗用。"
@@ -2498,6 +2502,7 @@
         "linuxDetail": "收起視窗後，差事照行；再啟 Cindy 即復視窗，日後亦可於規制中改之。"
       },
       "trayMenu": {
+        "quota": "餘額與務",
         "show": "啟 Cindy",
         "quit": "退 Cindy"
       },
@@ -6102,6 +6107,8 @@
         "userDefaultToggleHint": "更易瀏覽器常例，Cindy 待本機 Codex 閒時自動更新。原差事與對話紀錄悉存。Codex 重讀諸內置工具之設定，先從各案覆寫。Pi 等其餘 Agent 俟再啟之時從瀏覽器常例。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關代操瀏覽器。",
         "detected": "已偵得 {{browser}}",
+        "snapDetected": "已偵得 Snap 版 {{browser}}。Snap 沙箱所限，獨立瀏覽器不得讀寫 Cindy 專用配置目錄；宜改用「側欄瀏覽器」，或裝原生之版（如 Google Chrome .deb 套件）。",
+        "switchToSidebarBrowser": "改用側欄瀏覽器",
         "notDetected": "此機未見瀏覽器。安裝 Chrome 後即可代操瀏覽器。",
         "download": "取 Chrome",
         "toast": {
@@ -13847,7 +13854,7 @@
     "import": {
       "title": "納同伴",
       "entry": "自他 Agent 納入",
-      "description": "擇欲自 Hermes 或 OpenClaw 攜來之物。",
+      "description": "擇自 Hermes、OpenClaw 或 Grok Bot 攜入之物。",
       "empty": "遍尋此機，未見已安裝之 Agent。",
       "personality": "性情與行事之習",
       "memory": "關乎君之記憶",
@@ -13915,6 +13922,21 @@
       "botsNote": "納入後，{{source}} 中此等機器人將停用，由同伴接掌。",
       "sourceDisabled": "原已停用",
       "botOwner": "主人 ID {{id}}",
+      "grokBotTitle": "自 Grok Bot 遷入",
+      "grokBotHint": "Grok Bot 之憶與技皆存雲端。錄出囑語授彼 Bot，既落下載之室則自現於此，亦可直貼其復語或擇檔匯入。",
+      "grokBotCopyPrompt": "錄出匯出囑語",
+      "grokBotPromptCopied": "囑語已錄",
+      "grokBotOpenApp": "啟 Grok Bot",
+      "grokBotImportClipboard": "自剪貼簿匯入",
+      "grokBotPasteToggle": "貼入復語",
+      "grokBotPastePlaceholder": "貼入 Grok Bot 所復 JSON 之文…",
+      "grokBotPasteSubmit": "析而繼之",
+      "grokBotChooseFile": "擇匯出之檔",
+      "grokBotExportInvalid": "未識有效之 Grok Bot 匯出文。請錄全篇 JSON 復語，或擇 .json / .zip 檔。",
+      "grokBotExportSecrets": "匯出文中疑含密鑰令牌，已拒納。請去秘辛而復出之。",
+      "grokBotReviewNote": "未勾之憶與常課暫不徑錄，既立之後，由茲同伴與君核其脈絡而後定。",
+      "grokBotPausedNote": "徑入之常課初皆暫止，請先停 Grok Bot 舊課而後啟。",
+      "chatGrokBotReview": "同伴既立，性情與所擇之技皆已遷入。恐舊憶失時或常課脈絡乖違，餘下 {{memories}} 條舊憶與 {{automations}} 項常課（暨原接駁之目）已去敏存於工室 {{file}}，暫未徑錄。\n\n君但復「始理」，吾當偕君逐條甄別舊憶，並按 Cindy 器用與工室重修常課而後立。",
       "loading": "方尋此機已安裝之 Agent…"
     },
     "learning": {

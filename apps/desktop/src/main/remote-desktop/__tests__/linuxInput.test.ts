@@ -232,13 +232,152 @@ describe('Linux desktop input', () => {
 });
 
 it('converts scaled Electron display bounds to X11 pixel bounds for RandR', async () => {
-  const { x11PhysicalBounds } = await import('../linuxInput');
+  const { x11PhysicalBounds, resolveX11PhysicalBounds } = await import('../linuxInput');
   const displays = [
     { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 960, height: 540 } },
     { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1920, height: 1080 } },
   ];
   expect(x11PhysicalBounds(displays, '2')).toEqual({ x: 1920, y: 0, width: 3840, height: 2160 });
+  // Without RandR outputs, mixed-DPI sync conversion remains fail-closed.
   expect(() =>
     x11PhysicalBounds([displays[0], { ...displays[1], scaleFactor: 1 }], '2'),
   ).toThrow('DESKTOP_INPUT_UNSUPPORTED');
+
+  // 依据：B9 混合 DPI 多屏必须使用 RandR 物理像素坐标，不再一刀切拒绝；但无法唯一映射时仍 fail-closed。
+  // 覆盖缺口：已有测试只验证混合 DPI 抛错。最小失败输入：1x + 2x、同分辨率异 DPI、小数缩放、底对齐与歧义重叠布局。
+  // tier: unit。
+  const mixedAbutted = [
+    { id: 1, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrMixed = [
+    { name: 'HDMI-1', primary: false, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { name: 'eDP-1', primary: true, bounds: { x: 1920, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', {
+      primaryDisplayId: 2,
+      readOutputs: async () => randrMixed,
+    }),
+  ).resolves.toEqual({ x: 1920, y: 0, width: 3840, height: 2160 });
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '1', {
+      primaryDisplayId: 2,
+      readOutputs: async () => randrMixed,
+    }),
+  ).resolves.toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
+
+  // Review P1 (#14379): never infer identity from DIP origin/center order.
+  // Two identical physical resolutions without connector label or primary must fail closed;
+  // when distinguished by exact connector label or primary, they resolve uniquely.
+  const sameResMixed = [
+    { id: 10, scaleFactor: 1, bounds: { x: 0, y: 0, width: 3840, height: 2160 } },
+    { id: 20, scaleFactor: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrSameRes = [
+    { name: 'DP-1', primary: false, bounds: { x: 0, y: 0, width: 3840, height: 2160 } },
+    { name: 'DP-2', primary: false, bounds: { x: 3840, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(sameResMixed, '20', { readOutputs: async () => randrSameRes }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  await expect(
+    resolveX11PhysicalBounds(
+      [
+        { ...sameResMixed[0], label: 'DP-1' },
+        { ...sameResMixed[1], label: 'DP-2' },
+      ],
+      '20',
+      { readOutputs: async () => randrSameRes },
+    ),
+  ).resolves.toEqual({ x: 3840, y: 0, width: 3840, height: 2160 });
+  await expect(
+    resolveX11PhysicalBounds(sameResMixed, '20', {
+      primaryDisplayId: 20,
+      readOutputs: async () => [randrSameRes[0], { ...randrSameRes[1], primary: true }],
+    }),
+  ).resolves.toEqual({ x: 3840, y: 0, width: 3840, height: 2160 });
+
+  // Review P1 (#14379) Codex counterexample: 3-monitor mixed-DPI layout whose scaled
+  // DIP origins invert relative to RandR physical x order, with non-connector labels.
+  // Inferring identity from DIP order would inject input into the wrong monitor.
+  // Must fail closed when ambiguous, and resolve accurately when connector labels match.
+  // Tier: unit.
+  const threeMonitorReversedDip = [
+    { id: 101, scaleFactor: 2, label: 'Built-in Retina', bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    // DIP origin of id=103 is left of id=102 (reversed vs RandR DP-2 @ 3840 and DP-3 @ 5760).
+    { id: 102, scaleFactor: 1, label: 'Studio Left', bounds: { x: 3840, y: 0, width: 1920, height: 1080 } },
+    { id: 103, scaleFactor: 1, label: 'Studio Right', bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrThreeMonitor = [
+    { name: 'eDP-1', primary: true, bounds: { x: 0, y: 0, width: 3840, height: 2160 } },
+    { name: 'DP-2', primary: false, bounds: { x: 3840, y: 0, width: 1920, height: 1080 } },
+    { name: 'DP-3', primary: false, bounds: { x: 5760, y: 0, width: 1920, height: 1080 } },
+  ];
+  // Distinct physical size + primary still uniquely identifies eDP-1.
+  await expect(
+    resolveX11PhysicalBounds(threeMonitorReversedDip, '101', {
+      primaryDisplayId: 101,
+      readOutputs: async () => randrThreeMonitor,
+    }),
+  ).resolves.toEqual({ x: 0, y: 0, width: 3840, height: 2160 });
+  // Ambiguous non-primary 1920x1080 pair with non-connector labels must reject (never guess by DIP order).
+  await expect(
+    resolveX11PhysicalBounds(threeMonitorReversedDip, '102', {
+      primaryDisplayId: 101,
+      readOutputs: async () => randrThreeMonitor,
+    }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  await expect(
+    resolveX11PhysicalBounds(threeMonitorReversedDip, '103', {
+      primaryDisplayId: 101,
+      readOutputs: async () => randrThreeMonitor,
+    }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  // Exact connector labels still map correctly even when DIP origins are reversed.
+  const threeMonitorLabeled = [
+    { ...threeMonitorReversedDip[0], label: 'eDP-1' },
+    { ...threeMonitorReversedDip[1], label: 'DP-2' },
+    { ...threeMonitorReversedDip[2], label: 'DP-3' },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(threeMonitorLabeled, '102', {
+      primaryDisplayId: 101,
+      readOutputs: async () => randrThreeMonitor,
+    }),
+  ).resolves.toEqual({ x: 3840, y: 0, width: 1920, height: 1080 });
+  await expect(
+    resolveX11PhysicalBounds(threeMonitorLabeled, '103', {
+      primaryDisplayId: 101,
+      readOutputs: async () => randrThreeMonitor,
+    }),
+  ).resolves.toEqual({ x: 5760, y: 0, width: 1920, height: 1080 });
+
+  // Fractional scaling rounding + bottom-aligned different heights.
+  const fractionalMixed = [
+    { id: 30, scaleFactor: 1.25, bounds: { x: 0, y: 0, width: 1093, height: 614 } },
+    { id: 31, scaleFactor: 2, bounds: { x: 1093, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrFractional = [
+    { name: 'HDMI-1', primary: false, bounds: { x: 0, y: 1392, width: 1366, height: 768 } },
+    { name: 'DP-1', primary: true, bounds: { x: 1366, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(fractionalMixed, '30', {
+      primaryDisplayId: 31,
+      readOutputs: async () => randrFractional,
+    }),
+  ).resolves.toEqual({ x: 0, y: 1392, width: 1366, height: 768 });
+
+  // Fail closed when RandR is unavailable or output count mismatches.
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', {
+      readOutputs: async () => {
+        throw new Error('xrandr unavailable');
+      },
+    }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', { readOutputs: async () => [randrMixed[0]] }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
 });

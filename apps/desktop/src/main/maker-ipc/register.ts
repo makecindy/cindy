@@ -21,7 +21,11 @@ import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prep
 import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
-import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
+import {
+  markCindyOfficialSkills,
+  readBuiltInSkillDescriptorsInRequestScope,
+  runWithManagedSkillsRequestScope,
+} from '../maker-host/managed-skills.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
@@ -169,6 +173,7 @@ import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandof
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
+import { BackgroundWakeDeferral, canStartBackgroundWake } from '../remote-agent/controller/backgroundJobWakeup.js';
 import { cancelPendingRemoteStart, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
 import { createNativeHistoryRelocator } from '../remote-agent/controller/relocateNativeHistory.js';
 import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHistoryBackup.js';
@@ -808,9 +813,8 @@ import {
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/agent.js';
 import { prepareSharedProjectSkillLinks } from '../maker-host/shared-global-skills.js';
 import {
-  activeCindyBuiltInAgentSkills,
+  activeCindyBuiltInAgentSkillsAsync,
   builtInSkillDescriptors,
-  builtInSkillDescriptorsAsync,
 } from '../maker-host/built-in-skills.js';
 import { isCindySkillEnabled, readDisabledSkillPaths, skillActivationKey } from '../skillhub/activationPreferences.js';
 import { withHostSuppressedSkillPaths } from '../maker-host/capability-routing.js';
@@ -6269,13 +6273,22 @@ export function setGoalDeferredResumeCancelObserver(
   goalDeferredResumeCancelObserver = observer;
 }
 
+/** 后台命令完成唤醒的暂存（BackgroundWakeDeferral）：会话可能刚空闲时复核并投递。 */
+let backgroundWakeIdleObserver: ((sessionId: string) => void) | null = null;
+/** 回合收尾、队列状态广播、智能体原生后台任务变化时调用；没有暂存项时为空操作。 */
+function notifyBackgroundWakeMaybeIdle(sessionId: string): void {
+  backgroundWakeIdleObserver?.(sessionId);
+}
+
 /**
  * Shared Goal wake-up boundary after the desktop turn tracker is idle.
  * Normal terminal events and authoritative reconciliation both pass through
  * here; the Goal controller coalesces duplicate or late terminal tails.
+ * Deferred background-command wakes use the same boundary.
  */
 function notifyGoalIdleAfterTurnSettled(sessionId: string): void {
   goalIdleObserver?.(sessionId);
+  notifyBackgroundWakeMaybeIdle(sessionId);
 }
 
 let goalStopObserver: ((sessionId: string) => void | Promise<void>) | null = null;
@@ -6894,6 +6907,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get notifyGoalIdleAfterTurnSettled() {
     return notifyGoalIdleAfterTurnSettled;
   },
+  notifyBackgroundTasksChanged: notifyBackgroundWakeMaybeIdle,
   get settlePendingCredentialSwitch() {
     return settlePendingCredentialSwitch;
   },
@@ -8897,49 +8911,57 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           forceReload?: boolean;
           sessionId?: string;
         };
-        const linksChanged = skillParams.remoteHostId
-          ? false
-          : await measureTraceOperation('maker:list-agent-skills:project-links',
-            () => preparePaletteProjectSkillLinks(skillParams.workingDir));
-        if (kind === 'codex' && linksChanged) {
-          skillParams.forceReload = true;
-        }
-        await measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
-          if (kind === 'codex' && !skillParams.remoteHostId) {
-            await desktopCodexAuthAdapter.ensureGlobalCodexAssets();
-          } else {
-            // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
-            // Codex-only skill added after Cindy startup is visible without using another agent
-            // or restarting the app first. Claude keeps the same shared-root refresh semantics.
-            await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+        return await runWithManagedSkillsRequestScope(async () => {
+          const linksChanged = skillParams.remoteHostId
+            ? false
+            : await measureTraceOperation('maker:list-agent-skills:project-links',
+              () => preparePaletteProjectSkillLinks(skillParams.workingDir));
+          if (kind === 'codex' && linksChanged) {
+            skillParams.forceReload = true;
           }
-        });
-        let descriptors: Awaited<ReturnType<typeof builtInSkillDescriptorsAsync>> | undefined;
-        let disabled: ReadonlySet<string> | undefined;
-        const readActivation = async () => {
-          descriptors = await measureTraceOperation('maker:list-agent-skills:identity',
-            () => builtInSkillDescriptorsAsync(app.getPath('userData'), app.getPath('appData')));
-          const userDisabledPaths = readDisabledSkillPaths(descriptors);
-          const paths = kind === 'claude-code' || kind === 'codex'
-            ? await withHostSuppressedSkillPaths(userDisabledPaths)
-            : userDisabledPaths;
-          disabled = new Set(paths);
-          return paths;
-        };
-        // The preview filter and built-in projection share this request's verified
-        // facts. Live sessions still filter using their engine startup snapshot.
-        const result = await measureTraceOperation('maker:list-agent-skills:scan',
-          () => maker.listAgentSkills(kind, skillParams, readActivation));
-        if (!descriptors) await readActivation();
-        return {
-          success: true,
-          ...result,
-          skills: await markCindyOfficialSkills(activeCindyBuiltInAgentSkills(
+          await measureTraceOperation('maker:list-agent-skills:global-assets', async () => {
+            if (kind === 'codex' && !skillParams.remoteHostId) {
+              await desktopCodexAuthAdapter.ensureGlobalCodexSkillsForListing();
+            } else {
+              // Pi scans ~/.agents/skills directly. Refresh the managed projection here so a
+              // Codex-only skill added after Cindy startup is visible without using another agent
+              // or restarting the app first. Claude keeps the same shared-root refresh semantics.
+              await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+            }
+          });
+          let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
+          let disabled: ReadonlySet<string> | undefined;
+          const readActivation = async () => {
+            const nextDescriptors = await measureTraceOperation('maker:list-agent-skills:identity',
+              () => readBuiltInSkillDescriptorsInRequestScope(app.getPath('userData'), app.getPath('appData')));
+            const userDisabledPaths = readDisabledSkillPaths(nextDescriptors);
+            const paths = kind === 'claude-code' || kind === 'codex'
+              ? await withHostSuppressedSkillPaths(userDisabledPaths)
+              : userDisabledPaths;
+            // Assign both only after every await settles so live sessions never observe
+            // populated descriptors alongside an undefined disabled set.
+            descriptors = nextDescriptors;
+            disabled = new Set(paths);
+            return paths;
+          };
+          // The preview filter and built-in projection share this request's verified
+          // facts. Overlap local activation with scan so identity does not serialize after scan.
+          const activationPromise = !skillParams.remoteHostId ? readActivation() : undefined;
+          activationPromise?.catch(() => undefined);
+          const result = await measureTraceOperation('maker:list-agent-skills:scan',
+            () => maker.listAgentSkills(kind, skillParams, () => activationPromise ?? readActivation()));
+          if (!descriptors || !disabled) await (activationPromise ?? readActivation());
+          const activeSkills = await activeCindyBuiltInAgentSkillsAsync(
             result.skills,
             descriptors!,
-            (source) => !disabled!.has(skillActivationKey(source)),
-          ), skillParams.remoteHostId),
-        };
+            (source) => disabled!.size === 0 || !disabled!.has(skillActivationKey(source)),
+          );
+          return {
+            success: true,
+            ...result,
+            skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
+          };
+        });
       } catch (err) {
         return toAgentSkillListFailure(err, {
           reportError: (error) => {
@@ -15001,33 +15023,45 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
-  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：走统一排队通道（空闲时立刻拉起，
-  // 忙时排队并支持模型已用 BashOutput 读到完成态时撤回），保留目标会话原 planMode 与权限档。
-  setRemoteExecBackgroundContinuation({
-    dispatch: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
-      // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
-      runTaskActionRequest(async () => {
-        await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-        const result = await sendToSessionInternal({
-          targetSessionId: sessionId,
-          message,
-          persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
-          clientId,
-          forceQueue: true,
-          inheritTargetPlanMode: true,
-          resumeWithStoredPermissionMode: true,
-          assertDispatchCurrent,
-        }, 'bot');
-        return result.ok
-          ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
-          : { ok: false };
+  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：会话能立刻开始新一轮时直接拉起；这一轮还在跑、
+  // 已有输入排队，或派发会被已保存路由的空闲等待／伙伴能力刷新放回队列时先暂存、收尾后再投递，不在排队区停成
+  // 一行「系统指令」。模型已用 BashOutput 读到完成态时撤回，保留目标会话原 planMode 与权限档。
+  const remoteExecBackgroundWakes = new BackgroundWakeDeferral({
+    port: {
+      canStartNow: (sessionId) => canStartBackgroundWake(sessionId, {
+        canDispatchImmediately: (id) => inputCoordinator.canDispatchImmediately(id),
+        isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
+        pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
       }),
-    cancelQueued: (sessionId, clientId) => {
-      if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
-      inputCoordinator.remove(sessionId, clientId);
-      return true;
+      prepare: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
+      send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
+        // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
+        runTaskActionRequest(async () => {
+          await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+          const result = await sendToSessionInternal({
+            targetSessionId: sessionId,
+            message,
+            persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+            clientId,
+            forceQueue: true,
+            inheritTargetPlanMode: true,
+            resumeWithStoredPermissionMode: true,
+            assertDispatchCurrent,
+          }, 'bot');
+          return result.ok
+            ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
+            : { ok: false };
+        }),
+      cancelQueued: (sessionId, clientId) => {
+        if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
+        inputCoordinator.remove(sessionId, clientId);
+        return true;
+      },
     },
+    log,
   });
+  backgroundWakeIdleObserver = (sessionId) => remoteExecBackgroundWakes.onSessionMaybeIdle(sessionId);
+  setRemoteExecBackgroundContinuation(remoteExecBackgroundWakes);
 
   let handoffSessionControl: SessionHandoffControlDeps | null = null;
   const notReadyControl = {
@@ -23129,6 +23163,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         finishSchedulerUsageLimitWait(projection.sessionId, quotaClaim.usageLimitToken);
       }
       broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);
+      notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
     },
     ...createRuntimePluginInputHooks({

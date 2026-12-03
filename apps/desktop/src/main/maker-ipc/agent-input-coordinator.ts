@@ -2308,6 +2308,24 @@ export class AgentInputCoordinator {
   }
 
   /**
+   * 现在入队一条新输入会不会被立刻派发：与 explainDrainBlockGate 对空队列的判定一致（另要求没有
+   * 待执行的压缩）。为 true 时 enqueue 走同步派发、不发中间态 projection，排队区不会出现这一行。
+   * 后台命令完成唤醒只在这时投递（BackgroundWakeDeferral），不在排队区停成用户能操作的一行。
+   * 与 shouldQueueNewTurn 一致：排队快照恢复完成前一律为 false（崩溃前排着的输入可能还没回到队列），
+   * 调用方先 ensureQueueRestored。
+   */
+  canDispatchImmediately(sessionId: string): boolean {
+    if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return false;
+    const state = this.getState(sessionId);
+    if (state.pendingQueue.length > 0 || state.pendingCompacts.length > 0) return false;
+    if (state.queuePaused || state.queueAbortPending) return false;
+    if (state.queueInteractionLocks.length > 0 || state.steeringQueueClientIds.length > 0) return false;
+    if (state.recovery) return false;
+    if (this.deps.hasPendingCredentialSwitch?.(sessionId)) return false;
+    return !this.isDispatchBoundaryBusy(sessionId, state);
+  }
+
+  /**
    * 崩溃恢复快照是否已成功读回(无快照配置视为已恢复)。ensureQueueRestored
    * 读快照失败时**内部吞错**并保持未恢复态(下次入口重试),调用方无法从
    * await 结果区分成败 —— scheduler 桥的持久化去重必须以本方法确认恢复完成,

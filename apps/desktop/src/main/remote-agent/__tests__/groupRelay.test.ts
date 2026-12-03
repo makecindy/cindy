@@ -3806,8 +3806,20 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
 // strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
 it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
   const started: Started[] = [];
+  // Align the 9 burst runs right before phase-2 session registration so real mkdir/shadow/tunnel
+  // I/O jitter on loaded CI runners cannot stagger them into separate renames.
+  let burstBeforeStart = 0;
+  let releaseBurstStart!: () => void;
+  const burstStartBarrier = new Promise<void>((resolve) => { releaseBurstStart = resolve; });
   const host = fakeAgentHost('index-coalesce', started, {
     trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    beforeStart: async () => {
+      if (burstBeforeStart < 9) {
+        burstBeforeStart += 1;
+        if (burstBeforeStart === 9) releaseBurstStart();
+        await burstStartBarrier;
+      }
+    },
     directGuestExecution: {
       ownerScope: () => 'account-one', allocate: async () => null,
       status() {}, release: async () => {}, switch: async () => ({}), usage() {},
@@ -3901,6 +3913,7 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     expect(savedFinal[dStrict]).toBeUndefined();
     expect(savedFinal[dGuest9]).toBeDefined();
   } finally {
+    releaseBurstStart();
     renameSpy.mockRestore();
     await host.dispose();
   }
