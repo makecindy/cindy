@@ -708,7 +708,7 @@ export interface PluginEngineAccountLease {
    */
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
-  beginTurn(model: string): void;
+  prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
   updateRunningModel(model: string): void;
   /** An empty list is a positive receipt whose quota model was not fully identified. */
@@ -1030,16 +1030,14 @@ export async function acquirePluginEngineAccount(
       state.pendingStarts.set(taskKey, { accountId: selected, token, until: Date.now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
       handedOff = true;
     },
-    beginTurn(model) {
-      if (released) return;
-      // A new prompt on an idle handle may reuse the same account after re-login.
-      // A queued send or engine notification cannot relabel work already dispatched.
+    prepareQuotaDispatch() {
+      if (released || active.get(token) !== undefined) return;
+      // Only an explicit new prompt on an idle handle may pick up the same account's new login.
+      // Running/terminal events continue to use the login captured for their dispatch.
       const snapshot = state.status.get(key);
-      if (active.get(token) === undefined && snapshot && !snapshot.failed && snapshot.quotaLogin
-        && snapshot.quotaLogin.identity === quotaLogin?.identity) {
+      if (snapshot && !snapshot.failed && snapshot.quotaLogin && snapshot.quotaLogin.identity === quotaLogin?.identity) {
         quotaLogin = snapshot.quotaLogin;
       }
-      setRunning(true, model);
     },
     running: setRunning,
     updateRunningModel(model) {

@@ -77,7 +77,8 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           lease.assertDispatchable();
-          lease.beginTurn(target.model ?? '');
+          lease.prepareQuotaDispatch();
+          lease.running(true, target.model ?? '');
           try {
             return await target.send(...args);
           } catch (error) {
@@ -86,6 +87,14 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
             throw error;
           }
         };
+      if (property === 'compactSession' && target.compactSession)
+        return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
+          target.compactSession!(instructions, async () => {
+            // ACP calls this after its no-op/unsupported checks. Keep the host's admission first
+            // and let the compact status and receipt drive the existing lease lifecycle.
+            await beforeDispatch?.();
+            if (!closing) lease.prepareQuotaDispatch();
+          });
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);

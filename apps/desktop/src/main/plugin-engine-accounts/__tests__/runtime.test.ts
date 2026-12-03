@@ -293,6 +293,17 @@ describe('plugin engine account pool', () => {
           id: `native-${taskId}`,
           get model() { return effectiveModel; },
           send: async () => undefined,
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+            await beforeDispatch?.();
+            await emit(
+              { type: 'status', turnScope: 'background', data: { isRunning: true, manualCompact: true } },
+              { type: 'account_usage', turnScope: 'background', data: {
+                type: 'acp/compact_usage', usageModel: effectiveModel, usage: { outputTokens: 12 },
+              } },
+              { type: 'status', turnScope: 'background', data: { isRunning: false } },
+            );
+            return {};
+          },
           setModel: async (model: string) => { reportModel(model === 'default' ? '' : model); },
           onCapabilitiesChange(listener: () => void) {
             capabilityListeners.add(listener);
@@ -442,7 +453,7 @@ describe('plugin engine account pool', () => {
 
   // Unit #14837: a failed probe is not a sign-out. A running Claude lease and the latest
   // attributable receipt survive recovery of the same login, but never cross a confirmed break.
-  it('keeps quota evidence through a probe failure, not through a confirmed sign-out', async () => {
+  it.each(['send', 'compactSession'] as const)('keeps quota evidence through a failed probe but not a sign-out (%s)', async (dispatch) => {
     const signedIn = { state: 'signed-in', identity: { email: 'a@example.test' }, fingerprint: 'login-a' } as const;
     h.status.set(A, signedIn);
     const { handle, models, publish, reportModel } = await startQuotaHandle('gemini-neon');
@@ -479,10 +490,30 @@ describe('plugin engine account pool', () => {
     expect(models()).toEqual([]);
     const afterLogin = await startQuotaHandle('gemini-neon', 'new-login-quota-task');
     await afterLogin.handle.send({ type: 'user', content: 'Gemini after sign-in' });
-    await handle.send({ type: 'user', content: 'Resume Claude in the existing task' });
-    expect(models()).toEqual(expect.arrayContaining(['gemini-neon', 'claude-sonnet-2']));
-    await afterLogin.publish('gemini-neon');
-    await publish('claude-sonnet-2');
+    if (dispatch === 'send') {
+      await handle.send({ type: 'user', content: 'Resume Claude in the existing task' });
+      expect(models()).toEqual(expect.arrayContaining(['gemini-neon', 'claude-sonnet-2']));
+      await afterLogin.publish('gemini-neon');
+      await publish('claude-sonnet-2');
+    } else {
+      await afterLogin.publish('gemini-neon');
+      const allowed = vi.fn(async () => undefined);
+      const observed: Array<readonly string[]> = [];
+      const stop = onPluginEngineAccountsChanged((provider, change) => {
+        if (provider === PROVIDER && change === 'load') observed.push(models());
+      });
+      try {
+        await expect(handle.compactSession!(undefined, async () => { throw new Error('delivery cancelled'); }))
+          .rejects.toThrow('delivery cancelled');
+        expect(observed).toEqual([]);
+        expect(models()).toEqual(['gemini-neon']);
+        await handle.compactSession!(undefined, allowed);
+        expect(allowed).toHaveBeenCalledOnce();
+        expect(observed[0]).toEqual(['claude-sonnet-2']);
+      } finally {
+        stop();
+      }
+    }
     expect(models()).toEqual(['claude-sonnet-2']);
     await Promise.all([handle.close(), other.handle.close(), afterLogin.handle.close()]);
   });
