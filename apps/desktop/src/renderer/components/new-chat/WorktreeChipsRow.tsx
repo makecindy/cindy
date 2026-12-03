@@ -178,6 +178,7 @@ export interface WorktreeChipsRowProps {
   /** 当前草稿选中的已有 worktree（直接进入该目录工作，不新建副本）。 */
   existingWorktree?: SelectedExistingWorktree | null;
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
+  onReturnToMain?: () => void;
   /** 本机项目按项目独立记忆开关时为 true，用于在开关卡内展示作用域说明。 */
   perProjectScope?: boolean;
   sourceBranch: string;
@@ -251,6 +252,7 @@ export function WorktreeChipsRow({
   onPromoteOneOff,
   existingWorktree = null,
   onSelectExistingWorktree,
+  onReturnToMain,
   perProjectScope = false,
   sourceBranch,
   onSourceBranchChange,
@@ -333,7 +335,9 @@ export function WorktreeChipsRow({
 
   const environmentDisabled =
     worktreeDisabled || !!cantUseReason || detect.loading || !cwd || baseRepo === null;
-  const switchDisabled = disabled || checkboxDisabled || (environmentDisabled && !enabled);
+  const [internalMainOnce, setInternalMainOnce] = useState(false);
+  const enabledForDraft = enabled && !internalMainOnce;
+  const switchDisabled = disabled || checkboxDisabled || (environmentDisabled && !enabledForDraft);
 
   // 状态不变量:这里**没有**任何自动改写 enabled 的 effect——勾选状态只属于用户,
   // 资格不满足时 OFF 不能开启；已 ON 必须仍能显式关闭，发送侧同时保留输入并阻塞创建。
@@ -344,13 +348,14 @@ export function WorktreeChipsRow({
   useEffect(() => {
     setInternalOneOff(null);
     setInternalExistingWt(null);
-  }, [baseRepo, deviceLinkDeviceId]);
+    setInternalMainOnce(false);
+  }, [cwd, baseRepo, deviceLinkDeviceId]);
 
   const effectiveExistingWorktree = onSelectExistingWorktree ? existingWorktree : internalExistingWt;
   const effectiveOneOff = onEnableOneOff ? isOneOff : internalOneOff !== null;
   const effectiveOneOffBranch = onEnableOneOff ? oneOffSourceBranch : (internalOneOff?.branch ?? '');
   const effectiveWorktreeEnabled =
-    (enabled || effectiveOneOff) && !effectiveExistingWorktree && !advancedHidden && !worktreeDisabled;
+    (enabledForDraft || effectiveOneOff) && !effectiveExistingWorktree && !advancedHidden && !worktreeDisabled;
   // 分支列表懒加载 latch:worktree 未开时不预拉,首次点开分支 chip 菜单才拉,
   // 之后保持订阅(baseRepo 变化由 hook 自身依赖触发重拉)。
   const [branchListWanted, setBranchListWanted] = useState(false);
@@ -465,7 +470,7 @@ export function WorktreeChipsRow({
   const showBranchChip =
     !advancedHidden &&
     confirmedIneligible !== true &&
-    (enabled || effectiveOneOff || !!effectiveExistingWorktree || !!detect.data?.isGitRepo);
+    (enabledForDraft || effectiveOneOff || !!effectiveExistingWorktree || !!detect.data?.isGitRepo);
   // 分支选择与 checkbox 是两条独立轴；仅环境不具备 worktree 资格或创建在途时禁用。
   const branchInteractive =
     !(disabled || branchDisabled || environmentDisabled || checkout.busy) &&
@@ -529,12 +534,23 @@ export function WorktreeChipsRow({
     else setInternalOneOff(null);
   }, [onCancelOneOff]);
 
+  const returnToMain = useCallback(() => {
+    if (onReturnToMain) {
+      onReturnToMain();
+    } else {
+      setExistingWorktreeSelection(null);
+      handleCancelOneOff();
+      setInternalMainOnce(true);
+    }
+  }, [onReturnToMain, setExistingWorktreeSelection, handleCancelOneOff]);
+
   const handlePromoteOneOff = useCallback(() => {
     if (onPromoteOneOff) {
       onPromoteOneOff();
       return;
     }
     if (effectiveOneOffBranch) onSourceBranchChange(effectiveOneOffBranch);
+    setInternalMainOnce(false);
     onEnabledChange(true);
     setInternalOneOff(null);
   }, [onPromoteOneOff, effectiveOneOffBranch, onSourceBranchChange, onEnabledChange]);
@@ -547,6 +563,7 @@ export function WorktreeChipsRow({
           onPromoteOneOff();
           return;
         }
+        setInternalMainOnce(false);
         onEnabledChange(true);
       } else {
         if (effectiveOneOff) {
@@ -597,13 +614,13 @@ export function WorktreeChipsRow({
         picked,
       );
       if (effect.kind === 'return-to-main') {
-        setExistingWorktreeSelection(null);
+        returnToMain();
         toast.info(t('newChat.workspaceCapsule.returnedToMainToast', { branch: actualBranch }));
       }
       if (effect.kind === 'set-source') handleSourceBranchPick(effect.branch);
       if (effect.kind === 'use-worktree-once') useWorktreeOnce(effect.branch, { notify: true });
       if (effect.kind === 'checkout') {
-        setExistingWorktreeSelection(null);
+        if (effectiveExistingWorktree) returnToMain();
         void checkout.pick(effect.branch);
       }
     },
@@ -616,7 +633,7 @@ export function WorktreeChipsRow({
       sourceBranch,
       effectiveExistingWorktree,
       canFallbackToWorktree,
-      setExistingWorktreeSelection,
+      returnToMain,
       handleSourceBranchPick,
       useWorktreeOnce,
       checkout.pick,
@@ -647,7 +664,7 @@ export function WorktreeChipsRow({
           branchesLoading={branches.loading}
           branchesFailed={branches.failed}
           onRetryBranches={branches.refetch}
-          checked={enabled && !effectiveExistingWorktree}
+          checked={enabledForDraft && !effectiveExistingWorktree}
           isOneOff={effectiveOneOff}
           existingWorktree={effectiveExistingWorktree}
           linkedWorktrees={checkout.status?.linkedWorktrees}
@@ -660,8 +677,8 @@ export function WorktreeChipsRow({
           cantUseReason={cantUseReason ?? undefined}
           onPick={handleBranchPick}
           onSelectExistingWorktree={(wt) => {
-            setExistingWorktreeSelection(wt);
             if (wt) {
+              setExistingWorktreeSelection(wt);
               toast.info(
                 wt.dirtyFiles && wt.dirtyFiles > 0
                   ? t('newChat.workspaceCapsule.enteredExistingDirtyToast', {
@@ -671,7 +688,8 @@ export function WorktreeChipsRow({
                   : t('newChat.workspaceCapsule.enteredExistingToast', { branch: wt.branch }),
                 { duration: 3500 },
               );
-            } else if (!enabled) {
+            } else {
+              returnToMain();
               toast.info(t('newChat.workspaceCapsule.returnedToMainToast', { branch: actualBranch }));
             }
           }}

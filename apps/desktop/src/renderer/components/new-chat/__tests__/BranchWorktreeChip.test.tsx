@@ -550,6 +550,7 @@ function CheckoutRow({
   onEnabledChange,
   onSourceChange,
   remembered = 'remembered-source',
+  defaultEnabled = false,
   defaultSource,
   branchView,
   cwd = '/repo',
@@ -561,12 +562,13 @@ function CheckoutRow({
   onEnabledChange?: (enabled: boolean) => void;
   onSourceChange?: (branch: string) => void;
   remembered?: string;
+  defaultEnabled?: boolean;
   defaultSource?: (value: { sourceBranch: string }) => void;
   branchView?: (value: CheckoutBranchView | null) => void;
   checkboxDisabled?: boolean;
   branchDisabled?: boolean;
 } = {}) {
-  const [enabled, setEnabled] = React.useState(false);
+  const [enabled, setEnabled] = React.useState(defaultEnabled);
   const [source, setSource] = React.useState(remembered);
   return (
     <WorktreeChipsRow
@@ -2048,6 +2050,29 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     });
     expect(branchName()).toBe('main');
     expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
+  });
+
+  it.each(['exit', 'main branch'] as const)('uses the main directory for this draft after %s even when new copies are the default', async action => {
+    const checkout = setupCheckout(true, {
+      occupied: ['feature'],
+      linkedWorktrees: [{
+        branch: 'feature', path: '/repo/.cindy-worktrees/feature', managed: true, dirtyFiles: 3, sessions: [],
+      }],
+    });
+    const onEnabledChange = vi.fn();
+    render(<CheckoutRow defaultEnabled remembered="feature" onEnabledChange={onEnabledChange} />);
+    await waitFor(() => expect(branchName()).toBe('feature'));
+    await openPopover();
+    fireEvent.click(await screen.findByTestId('dirty-source-enter-existing-btn'));
+    await waitFor(() => expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe('existing'));
+    if (action === 'main branch') await openPopover();
+    fireEvent.click(action === 'exit'
+      ? screen.getByTestId('create-agent-worktree-exit')
+      : await screen.findByRole('option', { name: /^main/ }));
+    expect(branchName()).toBe('main');
+    expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
+    expect(onEnabledChange).not.toHaveBeenCalled();
+    expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
   });
 
   it('offers inline busy choice for a running linked worktree and warns when creating a new copy from a dirty branch', async () => {

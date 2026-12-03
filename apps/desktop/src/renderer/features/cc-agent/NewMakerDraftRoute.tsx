@@ -1098,7 +1098,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [wtEnabled, setWtEnabled] = useState(false);
   const [wtOneOff, setWtOneOff] = useState<{ sourceBranch: string } | null>(null);
   const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
-  const [wtSkipOnceForAiCleanup, setWtSkipOnceForAiCleanup] = useState(false);
+  const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
   const [wtName, setWtName] = useState('');
   const [wtSourceBranch, setWtSourceBranch] = useState('');
   const [wtDefaultSource, setWtDefaultSource] = useState<WorktreeDefaultSource | null>(null);
@@ -3442,7 +3442,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
 
   const effectiveWtEnabledForDraft =
-    wtExistingWorktree || wtSkipOnceForAiCleanup ? false : wtOneOff ? true : wtEnabled;
+    !wtExistingWorktree && (wtOneOff !== null || (wtEnabled && !wtUseMainOnce));
 
   // ─── 未发送任务(见 provisionalDraftTask.ts):开始输入就先在本机建出任务；直连时预热 Agent，
   // 清空输入就删掉,发送时直接接着用。只覆盖本机普通项目 / 对话草稿。
@@ -3777,7 +3777,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtSourceBranch('');
         setWtOneOff(null);
         setWtExistingWorktree(null);
-        setWtSkipOnceForAiCleanup(false);
+        setWtUseMainOnce(false);
         setWtSupportsRecoveryKeyDiscard(null);
         setWtConfirmedIneligible(null);
       }
@@ -5007,7 +5007,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     (enabled: boolean) => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return;
       if (!isDeviceLinkDraft || !enabled) setWtOneOff(null);
-      setWtSkipOnceForAiCleanup(false);
+      setWtUseMainOnce(false);
       if (enabled) setWtExistingWorktree(null);
       const writeSeq = ++wtPreferenceWriteSeqRef.current;
       wtPreferenceAuthorityUnknownRef.current = false;
@@ -5230,7 +5230,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       setWtSourceBranch('');
       setWtOneOff(null);
       setWtExistingWorktree(null);
-      setWtSkipOnceForAiCleanup(false);
+      setWtUseMainOnce(false);
       setWtBaseRepo(baseRepo);
     },
     [effectiveDeviceLinkDeviceId, wtBaseRepo],
@@ -5240,7 +5240,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   useEffect(() => {
     setWtOneOff(null);
     setWtExistingWorktree(null);
-    setWtSkipOnceForAiCleanup(false);
+    setWtUseMainOnce(false);
   }, [effectiveWorkingDir, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, dataOwnerId]);
   const handleWtRecoveryKeyDiscardSupportChange = useCallback((supported: boolean | null) => {
     setWtSupportsRecoveryKeyDiscard(supported);
@@ -5254,7 +5254,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const handleWtEnableOneOff = useCallback((branch?: string) => {
     setWtExistingWorktree(null);
-    setWtSkipOnceForAiCleanup(false);
     setWtOneOff({ sourceBranch: (branch ?? '').trim() });
   }, []);
   const handleWtCancelOneOff = useCallback(() => {
@@ -5262,7 +5261,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   }, []);
   const handleWtPromoteOneOff = useCallback(() => {
     const branch = wtOneOff?.sourceBranch?.trim();
-    setWtSkipOnceForAiCleanup(false);
+    setWtUseMainOnce(false);
     setWtExistingWorktree(null);
     if (branch) handleWtSourceBranchChange(branch);
     handleWtEnabledChange(true);
@@ -5272,8 +5271,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     setWtExistingWorktree(wt);
     if (wt) {
       setWtOneOff(null);
-      setWtSkipOnceForAiCleanup(false);
     }
+  }, []);
+  const handleWtReturnToMain = useCallback(() => {
+    setWtExistingWorktree(null);
+    setWtOneOff(null);
+    setWtUseMainOnce(true);
   }, []);
 
   // Only explicit picks live in wtSourceBranch. The row's derived default is
@@ -5286,8 +5289,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       : '');
   const wtSourceReady = wtBranchPreferenceReady && !!wtEffectiveSourceBranch;
   const wtRef = useRef({
-    enabled: wtExistingWorktree || wtSkipOnceForAiCleanup ? false : wtOneOff ? true : wtEnabled,
-    oneOff: wtOneOff !== null && !wtExistingWorktree && !wtSkipOnceForAiCleanup,
+    enabled: effectiveWtEnabledForDraft,
+    oneOff: wtOneOff !== null && !wtExistingWorktree,
     existingWorktreePath: wtExistingWorktree?.path ?? null,
     existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
@@ -5300,8 +5303,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     preferenceSaving: wtPreferenceSaving,
   });
   wtRef.current = {
-    enabled: wtExistingWorktree || wtSkipOnceForAiCleanup ? false : wtOneOff ? true : wtEnabled,
-    oneOff: wtOneOff !== null && !wtExistingWorktree && !wtSkipOnceForAiCleanup,
+    enabled: effectiveWtEnabledForDraft,
+    oneOff: wtOneOff !== null && !wtExistingWorktree,
     existingWorktreePath: wtExistingWorktree?.path ?? null,
     existingWorktreeBranch: wtExistingWorktree?.branch ?? null,
     name: wtName,
@@ -8395,14 +8398,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         protectedWorktreePaths: info.protectedWorktreePaths,
       });
       // Explicit user action: run AI cleanup in the primary repo for THIS task only without mutating saved defaults.
-      setWtOneOff(null);
-      setWtExistingWorktree(null);
-      if (wtEnabled) setWtSkipOnceForAiCleanup(true);
+      handleWtReturnToMain();
       if (fillComposerWithSuggestion(prompt)) {
         toast.info(t('newChat.workspaceCleanup.agentPromptFilled'));
       }
     },
-    [fillComposerWithSuggestion, t, wtEnabled],
+    [fillComposerWithSuggestion, handleWtReturnToMain, t],
   );
   // 一条建议的预览与读屏描述:内容与点击填入的 pluginSuggestionComposerText 一致,
   // 只是同名限定符按输入框胶囊的规则收起。插件可用时带 $指令(或插件调用说明);需要
@@ -8837,7 +8838,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   cwd={effectiveWorkingDir ?? null}
                   folderPickerMode="project"
                   projectOptions={projectPickerOptions}
-                  enabled={wtEnabled && !wtSkipOnceForAiCleanup}
+                  enabled={wtEnabled && !wtUseMainOnce}
                   onEnabledChange={handleWtEnabledChange}
                   isOneOff={wtOneOff !== null}
                   oneOffSourceBranch={wtOneOff?.sourceBranch}
@@ -8846,6 +8847,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onPromoteOneOff={handleWtPromoteOneOff}
                   existingWorktree={wtExistingWorktree}
                   onSelectExistingWorktree={handleWtSelectExistingWorktree}
+                  onReturnToMain={handleWtReturnToMain}
                   perProjectScope={!isDeviceLinkDraft}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
