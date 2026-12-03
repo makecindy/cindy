@@ -4380,10 +4380,12 @@ function canCompactToolResultContent(content: string): boolean {
  * `tool_result` text) on completed, persisted rows far older than the recent window so V8
  * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
  */
-function _compactLongTurnToolPayloads(sessionId: string): void {
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
   const state = sessions.get(sessionId);
   if (!state) return;
-  const compactableEnd = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
   if (compactableEnd <= 0) return;
   if (state.messages.length <= TRIM_THRESHOLD) {
     let prefixCharacters = 0;
@@ -4576,9 +4578,31 @@ function _trimSessionMessages(sessionId: string): void {
   if (!state) return;
   if (state.messages.length <= TRIM_THRESHOLD) {
     if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
-      const scroll = _activeViewSessions.has(sessionId) ? readSessionScroll(sessionId) : null;
-      if (scroll?.isNearBottom !== false) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
         _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
       }
     }
     return;
