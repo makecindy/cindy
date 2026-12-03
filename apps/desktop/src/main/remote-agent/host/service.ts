@@ -36,7 +36,7 @@ import {
 import { revokeProviderShareControllers, setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../../device-link/index.js';
 import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, ownedProviderShareGuestDenial, providerShareGuestAccess, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
-import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
+import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
 import { agentNetSharingRoute } from '../../device-link/agentNetSharing.js';
 import { hasHostedLinkedProviderShare } from '../../device-link/agentNetLinkedShares.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
@@ -1271,6 +1271,10 @@ export function installRemoteAgentHost(options: {
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
+      async prepareDelegatedOpen(controller, sessionId) {
+        if (!delegatedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+        await prepareShareAvailability(controller, { opportunistic: true, sessionId });
+      },
       acceptDelegated: acceptShareAvailability,
       async beginDelegatedTurn(controller, sessionId, executionId, complete) {
         await beginShareAvailabilityTurn(controller, sessionId, executionId, complete);

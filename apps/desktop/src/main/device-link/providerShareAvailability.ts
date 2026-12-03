@@ -298,21 +298,25 @@ export async function prepareShareAvailability(
     assertCurrent();
     if (standbyProbeKey(controller) !== key) throw new ProviderShareScopeChangedError();
   };
+  let mustVerifyLive = false;
   if (options?.opportunistic) {
     const settings = readDeviceLinkSettings();
     if (!settings.remoteControlEnabled) return;
-    if ((options.sessionId || options.forLinkOpen) && standbyGuestFenceState(controller) === 'none') {
-      const hasDirectLease = delegatedProviderShareLeases().some(item =>
-        item.peer === controller
-        && !item.lease.availability
-        && !item.lease.standby?.only
-        && (!options.sessionId || item.sessionId === options.sessionId)
-        && !settings.revokedControllers?.includes(item.lease.ownerDeviceId)
-        && isRemoteProviderInvocationAllowed(item.lease.access.providerId),
-      );
-      if (hasDirectLease) return;
+    const fence = standbyGuestFenceState(controller);
+    const peerLeases = delegatedProviderShareLeases().filter(item => item.peer === controller);
+    const hasActiveStandbyLease = peerLeases.some(item => item.lease.availability);
+    const hasDirectLease = (sessionId?: string) => peerLeases.some(item =>
+      !item.lease.availability
+      && !item.lease.standby?.only
+      && (!sessionId || item.sessionId === sessionId)
+      && !settings.revokedControllers?.includes(item.lease.ownerDeviceId)
+      && isRemoteProviderInvocationAllowed(item.lease.access.providerId),
+    );
+    if ((options.sessionId || options.forLinkOpen) && !hasActiveStandbyLease && fence === 'none' && hasDirectLease(options.sessionId)) {
+      return;
     }
-    if (standbyPrepareBackoff.remaining(key) > 0) return;
+    mustVerifyLive = hasActiveStandbyLease || (fence === 'clean' && hasDirectLease());
+    if (!mustVerifyLive && standbyPrepareBackoff.remaining(key) > 0) return;
   }
   const existing = preparations.get(key);
   if (existing) return existing;
@@ -336,7 +340,7 @@ export async function prepareShareAvailability(
         // was removed. Direct owner grants use the same guest history: retain it
         // until verified membership reapproval or an authenticated owner forget.
       }
-      if (options?.opportunistic && kind) {
+      if (options?.opportunistic && !mustVerifyLive && kind) {
         const state = standbyPrepareBackoff.fail(key, kind);
         const details = { action: 'prepare', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
         if (state.firstFailure) log.warn('shared standby admission probe unavailable', details);

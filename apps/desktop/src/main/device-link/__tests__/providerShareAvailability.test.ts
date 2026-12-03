@@ -1281,4 +1281,53 @@ describe('standby client production entry points (all identities/providers are l
       vi.useRealTimers();
     }
   });
+
+  // Unit (provider-sharing-direct-execution / reapproval fence): a guest with a
+  // dormant clean standby fence that previously entered opportunistic /prepare
+  // backoff without leases must bypass backoff once a direct lease arrives, so
+  // member reapproval still triggers reconcileStandbyGuest and fails closed if
+  // cleanup fails with EBUSY. Minimal failing input: clean fence + 404 backoff +
+  // direct lease within the 1m backoff window + joinedAt bump with EBUSY cleanup.
+  it('bypasses opportunistic prepare backoff for a dormant clean fence once a direct lease exists and fails closed on EBUSY cleanup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    f.self = 'standby';
+    f.request.mockImplementation(realApi.serverApiFetch);
+    f.reconcile.mockImplementation(realGuests.reconcileStandbyGuest);
+    f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const memberFile = path.join(f.root, 'provider-share-standby-members.json');
+    const prepareCalls = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/share/prepare')).length;
+    try {
+      // 1) Dormant clean fence with no leases hits 404 -> enters 1m backoff and skips repeat link-open probes.
+      fs.writeFileSync(memberFile, JSON.stringify({ members: { [peer]: { joinedAt: 1 } } }));
+      f.netFetch.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true })).rejects.toMatchObject({ statusCode: 404 });
+      expect(prepareCalls()).toBe(1);
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      expect(prepareCalls()).toBe(1);
+
+      // 2) Still inside the 1m backoff window (+10s), O grants a direct non-availability lease.
+      vi.setSystemTime(new Date('2026-12-03T00:00:10Z'));
+      await realDelegation.applyProviderShareDelegation('owner-pc', {
+        op: 'delegate', action: 'grant', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'direct-task', providerId: 'local', model: 'allowed', generation: 'generation',
+      }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 60_000 }), false);
+      f.leases = realDelegation.delegatedProviderShareLeases();
+      expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(true);
+
+      // 3) Opportunistic prepare on open MUST bypass backoff, verify joinedAt live, persist pendingCleanup, and fail closed.
+      realGuests.configureStandbyGuestCleanup(async () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+      f.netFetch.mockResolvedValueOnce(Response.json({
+        ownerDeviceId: 'owner-pc', groupProviderId: 'group', revision: 1, allowFast: false, joinedAt: 2, assignments: [],
+      }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, sessionId: 'direct-task' })).rejects.toThrow('busy');
+      expect(prepareCalls()).toBe(2);
+      expect(realGuests.standbyGuestFenceState(peer)).toBe('pending_cleanup');
+      expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
+      expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
