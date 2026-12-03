@@ -763,11 +763,17 @@ export function BotGroupComposer({
       onQuoteChange(null);
       return;
     }
+    const isMultiline =
+      event.key === 'Enter' &&
+      sendShortcutPreference === 'smart' &&
+      (textareaRef.current?.isMultiline
+        ? textareaRef.current.isMultiline()
+        : isMultilineComposerText(voice.displayText));
     const enterIntent = resolveComposerEnterIntent(event.nativeEvent, sendShortcutPreference, {
       // Group delivery already owns interruption; it has no separate queue/steer shortcut.
       turnRunning: false,
       platform: window.electronAPI?.platform,
-      multiline: isMultilineComposerText(text),
+      multiline: isMultiline,
     });
     if (enterIntent === 'ignore') {
       event.preventDefault();

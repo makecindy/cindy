@@ -2173,6 +2173,35 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe(`${text}\nafter newline`);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：真实群聊 BotGroupComposer 在 smart 模式下，折叠粘贴 chip（24 行原文但单行显示）按 Enter 直接发送，而可见多行内容按 Enter 不发送、按 Ctrl+Enter 发送。
+  // - Bug／规则依据：PR #15190 review P2（BotGroupTextEditor 的 textOf 会展开 chip 载荷里的换行，按原文判多行会误把单行折叠 chip 当多行）。
+  // - 现有覆盖缺口：此前仅测试 modifier-enter 与 enter，未测试 smart 模式下折叠 chip 与多行文本的分流。
+  // - 最小失败输入：smart 模式下向群聊输入框粘贴 24 行文本形成 chip 后按 Enter；以及输入两行可见文本后分别按 Enter 与 Ctrl+Enter。
+  // - tier：unit/jsdom。
+  it('in smart mode treats a single-line folded paste chip as single-line and visible multiline text as multiline', async () => {
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    renderView();
+    const input = await screen.findByRole('textbox');
+    const folded = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n');
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => folded } });
+    await waitFor(() => expect(document.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe(folded);
+
+    const multiline = 'first visible line\nsecond visible line';
+    const editorAfterSend = screen.getByRole('textbox');
+    fireEvent.paste(editorAfterSend, { clipboardData: { items: [], getData: () => multiline } });
+    fireEvent.keyDown(editorAfterSend, { key: 'Enter' });
+    expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(editorAfterSend, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.sendBotGroupMessage.mock.calls[1][0].text).toBe(multiline);
+  });
+
   it('sends with Enter, parses mentions, and re-reads after main accepts', async () => {
     renderView();
     const input = (await screen.findByRole('textbox')) as HTMLTextAreaElement;

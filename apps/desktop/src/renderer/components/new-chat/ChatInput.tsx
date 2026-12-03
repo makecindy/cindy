@@ -3047,7 +3047,10 @@ export function ChatInput({
           return true;
         }
 
-        const isMultiline = composerDocIsMultiline(view.state.doc);
+        const isMultiline =
+          event.key === 'Enter' &&
+          getComposerSendShortcutPreference() === 'smart' &&
+          composerDocIsMultiline(view.state.doc);
 
         // Newline keys follow the send preference for both structured lists
         // and plain Markdown restored from old drafts or pasted text.
@@ -3809,18 +3812,22 @@ export function ChatInput({
         }
       }
 
+      const sendShortcutPreference = getComposerSendShortcutPreference();
       const editorForEnter = editorRef.current;
-      const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
+      const enterIntent = resolveComposerEnterIntent(event, sendShortcutPreference, {
         turnRunning: showStopButtonRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
         multiline:
-          Boolean(
+          event.key === 'Enter' &&
+          sendShortcutPreference === 'smart' &&
+          (Boolean(
             editorForEnter &&
               !editorForEnter.isDestroyed &&
               composerDocIsMultiline(editorForEnter.state.doc),
-          ) || isMultilineComposerText(voiceDraftTextRef.current),
+          ) ||
+            isMultilineComposerText(voiceDraftTextRef.current)),
       });
       const isModifiedEnter = hasComposerModifier(event, platform);
       if (

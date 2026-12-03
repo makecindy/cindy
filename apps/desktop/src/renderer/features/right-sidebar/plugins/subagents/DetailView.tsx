@@ -748,7 +748,10 @@ function TranscriptDetailView({
                     {
                       turnRunning: detail.status === 'running',
                       platform: window.electronAPI?.platform,
-                      multiline: isMultilineComposerText(controlVoice.displayText),
+                      multiline:
+                        event.key === 'Enter' &&
+                        sendShortcutPreference === 'smart' &&
+                        isMultilineComposerText(controlVoice.displayText),
                     },
                   );
                   if (intent === 'native' || intent === null) return;
