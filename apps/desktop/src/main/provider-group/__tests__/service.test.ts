@@ -159,7 +159,7 @@ function harness(options: {
     isLeaseCurrent: vi.fn(() => true),
     rearmContinue: vi.fn((): number | null => 99),
     cancelContinue: vi.fn(),
-    switchAgentLocation: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
+    switchAgentLocation: vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (_id, route) => {
       row.agentDeviceId = route.agentDeviceId;
       row.providerId = route.providerId;
     }),
