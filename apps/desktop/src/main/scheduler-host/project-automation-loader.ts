@@ -585,11 +585,17 @@ export class ProjectAutomationLoader {
 
   private async listKnownWorkingDirs(): Promise<string[]> {
     const found = new Map<string, string>();
+    const seenSpellings = new Set<string>();
     const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
+      // Keep casing here: a differently cased worktree container can be an
+      // ordinary project on Windows, even when its identity key is the same.
+      const spelling = workingDirStoragePath(workingDir);
+      if (seenSpellings.has(spelling)) return;
+      seenSpellings.add(spelling);
       const physicalPath = await physicalWorkingDir(workingDir, true);
       if (getManagedWorktreeBasePath(physicalPath)
-        || getManagedWorktreeBasePath(workingDirStoragePath(workingDir))) return;
+        || getManagedWorktreeBasePath(spelling)) return;
       const key = process.platform === 'win32' ? physicalPath.toLowerCase() : physicalPath;
       if (!found.has(key)) found.set(key, workingDir);
     };

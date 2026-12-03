@@ -353,6 +353,32 @@ it('discovers base project automations when a session runs in a managed worktree
   });
 });
 
+// Test value: repeated local sessions must not delay the import preview with one
+// filesystem resolution per historical row. The existing base-project case uses
+// only one session, so it cannot detect redundant serial realpath calls.
+// #11839 review regression / unit: two sessions share one base project, with
+// both execution and project paths pointing to it.
+it('resolves each repeated project spelling once while discovering imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, sessionDirs, sessionProjectDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(projectDir, projectDir);
+    sessionProjectDirs.push(projectDir, projectDir);
+    const realpath = fs.realpath.bind(fs);
+    const resolutions: string[] = [];
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => {
+      resolutions.push(String(cwd));
+      return realpath(cwd);
+    });
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    // The preview also resolves the chosen project for its normal import checks.
+    // Only one of these three lookups belongs to discovery.
+    expect(resolutions.filter((cwd) => fileKey(cwd) === fileKey(projectDir))).toHaveLength(3);
+  });
+});
+
 // Test value
 // - Production entry and visible result: listPendingImports never presents a local configuration for a remote SSH session.
 // - Bug / rule basis: PR #14971 review thread; SSH session paths belong to the remote host, while this loader reads local disk.
