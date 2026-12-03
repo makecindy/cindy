@@ -135,7 +135,7 @@ export async function relocateClaudeTranscriptsForSessionMove(
   sessionId: string,
   oldWorkingDir: string,
   newWorkingDir: string,
-  scope?: { client: DbClient; assertCurrent: () => void },
+  scope?: { client: DbClient; assertCurrent: () => void; preSend?: () => void },
 ): Promise<RelocateForSessionMoveResult> {
   let persistedSdkSessionId: string | null = null;
   try {
@@ -160,10 +160,10 @@ export async function relocateClaudeTranscriptsForSessionMove(
     // 3. 内存 id 领先 DB 时持久化——handle 关闭后 lazy-create resume 只认 DB 值。
     scope?.assertCurrent();
     if (liveId && liveId !== dbId) {
-      await client.exec('UPDATE sessions SET sdk_session_id = ? WHERE id = ?', [
-        liveId,
-        sessionId,
-      ]);
+      await client.exec(
+        'UPDATE sessions SET sdk_session_id = ? WHERE id = ?', [liveId, sessionId],
+        ...(scope?.preSend ? [scope.preSend] as const : []),
+      );
       persistedSdkSessionId = liveId;
     }
 

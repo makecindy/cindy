@@ -6,19 +6,13 @@
 
 ### Filter reminder inside display settings
 
-Mobile only since 2026-11-28: the Desktop display-settings menu no longer
-marks archived tasks, on its button or inside the menu.
-
-When the sidebar display-settings trigger shows the archived-view reminder, repeat
-the same static accent dot on the Task status submenu and its selected Archived
-option. Desktop and Mobile retain neutral labels and selection checkmarks. Active
-and All remove the whole reminder path. Native iOS menus retain their system UIMenu
-and toolbar presenters and use the image slot for the dot. MenuView receives an
-absolute path to a temporary 1x copy of the bundled PNG: a 20pt canvas containing
-the same 6pt dot. Ordinary row icons and selection checkmarks remain available.
-Custom menus remain fallback paths and use the shared inline dot. This extends
-the existing filter reminder registration without changing which settings light
-the entry indicator.
+Retired for display settings since 2026-11-28 (Desktop) and its Mobile parity update:
+neither Desktop nor Mobile display-settings triggers or menus show the orange
+reminder dot, including while viewing archived tasks or with inbox filters / hidden
+kinds active. Both platforms retain neutral labels, selection checkmarks, and
+accessible status descriptions. The shared native/custom menu reminder-dot path
+(`useNativeMenuReminderImage.ts`, `FilterReminderDot`) remains in use for search
+filters.
 
 ### Desktop task sidebar identity
 
@@ -53,12 +47,12 @@ The expanded teammate section previews five chats (local teammates, remote teamm
 The sidebar's existing Filter submenu adds Teammates. All (全部) is the default and includes personal tasks and all teammates' tasks;
 choosing one teammate selects only its created tasks, then further choices add or remove teammates.
 Hide all (都不显示) excludes teammate-created tasks and teammate routine/IM tasks while retaining personal tasks.
-On Desktop this choice moved out of the Teammates submenu on 2026-11-28: it is the 「伙伴的任务」 checkbox
-under the display-settings menu's 「隐藏」 row, with the same stored value and matching rule; Mobile keeps it in Filter.
+On both Desktop (2026-11-28) and Mobile (following the same display-menu redesign), this choice moved out of the Teammates submenu: it is the 「伙伴的任务」 checkbox
+under the display-settings menu's 「隐藏」 row, with the same stored value and matching rule.
 Since V2 a task belongs to a teammate here when it runs in that teammate's project or the
 teammate opened it with `send_to_session` (children of its old V1 background tasks still count, read from
 the stored rows); V1 workbench takeovers no longer count, and teammate projects are left out of the sidebar and search project filters.
-Selecting a teammate from Hide all switches to that teammate; removing the last choice restores All. Reset Filters also clears this dimension, preserving task status,
+Selecting a teammate from Hide all switches to that teammate; removing the last choice restores All. Reset Filters clears specific teammate selections while preserving the standalone Hide toggles (including hidden teammate tasks), task status,
 grouping and sorting. Pinned entries retain their existing exemption from content filters.
 Use the existing menu rows, avatar component and check marks; keep the menu open for multiple choices.
 Show a remote computer name only for device-scoped identities, to distinguish same-name teammates.

@@ -6,6 +6,7 @@ import { isShareAvailabilityRead, projectShareAvailabilityRead } from './provide
 import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -156,6 +157,7 @@ import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
+  clearControllerPlatformsExcept,
   getControllerPlatform,
   getControllerApp,
   isDesktopPlatform,
@@ -220,6 +222,7 @@ import {
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
+  notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
@@ -242,7 +245,7 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, wakeAgentNetSharing } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
@@ -784,6 +787,7 @@ const CONTROLLER_CAPABILITIES = [
   // 供应商分享：受邀者连分享者电脑时声明，分享者只接受声明了它的控制端。
   PROVIDER_SHARE_RELAY_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  GITHUB_PLUGIN_ORIGIN_CAPABILITY,
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
@@ -1100,9 +1104,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     unsubscribeTaskActivity?.();
     taskActivityPublisher.dispose();
   });
-  remoteCredentialHost.currentToken = () => {
-    const membership = authManager.getCurrentUserId(), token = authManager.getAccessToken();
-    return membership && token ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId(), token } : null;
+  remoteCredentialHost.currentIdentity = () => {
+    const membership = authManager.getCurrentUserId();
+    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
   };
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();
@@ -1560,7 +1564,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       for (const id of presenceRemoteDesktopByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceRemoteDesktopByDevice.delete(id);
       resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
       resetControllerPresenceFreshness(controllerPresenceFreshness);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id));
       presenceNameByDevice.clear();
     }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
@@ -1847,7 +1851,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (typeof p?.channel === 'string' && !isDeviceRevoked(env.src)) notifyRemotePushChannel(env.src, p.channel, p.payload);
     if (sharePeer && p?.channel === 'maker:provider:changed') {
       if (!activeShareHost) return;
-      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: `share:${sharePeer.shareId}`, channel: p.channel, payload: {} });
+      const shareDeviceId = `share:${sharePeer.shareId}`;
+      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
+      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;
@@ -2055,6 +2061,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         sshAccessTarget?.networkChanged();
         // Agent-Net 主连接与分享连接自己探测（Device Link 的探测在那条连接里由本机回答，到不了中转）。关着时不做任何事。
         agentNetNetworkChanged();
+        wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
       }, { readProxy: readSystemProxy });
       // 可靠帧可能在 ownership 接管前到达(那时非持有者,重建被 shouldAbort 挡掉):
@@ -2386,6 +2393,7 @@ onAgentNetRelayChange(() => {
   const becameReady = !lastAgentNetRelayConnected && connected;
   lastAgentNetRelayConnected = connected;
   if (becameReady && !linkTornDown && arbiter?.isOwner() && authManager.getAuthState().isAuthenticated) {
+    wakeAgentNetSharing();
     wakeLinkedProviderShares('agent-net-ready');
   }
 });
@@ -2445,6 +2453,7 @@ export function handleDeviceLinkSystemResume(): void {
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system resume: rebuilding device-link connection immediately');
   client.restartConnections('system-resume');
+  wakeAgentNetSharing();
   wakeLinkedProviderShares('system-resume');
 }
 

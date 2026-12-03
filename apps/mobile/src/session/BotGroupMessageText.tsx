@@ -21,8 +21,9 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
-import { fontWeight, monoFont, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, monoFont, type ThemeColors } from '@/theme';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, parseMobileMarkdownDocument, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
@@ -131,7 +132,7 @@ function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles,
       inline.type === 'strong' ? styles.strong : inline.type === 'emphasis' ? styles.emphasis
         : inline.type === 'strikethrough' ? styles.strike : inline.type === 'code' ? styles.inlineCode : undefined];
     if (mathSegments) {
-      const subFontSize = inlineMathSubFontSize(baseFontSize);
+      const subFontSize = inlineMathSubFontSize(baseFontSize) * (styles.text.fontSize / typeScale.bodyLarge);
       return (
         <Span key={index} style={textStyle}>
           {mathSegments.map((segment, segIndex) => (
@@ -235,7 +236,7 @@ function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOp
         <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
       </View>;
     case 'list_item':
-      return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * typeScale.bodyLarge }]}>
+      return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * styles.text.fontSize }]}>
         <Text style={styles.text}>{mobileMarkdownListMarkerText(block).trim()}</Text>
         <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.listText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
       </View>;
@@ -311,7 +312,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   const { t } = useTranslation();
   const tRef = useRef(t);
   tRef.current = t;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
   const openLinkActionSheet = useCallback((url: string) => {
     const tr = tRef.current;
@@ -388,7 +389,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
 
 /** The user's own words: plain text with `@name` shown as a mention mark. */
 export function BotGroupUserText({ content, mentionLabels, mentionContext, selectable = true }: { content: string; mentionLabels: readonly string[]; mentionContext?: BotGroupMentionContext; selectable?: boolean }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = useGroupReadingStyles();
   const suppressMessageLongPress = useSuppressMessageLongPress();
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
   const text = useMemo(() => renderMentionSegments(splitMobileBotGroupMentionSegments(content, mentionLabels, touch.context), styles, touch.context, undefined, selectable, suppressMessageLongPress),
@@ -449,3 +450,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   // Same as PC @ ranges: link color only; preserve authored weight and decorations.
   mention: { color: colors.groupMentionText },
 });
+
+const useGroupReadingStyles = createReadingStyles(makeStyles, ['text', 'inlineCode', 'markdownCodeText', 'tableText']);

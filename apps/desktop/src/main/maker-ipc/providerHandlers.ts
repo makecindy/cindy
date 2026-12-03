@@ -789,7 +789,7 @@ export function registerProviderHandlers(
           const storedKey = previous ? deps.readCustomProviderKeyForMutation(config.id, agent as AgentKind) : null;
           const storedHeaders = previous ? deps.readCustomProviderHeadersForMutation(config.id, agent as AgentKind) : null;
           const request = buildModelsFetchRequest({ agent: agent as AgentKind,
-            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl,
+            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl, catalogPresetId: runtime.catalogPresetId,
             wireProtocol: runtime.wireProtocol, authMethod: config.auth?.method ?? 'apiKey',
             apiKey: keys[agent] ?? (typeof storedKey === 'string' ? storedKey : undefined),
             // Saving replaces the complete secret header map; omitted old keys

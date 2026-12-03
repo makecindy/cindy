@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { createLogger } from '@/lib/logger';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
 import { toast } from '@/lib/toast';
 import { readRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
 import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
@@ -41,7 +42,10 @@ export function useMarkSessionsRead() {
         }
       }
       const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) return true;
+      if (!deviceId && unreadRunIds.length === 0) {
+        for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
+        return true;
+      }
       // Refresh the remote mirror even on a no-op: another device may already have read the run.
       const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
       if (announce && processed.length > 0 && firstError === undefined) {
@@ -54,7 +58,11 @@ export function useMarkSessionsRead() {
           }),
         );
       }
-      return failed.length === 0 && firstError === undefined;
+      const succeeded = failed.length === 0 && firstError === undefined;
+      if (succeeded) {
+        for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
+      }
+      return succeeded;
     },
     [t],
   );

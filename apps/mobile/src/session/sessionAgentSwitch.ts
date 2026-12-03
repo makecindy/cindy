@@ -159,3 +159,78 @@ export function readAgentSwitchLocationTarget(
   if (name) return { kind: 'named', name };
   return data.toAgentDeviceId === null ? { kind: 'thisComputer' } : { kind: 'otherComputer' };
 }
+
+export interface ComposerModelPillCopyInput {
+  /** 待生效切换的过程态（只标出 preparing / failed；待生效本身不再显示「下条消息」）。 */
+  preparation?: 'preparing' | 'failed';
+  /** 插件引擎（稳态任务或待切目标）；存在时覆盖内置模型文案。 */
+  pluginEngine?: {
+    /** 引擎展示名（已含缺省回退，如「Antigravity」或「插件引擎」）。 */
+    engineName: string;
+    /** 含远程电脑名时的来源说明（仅用于待切读屏）。 */
+    sourceName: string;
+    /** 「模型 · 深度」摘要；默认模型时为本地化「默认模型」与深度。 */
+    modelSummary: string;
+    /** true 表示未指定具体模型（默认模型），药丸保留「引擎名 · 默认模型」。 */
+    isDefaultModel: boolean;
+    /** true 表示下一条消息才切到该插件引擎。 */
+    pending: boolean;
+  } | null;
+  /** 内置引擎目标模型摘要（含深度）。 */
+  builtinModelSummary: string;
+  /** 内置引擎待生效切换意图；无切换意图时为 null。 */
+  builtinSwitch?: {
+    targetAgentKind: MobileSessionAgentKind;
+    switchesAgent: boolean;
+  } | null;
+  /** 下一条消息时 Agent 所在的另一台电脑展示名（缺名或同 deviceId 时不传）。 */
+  nextAgentDeviceName?: string | null;
+  labels: {
+    preparation(state: 'preparing' | 'failed'): string;
+    nextAgentSwitch(agent: string, model: string): string;
+    nextModelSelection(model: string): string;
+  };
+}
+
+export interface ComposerModelPillCopy {
+  label: string;
+  accessibilityDetails: string;
+}
+
+/**
+ * 推导会话输入框模型药丸的可见文案与读屏说明（对齐桌面 ModelSelector 2026-11-30 裁决）：
+ * - 药丸写的就是下一条消息会用的配置，待生效本身不再加「下条消息」前缀，也不加引擎名前缀；
+ * - 只有需要感知的过程态（准备中 / 切换失败）在药丸前缀标出；
+ * - 插件引擎在「默认模型」下保留引擎名前缀，具体模型名由图标表明引擎；
+ * - 待生效时机、目标引擎与远程电脑名完整保留在读屏说明里。
+ */
+export function resolveComposerModelPillCopy(input: ComposerModelPillCopyInput): ComposerModelPillCopy {
+  const preparationLabel = input.preparation === 'preparing' || input.preparation === 'failed'
+    ? input.labels.preparation(input.preparation)
+    : '';
+  let targetLabel: string;
+  let accessibilitySummary: string;
+  if (input.pluginEngine) {
+    const { engineName, sourceName, modelSummary, isDefaultModel, pending } = input.pluginEngine;
+    targetLabel = isDefaultModel
+      ? [engineName, modelSummary].filter(Boolean).join(' · ')
+      : modelSummary;
+    accessibilitySummary = pending
+      ? input.labels.nextAgentSwitch(sourceName, modelSummary)
+      : [engineName, modelSummary].filter(Boolean).join(' · ');
+  } else {
+    targetLabel = input.builtinModelSummary;
+    accessibilitySummary = input.builtinModelSummary && input.builtinSwitch
+      ? (input.builtinSwitch.switchesAgent
+          ? input.labels.nextAgentSwitch(mobileAgentLabel(input.builtinSwitch.targetAgentKind), input.builtinModelSummary)
+          : input.labels.nextModelSelection(input.builtinModelSummary))
+      : input.builtinModelSummary;
+  }
+  const accessibilityTarget = input.nextAgentDeviceName
+    ? [accessibilitySummary, input.nextAgentDeviceName].filter(Boolean).join(', ')
+    : accessibilitySummary;
+  return {
+    label: [preparationLabel, targetLabel].filter(Boolean).join(' · '),
+    accessibilityDetails: [preparationLabel, accessibilityTarget].filter(Boolean).join(' · '),
+  };
+}

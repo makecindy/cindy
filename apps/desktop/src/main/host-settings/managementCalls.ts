@@ -3,7 +3,6 @@ import type { IpcHandler, IpcHandlerRegistry } from '../maker-ipc/ipcHandlerRegi
 import type { ManagementExecution } from './management.js';
 import { CLOUD_IM_SETTINGS_CALLS } from '../../shared/cloudImSettings.js';
 import { CLOUD_STORAGE_USAGE_CALLS } from '../../shared/cloudStorageUsage.js';
-import { getInstanceConfig } from '../instance-runtime/config.js';
 
 // A closed, compiled service adapter. None of these names is accepted from the web.
 const channels = new Set([
@@ -88,9 +87,9 @@ const channels = new Set([
   ...CLOUD_STORAGE_USAGE_CALLS,
 ]);
 const registered = new Map<string, IpcHandler>();
-/** Ordinary desktops keep the table empty: only a managed cloud instance serves these calls. */
+/** Every desktop captures only the compiled allowlist for authorized same-account remote settings. */
 function capture(channel: string, handler: IpcHandler): void {
-  if (getInstanceConfig() && channels.has(channel)) registered.set(channel, handler);
+  if (channels.has(channel)) registered.set(channel, handler);
 }
 const events = new WeakMap<object, ManagementExecution>();
 const context = new AsyncLocalStorage<ManagementExecution>();

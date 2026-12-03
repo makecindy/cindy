@@ -28,6 +28,7 @@ const managedEnvKeys = [
   'CINDY_SELF_HOST_REGIONS_FILE',
   'CINDY_MOBILE_OTA_NATIVE',
   'CINDY_MOBILE_CARPLAY',
+  'CINDY_MOBILE_WATCH',
   'CINDY_MOBILE_UPDATES_URL',
 ];
 let previousEnv: Record<string, string | undefined>;
@@ -59,7 +60,7 @@ describe('mobile native app config', () => {
     const { getResolvedLocalesAsync } = require(join(dirname(require.resolve('@expo/config-plugins')), 'utils/locales.js'));
     const config = buildConfig();
     const ios = await getResolvedLocalesAsync(process.cwd(), config.locales, 'ios');
-    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
+    expect(Object.keys(ios.localesMap).sort()).toEqual(['de', 'en', 'es', 'fr', 'id', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-Hans', 'zh-Hant']);
     expect(ios.localesMap.fr.NSCameraUsageDescription).toContain('Cindy');
     expect(ios.localesMap['pt-PT'].NSPhotoLibraryUsageDescription).not.toBe(ios.localesMap.en.NSPhotoLibraryUsageDescription);
     for (const copy of Object.values(ios.localesMap) as Record<string, string>[]) {
@@ -606,6 +607,29 @@ describe('mobile native app config', () => {
     const carPlay = buildConfig();
     expect(carPlay.plugins).toContainEqual([
       './plugins/with-carplay',
+      { enabled: true },
+    ]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
+  //   config 不含 Apple Watch config plugin，而显式 CINDY_MOBILE_WATCH=1 才注册它。
+  // - Bug／规则依据：docs/dev-rules/mobile-development.md 冷更与签名边界，避免在 Watch
+  //   App ID / provisioning profile 就绪前污染默认 iOS/Android 构建。
+  // - 现有覆盖缺口：此前无 watchOS companion plugin 门控用例。
+  // - 最小失败输入：未设置 CINDY_MOBILE_WATCH 的普通构建仍包含 with-watch-voice。
+  // - tier：unit；仅校验生产配置入口的 resolved plugin 列表。
+  it('keeps the Apple Watch config plugin out of ordinary resolved configs', () => {
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const ordinary = buildConfig();
+    expect(ordinary.plugins).not.toContainEqual(
+      expect.arrayContaining(['./plugins/with-watch-voice']),
+    );
+
+    process.env.CINDY_MOBILE_WATCH = '1';
+    const watchEnabled = buildConfig();
+    expect(watchEnabled.plugins).toContainEqual([
+      './plugins/with-watch-voice',
       { enabled: true },
     ]);
   });

@@ -3,6 +3,7 @@ import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
 import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { parseHostProjectAliases } from '@cindy/maker-shared/mobile-home';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable } from '../session/providerModelSections';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -23,6 +24,7 @@ import {
   type NewSessionRuntime,
   buildNewSessionCreatePreview,
   buildRecentWorkspaceOptions,
+  buildNewSessionProjectOptions,
   applyRemoteAgentPick,
   applyPluginEnginePick,
   resolveNewSessionSkillDraft,
@@ -1603,6 +1605,9 @@ describe('new session model', () => {
       workingDir: '/repo',
       firstMessage: '',
     }, { attachmentCount: 1 })).toBeNull();
+    // P1-3 / unit. A failed second attachment must keep even a valid text submission in its editor.
+    expect(validateNewSessionDraft({ ...DRAFT_WITH_MODEL, workingDir: '/repo', firstMessage: 'run tests' },
+      { attachmentCount: 2, failedAttachmentName: 'two.jpg' })).toBe('重试上传 two.jpg');
   });
 
   // Standard regression for PR #11549: a computer can offer only plugin engines.
@@ -2051,6 +2056,164 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('', recentWorkspaces, '   ')).toBe('/repo/latest');
   });
 
+  // #13362, unit: 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,
+  // 只从会话推导的项目候选就没有这个项目了(新建页选不到它)。被控端登记的项目
+  // 目录与任务归档无关,合并后新建页仍能选到并在该项目下新建任务。
+  it('keeps a registered project in the project list after all of its tasks are archived (#13362)', () => {
+    // 会话侧已没有这个项目(任务全部归档,手机把它们移出了本地会话)。
+    expect(buildNewSessionProjectOptions({ sessions: [] })).toEqual([]);
+
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    });
+
+    expect(options).toEqual([{
+      workingDir: '/repo/app',
+      title: 'app',
+      sessionCount: 0,
+      lastActivityAt: '2026-01-01T00:05:00.000Z',
+    }]);
+    // 新建页默认落在最近用过的项目上,登记项同样可作为落点。
+    expect(pickInitialNewSessionWorkspace('', options)).toBe('/repo/app');
+  });
+
+  it('deduplicates registered projects against session projects by project directory (#13362)', () => {
+    const options = buildNewSessionProjectOptions({
+      sessions: [remoteSession('app', {
+        workingDir: '/repo/app',
+        deviceLinkDeviceId: 'mac-a',
+        userSendAt: '2026-01-01T00:01:00.000Z',
+      })],
+      registered: [
+        { path: '/repo/app', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        // 同一个项目的不同写法(末尾斜杠)不得变成两条。
+        { path: '/repo/app/', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        { path: '/repo/other', lastUsedAt: '2026-01-01T00:02:00.000Z' },
+      ],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app', '/repo/other']);
+    // 会话侧已有的项目保留它的标题与任务数,只补上更近的活跃时间。
+    expect(options[0]).toMatchObject({
+      title: 'app', sessionCount: 1, lastActivityAt: '2026-01-01T00:09:00.000Z',
+    });
+    expect(options[1]).toMatchObject({ title: 'other', sessionCount: 0 });
+  });
+
+  it('keeps the whole registered project list instead of truncating it to the quick picks (#13362)', () => {
+    const registered = Array.from({ length: 8 }, (_, index) => ({
+      path: `/repo/p${index}`,
+      lastUsedAt: `2026-01-01T00:0${index}:00.000Z`,
+    }));
+
+    expect(buildNewSessionProjectOptions({ sessions: [], registered })).toHaveLength(8);
+  });
+
+  it('keeps the cold-start projects while the session list has not arrived yet (Codex P1)', () => {
+    // 冷启动只有旧快照,会话列表还没到;登记目录先到了。缓存里的项目不能被挤掉:
+    // 上游口径是「没有活的会话行才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [{ path: '/repo/other', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+      cached: [{ workingDir: '/repo/app', title: 'app', sessionCount: 2, lastActivityAt: '2026-01-01T00:01:00.000Z' }],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/other', '/repo/app']);
+  });
+
+  it('drops the cold-start projects once the live session rows arrive (Codex P1)', () => {
+    // 会话行到了就以活的为准,缓存整份作废(上游原有口径,这里只是没被登记目录改掉)。
+    const options = buildNewSessionProjectOptions({
+      sessions: [remoteSession('app', {
+        workingDir: '/repo/app',
+        deviceLinkDeviceId: 'mac-a',
+        userSendAt: '2026-01-01T00:09:00.000Z',
+      })],
+      cached: [{ workingDir: '/repo/old', title: 'old', sessionCount: 1, lastActivityAt: '2026-01-01T00:01:00.000Z' }],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app']);
+  });
+
+  it('skips a teammate workspace among the registered projects (#13362)', () => {
+    // 队友工作区只从队友进入,不进项目选择器(与上面会话推导那条路同一个谓词);
+    // 被控端登记表里还留着有活跃任务的队友工作区。
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      registered: [
+        { path: '/data/owners/me/bots/teammate/workspace', lastUsedAt: '2026-01-01T00:09:00.000Z' },
+        { path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' },
+      ],
+    });
+
+    expect(options.map((option) => option.workingDir)).toEqual(['/repo/app']);
+  });
+
+  it('names a registered project by its alias even without sessions (#13362)', () => {
+    // 用户改过项目名:任务全部归档后新建页要显示改过的名字,不能退回原始目录名。
+    const projectAliases = parseHostProjectAliases('mac-a', [
+      { projectKey: 'local:/repo/app', alias: '门户' },
+    ]);
+
+    const options = buildNewSessionProjectOptions({
+      sessions: [],
+      deviceId: 'mac-a',
+      projectAliases,
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    });
+
+    expect(options).toMatchObject([{ workingDir: '/repo/app', title: '门户' }]);
+    // 别名只属于那台电脑:换一台电脑就没有这个名字了。
+    expect(buildNewSessionProjectOptions({
+      sessions: [],
+      deviceId: 'mac-b',
+      projectAliases,
+      registered: [{ path: '/repo/app', lastUsedAt: '2026-01-01T00:05:00.000Z' }],
+    })).toMatchObject([{ title: 'app' }]);
+  });
+
+  it('feeds the host project catalog into the new-task page (#13362)', () => {
+    // 页面接线不变量(纯函数/hook 测试覆盖不到的部分):登记目录的行与「已落定」
+    // 都要进新建页,否则初始工作区会在登记行到达前被定案(Codex inline 4768544062)。
+    const source = newSessionPageSource;
+    const hookStart = source.indexOf('const registeredProjects = useRegisteredProjects(');
+    const optionsStart = source.indexOf('const projectOptions = useMemo(', hookStart);
+    expect(hookStart).toBeGreaterThan(-1);
+    // 电脑可用性 / 链路代次要进 hook:恢复后才会补读登记目录。
+    const hookBlock = source.slice(hookStart, optionsStart);
+    expect(hookBlock).toContain('deviceAvailable,');
+    // 代次要传这台电脑自己的(getConnectionEpoch),不是全局那条:被控端挂在独立的
+    // scoped/legacy 连接上时,全局那条连接重连不该作废它的清单(白扫一遍登记目录),
+    // 它自己那条重连才该(Codex inline 4778652260)。
+    expect(hookBlock).toContain('deviceConnectionEpoch,');
+    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
+
+    const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
+    expect(optionsBlock).toContain('registered: registeredProjects.rows,');
+
+    const initialWorkspaceStart = source.indexOf('useNewSessionInitialWorkspace({');
+    const initialWorkspaceBlock = source.slice(initialWorkspaceStart, source.indexOf('\n  });', initialWorkspaceStart));
+    expect(initialWorkspaceBlock).toContain('registeredProjectsSettled: registeredProjects.settled,');
+  });
+
+  it('keeps the initial-workspace fallback from replacing an open selection sheet (#13362)', () => {
+    // 兜底不能把用户正在用的面板(选设备/选工作区/浏览目录/建项目)换成目录浏览器。
+    // 建项目那段还有个交接空档:onBrowse 先关掉工作区选择器,onClosed 才开建项目弹层,
+    // 中间这段时间只有 createProjectPending 为真,也得算「正在显式选择」。
+    const source = newSessionPageSource;
+    const guardStart = source.indexOf('const explicitSelectionOpen =');
+    expect(guardStart).toBeGreaterThan(-1);
+    const guard = source.slice(guardStart, source.indexOf(';', guardStart));
+    expect(guard).toContain('devicePickerOpen');
+    expect(guard).toContain('workspacePickerOpen');
+    expect(guard).toContain('browseOpen');
+    expect(guard).toContain('createProjectOpen');
+    expect(guard).toContain('createProjectPending.current');
+    // 这个状态要传给初始工作区那个 hook。
+    expect(source).toContain('explicitSelectionOpen,');
+  });
+
   it('normalizes create results and can synthesize a fallback session row', () => {
     const result = normalizeCreateSessionResult({
       sessionId: 's-new',
@@ -2235,7 +2398,7 @@ describe('new session worktree wiring (source locks)', () => {
     expect(pipeline).toBeGreaterThan(preparation);
     const handoff = newSessionPageSource.slice(preparation, pipeline);
     expect(handoff).toContain('if (!prepared) return;');
-    expect(handoff).toContain('effectiveDraft = prepared.effectiveDraft;');
+    expect(handoff).toContain('if (precreatedWorktree) effectiveDraft = { ...effectiveDraft, workingDir: precreatedWorktree.path };');
     expect(handoff).toMatch(/const \{ sessionId,[\s\S]*?\} = prepared;/);
   });
 
@@ -2265,7 +2428,7 @@ describe('new session worktree wiring (source locks)', () => {
       recovery,
     );
     const sessionId = newSource.indexOf(
-      'const sessionId = recoveryIdentity?.sessionId ?? createNewSessionId();',
+      'const sessionId = recoveryIdentity?.sessionId ?? input.attachmentEntry?.sessionId ?? createNewSessionId();',
       pendingGuard,
     );
     const worktreeCreate = newSource.indexOf(
@@ -2284,7 +2447,7 @@ describe('new session worktree wiring (source locks)', () => {
       'recovery.retained > 0',
     );
     expect(newSource.slice(pendingGuard, sessionId)).toContain(
-      "setError(t('session.new.worktreeCleanupPending'))",
+      "reportError(t('session.new.worktreeCleanupPending'))",
     );
   });
 
@@ -2504,7 +2667,8 @@ describe('submit guard catalog wiring (source locks)', () => {
     // create:apply 后零 await 直至 handoff(同一 turn)。Standards P1:endpoint 必须
     // 在 apply 之后(endpoint 前移会让空 slice 假通过零 await)。
     const createApply = createSlice.indexOf('applyGuard(guardResult);');
-    const createHandoff = createSlice.indexOf('startNewSessionCreation({');
+    const createHandoff = createSlice.indexOf('return commitCreation({');
+    expect(createSlice).toContain('prepareHostCreation(sendAttachments, startNewSessionCreation)');
     expect(createApply).toBeGreaterThan(-1);
     expect(createHandoff).toBeGreaterThan(createApply);
     const createBetween = createSlice

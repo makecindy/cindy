@@ -307,15 +307,19 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
+  /** 暂存的智能路由待下轮生效时，更新暂存路由的思考强度（并标 taskEffort）而非改写旧模型。 */
+  updateDeferredRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
+  rememberTaskEffort?: (sessionId: string, effort: string) => void;
   log: Logger;
 }) {
   const {
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
-    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder, log,
+    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder,
+    updateDeferredRouteEffort, rememberTaskEffort, log,
   } = ports;
-  return async (sessionId: unknown, effort: unknown) => {
+  return async (sessionId: unknown, effort: unknown, taskChoice = false) => {
     if (typeof sessionId !== 'string' || typeof effort !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + effort required');
     }
@@ -365,6 +369,13 @@ export function createSetSessionEffort(ports: {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
+      if (taskChoice && updateDeferredRouteEffort && await updateDeferredRouteEffort(sessionId, effort, () => {
+        assertOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      })) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
+      }
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -376,6 +387,8 @@ export function createSetSessionEffort(ports: {
         // Main owns both local and remote commits; Renderer must not write a
         // target axis onto the old route while an intent is still pending.
         await persistEffort();
+        assertOwnerCurrent();
+        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = {
@@ -387,6 +400,7 @@ export function createSetSessionEffort(ports: {
         // 记下会话 effort:responses-bridge 模型(chatgpt/ / xai/)的 effort 无法经请求体流到 bridge,
         // 由 compat-proxy 路由决策从这里读出、闭包进订阅直连 handler 的 prefs(不影响 session 是否在跑)。
         setSessionEffort(sessionId, effort);
+        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {

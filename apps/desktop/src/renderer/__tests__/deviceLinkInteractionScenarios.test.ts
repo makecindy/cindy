@@ -21,6 +21,13 @@ import ts from 'typescript';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { isRemoteSessionSticky } from '@/lib/makerTransport';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import {
+  observeInboxClear,
+  resetInboxClearCelebrationForTest,
+  takeInboxClear,
+  type InboxDisposition,
+} from '@/features/cc-agent/sidebar/inboxClearCelebration';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -257,6 +264,7 @@ beforeEach(() => {
 
 afterEach(() => {
   makerChatStore.__teardownGlobalListeners();
+  resetInboxClearCelebrationForTest();
   resetRemoteDataOwnerPushFence();
   remoteProjectsStore.clear();
   delete (globalThis as { window?: unknown }).window;
@@ -296,6 +304,22 @@ describe('device-link 远程交互往返 — permission', () => {
     resolveReceipt({ accepted: true });
     await flush();
     expect(makerChatStore.getSnapshot(s).pendingPermission).toBe(pending);
+  });
+
+  it.each([true, false])('clears Pending only on an accepted receipt after the host dismisses the permission card (%s)', async (accepted) => {
+    const sessionId = openRemoteSession();
+    const rowKey = sessionRowKey({ id: sessionId, deviceLinkDeviceId: DEVICE_ID });
+    const requestId = 'dismiss-before-receipt';
+    let resolveReceipt!: (receipt: { accepted: boolean }) => void;
+    host.invoke.mockReturnValueOnce(new Promise((resolve) => { resolveReceipt = resolve; }));
+    host.hostInteraction(sessionId, { kind: 'permission', requestId, toolName: 'Read', input: {} });
+    makerChatStore.respondToPermission(sessionId, { behavior: 'allow' });
+    host.hostDismiss(sessionId, requestId, 'resolved', { behavior: 'allow' });
+    expect(makerChatStore.getSnapshot(sessionId).pendingPermission).toBeNull();
+    expect(takeInboxClear([rowKey])).toEqual({ status: 'waiting' });
+    resolveReceipt({ accepted });
+    await flush();
+    expect(takeInboxClear([rowKey])).toMatchObject({ status: accepted ? 'success' : 'invalid' });
   });
 
   it('被控端 permission 请求 → 控制端置 pendingPermission → allow 经隧道回传', async () => {
@@ -559,6 +583,227 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
     await makerChatStore.reconcilePendingInteractions(s);
     expect(makerChatStore.getSnapshot(s).pendingIssueConfirm).toBeNull();
   });
+
+  // Basis: Remote Desktop controllers must display, resolve, wait for host settlement on failure, queue concurrent grants without wiping desktop-only confirmations, and subtractively reconcile ghost_grant_confirm snapshots.
+  // Coverage gap: deviceLinkInteractionScenarios did not cover failed remote grant delivery, concurrent remote grants, or coexistence with pendingRemoteDesktopConfirmation.
+  // Minimal failing input: host.hostInteraction(s, grant1), host.hostInteraction(s, grant2), host.hostInteraction(s, opaqueDesktopConfirm), followed by rejected resolveInteraction and accepted resolveInteraction.
+  // Tier: unit
+  it('同账号控制端接收 remoteConfirmSupported 的 ghost_grant_confirm 可排队、容错回执并在重连快照中收口', async () => {
+    const s = openRemoteSession();
+    const request1 = {
+      kind: 'ghost_grant_confirm' as const,
+      remoteConfirmSupported: true as const,
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments' as const,
+      items: [
+        {
+          name: 'a.png',
+          absPath: '/Users/me/a.png',
+          size: 2048,
+          previewDataUrl: 'data:image/png;base64,LIVEPREVIEW',
+        },
+      ],
+    };
+    const request1WithoutPreview = {
+      ...request1,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048 }],
+    };
+    const request2 = {
+      ...request1,
+      requestId: 'ghost-grant-live-2',
+      items: [{ name: 'b.png', absPath: '/Users/me/b.png', size: 4096 }],
+    };
+    host.hostInteraction(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.hostInteraction(s, request1);
+    host.hostInteraction(s, request2);
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation).toEqual({
+      kind: 'ghost_grant_confirm',
+      requestId: 'desktop-confirm-mcp',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      ghostId: 'cindy-github',
+      lane: 'attachments',
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue.map((g) => g.requestId)).toEqual([
+      'ghost-grant-live-2',
+    ]);
+
+    // Pre-dispatch / transport failure must keep the card retryable after reconciling against host,
+    // and must preserve previously delivered inline previews when the reconnect snapshot omits them.
+    host.seedPending(s, { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-mcp' });
+    host.seedPending(s, request1WithoutPreview);
+    host.seedPending(s, request2);
+    host.invoke.mockRejectedValueOnce(new Error('Device Link backpressure'));
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toMatchObject({
+      requestId: 'ghost-grant-live-1',
+      submitting: false,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, previewDataUrl: 'data:image/png;base64,LIVEPREVIEW' }],
+    });
+
+    // Accepted remote response settles the first grant and promotes the queued second grant.
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toContainEqual({
+      requestId: 'ghost-grant-live-1',
+      decision: { kind: 'ghost_grant_confirm', confirmed: true, allowDirs: true },
+    });
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+    expect(makerChatStore.getSnapshot(s).pendingRemoteDesktopConfirmation?.requestId).toBe(
+      'desktop-confirm-mcp',
+    );
+
+    // Stale callback bound to an already-resolved grant must never approve the promoted next grant.
+    const resolvedBeforeStale = host.resolved.length;
+    makerChatStore.respondToGhostGrantConfirm(s, 'ghost-grant-live-1', { confirmed: true, allowDirs: true });
+    await flush();
+    expect(host.resolved).toHaveLength(resolvedBeforeStale);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-live-2');
+
+    host.clearPending(s);
+    host.seedPending(s, { ...request1, requestId: 'ghost-grant-snap' });
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm?.requestId).toBe('ghost-grant-snap');
+    host.clearPending(s);
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirm).toBeNull();
+    expect(makerChatStore.getSnapshot(s).pendingGhostGrantConfirmQueue).toEqual([]);
+  });
+
+  it.each(['issue_confirm', 'ghost_grant_confirm'] as const)(
+    '远程 %s 回复按远程行键登记，接受且末行离开时放礼花，拒收时不放',
+    async (kind) => {
+      const s = openRemoteSession();
+      const remoteRowKey = sessionRowKey({ id: s, deviceLinkDeviceId: DEVICE_ID });
+      const localRowKey = sessionRowKey({ id: s });
+      const seedCard = (requestId: string) => {
+        const request = kind === 'issue_confirm'
+          ? {
+              kind,
+              requestId,
+              remoteConfirmSupported: true,
+              draft: { title: '问题标题', body: '说明', type: 'bug' as const },
+              env: { appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1' },
+              submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
+            }
+          : {
+              kind,
+              requestId,
+              remoteConfirmSupported: true,
+              ghostId: 'cindy-github',
+              ghostName: 'GitHub',
+              lane: 'attachments' as const,
+              items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048 }],
+            };
+        host.hostInteraction(s, request);
+      };
+      const respond = (requestId: string) => {
+        if (kind === 'issue_confirm') {
+          makerChatStore.respondToIssueConfirm(s, { confirmed: false });
+        } else {
+          makerChatStore.respondToGhostGrantConfirm(s, requestId, { confirmed: true });
+        }
+      };
+
+      for (const accepted of [true, false] as const) {
+        const requestId = `remote-${kind}-${accepted ? 'ok' : 'reject'}`;
+        seedCard(requestId);
+        await flush();
+
+        let resolveReceipt!: (receipt: { accepted: boolean }) => void;
+        host.invoke.mockImplementationOnce(
+          () => new Promise((resolve) => { resolveReceipt = resolve; }),
+        );
+        const departures = new Map<string, InboxDisposition | null>();
+        respond(requestId);
+        // Host dismissal arriving before RPC receipt must not invalidate an accepted reply.
+        if (accepted) host.hostDismiss(s, requestId, 'resolved');
+
+        expect(takeInboxClear([localRowKey])).toEqual({ status: 'invalid' });
+        expect(observeInboxClear(departures, [remoteRowKey], [])).toEqual({ status: 'waiting' });
+
+        resolveReceipt({ accepted });
+        await flush();
+
+        expect(observeInboxClear(departures, [], [])).toEqual(
+          accepted ? { status: 'success', origin: null } : { status: 'invalid' },
+        );
+      }
+    },
+  );
+
+  it.each(['issue_confirm', 'rename_sessions_confirm', 'ghost_grant_confirm'] as const)(
+    '本机 %s 回复仅在同账号显式 accepted: true 回执时结算成功',
+    async (kind) => {
+      const seedAndRespond = async (requestId: string, s: string) => {
+        const request = kind === 'issue_confirm'
+          ? {
+              kind,
+              requestId,
+              draft: { title: '问题标题', body: '说明', type: 'bug' as const },
+              env: { appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1' },
+              submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
+            }
+          : kind === 'rename_sessions_confirm'
+            ? {
+                kind,
+                requestId,
+                changes: [{ sessionId: s, currentTitle: '旧标题', newTitle: '新标题', updatedAt: '2026-12-03T00:00:00Z' }],
+              }
+            : {
+                kind,
+                requestId,
+                ghostId: 'cindy-github',
+                ghostName: 'GitHub',
+                lane: 'attachments' as const,
+                items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048 }],
+              };
+        local.localGetPendingInteractions.mockResolvedValueOnce([{ request }]);
+        await makerChatStore.reconcilePendingInteractions(s);
+        if (kind === 'issue_confirm') {
+          makerChatStore.respondToIssueConfirm(s, { confirmed: false });
+        } else if (kind === 'rename_sessions_confirm') {
+          makerChatStore.respondToRenameSessionsConfirm(s, { confirmed: true });
+        } else {
+          makerChatStore.respondToGhostGrantConfirm(s, requestId, { confirmed: true });
+        }
+      };
+
+      for (const scenario of ['accepted', 'rejected', 'missing', 'owner-changed'] as const) {
+        setDataOwnerGeneration(TEST_OWNER_STAMP.dataOwnerId, TEST_OWNER_STAMP.ownerGeneration);
+        const s = sid();
+        const localRowKey = sessionRowKey({ id: s });
+        let resolveReceipt!: (receipt: { accepted: boolean } | undefined) => void;
+        local.localResolveInteraction.mockImplementationOnce(
+          () =>
+            new Promise<{ accepted: boolean } | undefined>((resolve) => {
+              resolveReceipt = resolve;
+            }) as Promise<{ accepted: boolean }>,
+        );
+        await seedAndRespond(`local-${kind}-${scenario}`, s);
+        expect(takeInboxClear([localRowKey])).toEqual({ status: 'waiting' });
+
+        if (scenario === 'owner-changed') setDataOwnerGeneration('new-owner', 1);
+        resolveReceipt(
+          scenario === 'rejected'
+            ? { accepted: false }
+            : scenario === 'missing'
+              ? undefined
+              : { accepted: true },
+        );
+        await flush();
+
+        expect(takeInboxClear([localRowKey])).toEqual(
+          scenario === 'accepted' ? { status: 'success', origin: null } : { status: 'invalid' },
+        );
+      }
+    },
+  );
 
   it('并发确认按到达顺序排队，关闭任一项都不会丢失其余确认', async () => {
     const s = openRemoteSession();
