@@ -35,6 +35,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
   const [avatar, setAvatar] = useState('');
   const [takeover, setTakeover] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadingSourceId, setLoadingSourceId] = useState<string>();
   const [error, setError] = useState<string>();
   const [details, setDetails] = useState(false);
   const [detailPage, setDetailPage] = useState(0);
@@ -64,10 +65,15 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
   const choose = (sourceId: string) => act(async () => {
-    const value = await api.preview(sourceId);
-    const portrait = value.avatarImageBase64 || await randomCompanionPortrait();
-    if (!alive.current) return;
-    setPreview(value); setName(value.name); setAvatar(portrait); setSelected(value.entries.filter(entry => entry.selected).map(entry => entry.id));
+    setLoadingSourceId(sourceId);
+    try {
+      const value = await api.preview(sourceId);
+      const portrait = value.avatarImageBase64 || await randomCompanionPortrait();
+      if (!alive.current) return;
+      setPreview(value); setName(value.name); setAvatar(portrait); setSelected(value.entries.filter(entry => entry.selected).map(entry => entry.id));
+    } finally {
+      if (alive.current) setLoadingSourceId(undefined);
+    }
   });
   const submit = () => act(async () => {
     if (!preview || !name.trim() || !avatar) return;
@@ -132,7 +138,8 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
           </> : null}
         </> : null}
       </> : result?.status === 'running' ? <><Text style={styles.label}>{tr('running')}</Text><Text style={styles.count}>{result.checks.length} / {selected.length}</Text></> : !preview ? <>
-        {sources?.map(source => <MainWindowActionButton key={source.id} action={{ label: `${source.name} · ${source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}`, disabled: busy || !online, onPress: () => void choose(source.id) }} />)}
+        {sources === undefined && !error ? <Text style={styles.note}>{tr('loading')}</Text> : null}
+        {sources?.map(source => <MainWindowActionButton key={source.id} action={{ label: `${source.name} · ${source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}`, busy: loadingSourceId === source.id, disabled: busy || !online, onPress: () => void choose(source.id) }} />)}
         {error && !sources ? <MainWindowActionButton action={{ label: tr('retry'), disabled: busy || !online, onPress: () => void act(async () => { const value = await api.sources(); if (alive.current) setSources(value); }) }} /> : null}
         {sources?.length === 0 ? <Text style={styles.note}>{tr('empty')}</Text> : null}
       </> : expanded ? <>
@@ -145,6 +152,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
           <Switch accessibilityLabel={entryLabel(entry)} value={selectedSet.has(entry.id)} disabled={locked} onValueChange={value => toggle([entry.id], value)} /></View>)}
         {filtered.length > 20 ? <View style={styles.row}><MainWindowActionButton action={{ label: tr('previous'), disabled: page === 0, onPress: () => setPage(page - 1) }} /><Text style={styles.count}>{page + 1} / {Math.ceil(filtered.length / 20)}</Text><MainWindowActionButton action={{ label: tr('next'), disabled: (page + 1) * 20 >= filtered.length, onPress: () => setPage(page + 1) }} /></View> : null}
       </> : <>
+        {!intent.current && (sources?.length ?? 0) > 1 ? <MainWindowActionButton action={{ label: tr('back'), disabled: busy, onPress: () => { setPreview(undefined); setSelected([]); setError(undefined); } }} /> : null}
         <Text style={styles.label}>{t('devices.companionProfile.name')}</Text>
         <TextInput accessibilityLabel={t('devices.companionProfile.name')} maxLength={200} value={name} onChangeText={setName} editable={!locked} style={styles.input} />
         <CompanionPortraitPicker value={avatar} onChange={setAvatar} disabled={locked} />
