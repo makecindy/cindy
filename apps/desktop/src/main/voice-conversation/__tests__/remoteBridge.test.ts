@@ -435,7 +435,7 @@ describe('RemoteVoiceCallBridge', () => {
 
   it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
     const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
-    const submitTurn = vi.fn(async () => undefined);
+    const submitTurn = vi.fn<VoiceConversationService['submitTurn']>().mockResolvedValue(true);
     const speak = vi.fn(async (_sender: string, _callId: string, _requestId: string, text: string, streaming: boolean) =>
       streaming && text === '初稿。' ? { deferred: true as const } : { sampleRate: 24_000 },
     );
@@ -781,10 +781,18 @@ describe('RemoteVoiceCallBridge', () => {
     expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
   });
 
-  // Unit regression: both forms of terminal failure must release mobile thinking
-  // or playback, and a later snapshot must not interrupt a new turn.
-  it.each(['empty reply', 'streaming reply', 'task handoff'] as const)('settles a failed speech turn (%s)', async (failure) => {
-    const withAudio = failure === 'streaming reply';
+  // Unit regression: every terminal outcome that produces no new audio releases
+  // mobile thinking, and an old snapshot cannot interrupt a newer turn.
+  it.each([
+    'empty failed reply', 'streaming failed reply', 'inaudible reply',
+    'failed handoff', 'accepted handoff', 'completed handoff', 'rejected input',
+  ] as const)('settles a remote speech turn (%s)', async (outcome) => {
+    const withAudio = outcome === 'streaming failed reply';
+    const rejectedInput = outcome === 'rejected input';
+    const resultPendingAtSettlement = outcome === 'completed handoff';
+    const handoffState = outcome === 'accepted handoff' ? 'accepted'
+      : outcome === 'completed handoff' ? 'completed'
+      : outcome === 'failed handoff' ? 'failed' : undefined;
     const speechModel: VoiceConversationModel = {
       id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', providerId: 'xd', providerName: 'Cindy AI',
       protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
@@ -793,16 +801,17 @@ describe('RemoteVoiceCallBridge', () => {
     const chunk = { pcm: new Uint8Array(4800).buffer, done: true };
     const readSpeech = vi.fn<VoiceConversationService['readSpeech']>().mockResolvedValue(chunk);
     let releaseAudio = () => {};
-    if (withAudio) {
-      readSpeech.mockResolvedValueOnce({ ...chunk, done: false }).mockImplementationOnce(
-        () => new Promise((resolve) => { releaseAudio = () => resolve(chunk); }),
-      );
+    if (withAudio) readSpeech.mockResolvedValueOnce({ ...chunk, done: false });
+    if (withAudio || resultPendingAtSettlement) {
+      readSpeech.mockImplementationOnce(() => new Promise((resolve) => {
+        releaseAudio = () => resolve(chunk);
+      }));
     }
     const interrupt = vi.fn();
     const bridge = new RemoteVoiceCallBridge({
       service: {
         isBusy: () => false, start: vi.fn(), end: vi.fn(), interrupt,
-        submitTurn: vi.fn(async () => true), speak, readSpeech,
+        submitTurn: vi.fn().mockResolvedValueOnce(!rejectedInput).mockResolvedValue(true), speak, readSpeech,
       } as unknown as VoiceConversationService,
       assertCompanion: async () => {},
       assertSession: async () => {},
@@ -814,7 +823,7 @@ describe('RemoteVoiceCallBridge', () => {
     });
     bridges.push(bridge);
 
-    const callId = 'reply-failure';
+    const callId = 'speech-settlement';
     const events: Array<RemoteVoiceCallPushPayload['event']> = [];
     await bridge.handleInvoke('mobile-1', { op: 'start', callId, sessionId: 'session' },
       (_channel, payload) => { events.push(payload.event); });
@@ -833,37 +842,62 @@ describe('RemoteVoiceCallBridge', () => {
       publish([{ ...partial, text: 'Partial answer. Queued sentence. More' }]);
     }
 
-    const rejectedInput: CallRecord['turns'][number] = {
+    const input: CallRecord['turns'][number] = {
       id: 'failed', role: 'user', text: 'First question', createdAt: 1, complete: true,
     };
-    const handoff = { id: 'task', inputId: rejectedInput.id, text: rejectedInput.text };
-    if (failure === 'task handoff') {
-      publish([rejectedInput], [{ ...handoff, state: 'sending' }]);
+    const handoff = { id: 'task', inputId: input.id, text: input.text };
+    const backgroundResult = {
+      ...partial, id: 'earlier:reply:result', text: 'Background result.', complete: true,
+    };
+    const pendingTurns = resultPendingAtSettlement ? [input, backgroundResult] : [input];
+    if (handoffState) {
+      publish(pendingTurns, [{ ...handoff, state: 'sending' }]);
       expect(events.at(-1)?.type).toBe('call-record');
+      if (resultPendingAtSettlement) await vi.waitFor(() => expect(readSpeech).toHaveBeenCalledOnce());
     }
-    const failedTurns = failure === 'task handoff'
-      ? [{ ...rejectedInput, failed: true }]
-      : [{ ...partial, text: withAudio ? partial.text : '', failed: true, complete: true }];
-    const failedHandoffs: CallRecord['handoffs'] = failure === 'task handoff'
-      ? [{ ...handoff, state: 'failed' }]
+    const terminalTurns: CallRecord['turns'] = rejectedInput ? [] : handoffState
+      ? handoffState === 'failed' ? [{ ...input, failed: true }] : pendingTurns
+      : [{
+        ...partial,
+        text: withAudio ? partial.text : outcome === 'inaudible reply' ? '...' : '',
+        failed: outcome !== 'inaudible reply',
+        complete: true,
+      }];
+    const terminalHandoffs: CallRecord['handoffs'] = handoffState
+      ? [{ ...handoff, state: handoffState }]
       : [];
-    publish(failedTurns, failedHandoffs);
-    expect(events.at(-1)).toMatchObject({ type: 'realtime-interrupt' });
-    expect(events.at(-2)).toMatchObject({ type: 'call-record', record: { turns: failedTurns, handoffs: failedHandoffs } });
-    expect(interrupt).toHaveBeenCalledTimes(2);
+    if (rejectedInput) {
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('realtime-interrupt'));
+    } else {
+      publish(terminalTurns, terminalHandoffs);
+      expect(events.at(-1)).toMatchObject({ type: 'realtime-interrupt' });
+      expect(events.at(-2)).toMatchObject({
+        type: 'call-record', record: { turns: terminalTurns, handoffs: terminalHandoffs },
+      });
+    }
+    expect(interrupt).toHaveBeenCalledTimes(outcome.endsWith('failed reply') ? 2 : 1);
     const firstAudio = events.find((event) => event.type === 'realtime-audio-chunk');
     releaseAudio();
     expect(events.some((event) => event.type === 'error' || event.type === 'ended')).toBe(false);
 
+    if (handoffState === 'accepted') {
+      publish([...terminalTurns, { ...backgroundResult, id: 'failed:reply:result' }], [{ ...handoff, state: 'completed' }]);
+      expect(events.at(-1)?.type).toBe('call-record');
+    }
+    const hasBackgroundResult = handoffState === 'accepted' || resultPendingAtSettlement;
+    if (hasBackgroundResult) {
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('realtime-audio-chunk'));
+    }
+
     emit({ type: 'utterance', id: 'next', text: 'Next question' });
     const stopCount = events.filter((event) => event.type === 'realtime-interrupt').length;
-    publish([...failedTurns, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }], failedHandoffs);
+    publish([...terminalTurns, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }], terminalHandoffs);
     await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
       'remote:mobile-1', callId, expect.any(String), 'Recovered answer.', false,
     ));
     expect(events.filter((event) => event.type === 'realtime-interrupt')).toHaveLength(stopCount);
     expect(speak.mock.calls.map((args) => args[3])).toEqual(
-      withAudio ? ['Partial answer.', 'Recovered answer.'] : ['Recovered answer.'],
+      [...(withAudio ? ['Partial answer.'] : []), ...(hasBackgroundResult ? ['Background result.'] : []), 'Recovered answer.'],
     );
     if (firstAudio) {
       expect(events.filter((event) => event.type === 'realtime-audio-chunk' &&

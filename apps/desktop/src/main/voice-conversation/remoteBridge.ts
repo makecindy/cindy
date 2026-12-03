@@ -372,12 +372,28 @@ export class RemoteVoiceCallBridge {
       /* Call may already be tearing down. */
     }
     if (notify === 'always' || (notify === 'if-playing' && shouldNotifyMobile)) {
-      speech.interruptSeq += 1;
-      this.pushWireEvent(call, {
-        type: 'realtime-interrupt',
-        throughResponse: speech.interruptSeq,
-      });
+      this.notifySpeechInterrupted(call, speech);
     }
+  }
+
+  private notifySpeechInterrupted(call: ActiveRemoteCall, speech: ActiveSpeechState): void {
+    this.pushWireEvent(call, {
+      type: 'realtime-interrupt',
+      throughResponse: ++speech.interruptSeq,
+    });
+  }
+
+  private settleSpeechInput(call: ActiveRemoteCall, inputId: string, cancelPlayback = false): void {
+    const speech = call.speech;
+    if (this.active !== call || speech?.activeInputId !== inputId) return;
+    if (cancelPlayback) {
+      this.interruptSpeech(call, 'always');
+      return;
+    }
+    speech.activeInputId = null;
+    // An audio frame already clears the mobile thinking indicator. Otherwise
+    // release it now, leaving a background result's synthesis and queue intact.
+    if (!speech.hasDispatchedAudio) this.notifySpeechInterrupted(call, speech);
   }
 
   private pushWireEvent(
@@ -568,8 +584,10 @@ export class RemoteVoiceCallBridge {
       this.pushWireEvent(call, { type: 'realtime-thinking' }, event.inputGeneration);
       void this.deps.service
         .submitTurn(call.sender, call.callId, inner.id, text, false)
-        .catch(() => {
-          if (this.active === call) {
+        .then((accepted) => {
+          if (!accepted) this.settleSpeechInput(call, inner.id);
+        }, () => {
+          if (this.active === call && speech.activeInputId === inner.id) {
             this.pushWireEvent(call, { type: 'error', text: 'send' }, event.inputGeneration);
           }
         });
@@ -594,11 +612,12 @@ export class RemoteVoiceCallBridge {
       ? record.handoffs.find((task) => task.inputId === inputId)?.state
       : undefined;
 
-    if (handoffState === 'failed' || (reply?.failed && reply.complete !== false)) {
-      // Either failure can be the only terminal record for an admitted input.
-      this.interruptSpeech(call, 'always');
-    } else if (handoffState === 'accepted' || handoffState === 'completed') {
-      speech.activeInputId = null;
+    if (inputId) {
+      if (reply?.failed && reply.complete !== false) {
+        this.settleSpeechInput(call, inputId, true);
+      } else if (handoffState && handoffState !== 'sending') {
+        this.settleSpeechInput(call, inputId);
+      }
     }
     speech.latestRecord = record;
 
@@ -636,9 +655,13 @@ export class RemoteVoiceCallBridge {
       }
       const delta = prose.slice(queued.length);
       const ready = turn.complete ? delta : completeSpeechPrefix(delta);
-      if (!ready) continue;
-      speech.queuedTextByTurnId.set(turn.id, queued + ready);
-      if (/^[\s\p{P}]*$/u.test(ready)) continue;
+      if (ready) speech.queuedTextByTurnId.set(turn.id, queued + ready);
+      if (/^[\s\p{P}]*$/u.test(ready)) {
+        if (inputId && turn.id === replyId && turn.complete && /^[\s\p{P}]*$/u.test(queued)) {
+          this.settleSpeechInput(call, inputId);
+        }
+        continue;
+      }
       let cursor = 0;
       for (const text of speechChunks(ready.trim(), call.sentencePlayback ? 500 : 3_500)) {
         const start = ready.indexOf(text, cursor);
@@ -697,7 +720,6 @@ export class RemoteVoiceCallBridge {
             speech.queue.length = 0;
             break;
           }
-          speech.hasDispatchedAudio = true;
           await this.pumpAudioStream(call, call.callId, item.requestId, started.sampleRate);
           if (speech.epoch === epoch && speech.completedTurns.has(item.turnId) &&
               !speech.queue.some((queued) => queued.turnId === item.turnId)) {
@@ -754,6 +776,7 @@ export class RemoteVoiceCallBridge {
             done,
           },
         });
+        if (call.speech) call.speech.hasDispatchedAudio = true;
       } catch {
         pump.cancelled = true;
       }
