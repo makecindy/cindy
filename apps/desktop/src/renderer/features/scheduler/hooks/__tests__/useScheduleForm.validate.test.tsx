@@ -68,7 +68,7 @@ describe('useScheduleForm validate — script 模式跳过隐藏的前置检查�
 
 
 describe('saved automation model selection', () => {
-  // #14702 / unit: exercise the callbacks wired to the run-mode and task pickers.
+  // issue 14702 / unit: exercise the callbacks wired to the run-mode and task pickers.
   // A fresh rule's plugin selection must not be submitted when binding its next run.
   it('serializes explicit clears when binding a fresh plugin schedule to a buddy', () => {
     const saved = { id: 'fresh', name: 'Daily', prompt: 'check', cronExpr: '0 9 * * *',
