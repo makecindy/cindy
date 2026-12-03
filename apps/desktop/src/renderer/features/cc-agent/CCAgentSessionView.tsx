@@ -2914,11 +2914,22 @@ function CCAgentSessionContent({
     ? activeReconnect.groupSwitchPending
       ? t('chat.systemCard.autoResumePending.groupSwitch')
       : activeReconnect.attempt !== undefined && activeReconnect.maxAttempts !== undefined
-      ? t(activeReconnect.reconnectStalled ? 'chat.systemCard.autoResumePending.continuingWithProgress' : 'chat.systemCard.autoResumePending.labelWithProgress', {
-          attempt: activeReconnect.attempt,
-          total: activeReconnect.maxAttempts,
-        })
-      : t('chat.systemCard.autoResumePending.label')
+      ? t(
+          activeReconnect.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
+            : activeReconnect.reconnectStalled
+            ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : 'chat.systemCard.autoResumePending.labelWithProgress',
+          {
+            attempt: activeReconnect.attempt,
+            total: activeReconnect.maxAttempts,
+          },
+        )
+      : t(
+          activeReconnect.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestarting'
+            : 'chat.systemCard.autoResumePending.label',
+        )
     : null;
   const taskLocation = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, false);
   // A pending switch belongs to the next send, never to an already running turn.
@@ -7447,6 +7458,7 @@ function CCAgentSessionContent({
                       onCancel={() => cancelPlanReview(pendingPlanReview.requestId)}
                     />
                     <PlanActionCard
+                      keyboardShortcutsEnabled={ownsHardwareTaskActions}
                       requestId={pendingPlanReview.requestId}
                       onRespond={respondToPlanReview}
                       onCancel={cancelPlanReview}
@@ -7455,11 +7467,13 @@ function CCAgentSessionContent({
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
                 ) : pendingAskUser ? (
                   <AskUserQuestionPrompt
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     voiceBridge={voiceModeOpen && voiceQuestionVisible ? voiceQuestionBridge : undefined}
                     voiceShortcutPreferred={isOrcaLeadSessionView}
                     hostVisible={viewVisible}
@@ -7498,6 +7512,7 @@ function CCAgentSessionContent({
                   />
                 ) : pendingRenameSessionsConfirm ? (
                   <RenameSessionsConfirmCard
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
                     pending={pendingRenameSessionsConfirm}
                     onRespond={respondToRenameSessionsConfirm}
                   />

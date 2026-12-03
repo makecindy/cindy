@@ -8,7 +8,10 @@ import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
-import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
+import {
+  readVoiceGlobalShortcutSupportedFromArgv,
+  type VoiceInputDataSnapshot,
+} from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -1105,6 +1108,7 @@ interface BrowserAvailability {
   detected: boolean;
   browserKind: string | null;
   executablePath: string | null;
+  snapPackaged?: boolean;
 }
 
 type AndroidMcpErrorCode =
@@ -1364,6 +1368,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     preview: (sourceId: string) => ipcRenderer.invoke('companion-import', 'preview', sourceId),
     start: (selection: CompanionImportSelection) => ipcRenderer.invoke('companion-import', 'start', selection),
     status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
+    grokBotGuide: () => ipcRenderer.invoke('companion-import', 'grok-bot-guide'),
+    openGrokBotApp: () => ipcRenderer.invoke('companion-import', 'open-grok-bot'),
+    pickGrokBotExportFile: () => ipcRenderer.invoke('companion-import', 'pick-grok-bot-file'),
+    importGrokBotExportText: (text: string) => ipcRenderer.invoke('companion-import', 'import-grok-bot-text', text),
   } satisfies CompanionImportApi,
   platform: process.platform,
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -1555,12 +1563,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // 应用级快捷键 (shared/appShortcuts registry 的用户 override 通道)。
-  // renderer 只拿 overrides + platform, 生效值合并在 renderer 侧用同一份
+  // renderer 拿 overrides 与平台能力, 生效值合并在 renderer 侧用同一份
   // shared 代码完成 —— 与 main 消费端判定不漂移。
   appShortcuts: {
     getState: (): {
       overrides: Record<string, unknown>;
       platform: string;
+      linuxX11?: boolean;
       globalFailures?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
@@ -1929,6 +1938,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : instanceId === undefined
       ? ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose)
       : ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose, instanceId),
+    acquirePanelSlot: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ): Promise<{ acquired: boolean; token: string | null }> =>
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),
@@ -2165,6 +2192,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies VoiceConversationApi,
   voiceInput: {
+    supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
+      process.argv,
+      process.platform,
+    ),
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;

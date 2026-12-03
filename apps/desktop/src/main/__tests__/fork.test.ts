@@ -108,6 +108,10 @@ vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: (...args: unknown[]) => remoteInvokeMock(...args),
   openRemoteLink: async () => undefined,
   getRemoteLinkCloseEpoch: () => 0,
+  isPeerRestarting: () => false,
+  wasPeerRecentlyRestarted: () => false,
+  notePeerRestartAuthorized: () => {},
+  onPeerRestartRecovered: () => () => {},
 }));
 vi.mock('../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => false,
@@ -116,6 +120,9 @@ vi.mock('../device-link/providerShareCrossRegion.js', () => ({
 vi.mock('../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
   findReceivedShare: () => undefined,
+  providerShareAccessEpoch: () => 0,
+  getConfirmedReceivedShareIds: () => null,
+  isReceivedShareExplicitlyLeft: () => false,
 }));
 vi.mock('../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://device-link.example.invalid',

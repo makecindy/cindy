@@ -2269,6 +2269,18 @@
         "trust": "Approuver la nouvelle clé et se reconnecter",
         "updateFailed": "Impossible de mettre à jour la confiance de l'hôte. Les détails de connexion ou la clé enregistrée ont peut-être changé, ou le fichier de confiance n'a pas pu être écrit. Reconnectez-vous pour actualiser les empreintes et vérifiez les autorisations du fichier."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile : {{identities}})",
+        "cause": "ssh : {{cause}}",
+        "agentNotLoaded": "Échec de l’authentification pour {{target}} : aucune des identités configurées{{identitySet}} n’est chargée dans ssh-agent, aucune clé n’a donc été proposée. Chargez-la avec `ssh-add`, ou ajoutez à nouveau cet hôte avec l’identité chargée.",
+        "agentSignFailed": "Échec de l’authentification pour {{target}} : ssh-agent n’a pas pu signer avec l’identité configurée{{identitySet}} (agent verrouillé, confirmation de la clé matérielle refusée ou erreur du signataire). Déverrouillez l’agent ou confirmez à nouveau la clé, puis réessayez.",
+        "agentSignedNotAccepted": "Échec de l’authentification pour {{target}} : l’hôte distant était prêt à accepter une clé de l’ensemble d’identités configuré{{identitySet}} et ssh-agent a signé avec elle, mais l’authentification n’a pas abouti. Le serveur exige peut-être une méthode d’authentification supplémentaire ou a refusé la signature ; consultez le journal sshd du serveur.",
+        "agentPinned": "Échec de l’authentification pour {{target}} avec l’ensemble d’identités configuré{{identitySet}}. Vérifiez que la clé publique de cette identité est installée sur l’hôte distant, ajoutez à nouveau cet hôte avec la bonne identité, ou chargez la clé correspondante avec `ssh-add` si elle n’est pas dans l’agent.",
+        "agentUnpinned": "ssh-agent ne contient aucune clé acceptée par l’hôte distant. Exécutez `{{command}}` dans le terminal pour installer votre clé publique, ou ajoutez à nouveau cet hôte avec l’authentification « Fichier d'identité ».",
+        "keyRejected": "Le fichier d’identité configuré{{identitySet}} a été refusé par l’hôte distant. Vérifiez qu’il s’agit de la bonne clé pour {{target}}, ou exécutez `{{command}}` avec la clé publique correspondante.",
+        "generic": "Échec de l’authentification lors de la connexion en tant que {{target}}."
+      },
       "fromMyDevice": "De mes appareils",
       "fromMyDeviceKeyPinned": "De mes appareils · Empreinte de l'hôte vérifiée",
       "deviceUnavailable": "Indisponible"
@@ -2530,6 +2542,10 @@
         "label": "Carte de la zone de notification",
         "hint": "Survolez l’icône Cindy dans la zone de notification pour voir le quota restant et les tâches non lues."
       },
+      "linuxTrayCard": {
+        "label": "Carte de quota de la zone de notification",
+        "hint": "Cliquez sur l’icône Cindy dans la zone de notification pour voir le quota restant et les tâches non lues."
+      },
       "menubar": {
         "label": "Afficher la consommation restante dans la barre des menus",
         "hint": "Ajoute une icône Cindy à la barre des menus de macOS. Cliquez dessus pour voir ce qu'il reste sur vos abonnements, votre solde Cindy et la consommation du jour."
@@ -2560,6 +2576,7 @@
         "linuxDetail": "Les tâches continuent de s'exécuter sans la fenêtre. Ouvrez à nouveau Cindy pour ramener la fenêtre ou modifiez ce choix ultérieurement dans Paramètres."
       },
       "trayMenu": {
+        "quota": "Quota et tâches",
         "show": "Ouvrir Cindy",
         "quit": "Quitter Cindy"
       },
@@ -3325,7 +3342,7 @@
       "shortcut": {
         "label": "Raccourci",
         "hint": "Utilisez une combinaison de touches, une touche F1-F24 seule, ou maintenez Command, Option, Control ou Fn gauche/droite.",
-        "linuxUnsupported": "La première version Linux ne prend pas encore en charge le raccourci global de saisie vocale. Utilisez plutôt le bouton de saisie vocale dans l'application.",
+        "linuxUnsupported": "Les sessions Wayland ne prennent pas encore en charge le raccourci global de saisie vocale. Choisissez une session X11 (Xorg) à la connexion ou utilisez plutôt le bouton de saisie vocale dans l'application.",
         "ariaLabel": "Définir le raccourci",
         "recording": "Appuyez sur un nouveau raccourci",
         "none": "Non défini",
@@ -6197,6 +6214,8 @@
         "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos sessions et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur au démarrage ou au redémarrage de leurs sessions.",
         "noProjectHint": "Ouvrez les Paramètres depuis une session de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
+        "snapDetected": "{{browser}} au format Snap détecté. Le bac à sable Snap empêche le navigateur autonome d’accéder au répertoire de profil de Cindy ; passez au navigateur de la barre latérale ou installez un paquet natif (comme Google Chrome .deb).",
+        "switchToSidebarBrowser": "Utiliser le navigateur de la barre latérale",
         "notDetected": "Aucun navigateur local détecté. Installez Chrome pour utiliser l'automatisation du navigateur.",
         "download": "Télécharger Chrome",
         "toast": {
@@ -13508,6 +13527,7 @@
         "threadRecent": "Messages récents du fil",
         "threadNew": "Nouveaux messages du fil",
         "replyingTo": "En réponse à « {{name}} » : {{text}}",
+        "filesUnavailable": "Certains liens pointent vers des dossiers ou des fichiers vides ou disparus. Ces éléments n’ont pas été joints.",
         "filesOutsideWorkingDir": "Les fichiers situés hors du répertoire de travail n’ont pas été joints.",
         "modelFallback": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc {{model}}.",
         "modelFallbackUnnamed": "Le modèle sélectionné n’est pas sur cet ordinateur ; cette réponse utilise donc un modèle disponible ici.",
@@ -14001,7 +14021,7 @@
     "import": {
       "title": "Importer un ami",
       "entry": "Importer un Agent",
-      "description": "Choisissez ce que vous souhaitez reprendre de Hermes ou OpenClaw.",
+      "description": "Choisissez ce que vous souhaitez importer depuis Hermes, OpenClaw ou Grok Bot.",
       "empty": "Aucun Agent installé n'a été trouvé sur cet ordinateur.",
       "personality": "Personnalité et habitudes",
       "memory": "Mémoires",
@@ -14069,6 +14089,21 @@
       "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
       "sourceDisabled": "Déjà désactivé",
       "botOwner": "ID du propriétaire {{id}}",
+      "grokBotTitle": "Importer depuis Grok Bot",
+      "grokBotHint": "Grok Bot stocke les souvenirs et compétences dans le cloud. Copiez le prompt d’export dans votre Bot : les fichiers enregistrés dans Téléchargements apparaissent ici automatiquement, ou collez la réponse ou choisissez un fichier.",
+      "grokBotCopyPrompt": "Copier le prompt d’export",
+      "grokBotPromptCopied": "Prompt copié",
+      "grokBotOpenApp": "Ouvrir Grok Bot",
+      "grokBotImportClipboard": "Importer du presse-papiers",
+      "grokBotPasteToggle": "Coller la réponse",
+      "grokBotPastePlaceholder": "Collez la réponse JSON de Grok Bot…",
+      "grokBotPasteSubmit": "Analyser et continuer",
+      "grokBotChooseFile": "Choisir un fichier d’export",
+      "grokBotExportInvalid": "Impossible de lire un export Grok Bot valide. Copiez la réponse JSON complète du Bot ou choisissez un fichier (.json / .zip).",
+      "grokBotExportSecrets": "Cet export semble contenir des clés ou des jetons et a été bloqué. Supprimez les données sensibles puis exportez à nouveau.",
+      "grokBotReviewNote": "Les souvenirs et automatisations non cochés ne sont pas enregistrés aveuglément : votre nouvel ami vous aidera à les trier et adapter dans le chat.",
+      "grokBotPausedNote": "Les automatisations importées directement démarrent en pause. Désactivez les originales dans Grok Bot avant de les activer ici.",
+      "chatGrokBotReview": "Votre ami est prêt avec sa personnalité et les compétences sélectionnées. Pour éviter les souvenirs obsolètes ou des automatisations inadaptées, les {{memories}} souvenirs et {{automations}} automatisations restants (ainsi que la liste des connecteurs) ont été enregistrés dans {{file}} dans cet espace de travail.\n\nRépondez « commencer le tri » pour passer en revue ce qu’il faut garder en mémoire et adapter chaque automatisation aux outils et au contexte de Cindy.",
       "loading": "Recherche des Agents installés…"
     },
     "learning": {
@@ -17419,7 +17454,7 @@
       "piManagerUnavailable": "Le gestionnaire Pi distant n'est pas prêt. Réessayez dans un instant ; si l'échec persiste, réinstallez Pi dans Paramètres → Machines distantes.",
       "piBundledNodeMissing": "Il manque l'environnement d'exécution (Node.js) sur l'hôte distant. Développez l'hôte dans Paramètres → Machines distantes et cliquez d'abord sur Installer pour Claude Code ou Codex (ils incluent Node.js), puis démarrez une tâche Pi.",
       "remoteCompactEncryptedContent": "La compaction du contexte a échoué, car le modèle n'a pas pu lire l'historique chiffré. La reprise automatique n'a pas abouti. Réessayez pour tenter une récupération.",
-      "contextOverflow": "Ce message dépasse à lui seul la fenêtre de contexte du modèle : Cindy ne peut donc pas le poursuivre dans une nouvelle session Agent. Raccourcissez la saisie ou retirez une pièce jointe volumineuse, puis réessayez.",
+      "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
@@ -17942,7 +17977,9 @@
         "label": "Reconnexion",
         "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnexion {{attempt}}/{{total}}",
-        "groupSwitch": "Passage à un autre ordinateur"
+        "groupSwitch": "Passage à un autre ordinateur",
+        "providerRestarting": "Le fournisseur redémarre — en attente de reconnexion…",
+        "providerRestartingWithProgress": "Le fournisseur redémarre — en attente de reconnexion ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Passage de {{from}} à {{to}}",
@@ -22281,6 +22318,7 @@
       "registrationFailed": "Échec de la création, veuillez réessayer plus tard",
       "silentStopExhausted": "Une réponse vide a été détectée. La poursuite automatique est en pause.",
       "executionResultUnavailable": "Impossible de récupérer le résultat de l'exécution. La poursuite automatique s'est arrêtée. Demandez à l'assistant de vérifier le résultat d'exécution existant.",
+      "malformedToolMarkup": "Le modèle a renvoyé un appel d’outil mal formé : aucun outil n’a été exécuté pendant ce tour. Renvoyez votre message pour réessayer.",
       "unexecutedToolMarkup": "Le modèle a écrit un appel d’outil sous forme de texte. L’exécution n’a pas pu être confirmée ; ce tour n’est donc pas terminé.",
       "outputLimit": "Le modèle a atteint sa limite de sortie ; cette réponse peut être incomplète. Envoyez un nouveau message pour continuer. Si cela se répète, réduisez l’effort de raisonnement ou compactez d’abord l’historique de la conversation.",
       "outputLimitReasoning": "Le raisonnement a consommé la majeure partie du budget de sortie de cette requête ; la réponse peut être incomplète. Réduisez l’effort de raisonnement ou compactez l’historique de la conversation avant de continuer.",

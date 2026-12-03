@@ -20,7 +20,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelSelection } from './scheduledModelSelection';
+import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
@@ -296,7 +296,8 @@ export function createUpdateScheduledPreference(ports: {
 }) {
   const { broadcastSessionRuntimeProjection } = ports;
   const updateScheduledPreference = async (
-    sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null,
+    sessionId: string,
+    patch: ScheduledModelPreferencePatch | null,
     expectedBaseline?: string | null,
   ) => {
     const db = getDbClient().drizzle;

@@ -10097,6 +10097,85 @@ for (const [boundary, enter] of [
   });
 }
 
+// Regression (P1 #1): Host supports scheduled tasks executing on another same-account computer
+// (`supportsScheduledDeviceAgent: true`). When cold-start fails before user-turn persistence with
+// a retryable `LAZY_CREATE_FAILED` (e.g. remote peer restarting / `[TIMEOUT]`), the Host input
+// queue must take over with `remote-startup-restart-recovery` and automatically retry the same
+// queue-head input once rather than permanently rejecting it.
+test('scheduled remote device task auto-recovers once after transient cold-start LAZY_CREATE_FAILED', async () => {
+  const scheduledRow = {
+    id: 'sched-remote-restart',
+    status: 'active',
+    source: 'scheduler',
+    agentDeviceId: 'dev-remote-peer',
+    remoteHostId: null,
+    agentKind: 'claude-code',
+    model: 'stored-model',
+    workingDir: os.tmpdir(),
+    providerId: 'xd',
+    permissionMode: 'ask',
+    planModeEnabled: false,
+  };
+  let createCalls = 0;
+  let scheduledRetryFn = null;
+  const h = createHarness({
+    supportsScheduledDeviceAgent: true,
+    remoteStartupRecoveryDelayMs: () => 0,
+    remoteStartupRecoverySetTimer: (fn) => {
+      scheduledRetryFn = fn;
+      return setTimeout(() => {}, 0);
+    },
+    readSession: async () => scheduledRow,
+  });
+  const realCreate = h.maker.createSession.bind(h.maker);
+  const retriedSent = Promise.withResolvers();
+  h.maker.createSession = async (opts) => {
+    createCalls += 1;
+    if (createCalls === 1) throw new Error('[TIMEOUT] remote peer restarting');
+    const session = await realCreate(opts);
+    const origSend = session.send.bind(session);
+    session.send = async (...args) => {
+      const res = await origSend(...args);
+      retriedSent.resolve();
+      return res;
+    };
+    return session;
+  };
+  const projections = [];
+  const off = h.onHubEvent((event) => {
+    if (event.type === 'queue_projection' && event.sessionId === scheduledRow.id) {
+      projections.push(event.projection);
+    }
+  });
+  try {
+    await h.queue.enqueue(scheduledRow.id, { clientId: 'sched-cold-1', text: 'run scheduled job' });
+    await settleUntil(
+      () => scheduledRetryFn !== null || h.queue.projection(scheduledRow.id).error !== null,
+      'first cold-start attempt settles',
+    );
+    assert.equal(createCalls, 1);
+    const pendingBeforeRetry = h.queue.projection(scheduledRow.id).autoResumePending;
+    assert.equal(
+      pendingBeforeRetry?.reason === 'remote-startup-restart-recovery' && pendingBeforeRetry?.attempt === 1,
+      true,
+      `expected remote-startup-restart-recovery takeover, got autoResumePending=${JSON.stringify(pendingBeforeRetry)}, error=${JSON.stringify(h.queue.projection(scheduledRow.id).error)}`,
+    );
+    assert.equal(typeof scheduledRetryFn, 'function', 'expected scheduled retry callback');
+    scheduledRetryFn();
+    await retriedSent.promise;
+    await settleUntil(() => !h.queue.projection(scheduledRow.id).autoResumePending, 'auto-resume clears after dispatch');
+    const live = h.maker.getSession(scheduledRow.id);
+    assert.ok(live, 'expected remote session to be created on automatic retry');
+    assert.deepEqual(live.sent, ['run scheduled job']);
+    assert.equal(createCalls, 2);
+    assert.equal(h.queue.projection(scheduledRow.id).error, null);
+    assert.equal(h.queue.projection(scheduledRow.id).autoResumePending, undefined);
+  } finally {
+    off();
+    await h.queue.dispose();
+  }
+});
+
 // The cross-version desktop integration test drives this Host fixture over stdio.
 test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CINDY_L342_TEST_BRIDGE !== '1' }, async t => {
   const agent = 'codex';

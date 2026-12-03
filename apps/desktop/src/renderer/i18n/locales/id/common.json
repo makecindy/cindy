@@ -2225,6 +2225,18 @@
         "trust": "Percayai kunci baru dan sambungkan lagi",
         "updateFailed": "Gagal memperbarui catatan kepercayaan host. Detail koneksi atau kunci yang tersimpan mungkin sudah berubah, atau berkas catatan tidak dapat ditulis. Sambungkan ulang untuk menyegarkan fingerprint dan periksa izin berkas."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Autentikasi untuk {{target}} gagal: tidak ada identitas yang dikonfigurasi{{identitySet}} yang sedang dimuat di ssh-agent, jadi tidak ada kunci yang ditawarkan. Muat dengan `ssh-add`, atau tambahkan ulang host ini dengan identitas yang sudah dimuat.",
+        "agentSignFailed": "Autentikasi untuk {{target}} gagal: ssh-agent tidak dapat menandatangani dengan identitas yang dikonfigurasi{{identitySet}} (agen terkunci, konfirmasi kunci perangkat keras ditolak, atau penanda tangan error). Buka kunci agen atau konfirmasi ulang kuncinya, lalu coba lagi.",
+        "agentSignedNotAccepted": "Autentikasi untuk {{target}} gagal: remote bersedia menerima kunci dari kumpulan identitas yang dikonfigurasi{{identitySet}} dan ssh-agent sudah menandatanganinya, tetapi autentikasi tetap tidak selesai. Server mungkin meminta metode autentikasi tambahan atau menolak tanda tangannya; periksa log sshd di server.",
+        "agentPinned": "Autentikasi untuk {{target}} gagal dengan kumpulan identitas yang dikonfigurasi{{identitySet}}. Pastikan kunci publik identitas itu sudah terpasang di remote, tambahkan ulang host ini dengan identitas yang benar, atau muat kunci yang cocok dengan `ssh-add` jika belum ada di agen.",
+        "agentUnpinned": "ssh-agent tidak punya kunci yang diterima remote. Jalankan `{{command}}` di terminal untuk memasang kunci publik Anda, atau tambahkan ulang host ini dengan autentikasi “Berkas kunci privat”.",
+        "keyRejected": "Berkas kunci privat yang dikonfigurasi{{identitySet}} ditolak oleh remote. Pastikan itu kunci yang benar untuk {{target}}, atau jalankan `{{command}}` dengan kunci publik yang cocok.",
+        "generic": "Autentikasi gagal saat terhubung sebagai {{target}}."
+      },
       "fromMyDevice": "Dari perangkat saya",
       "fromMyDeviceKeyPinned": "Dari perangkat saya · Sidik jari terverifikasi",
       "deviceUnavailable": "Tidak tersedia"
@@ -2486,6 +2498,10 @@
         "label": "Kartu saat kursor di ikon tray",
         "hint": "Arahkan kursor ke ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
       },
+      "linuxTrayCard": {
+        "label": "Kartu kuota di tray",
+        "hint": "Klik ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
+      },
       "menubar": {
         "label": "Tampilkan sisa penggunaan di menu bar",
         "hint": "Menambahkan ikon Cindy ke menu bar macOS. Klik untuk melihat sisa langganan, saldo Cindy, dan penggunaan hari ini."
@@ -2516,6 +2532,7 @@
         "linuxDetail": "Tugas tetap berjalan ketika jendela disembunyikan; buka Cindy lagi untuk memunculkan jendela, atau ubah pilihan ini nanti di Pengaturan."
       },
       "trayMenu": {
+        "quota": "Kuota & tugas",
         "show": "Buka Cindy",
         "quit": "Keluar dari Cindy"
       },
@@ -6132,6 +6149,8 @@
         "userDefaultToggleHint": "Mengubah default Browser akan menyegarkan Codex lokal secara otomatis saat sedang menganggur. Tugas dan riwayat obrolanmu tetap. Codex memuat ulang semua pengaturan alat bawaan, dengan penggantian tingkat proyek sebagai prioritas. Pi dan Agent lain memakai default Browser saat mulai atau dimulai ulang berikutnya.",
         "noProjectHint": "Buka Pengaturan dari sesi proyek untuk mengaktifkan atau menonaktifkan otomasi browser bagi proyek itu.",
         "detected": "Terdeteksi {{browser}}",
+        "snapDetected": "Terdeteksi {{browser}} versi Snap. Sandbox Snap membatasi browser mandiri untuk mengakses direktori profil khusus Cindy; beralihlah ke browser Sidebar atau pasang versi native (misalnya paket Google Chrome .deb).",
+        "switchToSidebarBrowser": "Gunakan browser Sidebar",
         "notDetected": "Browser lokal tidak terdeteksi. Pasang Chrome untuk memakai otomasi browser.",
         "download": "Unduh Chrome",
         "toast": {
@@ -13399,6 +13418,7 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
         "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini.",
@@ -13884,7 +13904,7 @@
     "import": {
       "title": "Impor Rekan",
       "entry": "Impor dari Agent lain",
-      "description": "Pilih apa yang mau dibawa dari Hermes atau OpenClaw.",
+      "description": "Pilih yang ingin dibawa dari Hermes, OpenClaw, atau Grok Bot.",
       "empty": "Tidak ada Agent terpasang yang ditemukan di komputer ini.",
       "personality": "Kepribadian dan kebiasaan kerja",
       "memory": "Memori tentangmu",
@@ -13952,6 +13972,21 @@
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
       "botOwner": "ID pemilik {{id}}",
+      "grokBotTitle": "Impor dari Grok Bot",
+      "grokBotHint": "Grok Bot menyimpan memori dan Skill di cloud. Salin prompt ekspor ke Bot Anda—file yang disimpan ke Unduhan akan muncul otomatis di sini, atau tempel balasan maupun pilih file ekspor.",
+      "grokBotCopyPrompt": "Salin prompt ekspor",
+      "grokBotPromptCopied": "Prompt disalin",
+      "grokBotOpenApp": "Buka Grok Bot",
+      "grokBotImportClipboard": "Impor dari papan klip",
+      "grokBotPasteToggle": "Tempel balasan",
+      "grokBotPastePlaceholder": "Tempel balasan JSON dari Grok Bot…",
+      "grokBotPasteSubmit": "Urai dan lanjutkan",
+      "grokBotChooseFile": "Pilih file ekspor",
+      "grokBotExportInvalid": "Tidak dapat membaca ekspor Grok Bot yang valid. Salin balasan JSON lengkap dari Bot atau pilih file ekspor (.json / .zip).",
+      "grokBotExportSecrets": "Ekspor ini tampak berisi kunci atau token sehingga diblokir. Hapus data sensitif lalu ekspor ulang.",
+      "grokBotReviewNote": "Memori dan otomasi yang tidak dicentang tidak ditulis begitu saja—rekan baru Anda akan membantu meninjau dan menyesuaikan konteksnya di chat.",
+      "grokBotPausedNote": "Otomasi yang diimpor langsung dimulai dalam status dijeda. Matikan tugas aslinya di Grok Bot sebelum mengaktifkannya di sini.",
+      "chatGrokBotReview": "Rekan Anda sudah siap dengan kepribadian dan Skill terpilih yang diimpor. Agar tidak membawa fakta usang atau otomasi yang kurang konteks, sisa {{memories}} memori dan {{automations}} otomasi (beserta daftar konektor lama) disimpan di {{file}} pada ruang kerja ini.\n\nBalas “mulai tinjau” dan saya akan membantu memilih memori yang layak disimpan serta menyesuaikan setiap otomasi dengan alat, ruang kerja, dan pengiriman Cindy.",
       "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
@@ -17299,7 +17334,7 @@
       "piManagerUnavailable": "Manajer Pi jarak jauh belum siap. Coba lagi nanti; jika terus gagal, pasang ulang Pi di “Pengaturan → Mesin jarak jauh”.",
       "piBundledNodeMissing": "Host jarak jauh belum punya runtime (Node.js). Buka “Pengaturan → Mesin jarak jauh”, bentangkan host tersebut, klik “Instal” di baris Claude Code atau Codex (sekaligus memasang Node.js), lalu buat tugas Pi.",
       "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
-      "contextOverflow": "Pesan ini sendiri sudah melebihi batas konteks model, jadi tidak bisa dilanjutkan otomatis dengan jendela baru di Agent saat ini. Perpendek input atau hapus lampiran yang terlalu besar, lalu coba lagi.",
+      "contextOverflow": "Permintaan ini melebihi batas konteks model. Mulai tugas baru dengan tujuan dan informasi yang diperlukan untuk melanjutkan. Jika teks atau lampiran terlalu besar, kirim dalam beberapa bagian.",
       "attachmentAccessDeniedTitle": "Cindy tidak bisa membaca lampiran sumber, pesan tidak terkirim.",
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
@@ -17808,7 +17843,9 @@
         "label": "Menyambung ulang",
         "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
         "labelWithProgress": "Menyambung ulang {{attempt}}/{{total}}",
-        "groupSwitch": "Beralih ke komputer lain"
+        "groupSwitch": "Beralih ke komputer lain",
+        "providerRestarting": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali…",
+        "providerRestartingWithProgress": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Beralih dari {{from}} ke {{to}}",
@@ -22059,6 +22096,7 @@
       "registrationFailed": "Gagal membuat. Coba lagi nanti.",
       "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
+      "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
       "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
       "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",

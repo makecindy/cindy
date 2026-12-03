@@ -2201,6 +2201,18 @@
         "trust": "새 키 신뢰 및 다시 연결",
         "updateFailed": "호스트 신뢰 기록을 업데이트할 수 없습니다. 연결 정보나 저장된 키가 변경되었거나 기록 파일에 쓸 수 없을 수 있습니다. 다시 연결하여 지문을 새로 확인하고 파일 권한을 확인하세요."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "{{target}} 인증에 실패했습니다. 설정된 키{{identitySet}}가 하나도 ssh-agent 에 로드되어 있지 않아 제시된 키가 없습니다. `ssh-add` 로 로드하거나, 로드된 키로 이 호스트를 다시 추가하세요.",
+        "agentSignFailed": "{{target}} 인증에 실패했습니다. ssh-agent 가 설정된 키{{identitySet}}로 서명하지 못했습니다(ssh-agent 잠김, 하드웨어 키 확인 거부 또는 서명 오류). ssh-agent 잠금을 해제하거나 키 확인을 다시 한 뒤 재시도하세요.",
+        "agentSignedNotAccepted": "{{target}} 인증에 실패했습니다. 원격 서버가 설정된 키{{identitySet}} 중 하나를 받아들일 수 있다고 응답했고 ssh-agent 도 그 키로 서명했지만, 인증이 완료되지 않았습니다. 서버가 추가 인증 방식을 요구하거나 서명을 거부했을 수 있습니다. 서버의 sshd 로그를 확인하세요.",
+        "agentPinned": "설정된 키{{identitySet}}로 {{target}} 인증에 실패했습니다. 해당 키의 공개 키가 원격 서버에 설치되어 있는지 확인하거나 올바른 키로 이 호스트를 다시 추가하세요. 해당 키가 ssh-agent 에 없으면 `ssh-add` 로 로드하세요.",
+        "agentUnpinned": "ssh-agent 에 원격 서버가 허용하는 키가 없습니다. 터미널에서 `{{command}}` 를 실행해 공개 키를 설치하거나, “개인 키 파일” 인증으로 이 호스트를 다시 추가하세요.",
+        "keyRejected": "설정된 개인 키 파일{{identitySet}}이 원격 서버에서 거부되었습니다. {{target}} 에 맞는 키인지 확인하거나, 짝이 되는 공개 키로 `{{command}}` 를 실행하세요.",
+        "generic": "{{target}}(으)로 연결하는 중 인증에 실패했습니다."
+      },
       "fromMyDevice": "내 기기에서",
       "fromMyDeviceKeyPinned": "내 기기에서 · 호스트 지문 확인됨",
       "deviceUnavailable": "사용 불가"
@@ -2462,6 +2474,10 @@
         "label": "트레이 호버 카드",
         "hint": "트레이의 Cindy 아이콘에 마우스를 올리면 남은 할당량과 읽지 않은 작업이 표시됩니다."
       },
+      "linuxTrayCard": {
+        "label": "트레이 할당량 카드",
+        "hint": "트레이의 Cindy 아이콘을 클릭하면 남은 할당량과 읽지 않은 작업이 표시됩니다."
+      },
       "menubar": {
         "label": "메뉴 막대에 남은 양 표시",
         "hint": "macOS 메뉴 막대에 Cindy 아이콘을 둬요. 클릭하면 구독의 남은 양, Cindy 잔액, 오늘 사용량을 볼 수 있어요."
@@ -2492,6 +2508,7 @@
         "linuxDetail": "창이 화면에 보이지 않아도 작업은 계속 실행됩니다. Cindy를 다시 열면 창이 복원되며, 나중에 설정에서 이 선택을 변경할 수도 있습니다."
       },
       "trayMenu": {
+        "quota": "할당량 및 작업",
         "show": "Cindy 열기",
         "quit": "Cindy 종료"
       },
@@ -3257,7 +3274,7 @@
       "shortcut": {
         "label": "단축키",
         "hint": "조합 키, F1-F24 단일 키, 또는 왼쪽/오른쪽 Command, Option, Control, Fn 길게 누르기를 사용할 수 있습니다.",
-        "linuxUnsupported": "Linux 첫 버전에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 대신 앱 내부의 음성 입력 버튼을 사용하세요.",
+        "linuxUnsupported": "Wayland 세션에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 로그인할 때 X11(Xorg) 세션을 선택하거나 앱 내부의 음성 입력 버튼을 사용하세요.",
         "ariaLabel": "단축키 설정",
         "recording": "새 단축키를 누르세요",
         "none": "설정 안 됨",
@@ -6096,6 +6113,8 @@
         "userDefaultToggleHint": "브라우저 기본값을 바꾸면 로컬 Codex가 작업을 마치고 유휴 상태일 때 자동으로 새로고침됩니다. 기존 세션과 채팅 기록은 유지됩니다. Codex는 모든 기본 제공 도구 설정을 다시 불러오며 프로젝트 설정을 우선 적용합니다. Pi 등 다른 Agent에는 세션을 시작하거나 다시 시작할 때 브라우저 기본값이 적용됩니다.",
         "noProjectHint": "프로젝트 세션에서 설정을 열면 해당 프로젝트의 브라우저 자동화를 전환할 수 있습니다.",
         "detected": "{{browser}} 감지됨",
+        "snapDetected": "Snap 버전 {{browser}}가 감지되었습니다. Snap 샌드박스 제한으로 독립 브라우저가 Cindy 전용 프로필 디렉터리에 접근할 수 없습니다. 사이드바 브라우저로 전환하거나 네이티브 패키지(예: Google Chrome .deb)를 설치하세요.",
+        "switchToSidebarBrowser": "사이드바 브라우저 사용",
         "notDetected": "로컬 브라우저를 찾을 수 없습니다. Chrome을 설치하면 브라우저 자동화를 사용할 수 있습니다.",
         "download": "Chrome 다운로드",
         "toast": {
@@ -13356,6 +13375,7 @@
         "threadRecent": "스레드의 최근 메시지",
         "threadNew": "스레드의 새 메시지",
         "replyingTo": "\"{{name}}\" 님에게 답장: {{text}}",
+        "filesUnavailable": "폴더, 빈 파일 또는 더 이상 존재하지 않는 파일을 가리키는 링크가 있어 해당 항목은 첨부하지 않았습니다.",
         "filesOutsideWorkingDir": "작업 디렉터리 밖의 파일은 첨부되지 않았습니다.",
         "modelFallback": "선택한 모델이 이 컴퓨터에 없어 이번에는 {{model}}(으)로 답합니다.",
         "modelFallbackUnnamed": "선택한 모델이 이 컴퓨터에 없어 이번에는 이 컴퓨터에서 쓸 수 있는 모델로 답합니다.",
@@ -13841,7 +13861,7 @@
     "import": {
       "title": "동반자 가져오기",
       "entry": "Agent에서 가져오기",
-      "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+      "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
       "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
       "personality": "성격과 업무 습관",
       "memory": "기억",
@@ -13909,6 +13929,21 @@
       "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
       "sourceDisabled": "원래 사용 중지됨",
       "botOwner": "소유자 ID {{id}}",
+      "grokBotTitle": "Grok Bot에서 가져오기",
+      "grokBotHint": "Grok Bot의 기억과 스킬은 클라우드에 저장됩니다. 내보내기 프롬프트를 복사해 Bot에 보내면 다운로드 폴더에 저장된 파일이 자동으로 표시되며, 답변을 붙여넣거나 파일을 직접 선택할 수도 있습니다.",
+      "grokBotCopyPrompt": "내보내기 프롬프트 복사",
+      "grokBotPromptCopied": "프롬프트 복사됨",
+      "grokBotOpenApp": "Grok Bot 열기",
+      "grokBotImportClipboard": "클립보드에서 가져오기",
+      "grokBotPasteToggle": "답변 붙여넣기",
+      "grokBotPastePlaceholder": "Grok Bot이 보낸 JSON 답변을 붙여넣으세요…",
+      "grokBotPasteSubmit": "분석하고 계속",
+      "grokBotChooseFile": "내보내기 파일 선택",
+      "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+      "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+      "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+      "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+      "chatGrokBotReview": "동반자가 생성되었고 성격과 선택한 스킬을 가져왔습니다. 오래된 기억이나 맥락이 맞지 않는 자동화를 그대로 넣지 않도록 나머지 기억 {{memories}}개와 자동화 {{automations}}개(및 기존 연결 목록)는 작업 공간의 {{file}}에 정리해 두었습니다.\n\n“정리 시작”이라고 답장하시면 남길 기억을 함께 고르고, 각 자동화를 Cindy의 도구·작업 디렉터리·전달 방식에 맞게 다시 구성해 드리겠습니다.",
       "loading": "설치된 Agent 확인 중…"
     },
     "learning": {
@@ -17232,7 +17267,7 @@
       "piManagerUnavailable": "원격 Pi 관리자가 준비되지 않았습니다. 잠시 후 다시 시도하세요. 계속 실패하면 「설정 → 원격 머신」에서 Pi를 다시 설치하세요.",
       "piBundledNodeMissing": "원격 호스트에 런타임(Node.js)이 없습니다. 「설정 → 원격 머신」에서 호스트를 펼쳐 먼저 Claude Code 또는 Codex의 「설치」를 클릭하세요(Node.js가 함께 설치됨). 그런 다음 Pi 작업을 시작하세요.",
       "remoteCompactEncryptedContent": "모델이 기록의 암호화된 내용을 읽지 못해 컨텍스트 압축에 실패했습니다. 자동으로 이어가지 못했습니다. 다시 시도하여 복구할 수 있습니다.",
-      "contextOverflow": "이 메시지 자체가 모델 컨텍스트 한도를 초과해서, 같은 세션에서 새 Agent 세션으로 자동 이어갈 수 없습니다. 입력을 줄이거나 큰 첨부파일을 제거한 뒤 다시 시도하세요.",
+      "contextOverflow": "이번 요청이 모델의 컨텍스트 한도를 초과했습니다. 새 작업에 목표와 계속 진행하는 데 필요한 정보를 입력하세요. 입력이나 첨부 파일이 크다면 나누어 보내세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
@@ -17741,7 +17776,9 @@
         "label": "다시 연결하는 중",
         "continuingWithProgress": "자동으로 계속하는 중({{attempt}}/{{total}})…",
         "labelWithProgress": "다시 연결하는 중 {{attempt}}/{{total}}",
-        "groupSwitch": "다른 컴퓨터로 전환하는 중"
+        "groupSwitch": "다른 컴퓨터로 전환하는 중",
+        "providerRestarting": "제공자가 다시 시작 중입니다 — 다시 연결되기를 기다리는 중…",
+        "providerRestartingWithProgress": "제공자가 다시 시작 중입니다 — 다시 연결 후 자동 재시도 중 ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "{{from}}에서 {{to}}(으)로 전환됨",
@@ -21951,6 +21988,7 @@
       "dingtalkBotDisconnectFailed": "DingTalk 봇 연동 해제 실패"
     },
     "errors": {
+      "malformedToolMarkup": "모델이 잘못된 형식의 도구 호출을 반환하여 이번 턴에서는 도구가 실행되지 않았습니다. 메시지를 다시 보내 재시도하세요.",
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
