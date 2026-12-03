@@ -5,16 +5,17 @@ export struct AccountAvatar {
   @StorageProp('uiTypeScale') private uiScale:number=1;
   @Prop name:string='';
   @Prop image:string='';
+  @Prop diameter:number=40;
   @State private failed:string='';
   build(){
     Stack(){
-      Text(Array.from(this.name.trim())[0]||'C').fontSize(18*this.uiScale).fontColor($r('app.color.ink'))
+      Text(Array.from(this.name.trim())[0]?.toLocaleUpperCase()||'C').fontSize(this.diameter*0.45*this.uiScale).fontColor($r('app.color.ink'))
       if(this.image && this.image!==this.failed) {
         ForEach([this.image],(url:string)=>{
-          Image(url).width(40).height(40).objectFit(ImageFit.Cover).onError(()=>{if(this.image===url)this.failed=url;})
+          Image(url).width(this.diameter).height(this.diameter).objectFit(ImageFit.Cover).onError(()=>{if(this.image===url)this.failed=url;})
         },(url:string)=>url)
       }
-    }.width(40).height(40).borderRadius(20).clip(true).backgroundColor($r('app.color.chip')).accessibilityLevel('no-hide-descendants')
+    }.width(this.diameter).height(this.diameter).borderRadius(this.diameter/2).clip(true).backgroundColor($r('app.color.chip')).accessibilityLevel('no-hide-descendants')
   }
 }
 

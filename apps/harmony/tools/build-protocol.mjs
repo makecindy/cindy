@@ -16,12 +16,17 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
   const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
   const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
+  const connection = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8')).avatarConnection;
+  const session = JSON.parse(readFileSync(resolve(directory, 'session.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
-    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans };
+    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection,
+    unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
+    localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
+    today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
 }
 const bundle = await build({
   absWorkingDir: root,
@@ -101,6 +106,7 @@ const bundle = await build({
       export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
       export { resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
+      export { resolveHomeAvatarConnection } from './apps/mobile/src/session/homeAvatarConnection.ts';
       export const managementMessages = ${JSON.stringify(managementMessages)};
       export { isMobilePlatform, deviceDisplayName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
       export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';

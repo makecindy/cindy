@@ -57,6 +57,15 @@ export class ManagementView {
   ): Promise<{ kind: string; id: string; value: string }[]>;
   close(): void;
 }
+export interface DrawerPlan { id:string; name:string; value:string; fill:number; level:string; when:string; stale:boolean }
+export interface DrawerDay { fraction:number; segments:number[] }
+export interface DrawerUsage { kind:string; host?:string; name?:string; local?:boolean; day?:string; tokens?:string; plans?:DrawerPlan[]; bars?:DrawerDay[]; colors?:string[]; extra?:number; stale?:string }
+export interface DrawerReads {
+  binding():string;
+  usage(visible:()=>boolean):Promise<DrawerUsage>;
+  unread(visible:()=>boolean):Promise<boolean>;
+}
 export class HomeManagement {
+  drawer:DrawerReads;
   open(kind: string, host?: string): ManagementView;
 }

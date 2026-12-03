@@ -85,6 +85,14 @@
       "value": "#DF0C27"
     },
     {
+      "name": "drawer_scrim",
+      "value": "#73000000"
+    },
+    {
+      "name": "drawer_shadow",
+      "value": "#66000000"
+    },
+    {
       "name": "scrim",
       "value": "#66000000"
     },

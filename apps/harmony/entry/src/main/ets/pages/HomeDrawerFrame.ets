@@ -1,15 +1,22 @@
 import { accessibility } from '@kit.AccessibilityKit';
 import { curves } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { DrawerInsets } from './homeDrawerInsets';
 
 const OPEN_CURVE = curves.cubicBezierCurve(0.16, 1, 0.3, 1);
 const CLOSE_CURVE = curves.cubicBezierCurve(0.4, 0, 1, 1);
 const EDGE_WIDTH = 24;
+const PANEL_CORNERS: BorderRadiuses = { topLeft: 0, bottomLeft: 0, topRight: 12, bottomRight: 12 };
 
 @Component
 export struct HomeDrawerFrame {
   @Link @Watch('settle') open: boolean;
   @Prop edgeEnabled: boolean = false;
+  closed: () => void = () => {};
+  @Prop pageTop: number = 0;
+  @Prop pageBottom: number = 0;
+  @Prop menuInsets: DrawerInsets = { left: 0, top: 0, right: 0, bottom: 0 };
+  @Prop keyboardShown: boolean = false;
   @BuilderParam page: () => void;
   @BuilderParam menu: () => void;
   @State private widthVp: number = 0;
@@ -18,7 +25,10 @@ export struct HomeDrawerFrame {
   private dragging: boolean = false;
   private revision: number = 0;
 
-  private panelWidth(): number { return Math.min(320, this.widthVp * 0.82); }
+  private panelWidth(): number {
+    const contentWidth = Math.min(320, Math.round(this.widthVp * 0.82));
+    return Math.min(this.widthVp, contentWidth + this.menuInsets.left);
+  }
 
   aboutToAppear(): void {
     this.presented = this.open;
@@ -35,7 +45,10 @@ export struct HomeDrawerFrame {
       duration: reduced ? 0 : open ? 250 : 150,
       curve: open ? OPEN_CURVE : CLOSE_CURVE,
       onFinish: () => {
-        if (revision === this.revision && !this.open) this.presented = false;
+        if (revision === this.revision && !this.open) {
+          this.presented = false;
+          this.closed();
+        }
       }
     }, () => { this.progress = open ? 1 : 0; });
   }
@@ -75,14 +88,29 @@ export struct HomeDrawerFrame {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack() { this.page() }
-        .width('100%').height('100%').accessibilityLevel(this.open ? 'no-hide-descendants' : 'auto')
+        .width('100%').height('100%').padding({top: this.pageTop, bottom: this.pageBottom}).accessibilityLevel(this.open ? 'no-hide-descendants' : 'auto')
       Button({ type: ButtonType.Normal, stateEffect: false }) {}
         .id('drawer-backdrop').width('100%').height('100%').padding(0)
-        .backgroundColor($r('app.color.scrim')).opacity(this.progress)
+        .backgroundColor($r('app.color.drawer_scrim')).opacity(this.progress)
         .visibility(this.presented ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(this.open ? HitTestMode.Default : HitTestMode.None)
+        .accessibilityLevel(this.open ? 'yes' : 'no')
         .accessibilityText($r('app.string.close')).onClick(() => { this.open = false; })
-      Column() { this.menu() }
-        .width(this.panelWidth()).height('100%').translate({ x: (this.progress - 1) * this.panelWidth() })
+      Column() {
+        Column() { this.menu() }
+          .width('100%').height('100%')
+          .padding({
+            left: this.menuInsets.left, top: this.menuInsets.top + 24,
+            right: Math.max(0, this.menuInsets.right - (this.widthVp - this.panelWidth())),
+            bottom: this.keyboardShown ? 0 : this.menuInsets.bottom
+          })
+          .borderRadius(PANEL_CORNERS).clip(true)
+      }
+        .id('home-drawer-panel').width(this.panelWidth()).height('100%')
+        .backgroundColor($r('app.color.panel')).borderRadius(PANEL_CORNERS)
+        .shadow({ radius: this.getUIContext().vp2px(24), offsetX: this.getUIContext().vp2px(4),
+          offsetY: 0, color: $r('app.color.drawer_shadow') })
+        .translate({ x: (this.progress - 1) * this.panelWidth() })
         .visibility(this.presented ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(this.open ? HitTestMode.Default : HitTestMode.None)
         .accessibilityLevel(this.open ? 'auto' : 'no-hide-descendants')

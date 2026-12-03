@@ -15,6 +15,7 @@
 
 - 已验收的任务通路为 CN 官方 Device Link。手机声明 `platform=harmonyos`、`remoteControlEnabled=false`，执行、审批授权与任务权威状态归对应 Host。新增通道沿用现有白名单、能力协商及旧 Host 降级。仅支持 Agent-Net 的 Host 和自建中转分别取证。[跨端协议](protocol-compatibility.md) · [远程适配](remote-and-mobile-adaptation.md) · [通道调用频率与重试](server-channel-review.md)
 - 凭证使用系统 Asset Store，草稿与任务缓存使用加密 ArkData，按账号、电脑和任务区分。退出或撤权时按实际失效范围清理；切号、换任务和重连后拒绝旧响应回写。系统分享的临时授权与文件按使用期限释放。[凭证与本地存储](credentials-and-local-storage.md)
+- 首页头像通过系统普通权限 `ohos.permission.GET_NETWORK_INFO` 观察有没有默认网络。监听限于已登录且应用在前台时，离开前台即释放。电脑是否可用沿用 Device Link 状态和授权设备目录。侧栏读取用量和插件未读时复用现有连接，按账号、电脑及连接代次隔离结果。
 - 公开测试材料使用虚构账号、设备、群与任务。截图用相同页面和独立测试数据重拍，逐张注明实际平台、对端和环境。真实登录与联调只记录操作和结果。证书、私钥、签名口令、AGC 私有配置、鉴权日志及个人截图留在授权环境。发布前从 HAP 核对权限、包身份、第三方声明与实际分发资源。[发行准备](../../apps/harmony/docs/m4-readiness.md) · [第三方声明](../legal/notices/README.md)
 
 ## 从干净的 worktree 构建

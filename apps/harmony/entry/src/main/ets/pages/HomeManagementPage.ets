@@ -10,6 +10,7 @@ export struct HomeManagementPage {
   workspace?:Workspace;
   @Prop locale:string='zh-CN';
   @Prop kind:string='';
+  @Prop initialHost:string='';
   @Prop devices:DeviceRow[]=[];
   close:()=>void=()=>{};
   @State private host:string='';
@@ -44,7 +45,10 @@ export struct HomeManagementPage {
   private labels(k:string):string {return this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('manage_'+k);}
   private copy(key:string):string {return managementText(this.locale,key);}
   private chooseHost():boolean {return this.kind!=='devices';}
-  aboutToAppear():void{if(!this.chooseHost())this.selectHost('');}
+  aboutToAppear():void {
+    if (!this.chooseHost()) this.selectHost('');
+    else if (this.initialHost && this.devices.some((d:DeviceRow)=>d.id===this.initialHost && !d.offline)) this.selectHost(this.initialHost);
+  }
   aboutToDisappear():void{this.session?.close();this.session=undefined;}
   private selectHost(id:string):void {
     this.session?.close();this.host=id;this.busy=false;this.rows=[];this.problem='';this.layer='main';this.selected=undefined;
@@ -113,7 +117,7 @@ export struct HomeManagementPage {
     if(this.layer==='fields'){this.layer=this.selected?'resource':'collection';return true;}
     if(this.layer==='resource'){this.run((s:ManagementView)=>this.loadCollection(s,false));return true;}
     if(this.layer!=='main'){this.layer='main';this.selected=undefined;this.run(async(s:ManagementView)=>{this.rows=await s.list();});return true;}
-    if(this.chooseHost()&&this.host){this.session?.close();this.session=undefined;this.host='';this.rows=[];this.problem='';return true;}
+    if(this.chooseHost()&&this.host&&this.host!==this.initialHost){this.session?.close();this.session=undefined;this.host='';this.rows=[];this.problem='';return true;}
     this.close();return true;
   }
   private updateField(id: string, value: string): void {

@@ -1,5 +1,6 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
+import { resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement } from './homeManagement';
 import { GuestTasks } from './guestTasks';
 import { isMobilePlatform, serializeAtResource, SHARED_TASK_CAPABILITY, sharedTaskInvitationServer } from './protocol.generated';
@@ -112,6 +113,12 @@ export class Workspace {
     patch.live = this.textStream.live;
     if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
     Object.assign(this.state, patch);
+    if ('devices' in patch || 'relay' in patch || 'account' in patch || 'networkUnavailable' in patch || 'connectionSignal' in patch) {
+      const devices = this.directoryReady ? this.state.devices : [];
+      this.state.avatarConnection = resolveHomeAvatarConnection(this.state.networkUnavailable === true, this.state.relay || 'connecting',
+        this.client?.getConnectionIssue?.()?.kind, devices.map(row => ({ canOpen: !row.offline, device: { deviceId: row.id } })),
+        id => this.homePresence?.get(id) ?? true);
+    }
     if (this.home) {
       const live = [...this.home.peers.values()].filter(peer => peer.loaded);
       this.state.liveHosts = live.map(peer => peer.id);
@@ -251,6 +258,9 @@ export class Workspace {
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
+  setNetworkUnavailable(value) {
+    if (this.state.networkUnavailable !== value) this.show({ networkUnavailable: value });
+  }
   setLocale(locale) {
     if (!locale || locale === this.locale) return;
     this.locale = locale;
@@ -383,11 +393,14 @@ export class Workspace {
     this.session = session;
     this.showSavedAccounts();
     this.access = reply.accessToken;
-    const { email, avatarUrl } = reply.membership;
+    const { email, avatarUrl, kind, orgName, orgLogoUrl } = reply.membership;
+    const accountOrg = kind === 'org' && typeof orgName === 'string' ? orgName.trim() : '';
+    const accountOrgLogo = accountOrg && typeof orgLogoUrl === 'string' && orgLogoUrl.startsWith('https://') ? orgLogoUrl : '';
     const accountEmail = typeof email === 'string' ? email.trim() : '';
     const accountAvatar = typeof avatarUrl === 'string' && avatarUrl.startsWith('https://') ? avatarUrl : '';
-    if (accountEmail !== this.state.accountEmail || accountAvatar !== this.state.accountAvatar) {
-      this.show({ accountEmail, accountAvatar });
+    if (accountEmail !== this.state.accountEmail || accountAvatar !== this.state.accountAvatar ||
+      accountOrg !== this.state.accountOrg || accountOrgLogo !== this.state.accountOrgLogo) {
+      this.show({ accountEmail, accountAvatar, accountOrg, accountOrgLogo });
     }
     const payload = reply.accessToken.split('.')[1];
     try {
@@ -515,6 +528,14 @@ export class Workspace {
       logger: { debug() {}, info() {}, warn() {}, error() {} }
     });
     this.client = client;
+    this.homePresence = new Map();
+    client.onPresenceChanged?.(snapshot => {
+      if (this.client !== client || !this.state.devices.some(row => row.id === snapshot.deviceId)) return;
+      if (this.homePresence.get(snapshot.deviceId) === snapshot.online) return;
+      this.homePresence.set(snapshot.deviceId, snapshot.online);
+      this.show({ connectionSignal: true });
+    });
+    client.onConnectionIssue?.(() => { if (this.client === client) this.show({ connectionSignal: true }); });
     this.show({ account: this.session.name, error: '', ...this.readCompanionDisplay() });
     const nameRevision = this.nameRevision;
     this.cache.read(this.key('self-device-name', this.id, '')).then(name => {
@@ -539,6 +560,7 @@ export class Workspace {
       this.version++;
       this.callController?.handleHostDisconnected();
       this.directoryReady = false;
+      this.homePresence.clear();
       this.home?.clear(false);
       this.ready = false;
       this.cancelVoice();
@@ -570,6 +592,7 @@ export class Workspace {
       }
       if (env.kind !== 'push') return;
       const { channel, payload } = env.payload || {};
+      if (channel === 'maker:remote-resources:changed' && payload?.collectionId === 'plugins') this.management.drawer.invalidatePlugins(env.src);
       this.guestTasks.changed(env.src,channel,payload);
       if(channel===DL_VOICE_CALL_EVENT_CHANNEL)this.callPush?.(env.src,payload);
       this.home?.push(env.src, channel, payload);
@@ -2632,7 +2655,7 @@ export class Workspace {
     this.cancelDraftTimer();
     this.resetTask();
     client?.stop();
-    this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', relay: '', devices: [], error: '' });
+    this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', accountOrg: '', accountOrgLogo: '', relay: '', devices: [], error: '' });
     await Promise.all([this.storeSession(null), owner && !keepLocal && this.cache.forget(owner)]);
     if (owner && this.native) {
       const disable = () => this.native.disablePush(owner, access);

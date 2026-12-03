@@ -1,3 +1,4 @@
+import { HomeDrawerReads } from './homeDrawer';
 import { openControllerLink } from './controllerLink';
 import util from '@ohos.util';
 import { directoryUrl, request, patchSelfName } from './platform';
@@ -39,6 +40,7 @@ export function managementText(locale, key, values = {}) {
 export class HomeManagement {
   constructor(app) {
     this.app = app;
+    this.drawer = new HomeDrawerReads(this);
   }
   open(kind, host = '') {
     return new ManagementView(this.app, kind, host);
@@ -156,6 +158,18 @@ class ManagementView {
     }
     await this.app.devices();
   }
+  async usageSnapshot() {
+    const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL);
+    const snapshot = result?.snapshot;
+    return result?.ok && snapshot?.version === 1 && Array.isArray(snapshot.usage?.daily) &&
+      Array.isArray(snapshot.usage.days) ? snapshot : null;
+  }
+  async hasUnreadPlugins() {
+    const result = await this.peer('maker:remote-resources:list', [{ collectionId: 'plugins', client: this.descriptor, limit: 200 }]);
+    return Array.isArray(result?.items) && result.items.some(item =>
+      item?.ref?.collectionId === 'plugins' && item.ref.kind === 'plugin' && item.ref.id &&
+      Array.isArray(item.display?.badges) && item.display.badges.some(badge => !!text(badge?.accessibilityLabel, this.app.locale)));
+  }
   async list() {
     this.guard();
     if (this.kind === 'devices') return this.directory();
@@ -163,9 +177,8 @@ class ManagementView {
       return (this.app.savedAccounts || []).filter((r) => r.id !== this.owner).map((r) => row(r.id, r.title));
     if (!this.host) fail();
     if (this.kind === 'usage') {
-      const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL),
-        snapshot = result?.snapshot;
-      if (!result?.ok || snapshot?.version !== 1 || !Array.isArray(snapshot.usage?.daily)) return [];
+      const snapshot = await this.usageSnapshot();
+      if (!snapshot) return [];
       const dayRows = snapshot.usage.daily.map((day, i) =>
         row(
           'day:' + i,

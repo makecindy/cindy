@@ -6,6 +6,22 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
+// Tier 1. The drawer consumes window-local avoid rectangles from WindowKit. The portrait
+// handset alone cannot exercise an inset side cutout or a navigation strip on the right.
+test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
+  const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { homeDrawerInsets } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const rect = (left, top, width, height) => ({ left, top, width, height });
+  const empty = rect(0, 0, 0, 0);
+  const clear = { leftRect: empty, topRect: empty, rightRect: empty, bottomRect: empty };
+  const system = { ...clear, topRect: rect(0, 0, 720, 48) };
+  const cutout = { ...clear, leftRect: rect(8, 80, 54, 36), topRect: rect(160, 10, 60, 50) };
+  const navigation = { ...clear, rightRect: rect(700, 0, 20, 400), bottomRect: rect(50, 372, 220, 18) };
+  assert.deepEqual(homeDrawerInsets([system, cutout, navigation], 720, 400, 2), { left: 31, top: 30, right: 10, bottom: 14 });
+  assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
+});
+
 // Tier 1. The shared controller tests inject playback events directly. On a Mate 90 Pro
 // the real adapter played PCM without emitting the event that changes the label to Speaking.
 test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {

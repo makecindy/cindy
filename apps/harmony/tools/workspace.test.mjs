@@ -3056,3 +3056,75 @@ test('group history failures use the selected language, including after a langua
   }
   assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
 });
+
+// Tier 2, in-memory peers. Management-page tests read a computer chosen by the user.
+// The drawer reads automatically: two available computers, a real badge, and a late
+// reply after switching accounts must yield one report and no previous owner's data.
+test('home drawer reads one usage snapshot, tracks real plugin badges and isolates accounts', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-drawer');
+  const app = new Workspace(() => {});
+  const auth = membership => app.accept({ membership, accessToken:'fixture', refreshToken:'fixture' });
+  await auth({ id:'owner', displayName:'Member', kind:'org', orgName:'Example', orgLogoUrl:'https://example.invalid/logo' });
+  assert.equal(app.state.accountOrg, 'Example');
+  assert.equal(app.state.accountOrgLogo, 'https://example.invalid/logo');
+  app.locale = 'en';
+  app.directoryReady = true;
+  const hosts = ['old', 'mac', 'other', 'revoked'].map(id => ({ id, title:id, platform:id === 'mac' ? 'darwin' : 'win32' }));
+  app.directoryRead = new Set(['revoked']);
+  const calls = [];
+  let badges = [], pending;
+  const plans = Array.from({length:5}, (_, i) => ({ id:'plan'+i, kind:'subscription', name:'Plan '+i, value:'75', unit:'%', fill:.75 }));
+  const source = { version:1, updatedAtMs:Date.now()-7_200_100, strings:{updatedHours:'{{n}} hours ago'},
+    sources:[...plans, {id:'balance',kind:'balance'}], usage:{scope:'local',days:['2000-01-01'],
+      daily:[{tokens:[600,300,100], models:[1,1,1,1,1], modelTokens:[400,310,190,95,5]}],
+      models:['one','two','three','four'].map(name=>({name}))} };
+  app.client = { isLinkReady:()=>true, invoke:async (host, {channel,args}, _timeout, {beforeDispatch})=>{
+    beforeDispatch(); calls.push([host,channel]); assert.notEqual(host,'revoked');
+    if(channel.includes('usage')) {
+      if(pending) return await pending;
+      return host === 'mac' ? {ok:true,result:{ok:true,snapshot:source}} : {ok:false,error:{code:'CHANNEL_NOT_ALLOWED',message:'fixture'}};
+    }
+    assert.equal(channel,'maker:remote-resources:list'); assert.equal(args[0].collectionId,'plugins');
+    return {ok:true,result:{collectionId:'plugins',items:[{ref:{id:'p',kind:'plugin',collectionId:'plugins'},revision:'1',
+      display:{title:'Fixture',badges:host==='other'?badges:[]}}]}};
+  }};
+  app.show({ relay:'online', devices:hosts });
+  assert.equal(app.state.avatarConnection, 'connected');
+  const drawer = app.management.drawer, open = () => true;
+  assert.deepEqual(await drawer.usage(() => false), {kind:'waiting'});
+  assert.equal(await drawer.unread(() => false), false);
+  assert.equal(calls.length,0);
+  const [a,b] = await Promise.all([drawer.usage(open),drawer.usage(open)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual([a.host,a.name,a.local,a.day,a.tokens,a.stale], ['mac','mac',true,'2000-01-01','1K','2 hours ago']);
+  assert.deepEqual(a.plans.map(p=>p.id), ['plan0','plan1','plan2','plan3']);
+  assert.equal(a.extra,1); assert.deepEqual(a.bars,[{fraction:1,segments:[400,310,190,100]}]);
+  assert.deepEqual(calls.map(c=>c[0]),['mac']);
+  assert.equal(await drawer.unread(open),false);
+  const count = calls.length;
+  await drawer.unread(open); await drawer.usage(open); assert.equal(calls.length,count);
+  badges=[{accessibilityLabel:{fallback:'Unread'}}]; drawer.invalidatePlugins('other');
+  assert.equal(await drawer.unread(open),true);
+  assert.deepEqual(calls.slice(count).map(c=>c[0]),['other']);
+  badges=[];drawer.invalidatePlugins('other');assert.equal(await drawer.unread(open),false);
+  app.setNetworkUnavailable(true);
+  assert.equal(app.state.avatarConnection,'offline');
+  assert.equal((await drawer.usage(open)).host,'mac');
+  assert.equal(await drawer.unread(open),false);
+  app.setNetworkUnavailable(false);
+  app.show({devices:hosts.filter(h=>h.id!=='mac')});
+  assert.deepEqual(await drawer.usage(open),{kind:'update'});
+  app.show({devices:[]});assert.equal(app.state.avatarConnection,'waiting');
+  assert.deepEqual(await drawer.usage(open),{kind:'waiting'});
+  let release;
+  pending = new Promise(resolve=>{release=resolve;});
+  app.show({devices:hosts}); const late=drawer.usage(open);
+  await auth({id:'visitor',kind:'personal',displayName:'Visitor'}); app.authEpoch++;
+  assert.equal(app.state.accountOrg,''); assert.equal(app.state.accountOrgLogo,'');
+  app.show({devices:[]}); drawer.binding();
+  release({ok:true,result:{ok:true,snapshot:source}});
+  assert.deepEqual(await late,{kind:'waiting'});
+  assert.deepEqual(await drawer.usage(open),{kind:'waiting'});assert.equal(await drawer.unread(open),false);
+});

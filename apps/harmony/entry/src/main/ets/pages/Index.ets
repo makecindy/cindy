@@ -10,9 +10,13 @@ import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
-import { AccountSwitcher, AccountAvatar } from './AccountSwitcher';
+import { AccountSwitcher } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
+import { HomeConnectionAvatar, HomeDrawerMenu } from './HomeDrawerMenu';
+import { HomeNetwork } from '../services/homeNetwork';
+import { managementText } from '../services/homeManagement';
 import { HomeDrawerFrame } from './HomeDrawerFrame';
+import { DrawerInsets, homeDrawerInsets } from './homeDrawerInsets';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -129,7 +133,11 @@ struct Index {
   @State consent: boolean = false;
   @State @Watch('scheduleRoutes') panel: string = '';
   private managementDesktopId: string = '';
-  @State drawerOpen: boolean = false;
+  @State @Watch('drawerChanged') drawerOpen: boolean = false;
+  @State private logoutBusy: boolean = false;
+  private drawerIntent: string = '';
+  private drawerUsageHost: string = '';
+  private homeNetwork: HomeNetwork = new HomeNetwork();
   @State query: string = '';
   @State companionsExpanded: boolean = false;
   @State statusFilter: string = 'active';
@@ -146,12 +154,16 @@ struct Index {
   @State composerInset: number = 16;
   @State topInset: number = 0;
   @State bottomInset: number = 0;
+  @State private drawerInsets: DrawerInsets = { left: 0, top: 0, right: 0, bottom: 0 };
   @State keyboardShown: boolean = false;
   private appWindow?: window.Window;
   private environmentListener?: number;
   private areaChanged = (event: window.AvoidAreaOptions): void => {
-    if (event.type === window.AvoidAreaType.TYPE_SYSTEM) this.topInset = this.getUIContext().px2vp(event.area.topRect.height);
-    if (event.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) this.bottomInset = this.getUIContext().px2vp(event.area.bottomRect.height);
+    if (event.type === window.AvoidAreaType.TYPE_SYSTEM || event.type === window.AvoidAreaType.TYPE_CUTOUT ||
+      event.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) this.windowSizeChanged();
+  };
+  private windowSizeChanged = (): void => {
+    if (this.appWindow) this.readWindowInsets(this.appWindow);
   };
   private keyboardChanged = (height: number): void => {
     const closing = this.keyboardShown && height === 0;
@@ -226,7 +238,7 @@ struct Index {
     const changed = tailChanged || state.messages.length !== this.view.messages.length || state.live !== this.view.live;
     if (state.account !== this.view.account) { this.attachmentSizes = new AttachmentSizes(); this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = INBOX_COLLAPSED.slice(); this.projectList = undefined; this.statusFilter = 'active'; }
     if (state.shareVersion !== this.view.shareVersion && state.shareLabel) {
-      this.projectList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerOpen = false;
+      this.projectList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerIntent = ''; this.drawerOpen = false;
       this.closePreview();
     } else if (!state.shareLabel) { this.pickingShareTarget = false; this.shareQuery = ''; }
     if (this.projectList && !state.devices.some((host: Item) => host.id === this.projectList?.host)) this.projectList = undefined;
@@ -242,7 +254,7 @@ struct Index {
       this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
       this.dismissPalette(); this.sharingRows = false; this.selectedRows = [];
       this.renameGeneration++; this.suggesting = false;
-      this.drawerOpen = false;
+      this.drawerIntent = ''; this.drawerOpen = false;
       if (!keepAccountPage) this.panel = '';
       this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.historyPosition.pin(); this.engine = ''; this.engineOptions = []; this.choices = [];
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
@@ -318,7 +330,7 @@ struct Index {
         this.editor.caretPosition(caret);
       }));
     } else if (voiceEnded) { this.resumeTyping = false; }
-    if (appearanceChanged) this.updateBars();
+    if (appearanceChanged) { this.updateBars(); this.syncHomeNetwork(); }
     if (switched) { this.pulledHistory = false; this.composing = false; }
     if (state.task && this.historyPosition.following && (changed || switched)) {
       clearTimeout(this.scrollTimer);
@@ -347,6 +359,21 @@ struct Index {
 
   onWillApplyTheme(): void { this.updateBars(); }
 
+  private readWindowInsets(win: window.Window): void {
+    const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+    const indicator = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+    const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+    const bounds = win.getWindowProperties().windowRect;
+    const ui = this.getUIContext();
+    this.topInset = ui.px2vp(system.topRect.height);
+    this.bottomInset = ui.px2vp(indicator.bottomRect.height);
+    const next = homeDrawerInsets([system, cutout, indicator], bounds.width, bounds.height, ui.vp2px(1));
+    const old = this.drawerInsets;
+    if (old.top !== next.top || old.bottom !== next.bottom || old.left !== next.left || old.right !== next.right) {
+      this.drawerInsets = next;
+    }
+  }
+
   private async updateBars(): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     if (!ctx) return;
@@ -354,13 +381,14 @@ struct Index {
       const win = await window.getLastWindow(ctx);
       if (this.appWindow !== win) {
         this.appWindow?.off('avoidAreaChange', this.areaChanged);
+        this.appWindow?.off('windowSizeChange', this.windowSizeChanged);
         this.appWindow?.off('keyboardHeightChange', this.keyboardChanged);
         this.appWindow = win;
         win.on('keyboardHeightChange', this.keyboardChanged);
         win.on('avoidAreaChange', this.areaChanged);
+        win.on('windowSizeChange', this.windowSizeChanged);
       }
-      this.topInset = this.getUIContext().px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height);
-      this.bottomInset = this.getUIContext().px2vp(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+      this.readWindowInsets(win);
       refreshBubble(ctx);
       const colors = ctx.resourceManager;
       const bg = colors.getColorSync((this.view.account ? $r('app.color.canvas') : $r('app.color.login_bg')).id);
@@ -368,7 +396,7 @@ struct Index {
       const background = '#' + (bg >>> 0).toString(16).padStart(8, '0').slice(-6);
       const foreground = '#' + (fg >>> 0).toString(16).padStart(8, '0').slice(-6);
       win.setWindowBackgroundColor(background);
-      await win.setWindowSystemBarProperties({ statusBarColor: background, navigationBarColor: background,
+      await win.setWindowSystemBarProperties({ statusBarColor: this.view.account ? '#00000000' : background, navigationBarColor: this.view.account ? '#00000000' : background,
         statusBarContentColor: foreground, navigationBarContentColor: foreground });
     } catch { /* A window can disappear during a theme or account transition. */ }
   }
@@ -383,7 +411,7 @@ struct Index {
   }
 
   // The workspace owns task and draft lifetime. Project its settled state into ArkUI's page stack.
-  private pageVisible: boolean = true;
+  @State private pageVisible: boolean = true;
 
   private scheduleRoutes(): void {
     if (this.childPanel && this.panel !== this.childPanel) { this.childPanel = ''; this.parentPanel = ''; }
@@ -468,10 +496,19 @@ struct Index {
     }
   }
 
-  onPageShow(): void { this.pageVisible = true; this.scheduleRoutes(); }
+  private syncHomeNetwork(): void {
+    if (this.pageVisible && this.view.account) this.homeNetwork.start((down: boolean) => this.workspace.setNetworkUnavailable(down));
+    else this.homeNetwork.stop();
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    this.syncHomeNetwork();
+    this.scheduleRoutes();
+  }
 
   onPageHide(): void {
-    this.pageVisible = false;
+    this.pageVisible = false; this.drawerIntent = ''; this.homeNetwork.stop();
     this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
     if (this.panel === 'manage-desktop') this.closePanel();
@@ -1253,6 +1290,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.homeNetwork.stop();
     this.dismissPalette();
     if (this.environmentListener !== undefined) {
       this.getUIContext().getHostContext()?.getApplicationContext().off('environment', this.environmentListener);
@@ -1261,6 +1299,7 @@ struct Index {
     this.resetEditorSelection();
     this.appWindow?.off('keyboardHeightChange', this.keyboardChanged);
     this.appWindow?.off('avoidAreaChange', this.areaChanged);
+    this.appWindow?.off('windowSizeChange', this.windowSizeChanged);
     this.appWindow = undefined;
     clearInterval(this.resendTimer);
     clearInterval(this.voiceTimer);
@@ -1764,14 +1803,22 @@ struct Index {
             if (this.view.account === owner && this.view.device === host.id) { this.changeScope(host.id); }
           }))
       }, (host: Item) => host.id)
+      MenuItemGroup() {
+        MenuItem({content:$r('app.string.manage_resources')}).id('menu-resources').onClick(()=>{this.panel='manage-resources';})
+        MenuItem({content:$r('app.string.guest_title')}).id('menu-shared').onClick(()=>{this.panel='shared-guest';})
+      }
     }
   }
 
   @Builder
   homeBar() {
     Row({ space: 4 }) {
-      IconAction({ icon: $r('sys.symbol.line_3_horizontal'), controlId: 'navigation', label: $r('app.string.navigation'),
-        onTap: () => { this.drawerOpen = true; } })
+      Button({type:ButtonType.Circle}) {
+        HomeConnectionAvatar({name:this.view.account,image:this.view.accountAvatar,connection:this.view.avatarConnection || 'connecting',
+          active:this.pageVisible && !this.drawerOpen && !this.panel && !this.view.task && !this.view.cloudCompanion && !this.creating && !this.projectList})
+      }.id('navigation').width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.navigation')).accessibilityDescription(managementText(this.interfaceLocale,'connection.'+(this.view.avatarConnection || 'connecting')))
+        .onClick(()=>{this.drawerOpen=true;})
       Button({ type: ButtonType.Normal }) {
         Row({ space: 4 }) {
           Text(this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium)
@@ -1876,50 +1923,44 @@ struct Index {
     }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
   }
 
-  @Builder
-  drawerRow(icon:Resource, title:Resource, id:string, open:()=>void, danger:boolean=false, value:ResourceStr='') {
-    Button({type:ButtonType.Normal}) {
-      Row({space:12}) {
-        SymbolGlyph(icon).fontSize(20).fontColor([danger?$r('app.color.danger'):$r('app.color.muted')]).accessibilityLevel('no')
-        Text(title).fontSize(16*this.uiScale).lineHeight(22*this.uiScale).fontWeight(FontWeight.Medium)
-          .fontColor(danger?$r('app.color.danger'):$r('app.color.ink')).layoutWeight(1).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
-        if(value){Text(value).fontSize(13*this.uiScale).fontColor($r('app.color.muted')).constraintSize({maxWidth:'50%'}).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})}
-      }.width('100%').padding({left:12,right:12,top:8,bottom:8})
-    }.id(id).width('100%').constraintSize({minHeight:48}).padding(0).backgroundColor(Color.Transparent)
-      .onClick(()=>{this.drawerOpen=false;open();})
+  private drawerChanged(): void { if (this.drawerOpen) this.drawerIntent = ''; }
+
+  private focusHomeSearch(): void {
+    this.getUIContext().postFrameCallback(new AfterEditorLayout(() => {
+      if (this.pageVisible && this.showSearch && !this.drawerOpen && !this.panel && !this.view.task && !this.pickingShareTarget) {
+        this.getUIContext().getFocusController().requestFocus('search-tasks');
+      }
+    }));
+  }
+
+  private drawerClosed(): void {
+    const target = this.drawerIntent;
+    this.drawerIntent = '';
+    if (!target || !this.pageVisible || !this.view.account || this.panel || this.view.task || this.creating || this.pickingShareTarget) return;
+    if (target === 'drawer-accounts') this.panel = 'accounts';
+    if (target === 'drawer-search') {
+      if (this.showSearch) this.focusHomeSearch();
+      else this.showSearch = true;
+    }
+  }
+
+  private chooseDrawer(key: string, host?: string): void {
+    if (!this.drawerOpen) return;
+    if (key === 'drawer-logout') { this.confirmLogout(); return; }
+    this.drawerOpen = false;
+    if (key === 'drawer-search' || key === 'drawer-accounts') { this.drawerIntent = key; return; }
+    if (key === 'settings') { this.notice = ''; this.panel = 'settings'; return; }
+    if (key === 'drawer-usage') this.drawerUsageHost = host || '';
+    this.panel = 'manage-' + key.slice('drawer-'.length);
   }
 
   @Builder
   drawer() {
-    Scroll() {
-      Column(){
-        Row({space:12}) {
-          AccountAvatar({name:this.view.account,image:this.view.accountAvatar})
-          Column({space:2}){
-            Text(this.view.account).fontSize(18*this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).maxLines(1)
-              .textOverflow({overflow:TextOverflow.Ellipsis})
-            if(this.view.accountEmail && this.view.accountEmail!==this.view.account) {
-              Text(this.view.accountEmail).fontSize(13*this.uiScale).fontColor($r('app.color.faint')).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-            }
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.close'),onTap:()=>{this.drawerOpen=false;}})
-        }.width('100%').padding({left:12,top:12,bottom:16})
-        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,bottom:4})
-        this.drawerRow($r('sys.symbol.magnifyingglass'),$r('app.string.search'),'drawer-search',()=>{this.showSearch=true;})
-        this.drawerRow($r('sys.symbol.timer'),$r('app.string.manage_schedules'),'drawer-schedules',()=>{this.panel='manage-schedules';})
-        this.drawerRow($r('sys.symbol.puzzle'),$r('app.string.manage_plugins'),'drawer-plugins',()=>{this.panel='manage-plugins';})
-        this.drawerRow($r('sys.symbol.desktop'),$r('app.string.manage_devices'),'drawer-devices',()=>{this.panel='manage-devices';})
-        this.drawerRow($r('sys.symbol.gearshape'),$r('app.string.settings'),'settings',()=>{this.notice='';this.panel='settings';})
-        this.drawerRow($r('sys.symbol.person_2'),$r('app.string.manage_accounts'),'drawer-accounts',()=>{this.panel='accounts';})
-        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,top:4,bottom:4})
-        this.drawerRow($r('sys.symbol.rectangle_on_rectangle'),$r('app.string.select_host'),'scope',()=>{this.panel='hosts';},false,this.scope?this.hostName(this.scope):$r('app.string.all_hosts'))
-        this.drawerRow($r('sys.symbol.folder'),$r('app.string.manage_resources'),'drawer-resources',()=>{this.panel='manage-resources';})
-        this.drawerRow($r('sys.symbol.link'),$r('app.string.guest_title'),'drawer-shared',()=>{this.panel='shared-guest';})
-        this.drawerRow($r('sys.symbol.square_grid_2x2'),$r('app.string.manage_usage'),'drawer-usage',()=>{this.panel='manage-usage';})
-        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,top:4,bottom:4})
-        this.drawerRow($r('sys.symbol.arrow_right'),$r('app.string.sign_out'),'drawer-logout',()=>this.confirmLogout(),true)
-      }.width('100%').padding({left:8,right:8,bottom:8})
-    }.width('100%').height('100%').scrollBar(BarState.Auto).align(Alignment.Top).backgroundColor($r('app.color.canvas'))
+    HomeDrawerMenu({active:this.drawerOpen && this.pageVisible, binding:this.workspace.management.drawer.binding(),
+      reads:this.workspace.management.drawer, badgeRevision:this.view.drawerBadgeRevision || 0, locale:this.interfaceLocale,
+      name:this.view.account, email:this.view.accountEmail, image:this.view.accountAvatar, organization:this.view.accountOrg,
+      orgLogo:this.view.accountOrgLogo, connection:this.view.avatarConnection || 'connecting', logoutBusy:this.logoutBusy,
+      choose:(key:string,host?:string)=>this.chooseDrawer(key,host)})
   }
 
   private confirmSwitchAccount(id?:string):void {
@@ -1932,10 +1973,16 @@ struct Index {
   }
 
   private confirmLogout(): void {
+    if (this.logoutBusy) return;
+    const owner = this.view.account;
     this.getUIContext().showAlertDialog({ message: $r('app.string.logout_confirm'),
       primaryButton: { value: $r('app.string.cancel'), action: () => {} },
       secondaryButton: { value: $r('app.string.sign_out'), action: () => this.run(async () => {
-        await this.workspace.logout(); this.phone = ''; this.org = ''; this.otp = ''; this.consent = false; this.codeSent = false; this.enterprise = false;
+        if (this.view.account !== owner || this.logoutBusy) return;
+        this.logoutBusy = true;
+        try {
+          await this.workspace.logout(); this.phone = ''; this.org = ''; this.otp = ''; this.consent = false; this.codeSent = false; this.enterprise = false;
+        } finally { this.logoutBusy = false; }
       }) } });
   }
 
@@ -2442,6 +2489,7 @@ struct Index {
     if ((page === 'home' && this.showSearch) || page === 'share') {
       Row() {
         Search({ placeholder: page === 'share' ? $r('app.string.search_task') : $r('app.string.search_home'), value: page === 'share' ? this.shareQuery : this.query }).textFont({ size: 16 * this.uiScale }).placeholderFont({ size: 16 * this.uiScale }).id('search-tasks').height(40).layoutWeight(1)
+          .enableKeyboardOnFocus(true).onAppear(()=>{if (page === 'home') this.focusHomeSearch();})
           .cancelButton({ style: CancelButtonStyle.INPUT }).onChange((v: string) => { if (page === 'share') this.shareQuery = v; else this.query = v; })
         if (page === 'home') {
           IconAction({icon:$r('sys.symbol.slider_horizontal_2'),label:this.homeLabel('filters'),controlId:'search-home-filters',onTap:()=>{this.panel='home-filters';}})
@@ -2901,7 +2949,7 @@ struct Index {
     } else if (page === 'manage-desktop') {
       TaskDesktopPage({workspace:this.workspace, deviceId:this.managementDesktopId, close:()=>this.closePanel()})
     } else if(page.startsWith('manage-')) {
-      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7),locale:this.interfaceLocale,devices:this.view.devices,
+      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7), initialHost:page==='manage-usage' ? this.drawerUsageHost : '',locale:this.interfaceLocale,devices:this.view.devices,
         openDesktop:(id:string)=>{this.managementDesktopId=id;this.panel='manage-desktop';},
         showDeviceTasks:(id:string)=>this.run(async()=>{const owner=this.view.account;await this.selectHost(id);if(this.view.account===owner && this.view.device===id)this.changeScope(id);}),close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
@@ -2969,7 +3017,8 @@ struct Index {
   @Builder
   workspacePages() {
     HomeDrawerFrame({
-      open: $drawerOpen,
+      open: $drawerOpen, closed:()=>this.drawerClosed(), pageTop:this.topInset, pageBottom:(this.keyboardShown ? 0 : this.bottomInset) + 8,
+      menuInsets:this.drawerInsets, keyboardShown:this.keyboardShown,
       edgeEnabled: !this.view.cloudCompanion && !this.view.task && !this.creating && !this.projectList &&
         !this.selectedFile && !this.panel && !this.showSearch && !this.view.shareLabel,
       page: () => { this.homeNavigation(); },
@@ -2989,7 +3038,7 @@ struct Index {
           Blank()
         } else if (!this.view.account) { this.login() }
         else { this.workspacePages() }
-      }.padding({ top: this.topInset, bottom: (this.keyboardShown ? 0 : this.bottomInset) + (this.view.account ? 8 : 0) })
+      }.padding({ top: this.view.account && !this.initializing ? 0 : this.topInset, bottom: this.view.account && !this.initializing || this.keyboardShown ? 0 : this.bottomInset })
         .width('100%').height('100%').onAreaChange((_: Area, area: Area) => {
           this.availableHeight = Number(area.height); this.composerInset = Number(area.width) < 380 ? 12 : 16;
           if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
