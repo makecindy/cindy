@@ -125,12 +125,12 @@ export function useBulkSessionArchive({
     const failed: string[] = [];
     try {
       for (const session of candidates) {
-        makerChatStore.closeSessionQuery(session.id);
         try {
           // 与单条归档共用同一目标判定,避免复制数据库后的 sticky sessionId 冲突
           // 被误送往已经关闭控制的设备。
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
           await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
+          makerChatStore.closeSessionQuery(session.id, undefined, { onlyIfIdle: true });
           // 乐观本地 patch 只对本机会话;远程会话由隧道广播 sessions:patched → applyPatch 更新远程分片。
           if (statusWriteTarget.kind === 'local') {
             patchLocal(session.id, { status: 'archived', pinnedAt: null });

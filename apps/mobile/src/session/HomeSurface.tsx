@@ -3870,7 +3870,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }) => (
     <HomeListRow
       inboxMode={taskListMode === 'inbox'}
-      inboxActions={section.key.startsWith('inbox-')}
+      inboxActions={section.key.startsWith('inbox-') && section.key !== 'inbox-working'}
+      workingSection={section.key === 'inbox-working'}
       expandedAutomationGroups={expandedAutomationGroups}
       isLastPinnedRow={section.key === 'pinned' && index === section.data.length - 1 && sections.length > 1}
       item={item}
@@ -5704,6 +5705,7 @@ function HomeListRowInner({
   item,
   inboxMode,
   inboxActions,
+  workingSection = false,
   machineIdentity,
   nextIsBlock,
   onArchive,
@@ -5741,6 +5743,7 @@ function HomeListRowInner({
 }: {
   inboxMode: boolean;
   inboxActions: boolean;
+  workingSection?: boolean;
   expandedAutomationGroups: readonly string[];
   /** 置顶段的末行与下一段共用分隔线。 */
   isLastPinnedRow: boolean;
@@ -5871,6 +5874,7 @@ function HomeListRowInner({
       disableLongPressOptions={Boolean(pinnedDragGesture)}
       dragging={pinnedDragging}
       inboxMode={inboxMode}
+      workingSection={workingSection}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={nextIsBlock || isLastPinnedRow}
       item={item.item}
@@ -5897,6 +5901,7 @@ function HomeListRowInner({
   return (
     <SwipeableSessionRow
       inboxMode={inboxActions}
+      hideRightActions={workingSection}
       pinnedSection={item.source === 'pinned'}
       onSnooze={swipe.onSnooze}
       onComplete={swipe.onComplete}
@@ -5923,6 +5928,7 @@ export const HomeSessionRow = memo(HomeSessionRowInner, homeRowPropsEqual);
 function HomeSessionRowInner({
   accessibilityHint,
   inboxMode = false,
+  workingSection = false,
   asBlock = false,
   automationChildTestID,
   automationChildrenTestID,
@@ -5960,6 +5966,7 @@ function HomeSessionRowInner({
    */
   asBlock?: boolean;
   inboxMode?: boolean;
+  workingSection?: boolean;
   automationChildTestID?: string;
   automationChildrenTestID?: string;
   canMoveDown?: boolean;
@@ -6122,6 +6129,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
               break;
@@ -6138,6 +6146,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
             : onLongPress}

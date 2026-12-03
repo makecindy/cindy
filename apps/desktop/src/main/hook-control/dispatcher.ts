@@ -1,5 +1,6 @@
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
 /**
@@ -627,6 +628,7 @@ function hookFailureReasonForLog(
   }
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
+  if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -2202,9 +2204,27 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     // 取消收口: 无论 abort 后 runner 以 ok 还是 error 收口, 对上游统一
-    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)
+    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)。
+    // 另外, 若桌面端在排队/执行期间归档或删除了该会话导致 session_closed_mid_turn,
+    // 同样按取消收口, 避免往群里报英文内部错误「任务失败：Session closed...」。
     const wasCancelled = cancelRequested.delete(requestKey);
-    const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+    let closedByArchiveOrDelete = false;
+    if (
+      !wasCancelled &&
+      outcome.status === 'error' &&
+      outcome.errorMessage?.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)
+    ) {
+      try {
+        const info = await runner.inspect(sessionId);
+        if (!info || !info.usable) {
+          closedByArchiveOrDelete = true;
+        }
+      } catch {
+        // fail closed: 无法核实会话状态时保留原始 error
+      }
+    }
+    const status: 'ok' | 'error' | 'cancelled' =
+      wasCancelled || closedByArchiveOrDelete ? 'cancelled' : outcome.status;
     // 协议约束: error 必须带非空 errorMessage, ok / cancelled 必须为 null
     const isError = status === 'error';
     if (isError) {
@@ -2729,7 +2749,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const info = await inspectForMessage(bound, inRequestedProject);
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       // 查得到 = 已落库, 此后一律走映射校验
-      if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
+      /**
+       * 绑定指向伙伴私有任务(这条连接曾交给伙伴、之后收回时留下的旧绑定): 普通渠道
+       * 不能进那个任务, 但也不能拒单 —— 绑定不会自己消失, 拒单会让这条会话线此后每条
+       * 消息都被拒。按「绑定失效」处理: 断开绑定, 下面在点名的项目里静默新建; 既不
+       * 复用伙伴任务, 也不把它当交接来源去读它的历史。显式接管(payload.sessionId)
+       * 仍在上面拒绝。
+       */
+      const boundToCompanion = info?.companionOwned === true;
       if (info !== null) awaitingPersist.delete(bound);
       /**
        * 免检窗口里那个会话建在哪 —— 必须拿它跟**当前**映射再比一次: 会话还没
@@ -2798,7 +2825,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
        * 映射 = 断开绑定, 静默换新对话。
        * 在映射**内**换目录仍然无感跟随, 因为那本就在边界内。
        */
-      if (usable && inAllowedRoot) {
+      if (usable && inAllowedRoot && !boundToCompanion) {
         const workingDir = info!.workingDir!;
         migrateLegacyBinding();
         return {
@@ -2825,14 +2852,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!forceNew) {
         // 当前 lane 自己的失效绑定可以作为交接来源。legacy namespace 可能来自
         // 另一账号，只允许迁移可用且仍在映射内的任务，绝不从失效 legacy 读历史。
-        if (!info?.usable && bound === namespacedBound) {
+        if (!info?.usable && !boundToCompanion && bound === namespacedBound) {
           replacementOfSessionId = bound;
           replacementPrompt = latestPromptBySession.get(bound) ?? null;
         }
       }
       log.info(
         `hook binding for ${payload.externalKey} dropped: session ${bound} ${
-          info?.usable ? 'is not in the requested project' : 'is gone or archived'
+          boundToCompanion
+            ? 'belongs to a teammate'
+            : info?.usable
+              ? 'is not in the requested project'
+              : 'is gone or archived'
         }`,
       );
     }

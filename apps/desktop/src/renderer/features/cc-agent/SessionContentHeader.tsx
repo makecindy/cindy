@@ -105,6 +105,7 @@ import {
   useSessionSnooze,
 } from './sidebar/SessionSnoozeAction';
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
+import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 
 const log = createLogger('SessionContentHeader');
 
@@ -211,6 +212,7 @@ export function SessionContentHeader({
   const projectOptions = useProjectPickerOptions();
   // heartbeat schedule 绑定标识,与 SessionItem 同源数据;删除/过期后自动消失。
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
+  const isInboxWorking = useInboxWorkingTask(session, taskListMode === 'inbox', runningSessionIds.has(session.id));
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
@@ -229,6 +231,12 @@ export function SessionContentHeader({
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
+  useEffect(() => {
+    if (isInboxWorking) {
+      setSnoozePickerOpen(false);
+      setCustomSnoozeOpen(false);
+    }
+  }, [isInboxWorking]);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
@@ -640,7 +648,7 @@ export function SessionContentHeader({
           }
           return true;
         case 'snooze-task':
-          if (sharedGuest || isArchived) return false;
+          if (sharedGuest || isArchived || isInboxWorking) return false;
           if (remoteWritesBlocked && !canOfflineInboxQueue) {
             showRemoteWriteBlockedToast();
           } else {
@@ -666,11 +674,11 @@ export function SessionContentHeader({
           return false;
       }
     });
-    // 没有主侧栏处理时，由当前任务的 header 执行相同列表模式下的操作。
+    // 主侧栏没有当前任务的收件箱分类时（筛选或副窗），由顶栏按实时状态处理。
     const unsubFallback = subscribeDesktopShortcutCommand(
       (command) => {
         if (command.type !== 'archive-or-complete-task') return false;
-        if (sharedGuest || isArchived || isEmpty) return false;
+        if (sharedGuest || isArchived || isEmpty || isInboxWorking) return false;
         void handleArchive(taskListMode === 'inbox' ? 'complete' : 'archive');
         return true;
       },
@@ -690,6 +698,7 @@ export function SessionContentHeader({
     handleToggleMute,
     isArchived,
     isEmpty,
+    isInboxWorking,
     remoteWritesBlocked,
     session.deviceLinkDeviceId,
     sharedGuest,
@@ -849,8 +858,8 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
-            snoozeAction={!isArchived && !sharedGuest ? snoozeAction : undefined}
-            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue}
+            snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
