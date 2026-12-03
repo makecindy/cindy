@@ -280,10 +280,10 @@ function isClosingOrClosedSession(sess: MakerSendTransactionSession | null | und
   return sess.hasStartedClosing?.() === true || sess.getStatus?.() === 'closed';
 }
 
-function isSessionClosingOrClosedError(err: unknown): boolean {
+function isSessionUnavailableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED';
+  return code === 'SESSION_CLOSING' || code === 'SESSION_CLOSED' || code === 'SESSION_ERROR';
 }
 
 export interface MakerSendTransactionSession {
@@ -1394,6 +1394,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           dispatchProductTurn,
           undefined,
           retryHandoff,
+          true,
         );
       }
       await deps.ensureRemoteReadyForSessionStart({ session: sess, createOpts });
@@ -1588,6 +1589,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // exists; otherwise the pre-accept cleanup would delete the only media
       // reference still used by the transcript.
       let userMessagePersisted = !!recovery;
+      let providerDispatchStarted = false;
       let sendAccepted = false;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
@@ -2346,6 +2348,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 userPromptPreviewClientId ?? undefined,
               );
             }
+            providerDispatchStarted = true;
           },
         })));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
@@ -2425,9 +2428,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !closingRetry &&
           Boolean(createOpts) &&
           !userMessagePersisted &&
+          !providerDispatchStarted &&
+          !sendEvidence?.handedToTransport &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
           !sendAccepted &&
           !requestedSendOpts.signal?.aborted &&
-          isSessionClosingOrClosedError(err) &&
+          isSessionUnavailableError(err) &&
           (!latestSession ||
             latestSession !== sess ||
             isClosingOrClosedSession(latestSession) ||
