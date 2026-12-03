@@ -69,6 +69,7 @@ export interface MobilePluginEngine {
   providerId: string;
   ghostId?: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** 插件图标(data URL)；缺省 = 通用引擎标识。 */
   iconDataUrl?: string;
@@ -231,7 +232,7 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
     const modes = permissionModes.length ? permissionModes : fallbackModes;
     const requestedDefault = text(item.defaultPermissionMode, 64);
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const isAntigravity = isAntigravityEngine({ ghostId, providerId, name });
+    const isAntigravity = isAntigravityEngine({ ghostId, providerId, name, harnessBrand: item.harnessBrand });
     const displayName = isAntigravity ? normalizeAntigravityProviderName(name) : name;
     const iconDataUrl = isAntigravity
       ? GOOGLE_GEMINI_MARK_DATA_URL
@@ -257,6 +258,7 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       providerId,
       ...(ghostId ? { ghostId } : {}),
       name: displayName,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },

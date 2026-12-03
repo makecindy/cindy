@@ -48,12 +48,15 @@ export function isAntigravityProviderId(id: string | null | undefined, legacyNam
     (isAntigravityPluginId(match[1]) && /^(?:agy|antigravity)$/i.test(match[2] ?? '')));
 }
 
-export function isAntigravityEngine({ ghostId, providerId, name }: {
+interface PluginEngineBrandIdentity {
   ghostId?: string | null;
   providerId: string;
   name: string;
-}): boolean {
-  return isAntigravityPluginId(ghostId) || isAntigravityProviderId(providerId, name);
+  harnessBrand?: unknown;
+}
+
+export function isAntigravityEngine({ ghostId, providerId, name, harnessBrand }: PluginEngineBrandIdentity): boolean {
+  return harnessBrand === 'antigravity' || isAntigravityPluginId(ghostId) || isAntigravityProviderId(providerId, name);
 }
 
 /**
@@ -69,20 +72,12 @@ export function normalizeAntigravityProviderName(name: string): string {
 }
 
 /** Default provider display name for a plugin engine (separates provider brand from execution harness). */
-export function pluginEngineDefaultProviderName(engine: {
-  ghostId?: string | null;
-  providerId: string;
-  name: string;
-}): string {
+export function pluginEngineDefaultProviderName(engine: PluginEngineBrandIdentity): string {
   return isAntigravityEngine(engine) ? GOOGLE_GEMINI_PROVIDER_NAME : engine.name;
 }
 
 /** Execution-harness display name for a plugin engine (always "Antigravity" for the Antigravity harness). */
-export function pluginEngineHarnessName(engine: {
-  ghostId?: string | null;
-  providerId: string;
-  name: string;
-}): string {
+export function pluginEngineHarnessName(engine: PluginEngineBrandIdentity): string {
   return isAntigravityEngine(engine) ? ANTIGRAVITY_HARNESS_NAME : engine.name;
 }
 
@@ -95,21 +90,11 @@ export const GOOGLE_GEMINI_MARK_DATA_URL = 'data:image/svg+xml;charset=utf-8,' +
 );
 
 /** Icon data URL for Provider / Model-source surfaces (Google Gemini star for Antigravity). */
-export function pluginEngineProviderIconDataUrl(engine: {
-  ghostId?: string | null;
-  providerId: string;
-  name: string;
-  iconDataUrl?: string;
-}): string | undefined {
+export function pluginEngineProviderIconDataUrl(engine: PluginEngineBrandIdentity & { iconDataUrl?: string }): string | undefined {
   return isAntigravityEngine(engine) ? GOOGLE_GEMINI_MARK_DATA_URL : engine.iconDataUrl;
 }
 
 /** Icon data URL for Harness / Task-engine surfaces (Antigravity mark for Antigravity). */
-export function pluginEngineHarnessIconDataUrl(engine: {
-  ghostId?: string | null;
-  providerId: string;
-  name: string;
-  iconDataUrl?: string;
-}): string | undefined {
+export function pluginEngineHarnessIconDataUrl(engine: PluginEngineBrandIdentity & { iconDataUrl?: string }): string | undefined {
   return isAntigravityEngine(engine) ? ANTIGRAVITY_MARK_DATA_URL : engine.iconDataUrl;
 }

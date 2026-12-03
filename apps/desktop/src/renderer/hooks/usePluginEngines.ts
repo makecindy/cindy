@@ -100,6 +100,7 @@ function sanitize(raw: unknown): readonly PluginEngineView[] {
       ? {
           ...engine,
           name: normalizeAntigravityProviderName(engine.name),
+          harnessBrand: 'antigravity' as const,
           iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
         }
       : engine);

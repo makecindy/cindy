@@ -14,6 +14,7 @@ import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
 import {
+  isAntigravityEngine,
   pluginEngineDefaultProviderName,
   pluginEngineProviderIconDataUrl,
 } from '@cindy/maker-shared/branding';
@@ -181,12 +182,13 @@ function defaultProviderNameOf(harness: PluginHarness): string {
 function toView(harness: PluginHarness, key = harness.key, declared = defaultProviderNameOf(harness)): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
   const providerId = pluginEngineProviderId(key);
-  const iconDataUrl = pluginEngineProviderIconDataUrl({
+  const branding = {
     ghostId: harness.ghostId,
     providerId,
     name: harness.name,
     iconDataUrl: harness.iconDataUrl,
-  });
+  };
+  const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
   const listed = engineModels(harness).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
@@ -202,6 +204,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ghostId: harness.ghostId,
     harnessId: harness.harnessId,
     name: customName ?? declared,
+    ...(isAntigravityEngine(branding) ? { harnessBrand: 'antigravity' as const } : {}),
     ...(harness.description ? { description: harness.description } : {}),
     ...(iconDataUrl ? { iconDataUrl } : {}),
     // Turned off by the user: reported like an engine its plugin cannot run, which every reader

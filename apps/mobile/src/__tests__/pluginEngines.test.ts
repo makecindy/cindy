@@ -18,7 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
@@ -74,12 +74,15 @@ const desktopView = {
 
 // Unit / #12735: old desktops can send generic engine IDs and stale artwork
 // to the model picker and task metadata. The exact engine name normalizes the
-// provider identity to Google Gemini and applies the Gemini star mark.
+// provider identity to Google Gemini without changing the task-row harness.
 it('projects the legacy Antigravity engine as Google Gemini and preserves other artwork', () => {
   const legacy = { ...desktopView, providerId: 'acp-plugin:legacy:cli', ghostId: 'legacy', name: 'Antigravity' };
   const [antigravity, other] = normalizePluginEngines([legacy, desktopView]);
   expect(antigravity?.name).toBe('Google Gemini');
   expect(antigravity?.iconDataUrl).toBe(GOOGLE_GEMINI_MARK_DATA_URL);
+  const [roundTripped] = normalizePluginEngines([antigravity]);
+  expect(pluginEngineHarnessName(roundTripped!)).toBe('Antigravity');
+  expect(pluginEngineHarnessIconDataUrl(roundTripped!)).toBe(ANTIGRAVITY_MARK_DATA_URL);
   expect(other?.iconDataUrl).toBe(desktopView.iconDataUrl);
 });
 

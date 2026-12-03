@@ -463,11 +463,11 @@ describe('plugin engines with accounts', () => {
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
     host.owner = `antigravity-branding-${caseIndex += 1}`;
-    const AGY_KEY = '_root__cindy-antigravity-acp:agy';
+    const AGY_KEY = 'legacy:cli';
     host.harnesses = [{
       key: AGY_KEY,
-      ghostId: '_root__cindy-antigravity-acp',
-      harnessId: 'agy',
+      ghostId: 'legacy',
+      harnessId: 'cli',
       protocol: 'acp',
       name: 'Antigravity',
       description: 'Run Antigravity CLI as a Cindy task engine',
@@ -495,6 +495,7 @@ describe('plugin engines with accounts', () => {
     expect(base).toMatchObject({
       key: AGY_KEY,
       name: GOOGLE_GEMINI_PROVIDER_NAME,
+      harnessBrand: 'antigravity',
       iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
     });
     expect(base).not.toHaveProperty('declaredName');
@@ -503,6 +504,7 @@ describe('plugin engines with accounts', () => {
       name: `${GOOGLE_GEMINI_PROVIDER_NAME} · dash@google.com`,
       iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
       accountProviderOf: AGY_KEY,
+      harnessBrand: 'antigravity',
     });
 
     // Renaming records declaredName as Google Gemini; setting it back to Google Gemini clears the override.

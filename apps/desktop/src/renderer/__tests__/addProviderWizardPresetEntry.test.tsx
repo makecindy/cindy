@@ -2933,8 +2933,8 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
  * - Bug／规则依据：产品需求（运营商添加直接支持 Google Gemini 订阅并自动安装 Antigravity 插件）与
  *   plugin-security-and-authoring.md（经由 pluginMarket.detail + installReviewedMarketRelease 走标准确认与身份核验）。
  * - 现有覆盖缺口：原有测试仅覆盖手动点选「官方模型插件」的二次确认页，未覆盖 Google Gemini 订阅入口、
- *   点击即自动安装/启用、取消重试、CLI 就绪自动切入原生登录及账号连接完成。
- * - 最小失败输入：未装插件或停用状态点击 Google Gemini；取消权限弹窗后重试；CLI 从 unavailable 变为 available。
+ *   点击即自动安装/启用、取消重试、CLI 就绪自动切入原生登录，以及区分已有归属和可用连接。
+ * - 最小失败输入：未装插件、权限取消、CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
  * - tier：unit（jsdom 组件行为，进程内 IPC fake）。
  */
 describe('AddProviderWizard — Google Gemini subscription', () => {
@@ -3231,7 +3231,7 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
   });
 
-  it('offers placement choice when adding another Google account and creates a standalone provider by default', async () => {
+  it.each(['ready', 'signed-out'] as const)('defaults to a standalone provider when the existing Google account is %s', async (status) => {
     const installedGhost = makeInstalledAntigravity(true);
     const createdProviderId = `${ANTIGRAVITY_ENGINE_PROVIDER}~ab12cd34`;
     const subCommand = vi.fn((cmd: { action: string; providerId: string; methodId?: string }) => {
@@ -3240,7 +3240,7 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
           providerId: ANTIGRAVITY_ENGINE_PROVIDER,
           configured: true,
           strategy: 'expiring',
-          accounts: [{ id: 'default', status: 'ready', identity: 'dash@google.com', running: 0, limit: null, weight: 1, paused: false }],
+          accounts: [{ id: 'default', status, identity: 'dash@google.com', running: 0, limit: null, weight: 1, paused: false }],
         });
       }
       if (cmd.action === 'create') {
@@ -3284,10 +3284,12 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       />,
     );
 
-    expect(await screen.findByText('dash@google.com')).toBeTruthy();
+    if (status === 'ready') expect(await screen.findByText('dash@google.com')).toBeTruthy();
     fireEvent.click(
-      screen.getByRole('button', {
-        name: 'settings.providers.wizard.googleGeminiSubscription.addAnotherAccount',
+      await screen.findByRole('button', {
+        name: status === 'ready'
+          ? 'settings.providers.wizard.googleGeminiSubscription.addAnotherAccount'
+          : 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
       }),
     );
 
@@ -3307,5 +3309,53 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       })),
     );
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(createdProviderId));
+  });
+
+  it('finishes only on a connected standalone Google provider', async () => {
+    const base = makeEngineView('available');
+    const standalone = (suffix: string, name: string) => ({
+      ...base, key: base.key + '~' + suffix, providerId: base.providerId + '~' + suffix, name, accountProviderOf: base.key,
+    });
+    const unavailable = standalone('ab12cd34', 'Personal Gemini');
+    const work = standalone('ef56ab78', 'Work Gemini');
+    let workStatus = 'unavailable';
+    let publish: ((event: { providerId: string }) => void) | undefined;
+    const command = vi.fn(async ({ providerId }: { providerId: string }) => ({
+      providerId,
+      accounts: providerId === base.providerId ? [] : [{
+        id: 'account-2', status: providerId === work.providerId ? workStatus : 'signed-out',
+      }],
+    }));
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: (handler: typeof publish) => { publish = handler; return () => {}; } },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([base, unavailable, work]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+    expect(await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    })).toBeTruthy();
+    expect(screen.queryByTestId('google-gemini-connected-accounts')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    workStatus = 'ready';
+    expect(publish).toBeDefined();
+    publish?.({ providerId: work.providerId });
+    const connected = await screen.findByTestId('google-gemini-connected-accounts');
+    expect(within(connected).getByText('Work Gemini')).toBeTruthy();
+    expect(within(connected).queryByText('Personal Gemini')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(work.providerId));
   });
 });

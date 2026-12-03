@@ -129,6 +129,10 @@ function visiblePoolAccounts(view: SubscriptionPoolView | null): SubscriptionAcc
   return view.accounts;
 }
 
+function isConnectedAccount(account: SubscriptionAccountView): boolean {
+  return account.status === 'ready' || account.status === 'limited';
+}
+
 export interface GoogleGeminiSubscriptionStepProps {
   owner: DataOwnerGeneration;
   knownPlugin?: OfficialModelPlugin;
@@ -370,57 +374,49 @@ export function GoogleGeminiSubscriptionStep({
   );
 
   // Account pool state when the Antigravity engine is available and exposes native sign-in.
-  const [poolState, setPoolState] = useState<{
-    providerId: string;
-    loading: boolean;
-    failed: boolean;
-    view: SubscriptionPoolView | null;
-  } | null>(null);
+  const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView | null>>(() => new Map());
+  const poolProviderIds = JSON.stringify(engineProviderId
+    ? [engineProviderId, ...separateEngines.map((item) => item.providerId).sort()]
+    : []);
   const [accountReadAttempt, setAccountReadAttempt] = useState(0);
   const [signingIn, setSigningIn] = useState(false);
   const [choosingPlacement, setChoosingPlacement] = useState(false);
   const activeLoginRef = useRef<{ providerId: string; loginKey: string } | null>(null);
 
-  const readAccounts = useCallback(
-    async (providerId: string) => {
-      const api = window.electronAPI?.subscriptionAccounts;
-      if (!api?.command) {
-        if (isCurrent()) setPoolState({ providerId, loading: false, failed: false, view: null });
-        return;
-      }
-      setPoolState((prev) =>
-        prev?.providerId === providerId
-          ? { ...prev, loading: !prev.view, failed: false }
-          : { providerId, loading: true, failed: false, view: null },
-      );
-      try {
-        const view = await api.command({ action: 'read', providerId });
-        if (isCurrent()) setPoolState({ providerId, loading: false, failed: false, view });
-      } catch {
-        if (isCurrent()) {
-          setPoolState((prev) =>
-            prev?.providerId === providerId
-              ? { ...prev, loading: false, failed: true }
-              : { providerId, loading: false, failed: true, view: null },
-          );
-        }
-      }
-    },
-    [isCurrent],
-  );
-
   useEffect(() => {
-    if (!supportsNativeSignIn || !engineProviderId) return;
-    void readAccounts(engineProviderId);
-    const off = window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-      if (event.providerId === engineProviderId && isCurrent()) {
-        void readAccounts(engineProviderId);
+    if (!supportsNativeSignIn) {
+      setPools(new Map());
+      return;
+    }
+    const providerIds = new Set<string>(JSON.parse(poolProviderIds));
+    const api = window.electronAPI?.subscriptionAccounts;
+    const latestRead = new Map<string, symbol>();
+    let active = true;
+    const read = async (providerId: string) => {
+      const token = Symbol();
+      latestRead.set(providerId, token);
+      let view: SubscriptionPoolView | null = null;
+      try {
+        view = (await api?.command?.({ action: 'read', providerId })) ?? null;
+      } catch {
+        view = null;
       }
+      if (active && isCurrent() && latestRead.get(providerId) === token) {
+        setPools((previous) => new Map(previous).set(providerId, view));
+      }
+    };
+    setPools((previous) => new Map([...previous].filter(([providerId, view]) =>
+      view !== null && providerIds.has(providerId),
+    )));
+    const off = api?.onChanged?.((event) => {
+      if (providerIds.has(event.providerId) && isCurrent()) void read(event.providerId);
     });
+    for (const providerId of providerIds) void read(providerId);
     return () => {
+      active = false;
       off?.();
     };
-  }, [supportsNativeSignIn, engineProviderId, accountReadAttempt, readAccounts, isCurrent]);
+  }, [supportsNativeSignIn, poolProviderIds, accountReadAttempt, isCurrent]);
 
   // Cancel any pending Google sign-in if the user backs out or closes the dialog.
   useEffect(
@@ -480,10 +476,10 @@ export function GoogleGeminiSubscriptionStep({
             t('settings.providers.wizard.authorizeFailed', { name: GOOGLE_GEMINI_SUBSCRIPTION_NAME }),
           );
         }
-        void readAccounts(engine.providerId);
+        setAccountReadAttempt((value) => value + 1);
       }
     },
-    [browserMethod, engine, isCurrent, onDone, readAccounts, t],
+    [browserMethod, engine, isCurrent, onDone, t],
   );
 
   const cancelGoogleSignIn = useCallback(() => {
@@ -497,15 +493,17 @@ export function GoogleGeminiSubscriptionStep({
     }
   }, []);
 
-  const matchedPoolState =
-    poolState && engineProviderId && poolState.providerId === engineProviderId ? poolState : null;
+  const basePool = engineProviderId ? pools.get(engineProviderId) : undefined;
   const accounts = useMemo(
-    () => (matchedPoolState ? visiblePoolAccounts(matchedPoolState.view) : []),
-    [matchedPoolState],
+    () => visiblePoolAccounts(basePool ?? null),
+    [basePool],
   );
   const readyAccounts = useMemo(
-    () => accounts.filter((account) => account.status === 'ready' || account.status === 'limited'),
+    () => accounts.filter(isConnectedAccount),
     [accounts],
+  );
+  const connectedSeparateEngines = separateEngines.filter((item) =>
+    item.availability.state === 'available' && pools.get(item.providerId)?.accounts.some(isConnectedAccount),
   );
   const placementTargets = useMemo<PlacementTarget[]>(() => {
     if (!engine) return [];
@@ -518,34 +516,32 @@ export function GoogleGeminiSubscriptionStep({
     }
     return list;
   }, [accounts.length, engine, separateEngines]);
-  const hasConnectedProviders = readyAccounts.length > 0 || separateEngines.length > 0;
+  const finishProviderId = readyAccounts.length > 0 ? engineProviderId : connectedSeparateEngines[0]?.providerId;
+  const hasConnectedProviders = Boolean(finishProviderId);
 
   const finish = useCallback(() => {
+    if (!finishProviderId) return;
     if (readyInstance) requestPluginEnginesRefresh(readyInstance);
-    onDone(
-      readyAccounts.length === 0 && separateEngines.length > 0
-        ? separateEngines[0]!.providerId
-        : engine?.providerId,
-    );
-  }, [engine?.providerId, onDone, readyAccounts.length, readyInstance, separateEngines]);
+    onDone(finishProviderId);
+  }, [finishProviderId, onDone, readyInstance]);
 
   const retrySetup = useCallback(() => {
     setSetupAttempt((value) => value + 1);
   }, []);
 
-  const handleSignInAnother = useCallback(() => {
+  const handleSignIn = useCallback(() => {
     if (!engine) return;
     if (placementTargets.length > 0) {
       setChoosingPlacement(true);
       return;
     }
-    void startGoogleSignIn({ mode: 'add', providerId: engine.providerId });
-  }, [engine, placementTargets.length, startGoogleSignIn]);
+    if (basePool) void startGoogleSignIn({ mode: 'add', providerId: engine.providerId });
+  }, [basePool, engine, placementTargets.length, startGoogleSignIn]);
 
   const checkingAccounts =
-    supportsNativeSignIn && (!matchedPoolState || matchedPoolState.loading);
+    supportsNativeSignIn && (basePool === undefined || separateEngines.some((item) => !pools.has(item.providerId)));
   const accountsReadFailed =
-    supportsNativeSignIn && Boolean(matchedPoolState && matchedPoolState.failed && !matchedPoolState.view);
+    supportsNativeSignIn && (basePool === null || separateEngines.some((item) => pools.get(item.providerId) === null));
 
   return (
     <div className="flex flex-col gap-4" data-testid="google-gemini-subscription-step">
@@ -769,7 +765,7 @@ export function GoogleGeminiSubscriptionStep({
                 </div>
               )}
 
-              {(readyAccounts.length > 0 || separateEngines.length > 0) && (
+              {hasConnectedProviders && (
                 <div
                   data-testid="google-gemini-connected-accounts"
                   className="flex flex-col gap-2 rounded-xl border p-3"
@@ -803,7 +799,7 @@ export function GoogleGeminiSubscriptionStep({
                       )}
                     </div>
                   ))}
-                  {separateEngines.map((item) => (
+                  {connectedSeparateEngines.map((item) => (
                     <div key={item.providerId} className="flex items-center gap-2 text-13">
                       <span
                         aria-hidden="true"
@@ -851,7 +847,7 @@ export function GoogleGeminiSubscriptionStep({
                         variant="secondary"
                         size="lg"
                         type="button"
-                        onClick={handleSignInAnother}
+                        onClick={handleSignIn}
                       >
                         {t('settings.providers.wizard.googleGeminiSubscription.addAnotherAccount')}
                       </Button>
@@ -874,10 +870,8 @@ export function GoogleGeminiSubscriptionStep({
                     variant="cta"
                     size="lg"
                     type="button"
-                    onClick={() =>
-                      engine &&
-                      void startGoogleSignIn({ mode: 'add', providerId: engine.providerId })
-                    }
+                    disabled={!basePool && placementTargets.length === 0}
+                    onClick={handleSignIn}
                   >
                     {t('settings.providers.wizard.googleGeminiSubscription.signInWithGoogle')}
                   </Button>
