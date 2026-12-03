@@ -45,7 +45,7 @@ export interface RemoteStartupRestartRecoveryDeps {
 
 interface SessionRetryState {
   used: number;
-  windowStartAt: number;
+  deadlineAt: number;
   timer: ReturnType<typeof setTimeout> | null;
   offRecovered: (() => void) | null;
   activeToken: number | null;
@@ -99,12 +99,24 @@ export function createRemoteStartupRestartRecovery(
 
       const current = now();
       let state = states.get(sessionId);
-      if (!state || current - state.windowStartAt > REMOTE_STARTUP_WINDOW_MS) {
-        if (state) clearPendingWait(state);
-        state = { used: 0, windowStartAt: current, timer: null, offRecovered: null, activeToken: null };
+      if (!state) {
+        state = {
+          used: 0,
+          deadlineAt: current + REMOTE_STARTUP_WINDOW_MS,
+          timer: null,
+          offRecovered: null,
+          activeToken: null,
+        };
         states.set(sessionId, state);
       } else {
         clearPendingWait(state);
+        // Keep a fixed budget/deadline for the same undispatched queue head:
+        // slow startup probes (e.g. shared-task recovery) exceeding the window
+        // must give up instead of resetting `used` back to 0 forever.
+        if (current >= state.deadlineAt) {
+          states.delete(sessionId);
+          return null;
+        }
       }
 
       const restarting = deps.isPeerRestarting(agentDeviceId);
@@ -152,6 +164,7 @@ export function createRemoteStartupRestartRecovery(
               attempt,
               error: error instanceof Error ? error.message : String(error),
             });
+            if (states.get(sessionId)?.used === attempt) states.delete(sessionId);
             deps.abandon(sessionId, message, token);
           });
       };

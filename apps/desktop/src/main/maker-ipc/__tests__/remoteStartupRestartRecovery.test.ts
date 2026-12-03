@@ -169,4 +169,46 @@ describe('remoteStartupRestartRecovery', () => {
     expect(abandon).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // Regression: when a slow startup probe (e.g. shared-task recovery up to 826s) fails after
+  // exceeding the 3-minute outer window without hitting a reset boundary (dispatch/enqueue/Stop),
+  // `schedule()` must give up (`null`) rather than resetting `used` back to 0 and looping at
+  // attempt 1 forever. A fresh budget only opens after an explicit reset or after giving up.
+  it('bounds slow startup failures to a fixed 3-minute deadline instead of resetting attempt to 1', () => {
+    vi.useFakeTimers();
+    let clock = 10_000;
+    const recovery = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => () => {},
+      isEligible: async () => true,
+      retry: async () => 'resumed',
+      abandon: () => {},
+      now: () => clock,
+      delayMs: () => 5_000,
+    });
+
+    // Case A: a single slow probe takes > 3 minutes (181s) between attempts — must stop instead of returning attempt 1 again.
+    expect(recovery.schedule('sess-slow', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
+    clock += 181_000;
+    expect(recovery.schedule('sess-slow', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toBeNull();
+
+    // Case B: failures within 3 minutes accumulate attempts against the fixed initial deadline (no sliding extension).
+    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
+    clock += 60_000;
+    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 2 });
+    clock += 60_000;
+    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 3 });
+    clock += 61_000; // 181s after first failure of `sess-fixed`
+    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toBeNull();
+
+    // Explicit reset boundary (e.g. new user input / dispatch / Stop) opens a fresh budget.
+    expect(recovery.schedule('sess-reset', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
+    recovery.reset('sess-reset');
+    clock += 181_000;
+    expect(recovery.schedule('sess-reset', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
+
+    recovery.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
