@@ -2107,6 +2107,44 @@ it('keeps the short single-percentage compactText and textWidth for narrow notch
   expect(item!.textWidth).toBeLessThanOrEqual(25);
 });
 
+it('parses bullet and pipe pool separators and retains reset metadata on reserve-backed accounts', () => {
+  const pluginBullet = codex('agy-bullet', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: 'Gemini • 5h', windowMinutes: 0, usedPercent: 20, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Gemini • weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+      { kind: 'session', label: 'Claude | 5h', windowMinutes: 0, usedPercent: 95, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Claude | weekly', windowMinutes: 10_080, usedPercent: 10, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const reserveCodex = codex('codex-reserve', 100, {
+    credits: 61_800,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 100, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 100, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const data = input([pluginBullet, reserveCodex]);
+  const view = buildMenubarView(data);
+  const preferredView = {
+    ...view,
+    details: {
+      ...view.details,
+      'agy-bullet': { ...view.details['agy-bullet'], defaultGroupId: 'gemini' },
+    },
+  };
+  const items = buildAgentIslandQuotaForOverview(preferredView, data);
+  expect(items.find(({ id }) => id === 'agy-bullet')?.text).toBe('80/60%');
+  const reserveItem = items.find(({ id }) => id === 'codex-reserve');
+  expect(reserveItem).toMatchObject({
+    text: '61.8K credits',
+    accountLabel: 'codex-reserve',
+  });
+  expect(reserveItem?.resetLabel).toMatch(/^5-hour resets/);
+  expect(reserveItem?.periodLevels).toBeUndefined();
+});
+
 it.each([
   [51, 'white'], [50, 'normal'], [31, 'normal'], [30, 'warn'], [11, 'warn'], [10, 'error'],
 ] as const)('uses the four island colors at %d%% remaining', (remaining, level) => {
