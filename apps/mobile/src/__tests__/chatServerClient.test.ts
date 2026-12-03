@@ -1772,6 +1772,35 @@ it('excludes known deleted and null roots before applying the mobile 40-thread b
   }));
 });
 
+// Unit, PR #15099 Codex P2 (include snapshot.mentionReadIds in mobile threadReadSignature and live threadUnread):
+// Existing chatGroupView tests did not update mentionReadIds independently of thread read_seq.
+// Minimal failing input: snapshot with unchanged reads and mentionReadIds transitioning from [] to [mentionReply.id].
+it('reflects snapshot.mentionReadIds in mobile threadReadSignature and live thread unread state', () => {
+  const root = { ...message(10), id: id(5001), seq: '10', authorId: id(11), replyCount: 1 };
+  const mentionReply = {
+    ...message(11),
+    id: id(5002),
+    seq: '11',
+    authorId: id(11),
+    threadRootId: root.id,
+    mentions: [id(10)],
+  };
+  const reads = [{ thread_key: 'main', read_seq: '11' }, { thread_key: root.id, read_seq: '0', following: false }];
+  const baseSnap = { ...snapshot(), messages: [mentionReply, root], reads };
+
+  const before = chatGroupView({ snapshot: baseSnap, messages: [mentionReply, root], before: null }, id(10));
+  const after = chatGroupView({
+    snapshot: { ...baseSnap, mentionReadIds: [mentionReply.id] },
+    messages: [mentionReply, root],
+    before: null,
+  }, id(10));
+
+  expect(after.threadReadSignature).not.toBe(before.threadReadSignature);
+  expect(after.threadReadSignature).toContain(`#${mentionReply.id}`);
+  expect(before.threads?.[0]?.unread.mentioned).toBe(true);
+  expect(after.threads?.[0]?.unread.mentioned).toBe(false);
+});
+
 it('stops reactors pagination immediately when the caller aborts the signal', async () => {
   const controller = new AbortController();
   const fullPage = Array.from({ length: 100 }, (_, i) => ({ actor_id: id(300 + i) }));

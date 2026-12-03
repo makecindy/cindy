@@ -95,7 +95,7 @@ export interface ChatMessage {
   content: Array<{ type: string; text?: string; fallback?: string; mediaId?: string; caption?: string;
     namespace?: string; schemaRevision?: number; data?: Record<string, unknown> }>;
 }
-export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
+export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
 export interface ChatExecutionFailure {
   id: string; conversation_id?: string; source_message_id: string; bot_id: string; epoch: number; status?: string;
   failure_code?: unknown; updated_at?: string; plan_id?: string | null;
@@ -523,7 +523,12 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     const unread = page.snapshot.messages.filter(reply => reply.threadRootId === rootId && !reply.deleted && reply.origin !== 'system'
       && reply.origin !== 'import' && reply.authorId !== selfId && BigInt(chatCursor(reply.seq)) > BigInt(chatCursor(read)));
     const latest = unread.reduce((max, reply) => Math.max(max, Number(chatCursor(reply.seq))), 0);
-    return { count: unread.length, mentioned: unread.some(reply => reply.mentions?.includes(selfId)), ...(unread.length ? { latest } : {}) };
+    const mentionReadIds = page.snapshot.mentionReadIds;
+    return {
+      count: unread.length,
+      mentioned: unread.some(reply => reply.mentions?.includes(selfId) && !mentionReadIds?.includes(reply.id)),
+      ...(unread.length ? { latest } : {}),
+    };
   };
   const groupThreads = (() => {
     if (room.kind === 'direct' || !page.snapshot.reads) return undefined;
@@ -752,7 +757,9 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     ...(projectedMessageUpdates.length ? { messageUpdates: projectedMessageUpdates } : {}),
     ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),
     ...(groupThreads ? { threads: groupThreads } : {}),
-    ...(room.kind !== 'direct' && page.snapshot.reads ? { threadReadSignature: botGroupThreadReadSignature(page.snapshot.reads) } : {}),
+    ...(room.kind !== 'direct' && page.snapshot.reads
+      ? { threadReadSignature: botGroupThreadReadSignature(page.snapshot.reads, page.snapshot.mentionReadIds) }
+      : {}),
     ...(page.before !== null && /^\d+$/.test(page.before) && Number.isSafeInteger(Number(page.before))
       ? { pageOldestSequence: Number(page.before) } : {}),
     hasMoreBefore: page.before !== null, round: { canStop: (page.plans ?? []).some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(members, selfId, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || executions.some(e => ['queued', 'running', 'needs_input'].includes(e.status)
