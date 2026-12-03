@@ -173,7 +173,7 @@ import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLla
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -227,6 +227,7 @@ import {
   createProviderGroupService,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   ProviderGroupMemberBlockedError,
+  type ProviderGroupRemoteSessionRow,
   type ProviderGroupRoute,
   type ProviderGroupService,
   type ProviderGroupSessionRow,
@@ -5530,6 +5531,10 @@ export function clearWorkingDirectoryRecoveryForOwnerBoundary(): void {
   workingDirectoryRecovery.clear();
 }
 
+export function disposeRemoteStartupRecoveriesForOwnerBoundary(): void {
+  agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
+}
+
 /**
  * Goal / IM / scheduler 直发 `Session.send()` 的 deferred agent-switch 锁桥。
  *
@@ -9682,6 +9687,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   /**
+   * Like `readProviderGroupSessionRow`, but includes remote plugin-engine (`acp`)
+   * sessions so restart wait/recovery covers both built-in and plugin engines
+   * without opting plugin engines into built-in provider-group relocation.
+   */
+  async function readRemoteRestartSessionRow(sessionId: string): Promise<ProviderGroupRemoteSessionRow | null> {
+    const [row] = await getDbClient()
+      .drizzle.select({
+        agentKind: sessions.agentKind,
+        model: sessions.model,
+        providerId: sessions.providerId,
+        agentDeviceId: sessions.agentDeviceId,
+        remoteHostId: sessions.remoteHostId,
+        sdkSessionId: sessions.sdkSessionId,
+        source: sessions.source,
+      })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (!row || row.source === 'review') return null;
+    return {
+      agentKind: isPluginEngineKind(row.agentKind) ? 'acp' : dbToMakerAgentKind(row.agentKind),
+      model: row.model ?? null,
+      providerId: row.providerId ?? null,
+      agentDeviceId: row.agentDeviceId ?? null,
+      remoteHostId: row.remoteHostId ?? null,
+      sdkSessionId: row.sdkSessionId ?? null,
+    };
+  }
+
+  /**
    * 协同 Lead 归在供应商组里时那个组那一项(跟 Lead 的 Worker 跟它，见 orcaWorkerCreationService)。
    * 本机的组已删除时不算；另一台电脑上的组由那台分配时再核对。
    */
@@ -12695,6 +12730,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isReleased: isProviderGroupReleased,
     markReleased: (sessionId, group) => markProviderGroupReleased(sessionId, group),
     readSessionRow: readProviderGroupSessionRow,
+    readRemoteSessionRow: readRemoteRestartSessionRow,
     resolveImplicitProvider: resolveProviderGroupImplicitProvider,
     persistRoute: persistProviderGroupRoute,
     hasAssistantHistory: hasProviderGroupAssistantHistory,
@@ -12830,6 +12866,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       broadcastSessionPatched(sessionId, { providerGroupRebalanceEnabled: enabled }, ownerScope);
     },
     now: () => Date.now(),
+    isPeerRestarting,
+    onPeerRecovered: onPeerRestartRecovered,
+    isPeerLocallyOffline,
     log,
   });
   setProviderGroupTurnProbe((sessionId) => getProviderGroupApplicationLoad().isTurnRunning(sessionId) || (maker.getSession(sessionId)?.isTurnRunning() ?? false));
@@ -22888,10 +22927,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ),
           beforeFallback: () => releaseProviderGroupHeld(sessionId, holdId),
           resumed: () => discardProviderGroupHeld(sessionId, holdId),
-          // 先等原电脑恢复时进行中行显示「重新连接中 n/5」，开始换电脑时改回「正在换一台电脑继续」。
-          reconnecting: (attempt, maxAttempts) => {
+          // 先等原电脑恢复时进行中行显示「重新连接中 n/5」(收到重启通知时带重启提示)，开始换电脑时改回「正在换一台电脑继续」。
+          reconnecting: (attempt, maxAttempts, opts) => {
             armHoldTimer();
-            inputCoordinator.setProviderGroupSwitchHoldProgress(sessionId, holdId, { attempt, maxAttempts });
+            inputCoordinator.setProviderGroupSwitchHoldProgress(sessionId, holdId, {
+              attempt,
+              maxAttempts,
+              ...(opts?.providerRestarting ? { providerRestarting: true as const } : {}),
+            });
           },
           switching: () => {
             armHoldTimer();
@@ -22927,6 +22970,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onResumableTurnErrorDiscarded: interruptedTurnAutoResumeHooks.onResumableTurnErrorDiscarded,
     onResumableTurnError: interruptedTurnAutoResumeHooks.onResumableTurnError,
+    remoteStartupRecovery: {
+      resolvePeer: (sessionId, agentDeviceId) => {
+        if (!agentDeviceId) return null;
+        return liveDirectGuestSession(sessionId)?.target ?? agentDeviceId;
+      },
+      isPeerRestarting,
+      onPeerRecovered: onPeerRestartRecovered,
+      getOwnerScope: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
+      isEligible: async (sessionId, signal) => {
+        if (signal.aborted) return false;
+        const row = await readRemoteRestartSessionRow(sessionId).catch(() => null);
+        if (signal.aborted || !row?.agentDeviceId || row.remoteHostId) return false;
+        return isProviderGroupFailoverEligible(sessionId, { kind: 'reconnect' });
+      },
+    },
     steerToAgent: (sessionId, message, sendOpts) => {
       const expectedText = trustedDesktopSteerText.getStore();
       return steerToAgentAccepted(
@@ -23377,6 +23435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (id) queuedAttachmentOwnership.activateCurrentOwner(sid, cid, id);
     },
   });
+  agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>

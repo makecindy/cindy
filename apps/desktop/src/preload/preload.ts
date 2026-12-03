@@ -1943,6 +1943,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : instanceId === undefined
       ? ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose)
       : ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose, instanceId),
+    acquirePanelSlot: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ): Promise<{ acquired: boolean; token: string | null }> =>
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),

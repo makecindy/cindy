@@ -114,13 +114,19 @@ function leadingHttpStatus(text: string): number | undefined {
  */
 const MODEL_GROUP_STARTUP_FAILURE_REASONS = new Set(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED']);
 
+/** Pre-dispatch remote startup transient failure (provider restarting / temporarily offline). */
+export const REMOTE_STARTUP_RESTART_RECOVERY_REASON = 'remote-startup-restart-recovery';
+
 /**
  * The takeover owns a queue head whose startup was refused before dispatch, so the input coordinator resends that
- * same queued input instead of a continuation: a Bot's subscription admission, or a routed task's source that
- * would not start (only model-group recovery takes these host codes, see modelGroupFailureScope).
+ * same queued input instead of a continuation: a Bot's subscription admission, a routed task's source that
+ * would not start (only model-group recovery takes these host codes, see modelGroupFailureScope), or a remote
+ * provider transiently restarting before launch.
  */
 export function isStartupTakeoverReason(reason: string | undefined): boolean {
-  return reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON || MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason ?? '');
+  return reason === BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON
+    || reason === REMOTE_STARTUP_RESTART_RECOVERY_REASON
+    || MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason ?? '');
 }
 /**
  * The host could not resume the task yet and says to try again shortly: retry in place, not a source problem.
