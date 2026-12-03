@@ -106,7 +106,7 @@ if [ ! -x "$BIN_PATH" ] && [ ! -f "$INSTALL_DIR/.installed-pi" ]; then
   PATH_BIN="$(command -v pi 2>/dev/null || true)"
   if [ -n "$PATH_BIN" ]; then
     V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
-    if [ -n "$V" ]; then printf 'PATH_READY %s %s\n' "$PATH_BIN" "$V"; exit 0; fi
+    if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$PATH_BIN" "$V"; exit 0; fi
   fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
@@ -246,13 +246,15 @@ fi
 # 终端安装识别(#14881):仅当**完全没有托管安装**时才按登录-shell PATH 找用户自装
 # (mise/nvm/包管理器)。托管 sentinel 在场但版本/布局不符时仍报 NOT_INSTALLED,
 # 让升级路径接管,不得用终端版本顶替托管 pin。
+# codex 除外:正式任务/模型列表走 createSshDaemonTransport 的隔离 CODEX_HOME 托管布局,
+# 自装路径进不了该链(会 127),故 codex 仍只认托管,见 PR #15246 范围说明。
 HAS_MANAGED=0
 [ -f "$SENTINEL" ] && HAS_MANAGED=1
-if [ "$HAS_MANAGED" = "0" ]; then
+if [ "$AGENT_KIND" != "codex" ] && [ "$HAS_MANAGED" = "0" ]; then
   PATH_BIN="$(command -v "$BIN_NAME" 2>/dev/null || true)"
   if [ -n "$PATH_BIN" ]; then
     V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
-    if [ -n "$V" ]; then printf 'PATH_READY %s %s\n' "$PATH_BIN" "$V"; exit 0; fi
+    if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$PATH_BIN" "$V"; exit 0; fi
   fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
@@ -669,11 +671,11 @@ function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind)
     state.installed = true;
     state.installedVersion = line.slice('READY '.length).trim();
   } else if (line.startsWith('PATH_READY ')) {
-    // 用户自装(#14881):binaryPath 取 PATH 命中值,版本不做 pin 比较(用户自己的版本)。
-    const rest = line.slice('PATH_READY '.length).trim();
-    const sp = rest.indexOf(' ');
-    state.binaryPath = sp === -1 ? rest : rest.slice(0, sp);
-    state.installedVersion = sp === -1 ? null : rest.slice(sp + 1).trim();
+    // 用户自装(#14881):路径与版本用 TAB 分隔(两者都可能含空格,不得按空格截断)。
+    const rest = line.slice('PATH_READY '.length);
+    const tab = rest.indexOf('\t');
+    state.binaryPath = (tab === -1 ? rest : rest.slice(0, tab)).trim();
+    state.installedVersion = tab === -1 ? null : rest.slice(tab + 1).trim();
     state.installed = true;
     state.fromPath = true;
   } else if (line.startsWith('NOT_INSTALLED')) {
