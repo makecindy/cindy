@@ -265,7 +265,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     if (source.kind === 'subscription' && source.family === 'zhipu') {
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
-    if (consuming.has(source.id) && !(source.kind === 'subscription' && source.pooled)) source.consuming = true;
+    if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || source.family === 'bailian-personal'))) source.consuming = true;
   }
   const routingSubscriptions: MenubarSubscriptionInput[] = [
     ...sources.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'),

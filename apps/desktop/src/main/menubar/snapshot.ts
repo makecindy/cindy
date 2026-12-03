@@ -758,6 +758,11 @@ class Builder {
     return this.visible.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription');
   }
 
+  private actionableSubscriptions(): MenubarSubscriptionInput[] {
+    // This console account is independently authorized, not bound to the model key.
+    return this.visibleSubscriptions().filter(source => source.family !== 'bailian-personal');
+  }
+
   private remaining(source: MenubarSubscriptionInput): number | null {
     return this.state(source).remaining;
   }
@@ -770,7 +775,7 @@ class Builder {
   /** The subscription with the most room left, else a balance with money on it. */
   private recommended(): MenubarSourceInput | null {
     // An offline computer's account cannot be used from here until it is back.
-    const subscriptions = this.visibleSubscriptions()
+    const subscriptions = this.actionableSubscriptions()
       .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
       .sort(
         (a, b) =>
@@ -780,13 +785,13 @@ class Builder {
     if (subscriptions[0]) return subscriptions[0];
     const wallet = this.visible.find((source) => source.kind === 'balance' && source.available > 0);
     if (wallet) return wallet;
-    return this.visibleSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
+    return this.actionableSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
   }
 
   /** The subscription closest to empty that still has room. */
   private tightest(): MenubarSubscriptionInput | null {
     return (
-      this.visibleSubscriptions()
+      this.actionableSubscriptions()
         .filter((source) => (this.usableRemaining(source) ?? 0) > 0)
         .sort((a, b) => (this.remaining(a) ?? 0) - (this.remaining(b) ?? 0))[0] ?? null
     );
@@ -798,7 +803,7 @@ class Builder {
    */
   private restores(): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
     const events: { atMs: number; source: MenubarSubscriptionInput }[] = [];
-    for (const source of this.visibleSubscriptions()) {
+    for (const source of this.actionableSubscriptions()) {
       const { limit, remaining } = this.state(source);
       const atMs = limit?.window.resetsAtMs ?? null;
       if (remaining === null || remaining > QUOTA_WARN_REMAINING_PERCENT || atMs === null) continue;
@@ -821,7 +826,7 @@ class Builder {
   private headline(): { primary: string; secondary: string | null; alert: boolean } {
     const recommended = this.recommended();
     const groups = this.restores();
-    const soon = this.visibleSubscriptions()
+    const soon = this.actionableSubscriptions()
       .filter((source) => !source.lastSeenAtMs)
       .map((source) => ({ source, eta: this.state(source).limit?.etaMs ?? null }))
       .filter((entry): entry is { source: MenubarSubscriptionInput; eta: number } => entry.eta !== null && entry.eta < SOON_MS)
@@ -841,9 +846,13 @@ class Builder {
       // "Used up" is only true when something was actually measured empty.
       const measured =
         this.visible.some((source) => source.kind === 'balance')
-        || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
+        || this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
       if (!measured) {
-        const unread = this.visibleSubscriptions().length > 0;
+        const display = this.visibleSubscriptions().find(source => source.family === 'bailian-personal');
+        if (display && this.actionableSubscriptions().length === 0) {
+          return { primary: display.brand, secondary: null, alert: false };
+        }
+        const unread = this.actionableSubscriptions().length > 0;
         return unread
           ? { primary: this.t('headline.unread'), secondary: null, alert: false }
           : { primary: this.t('headline.empty'), secondary: this.t('headline.emptyHint'), alert: false };
@@ -888,7 +897,7 @@ class Builder {
   }
 
   private cell(source: MenubarSourceInput, emphasized: boolean, roomy: boolean): MenubarSourceCell {
-    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true };
+    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       return {
@@ -1169,12 +1178,16 @@ class Builder {
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
-    let actionLabel = source.device || source.shared
+    let actionLabel = source.family === 'bailian-personal'
+      ? this.t('action.manage')
+      : source.device || source.shared
       ? this.t('action.openApp')
       : this.t('action.newTask', {
           name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
         });
-    let action: MenubarDetailAction = source.device || source.shared
+    let action: MenubarDetailAction = source.family === 'bailian-personal'
+      ? { kind: 'open-settings' }
+      : source.device || source.shared
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
     if (!limit) {
@@ -1642,7 +1655,7 @@ class Builder {
 
   private statusTexts(): Record<MenubarStatusTextMode, string | null> {
     const tightest = this.tightest();
-    const hasSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    const hasSubscriptions = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
     const running = this.input.tasks.filter((task) => task.running);
@@ -1690,7 +1703,7 @@ class Builder {
         if (source.available > 0 && (days === null || days > 1)) return false;
         continue;
       }
-      if (source.kind !== 'subscription') continue;
+      if (source.kind !== 'subscription' || source.family === 'bailian-personal') continue;
       const remaining = this.usableRemaining(source);
       if (remaining === null) {
         if (!source.lastSeenAtMs) {

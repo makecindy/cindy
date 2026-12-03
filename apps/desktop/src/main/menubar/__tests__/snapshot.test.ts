@@ -397,6 +397,21 @@ describe('buildMenubarView', () => {
     expect(view.headlineAlert).toBe(false);
   });
 
+  // #14976: an independently authorized account is visible but cannot guide model use.
+  it('shows Bailian quota without recommending it, starting tasks, or animating consumption', () => {
+    const bailian = codex('personal', 10, { family: 'bailian-personal', brand: 'Bailian Token Plan', consuming: true });
+    const view = buildMenubarView(input([bailian, codex('usable', 40)]));
+    expect(view.sources.find(cell => cell.id === bailian.id)).toMatchObject({
+      value: '90', resetsAtMs: NOW + 3 * DAY, active: false, emphasized: false,
+    });
+    expect(view.headlinePrimary).toBe('usable has the most left.');
+    expect(view.details.personal.action).toEqual({ kind: 'open-settings' });
+    expect(view.details.usable.action).toEqual({ kind: 'new-task', providerId: 'codex-usable' });
+    const emptyBailian = { ...bailian, windows: [{ ...bailian.windows[0]!, usedPercent: 100 }] };
+    expect(buildMenubarView(input([emptyBailian])).headlineAlert).toBe(false);
+    expect(isLowOnEverything(input([emptyBailian]))).toBe(false);
+  });
+
   it('localizes the headline', () => {
     const view = buildMenubarView(input([codex('alpha', 80), codex('beta', 20)], { locale: 'zh-CN' }));
     expect(view.headlinePrimary).toBe('beta 余量最足。');

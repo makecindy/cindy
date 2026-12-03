@@ -382,9 +382,11 @@ describe('collectMenubarInputs', () => {
     const view = await panel(deps({
       listProviders: async () => [personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
       readBailianPersonal: read,
+      activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
+      sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
     }));
     expect(read.mock.calls).toEqual([['personal']]);
-    expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt });
+    expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
     expect(view.sources.some(s => s.id === 'alias')).toBe(false);
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
       expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
