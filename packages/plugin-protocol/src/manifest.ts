@@ -1348,8 +1348,10 @@ export function normalizeGhostLinkHostname(value: string): string | null {
   return ascii.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ? ascii : null;
 }
 
+const GHOST_LINK_HOSTS_MAX = 32;
+
 export function parseGhostLinkHosts(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 32) return null;
+  if (!Array.isArray(value) || value.length < 1 || value.length > GHOST_LINK_HOSTS_MAX) return null;
   const hosts = new Set<string>();
   for (const item of value) {
     const host = typeof item === 'string' ? normalizeGhostLinkHostname(item) : null;
@@ -1599,7 +1601,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   // Keep the raw v3 field through unknownV3Fields for existing manifest fingerprints.
   if (!preserveHistoricalParameterSize && prepared.schemaVersion === 3 && raw.linkHosts !== undefined &&
       parseGhostLinkHosts(raw.linkHosts) === null) {
-    return { ok: false, reason: 'linkHosts 必须是 1–32 个精确 hostname' };
+    return { ok: false, reason: `linkHosts 必须是 1–${GHOST_LINK_HOSTS_MAX} 个精确 hostname` };
   }
   if (raw.mail !== undefined && raw.mail !== true) return { ok: false, reason: 'mail 出现时必须是 true' };
   // Keep this shape aligned with maker-shared's runtime reader parser.
