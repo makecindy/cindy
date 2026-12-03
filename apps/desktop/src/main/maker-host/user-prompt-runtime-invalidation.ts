@@ -1,5 +1,7 @@
 import type { Maker, Session } from '@cindy/maker-core';
 
+import { writeCodexHistoryHasProductPrompt } from './session-storage.js';
+
 export interface UserPromptRuntimeInvalidationResult {
   requestedSessionIds: string[];
   deferredSessionIds: string[];
@@ -11,6 +13,13 @@ type UserPromptInvalidationMaker = Pick<
   'listActiveSessions' | 'getSessionMeta' | 'closeSessionIfCurrent'
 >;
 
+/** 消费 userPrompt 的引擎（base-agent CreateOpts；各自在进程启动参数里注入）。 */
+const STARTUP_PROMPT_AGENT_KINDS: ReadonlySet<Session['agentKind']> = new Set([
+  'claude-code',
+  'codex',
+  'pi',
+]);
+
 /**
  * Save-time retirement of live local ordinary runtimes after the custom
  * instructions (userPrompt) change. Every harness bakes userPrompt into its
@@ -21,11 +30,20 @@ type UserPromptInvalidationMaker = Pick<
  * need nothing: their next send request already carries the latest value
  * (sessionRequest.userPrompt).
  *
+ * Codex 的原生 thread/resume 在「历史已含产品指令」标记为 true 时会跳过
+ * developerInstructions（agents/codex/index.ts 的 resume 条件），历史里留的是旧
+ * 指令。所以退役 codex 会话前先清掉该标记，下一次 resume 会把最新指令写回
+ * session configuration（与 bot / WebSocket 通道总是携带指令的语义一致）。
+ *
  * Boundary: local ordinary sessions only. Remote runtimes (remoteHostId /
  * agentDeviceId) live on other machines, Review sessions (meta.reviewMode)
  * never receive userPrompt. Isolated bot profiles have their userPrompt
  * cleared before startSession (maker core), so retiring them is harmless
  * churn we accept rather than carry a bot flag through SessionMeta.
+ *
+ * 有在途后台任务 / 待唤醒续延的会话不退役：回合结束后它们会以唤醒续延重建
+ * 运行时，这里抢着关闭会拦腰截断跨回合的后台工作；重建走保存时的启动选项
+ * 快照，暴露面与包失效一致（下一次用户发送仍会拿到最新值）。
  *
  * No generation fence: capture→close is a single IPC turn, close targets are
  * bound to exact runtime instances via closeSessionIfCurrent, and sessions
@@ -35,12 +53,18 @@ type UserPromptInvalidationMaker = Pick<
 export async function invalidateLocalUserPromptRuntimes(
   maker: UserPromptInvalidationMaker,
 ): Promise<UserPromptRuntimeInvalidationResult> {
-  const candidates = maker.listActiveSessions();
+  const candidates = maker
+    .listActiveSessions()
+    .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind));
   const eligibleFlags = await Promise.all(
     candidates.map(async (session: Session) => {
       try {
         const meta = await maker.getSessionMeta(session.id);
-        return Boolean(meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode);
+        if (!meta || meta.remoteHostId || meta.agentDeviceId || meta.reviewMode) return false;
+        return (
+          session.listBackgroundTasks().length === 0 &&
+          session.countPendingWakeContinuations() === 0
+        );
       } catch {
         // Unknown metadata cannot safely cross the remote / Review boundary.
         return false;
@@ -49,11 +73,22 @@ export async function invalidateLocalUserPromptRuntimes(
   );
   const eligible = candidates.filter((_, index) => eligibleFlags[index]);
   const requestedSessionIds = eligible.map((session: Session) => session.id);
+  const markerFailures = new Set<string>();
   const outcomes = await Promise.allSettled(
-    eligible.map((session: Session) =>
-      maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true }),
-    ),
+    eligible.map(async (session: Session) => {
+      if (session.agentKind === 'codex') {
+        // 标记写失败只影响「下一次 resume 是否携带新指令」，不阻断退役；计入失败仅作提示。
+        await writeCodexHistoryHasProductPrompt(session.id, false).catch(() => {
+          markerFailures.add(session.id);
+        });
+      }
+      return maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true });
+    }),
   );
+  const failures = new Set(markerFailures);
+  outcomes.forEach((outcome, index) => {
+    if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
+  });
   return {
     requestedSessionIds,
     deferredSessionIds: outcomes.flatMap((outcome, index) =>
@@ -61,8 +96,6 @@ export async function invalidateLocalUserPromptRuntimes(
         ? [requestedSessionIds[index]!]
         : [],
     ),
-    failedSessionIds: outcomes.flatMap((outcome, index) =>
-      outcome.status === 'rejected' ? [requestedSessionIds[index]!] : [],
-    ),
+    failedSessionIds: requestedSessionIds.filter((id) => failures.has(id)),
   };
 }

@@ -1,15 +1,31 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker, Session } from '@cindy/maker-core';
 
+import { writeCodexHistoryHasProductPrompt } from '../session-storage.js';
 import { invalidateLocalUserPromptRuntimes } from '../user-prompt-runtime-invalidation.js';
+
+vi.mock('../session-storage.js', () => ({
+  writeCodexHistoryHasProductPrompt: vi.fn(async () => {}),
+}));
+
+const writeCodexMarker = vi.mocked(writeCodexHistoryHasProductPrompt);
 
 type InvalidationMaker = Pick<
   Maker,
   'listActiveSessions' | 'getSessionMeta' | 'closeSessionIfCurrent'
 >;
 
-function fakeSession(id: string, agentKind: Session['agentKind']): Session {
-  return { id, agentKind } as unknown as Session;
+function fakeSession(
+  id: string,
+  agentKind: Session['agentKind'],
+  pending: { backgroundTasks?: number; wakeContinuations?: number } = {},
+): Session {
+  return {
+    id,
+    agentKind,
+    listBackgroundTasks: () => Array.from({ length: pending.backgroundTasks ?? 0 }, () => ({})),
+    countPendingWakeContinuations: () => pending.wakeContinuations ?? 0,
+  } as unknown as Session;
 }
 
 type MetaOverride = Record<string, unknown> | null | Promise<never>;
@@ -36,6 +52,10 @@ function fakeMaker(
 }
 
 describe('invalidateLocalUserPromptRuntimes', () => {
+  beforeEach(() => {
+    writeCodexMarker.mockClear();
+  });
+
   it('closes eligible local ordinary runtimes of every user-prompt harness with deferred-after-turn semantics', async () => {
     const maker = fakeMaker([
       fakeSession('pi-1', 'pi'),
@@ -83,6 +103,36 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.requestedSessionIds).toEqual(['ok']);
     expect(maker.closeCalls.map((call) => call.id)).toEqual(['ok']);
+  });
+
+  it('skips sessions with in-flight background work or pending wake continuations', async () => {
+    const maker = fakeMaker([
+      fakeSession('with-task', 'pi', { backgroundTasks: 1 }),
+      fakeSession('with-wake', 'codex', { wakeContinuations: 2 }),
+      fakeSession('clean', 'claude-code'),
+    ]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.requestedSessionIds).toEqual(['clean']);
+    expect(maker.closeCalls.map((call) => call.id)).toEqual(['clean']);
+    // 未退役的 codex 会话也不清标记（保持「历史已含指令」的事实）。
+    expect(writeCodexMarker).not.toHaveBeenCalledWith('with-wake', false);
+  });
+
+  it('clears the codex product-prompt marker so the next resume delivers fresh instructions', async () => {
+    const maker = fakeMaker([fakeSession('cx-1', 'codex'), fakeSession('pi-1', 'pi')]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(writeCodexMarker).toHaveBeenCalledTimes(1);
+    expect(writeCodexMarker).toHaveBeenCalledWith('cx-1', false);
+    expect(result.failedSessionIds).toEqual([]);
+    expect([...maker.closeCalls.map((call) => call.id)].sort()).toEqual(['cx-1', 'pi-1']);
+  });
+
+  it('keeps retiring the session when the codex marker write fails and reports it', async () => {
+    writeCodexMarker.mockRejectedValueOnce(new Error('marker write failed'));
+    const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(maker.closeCalls.map((call) => call.id)).toEqual(['cx-1']);
+    expect(result.failedSessionIds).toEqual(['cx-1']);
   });
 
   it('collects per-session close failures without aborting the sweep', async () => {
