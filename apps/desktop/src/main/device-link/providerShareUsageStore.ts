@@ -606,13 +606,39 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     return { next: current, changed: false, needsPersist: false };
   }
 
-  function load(): Map<string, ProviderShareUsageRow> {
+  let loadingPromise: Promise<Map<string, ProviderShareUsageRow>> | null = null;
+
+  async function readOptionalFileAsync(targetPath: string): Promise<string | null> {
+    try {
+      return await fsp.readFile(targetPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Provider share usage ledger is unavailable', { cause: error });
+    }
+  }
+
+  function readOptionalFileSync(targetPath: string): string | null {
+    try {
+      return fs.readFileSync(targetPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new Error('Provider share usage ledger is unavailable', { cause: error });
+    }
+  }
+
+  function publishLoadedLedger(baseRawText: string | null, deltaRawText: string | null): Map<string, ProviderShareUsageRow> {
     if (rows) return rows;
     // Publish no cache until the entire safety ledger (base + matching delta) has been
     // read and checked. A transient read error must remain retryable, never become a new baseline.
-    let parsed: Record<string, unknown> | null = null;
+    if (baseRawText === null) {
+      // An orphan delta without its base snapshot indicates missing base state; fail closed.
+      if (deltaRawText !== null) throw new Error('Provider share usage ledger is unavailable');
+      rows = new Map();
+      return rows;
+    }
+    let parsed: Record<string, unknown>;
     try {
-      const value: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const value: unknown = JSON.parse(baseRawText);
       if (!value || typeof value !== 'object' || Array.isArray(value)
         || (value as Record<string, unknown>).version !== FILE_VERSION
         || !Array.isArray((value as Record<string, unknown>).rows)) {
@@ -620,19 +646,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
       parsed = value as Record<string, unknown>;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        // An orphan delta without its base snapshot indicates missing base state; fail closed.
-        try {
-          fs.readFileSync(deltaPath, 'utf8');
-        } catch (deltaError) {
-          if ((deltaError as NodeJS.ErrnoException).code === 'ENOENT') {
-            rows = new Map();
-            return rows;
-          }
-          throw new Error('Provider share usage ledger is unavailable', { cause: deltaError });
-        }
-        throw new Error('Provider share usage ledger is unavailable');
-      }
       throw new Error('Provider share usage ledger is unavailable', { cause: error });
     }
     let loadedBaseSnapshotId: string | null = null;
@@ -719,14 +732,6 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     let loadedDelta = emptyDeltaState();
     let loadedHasDelta = false;
     let loadedStaleDelta = false;
-    let deltaRawText: string | null = null;
-    try {
-      deltaRawText = fs.readFileSync(deltaPath, 'utf8');
-    } catch (deltaError) {
-      if ((deltaError as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw new Error('Provider share usage ledger is unavailable', { cause: deltaError });
-      }
-    }
     if (deltaRawText !== null) {
       let deltaObj: Record<string, unknown>;
       try {
@@ -853,6 +858,27 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     return rows;
   }
 
+  function loadAsync(): Promise<Map<string, ProviderShareUsageRow>> {
+    if (rows) return Promise.resolve(rows);
+    loadingPromise ??= (async () => {
+      const [baseRawText, deltaRawText] = await Promise.all([
+        readOptionalFileAsync(filePath),
+        readOptionalFileAsync(deltaPath),
+      ]);
+      return publishLoadedLedger(baseRawText, deltaRawText);
+    })().finally(() => {
+      loadingPromise = null;
+    });
+    return loadingPromise;
+  }
+
+  function load(): Map<string, ProviderShareUsageRow> {
+    if (rows) return rows;
+    const baseRawText = readOptionalFileSync(filePath);
+    const deltaRawText = readOptionalFileSync(deltaPath);
+    return publishLoadedLedger(baseRawText, deltaRawText);
+  }
+
   function prune(map: Map<string, ProviderShareUsageRow>): { deletedRows: string[]; deletedStandby: string[] } {
     const deletedRows: string[] = [];
     const deletedStandby: string[] = [];
@@ -969,7 +995,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       forceBase?: boolean;
     } = {},
   ): Promise<void> {
-    const map = load();
+    const map = await loadAsync();
     if (timer) {
       clearTimeout(timer);
       timer = null;
@@ -1115,7 +1141,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   function clearDirectTaskLocation(task: ProviderShareDirectTaskIdentity, expectedGeneration: string): Promise<boolean> {
     return serializeMutation(async () => {
-      load();
+      await loadAsync();
       const key = directTaskLocationKey(task);
       const previous = directTaskLocations.get(key);
       if (!previous || previous.generation !== expectedGeneration) return false;
@@ -1180,6 +1206,10 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   }
 
   return {
+    /** Asynchronously warm base + matching delta into memory off the main thread. */
+    preload(): Promise<void> {
+      return loadAsync().then(() => undefined);
+    },
     /** Same member/provider only, today's local calendar date plus six preceding dates. */
     memberTokenSnapshot(shareIds: ReadonlySet<string>, providerId: string, memberId: string, at = now()) {
       const start = providerShareUsageRangeStart('7d', at)!;
@@ -1209,7 +1239,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     async reconcileMemberGenerations(ownerScope: string, ownerDeviceId: string,
       shares: readonly { shareId: string; members: readonly { memberId: string; joinedAt: string }[] }[]): Promise<ProviderShareMemberGeneration[]> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const next = new Map<string, ProviderShareMemberGeneration>();
         for (const share of shares) for (const member of share.members) {
           const parsed = parseMemberGeneration({ ownerScope, ownerDeviceId, shareId: share.shareId,
@@ -1267,7 +1297,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     async rememberMemberCleanupScopes(member: ProviderShareMemberGeneration,
       scopes: NonNullable<ProviderShareMemberGeneration['cleanupScopes']>): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const key = memberGenerationKey(member);
         const current = memberGenerations.get(key);
         if (!current?.pendingCleanup || current.joinedAt !== member.joinedAt || current.present !== member.present) {
@@ -1285,7 +1315,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
     async acknowledgeMemberCleanup(member: ProviderShareMemberGeneration): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const key = memberGenerationKey(member);
         const current = memberGenerations.get(key);
         if (!current?.pendingCleanup || current.joinedAt !== member.joinedAt || current.present !== member.present) return;
@@ -1310,7 +1340,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     async enqueueDirectCleanup(ownerScope: string,
       match: (target: ProviderShareDirectCleanupTarget) => boolean): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const cleanup = markDirectCleanup(ownerScope, match);
         if (cleanup.changed || cleanupPersistenceFailed) {
           try {
@@ -1342,7 +1372,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
     async acknowledgeDirectCleanup(target: ProviderShareDirectCleanupTarget): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const key = directCleanupKey(target);
         const current = directCleanupTargets.get(key);
         if (!current?.pendingId || current.pendingId !== target.pendingId) return;
@@ -1365,7 +1395,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
     async markDirectReceiptRouteRevoked(input: ProviderShareDirectReceiptRoute): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const route = directReceiptRoutes.get(directReceiptRouteKey(input));
         if (!route || route.revokedAt !== undefined) return;
         const key = directReceiptRouteKey(route);
@@ -1382,7 +1412,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       return serializeMutation(async () => {
         const route = parseDirectReceiptRoute(input);
         if (!route || route.expiresAt <= now()) throw new Error('Invalid direct receipt route');
-        load();
+        await loadAsync();
         if (!memberGenerationReady(route, route.memberJoinedAt)) throw new Error('Provider share member cleanup is pending');
         if (!route.standbyOnly && !directTaskLocations.has(directTaskLocationKey(route)) && directTaskLocations.size >= MAX_DIRECT_TASK_LOCATIONS) {
           throw new Error('Direct task location ledger is full');
@@ -1430,7 +1460,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
     async commitDirectReceiptRoute(input: ProviderShareDirectReceiptRoute): Promise<void> {
       return serializeMutation(async () => {
-        load();
+        await loadAsync();
         const key = directReceiptRouteKey(input);
         const route = directReceiptRoutes.get(key);
         if (!route || route.revokedAt !== undefined || route.expiresAt <= now()) {
@@ -1460,7 +1490,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
     async recordDirectReceipt(ownerScope: string, ownerDeviceId: string, executorDeviceId: string,
       receipt: ProviderShareDirectReceipt): Promise<boolean> {
-      load();
+      await loadAsync();
       // Accepted replays need no new mutation or write. New receipts wait for transactions
       // including rollback, so a failed standby import cannot erase acknowledged counters.
       if (!recentUsageIds.has(receipt.usageId)) await writing;
@@ -1493,7 +1523,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     /** Cumulative cloud counters and their watermarks commit in the same ledger image. */
     importStandbyTotal(shareId: string, total: StandbyUsageTotal): Promise<void> {
       return serializeMutation(async () => {
-        const map = load();
+        const map = await loadAsync();
         const cutoff = localDay(now() - RETAIN_DAYS * 86_400_000);
         if (total.day < cutoff) return;
         if (!/^[a-f0-9]{64}$/.test(total.id) || !Number.isSafeInteger(total.sequence) || total.sequence < 1
@@ -1654,7 +1684,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     },
 
     async flush(): Promise<void> {
-      load();
+      await loadAsync();
       // The returned operation rejects on disk failure; the queue remains usable for retry.
       await serializeMutation(async () => {
         if (dirty || hasDelta() || cleanupPersistenceFailed || staleDeltaOnDisk
@@ -1672,7 +1702,11 @@ export type ProviderShareUsageStore = ReturnType<typeof createProviderShareUsage
 let store: ProviderShareUsageStore | null = null;
 
 export function installProviderShareUsageStore(userDataDir: string): ProviderShareUsageStore {
-  store ??= createProviderShareUsageStore(path.join(userDataDir, 'remote-agent', 'provider-share-usage.json'));
+  if (!store) {
+    store = createProviderShareUsageStore(path.join(userDataDir, 'remote-agent', 'provider-share-usage.json'));
+    // Preload base + matching delta sidecar asynchronously off the main thread at startup.
+    void store.preload().catch(() => undefined);
+  }
   return store;
 }
 

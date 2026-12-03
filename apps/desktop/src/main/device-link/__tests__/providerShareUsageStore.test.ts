@@ -124,12 +124,17 @@ describe('provider share usage store', () => {
     await initial.registerDirectReceiptRoute(route);
     await initial.commitDirectReceiptRoute(route);
     const originalRead = fs.readFileSync.bind(fs);
+    const originalReadAsync = fsp.readFile.bind(fsp);
     const saved = originalRead(file, 'utf8');
     let unreadable = true;
     const read = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
       if (unreadable && String(args[0]) === file) throw Object.assign(new Error('fixture read failure'), { code });
       return originalRead(...args);
     });
+    const readAsync = vi.spyOn(fsp, 'readFile').mockImplementation(((...args: Parameters<typeof fsp.readFile>) => {
+      if (unreadable && String(args[0]) === file) return Promise.reject(Object.assign(new Error('fixture read failure'), { code }));
+      return originalReadAsync(...args);
+    }) as typeof fsp.readFile);
     const restarted = createProviderShareUsageStore(file);
     const renewed = { ...route, memberJoinedAt: 'g2', generation: '22222222-2222-4222-8222-222222222222' };
     expect(() => restarted.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
@@ -154,6 +159,7 @@ describe('provider share usage store', () => {
     await restarted.registerDirectReceiptRoute(renewed);
     await restarted.commitDirectReceiptRoute(renewed);
     read.mockRestore();
+    readAsync.mockRestore();
   });
 
   it.each(['memberGenerations', 'directReceiptRoutes', 'directCleanupTargets', 'directTaskLocations', 'recentUsageIds'])
@@ -1346,5 +1352,81 @@ describe('provider share usage store', () => {
     expect(restarted.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)
       .some((r) => r.sessionId === 'base-expired-on-load')).toBe(false);
     expect(restarted.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
+  });
+
+  // Unit, production ledger entry (MagicLizi PR #14833 P1 / engineering-conventions.md §8.5):
+  // Cold-start device-link receipt handling (`recordDirectReceipt`) and startup `preload()` must
+  // load both base snapshot and matching delta sidecar asynchronously off Electron's main thread,
+  // never invoking `fs.readFileSync` on the request path.
+  it('loads base and delta sidecar asynchronously on cold-start recordDirectReceipt and preload without fs.readFileSync', async () => {
+    const now = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'cold-start-async-delta.json');
+    const deltaFile = `${file}.delta.json`;
+    const seedRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...seedRoute,
+      sessionId: `async-seed-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+      rows: [],
+      directTaskLocations: seedLocations,
+      directCleanupTargets: [{ ...seedRoute, cleanupEpoch: 1 }],
+    }));
+
+    // Write a committed route into the delta sidecar (without compacting into base).
+    const writer = createProviderShareUsageStore(file, { now: () => now });
+    const deltaRoute = {
+      ...seedRoute,
+      sessionId: 'delta-cold-receipt-task',
+      generation: '99999999-9999-4999-8999-999999999991',
+    };
+    await writer.registerDirectReceiptRoute(deltaRoute);
+    await writer.commitDirectReceiptRoute(deltaRoute);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+
+    // 1. Cold-start `recordDirectReceipt` (called directly by service.ts device-link usage handler)
+    // must load base + delta asynchronously with zero `fs.readFileSync` calls.
+    const coldReceiptStore = createProviderShareUsageStore(file, { now: () => now });
+    const readSyncSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      const accepted = await coldReceiptStore.recordDirectReceipt(
+        deltaRoute.ownerScope,
+        deltaRoute.ownerDeviceId,
+        deltaRoute.executorDeviceId,
+        {
+          usageId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+          shareId: deltaRoute.shareId,
+          memberId: deltaRoute.memberId,
+          guestDeviceId: deltaRoute.guestDeviceId,
+          sessionId: deltaRoute.sessionId,
+          generation: deltaRoute.generation,
+          agentKind: deltaRoute.agentKind,
+          samples: [sample('gpt', 19, 11)],
+        },
+      );
+      expect(accepted).toBe(true);
+      expect(readSyncSpy).not.toHaveBeenCalled();
+      expect(coldReceiptStore.query(new Set([deltaRoute.shareId]), 'all')[0]?.models[0])
+        .toMatchObject({ inputTokens: 19, outputTokens: 11 });
+      expect(readSyncSpy).not.toHaveBeenCalled();
+
+      // 2. Cold-start `preload()` warms base + delta asynchronously so subsequent synchronous
+      // getters execute with zero `fs.readFileSync` calls.
+      const preloadedStore = createProviderShareUsageStore(file, { now: () => now });
+      await preloadedStore.preload();
+      expect(readSyncSpy).not.toHaveBeenCalled();
+      expect(preloadedStore.listActiveDirectReceiptRoutes(deltaRoute.ownerScope)
+        .some((r) => r.sessionId === deltaRoute.sessionId)).toBe(true);
+      expect(preloadedStore.findDirectTaskLocation(deltaRoute)?.sessionId).toBe(deltaRoute.sessionId);
+      expect(preloadedStore.memberTokenSnapshot(
+        new Set([deltaRoute.shareId]), deltaRoute.providerId, deltaRoute.memberId, now,
+      ).available).toBe(true);
+      expect(readSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      readSyncSpy.mockRestore();
+    }
   });
 });
