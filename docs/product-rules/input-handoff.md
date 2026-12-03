@@ -288,5 +288,5 @@ Windows 暂不支持 askpass。
 - 扫码登录：网页与桌面客户端的登录码各走通一次——手机上能在本机打开、存图、复制；码刷新后手机跟上；扫完自动交还，
   扫完还要填的输入框直接出现。
 - 推送与 IM 指引里没有界面内容；Light / Dark 两种模式下卡片可读。
-- `request_input_handoff` 直接出现在三个 Harness 的工具列表里；目标是 Cindy 或找不到时当场报错；Agent 截图里的码能在
+- 当提供工具的电脑是 Mac 时，`request_input_handoff` 直接出现在三个 Harness 的工具列表里；Windows 和 Linux 不提供此工具。目标是 Cindy 或找不到时当场报错；Agent 截图里的码能在
   电脑和手机上扫码并交还；Agent 发起后结束本轮，任务与伙伴的青色「等你」状态保持到代输入结束。
