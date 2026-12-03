@@ -1,4 +1,5 @@
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 /**
  * session-agent-switch:同一会话的引擎／模型选择与发送时应用。
  *
@@ -81,7 +82,6 @@ import {
   type SessionRuntimeRouteChangeAttribution,
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
@@ -269,6 +269,7 @@ export interface AgentSwitchSessionRow {
 const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 export interface MakerSessionAgentSwitchHandlerDeps {
+  resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   /**
    * 任务要换到供应商组那一项(组所在电脑上那个建了组的供应商)时，由组按它的状态选一台能用的电脑
    * (docs/product-rules/provider-groups.md §6)：返回选中那台的位置；不是组那一项或组读不到返回 null(照用户选的位置)；
@@ -665,7 +666,7 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
 }
 
 export function createPendingAgentSwitchRegistry(
-  persistence?: ReturnType<typeof createSessionModelChoiceStore> & {
+  persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
     onDeferredRouteCleared?(sessionId: string): void;
   },
@@ -1211,6 +1212,14 @@ export async function performSessionAgentSwitch(
     scheduledBaseline?.agentDeviceId !== undefined
       ? scheduledBaseline.agentDeviceId
       : currentAgentDeviceId;
+  const modelChoiceCommit = params.modelChoiceCommit && {
+    ...params.modelChoiceCommit,
+    scheduledBaseline: params.modelChoiceCommit.scheduledBaseline !== undefined
+      ? params.modelChoiceCommit.scheduledBaseline : row.scheduledModelBaseline,
+  };
+  const baselineMode = parseScheduledModelBaseline(modelChoiceCommit?.scheduledBaseline)?.permissionMode;
+  const permissionMode = params.permissionMode || (builtinTarget && baselineMode
+    ? deps.resolveBuiltinPermissionMode?.(builtinTarget, baselineMode) ?? baselineMode : baselineMode);
   // 普通任务可切到本机或自己另一台电脑开放的插件引擎，并沿用文字交接。
   let pluginTarget: ReturnType<NonNullable<MakerSessionAgentSwitchHandlerDeps['admitPluginEngineTarget']>> | null = null;
   // 任务本来就在另一台电脑的这个插件引擎上(新建任务时选的，第三期)，调用方又没有点名另一台位置：这是原地的
@@ -1250,8 +1259,7 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: params.effort,
-      permissionMode: (typeof params.permissionMode === 'string' && params.permissionMode ? params.permissionMode : null)
-        ?? row.permissionMode ?? null,
+      permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     if (!pluginTargetDeviceId) {
       if (!deps.admitPluginEngineTarget) {
@@ -1419,7 +1427,7 @@ export async function performSessionAgentSwitch(
         ...(params.configStaged === true ? { configStaged: true } : {}),
         ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
-        ...(params.modelChoiceCommit ? { modelChoiceCommit: params.modelChoiceCommit } : {}),
+        ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
       // 组选回当前位置并且模型应用真正成功(非 deferred/superseded)时才持久化新绑定；
       // 没落地的调用不应该殊到已纳入组(chatgpt-codex-connector P2, PR #5792 review)。
@@ -1790,12 +1798,12 @@ export async function performSessionAgentSwitch(
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
             ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
-            ...(typeof params.permissionMode === 'string' && params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+            ...(permissionMode ? { permissionMode } : {}),
             // 同机换连接／组选回的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
-          }, ...(params.modelChoiceCommit ? [params.modelChoiceCommit] as const : []));
+          }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
     } catch (error) {
       // A successful probe already persisted and opened the target. If the final
       // settings write fails, the caller must see the original route, not a half switch.

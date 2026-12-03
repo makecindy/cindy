@@ -377,8 +377,15 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (startSelectedDeviceRuntime || targetEffort !== null) patch.effort = targetEffort;
       patch.fastMode = targetFastMode;
     }
-    await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-      ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    try {
+      await input.applyModelChoicePermission?.();
+      await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
+        ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    } catch (error) {
+      const current = internalOptions.modelChoiceCommit && maker.getSession(sessionId);
+      if (current) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(current, 'runtime-refresh'));
+      throw error;
+    }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
       await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
