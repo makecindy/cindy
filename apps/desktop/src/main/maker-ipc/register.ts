@@ -169,7 +169,7 @@ import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandof
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
-import { BackgroundWakeDeferral } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { BackgroundWakeDeferral, canStartBackgroundWake } from '../remote-agent/controller/backgroundJobWakeup.js';
 import { cancelPendingRemoteStart, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
 import { createNativeHistoryRelocator } from '../remote-agent/controller/relocateNativeHistory.js';
 import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHistoryBackup.js';
@@ -6271,6 +6271,10 @@ export function setGoalDeferredResumeCancelObserver(
 
 /** 后台命令完成唤醒的暂存（BackgroundWakeDeferral）：会话可能刚空闲时复核并投递。 */
 let backgroundWakeIdleObserver: ((sessionId: string) => void) | null = null;
+/** 回合收尾、队列状态广播、智能体原生后台任务变化时调用；没有暂存项时为空操作。 */
+function notifyBackgroundWakeMaybeIdle(sessionId: string): void {
+  backgroundWakeIdleObserver?.(sessionId);
+}
 
 /**
  * Shared Goal wake-up boundary after the desktop turn tracker is idle.
@@ -6280,7 +6284,7 @@ let backgroundWakeIdleObserver: ((sessionId: string) => void) | null = null;
  */
 function notifyGoalIdleAfterTurnSettled(sessionId: string): void {
   goalIdleObserver?.(sessionId);
-  backgroundWakeIdleObserver?.(sessionId);
+  notifyBackgroundWakeMaybeIdle(sessionId);
 }
 
 let goalStopObserver: ((sessionId: string) => void | Promise<void>) | null = null;
@@ -6899,6 +6903,7 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   get notifyGoalIdleAfterTurnSettled() {
     return notifyGoalIdleAfterTurnSettled;
   },
+  notifyBackgroundTasksChanged: notifyBackgroundWakeMaybeIdle,
   get settlePendingCredentialSwitch() {
     return settlePendingCredentialSwitch;
   },
@@ -14956,12 +14961,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
-  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：会话能立刻开始新一轮时直接拉起；这一轮还在跑或
-  // 已有输入排队时先暂存、收尾后再投递，不在排队区停成一行「系统指令」。模型已用 BashOutput 读到完成态时撤回，
-  // 保留目标会话原 planMode 与权限档。
+  // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：会话能立刻开始新一轮时直接拉起；这一轮还在跑、
+  // 已有输入排队，或派发会被已保存路由的空闲等待／伙伴能力刷新放回队列时先暂存、收尾后再投递，不在排队区停成
+  // 一行「系统指令」。模型已用 BashOutput 读到完成态时撤回，保留目标会话原 planMode 与权限档。
   const remoteExecBackgroundWakes = new BackgroundWakeDeferral({
     port: {
-      canStartNow: (sessionId) => inputCoordinator.canDispatchImmediately(sessionId),
+      canStartNow: (sessionId) => canStartBackgroundWake(sessionId, {
+        canDispatchImmediately: (id) => inputCoordinator.canDispatchImmediately(id),
+        isIdleForRouteApply: (id) => isSessionIdleForRouteApply(id),
+        pendingNativeWakes: (id) => (maker.getSession(id) as WiredSession | undefined)?.countPendingWakeContinuations() ?? 0,
+      }),
       send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
         // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
         runTaskActionRequest(async () => {
@@ -23086,7 +23095,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         finishSchedulerUsageLimitWait(projection.sessionId, quotaClaim.usageLimitToken);
       }
       broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);
-      backgroundWakeIdleObserver?.(projection.sessionId);
+      notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
     },
     ...createRuntimePluginInputHooks({

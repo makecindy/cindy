@@ -274,10 +274,34 @@ export class RemoteExecBackgroundNotifier {
   }
 }
 
+/** 派发时可能把输入放回排队区的宿主闸门；各项直接取自生产判定，不在这里另写一份。 */
+export interface BackgroundWakeGates {
+  /** 输入协调器：现在入队会被同步派发（`AgentInputCoordinator.canDispatchImmediately`）。 */
+  canDispatchImmediately(sessionId: string): boolean;
+  /**
+   * 已保存的路由／模型选择应用时要求的空闲（register 的 `isSessionIdleForRouteApply`：没有进行中的回合、
+   * 智能体自己的原生后台任务和待答交互）。不满足时派发抛 `BotRouteWaitingForIdleError`，输入被放回排队区。
+   */
+  isIdleForRouteApply(sessionId: string): boolean;
+  /** 智能体即将启动的原生唤醒数：新一轮马上开始，伙伴能力刷新也会因此延后派发。 */
+  pendingNativeWakes(sessionId: string): number;
+}
+
+/**
+ * 后台续跑现在能不能投递：入队会被同步派发，而且派发时不会被路由切换等待或伙伴能力刷新放回排队区。
+ * 这些闸门只看智能体自己的回合、原生后台任务（只列仍在运行的）与待答交互；cindy_exec 后台命令跑在
+ * 本机执行器里，不在原生任务表中，所以不会出现「等续跑叫模型读完结果才空闲」的互等。
+ */
+export function canStartBackgroundWake(sessionId: string, gates: BackgroundWakeGates): boolean {
+  return gates.canDispatchImmediately(sessionId)
+    && gates.isIdleForRouteApply(sessionId)
+    && gates.pendingNativeWakes(sessionId) === 0;
+}
+
 /** 宿主侧会话端口：判断能否立刻开始新一轮，并经会话输入队列真正投递。 */
 export interface BackgroundWakeSessionPort {
   /**
-   * 现在入队会不会被立刻派发：会话空闲、队列为空，且没有暂停、中止、恢复、插话、凭证切换等阻塞。
+   * 现在投递会不会立刻开始新一轮、且不被放回排队区（见 `canStartBackgroundWake`）。
    * 只有这时投递，协调器才会同步派发，不在排队区留下一行。
    */
   canStartNow(sessionId: string): boolean;
