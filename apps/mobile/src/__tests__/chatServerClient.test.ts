@@ -1700,6 +1700,78 @@ it('uses the main-page cursor with an isolated cached lookup and retries missing
     .toContainEqual(expect.objectContaining({ rootId: root.id, participated: true, mentionedMe: true }));
 });
 
+// Unit, PR #15099 Codex Wave-8 (exclude known deleted/null roots before mobile 40-thread backfill budget):
+// Existing mobile backfill tests had <40 threads, so deleted followed roots never crowded out a surviving thread.
+// Minimal input: 40 followed roots marked deleted/null (20 deleted tombstones + 20 previous.roots === null) + 1 surviving unfollowed historical root whose only self reply is off-window.
+it('excludes known deleted and null roots before applying the mobile 40-thread backfill budget', async () => {
+  const deletedTombstones = Array.from({ length: 20 }, (_, i) => ({
+    ...message(100 + i),
+    id: id(1000 + i),
+    seq: String(100 + i),
+    authorId: id(11),
+    deleted: true,
+    replyCount: 1,
+    content: [],
+  }));
+  const nullRootIds = Array.from({ length: 20 }, (_, i) => id(2000 + i));
+  const survivingRoot = {
+    ...message(50),
+    id: id(3000),
+    seq: '50',
+    authorId: id(11),
+    author: { kind: 'human' as const, name: 'Peer' },
+    replyCount: 1,
+    content: [{ type: 'text' as const, text: 'Surviving mobile topic' }],
+  };
+  const survivingReply = {
+    ...message(51),
+    id: id(3001),
+    seq: '51',
+    authorId: id(10),
+    author: { kind: 'human' as const, name: 'Me' },
+    threadRootId: survivingRoot.id,
+    content: [{ type: 'text' as const, text: 'My mobile reply' }],
+  };
+  const filler = Array.from({ length: 79 }, (_, i) => ({
+    ...message(200 + i),
+    id: id(4000 + i),
+    seq: String(200 + i),
+    authorId: id(11),
+  }));
+  const snapshotMessages = [...filler, ...deletedTombstones, survivingRoot].reverse();
+  const snap = {
+    ...snapshot(),
+    messages: snapshotMessages,
+    reads: [
+      { thread_key: 'main', read_seq: '300' },
+      ...deletedTombstones.map(m => ({ thread_key: m.id, read_seq: m.seq, following: true })),
+      ...nullRootIds.map((rid, i) => ({ thread_key: rid, read_seq: String(150 + i), following: true })),
+    ],
+  };
+  const request = vi.fn(async (route: string) => {
+    if (route === '/actors') return [{ id: id(10), kind: 'human', name: 'Me' }];
+    if (route.includes(`threadRootId=${survivingRoot.id}`)) return [survivingReply];
+    return [];
+  });
+  const client = createChatServerClient(request as never);
+  const previous = {
+    messages: [],
+    roots: Object.fromEntries(nullRootIds.map(rid => [rid, null])),
+    retryRoots: [],
+    pendingEdits: new Set<string>(),
+  };
+  const backfilled = await client.backfillThreads(id(1), snap, snapshotMessages, undefined, [], previous, '300');
+  expect(request).toHaveBeenCalledWith(expect.stringContaining(`threadRootId=${survivingRoot.id}`), 'GET', undefined, undefined, undefined);
+  for (const rid of nullRootIds) expect(backfilled.roots[rid]).toBeNull();
+  const view = chatGroupView({ snapshot: snap, messages: snapshotMessages, cachedMessages: backfilled.messages, threadRoots: backfilled.roots, before: null }, id(10));
+  expect(view.threads).toContainEqual(expect.objectContaining({
+    rootId: survivingRoot.id,
+    rootText: 'Surviving mobile topic',
+    participated: true,
+    lastReply: expect.objectContaining({ text: 'My mobile reply' }),
+  }));
+});
+
 it('stops reactors pagination immediately when the caller aborts the signal', async () => {
   const controller = new AbortController();
   const fullPage = Array.from({ length: 100 }, (_, i) => ({ actor_id: id(300 + i) }));

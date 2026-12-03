@@ -1572,20 +1572,38 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           if (read.read_seq) noteSeq(read.thread_key, read.read_seq);
         }
       }
-      const hydrateRootIds = [...rootIds].sort((a, b) => {
-        const mentionDiff = Number(mentionRoots.has(b)) - Number(mentionRoots.has(a));
-        if (mentionDiff) return mentionDiff;
-        const followDiff = Number(followedRoots.has(b)) - Number(followedRoots.has(a));
-        if (followDiff) return followDiff;
-        const prioDiff = Number(priorityRootIds.has(b)) - Number(priorityRootIds.has(a));
-        if (prioDiff !== 0) return prioDiff;
-        const diff = (latestSeqByRoot.get(b) ?? 0n) - (latestSeqByRoot.get(a) ?? 0n);
-        return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-      }).slice(0, THREAD_HYDRATE_MAX_THREADS);
+      const isKnownDeletedRoot = (id: string) => {
+        const local = byId.get(id);
+        if (local) return local.deleted === true;
+        const prev = previous?.roots[id];
+        return prev === null || prev?.deleted === true;
+      };
+      const orderedLiveRootIds = [...rootIds]
+        .filter(id => !isKnownDeletedRoot(id))
+        .sort((a, b) => {
+          const mentionDiff = Number(mentionRoots.has(b)) - Number(mentionRoots.has(a));
+          if (mentionDiff) return mentionDiff;
+          const followDiff = Number(followedRoots.has(b)) - Number(followedRoots.has(a));
+          if (followDiff) return followDiff;
+          const prioDiff = Number(priorityRootIds.has(b)) - Number(priorityRootIds.has(a));
+          if (prioDiff !== 0) return prioDiff;
+          const diff = (latestSeqByRoot.get(b) ?? 0n) - (latestSeqByRoot.get(a) ?? 0n);
+          return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+        });
       const retryRoots = new Set<string>();
-      const roots: Record<string, ChatMessage | null> = Object.fromEntries(hydrateRootIds
-        .filter(id => previous?.roots[id] === null && !byId.has(id)).map(id => [id, null]));
-      const missingRoots = hydrateRootIds.filter(id => !byId.has(id) && roots[id] !== null);
+      const roots: Record<string, ChatMessage | null> = {};
+      for (const id of rootIds) {
+        const local = byId.get(id);
+        if (local) {
+          if (local.deleted) roots[id] = local;
+          continue;
+        }
+        const prev = previous?.roots[id];
+        if (prev === null || prev?.deleted) roots[id] = prev;
+      }
+      const missingRoots = orderedLiveRootIds
+        .slice(0, THREAD_HYDRATE_MAX_THREADS)
+        .filter(id => !byId.has(id) && roots[id] !== null);
       if (missingRoots.length && !signal?.aborted) {
         for (const [id, result] of await lookup(room, missingRoots.map(chatId))) {
           if ('message' in result) { put(result.message); roots[id] = result.message; }
@@ -1599,13 +1617,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           replyCounts.set(m.threadRootId, (replyCounts.get(m.threadRootId) ?? 0) + 1);
         }
       }
-      const needReplies = hydrateRootIds.filter(id => {
-        if (roots[id] === null || retryRoots.has(id)) return false;
-        const root = byId.get(id);
-        if (root?.deleted) return false;
-        const expected = Math.min(root?.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE);
-        return (replyCounts.get(id) ?? 0) < expected;
-      });
+      const needReplies = orderedLiveRootIds
+        .filter(id => roots[id] !== null && byId.get(id)?.deleted !== true)
+        .slice(0, THREAD_HYDRATE_MAX_THREADS)
+        .filter(id => {
+          if (retryRoots.has(id)) return false;
+          const root = byId.get(id);
+          const expected = Math.min(root?.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE);
+          return (replyCounts.get(id) ?? 0) < expected;
+        });
       if (needReplies.length && !signal?.aborted && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
         let cursor = 0;
         const workers = Math.min(THREAD_HYDRATE_CONCURRENCY, needReplies.length);
