@@ -1,3 +1,4 @@
+import type { ViewInstance } from 'react-native';
 /**
  * HomeChromeDrawer —— 首页左上角系统菜单。
  *
@@ -10,7 +11,7 @@
  *   走透明 RN Modal(独立 Dialog 窗口),返回键由 onRequestClose 接管。
  * 新窗口里要自带 GestureHandlerRootView,左滑关闭才有效。动画遵循 reduce-motion。
  */
-import { Building2, LogOut, Monitor, Puzzle, Search, Settings, UsersRound } from 'lucide-react-native';
+import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -19,6 +20,7 @@ import {
   findNodeHandle,
   Image,
   Modal,
+  ScrollView,
   Platform,
   Pressable,
   StyleSheet,
@@ -61,8 +63,6 @@ import {
 
 import { PluginMenuUnreadDot } from '@/plugins/PluginMenuUnreadDot';
 import { confirmLogout } from './confirmLogout';
-import { HomeModeSwitch } from './HomeModeSwitch';
-import type { HomeMode } from './homeViewPreferenceStore';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
@@ -70,28 +70,32 @@ const DRAWER_MAX_WIDTH = 320;
 const DRAWER_WIDTH_RATIO = 0.82;
 
 export function HomeChromeDrawer({
+  accountAvatar,
+  footer,
   closeInstant = false,
   onClose,
   onClosed,
   onOpenSearch,
   onOpenAccounts,
+  onOpenAutomations,
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
   onLogout,
   hasRunningTasks = false,
   loggingOut = false,
-  mode = 'tasks',
-  onModeChange,
   open,
   user,
 }: {
+  accountAvatar?: React.ReactNode;
   /** 去设置时为 true:抽屉留在原地被设置页盖住,自己不播关闭动画。 */
   closeInstant?: boolean;
+  footer?: React.ReactNode;
   onClose(): void;
   onClosed?(): void;
   onOpenSearch(): void;
   onOpenAccounts(): void;
+  onOpenAutomations?(): void;
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
@@ -100,8 +104,6 @@ export function HomeChromeDrawer({
   /** 退出确认文案用:有运行中任务时额外说明任务会继续在电脑上运行。 */
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
-  mode?: HomeMode;
-  onModeChange?(mode: HomeMode): void;
   open: boolean;
   user: {
     avatar: string | null;
@@ -148,7 +150,7 @@ export function HomeChromeDrawer({
     onClosedRef.current?.();
   }, [mounted]);
 
-  const settingsButtonRef = useRef<View>(null);
+  const settingsButtonRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!open) return;
     const timer = setTimeout(() => {
@@ -280,8 +282,11 @@ export function HomeChromeDrawer({
 
   const overlay = (
     <View
-      accessibilityViewIsModal
-      pointerEvents="auto"
+      accessibilityViewIsModal={open}
+      accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+      // Keep the exit animation mounted without accepting a second menu/backdrop action.
+      pointerEvents={open ? 'auto' : 'none'}
       style={styles.overlay}
       testID="home.chromeDrawer"
     >
@@ -309,9 +314,9 @@ export function HomeChromeDrawer({
             paddingLeft: insets.left,
             paddingTop: insets.top + spacing.xl,
           }]}>
+            <ScrollView contentContainerStyle={{ flexGrow: 1 }} showsVerticalScrollIndicator={false}>
             <View style={styles.accountRow} testID="home.chromeDrawer.account">
-              {/* Default letter avatar; the organisation logo is only the small icon below. */}
-              <MobileUserAvatar name={accountName} />
+              {accountAvatar ?? <MobileUserAvatar imageUrl={user?.avatar} name={accountName} />}
               <View style={styles.accountTexts}>
                 <Text numberOfLines={1} style={styles.accountName}>{accountName}</Text>
                 {accountEmail && accountEmail !== accountName ? (
@@ -331,7 +336,6 @@ export function HomeChromeDrawer({
             </View>
 
             <View style={styles.divider} />
-            {onModeChange ? <HomeModeSwitch mode={mode} onModeChange={onModeChange} /> : null}
 
             <Pressable
               accessibilityLabel={t("devices.list.a11y.openSearch")}
@@ -350,9 +354,22 @@ export function HomeChromeDrawer({
               </Text>
             </Pressable>
 
+            {onOpenAutomations ? (
+              <Pressable
+                accessibilityLabel={t('automations.title')}
+                accessibilityRole="button"
+                onPress={onOpenAutomations}
+                style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]}
+                testID="home.chromeDrawer.automations"
+              >
+                <Timer color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                <Text numberOfLines={1} style={styles.menuLabel}>{t('automations.title')}</Text>
+              </Pressable>
+            ) : null}
+
             {onOpenPlugins ? <Pressable accessibilityRole="button" accessibilityLabel={t('plugins.title')}
               onPress={onOpenPlugins} style={({ pressed }) => [styles.menuRow, pressed && styles.pressed]} testID="home.chromeDrawer.plugins">
-              <Puzzle color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <Plug color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
               <Text numberOfLines={1} style={styles.menuLabel}>{t('plugins.title')}</Text>
               <PluginMenuUnreadDot active={open} />
             </Pressable> : null}
@@ -425,6 +442,8 @@ export function HomeChromeDrawer({
                 </>
               )}
             </Pressable>
+            {footer ? <View style={{ marginTop: 'auto', padding: spacing.lg }}>{footer}</View> : null}
+            </ScrollView>
           </View>
         </Animated.View>
       </GestureDetector>

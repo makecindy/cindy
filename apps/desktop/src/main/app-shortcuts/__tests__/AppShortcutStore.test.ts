@@ -47,6 +47,20 @@ afterEach(() => {
 });
 
 describe('AppShortcutStore', () => {
+  it('Host edits share native conflict checks, preserve hidden overrides and reject a stale form', async () => {
+    const store = makeStore('darwin');
+    fs.writeFileSync(filePath(), JSON.stringify({ version: 1, overrides: { 'save-file': null }, future: true }));
+    const before = store.inspectHost();
+    if (before.status !== 'ready') throw new Error('fixture');
+    await expect(store.commitHost({ 'toggle-sidebar': combo('KeyF', { meta: true }) }, ['toggle-sidebar'], { expectedRevision: before.revision })).rejects.toThrow('conflict');
+    const saved = await store.commitHost({ 'toggle-sidebar': combo('KeyJ', { meta: true }) }, ['toggle-sidebar'], { expectedRevision: before.revision });
+    expect(store.getEffectiveCombos('toggle-sidebar')[0]?.code).toBe('KeyJ');
+    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toMatchObject({ overrides: { 'save-file': null, 'toggle-sidebar': { code: 'KeyJ' } }, future: true });
+    await expect(store.commitHost({}, ['toggle-sidebar'], { expectedRevision: before.revision })).rejects.toThrow();
+    await store.commitHost({}, ['toggle-sidebar'], { expectedRevision: saved.revision });
+    expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({ version: 1, overrides: { 'save-file': null }, future: true });
+  });
+
   it('returns registry defaults when no overrides exist', () => {
     const store = makeStore('darwin');
     expect(store.getEffectiveCombos('toggle-sidebar')).toEqual([
@@ -112,6 +126,27 @@ describe('AppShortcutStore', () => {
     // (IntlYen 无 accelerator 映射且不与任何默认组合撞键)
     const winStore = makeStore('win32');
     expect(winStore.setOverride('new-maker', combo('IntlYen', { ctrl: true }))).toBeNull();
+  });
+
+  it('guards the system-wide screenshot shortcut', () => {
+    const store = makeStore('win32');
+    // 全局键在所有应用里截走按键: 占用 Ctrl+C 会让别的应用无法复制
+    expect(store.setOverride('region-screenshot', combo('KeyC', { ctrl: true }))).toBe(
+      'global-unusable',
+    );
+    // globalShortcut 只认 accelerator: NumpadAdd 表达不了, 绑定后永远不会触发
+    expect(
+      store.setOverride('region-screenshot', combo('NumpadAdd', { ctrl: true, alt: true })),
+    ).toBe('global-unusable');
+    expect(store.setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true }))).toBeNull();
+    // Cindy 在前台时全局键同样先截走按键, 浏览器域的应用内快捷键也不能与它同键
+    expect(
+      store.setOverride('browser-focus-url', combo('KeyA', { ctrl: true, alt: true })),
+    ).toBe('conflict');
+    // 暂不支持 Linux
+    expect(
+      makeStore('linux').setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
+    ).toBe('platform-unavailable');
   });
 
   it('setOverride(null) deletes the binding: effective combos become empty', () => {
@@ -250,5 +285,35 @@ describe('AppShortcutStore', () => {
     expect(winStore.getEffectiveCombos('toggle-sidebar')[0]).toEqual(
       expect.objectContaining({ code: 'KeyB', ctrl: true, meta: false }),
     );
+  });
+
+  it('exports and merges portable shortcuts while keeping local overrides and dropping invalid or conflicting combos', async () => {
+    const onChanged = vi.fn();
+    const source = new AppShortcutStore({ getFilePath: () => path.join(dir, 'source.json'), platform: 'darwin' });
+    const target = new AppShortcutStore({ getFilePath: () => path.join(dir, 'target.json'), platform: 'darwin', onChanged });
+    expect(source.setOverride('toggle-sidebar', combo('KeyJ', { meta: true }))).toBeNull();
+    expect(source.setOverride('open-terminal', combo('KeyU', { meta: true }))).toBeNull();
+    expect(target.setOverride('toggle-sidebar', combo('KeyK', { meta: true, shift: true }))).toBeNull();
+    onChanged.mockClear();
+
+    const exported = source.portableSettings().readCustomized();
+    expect(exported).toEqual({
+      'toggle-sidebar': combo('KeyJ', { meta: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+
+    const written = await target.portableSettings().applyPatch(() => ({
+      ...exported,
+      // Conflicts with target's existing toggle-sidebar binding (Cmd+Shift+K)
+      'save-file': combo('KeyK', { meta: true, shift: true }),
+      // Invalid key
+      'unknown-shortcut': combo('KeyP', { meta: true }),
+    }));
+    expect(written).toBe(true);
+    expect(target.getOverrides()).toEqual({
+      'toggle-sidebar': combo('KeyK', { meta: true, shift: true }),
+      'open-terminal': combo('KeyU', { meta: true }),
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 });

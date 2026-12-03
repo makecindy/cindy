@@ -1,3 +1,4 @@
+import { companionChatTarget } from '@/features/bots/companionChatTarget';
 import { matchPath } from 'react-router-dom';
 
 const NON_SESSION_CC_AGENT_SEGMENTS = new Set([
@@ -22,9 +23,11 @@ export function resolveAgentIslandVisibleSessionIdFromPath(
 
 export function isAgentIslandVisibleSessionOwnedByBotRoute(pathname: string): boolean {
   const sessionMatch = matchPath('/bots/:botId/session/:sessionId', pathname) ??
-    matchPath('/bots/:botId/history/:sessionId', pathname);
+    matchPath('/bots/:botId/history/:sessionId', pathname) ??
+    matchPath('/bots/remote/:deviceId/:botId/session/:sessionId', pathname) ??
+    matchPath('/bots/remote/:deviceId/:botId', pathname);
   // The matching view must validate ownership before reporting a visible session.
-  return Boolean(sessionMatch?.params.sessionId);
+  return Boolean(sessionMatch);
 }
 
 export function resolveAgentIslandVisibleSessionsFromPath(
@@ -32,28 +35,16 @@ export function resolveAgentIslandVisibleSessionsFromPath(
   splitSessionIds: readonly string[],
 ): string | string[] | null {
   const sessionId = resolveAgentIslandVisibleSessionIdFromPath(pathname);
-  // SplitGroup stays in the store after leaving cc-agent, but is no longer mounted.
+  // Companion routes now keep the same split tree mounted. This list already
+  // excludes companion paths, so report even a single ordinary task beside one.
+  if (companionChatTarget(pathname) && splitSessionIds.length > 0) {
+    return [...new Set(splitSessionIds)];
+  }
+  // Other feature pages retain the saved tree without showing it.
   if (sessionId && splitSessionIds.length >= 2) {
     return [...new Set([sessionId, ...splitSessionIds])];
   }
   return sessionId;
-}
-
-/**
- * 通知/deep link 的目标路由还没渲染时，直接从完整 route target 解析首个可见
- * session payload。Orca worker query 表示 Lead 与 Worker 会同时可见。
- */
-export function resolveAgentIslandVisibleSessionFromRouteTarget(
-  target: string,
-): string | string[] | null {
-  const url = new URL(target, 'https://xdt-maker.invalid');
-  const leadSessionId = resolveAgentIslandVisibleSessionIdFromPath(url.pathname);
-  if (!leadSessionId) return null;
-  const workerSessionId = url.searchParams.get('worker')?.trim();
-  if (!workerSessionId || workerSessionId === 'new' || workerSessionId === leadSessionId) {
-    return leadSessionId;
-  }
-  return [leadSessionId, workerSessionId];
 }
 
 export function resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail({

@@ -1,14 +1,23 @@
 /**
- * Regression coverage for Plugin detail sections, shared Switch wiring and interaction behavior.
+ * Regression coverage for Plugin detail sections, optional Host task settings and interaction behavior.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  * @vitest-environment jsdom
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import path from 'node:path';
 import type { InstalledGhost } from '../../../../shared/ghost';
+import type { PreparedPluginContribution } from '../../../../shared/pluginContributions';
+import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+
+// This section fixture has no auth/device-link host. Source discovery has dedicated hook coverage.
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({ leadAgentDeviceId: null, devices: undefined }),
+}));
 
 vi.mock('@/hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
@@ -31,7 +40,7 @@ vi.mock('@/hooks/useConnectedSource', () => ({
 
 vi.mock('@/lib/toast', () => ({ toast: toastMocks }));
 vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
-  GhostSettingsWebview: ({ account, reloadKey }: any) => (
+  GhostSettingsWebview: ({ account, reloadKey }: { account?: ReactNode; reloadKey?: number }) => (
     <>
       {account}
       <div key={reloadKey} data-testid="ghost-settings-webview" />
@@ -39,7 +48,26 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 
-vi.mock('react-i18next', () => ({
+// The shared-quota rail observes auth; this component fixture has no auth host.
+const ownerGeneration = vi.hoisted(() => ({ value: 1 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => null,
+  useOptionalAuthDeviceId: () => null,
+  useOptionalDataOwnerGeneration: () => ownerGeneration.value,
+}));
+
+// 本文件只测详情页其它区块;介绍区带着完整 Markdown 渲染器(会初始化真实 i18n),另有专门测试。
+vi.mock('../PluginReadmeSection', () => ({
+  PluginReadmeSection: () => null,
+  usePluginReadme: () => ({ readme: null, pending: false }),
+}));
+
+vi.mock('react-i18next', async () => {
+  const { createInstance } = await import('i18next');
+  const { default: common } = await import('../../../i18n/locales/en/common.json');
+  const localized = createInstance();
+  await localized.init({ lng: 'en', interpolation: { escapeValue: false }, resources: { en: { translation: common } } });
+  return ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
       const labels: Record<string, string> = {
@@ -54,13 +82,13 @@ vi.mock('react-i18next', () => ({
         'settings.ghosts.detail.closeDialog': 'Close dialog',
         'settings.ghosts.perm.networkHost': `Access ${String(options?.host ?? '')}`,
         'settings.ghosts.perm.networkHostDetail': 'Can access this declared domain.',
+        'settings.ghosts.perm.uiPageAccess': `Pages ${String(options?.pages ?? '')}, tools ${String(options?.tools ?? '')}`,
         'settings.ghosts.perm.cindyTextOneshotModelDetail': `Takes effect when the model (${String(options?.model ?? '')}) is available in the catalog.`,
         'settings.ghosts.perm.command': `Command ${String(options?.command ?? '')}`,
         'settings.ghosts.perm.tool': `Tool ${String(options?.name ?? '')}`,
         'settings.ghosts.perm.cindyImageGenerate': 'Generate images',
         'settings.ghosts.perm.cindyTextOneshot': 'Quick Q&A',
         'settings.ghosts.detail.infoTitle': 'Details',
-        'settings.ghosts.detail.byAuthor': `By ${String(options?.author ?? '')}`,
         'settings.ghosts.detail.infoVersion': 'Version',
         'settings.ghosts.detail.infoAuthor': 'Author',
         'settings.ghosts.detail.infoId': 'Identifier',
@@ -74,30 +102,35 @@ vi.mock('react-i18next', () => ({
         'settings.ghosts.detail.openLocation': 'Open Install Location',
         'settings.ghosts.detail.expandInfoValue': `Show full ${String(options?.label ?? '')}`,
         'settings.ghosts.detail.collapseInfoValue': `Collapse ${String(options?.label ?? '')}`,
-        'settings.ghosts.detail.panelNotDocked': 'Not docked',
-        'settings.ghosts.detail.cindyPrefs.noModels': 'No models available',
+        'settings.ghosts.detail.panelDismissed': 'Not docked',
         'settings.providers.openai.title': 'OpenAI',
         'settings.providers.xd.title': 'Cindy AI',
         'settings.defaults.restore': 'Restore default',
         'settings.ghosts.detail.oauthScopeStale':
           'This authorization does not include newly added permissions. Reconnect to enable them.',
       };
-      return labels[key] ?? key;
+      return key.startsWith('settings.ghosts.perm.hostUi.') || key === 'settings.ghosts.detail.toolCount' ||
+        key.startsWith('settings.ghosts.detail.infoPackageSize') ? localized.t(key, options) :
+        labels[key] ?? (options?.value !== undefined ? `${options.value} ${key}` : key);
     },
+    i18n: { language: 'en' },
   }),
-}));
+  });
+});
 
 import type { GhostPermissionItem } from '../../../../shared/ghost';
-import { CindyCapabilityPrefs } from '@/cindy-brain/CindyCapabilityPrefs';
 import {
   DetailsSection,
   GhostPluginDetailView,
-  GhostPluginMetadata,
   PermissionSummary,
   ToolDescriptionChip,
   ToolsSection,
 } from '../GhostPluginDetailView';
-import type { GhostPluginDetail } from '../lib/ghostPluginViewModel';
+import { PluginDetailHero } from '../PluginDetailHero';
+import { toGhostPluginDetail, type GhostPluginDetail } from '../lib/ghostPluginViewModel';
+import { PLUGIN_MANAGEMENT_FRAME_CLASS } from '../PluginManagementLayout';
+import { RemotePluginReadOnlyDetail } from '../RemotePluginReadOnlyDetail';
+import { GhostAccountReuseSection } from '../GhostAccountReuseSection';
 
 const permissions: GhostPermissionItem[] = [
   {
@@ -136,6 +169,7 @@ const permissions: GhostPermissionItem[] = [
 
 const detail: GhostPluginDetail = {
   id: 'builtin.example',
+  ghostId: 'builtin.example',
   name: 'Example',
   description: 'Example plugin',
   version: '1.2.3',
@@ -151,8 +185,8 @@ const detail: GhostPluginDetail = {
   permissions: [],
   tools: [],
   hasSettingsUi: false,
-  cindyCapabilities: [],
   hasTaskPreferences: false,
+  hasPluginTasks: false,
   panelMinWidth: 320,
   installDir: '/tmp/cindy-brain/builtin.example',
   trust: {
@@ -173,6 +207,347 @@ beforeEach(() => {
   });
 });
 
+// Unit / round2 §4.2. Real detail markup with controlled viewport/record heights
+// distinguishes successive layout passes and catches remeasurement after opening.
+describe('detail content defaults', () => {
+  const summary = 'Full description for the plugin with useful context.';
+  const update = { version: '1.2.3', publishedAt: '2026-11-25T12:00:00Z', releaseNotes: 'Release notes' };
+  const local = { ...detail, description: summary, origin: 'local' as const };
+  const props = {
+    ghost: null, detail: local, panelStatus: null, toggleDisabled: false,
+    onBack: vi.fn(), onToggle: vi.fn(), onUse: vi.fn(), onUpdate: vi.fn(), onUpdateFromFile: vi.fn(), onUninstall: vi.fn(),
+  };
+  const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
+    .getByText(name).closest('details')!;
+
+  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
+    Object.assign(window.electronAPI, { ghosts: { libraryOverview } });
+    const ghost: InstalledGhost = {
+      dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
+      manifest: { id: local.id, schemaVersion: 3, name: local.name, version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
+    };
+    const view = (remote: boolean) => (
+      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
+    );
+    const { rerender } = render(view(false));
+    const storage = recordRow('settings.ghosts.library.title');
+    expect(storage.open).toBe(false);
+    expect(libraryOverview).not.toHaveBeenCalled();
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(await within(storage).findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
+    expect(libraryOverview).toHaveBeenCalledExactlyOnceWith(local.id);
+    // Unit / DESIGN.md §14.6: opening storage exposes a keyboard-discoverable refresh action.
+    const refresh = within(storage).getByRole('button', { name: 'settings.ghosts.library.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.library.refresh');
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(storage.open).toBe(false);
+    rerender(view(true));
+    expect(screen.queryByText('settings.ghosts.library.title')).toBeNull();
+  });
+
+  function geometry(height: number, bottom: (article: HTMLElement) => number, lines = 4) {
+    const viewport = { height };
+    const getStyle = window.getComputedStyle;
+    const getRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.tagName === 'MAIN' ? viewport.height : 0;
+    });
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = getStyle(element, pseudo);
+      if (element.textContent === summary) style.lineHeight = '20px';
+      return style;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-plugin-detail-end')) return DOMRect.fromRect({ height: bottom(this.closest('article')!) });
+      if (this.textContent === summary) return DOMRect.fromRect({ width: 400, height: lines * 20 });
+      return getRect.call(this);
+    });
+    return viewport;
+  }
+
+  it.each([0, 800])('weighs no automatic expansion in a %i-pixel viewport without free space', height => {
+    const measure = vi.fn(() => 820);
+    geometry(height, measure);
+    const { container } = render(<GhostPluginDetailView {...props} releaseUpdates={[update]} />);
+    expect(recordRow('Permissions').open).toBe(false);
+    expect(recordRow('Details').open).toBe(false);
+    expect(screen.getByText(summary).classList.contains('line-clamp-2')).toBe(true);
+    expect(screen.getByText(update.releaseNotes).classList.contains('line-clamp-4')).toBe(true);
+    expect(measure).toHaveBeenCalledTimes(height ? 1 : 0);
+    expect([...container.querySelectorAll('header dl dt')].map(label => label.textContent)).toEqual([
+      'Version', 'Permissions', 'mcpApps.sourceLabel',
+    ]);
+  });
+
+  it('leaves a three-line compact description in full', () => {
+    geometry(800, () => 800, 3);
+    render(<GhostPluginDetailView {...props} />);
+    expect(screen.getByText(summary).classList.contains('line-clamp-2')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.descriptionExpand' })).toBeNull();
+  });
+
+  it.each([[670, 2], [510, 3]])('measures each visible step from %i pixels and stops after %i passes', (initial, passes) => {
+    const measure = vi.fn((article: HTMLElement) => {
+      const description = article.querySelector('header p.line-clamp-6');
+      const notes = article.querySelector('p[class~="line-clamp-[10]"]');
+      return initial + (description ? 50 : 0) + (notes ? 170 : 0);
+    });
+    geometry(800, measure, 8);
+    render(<GhostPluginDetailView {...props} releaseUpdates={[update]} />);
+    expect(measure).toHaveBeenCalledTimes(passes);
+    expect(screen.getByText(summary).classList.contains('line-clamp-6')).toBe(true);
+    expect(screen.getByText(update.releaseNotes).classList.contains(passes === 3 ? 'line-clamp-[10]' : 'line-clamp-4')).toBe(true);
+    expect(recordRow('Details').open).toBe(false);
+    const collapse = within(screen.getByText(summary).closest('header')!)
+      .getByRole('button', { name: 'settings.ghosts.detail.descriptionCollapse' });
+    fireEvent.click(collapse);
+    expect(screen.getByText(summary).classList.contains('line-clamp-2')).toBe(true);
+  });
+
+  it('skips missing blocks and retains the fitted layout, late data limits and user choices', () => {
+    const measure = vi.fn(() => 430);
+    const viewport = geometry(800, measure);
+    const permissionsInput = Array.from({ length: 22 }, (_, index): GhostPermissionItem => ({
+      key: `requested-${index}`, kind: 'code', labelKey: 'code',
+    }));
+    const tools = Array.from({ length: 60 }, (_, index) => ({ name: `tool_${index}`, description: 'Tool description' }));
+    const model = { ...local, permissions: permissionsInput, tools };
+    const { rerender } = render(<GhostPluginDetailView {...props} detail={model} />);
+    const permissions = recordRow('Permissions');
+    const facts = recordRow('Details');
+    expect(measure).toHaveBeenCalledTimes(4); // compact, description, permissions, facts
+    expect(permissions.open).toBe(true);
+    expect(facts.open).toBe(true);
+    expect(within(permissions).getAllByRole('listitem')).toHaveLength(3);
+    expect(within(facts).getAllByRole('listitem')).toHaveLength(6);
+    fireEvent.click(within(facts).getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' }));
+    expect(within(facts).getAllByRole('listitem')).toHaveLength(60);
+    fireEvent.click(within(facts).getByRole('button', { name: 'settings.ghosts.detail.descriptionCollapse' }));
+    expect(within(facts).getAllByRole('listitem')).toHaveLength(6);
+    fireEvent.click(permissions.querySelector('summary')!);
+    expect(permissions.open).toBe(false);
+    viewport.height = 450;
+    fireEvent(window, new Event('resize'));
+    rerender(<GhostPluginDetailView {...props} detail={model} releaseUpdates={[update]} publishingSection={<p>Publication status</p>} />);
+    expect(measure).toHaveBeenCalledTimes(4);
+    expect(screen.getByText(update.releaseNotes).classList.contains('line-clamp-4')).toBe(true);
+    expect(facts.open).toBe(true);
+    expect(permissions.open).toBe(false);
+    fireEvent.click(permissions.querySelector('summary')!);
+    expect(within(permissions).getAllByRole('listitem')).toHaveLength(5);
+    fireEvent.click(within(permissions).getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' }));
+    expect(within(permissions).getAllByRole('listitem')).toHaveLength(22);
+  });
+
+  it.each([false, true])('shares more plugins with a local installed detail only (remote=%s)', async remote => {
+    const item: PluginMarketItem = {
+      pluginId: 'example-more', ghostId: 'example-more', name: 'Nearby plugin', description: null, author: null,
+      scope: 'public', publisherKind: 'personal', organizationId: null, defaultInstall: false,
+      releaseId: 'release-more', version: '1.0', publishedAt: update.publishedAt,
+      icon: null, installState: 'not-installed', enabled: null, sourceType: 'server', sourceMarketName: null,
+    };
+    const loadPage = vi.fn(async () => ({
+      items: [item], nextCursor: null, counts: null, unavailableReason: null,
+      customSourceNames: [], unavailableCustomSourceNames: [],
+    }));
+    render(<GhostPluginDetailView {...props} remote={remote}
+      relatedCatalog={{ cache: {}, ownerKey: 'owner', catalogKey: 'en', local: true, loadPage }} onOpenRelated={vi.fn()} />);
+    if (remote) {
+      expect(screen.queryByRole('region', { name: 'settings.ghosts.detail.morePlugins' })).toBeNull();
+      expect(loadPage).not.toHaveBeenCalled();
+    } else {
+      expect(await screen.findByRole('button', { name: item.name })).toBeTruthy();
+      expect(loadPage).toHaveBeenCalledOnce();
+    }
+  });
+});
+
+// Tier 1: the real Host account controls must submit an exact chosen reference,
+// revoke only the consuming account, and discard another owner's late reply.
+// #10130: an ordinary credential declaration must not add an empty section to
+// an existing plugin. Prior cases only exercised controls with usable sources.
+it.each(['empty', 'available', 'in-use'] as const)('shows account reuse controls only for %s groups', async state => {
+  const source = { instanceKey: 'source', secretKey: 'google', accountId: 'original',
+    pluginName: 'Source', label: 'Saved account', scopes: ['read'] };
+  const reusableAccounts = vi.fn(async () => [
+    { key: 'unused', label: 'Unused credential', options: [], accounts: [] },
+    { key: 'google', label: 'Google', options: state === 'available' ? [source] : [],
+      accounts: state === 'in-use' ? [{ id: 'reference', label: 'Used account', status: 'connected' as const }] : [] },
+  ]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
+  const { container } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled={state !== 'in-use'} />);
+  await act(async () => {});
+  expect(reusableAccounts).toHaveBeenCalledOnce();
+  expect(screen.queryByText('Unused credential')).toBeNull();
+  if (state === 'empty') {
+    expect(container.childElementCount).toBe(0);
+  } else {
+    expect(screen.getByText('settings.ghosts.detail.reuseAccountTitle')).toBeTruthy();
+    if (state === 'available') expect(screen.getByRole('combobox')).toBeTruthy();
+    else expect((screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' }) as HTMLButtonElement).disabled).toBe(false);
+  }
+});
+
+// #10130 / 4560156890: backend revocation must project through the existing
+// Refresh action, without inventing another UI state or reconnecting a source.
+it.each(['archived', 'removed', 'replacement'] as const)('refreshes revoked source reuse as %s', async state => {
+  const source = { kind: 'secret' as const, instanceKey: 'source', secretKey: 'token', accountId: 'saved',
+    pluginName: 'Source', label: 'PAT', scopes: [] };
+  let groups = [{ key: 'token', label: 'PAT', options: [source],
+    accounts: [{ id: 'saved', label: 'PAT', status: 'connected' as 'connected' | 'expired' }] }];
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts: vi.fn(async () => groups), reuseAccount: vi.fn() } });
+  const view = render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  expect(await screen.findByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' })).toBeTruthy();
+  groups = [{ key: 'token', label: 'PAT', options: state === 'replacement' ? [source] : [],
+    accounts: state === 'archived' ? [{ id: 'saved', label: 'PAT', status: 'expired' }] : [] }];
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountRefresh' }));
+  await waitFor(() => {
+    if (state === 'removed') expect(view.container.childElementCount).toBe(0);
+    else if (state === 'archived') {
+      expect(screen.getByText('settings.ghosts.detail.reuseAccountUnavailable')).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' }) as HTMLButtonElement).disabled).toBe(false);
+    } else {
+      expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' })).toBeNull();
+      expect((screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountUse' }) as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+});
+
+// A failed catalogue read is not a successful empty result: preserve the
+// existing error and refresh path, then hide only after an empty read succeeds.
+it('keeps the account catalogue error and refresh until a successful empty read', async () => {
+  const reusableAccounts = vi.fn().mockRejectedValueOnce(new Error('PRECONDITION_FAILED')).mockResolvedValue([]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
+  const { container } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  expect(await screen.findByText('settings.ghosts.detail.reuseAccountLoadFailed')).toBeTruthy();
+  const refresh = screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountRefresh' }) as HTMLButtonElement;
+  expect(refresh.disabled).toBe(false);
+  fireEvent.click(refresh);
+  await waitFor(() => expect(container.childElementCount).toBe(0));
+  expect(reusableAccounts).toHaveBeenCalledTimes(2);
+});
+
+// #10130 / 5c89: initial-state cases miss an enabled flip after empty hiding.
+// Unit tier: use the real section to expose newly available choices and discard
+// a disabled catalogue reply, while retaining the existing Stop action.
+it.each(['empty', 'pending'] as const)('reloads the account catalogue when enabling from %s', async initial => {
+  let finish!: (value: unknown) => void;
+  const reusableAccounts = vi.fn().mockImplementationOnce(() => initial === 'empty' ? Promise.resolve([])
+    : new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([{ key: 'google', label: 'Google', accounts: [], options: [
+      { instanceKey: 'source', secretKey: 'google', accountId: 'original', pluginName: 'Source', scopes: ['read'] },
+    ] }]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
+  const { container, rerender } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled={false} />);
+  await act(async () => {});
+  expect(container.childElementCount).toBe(0);
+  rerender(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  await act(async () => {});
+  expect(reusableAccounts).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('combobox')).toBeTruthy();
+  if (initial === 'pending') {
+    await act(async () => { finish([]); });
+    expect(screen.getByRole('combobox')).toBeTruthy();
+  }
+});
+
+// #10130 / 4577503125: updating an enabled plugin can change its compatible
+// sources without changing id, enabled or the presence of credential declarations.
+// Unit tier: exercise the actual detail parent and existing unmount cleanup.
+it.each(['empty', 'pending'] as const)('reloads a hidden account catalogue after an install revision changes from %s', async initial => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  let finish!: (value: unknown) => void;
+  const reusableAccounts = vi.fn().mockImplementationOnce(() => initial === 'empty' ? Promise.resolve([])
+    : new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([{ key: 'token', label: 'PAT', accounts: [], options: [
+      { kind: 'secret', instanceKey: 'source', secretKey: 'token', accountId: 'saved', pluginName: 'Source', scopes: [] },
+    ] }]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
+  const detailAt = (revision: string) => <GhostPluginDetailView
+    ghost={{ manifest: { schemaVersion: 2, id: detail.id, name: detail.name, version: detail.version,
+      kind: 'chip', entry: 'main.js', network: { hosts: ['api.example.test'], secrets: [
+        { key: 'token', label: 'PAT', inject: { header: 'Authorization', format: 'Bearer {value}' } },
+      ] } },
+      dir: detail.installDir!, enabled: true, approval: { state: 'approved', revision } }}
+    detail={detail} panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()}
+    onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+  const { rerender } = render(detailAt('first-install'));
+  await act(async () => {});
+  expect(screen.queryByText('settings.ghosts.detail.reuseAccountTitle')).toBeNull();
+  rerender(detailAt('updated-install'));
+  await act(async () => {});
+  expect(reusableAccounts).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('combobox')).toBeTruthy();
+  if (initial === 'pending') {
+    await act(async () => { finish([]); });
+    expect(screen.getByRole('combobox')).toBeTruthy();
+  }
+});
+
+it('keeps Stop using functional after disabling with an existing reference', async () => {
+  let connected = true;
+  const reusableAccounts = vi.fn(async () => [{ key: 'google', label: 'Google', options: [],
+    accounts: connected ? [{ id: 'reference', label: 'Used account', status: 'connected' as const }] : [] }]);
+  const reuseAccount = vi.fn(async () => { connected = false; return { ok: true }; });
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount } });
+  const { rerender } = render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  await act(async () => {});
+  rerender(<GhostAccountReuseSection ghostId="consumer" declared enabled={false} />);
+  await act(async () => {});
+  const stop = screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' }) as HTMLButtonElement;
+  expect(stop.disabled).toBe(false);
+  await act(async () => { fireEvent.click(stop); });
+  expect(reuseAccount).toHaveBeenCalledWith('consumer', { kind: 'disconnect', secretKey: 'google', accountId: 'reference' });
+  expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' })).toBeNull();
+});
+
+it.each([undefined, 'secret', 'connection'] as const)('selects an existing Host account or %s credential and stops only its consumer reference', async (kind) => {
+  const scroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  try {
+  const source = { ...(kind ? { kind } : {}), instanceKey: 'source', secretKey: 'google', accountId: 'original', pluginName: 'Source', label: 'account@example.test', scopes: ['read'] };
+  let connected = false;
+  const reusableAccounts = vi.fn(async () => [{ key: 'google', label: 'Google', options: [source],
+    accounts: connected ? [{ id: 'consumer-reference', label: 'account@example.test', status: 'connected' as const }] : [] }]);
+  const reuseAccount = vi.fn(async (_id: string, request: { kind: string }) => { connected = request.kind === 'connect'; return { ok: true }; });
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount } });
+  render(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  fireEvent.click(await screen.findByRole('combobox'));
+  fireEvent.click(await screen.findByRole('option', { name: 'Source · account@example.test' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountUse' }));
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' });
+  expect(reuseAccount).toHaveBeenCalledWith('consumer', { kind: 'connect', secretKey: 'google', source: { ...(kind ? { kind } : {}), instanceKey: 'source', secretKey: 'google', accountId: 'original' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.reuseAccountStop' })).toBeNull());
+  expect(reuseAccount).toHaveBeenLastCalledWith('consumer', { kind: 'disconnect', secretKey: 'google', accountId: 'consumer-reference' });
+  } finally {
+    if (scroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  }
+});
+
+it('discards a late account catalogue after switching data owners', async () => {
+  let finish!: (value: unknown) => void;
+  const reusableAccounts = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([{ key: 'new', label: 'Current owner credential', options: [],
+      accounts: [{ id: 'new-reference', label: 'Current owner account', status: 'connected' }] }]);
+  Object.assign(window.electronAPI, { ghosts: { reusableAccounts, reuseAccount: vi.fn() } });
+  const view = <GhostAccountReuseSection ghostId="consumer" declared enabled />;
+  const { rerender } = render(view);
+  await waitFor(() => expect(reusableAccounts).toHaveBeenCalledOnce());
+  ownerGeneration.value += 1;
+  rerender(<GhostAccountReuseSection ghostId="consumer" declared enabled />);
+  await waitFor(() => expect(reusableAccounts).toHaveBeenCalledTimes(2));
+  await act(async () => { finish([{ key: 'old', label: 'Old owner credential', options: [],
+    accounts: [{ id: 'old-reference', label: 'Old owner account', status: 'connected' }] }]); });
+  expect(screen.queryByText('Old owner account')).toBeNull();
+  expect(await screen.findByText('Current owner account')).toBeTruthy();
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -182,6 +557,250 @@ afterEach(() => {
 });
 
 describe('Ghost plugin detail sections', () => {
+  // Unit: the installed Host declarations previously added a supplementary
+  // consent button. Only the pre-existing legacy page confirmation may remain.
+  it.each([true, undefined] as const)('keeps Host UI out of the legacy page confirmation (%s)', uiCapabilityApproved => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved,
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'board', name: 'Board',
+        version: '1', kind: 'chip', entry: 'main.js', tools: [], mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board' }], capabilities: ['draft'] },
+        } } };
+    render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.installConsent.updateNeedsConsent' }) !== null).toBe(uiCapabilityApproved !== true);
+  });
+
+  // Unit: the real permission summary previously interpolated raw Host subjects.
+  it('renders readable host capability details in the plugin permission summary', () => {
+    const view = render(<PermissionSummary items={[{ key: 'ui:host:capability:draft', kind: 'panel',
+      labelKey: 'uiHost', detailKey: 'uiHostAccess', detailArgs: { subject: 'capability:draft', access: 'draft' } }]} />);
+    fireEvent.click(screen.getByText('Permissions').closest('summary')!);
+    expect(screen.getByText('Read and edit the message draft')).toBeTruthy();
+    expect(view.container.textContent).not.toContain('capability:draft');
+  });
+
+  it.each([false, true])('keeps MCP Apps in permissions and hides app-only tools (chat card=%s)', chatCard => {
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'board', name: 'Board',
+        version: '1', kind: 'chip', entry: 'main.js', tools: [
+          { name: 'read_prompt', description: 'Read a saved prompt' },
+          { name: 'open_board', description: 'Open a board' },
+        ], mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {
+            read_prompt: { visibility: ['app'] },
+            ...(chatCard ? { open_board: { resourceUri: 'ui://board' } } : {}),
+          } },
+          host: {
+            views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'task' }],
+            contributions: [{ id: 'append', title: 'Add a prompt', position: 'composer.header', view: 'board', composerAction: 'inline' }],
+            capabilities: ['draft'],
+          },
+        } } };
+    render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.perm.mcpUi' })).toBeNull();
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    const record = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }));
+    fireEvent.click(record.getByText('Permissions').closest('summary')!);
+    expect(Boolean(screen.queryByText('settings.ghosts.perm.mcpUi'))).toBe(chatCard);
+    const permission = screen.getByText('Read and edit the message draft').closest('li')!;
+    const technicalDetails = within(permission).getByText(/Pages ui:\/\/board, tools .*read_prompt/).closest('details')!;
+    expect(technicalDetails.open).toBe(false);
+    fireEvent.click(within(technicalDetails).getByText('Details'));
+    expect(technicalDetails.open).toBe(true);
+    expect(screen.queryByText('read_prompt')).toBeNull();
+    expect(screen.getByText('open_board')).toBeTruthy();
+  });
+  // Unit / round-4: installed detail no longer exposes personal call history.
+  // Extend the remote-only regression to local detail; retain shared header metrics.
+  it.each([false, true])('shows shared counts without personal usage for an installation (remote=%s)', remote => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const usageSummary = vi.fn();
+    Object.assign(window.electronAPI, { ghosts: { usageSummary } });
+    render(
+      <GhostPluginDetailView
+        remote={remote}
+        ghost={{ manifest: { id: detail.ghostId }, enabled: true } as InstalledGhost}
+        detail={detail}
+        marketItem={
+          {
+            sourceType: 'server',
+            scope: 'organization',
+            downloadStatistics: { requestCount: '1284' },
+          } as import('../../../../shared/pluginMarket').PluginMarketItem
+        }
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={vi.fn()}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+    expect(screen.getByRole('group', { name: '1,284 settings.ghosts.usage.downloadsValue' })).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.usage.title')).toBeNull();
+    expect(usageSummary).not.toHaveBeenCalled();
+  });
+
+  it('keeps unknown older-Host details honest and renders no local configuration or file actions', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const { container } = render(<RemotePluginReadOnlyDetail
+      detail={{ id: '_ns__team__notes', name: 'Team notes', description: 'Installed on A' }}
+      notice={<p>Read only on A</p>} loading={false} failed={false} online
+      onBack={vi.fn()} onRetry={vi.fn()}
+    />);
+    expect(screen.getByRole('heading', { name: 'Team notes' })).toBeTruthy();
+    expect(screen.getByText('_ns__team__notes')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.remote.detailUnavailable')).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.detail.configurationTitle')).toBeNull();
+    expect(screen.queryByLabelText('Open Install Location')).toBeNull();
+    expect(container.textContent).not.toMatch(/undefined|unverified|已停用|Disabled/);
+  });
+  it('renders Host permission descriptions in the read-only permission row and disables retry offline', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    render(<RemotePluginReadOnlyDetail
+      detail={{ id: 'notes', name: 'Notes', description: '', permissions: [{ title: 'Read service', description: 'Only the declared service' }] }}
+      notice={<p>Offline</p>} loading={false} failed online={false}
+      onBack={vi.fn()} onRetry={vi.fn()}
+    />);
+    expect((screen.getByRole('button', { name: 'settings.ghosts.remote.refreshDetail' }) as HTMLButtonElement).disabled).toBe(true);
+    const row = screen.getByText('Permissions').closest('details')!;
+    expect(row.open).toBe(false);
+    fireEvent.click(row.querySelector('summary')!);
+    expect(row.open).toBe(true);
+    expect(within(row).getByText('Only the declared service')).toBeTruthy();
+  });
+  it('shows installed notes immediately with tools inside the collapsed details row', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    render(<GhostPluginDetailView ghost={null} detail={{ ...detail, releaseNotes: 'Only version changes', tools: [{ name: 'example', description: 'Example tool' }] }} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.getByText(detail.description)).toBeTruthy();
+    const facts = screen.getByText('Details').closest('details')!;
+    expect(facts.open).toBe(false);
+    expect(within(facts).getByText('Tools').closest('details')).toBe(facts);
+    const version = screen.getByRole('heading', { name: /recentUpdates/ }).closest('section')!;
+    expect(within(version).getByText(`v${detail.version}`)).toBeTruthy();
+    expect(within(version).getByText('Only version changes')).toBeTruthy();
+  });
+
+  // The route can replace an installed detail without unmounting the view.
+  it('shows exactly one set of release notes when switching between installed plugins', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const props = {
+      ghost: null, panelStatus: null, onBack: vi.fn(), onToggle: vi.fn(),
+      onUse: vi.fn(), onUpdate: vi.fn(), onUpdateFromFile: vi.fn(),
+      onUninstall: vi.fn(), toggleDisabled: false,
+    };
+    const view = (id: string, releaseNotes: string) =>
+      <GhostPluginDetailView {...props} detail={{ ...detail, id, name: id, releaseNotes }} />;
+    try {
+      const { rerender } = render(view('art', 'Art release notes'));
+      expect(screen.getByText('Art release notes')).toBeTruthy();
+      rerender(view('web-search', 'Search release notes'));
+      expect(screen.queryByText('Art release notes')).toBeNull();
+      expect(screen.getByText('Search release notes')).toBeTruthy();
+      rerender(view('art', 'Art release notes'));
+      expect(screen.queryByText('Search release notes')).toBeNull();
+      expect(screen.getAllByRole('heading', { name: /recentUpdates/ })).toHaveLength(1);
+      expect(screen.getAllByText('Art release notes')).toHaveLength(1);
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key|duplicate key/i);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it.each(['Changes in the target release', undefined])('shows the version of the available notes when target notes are %j', updateNotes => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    render(<GhostPluginDetailView ghost={null} detail={{ ...detail, releaseNotes: 'Installed release notes' }} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      updateVersion="1.2.4" updateNotes={updateNotes} onUninstall={vi.fn()} toggleDisabled={false} />);
+
+    const version = screen.getByRole('heading', { name: /recentUpdates/ }).closest('section')!;
+    expect(within(version).getByText(updateNotes ? 'v1.2.4' : `v${detail.version}`)).toBeTruthy();
+    expect(within(version).getByText(updateNotes ?? 'Installed release notes')).toBeTruthy();
+    if (updateNotes) expect(screen.getAllByText(updateNotes)).toHaveLength(1);
+
+    const header = screen.getByRole('heading', { name: detail.name }).closest('header')!;
+    const facts = screen.getByText('Details').closest('details')!;
+    expect(within(header).getByText('settings.ghosts.detail.heroInstalledVersion', { selector: 'dt' })).toBeTruthy();
+    expect(within(header).getByText('Permissions', { selector: 'dt' })).toBeTruthy();
+    expect(within(facts).getByText(`v${detail.version}`)).toBeTruthy();
+  });
+
+  it.each(['pending', 'approved', 'rejected', 'cancelled'] as const)(
+    'hides a submission that cannot be repeated for the %s version without showing publishing details', (status) => {
+      vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+      const publish = vi.fn();
+      const preview: PreparedPluginContribution = {
+        preparedId: 'preview', instanceId: 'instance', pluginId: 'plugin', ghostId: 'example',
+        name: detail.name, description: detail.description, version: '1.0.0', sha256: 'a'.repeat(64),
+        sizeBytes: 100, releaseNotes: 'Complete package release notes', expiresAt: '2026-10-16T00:00:00.000Z',
+        preflight: {
+          subject: { authority: 'https://auth.example', membershipId: 'member' },
+          queriedAt: '2026-10-16T00:00:00.000Z', policyVersion: 2,
+          target: { pluginId: 'plugin', ghostId: 'example', version: '1.0.0', expectedRelease: null },
+          pendingRelease: status === 'pending' ? { releaseId: 'release', version: '1.0.0' } : null,
+          blockers: [{ code: 'VERSION_ALREADY_SUBMITTED', message: 'Change the version before publishing again' }],
+          actions: { canSubmit: false },
+        },
+      };
+      const view = (prepared: PreparedPluginContribution) => <GhostPluginDetailView
+        ghost={null} detail={detail} panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()}
+        onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false}
+        onContribute={publish} publishingPreview={prepared}
+        contributionUnavailableReason={prepared.preflight?.actions.canSubmit ? undefined : 'Change the version before publishing again'} />;
+      const { rerender } = render(view(preview));
+      expect(screen.queryByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' })).toBeNull();
+      expect(screen.getByText('Details').closest('details')?.open).toBe(false);
+      expect(screen.queryByText('Change the version before publishing again')).toBeNull();
+      expect(screen.queryByText('settings.ghosts.contribution.versionConsumedHint')).toBeNull();
+      expect(screen.queryByText('Complete package release notes')).toBeNull();
+      expect(publish).not.toHaveBeenCalled();
+      // A previous cancelled/rejected/approved result does not hide a new eligible version.
+      rerender(view({ ...preview, version: '1.1.0', preflight: { ...preview.preflight!, target: { ...preview.preflight!.target, version: '1.1.0' }, pendingRelease: null, blockers: [], actions: { canSubmit: true } } }));
+      const submit = screen.getByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' });
+      expect(submit).toHaveProperty('disabled', false);
+      fireEvent.click(submit);
+      expect(publish).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps the local publishing entry in the use header without a publishing section', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const publish = vi.fn();
+    render(<GhostPluginDetailView ghost={null} detail={detail} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false}
+      onContribute={publish} />);
+    expect(screen.getByText('Details').closest('details')?.open).toBe(false);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' }).closest('header')).toBeTruthy();
+    const chat = screen.getByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    const actions = within(chat.closest('.plugin-detail-identity-actions') as HTMLElement);
+    const action = actions.getByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' });
+    expect(actions.queryByRole('switch')).toBeNull();
+    const enable = screen.getByRole('switch');
+    expect(enable.closest('.plugin-detail-identity-enable')).toBeTruthy();
+    expect(chat.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(action.compareDocumentPosition(enable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Example plugin')).toBeTruthy();
+    fireEvent.click(action);
+    expect(publish).toHaveBeenCalledOnce();
+  });
+
   it('does not advertise host login for a locally imported unverified GitHub plugin', () => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -196,9 +815,9 @@ describe('Ghost plugin detail sections', () => {
     render(
       <GhostPluginDetailView
         ghost={
-          { manifest: { id: 'cindy-github' }, enabled: true, trust: { level: 'unverified' } } as any
+          { manifest: { id: 'cindy-github' }, enabled: true, trust: { level: 'unverified' } } as InstalledGhost
         }
-        detail={{ ...detail, id: 'cindy-github', hasSettingsUi: true }}
+        detail={{ ...detail, id: 'cindy-github', ghostId: 'cindy-github', hasSettingsUi: true }}
         panelStatus={null}
         onBack={vi.fn()}
         onToggle={vi.fn()}
@@ -211,9 +830,34 @@ describe('Ghost plugin detail sections', () => {
     );
     expect(verify).not.toHaveBeenCalled();
   });
-  it.each([{ status: 'missing' }, { status: 'auth', source: 'token' }])(
-    'connects GitHub from $status and reloads the installed plugin settings after authorization',
-    async (connection) => {
+
+  it('omits configuration when GitHub CLI credentials are declared without a settings page', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const ghost: InstalledGhost = {
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.0', kind: 'chip',
+        id: 'github-helper', name: detail.name, version: detail.version, entry: 'main.js',
+        network: { hosts: ['api.github.com'], secrets: [{ key: 'github_pat', label: 'GitHub', source: 'gh-cli',
+          inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.github.com'] } }] },
+      },
+      dir: '/tmp/plugin',
+      enabled: true,
+      approval: { state: 'approved', revision: 'rev-1' },
+    };
+    render(<GhostPluginDetailView ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
+    expect(screen.queryByTestId('ghost-settings-webview')).toBeNull();
+  });
+
+  it.each([
+    { layout: 'legacy', connection: { status: 'missing' } },
+    { layout: 'root', connection: { status: 'auth', source: 'token' } },
+    { layout: 'local', connection: { status: 'auth', source: 'token' } },
+  ])(
+    'connects GitHub in $layout layout and reloads settings after authorization',
+    async ({ layout, connection }) => {
       vi.stubGlobal(
         'ResizeObserver',
         class {
@@ -230,16 +874,21 @@ describe('Ghost plugin detail sections', () => {
           startGithubSetup: async () => ({ phase: 'connected' }),
         },
       });
+      const ghost: InstalledGhost = {
+        manifest: { schemaVersion: 3, minCindyVersion: '0.1.0', kind: 'chip',
+          id: layout === 'local' ? 'github-helper' : 'cindy-github', name: 'GitHub', version: '1.0.0', entry: 'main.js', settingsHtml: 'settings.html',
+          network: { hosts: ['api.github.com'], secrets: [{ key: 'github_pat', label: 'GitHub', source: 'gh-cli',
+            inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.github.com'] } }] } },
+        dir: path.join('plugins', ...(layout === 'root' ? ['_ns', '_root'] : layout === 'local' ? ['_ns', 'local'] : []), layout === 'local' ? 'github-helper' : 'cindy-github'),
+        namespace: layout === 'local' ? 'local' : null,
+        enabled: true,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+        trust: layout === 'local' ? undefined : { ...detail.trust, publisherName: 'Cindy Plugin Market' },
+      };
       const { unmount } = render(
         <GhostPluginDetailView
-          ghost={
-            {
-              manifest: { id: 'cindy-github' },
-              enabled: true,
-              trust: { ...detail.trust, publisherName: 'Cindy Plugin Market' },
-            } as any
-          }
-          detail={{ ...detail, id: 'cindy-github', hasSettingsUi: true }}
+          ghost={ghost}
+          detail={toGhostPluginDetail(ghost)}
           panelStatus={null}
           onBack={vi.fn()}
           onToggle={vi.fn()}
@@ -260,6 +909,43 @@ describe('Ghost plugin detail sections', () => {
       unmount();
     },
   );
+  it('lets the owner explicitly choose a browser plugin instance', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const activateBrowser = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.electronAPI, { ghosts: { activateBrowser } });
+    const ghost = { manifest: { browserExtension: { pageControl: true } }, enabled: true } as InstalledGhost;
+    render(<GhostPluginDetailView ghost={ghost} detail={detail} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    fireEvent.click(screen.getByText('settings.ghosts.detail.browserUse'));
+    await waitFor(() => expect(activateBrowser).toHaveBeenCalledWith(detail.id));
+    expect(await screen.findByText('settings.ghosts.detail.browserActivated')).toBeTruthy();
+  });
+  it('places Background Tasks after settings and before Tools for plugins declaring hiddenTasks', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const listBackgroundTasks = vi.fn(async () => ({ items: Array.from({ length: 6 }, (_, index) => ({
+      taskId: `bg-${index}`, title: `Hidden grading ${index + 1}`, status: 'active' as const, updatedAt: Date.now(), running: false,
+    })) }));
+    Object.assign(window.electronAPI, { ghosts: { listBackgroundTasks, revealBackgroundTask: vi.fn() } });
+    const ghost = { manifest: { agent: { tasks: true, hiddenTasks: true } }, enabled: true, taskCapabilityApproved: true } as InstalledGhost;
+    render(<GhostPluginDetailView ghost={ghost} detail={{ ...detail, tools: [{ name: 'render', description: 'Render.' }] }} panelStatus="Docked" onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(await screen.findByText('Hidden grading 1')).toBeTruthy();
+    expect(listBackgroundTasks).toHaveBeenCalledWith(detail.id);
+    const heading = screen.getByRole('heading', { name: 'settings.ghosts.backgroundTasks.title' });
+    const tasks = within(heading.closest('section')!);
+    expect(tasks.getAllByRole('listitem')).toHaveLength(5);
+    const more = tasks.getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' });
+    fireEvent.click(more);
+    expect(tasks.getAllByRole('listitem')).toHaveLength(6);
+    fireEvent.click(more);
+    expect(tasks.queryByText('Hidden grading 6')).toBeNull();
+    const tools = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
+      .getByText('Tools').closest('details')!;
+    expect(heading.compareDocumentPosition(tools) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Outside a router the open action is omitted; showing in the task list stays available.
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.backgroundTasks.open' })).toBeNull();
+    expect(tasks.getAllByRole('button', { name: 'settings.ghosts.backgroundTasks.reveal' })).toHaveLength(5);
+  });
   it('lets the user retry task permission, disables duplicate clicks, and hides after approval', async () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     let finish!: (value: { granted: boolean }) => void;
@@ -278,6 +964,49 @@ describe('Ghost plugin detail sections', () => {
     rerender(view(true));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentTasksRequest' })).toBeNull();
   });
+  // unit: a declined first-use observe prompt is not retried by the plugin; this Host button is the only re-approval path.
+  it('offers a separate observe permission retry that requests only observe', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const requestTaskApproval = vi.fn(async () => ({ granted: false }));
+    Object.assign(window.electronAPI, { ghosts: { requestTaskApproval } });
+    const ghost = { manifest: { agent: { observe: true } }, enabled: true } as InstalledGhost;
+    const view = (approved = false) => <GhostPluginDetailView ghost={{ ...ghost, ...(approved ? { observeCapabilityApproved: true as const } : {}) }} detail={detail} panelStatus="Docked" onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+    const { rerender } = render(view());
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentTasksRequest' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.perm.agentObserveRequest' }));
+    expect(requestTaskApproval).toHaveBeenCalledWith(detail.id, 'observe');
+    rerender(view(true));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentObserveRequest' })).toBeNull();
+  });
+  // unit: a declined first-use companions prompt is not retried by the plugin; this Host button is the only re-approval path.
+  it('offers a separate companions permission retry that requests only companions', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const requestTaskApproval = vi.fn(async () => ({ granted: false }));
+    Object.assign(window.electronAPI, { ghosts: { requestTaskApproval } });
+    const ghost = { manifest: { agent: { companions: true } }, enabled: true } as InstalledGhost;
+    const view = (approved = false) => <GhostPluginDetailView ghost={{ ...ghost, ...(approved ? { companionsCapabilityApproved: true as const } : {}) }} detail={detail} panelStatus="Docked" onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+    const { rerender } = render(view());
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentObserveRequest' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.perm.agentCompanionsRequest' }));
+    expect(requestTaskApproval).toHaveBeenCalledWith(detail.id, 'companions');
+    rerender(view(true));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.perm.agentCompanionsRequest' })).toBeNull();
+  });
+  // Unit: accepted installation grants the manifest's Host declarations. The old
+  // detail actions created a second grant; existing tasks/observe actions stay separate.
+  it.each([
+    { name: 'tool groups', manifest: { agent: { hostTools: ['history', 'future-group'] } } },
+    { name: 'event topics', manifest: { subscribe: { topics: ['message', 'task-state'] } } },
+  ])('shows no supplementary approval for installed host declarations: $name', ({ manifest }) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const requestTaskApproval = vi.fn(async () => ({ granted: false }));
+    Object.assign(window.electronAPI, { ghosts: { requestTaskApproval } });
+    const ghost = { manifest, enabled: true, approval: { state: 'approved', revision: 'r1' } } as InstalledGhost;
+    render(<GhostPluginDetailView ghost={ghost} detail={detail} panelStatus="Docked" onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(screen.queryAllByRole('button', { name: 'settings.ghosts.perm.hostToolsRequest' })).toHaveLength(0);
+    expect(requestTaskApproval).not.toHaveBeenCalled();
+  });
+
   it('uses the shared Cindy Switch for the plugin enabled control', () => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -307,6 +1036,7 @@ describe('Ghost plugin detail sections', () => {
     const toggle = screen.getByRole('switch', {
       name: 'settings.ghosts.enableAria',
     });
+    expect(toggle.closest('.plugin-detail-identity-enable')).toBeTruthy();
     expect(toggle.className).toContain('cindy-switch');
     expect(toggle.className).toContain('data-[state=checked]:bg-[var(--switch-track-on)]');
     expect(toggle.firstElementChild?.className).toContain(
@@ -320,6 +1050,43 @@ describe('Ghost plugin detail sections', () => {
     fireEvent.click(toggle);
     fireEvent.click(screen.getByText('settings.ghosts.detail.enabledLabel'));
     expect(onToggle).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a disabled management-only plugin’s switch in the banner without an action', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    render(<GhostPluginDetailView ghost={null} detail={{ ...detail, enabled: false, tabPanel: false, canUse: false }}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    const banner = screen.getByRole('heading', { name: detail.name }).closest('[data-v5-detail-header]')!;
+    const toggle = within(banner as HTMLElement).getByRole('switch');
+    expect(toggle.closest('.plugin-detail-identity-enable')).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(within(banner as HTMLElement).getByText('settings.ghosts.detail.disabledLabel')).toBeTruthy();
+    expect(banner.querySelector('.plugin-detail-identity-actions > *')).toBeNull();
+  });
+
+  it('renders a remote disabled notice without a configuration heading or local settings', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(
+      <GhostPluginDetailView
+        remote
+        remoteConfiguration={<p>Enable this plugin before configuring.</p>}
+        ghost={null}
+        detail={{ ...detail, enabled: false, hasSettingsUi: true }}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={vi.fn()}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
+      />,
+    );
+
+    expect(screen.getByText('Enable this plugin before configuring.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
+    expect(screen.queryByTestId('ghost-settings-webview')).toBeNull();
   });
 
   it('shows the main-view preference alongside the plugin settings UI', () => {
@@ -412,7 +1179,7 @@ describe('Ghost plugin detail sections', () => {
     expect(onUse).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a non-blocking stale OAuth scope badge inside the configuration section', () => {
+  it.each([false, true])('keeps the stale OAuth scope badge visible with authorization expired = %s', expired => {
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -421,24 +1188,26 @@ describe('Ghost plugin detail sections', () => {
         disconnect() {}
       },
     );
+    const ghost: InstalledGhost = {
+      manifest: {
+        schemaVersion: 2,
+        id: 'oauth-helper',
+        name: detail.name,
+        version: detail.version,
+        kind: 'chip',
+        entry: 'main.js',
+        settingsHtml: 'settings.html',
+      },
+      dir: detail.installDir ?? '/tmp/plugin',
+      enabled: true,
+      approval: { state: 'approved', revision: 'rev-1' },
+      oauthScopeStale: { secretKey: 'account', missingScopeCount: 2 },
+      oauthAuthorizationExpired: expired ? { expiredAccountCount: 1 } : undefined,
+    };
     render(
       <GhostPluginDetailView
-        ghost={{
-          manifest: {
-            schemaVersion: 2,
-            id: detail.id,
-            name: detail.name,
-            version: detail.version,
-            kind: 'chip',
-            entry: 'main.js',
-            settingsHtml: 'settings.html',
-          },
-          dir: detail.installDir ?? '/tmp/plugin',
-          enabled: true,
-          approval: { state: 'approved', revision: 'rev-1' },
-          oauthScopeStale: { secretKey: 'account', missingScopeCount: 2 },
-        }}
-        detail={{ ...detail, hasSettingsUi: true }}
+        ghost={ghost}
+        detail={toGhostPluginDetail(ghost)}
         panelStatus="Docked"
         onBack={vi.fn()}
         onToggle={vi.fn()}
@@ -450,10 +1219,12 @@ describe('Ghost plugin detail sections', () => {
       />,
     );
 
-    const badge = screen.getByRole('status');
-    expect(badge.textContent).toContain('newly added permissions');
+    const configuration = within(screen.getByRole('region', { name: 'settings.ghosts.detail.configurationTitle' }));
+    const header = within(screen.getByRole('heading', { level: 1 }).closest('header')!);
+    const badge = header.getByText(/newly added permissions/).closest('[role="status"]')!;
     expect(badge.className).toContain('bg-[var(--warning-bg-soft)]');
-    expect(screen.getByTestId('ghost-settings-webview')).toBeTruthy();
+    expect(header.queryByText('settings.ghosts.page.oauthAuthorizationExpired') !== null).toBe(expired);
+    expect(configuration.getByTestId('ghost-settings-webview')).toBeTruthy();
   });
 
   it('keeps the detail surface on one centered content grid', () => {
@@ -484,23 +1255,20 @@ describe('Ghost plugin detail sections', () => {
 
     const scrollSurface = container.querySelector('main');
     const detailFrame = container.querySelector('article');
-    // 返回按钮住在吸顶顶栏里(mac 的窗口拖拽区)。顶栏内层复用同一条 824px
-    // 内容框,与正文左缘对齐。
+    // 吸顶顶栏与正文共用列表内容框，进出详情时水平边缘对齐。
     const topBar = container.querySelector('[data-testid="plugin-detail-top-bar"]');
     const topBarFrame = topBar?.querySelector(':scope > div');
     const backButton = topBar?.querySelector('button');
-    const detailHero = detailFrame?.querySelector('.plugin-detail-hero');
-    const detailActions = detailFrame?.querySelector('.plugin-detail-actions');
+    const detailHero = detailFrame?.querySelector('.plugin-detail-identity');
     expect(scrollSurface?.className).toContain('[scrollbar-gutter:stable_both-edges]');
     expect(detailFrame?.className).toContain('plugin-detail-frame');
-    expect(detailFrame?.className).toContain('mx-auto');
-    expect(detailFrame?.className).toContain('max-w-[824px]');
+    expect(detailFrame?.className).toContain(PLUGIN_MANAGEMENT_FRAME_CLASS);
     expect(topBar?.className).toContain('sticky');
-    expect(topBarFrame?.className).toContain('mx-auto');
-    expect(topBarFrame?.className).toContain('max-w-[824px]');
+    expect(topBarFrame?.className).toContain(PLUGIN_MANAGEMENT_FRAME_CLASS);
     expect(backButton?.className).toContain('-ml-3');
-    expect(detailHero?.className).toContain('grid-cols-[64px_minmax(0,1fr)_auto]');
-    expect(detailActions?.className).toContain('flex-nowrap');
+    expect(detailHero?.querySelector('h1')).toBeTruthy();
+    expect(detailHero?.querySelector('.plugin-detail-identity-controls .plugin-detail-identity-actions')).toBeTruthy();
+    expect(detailHero?.nextElementSibling?.classList.contains('plugin-detail-hero-facts')).toBe(true);
   });
 
   it('routes a projected detail icon failure to market recovery', () => {
@@ -612,20 +1380,13 @@ describe('Ghost plugin detail sections', () => {
       expect(screen.getByText(bodyKey)).toBeTruthy();
       // 缺批准时"使用"与"更新"都不该顶在最前面,主动作是重新确认。
       expect(screen.queryByRole('button', { name: 'settings.ghosts.market.updateTo' })).toBeNull();
-      // detail fixture 是指令型插件(canUse:true / tabPanel:false → 'command'),主动作按钮
-      // 标 chatAction;缺批准时 primaryEnabled=false → 禁用。
-      expect(
-        (
-          screen.getByRole('button', {
-            name: 'settings.ghosts.detail.chatAction',
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(true);
+      expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.chatAction' })).toBeNull();
 
       // 共享 Switch 和关联文字标签遵循同一禁用门控。
       const toggle = screen.getByRole('switch', {
         name: 'settings.ghosts.enableAria',
       }) as HTMLButtonElement;
+      expect(toggle.closest('.plugin-detail-identity-enable')).toBeTruthy();
       expect(toggle.disabled).toBe(true);
       fireEvent.click(toggle);
       expect(onToggle).not.toHaveBeenCalled();
@@ -686,6 +1447,23 @@ describe('Ghost plugin detail sections', () => {
     expect(onUpdate).not.toHaveBeenCalled();
   });
 
+  it('does not offer in-place file updates for a market instance', () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost = { manifest: { id: detail.ghostId, name: detail.name, version: '1.0.0', entry: 'main.js' },
+      dir: '/plugins/market', enabled: true, namespace: null, namespaceState: 'confirmed',
+      publishingSource: { kind: 'public-market', pluginId: 'published' },
+      approval: { state: 'approved', revision: 'receipt' } } as InstalledGhost;
+    const update = vi.fn();
+    render(<GhostPluginDetailView ghost={ghost} detail={detail} panelStatus={null} onBack={vi.fn()}
+      onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()} onUpdateFromFile={update}
+      onUninstall={vi.fn()} toggleDisabled={false} />);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' }),
+      { button: 0, ctrlKey: false });
+    expect(screen.queryByRole('menuitem', { name: 'settings.ghosts.detail.updateFromFile' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'settings.ghosts.uninstall' })).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('hides the local .cindy update entry for reserved official ids outside dev builds', async () => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -695,13 +1473,11 @@ describe('Ghost plugin detail sections', () => {
         disconnect() {}
       },
     );
-    // packaged 构建上 Main 会对 cindy- / filo- / xd- 前缀直接 GHOST_ID_RESERVED,
-    // 把这个必失败动作留在菜单里等于让用户选完文件才吃错误。
     // vitest 默认 DEV=true,这里显式模拟打包产物(DEV=false)。
     vi.stubEnv('DEV', false);
     // 显式标注类型:JSX prop 位置的内联展开会让 tsc 现推一个巨大的匿名类型,
     // desktop 的 typecheck 本就贴着 CI 的 4GB 堆上限跑,能省则省。
-    const officialDetail: GhostPluginDetail = { ...detail, id: 'cindy-art' };
+    const officialDetail: GhostPluginDetail = { ...detail, id: 'cindy-art', ghostId: 'cindy-art' };
     render(
       <GhostPluginDetailView
         ghost={null}
@@ -723,49 +1499,54 @@ describe('Ghost plugin detail sections', () => {
     );
     expect(
       screen.queryByRole('menuitem', { name: 'settings.ghosts.detail.updateFromFile' }),
-    ).toBeNull();
-    // 只剩卸载一项时不画悬空分割线。
-    expect(screen.queryByRole('separator')).toBeNull();
+    ).toBeTruthy();
+    expect(screen.queryByRole('separator')).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'settings.ghosts.uninstall' })).toBeTruthy();
     vi.unstubAllEnvs();
   });
 
-  it('keeps the local .cindy update entry for ordinary third-party plugins', async () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    // 同样是打包产物,但非保留前缀:Main 不会拒,入口必须留着。
-    vi.stubEnv('DEV', false);
-    render(
-      <GhostPluginDetailView
-        ghost={null}
-        detail={detail}
-        panelStatus={null}
-        onBack={vi.fn()}
-        onToggle={vi.fn()}
-        onUse={vi.fn()}
-        onUpdate={vi.fn()}
-        onUpdateFromFile={vi.fn()}
-        onUninstall={vi.fn()}
-        toggleDisabled={false}
-      />,
-    );
+  it.each(['builtin.example', 'xd-ordinary', 'filo-ordinary'])(
+    'keeps the local .cindy update entry actionable for ordinary root %s',
+    async (ghostId) => {
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      vi.stubEnv('DEV', false);
+      const onUpdateFromFile = vi.fn();
+      const ordinaryDetail: GhostPluginDetail = { ...detail, id: ghostId, ghostId };
+      render(
+        <GhostPluginDetailView
+          ghost={null}
+          detail={ordinaryDetail}
+          panelStatus={null}
+          onBack={vi.fn()}
+          onToggle={vi.fn()}
+          onUse={vi.fn()}
+          onUpdate={vi.fn()}
+          onUpdateFromFile={onUpdateFromFile}
+          onUninstall={vi.fn()}
+          toggleDisabled={false}
+        />,
+      );
 
-    fireEvent.pointerDown(
-      screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' }),
-      { button: 0, ctrlKey: false },
-    );
-    expect(
-      screen.getByRole('menuitem', { name: 'settings.ghosts.detail.updateFromFile' }),
-    ).toBeTruthy();
-    expect(screen.getByRole('separator')).toBeTruthy();
-    vi.unstubAllEnvs();
-  });
+      fireEvent.pointerDown(
+        screen.getByRole('button', { name: 'settings.ghosts.detail.moreActions' }),
+        { button: 0, ctrlKey: false },
+      );
+      const updateItem = screen.getByRole('menuitem', {
+        name: 'settings.ghosts.detail.updateFromFile',
+      });
+      expect(screen.getByRole('separator')).toBeTruthy();
+      fireEvent.click(updateItem);
+      expect(onUpdateFromFile).toHaveBeenCalledOnce();
+      vi.unstubAllEnvs();
+    },
+  );
 
   it('renders an export menu item only when onExport is provided', async () => {
     vi.stubGlobal(
@@ -812,426 +1593,140 @@ describe('Ghost plugin detail sections', () => {
     expect(onExport).toHaveBeenCalledTimes(1);
   });
 
-  it('uses one metadata color and orders author, then version', () => {
-    const { container } = render(<GhostPluginMetadata author="Cindy" version="1.1.4" />);
-
-    const metadata = container.firstElementChild as HTMLElement;
-    expect(metadata.textContent).toBe('By Cindy·v1.1.4');
-    expect(metadata.className).toContain('text-[var(--text-tertiary)]');
-    expect(metadata.innerHTML).not.toContain('text-[var(--text-secondary)]');
-    expect(screen.getByText('By Cindy').className).toContain('min-w-0');
-    expect(screen.getByText('By Cindy').className).toContain('truncate');
+  it('puts the author below the name and omits a strip with a single fact', () => {
+    const { container } = render(<PluginDetailHero id="example" name="Example" author="Cindy" version="1.1.4" />);
+    expect(screen.getByText('Cindy').className).toContain('text-[var(--text-secondary)]');
+    expect(container.querySelector('.plugin-detail-identity-controls > *')).toBeNull();
+    expect(container.querySelector('dl')).toBeNull();
   });
 
-  it('uses each Cindy capability catalog in the responsive control group', () => {
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        ghosts: {
-          cindyPrefsSync: () => ({
-            overrides: {},
-            image: {
-              options: [
-                {
-                  id: 'image-default',
-                  label: 'Image Default',
-                  providerId: 'xd',
-                  providerName: 'Cindy AI',
-                },
-                {
-                  id: 'image-option',
-                  label: 'Image Option',
-                  providerId: 'xd',
-                  providerName: 'Cindy AI',
-                },
-              ],
-              defaultModel: {
-                id: 'image-default',
-                label: 'Image Default',
-                providerId: 'xd',
-                providerName: 'Cindy AI',
-              },
-            },
-            imageEdit: {
-              options: [
-                {
-                  id: 'image-edit',
-                  label: 'Image Edit',
-                  providerId: 'xd',
-                  providerName: 'Cindy AI',
-                },
-                {
-                  id: 'image-edit-option',
-                  label: 'Image Edit Option',
-                  providerId: 'xd',
-                  providerName: 'Cindy AI',
-                },
-              ],
-              defaultModel: {
-                id: 'image-edit',
-                label: 'Image Edit',
-                providerId: 'xd',
-                providerName: 'Cindy AI',
-              },
-            },
-            video: {
-              options: [{ id: 'video-default', label: 'Video Default' }],
-              defaultModel: { id: 'video-default', label: 'Video Default' },
-            },
-            videoEdit: {
-              options: [{ id: 'video-edit', label: 'Video Edit' }],
-              defaultModel: { id: 'video-edit', label: 'Video Edit' },
-            },
-          }),
-          setCindyPref: vi.fn(),
-        },
-      },
-    });
-
-    const { container } = render(
-      <CindyCapabilityPrefs
-        ghostId="builtin.example"
-        capabilities={['image.generate', 'image.edit']}
-        appearance="plugin"
-      />,
-    );
-
-    expect(container.querySelector('.cindy-capability-prefs')).toBeTruthy();
-    expect(container.querySelector('.cindy-capability-row')).toBeTruthy();
-    const pickers = screen.getAllByRole('combobox');
-    expect(pickers).toHaveLength(2);
-    fireEvent.click(pickers[0]!);
-    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(2);
-    expect(screen.getByText('Image Option')).toBeTruthy();
-    fireEvent.click(pickers[0]!);
-    fireEvent.click(pickers[1]!);
-    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(2);
-    expect(screen.getByText('Image Edit Option')).toBeTruthy();
-    expect(pickers[0]!.className).toContain('max-w-[60%]');
+  // Unit: the published size is identified by the visible version, including on another computer.
+  it.each([
+    [false, '1.2.3', 1_258_291, '1.2 MB'],
+    [false, '1.2.2', 1_258_291, '1.2 MB (v1.2.3)'],
+    [true, '1.2.2', 1_258_291, '1.2 MB (v1.2.3)'],
+    [true, '1.2.3', undefined, undefined],
+  ] as const)('shows package size (remote %s, installed %s, bytes %s)', (remote, installedVersion, sizeBytes, expected) => {
+    const marketItem: PluginMarketItem = {
+      pluginId: 'example-market', ghostId: detail.ghostId, name: detail.name, description: null, author: null,
+      scope: 'public', organizationId: null, defaultInstall: false, sourceType: 'server', sourceMarketName: null,
+      releaseId: 'current-release', ...(sizeBytes === undefined ? {} : { sizeBytes }),
+      version: detail.version, publishedAt: '2026-11-25T00:00:00Z', icon: null,
+      installState: 'update-available', enabled: true,
+    };
+    render(<GhostPluginDetailView ghost={null} remote={remote} detail={{ ...detail, version: installedVersion }} marketItem={marketItem}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    const facts = within(screen.getByText('Details').closest('details')!);
+    if (expected === undefined) {
+      expect(facts.queryByText('Package size')).toBeNull();
+    } else {
+      const version = facts.getByText('Version').parentElement!;
+      const size = facts.getByText('Package size').parentElement!;
+      expect(version.nextElementSibling).toBe(size);
+      expect(within(size).getByText(expected)).toBeTruthy();
+    }
   });
 
-  // 2026-08-05:快问快答钉档扩展为目录全量文本模型——富列表选择器(供应商
-  // 分组 / 折扣与订阅徽标 / 搜索),身份卡声明偏好时"跟随默认"行如实展示。
-  it('text capability uses the shared picker and preserves exact subscription route selection', async () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const setCindyPref = vi.fn(async () => ({ overrides: {} }));
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        ghosts: {
-          cindyPrefsSync: () => ({
-            overrides: {},
-            image: { options: [], defaultModel: null },
-            imageEdit: { options: [], defaultModel: null },
-            video: { options: [], defaultModel: null },
-            videoEdit: { options: [], defaultModel: null },
-            text: {
-              options: [
-                {
-                  id: 'cat:xd:codex:codex/gpt-5.5',
-                  label: 'Codex · GPT 5.5 折扣 · Cindy AI',
-                  group: 'Cindy AI',
-                  providerId: 'xd',
-                  agentKind: 'codex',
-                  modelId: 'codex/gpt-5.5',
-                  modelName: 'GPT 5.5 折扣',
-                  agentSuffix: 'Codex',
-                  budget: true,
-                  subscription: false,
-                },
-                {
-                  id: 'cat:openai:codex:gpt-5.5',
-                  label: 'Codex · GPT 5.5 · OpenAI',
-                  group: 'OpenAI',
-                  providerId: 'openai',
-                  agentKind: 'codex',
-                  modelId: 'gpt-5.5',
-                  modelName: 'GPT 5.5',
-                  agentSuffix: 'Codex',
-                  budget: false,
-                  subscription: true,
-                },
-                {
-                  id: 'cat:openai:codex:chatgpt/gpt-5.5',
-                  label: 'Codex · GPT 5.5 · OpenAI',
-                  group: 'OpenAI',
-                  providerId: 'openai',
-                  agentKind: 'codex',
-                  modelId: 'chatgpt/gpt-5.5',
-                  modelName: 'GPT 5.5',
-                  agentSuffix: 'Codex',
-                  budget: false,
-                  subscription: true,
-                },
-                {
-                  id: 'cat:openai:claude-code:chatgpt/gpt-5.5',
-                  label: 'Claude Code · GPT 5.5 · OpenAI',
-                  group: 'OpenAI',
-                  providerId: 'openai',
-                  agentKind: 'claude-code',
-                  modelId: 'chatgpt/gpt-5.5',
-                  modelName: 'GPT 5.5',
-                  agentSuffix: 'Claude Code',
-                  budget: false,
-                  subscription: true,
-                },
-              ],
-              defaultModel: { id: 'codex-gpt-5.4-mini', label: 'gpt-5.4-mini · Codex' },
-              declaredModel: { id: 'cat:xd:codex:codex/gpt-5.5', label: 'codex/gpt-5.5' },
-            },
-          }),
-          setCindyPref,
-        },
-      },
-    });
+  it('keeps the public badge in the hero and places installation and publisher details inside the record', () => {
+    render(<GhostPluginDetailView
+      ghost={null}
+      detail={{ ...detail, origin: 'public', publisherKind: 'official', installationLabelKey: 'publicInstall',
+        installationSource: { kind: 'market' } }}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    const header = screen.getByRole('heading', { level: 1, name: detail.name }).closest('header')!;
+    const source = 'settings.ghosts.detail.publicInstall';
+    const publisher = 'settings.ghosts.market.publisherDescription.official';
+    expect(within(header).queryByText(source)).toBeNull();
+    expect(within(header).queryByText(publisher)).toBeNull();
+    expect(within(header).getByText('settings.ghosts.market.publisherKind.official')).toBeTruthy();
 
+    const record = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }));
+    const summary = record.getByText('Details');
+    fireEvent.click(summary);
+    const facts = within(summary.closest('details')!);
+    expect(facts.getByText(source)).toBeTruthy();
+    expect(facts.getByText(publisher)).toBeTruthy();
+  });
+
+  it.each([
+    { name: 'quick answers only', manifest: { cindy: { text: ['oneshot'] } }, taskRows: false, showCard: true },
+    { name: 'plugin tasks', manifest: { agent: { tasks: true } }, taskRows: true, showCard: true },
+    { name: 'legacy errands', manifest: { agent: { errand: true } }, taskRows: true, showCard: true },
+    { name: 'workspaces', manifest: { workspace: true }, taskRows: true, showCard: true },
+    { name: 'explicitly enabled tasks', manifest: { agent: { tasks: true }, showTaskPreferences: true }, taskRows: true, showCard: true },
+    { name: 'opted-out tasks', manifest: { agent: { tasks: true }, showTaskPreferences: false }, taskRows: true, showCard: false },
+    { name: 'opted-out quick answers', manifest: { cindy: { text: ['oneshot'] }, showTaskPreferences: false }, taskRows: false, showCard: false },
+    { name: 'opted-out legacy errands', manifest: { agent: { errand: true }, showTaskPreferences: false }, taskRows: true, showCard: false },
+    { name: 'opted-out workspaces', manifest: { workspace: true, showTaskPreferences: false }, taskRows: true, showCard: false },
+  ])('respects Host task card visibility for $name', ({ manifest, taskRows, showCard }) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    Object.assign(window.electronAPI, {
+      ghosts: {
+        errandPrefsSync: () => ({ config: {}, auxiliaryModelLabel: 'Grok 4.6' }),
+        setErrandConfig: vi.fn(async () => ({ config: {} })),
+      },
+      showOpenDirectoryDialog: vi.fn(),
+    });
+    const ghost: InstalledGhost = {
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.0', kind: 'chip', id: 'model-plugin',
+        name: 'Model plugin', version: '1.0.0', entry: 'main.js',
+        ...(manifest as Partial<InstalledGhost['manifest']>),
+      },
+      dir: '/plugins/model-plugin',
+      namespace: null,
+      enabled: true,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' },
+      ...(taskRows ? { taskCapabilityApproved: true as const } : {}),
+      trust: detail.trust,
+    };
+    const projected = toGhostPluginDetail(ghost);
+    expect(projected).toMatchObject({ hasTaskPreferences: showCard, hasPluginTasks: taskRows });
     render(
-      <CindyCapabilityPrefs
-        ghostId="xdt-knowledge"
-        capabilities={['text.oneshot']}
-        appearance="plugin"
+      <GhostPluginDetailView
+        ghost={ghost}
+        detail={projected}
+        panelStatus={null}
+        onBack={vi.fn()}
+        onToggle={vi.fn()}
+        onUse={vi.fn()}
+        onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()}
+        onUninstall={vi.fn()}
+        toggleDisabled={false}
       />,
     );
-    fireEvent.click(
-      screen.getByRole('button', { name: /settings.ghosts.detail.cindyPrefs.cap.text.oneshot/ }),
-    );
-
-    const listbox = await screen.findByRole('listbox');
-    expect(document.querySelector('[data-unified-model-panel]')).toBeTruthy();
-    expect(within(listbox).getByRole('group', { name: 'Cindy AI' })).toBeTruthy();
-    expect(within(listbox).getByRole('group', { name: 'OpenAI' })).toBeTruthy();
-    expect(listbox.querySelector('[data-row-customize]')).not.toBeNull();
-    expect(listbox.querySelector('[data-agent-kind]')).toBeNull();
-    const plainRow = within(listbox)
-      .getByText('GPT 5.5', { exact: true })
-      .closest<HTMLElement>('[role="option"]')!;
-    expect(within(plainRow).queryByText('settings.providers.models.subscription')).toBeNull();
-    fireEvent.click(plainRow);
-    await waitFor(() =>
-      expect(setCindyPref).toHaveBeenCalledWith(
-        'xdt-knowledge',
-        'text.oneshot',
-        'cat:openai:codex:gpt-5.5',
-      ),
-    );
-    // A different supported Harness must remain reachable after replacing the old Agent step.
-    fireEvent.click(
-      screen.getByRole('button', { name: /settings.ghosts.detail.cindyPrefs.cap.text.oneshot/ }),
-    );
-    const reopened = await screen.findByRole('listbox');
-    const routeRow = within(reopened)
-      .getByText('GPT 5.5', { exact: true })
-      .closest<HTMLElement>('[role="option"]')!;
-    fireEvent.click(routeRow.querySelector('[data-row-customize]')!);
-    const flyout = await screen.findByTestId('unified-model-config-flyout');
-    expect(flyout.querySelector('[role="slider"], [data-fast-toggle]')).toBeNull();
-    fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]')!);
-    fireEvent.click(routeRow);
-    await waitFor(() =>
-      expect(setCindyPref).toHaveBeenLastCalledWith(
-        'xdt-knowledge',
-        'text.oneshot',
-        'cat:openai:claude-code:chatgpt/gpt-5.5',
-      ),
-    );
-
-    vi.unstubAllEnvs();
+    expect(screen.queryByText('settings.ghosts.detail.cindyPrefs.title')).toBeNull();
+    if (!showCard) {
+      expect(screen.queryByText('settings.ghosts.detail.errandPrefs.title')).toBeNull();
+      expect(screen.queryByText('settings.ghosts.detail.errandPrefs.model')).toBeNull();
+      expect(screen.queryByText('settings.ghosts.detail.errandPrefs.permission')).toBeNull();
+      expect(screen.queryByText('settings.ghosts.detail.errandPrefs.workdir')).toBeNull();
+      return;
+    }
+    expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
+    expect(screen.getAllByText('settings.ghosts.detail.errandPrefs.model')).toHaveLength(1);
+    expect(screen.getByText(`settings.ghosts.detail.errandPrefs.${taskRows ? 'desc' : 'descModelOnly'}`)).toBeTruthy();
+    expect(Boolean(screen.queryByText('settings.ghosts.detail.errandPrefs.permission'))).toBe(taskRows);
+    expect(Boolean(screen.queryByText('settings.ghosts.detail.errandPrefs.workdir'))).toBe(taskRows);
   });
 
-  // 2026-08-05 review:存量轻量档位钉(目录扩展前的合法钉值)回显友好名,
-  // 不当 stale 露原始 id。
-  it('text capability shows a friendly label for a legacy utility-profile pin', () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
+  it('does not show the model card for media-only plugins (media always follows the system default)', () => {
+    const ghost: InstalledGhost = {
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.0', kind: 'chip', id: 'art', name: 'Art',
+        version: '1.0.0', entry: 'main.js', cindy: { image: ['generate', 'edit'], embed: ['text'] },
+        showTaskPreferences: true,
       },
-    );
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        ghosts: {
-          cindyPrefsSync: () => ({
-            overrides: { 'text.oneshot': 'litellm-kimi-k2.6' },
-            image: { options: [], defaultModel: null },
-            imageEdit: { options: [], defaultModel: null },
-            video: { options: [], defaultModel: null },
-            videoEdit: { options: [], defaultModel: null },
-            text: {
-              options: [
-                {
-                  id: 'cat:xd:codex:codex/gpt-5.5',
-                  label: 'Codex · GPT 5.5 折扣 · Cindy AI',
-                  group: 'Cindy AI',
-                  providerId: 'xd',
-                  agentKind: 'codex',
-                  modelId: 'codex/gpt-5.5',
-                  modelName: 'GPT 5.5 折扣',
-                  budget: true,
-                  subscription: false,
-                },
-              ],
-              defaultModel: { id: 'codex-gpt-5.4-mini', label: 'gpt-5.4-mini · Codex' },
-              utilityProfiles: [{ id: 'litellm-kimi-k2.6', label: 'kimi-k2.6 · Gateway' }],
-            },
-          }),
-          setCindyPref: vi.fn(async () => ({ overrides: {} })),
-        },
-      },
-    });
-
-    render(
-      <CindyCapabilityPrefs
-        ghostId="xdt-knowledge"
-        capabilities={['text.oneshot']}
-        appearance="plugin"
-      />,
-    );
-    const trigger = screen.getByRole('button', {
-      name: /settings.ghosts.detail.cindyPrefs.cap.text.oneshot/,
-    });
-    expect(trigger.textContent).toContain('kimi-k2.6 · Gateway');
-    expect(trigger.textContent).not.toContain('litellm-kimi-k2.6');
-    vi.unstubAllEnvs();
-  });
-
-  // 2026-08-05 review:stale 目录钉(模型已下架)点中 = 当前值,只收起不回写
-  // (回写必被白名单拒成「操作失败」);清钉走「跟随默认」行。
-  it('stale catalog pin is not rewritten and can be cleared through the default row', async () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const setCindyPref = vi.fn(async () => ({ overrides: {} }));
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        ghosts: {
-          cindyPrefsSync: () => ({
-            overrides: { 'text.oneshot': 'cat:gone:codex:retired-model' },
-            image: { options: [], defaultModel: null },
-            imageEdit: { options: [], defaultModel: null },
-            video: { options: [], defaultModel: null },
-            videoEdit: { options: [], defaultModel: null },
-            text: {
-              options: [
-                {
-                  id: 'cat:xd:codex:codex/gpt-5.5',
-                  label: 'Codex · GPT 5.5 折扣 · Cindy AI',
-                  group: 'Cindy AI',
-                  providerId: 'xd',
-                  agentKind: 'codex',
-                  modelId: 'codex/gpt-5.5',
-                  modelName: 'GPT 5.5 折扣',
-                  budget: true,
-                  subscription: false,
-                },
-              ],
-              defaultModel: { id: 'codex-gpt-5.4-mini', label: 'gpt-5.4-mini · Codex' },
-              utilityProfiles: [],
-            },
-          }),
-          setCindyPref,
-        },
-      },
-    });
-
-    render(
-      <CindyCapabilityPrefs
-        ghostId="xdt-knowledge"
-        capabilities={['text.oneshot']}
-        appearance="plugin"
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole('button', { name: /settings.ghosts.detail.cindyPrefs.cap.text.oneshot/ }),
-    );
-    const listbox = await screen.findByRole('listbox');
-    // Retired pins remain visible on the trigger, but never become selectable routes.
-    expect(
-      screen.getByRole('button', { name: /settings.ghosts.detail.cindyPrefs.cap.text.oneshot/ })
-        .textContent,
-    ).toContain('retired-model');
-    expect(within(listbox).queryByText('cat:gone:codex:retired-model')).toBeNull();
-    expect(setCindyPref).not.toHaveBeenCalled();
-    fireEvent.click(within(listbox).getAllByRole('option')[0]!);
-    await waitFor(() =>
-      expect(setCindyPref).toHaveBeenCalledWith('xdt-knowledge', 'text.oneshot', null),
-    );
-    vi.unstubAllEnvs();
-  });
-
-  it('keeps a reset entry for a stale media override when the catalog has no models', async () => {
-    const setCindyPref = vi.fn(async () => ({ overrides: {} }));
-    Object.defineProperty(window, 'electronAPI', {
-      configurable: true,
-      value: {
-        ghosts: {
-          cindyPrefsSync: () => ({
-            overrides: { 'video.generate': 'retired-video-model' },
-            image: {
-              options: [
-                {
-                  id: 'image-default',
-                  label: 'Image Default',
-                  providerId: 'xd',
-                  providerName: 'Cindy AI',
-                },
-              ],
-              defaultModel: {
-                id: 'image-default',
-                label: 'Image Default',
-                providerId: 'xd',
-                providerName: 'Cindy AI',
-              },
-            },
-            imageEdit: {
-              options: [{ id: 'image-edit', label: 'Image Edit' }],
-              defaultModel: { id: 'image-edit', label: 'Image Edit' },
-            },
-            // 目录没给视频清单 = 能力暂不可用。
-            video: { options: [], defaultModel: null },
-            videoEdit: { options: [], defaultModel: null },
-          }),
-          setCindyPref,
-        },
-      },
-    });
-
-    const { container } = render(
-      <CindyCapabilityPrefs
-        ghostId="builtin.example"
-        capabilities={['image.generate', 'video.generate', 'video.edit']}
-        appearance="plugin"
-      />,
-    );
-
-    // 三行都在(插件确实申请了这三项能力),但只有图像那行给下拉。
-    expect(container.querySelectorAll('.cindy-capability-row')).toHaveLength(3);
-    expect(screen.getAllByRole('combobox')).toHaveLength(1);
-
-    const empties = container.querySelectorAll('.cindy-capability-empty');
-    expect(empties).toHaveLength(1);
-    expect(empties[0]!.textContent).toBe('No models available');
-    expect(empties[0]!.className).toContain('text-[var(--text-tertiary)]');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Restore default' }));
-    await waitFor(() => {
-      expect(setCindyPref).toHaveBeenCalledWith('builtin.example', 'video.generate', null);
-    });
+      dir: '/plugins/art',
+      namespace: null,
+      enabled: true,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' },
+      trust: detail.trust,
+    };
+    expect(toGhostPluginDetail(ghost)).toMatchObject({ hasTaskPreferences: false, hasPluginTasks: false });
   });
 
   it('shows only the Tool description after an explicit click', async () => {
@@ -1260,79 +1755,46 @@ describe('Ghost plugin detail sections', () => {
     expect(screen.queryByText('JSON Schema')).toBeNull();
   });
 
-  it('keeps the Tools title count-free and puts See All beside the title', () => {
-    render(
-      <ToolsSection
-        tools={Array.from({ length: 7 }, (_, index) => ({
-          name: `tool_${index}`,
-          description: `Tool ${index}`,
-        }))}
-      />,
-    );
-
-    const heading = screen.getByRole('heading', { name: 'Tools' });
-    expect(heading).toBeTruthy();
-    expect(heading.closest('section')?.className).not.toContain('border-t');
-    expect(screen.queryByRole('heading', { name: /Tools.*7/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'See All' })).toBeTruthy();
+  it('shows the total tool count and expands the entries after the first six in place', () => {
+    const { container } = render(<ToolsSection tools={Array.from({ length: 7 }, (_, index) => ({
+      name: `tool_${index}`, description: `Tool ${index}`,
+    }))} />);
+    expect(screen.getByRole('heading', { name: 'Tools 7 tools' })).toBeTruthy();
+    expect(within(container).getAllByRole('listitem')).toHaveLength(6);
+    const more = within(container).getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' });
+    fireEvent.click(more);
+    expect(within(container).getAllByRole('listitem')).toHaveLength(7);
+    expect(screen.getByText('Tool 6')).toBeTruthy();
+    fireEvent.click(more);
+    expect(within(container).getAllByRole('listitem')).toHaveLength(6);
   });
 
-  it('shows every host permission except Tools and opens the same complete details', async () => {
+  it('expands the complete non-tool permission list with the host wording', () => {
     render(<PermissionSummary items={permissions} />);
-
-    const networkLabel = screen.getByText('Access api.example.com');
-    const permissionCard = networkLabel.closest('button');
-    const commandLabel = screen.getByText('Command render');
-    const cindyLabel = screen.getByText('Generate images');
-    expect(permissionCard).toBeTruthy();
-    expect(commandLabel.closest('button')).toBe(permissionCard);
-    expect(cindyLabel.closest('button')).toBe(permissionCard);
-    expect(within(permissionCard as HTMLButtonElement).queryByText('Tool render')).toBeNull();
-    expect(permissionCard?.className).toContain('grid-cols-2');
-    expect(permissionCard?.className).toContain('var(--surface-elevated)');
-    expect(permissionCard?.className).toContain('p-4');
-    expect(permissionCard?.className).toContain('gap-y-0');
-    expect(networkLabel.parentElement?.className).toContain('min-h-9');
-    expect(networkLabel.className).toContain('text-13');
-    expect(networkLabel.className).toContain('font-normal');
-    expect(networkLabel.className).toContain('break-words');
-    expect(networkLabel.className).not.toContain('truncate');
-    expect(networkLabel.className).not.toContain('font-medium');
-
-    fireEvent.click(permissionCard as HTMLButtonElement);
-
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.querySelector('.lucide-globe')).toBeTruthy();
-    expect(dialog.innerHTML).toContain('border-b-[0.5px]');
-    expect(dialog.innerHTML).toContain('divide-y-[0.5px]');
-    expect(within(dialog).getByText('Access api.example.com')).toBeTruthy();
-    expect(within(dialog).getByText('Can access this declared domain.')).toBeTruthy();
-    expect(within(dialog).getByText('Command render')).toBeTruthy();
-    expect(within(dialog).queryByText('Tool render')).toBeNull();
-    expect(within(dialog).getByText('Generate images')).toBeTruthy();
-    // detailArgs 的 model 插值必须替换占位符,不能显示裸 {{model}}(Greptile 2026-08-07)。
-    expect(
-      within(dialog).getByText(
-        'Takes effect when the model (codex/gpt-5.5) is available in the catalog.',
-      ),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText(/Takes effect when the model \(\{\{model\}\}\)/)).toBeNull();
+    const row = screen.getByText('Permissions').closest('details')!;
+    expect(row.open).toBe(false);
+    fireEvent.click(row.querySelector('summary')!);
+    expect(row.open).toBe(true);
+    expect(row.querySelector('.lucide-globe')).toBeTruthy();
+    expect(within(row).getByText('Access api.example.com')).toBeTruthy();
+    expect(within(row).getByText('Can access this declared domain.')).toBeTruthy();
+    expect(within(row).getByText('Command render')).toBeTruthy();
+    expect(within(row).queryByText('Tool render')).toBeNull();
+    expect(within(row).getByText('Generate images')).toBeTruthy();
+    expect(within(row).getByText('Takes effect when the model (codex/gpt-5.5) is available in the catalog.')).toBeTruthy();
+    expect(within(row).queryByText(/Takes effect when the model \(\{\{model\}\}\)/)).toBeNull();
   });
 
-  it('uses the same elevated theme surface for Tool bubbles and Permission cards', () => {
-    render(
-      <>
-        <ToolDescriptionChip tool={{ name: 'render_image', description: 'Render an image.' }} />
-        <PermissionSummary items={permissions} />
-      </>,
-    );
-
-    expect(screen.getByRole('button', { name: 'Open render_image' }).className).toContain(
-      'var(--surface-elevated)',
-    );
-    expect(screen.getByText('Access api.example.com').closest('button')?.className).toContain(
-      'var(--surface-elevated)',
-    );
+  it('keeps a shared elevated surface for the installed information rows', () => {
+    const { container } = render(<GhostPluginDetailView ghost={null}
+      detail={{ ...detail, permissions, tools: [{ name: 'render_image', description: 'Render an image.' }] }}
+      panelStatus={null} onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    const record = within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }));
+    const tools = record.getByText('Tools').closest('details')!;
+    const perms = record.getByText('Permissions').closest('details')!;
+    expect(tools.previousElementSibling).toBe(perms);
+    expect(container.querySelector('details')?.parentElement?.className).toContain('var(--settings-theme-card-bg)');
   });
 
   it('lets the install location use the full details row and preserves its actions', async () => {
@@ -1345,12 +1807,12 @@ describe('Ghost plugin detail sections', () => {
     });
     render(<DetailsSection detail={detail} panelStatus="Docked" />);
 
-    expect(screen.getByRole('heading', { name: 'Details' })).toBeTruthy();
+    fireEvent.click(screen.getByText('Details').closest('summary')!);
     expect(screen.getByText('Version')).toBeTruthy();
     expect(screen.getByText('Author')).toBeTruthy();
     expect(screen.getByText('Identifier')).toBeTruthy();
     const detailsGrid = screen.getByText('Version').parentElement?.parentElement;
-    expect(detailsGrid?.className).toContain('grid-cols-3');
+    expect(detailsGrid?.className).toContain('sm:grid-cols-2');
     expect(detailsGrid?.className).not.toContain('border');
     expect(screen.getByText('v1.2.3').className).toContain('truncate');
     expect(screen.getByText('Contents')).toBeTruthy();
@@ -1412,13 +1874,130 @@ describe('Ghost plugin detail sections', () => {
       />,
     );
 
-    fireEvent.click(
-      screen.getByText('Access api.example.com').closest('button') as HTMLButtonElement,
-    );
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getAllByText('Can access this declared domain.')).toHaveLength(2);
-    expect(
-      within(dialog).getByText((_, element) => element?.textContent === 'scope.read\nscope.write'),
-    ).toBeTruthy();
+    const row = screen.getByText('Permissions').closest('details')!;
+    fireEvent.click(row.querySelector('summary')!);
+    expect(within(row).getAllByText('Can access this declared domain.')).toHaveLength(2);
+    expect(within(row).getByText((_, element) => element?.textContent === 'scope.read\nscope.write')).toBeTruthy();
   });
+});
+
+it('shows downloads and weekly uses in order before the installed version and update date', () => {
+  const { container } = render(<PluginDetailHero id="example" name="Example" author="Cindy" version="1.7.5" versionLabel="installed" marketItem={{
+    sourceType: 'server', scope: 'organization',
+    downloadStatistics: { requestCount: '1284' }, publishedAt: '2026-10-13T12:00:00Z',
+    usageStatistics: { usageCount: '8932', usageCountLast7Days: '0', asOf: '2026-10-13T00:00:00Z' },
+  } as import('../../../../shared/pluginMarket').PluginMarketItem} />);
+  expect([...container.querySelectorAll('dl dt')].map(label => label.textContent)).toEqual([
+    'settings.ghosts.detail.heroDownloads', 'settings.ghosts.detail.heroWeeklyUsage',
+    'settings.ghosts.detail.heroInstalledVersion', 'settings.ghosts.detail.heroLatestUpdate',
+  ]);
+  expect(screen.getByText('v1.7.5')).toBeTruthy();
+  expect(screen.getByRole('group', { name: '1,284 settings.ghosts.usage.downloadsValue' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'settings.ghosts.detail.heroWeeklyUsage 0' })).toBeTruthy();
+});
+
+// Chat files handed to a plugin: the user sees each 7-day copy and deletes one
+// only after confirming. Rule: plugin-security-and-authoring.md §4 handoff.
+// Gap: new local section. Tier: renderer unit with the shared confirm dialog.
+it('deletes one handed-over file only after confirmation', async () => {
+  const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+  const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+  const file = (name: string, n: number) => ({ ref: `handoff:0000000${n}-0000-4000-8000-000000000000`, name, mimeType: 'text/csv', size: 2048, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 });
+  const [first, second] = [file('first.csv', 1), file('second.csv', 2)];
+  const files = [first, second, ...Array.from({ length: 4 }, (_, index) => file(`file-${index + 3}.csv`, index + 3))];
+  const handoffList = vi.fn().mockResolvedValueOnce(files).mockResolvedValue(files.slice(1));
+  const handoffDelete = vi.fn(async () => ({ existed: true }));
+  Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete, handoffFolder: vi.fn(async () => null) } });
+  render(<ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>);
+
+  const row = (await screen.findByText('first.csv')).closest('li') as HTMLElement;
+  const section = within(row.closest('section')!);
+  expect(section.getAllByRole('listitem')).toHaveLength(5);
+  const more = section.getByRole('button', { name: 'settings.ghosts.detail.remainingPermissions' });
+  fireEvent.click(more);
+  expect(section.getByText('file-6.csv')).toBeTruthy();
+  fireEvent.click(more);
+  expect(section.queryByText('file-6.csv')).toBeNull();
+  fireEvent.click(within(row).getByRole('button'));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'settings.ghosts.handoff.cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(handoffDelete).not.toHaveBeenCalled();
+
+  fireEvent.click(within(row).getByRole('button'));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'settings.ghosts.handoff.delete' }));
+  await waitFor(() => expect(screen.queryByText('first.csv')).toBeNull());
+  expect(handoffDelete).toHaveBeenCalledExactlyOnceWith('art', first.ref);
+  expect(screen.getByText('second.csv')).toBeTruthy();
+});
+
+// Copies are account data: an account switch with the same instance id reloads the list.
+it('reloads handed-over files when the data owner changes', async () => {
+  const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+  const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+  const file = (name: string) => ({ ref: 'handoff:00000000-0000-4000-8000-000000000009', name, mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 });
+  const handoffList = vi.fn().mockResolvedValueOnce([file('owner-a.csv')]).mockResolvedValue([file('owner-b.csv')]);
+  Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete: vi.fn(), handoffFolder: vi.fn(async () => null) } });
+  const view = (
+    <ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>
+  );
+  ownerGeneration.value = 1;
+  const { rerender } = render(view);
+  await screen.findByText('owner-a.csv');
+  ownerGeneration.value = 2;
+  rerender(<ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>);
+  await screen.findByText('owner-b.csv');
+  expect(screen.queryByText('owner-a.csv')).toBeNull();
+});
+
+// The user can see the copies in Finder / Explorer; with nothing handed over the
+// folder button stays unavailable. Tier: renderer unit through the real section.
+it('opens the instance handoff folder only once a copy exists', async () => {
+  const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+  const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+  const copy = { ref: 'handoff:00000000-0000-4000-8000-000000000003', name: 'sales.csv', mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 };
+  const handoffList = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([copy]);
+  const handoffFolder = vi.fn(async () => '/data/ghost-handoff/art');
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  Object.assign(window.electronAPI, { openPath, ghosts: { handoffList, handoffDelete: vi.fn(), handoffFolder } });
+  render(<ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>);
+
+  await screen.findByText('settings.ghosts.handoff.empty');
+  const open = screen.getByRole('button', { name: /settings\.ghosts\.handoff\.openIn/ });
+  expect(open).toHaveProperty('disabled', true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  await screen.findByText('sales.csv');
+  expect(open).toHaveProperty('disabled', false);
+  fireEvent.click(open);
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/data/ghost-handoff/art');
+  expect(handoffFolder).toHaveBeenCalledWith('art');
+});
+
+// Codex 4431547660: a delete that finishes after switching plugins must not show
+// the previous plugin's files or folder. Tier: renderer unit, same mounted section.
+it('ignores the refresh of a delete that finishes after switching plugins', async () => {
+  const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+  const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
+  const copy = (id: string) => ({ ref: 'handoff:00000000-0000-4000-8000-000000000004', name: `${id}.csv`, mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 });
+  let finishDelete!: () => void;
+  const handoffDelete = vi.fn(() => new Promise<{ existed: boolean }>((resolve) => { finishDelete = () => resolve({ existed: true }); }));
+  const handoffList = vi.fn(async (id: string) => [copy(id)]);
+  const handoffFolder = vi.fn(async (id: string) => `/data/ghost-handoff/${id}`);
+  Object.assign(window.electronAPI, { ghosts: { handoffList, handoffDelete, handoffFolder } });
+  const view = (id: string) => <ConfirmDialogProvider><GhostHandoffFilesSection ghostId={id} declared /></ConfirmDialogProvider>;
+  const { rerender } = render(view('plugin-a'));
+
+  const row = (await screen.findByText('plugin-a.csv')).closest('li') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button'));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'settings.ghosts.handoff.delete' }));
+  await waitFor(() => expect(handoffDelete).toHaveBeenCalledOnce());
+  rerender(view('plugin-b'));
+  await screen.findByText('plugin-b.csv');
+  finishDelete();
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(screen.queryByText('plugin-a.csv')).toBeNull();
+  expect(screen.getByText('plugin-b.csv')).toBeTruthy();
+  expect(handoffList.mock.calls.map(([id]) => id)).toEqual(['plugin-a', 'plugin-b']);
 });

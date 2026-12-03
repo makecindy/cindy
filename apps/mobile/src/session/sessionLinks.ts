@@ -1,4 +1,6 @@
-import { BRAND_IDENTITY, allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { BRAND_IDENTITY, allDeepLinkSchemes, buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
+import type { RemoteSession } from '@/session/types';
 
 // 深链双 scheme(身份单点派生):cindy 主 + xdt-maker 永久兼容(存量消息里的
 // 老链接不能死);生成一律用主 scheme。与桌面端 shared/deepLinkSchemes 同源镜像。
@@ -21,16 +23,39 @@ export function isCindyDeepLinkUrl(url: string): boolean {
   return typeof url === 'string' && DEEP_LINK_SCHEMES.some((s) => url.startsWith(`${s}://`));
 }
 
-export function buildMobileSessionDeepLink(sessionId: string): string {
-  return `${SESSION_LINK_PREFIX}${encodeURIComponent(sessionId)}`;
+/**
+ * 同账号任务的 device-link 设备冻进 `?device=`(与桌面端 builder 同形):
+ * 共享任务保留单任务连接，按当前成员资格读取。
+ */
+export interface MobileSessionDeepLinkOptions {
+  /** 当前同步的任务信息优先于页面保留的设备路由。 */
+  session?: Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId'> | null;
+  deviceId?: string | null;
+}
+
+function taskLinkDevice(opts?: MobileSessionDeepLinkOptions): string | null | undefined {
+  if (isSharedTaskPeer(opts?.deviceId)) return opts?.deviceId;
+  const route = opts?.session?.deviceLinkDeviceId ?? opts?.deviceId;
+  return isSharedTaskPeer(route) ? route : opts?.session?.canonicalDeviceId ?? route;
+}
+
+export function buildMobileSessionDeepLink(
+  sessionId: string,
+  opts?: MobileSessionDeepLinkOptions,
+): string {
+  return buildTaskDeepLink(sessionId, taskLinkDevice(opts));
 }
 
 /** 带消息锚点的会话深链(clientId 语义,与桌面端 builder 等价镜像)。 */
 export function buildMobileSessionMessageDeepLink(
   sessionId: string,
   messageClientId: string,
+  opts?: MobileSessionDeepLinkOptions,
 ): string {
-  return `${buildMobileSessionDeepLink(sessionId)}?message=${encodeURIComponent(messageClientId)}`;
+  if (!messageClientId) return buildMobileSessionDeepLink(sessionId, opts);
+  const deviceId = taskLinkDevice(opts);
+  const device = deviceId && !isSharedTaskPeer(deviceId) ? `&device=${encodeURIComponent(deviceId)}` : '';
+  return `${SESSION_LINK_PREFIX}${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
 export interface SessionDeepLinkTarget {
@@ -87,6 +112,28 @@ export function parseSessionDeepLinkUrl(url: string): SessionDeepLinkTarget | nu
     }
   }
   return { sessionId, messageClientId, deviceId };
+}
+
+/**
+ * 点开 / 解析会话深链时目标任务所在的设备。已同步列表反查到的可达设备优先
+ * (re-link 后深链冻结的 `?device=` 可能已过期);列表里没有(已归档 / 尚未同步)
+ * 时用冻结值,再退回当前任务所在设备。同账号远程任务链接会冻结 `?device=`;
+ * 显式的共享任务链接始终保留自己的权限范围，包括同 ID 任务已同步到列表的情况。
+ * MCP App 未指定设备时，查看端使用 View 绑定的执行电脑并随路由保留其归属。
+ */
+export function resolveSessionLinkDeviceId({
+  listedDeviceId,
+  linkedDeviceId,
+  currentDeviceId,
+  deviceIdSource,
+}: {
+  listedDeviceId?: string | null;
+  linkedDeviceId?: string | null;
+  currentDeviceId?: string | null;
+  deviceIdSource?: string | null;
+}): string | null {
+  if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
+  return listedDeviceId || linkedDeviceId || currentDeviceId || null;
 }
 
 /**

@@ -41,6 +41,21 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
     expect(store.read('demo')).toEqual({ theme: 'light' }); // count 不残留
   });
 
+  // Registered fields use this same write entry even through /kv. Unit: reject
+  // an invalid field before changing the stored object or sending a notification.
+  it('validates registered settings on the original KV write before publishing', () => {
+    const changed = vi.fn();
+    const registered = createGhostKvStore({ getRootDir: () => root,
+      validate: (_instance, value) => !Object.hasOwn(value, 'enabled') || typeof value.enabled === 'boolean',
+      onWrite: changed });
+    registered.write('demo', { enabled: false, private: 'keep' });
+    changed.mockClear();
+    expect(() => registered.write('demo', { enabled: 'false' })).toThrow(GhostKvError);
+    expect(() => registered.write('demo', null as never)).toThrow(GhostKvError);
+    expect(registered.read('demo')).toEqual({ enabled: false, private: 'keep' });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it('意识之间文件隔离', () => {
     store.write('alpha', { a: 1 });
     store.write('beta', { b: 2 });
@@ -48,6 +63,18 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
     expect(store.read('beta')).toEqual({ b: 2 });
     expect(fs.existsSync(path.join(root, 'alpha.json'))).toBe(true);
     expect(fs.existsSync(path.join(root, 'beta.json'))).toBe(true);
+  });
+
+  it('root helper 与企业 _ns__acme__helper 落成不同文件', () => {
+    store.write('helper', { from: 'root' });
+    store.write('_ns__acme__helper', { from: 'acme' });
+    expect(store.read('helper')).toEqual({ from: 'root' });
+    expect(store.read('_ns__acme__helper')).toEqual({ from: 'acme' });
+    expect(fs.existsSync(path.join(root, 'helper.json'))).toBe(true);
+    expect(fs.existsSync(path.join(root, '_ns__acme__helper.json'))).toBe(true);
+    store.remove('helper');
+    expect(store.read('helper')).toEqual({});
+    expect(store.read('_ns__acme__helper')).toEqual({ from: 'acme' });
   });
 
   it('损坏 JSON → 读回 {} 且不抛', () => {
@@ -125,13 +152,13 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
 
     expect(finalizeUninstall).toHaveBeenCalledOnce();
     expect(log.warn).toHaveBeenCalledWith('ghost KV 清理失败', {
-      ghostId: 'demo',
+      instanceKey: 'demo',
       error: 'file locked',
     });
   });
 
   it('非法 ghostId:写抛 INVALID_GHOST_ID,读回 {},删静默——文件名安全双保险', () => {
-    for (const bad of ['../evil', 'UPPER', 'a/b', '']) {
+    for (const bad of ['../evil', 'UPPER', 'a/b', '', '_ns/acme/helper']) {
       expect(() => store.write(bad, { a: 1 }), bad).toThrowError(GhostKvError);
       expect(store.read(bad), bad).toEqual({});
       expect(() => store.remove(bad), bad).not.toThrow();

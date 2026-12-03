@@ -1,12 +1,29 @@
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { Spinner } from '@/components/ui/spinner';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CircleAlert, LayoutGrid, MoonStar } from 'lucide-react';
+import { LayoutGrid, MoonStar } from 'lucide-react';
 import type { WebviewTag } from 'electron';
+import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
+import type { RemotePluginSettingsDirectory } from '../../shared/remotePluginSettings';
 
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
-import { GHOST_SCHEME, ghostPartition, type InstalledGhost } from '../../shared/ghost';
+import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
+import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
+import { GithubPluginReleaseSettings } from './GithubPluginReleaseSettings';
+import {
+  installedGhostLogicalIdentity,
+  installedGhostStoragePart,
+  installedGhostWebviewPartitionClaim,
+  pluginStoragePart,
+} from '../../shared/pluginIdentity';
 import {
   buildGhostPluginSettingsThemeCss,
   buildGhostSettingsThemeCss,
@@ -87,10 +104,10 @@ function AsleepHint({ appearance }: { appearance: 'settings' | 'plugin' }): Reac
   const { t } = useTranslation();
   return (
     <div className="flex flex-col items-center gap-1.5 px-6 py-9">
-      <MoonStar size={20} className="text-[var(--text-tertiary)] opacity-60" />
+      <MoonStar size={20} className="text-[var(--text-tertiary)]" />
       <p
         className={cn(
-          'text-center text-[var(--text-tertiary)] opacity-70',
+          'text-center text-[var(--text-tertiary)]',
           appearance === 'plugin' ? 'text-13 leading-5' : 'text-12',
         )}
       >
@@ -100,30 +117,32 @@ function AsleepHint({ appearance }: { appearance: 'settings' | 'plugin' }): Reac
   );
 }
 
-/** 崩溃接管(卡片内嵌小态;设置页本来就有沉睡开关,不再放"关闭意识"按钮)。 */
-function CrashedHint({
+type SettingsFailure = 'crashed' | 'unavailable';
+
+function SettingsIssue({
+  failure,
+  writeUnconfirmed,
   onReload,
-  appearance,
 }: {
+  failure: SettingsFailure | null;
+  writeUnconfirmed: boolean;
   onReload: () => void;
-  appearance: 'settings' | 'plugin';
 }): ReactNode {
   const { t } = useTranslation();
+  const saveMessage = writeUnconfirmed ? t('settings.ghosts.remote.settingsWriteUnconfirmed') : undefined;
   return (
-    <div className="flex flex-col items-center gap-3 px-6 py-9">
-      <CircleAlert size={20} className="text-[var(--error-fg)]" />
-      <p
-        className={cn(
-          'text-center text-[var(--text-secondary)]',
-          appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-relaxed',
-        )}
-      >
-        {t('settings.ghosts.panelError.crashed')}
-      </p>
-      <Button variant="secondary" size="sm" compact type="button" onClick={onReload}>
-        {t('settings.ghosts.panelError.reload')}
-      </Button>
-    </div>
+    <ErrorNotice
+      className="m-4"
+      message={failure === 'crashed' ? t('settings.ghosts.panelError.crashed')
+        : failure === 'unavailable' ? t('settings.ghosts.remote.configurationReadFailed') : saveMessage}
+      description={failure && saveMessage}
+      role="status"
+      actions={(
+        <Button size="sm" compact type="button" onClick={onReload}>
+          {t(failure === 'crashed' ? 'settings.ghosts.panelError.reload' : 'settings.ghosts.remote.refreshConfiguration')}
+        </Button>
+      )}
+    />
   );
 }
 
@@ -133,17 +152,30 @@ function SettingsWebviewBody({
   appearance,
   dataOwnerId,
   hostAccount = false,
+  remoteDeviceId,
 }: {
   ghost: InstalledGhost;
   appearance: 'settings' | 'plugin';
   dataOwnerId: string | null;
   hostAccount?: boolean;
+  remoteDeviceId?: string;
 }): ReactNode {
-  const [crashed, setCrashed] = useState(false);
+  const [failure, setFailure] = useState<SettingsFailure | null>(null);
+  const [writeUnconfirmed, setWriteUnconfirmed] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [showLoading, setShowLoading] = useState(false);
+  const [directory, setDirectory] = useState<RemotePluginSettingsDirectory | null>(null);
+  const remoteView = useRef<string | null>(null);
+  const answeredDirectory = useRef<string | null>(null);
+  const { t } = useTranslation();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const { manifest } = ghost;
-  const partitionClaim = ghostPartition(manifest.id);
+  const settingsHeightKey =
+    (remoteDeviceId ? remoteDeviceId + ':' : '') +
+    pluginStoragePart(installedGhostLogicalIdentity(ghost));
+  const instanceId = installedGhostStoragePart(ghost);
+  const partitionClaim = installedGhostWebviewPartitionClaim(ghost);
+  const approvalToken = ghostInstallApprovalToken(ghost.approval);
   const settingsHtml = manifest.settingsHtml;
   const fixedHeight = manifest.settingsHeight;
   const buildSettingsThemeCss =
@@ -151,20 +183,23 @@ function SettingsWebviewBody({
   // 仅复用同 owner、同插件版本的高度;账号文字和菜单由新 guest 实时渲染。
   const [autoHeight, setAutoHeight] = useState(
     () =>
-      loadGhostSettingsHeight(dataOwnerId, manifest.id, manifest.version) ??
+      loadGhostSettingsHeight(dataOwnerId, settingsHeightKey, manifest.version) ??
       AUTO_HEIGHT_PLACEHOLDER,
   );
 
   useEffect(() => {
-    if (crashed || !settingsHtml) return;
+    if (failure || !settingsHtml) return;
     const host = hostRef.current;
     if (!host) return;
     const webview = document.createElement('webview') as WebviewTag;
-    webview.setAttribute('partition', partitionClaim);
+    if (!remoteDeviceId) webview.setAttribute('partition', partitionClaim);
     webview.setAttribute('src', `${GHOST_SCHEME}://${manifest.id}/${settingsHtml}`);
     // 先透明留位,主题与布局注入完成后直接展示真实页面,不覆盖历史画面。
     webview.setAttribute('style', 'display:flex;flex:1 1 auto;width:100%;height:100%;opacity:0;');
     let disposed = false;
+    setShowLoading(false);
+    const loadingTimer = setTimeout(() => { if (!disposed) setShowLoading(true); }, 300);
+    let remoteViewId: string | undefined;
     let themeTimer: ReturnType<typeof setTimeout> | null = null;
     const measureTimers: Array<ReturnType<typeof setTimeout>> = [];
     // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready 无条件重灌。
@@ -183,6 +218,8 @@ function SettingsWebviewBody({
     // insertCSS 必已作用于 guest,首个可见帧就是成品样式。
     const reveal = () => {
       if (disposed) return;
+      clearTimeout(loadingTimer);
+      setShowLoading(false);
       webview.style.opacity = '1';
     };
     // 自适应量高:宿主主动 executeJavaScript 读 guest 文档高度(零桥模型
@@ -196,7 +233,7 @@ function SettingsWebviewBody({
         .then((h: unknown) => {
           if (disposed || typeof h !== 'number' || !Number.isFinite(h)) return;
           const clamped = Math.max(AUTO_HEIGHT_MIN, Math.min(AUTO_HEIGHT_MAX, Math.ceil(h)));
-          saveGhostSettingsHeight(dataOwnerId, manifest.id, manifest.version, clamped);
+          saveGhostSettingsHeight(dataOwnerId, settingsHeightKey, manifest.version, clamped);
           setAutoHeight((cur) => (cur === clamped ? cur : clamped));
         })
         .catch(() => {})
@@ -255,17 +292,75 @@ function SettingsWebviewBody({
         )
         .catch(() => {});
     };
-    const onGone = () => {
-      if (!disposed) setCrashed(true);
+    const onGone = (event: Electron.RenderProcessGoneEvent) => {
+      if (disposed) return;
+      const cleanRemoteExit = remoteDeviceId && event.details?.reason === 'clean-exit';
+      setFailure((previous) => previous ?? (cleanRemoteExit ? 'unavailable' : 'crashed'));
+    };
+    const onFailLoad = (event: Electron.DidFailLoadEvent) => {
+      if (remoteDeviceId && !disposed && event.isMainFrame && event.errorCode !== -3)
+        setFailure((previous) => previous ?? 'unavailable');
     };
     webview.addEventListener('dom-ready', onDomReady);
     webview.addEventListener('console-message', onConsoleMessage);
     webview.addEventListener('render-process-gone', onGone);
+    if (remoteDeviceId) webview.addEventListener('did-fail-load', onFailLoad);
     const unobserveTheme = observeHostTheme(scheduleInjectTheme);
-    host.appendChild(webview);
+    const unsubscribeDirectory = remoteDeviceId
+      ? window.electronAPI.ghosts.onRemoteSettingsDirectory((value) => {
+          if (
+            !disposed &&
+            value.viewId === remoteViewId &&
+            value.request.expiresAt > Date.now() &&
+            value.request.id !== answeredDirectory.current
+          )
+            setDirectory((previous) =>
+              previous?.request.id === value.request.id ? previous : value,
+            );
+        })
+      : undefined;
+    const ownerGeneration = getDataOwnerGeneration();
+    const unsubscribeStatus = remoteDeviceId
+      ? window.electronAPI.ghosts.onRemoteSettingsStatus((value, ownerStamp) => {
+          if (
+            disposed ||
+            value.viewId !== remoteViewId ||
+            !isDataOwnerGenerationCurrent(ownerGeneration) ||
+            !isDataOwnerPushCurrent(ownerStamp)
+          ) return;
+          if (value.status === 'write-unconfirmed') setWriteUnconfirmed(true);
+          if (value.status === 'unavailable') setFailure((previous) => previous ?? 'unavailable');
+        })
+      : undefined;
+    if (remoteDeviceId) {
+      void window.electronAPI.ghosts
+        .openRemoteSettings({
+          deviceId: remoteDeviceId,
+          instanceId,
+          expectedInstalledApproval: approvalToken,
+        })
+        .then((view) => {
+          if (disposed) {
+            void window.electronAPI.ghosts.closeRemoteSettings(view.id).catch(() => {});
+            return;
+          }
+          remoteViewId = view.id;
+          remoteView.current = view.id;
+          webview.setAttribute('partition', view.partition);
+          webview.setAttribute('src', view.src);
+          host.appendChild(webview);
+        })
+        .catch(() => {
+          if (!disposed) setFailure('unavailable');
+        });
+    } else host.appendChild(webview);
     return () => {
       disposed = true;
+      remoteView.current = null;
+      unsubscribeDirectory?.();
+      unsubscribeStatus?.();
       injector.dispose();
+      clearTimeout(loadingTimer);
       if (themeTimer !== null) clearTimeout(themeTimer);
       for (const timer of measureTimers) clearTimeout(timer);
       unobserveTheme();
@@ -273,11 +368,14 @@ function SettingsWebviewBody({
       webview.removeEventListener('dom-ready', onDomReady);
       webview.removeEventListener('console-message', onConsoleMessage);
       webview.removeEventListener('render-process-gone', onGone);
+      if (remoteDeviceId) webview.removeEventListener('did-fail-load', onFailLoad);
       webview.remove();
+      if (remoteViewId)
+        void window.electronAPI.ghosts.closeRemoteSettings(remoteViewId).catch(() => {});
     };
     // version 入依赖:原位更新换版后 webview 重挂载,设置区立刻跑新代码。
   }, [
-    crashed,
+    failure,
     generation,
     manifest.id,
     manifest.version,
@@ -286,30 +384,85 @@ function SettingsWebviewBody({
     fixedHeight,
     dataOwnerId,
     partitionClaim,
+    settingsHeightKey,
+    approvalToken,
     hostAccount,
+    remoteDeviceId,
+    instanceId,
   ]);
-
-  if (crashed) {
-    return (
-      <CrashedHint
-        appearance={appearance}
-        onReload={() => {
-          setGeneration((g) => g + 1);
-          setCrashed(false);
-        }}
-      />
+  useEffect(() => {
+    if (!directory) return;
+    const timer = setTimeout(
+      () => setDirectory((previous) => (previous === directory ? null : previous)),
+      Math.max(0, directory.request.expiresAt - Date.now()),
     );
-  }
-  return (
-    <div
-      ref={hostRef}
-      data-ghost-webview
-      className={cn(
-        'relative flex w-full min-w-0 max-w-full',
-        fixedHeight === undefined && 'overflow-hidden',
-      )}
-      style={{ height: fixedHeight ?? autoHeight }}
+    return () => clearTimeout(timer);
+  }, [directory]);
+
+  const issue = (failure || writeUnconfirmed) && (
+    <SettingsIssue
+      failure={failure}
+      writeUnconfirmed={writeUnconfirmed}
+      onReload={() => {
+        setGeneration((g) => g + 1);
+        setFailure(null);
+        setWriteUnconfirmed(false);
+      }}
     />
+  );
+  if (failure) return issue;
+  const answerDirectory = async (path: string | null) => {
+    if (directory?.request.id === answeredDirectory.current) return;
+    if (!directory || remoteView.current !== directory.viewId)
+      throw new Error('PLUGIN_PAGE_CLOSED');
+    answeredDirectory.current = directory.request.id;
+    try {
+      await window.electronAPI.ghosts.answerRemoteSettingsDirectory({
+        viewId: directory.viewId,
+        requestId: directory.request.id,
+        path,
+      });
+      setDirectory((previous) => (previous === directory ? null : previous));
+    } catch (error) {
+      answeredDirectory.current = null;
+      throw error;
+    }
+  };
+  return (
+    <>
+      {issue}
+      <div
+        ref={hostRef}
+        data-ghost-webview
+        className={cn(
+          'relative flex w-full min-w-0 max-w-full',
+          fixedHeight === undefined && 'overflow-hidden',
+        )}
+        style={{ height: fixedHeight ?? autoHeight }}
+      >
+        {showLoading ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-13 text-[var(--text-tertiary)]">
+          <Spinner size={15} /><span>{t('ccAgent.common.loading')}</span>
+        </div> : null}
+      </div>
+      {directory && directory.viewId === remoteView.current && remoteDeviceId && (
+        <AddRemoteProjectDialog
+          open
+          initialDeviceId={remoteDeviceId}
+          fixedDeviceId={remoteDeviceId}
+          title={t('settings.ghosts.pick.dialogMessage', { name: manifest.name })}
+          confirmText={t('settings.ghosts.pick.dialogTitle')}
+          errorText={t('settings.ghosts.errors.generic')}
+          onOpenChange={(open) => {
+            if (!open) void answerDirectory(null).catch(() => setDirectory(null));
+          }}
+          onProjectAdded={async (target) => {
+            if (target.kind !== 'device-link' || target.deviceId !== remoteDeviceId)
+              throw new Error('PLUGIN_PAGE_CLOSED');
+            await answerDirectory(target.path);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -320,6 +473,7 @@ export function GhostSettingsWebview({
   appearance = 'settings',
   account,
   reloadKey = 0,
+  remoteDeviceId,
 }: {
   ghost: InstalledGhost;
   /** Product-facing section title; settings keeps the legacy fallback. */
@@ -328,20 +482,20 @@ export function GhostSettingsWebview({
   appearance?: 'settings' | 'plugin';
   account?: ReactNode;
   reloadKey?: number;
+  remoteDeviceId?: string;
 }): ReactNode {
   const { t } = useTranslation();
   const { mode, dataOwnerId } = useAuth();
   const ownerKey = `${mode}:${dataOwnerId ?? ''}`;
   const { manifest } = ghost;
+  const settingsHeightKey =
+    (remoteDeviceId ? remoteDeviceId + ':' : '') +
+    pluginStoragePart(installedGhostLogicalIdentity(ghost));
   if (!manifest.settingsHtml) return null;
+  const releaseRepository = getGhostGithubReleaseRepository(manifest);
   return (
     <div
-      className={cn(
-        'flex min-w-0 max-w-full flex-col gap-3 rounded-xl border px-5 py-4',
-        appearance === 'plugin'
-          ? 'border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]'
-          : 'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
-      )}
+      className="flex min-w-0 max-w-full flex-col gap-3 rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-5 py-4"
     >
       {!account && (
         <div className="flex items-center gap-2">
@@ -356,6 +510,14 @@ export function GhostSettingsWebview({
           </p>
         </div>
       )}
+      {!remoteDeviceId && ghost.namespace === 'local' && ghost.namespaceState === 'confirmed' &&
+        releaseRepository && (
+          <GithubPluginReleaseSettings
+            key={JSON.stringify([ownerKey, installedGhostStoragePart(ghost), releaseRepository])}
+            ghost={ghost}
+            repository={releaseRepository}
+          />
+        )}
       {ghost.enabled && <Fragment key={`account:${ownerKey}`}>{account}</Fragment>}
       {ghost.enabled && account ? (
         <details key={`methods:${ownerKey}`} className="group">
@@ -363,19 +525,21 @@ export function GhostSettingsWebview({
             {t('ccAgent.gitContext.pr.setup.account.otherMethods')}
           </summary>
           <SettingsWebviewBody
-            key={JSON.stringify([ownerKey, manifest.id, manifest.version, reloadKey])}
+            key={JSON.stringify([ownerKey, settingsHeightKey, manifest.version, reloadKey])}
             ghost={ghost}
             appearance={appearance}
             dataOwnerId={dataOwnerId}
             hostAccount
+            remoteDeviceId={remoteDeviceId}
           />
         </details>
       ) : ghost.enabled ? (
         <SettingsWebviewBody
-          key={JSON.stringify([ownerKey, manifest.id, manifest.version, reloadKey])}
+          key={JSON.stringify([ownerKey, settingsHeightKey, manifest.version, reloadKey])}
           ghost={ghost}
           appearance={appearance}
           dataOwnerId={dataOwnerId}
+          remoteDeviceId={remoteDeviceId}
         />
       ) : (
         <AsleepHint appearance={appearance} />

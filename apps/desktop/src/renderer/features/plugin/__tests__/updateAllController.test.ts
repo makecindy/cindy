@@ -14,12 +14,15 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 let installedGhosts: Array<{
   manifest: GhostManifest;
   approval?: GhostInstallApproval;
+  namespace?: string | null;
+  namespaceState?: 'confirmed';
+  dir?: string;
 }> = [];
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () =>
     installedGhosts.map((ghost) => ({
       ...ghost,
-      dir: 'C:/test/ghost',
+      dir: ghost.dir ?? `C:/test/${ghost.manifest.id}`,
       enabled: true,
       approval: ghost.approval ?? {
         state: 'approved',
@@ -32,7 +35,9 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { toast } from '@/lib/toast';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { GhostInstallApproval, GhostManifest } from '../../../../shared/ghost';
 import type { PluginMarketDetail, PluginMarketItem } from '../../../../shared/pluginMarket';
 import {
@@ -110,7 +115,12 @@ beforeEach(() => {
   vi.mocked(toast.success).mockClear();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     appVersion: '1.0.0',
-    pluginMarket: { detail: detailMock, install: installMock },
+    pluginMarket: {
+      detail: detailMock,
+      install: installMock,
+      // The runner brackets each row for the progress ring; these tests do not push any steps.
+      onInstallProgress: () => () => undefined,
+    },
   };
 });
 
@@ -277,6 +287,101 @@ describe('updateAllController', () => {
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
 
+
+  it('updates the physical root when a namespaced twin shares the ghostId', async () => {
+    const namespacedApproval = {
+      state: 'approved' as const,
+      revision: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    };
+    installedGhosts = [
+      {
+        manifest: manifest({ version: '9.0.0' }),
+        namespace: 'xd',
+        dir: 'C:/test/_ns/xd/ghost-a',
+        approval: namespacedApproval,
+      },
+      { manifest: manifest({ version: '1.0.0' }), dir: 'C:/test/ghost-a' },
+    ];
+
+    startUpdateAllBatch([marketItem()]);
+    await waitForFinishedBatch();
+
+    expect(getUpdateAllBatchState().rows?.[0]).toMatchObject({
+      status: 'done',
+      fromVersion: '1.0.0',
+    });
+    expect(installMock).toHaveBeenCalledTimes(1);
+    expect(installMock.mock.calls[0]?.[1]).toMatchObject({
+      expectedInstalledApproval: DEFAULT_APPROVAL_TOKEN,
+    });
+  });
+
+  it('updates the namespaced instance for an organization market row', async () => {
+    const namespacedApproval = {
+      state: 'approved' as const,
+      revision: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    };
+    installedGhosts = [
+      { manifest: manifest({ version: '1.0.0' }), dir: 'C:/test/ghost-a' },
+      {
+        manifest: manifest({ version: '9.0.0' }),
+        namespace: 'xd',
+        dir: 'C:/test/_ns/xd/ghost-a',
+        approval: namespacedApproval,
+      },
+    ];
+    detailMock.mockResolvedValue(
+      detail({
+        pluginId: 'plugin-org',
+        namespace: 'xd',
+        scope: 'organization',
+        version: '9.1.0',
+        releaseId: 'release-org',
+      }),
+    );
+
+    startUpdateAllBatch([
+      marketItem({
+        pluginId: 'plugin-org',
+        namespace: 'xd',
+        scope: 'organization',
+        version: '9.1.0',
+        releaseId: 'release-org',
+      }),
+    ]);
+    await waitForFinishedBatch();
+
+    expect(getUpdateAllBatchState().rows?.[0]).toMatchObject({
+      status: 'done',
+      fromVersion: '9.0.0',
+    });
+    expect(installMock.mock.calls[0]).toEqual([
+      'plugin-org',
+      {
+        expectedReleaseId: 'release-org',
+        expectedManifest: manifest({ version: '9.1.0' }),
+        expectedInstalledApproval: 'approved:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        allowSourceReplacement: false,
+      },
+    ]);
+  });
+
+  it('skips a public update when only a namespaced twin is installed', async () => {
+    installedGhosts = [
+      {
+        manifest: manifest({ version: '9.0.0' }),
+        namespace: 'xd',
+        dir: 'C:/test/_ns/xd/ghost-a',
+      },
+    ];
+
+    startUpdateAllBatch([marketItem()]);
+    await waitForFinishedBatch();
+
+    expect(getUpdateAllBatchState().rows?.[0]?.status).toBe('skipped');
+    expect(installMock).not.toHaveBeenCalled();
+  });
+
   it('reconciles a pending row removed while an earlier row is installing', async () => {
     installedGhosts.push({ manifest: manifest({ id: 'ghost-b', version: '2.0.0' }) });
     let resolveInstall: (() => void) | undefined;
@@ -299,5 +404,57 @@ describe('updateAllController', () => {
     resolveInstall?.();
     await waitForFinishedBatch();
     expect(installMock).toHaveBeenCalledTimes(1);
+  });
+
+  // GitHub Release rows (local plugins with `githubRelease`) join the same batch but go through
+  // Main's `ghosts:github-release` update, which re-checks the release before downloading. Before
+  // this change the banner and batch only knew market rows, so these plugins were never offered.
+  // Branches: Main pointing at a newer asset ends this attempt; a sign-in answer is a failed row
+  // with the release row's own words; the market row in the same batch is unaffected.
+  it.each([
+    {
+      name: 'leaves a newer asset for the next update attempt',
+      replies: [
+        { status: 'available', release: { version: '0.1.2', assetId: 8, sha256: 'b', size: 1, prerelease: false } },
+      ],
+      assets: [7],
+      row: { status: 'failed', toVersion: '0.1.1', errorText: 'settings.ghosts.detail.githubRelease.unavailable' },
+    },
+    {
+      name: 'fails the row with the GitHub sign-in prompt',
+      replies: [{ status: 'sign-in' }],
+      assets: [7],
+      row: { status: 'failed', errorText: 'settings.ghosts.detail.githubRelease.sign-in' },
+    },
+  ])('updates a GitHub Release row through Main: $name', async ({ replies, assets, row }) => {
+    installedGhosts.push({
+      manifest: manifest({
+        id: 'zcode',
+        name: 'ZCode',
+        version: '0.1.0',
+        githubRelease: 'example/zcode',
+        settingsHtml: 'settings.html',
+      } as Partial<GhostManifest>),
+      namespace: 'local',
+      namespaceState: 'confirmed',
+    });
+    const instanceId = installedGhostStoragePart(readInstalledGhostsSnapshot()[1]!);
+    const githubRelease = vi.fn();
+    for (const reply of replies) githubRelease.mockResolvedValueOnce(reply);
+    (window as unknown as { electronAPI: { ghosts: unknown } }).electronAPI.ghosts = {
+      githubRelease,
+      onGithubReleaseProgress: () => () => undefined,
+    };
+
+    startUpdateAllBatch(
+      [marketItem()],
+      [{ instanceId, ghostId: 'zcode', name: 'ZCode', fromVersion: '0.1.0', version: '0.1.1', assetId: 7 }],
+    );
+    await waitForFinishedBatch();
+
+    expect(githubRelease.mock.calls).toEqual(assets.map((asset) => ['update', instanceId, asset]));
+    expect(installMock).toHaveBeenCalledTimes(1);
+    expect(getUpdateAllBatchState().rows?.map((current) => current.status)).toEqual(['done', row.status]);
+    expect(getUpdateAllBatchState().rows?.[1]).toMatchObject(row);
   });
 });

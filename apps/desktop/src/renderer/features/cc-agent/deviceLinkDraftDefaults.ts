@@ -15,16 +15,22 @@
  * 与「会话内切来源」同一口径,不在本函数重复一套。
  */
 
+import {
+  effectiveSourceIdForModel,
+  getModel,
+  type ProviderView,
+} from '@cindy/model-providers';
 import type { AgentCapabilities, AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
+import { pickCloudDraftModel } from '@/features/cloud-settings/cloudDraftCatalog';
 
 /** 被控端当前草稿的原始值(maker:get-new-maker-defaults 隧道返回;字段全可选)。 */
 export interface RemoteDraftDefaults {
   model?: string;
   /** false = 被控端明确未在 New Maker picker 选过模型；undefined = 旧端未知。 */
   modelChosenByUser?: boolean;
-  effort?: string;
-  fastMode?: boolean;
+  effort?: string | null;
+  fastMode?: boolean | 'ultrafast';
   permissionMode?: string;
   providerId?: string | null;
   /**
@@ -32,7 +38,7 @@ export interface RemoteDraftDefaults {
    * 按目标 model id 查这两张表还原被控端记的值;旧版被控端不回 → undefined → 回落该模型 capabilities 默认。
    */
   effortByModel?: Record<string, string>;
-  fastModeByModel?: Record<string, boolean>;
+  fastModeByModel?: Record<string, boolean | 'ultrafast'>;
   /**
    * 被控端 providerModelMemory 全量快照;`${agent}:*` 是模型级全局预设,
    * `${agent}:${providerId}` 是旧 v2 兼容副本。device-link 草稿列表行据此镜像被控端预设;
@@ -40,7 +46,7 @@ export interface RemoteDraftDefaults {
    */
   providerModelMemory?: Record<
     string,
-    { effortByModel: Record<string, string>; fastByModel: Record<string, boolean> }
+    { effortByModel: Record<string, string>; fastByModel: Record<string, boolean | 'ultrafast'> }
   >;
   /**
    * 被控端「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段)。控制端远程草稿
@@ -48,13 +54,18 @@ export interface RemoteDraftDefaults {
    * 不参与 resolveDeviceLinkDraftDefaults 的 per-vendor 解析(消费方直接读)。
    */
   worktreeEnabled?: boolean;
+  /**
+   * 被控端新建任务当前选中的引擎(vendor 无关根字段)。控制端进入「到这台电脑新建任务」时
+   * 切到这个引擎;旧版被控端不回 → undefined → 保持控制端当前引擎。
+   */
+  selectedAgentKind?: AgentKind;
 }
 
 /** 校准后可直接 seed 控制端草稿 holder 的一组值。 */
 export interface DeviceLinkDraftSelection {
   model: string;
-  effort: Effort;
-  fastMode: boolean;
+  effort: Effort | null;
+  fastMode: boolean | 'ultrafast';
   /** 仍是被控端支持的权限档则带上;否则 undefined(由 ChatInput 回落自身默认)。 */
   permissionMode?: PermissionMode;
   /** 来源透传,合法性交 ChatInput 校准;null = 跟随被控端默认路由。 */
@@ -62,21 +73,59 @@ export interface DeviceLinkDraftSelection {
 }
 
 /**
- * 判断同一远程草稿是否应在 capabilities 刷新后重新校准。
- * 新设备或 Agent 始终需要 seed；同一目标只有在被控端明确从未选过模型、且控制端也尚未
- * 编辑运行配置时才允许重校准。旧端的未知状态与任一侧的显式选择都必须保守保留。
+ * 新设备或 Agent 始终需要 seed；同一目标的新默认可更新未编辑的草稿。
+ * 仅能力刷新时，仍须被控端明确从未选过模型才重新选区域默认。
  */
 export function shouldReseedDeviceLinkDraftDefaults(input: {
   currentSeedKey: string | null;
   nextSeedKey: string;
   capabilitiesChanged: boolean;
+  defaultsChanged?: boolean;
   controllerTouched: boolean;
   remoteModelChosenByUser: boolean | undefined;
 }): boolean {
   if (input.currentSeedKey !== input.nextSeedKey) return true;
   return (
-    input.capabilitiesChanged && !input.controllerTouched && input.remoteModelChosenByUser === false
+    !input.controllerTouched && (input.defaultsChanged === true
+      || (input.capabilitiesChanged && input.remoteModelChosenByUser === false))
   );
+}
+
+/** worktree 勾选镜像的一帧输入:当前草稿目标设备 + 当时的远端草稿快照(按引用比较)。 */
+export interface DeviceLinkWorktreeEnabledFrame {
+  deviceId: string | null;
+  remoteDraftState: {
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    value: Pick<RemoteDraftDefaults, 'worktreeEnabled'> | null;
+  };
+}
+
+/**
+ * device-link 草稿的 worktree 勾选 = 被控端勾选记忆的镜像。返回要写入的勾选值,
+ * null = 保持当前显示不变。
+ *
+ *   - 切设备:先回到默认未勾选;若这一帧的快照对象仍是上一帧那份(属于上一台设备),
+ *     不得用它播种新设备,等新设备自己的快照到达。
+ *   - 切设备时同一批更新里就带来了新设备快照(设备域浏览器 inline 拉取后直接 seed,
+ *     且会跳过 hook 的再次拉取):必须立刻采用,否则此后再无快照变化能把勾选恢复,
+ *     被控端已勾选 worktree 却静默按普通会话建在默认分支上。
+ *   - 同设备:快照 ready 且带明确 boolean 才采用;缺字段 / 拉取中保留最后镜像。
+ */
+export function resolveDeviceLinkWorktreeEnabled(
+  previous: DeviceLinkWorktreeEnabledFrame | null,
+  current: DeviceLinkWorktreeEnabledFrame,
+): boolean | null {
+  const deviceChanged = !previous || previous.deviceId !== current.deviceId;
+  const snapshotFromPreviousDevice =
+    deviceChanged && previous?.remoteDraftState === current.remoteDraftState;
+  const remotePreference =
+    current.remoteDraftState.status === 'ready'
+      ? current.remoteDraftState.value?.worktreeEnabled
+      : undefined;
+  if (!snapshotFromPreviousDevice && typeof remotePreference === 'boolean') {
+    return remotePreference;
+  }
+  return deviceChanged ? false : null;
 }
 
 /**
@@ -90,6 +139,8 @@ export function shouldReseedDeviceLinkDraftDefaults(input: {
  *     最终 effort 仍按目标模型 efforts 校验(不支持则落 defaultEffort);fast 仍按 agent×模型 能力门控。
  *   - permissionMode:被控端支持该档才带,否则 undefined(非按模型记)。
  *   - providerId:原样透传(下游 clamp;非按模型记)。
+ *   - catalogDeviceId 是托管云实例时,model / providerId 改由它已连接的供应商目录选定
+ *     (pickCloudDraftModel);其它电脑保持上述 capabilities 口径。
  * capabilities.availableModels 为空(理论不该发生)→ 退化返回安全兜底。
  */
 export function resolveDeviceLinkDraftDefaults(
@@ -97,9 +148,11 @@ export function resolveDeviceLinkDraftDefaults(
   remoteDraft: RemoteDraftDefaults | null,
   targetModel?: string,
   agentKind?: AgentKind,
+  providers?: ProviderView[],
+  catalogDeviceId?: string | null,
 ): DeviceLinkDraftSelection {
   const models = capabilities.availableModels;
-  const providerId = remoteDraft?.providerId ?? null;
+  let providerId = remoteDraft?.providerId ?? null;
   const permissionMode = pickPermissionMode(capabilities, remoteDraft?.permissionMode);
 
   // 要解析哪个模型:控制端本次显式 targetModel(切模型)永远优先。初始 seed 只有在**新端明确
@@ -124,18 +177,41 @@ export function resolveDeviceLinkDraftDefaults(
     (remoteDraft?.modelChosenByUser === false && providerId === null
       ? (markedDefault ?? remoteDraft.model)
       : remoteDraft?.model);
+  const cloudPick = pickCloudDraftModel({
+    catalogDeviceId, providers, agentKind, providerId,
+    wantedModel: targetModel ?? remoteDraft?.model,
+    explicit: targetModel !== undefined || remoteDraft?.modelChosenByUser !== false,
+  });
+  // 云实例已读到权威的空目录:不把冷启动占位当成可发消息的默认模型。
+  if (cloudPick === null) return { model: '', effort: 'high', fastMode: false, permissionMode, providerId: null };
+  if (cloudPick) providerId = cloudPick.providerId;
 
-  if (models.length === 0) {
+  if (models.length === 0 && !cloudPick) {
     return {
       model: wantedModelId ?? '',
-      effort: (remoteDraft?.effort as Effort) ?? 'high',
+      effort: (remoteDraft?.effort as Effort | null | undefined) ?? 'high',
       fastMode: false,
       permissionMode,
       providerId,
     };
   }
 
-  const chosen = models.find((m) => m.id === wantedModelId) ?? models[0];
+  const chosen = cloudPick?.model ?? models.find((m) => m.id === wantedModelId) ?? models[0];
+  const selectedProviderId =
+    agentKind && providers?.length
+      ? remoteDraft?.providerId ??
+        effectiveSourceIdForModel(providers, null, chosen.id, agentKind)
+      : null;
+  const selectedProvider = selectedProviderId
+    ? providers?.find((provider) => provider.id === selectedProviderId)
+    : undefined;
+  const providerModel = selectedProvider && agentKind
+    ? getModel(selectedProvider, chosen.id, agentKind)
+    : undefined;
+  // capabilities.availableModels is a cross-provider union. If the selected source has
+  // its own entry, its effort table is authoritative; otherwise keep the flat snapshot
+  // for old hosts that do not expose provider catalogs.
+  const effortModel = providerModel ?? chosen;
   const globalPreset = agentKind ? remoteDraft?.providerModelMemory?.[`${agentKind}:*`] : undefined;
   const providerPreset =
     agentKind && providerId
@@ -156,14 +232,19 @@ export function resolveDeviceLinkDraftDefaults(
   const wantedFast =
     presetFast ??
     (isActiveModel
-      ? remoteDraft?.fastMode === true
-      : remoteDraft?.fastModeByModel?.[chosen.id] === true);
+      ? (remoteDraft?.fastMode ?? false)
+      : (remoteDraft?.fastModeByModel?.[chosen.id] ?? false));
+  const supportedEfforts = effortModel.efforts as readonly string[];
 
-  const effort: Effort =
-    wantedEffort && chosen.efforts.includes(wantedEffort)
-      ? wantedEffort
-      : (chosen.defaultEffort ?? chosen.efforts[0] ?? wantedEffort ?? 'high');
-  const fastMode = Boolean(capabilities.hasFastMode && chosen.supportsFastMode && wantedFast);
+  const effort: Effort | null =
+    supportedEfforts.length === 0
+      ? effortModel.effortsUnknown === false
+        ? null
+        : wantedEffort ?? effortModel.defaultEffort ?? 'high'
+      : wantedEffort && supportedEfforts.includes(wantedEffort)
+        ? wantedEffort
+        : (effortModel.defaultEffort ?? supportedEfforts[0] ?? wantedEffort ?? 'high');
+  const fastMode = capabilities.hasFastMode && chosen.supportsFastMode && (wantedFast !== 'ultrafast' || chosen.supportsUltrafastMode === true) ? wantedFast : false;
 
   return { model: chosen.id, effort, fastMode, permissionMode, providerId };
 }

@@ -31,7 +31,8 @@ export function registerScheduleSetPreRunHookTool(
   deps: SchedulerMcpDeps,
 ): void {
   const hookScript = deps.hookScript;
-  if (!hookScript) return;
+  const install = hookScript?.install?.bind(hookScript);
+  if (!hookScript || !install) return;
   registry.register({
     name: 'schedule_set_pre_run_hook',
     category: 'scheduler',
@@ -109,12 +110,19 @@ export function registerScheduleSetPreRunHookTool(
           scheduleName = scheduleName ?? schedule.name;
           currentCommand = schedule.preRunHook?.command;
           currentTimeoutMs = schedule.preRunHook?.timeoutMs;
-          providerId = schedule.providerId;
-          agentKind = schedule.agentKind;
-          model = schedule.model;
+          // 脚本在本机生成;Agent 在另一台电脑运行时它的来源与模型只在那台可用,改走本机辅助模型兜底。
+          const remoteAgent = schedule.targetSessionId && hookScript.isSessionAgentOnOtherDevice
+            ? await hookScript.isSessionAgentOnOtherDevice(schedule.targetSessionId)
+            : !!schedule.agentDeviceId;
+          // 插件引擎的模型只在它自己的引擎里可用，同样改走辅助模型。
+          if (!remoteAgent && schedule.agentKind !== 'acp') {
+            providerId = schedule.providerId;
+            agentKind = schedule.agentKind;
+            model = schedule.model;
+          }
         }
 
-        const installed = await hookScript.install({
+        const installed = await install({
           script,
           description,
           scheduleName,

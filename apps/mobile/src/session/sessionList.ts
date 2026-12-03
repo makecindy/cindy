@@ -1,6 +1,7 @@
 import { i18n } from '@/i18n';
 import { formatPresentationDate } from '@/i18n/dateFormatters';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
+import { memoizedTranslation } from '@/i18n/translationMemo';
 import {
   buildRemoteSessionCardPreview as buildRemoteSessionCardPreviewShared,
   buildRemoteSessionListContext as buildRemoteSessionListContextShared,
@@ -18,18 +19,9 @@ export * from '@cindy/maker-shared/session-list';
 
 type ListTranslator = (key: string, values?: Record<string, string | number>) => string;
 
-/** Scoped to one synchronous list build: repeated status/count labels only run
- * through i18next once, with no stale strings after locale/resource changes. */
+/** Status, count and time labels repeat across rows and list rebuilds. */
 export function createSessionListTranslator(): ListTranslator {
-  const labels = new Map<string, string>();
-  return (key, values) => {
-    const cacheKey = JSON.stringify([key, values]);
-    const previous = labels.get(cacheKey);
-    if (previous !== undefined) return previous;
-    const label = i18n.t(key, values);
-    labels.set(cacheKey, label);
-    return label;
-  };
+  return memoizedTranslation;
 }
 
 export function buildRemoteSessionSections(
@@ -142,8 +134,11 @@ export function deviceSessionEmptyState(
 
 export function buildRemoteSessionCardPreview(
   item: RemoteSessionListItem,
-  options: { running?: boolean } = {},
+  options: { running?: boolean; pinnedCard?: boolean } = {},
 ): string | null {
+  if (options.pinnedCard) {
+    return item.session.summary?.trim() || item.messagePreview?.trim() || null;
+  }
   return buildRemoteSessionCardPreviewShared(item, {
     ...options,
     localizer: mobilePresentationLocalizer,
@@ -160,11 +155,13 @@ export function localizeRemoteSessionListItem(
   translate: ListTranslator = createSessionListTranslator(),
 ): RemoteSessionListItem {
   const collaboration = collaborationLabel(item.session.orcaRole, translate);
-  const agent = item.session.agentKind === 'codex'
+  const agent = item.session.source === 'plugin-page' ? item.session.pluginSession?.name : item.session.agentKind === 'codex'
     ? 'Codex'
     : item.session.agentKind === 'pi'
       ? 'Pi'
-      : 'Claude Code';
+      : item.session.agentKind === 'acp'
+        ? translate('models.pluginEngines.genericName')
+        : 'Claude Code';
   const localizedItems = item.automationGroup?.items.map((member) => localizeRemoteSessionListItem(member, now, translate));
   const localizedChildren = localizedItems?.map((member) => ({
     sessionId: member.session.id,
@@ -237,7 +234,7 @@ function collaborationLabel(role: string | null | undefined, translate: ListTran
 }
 
 function isDialogue(session: RemoteSessionListItem['session']): boolean {
-  return session.workspaceKind === 'dialogue' || !session.workingDir;
+  return !session.companion?.taskProjectDir && (session.workspaceKind === 'dialogue' || !session.workingDir);
 }
 
 function relativeActivity(iso: string, now: number, translate: ListTranslator): string {

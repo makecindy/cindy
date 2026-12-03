@@ -28,22 +28,27 @@ export interface CodexRateLimitAccountIdentity {
 /** Host callbacks required by the Codex reset-credit control-plane service. */
 export interface CodexRateLimitResetServiceDeps {
   readRateLimits(): Promise<AccountRateLimitsResponse>;
+  readAccountAndRateLimits?(): Promise<{
+    identity: CodexRateLimitAccountIdentity;
+    response: AccountRateLimitsResponse;
+  } | undefined>;
   consumeResetCredit(
     params: ConsumeAccountRateLimitResetCreditParams,
+    identity?: CodexRateLimitAccountIdentity,
   ): Promise<ConsumeAccountRateLimitResetCreditResponse>;
   readAccountIdentity(): Promise<CodexRateLimitAccountIdentity>;
-  recordRateLimitSnapshot(snapshot: unknown): Promise<void>;
+  recordRateLimitSnapshot(snapshot: unknown, identity?: CodexRateLimitAccountIdentity): Promise<void>;
   now?: () => number;
   createIdempotencyKey?: () => string;
 }
 
 /** Read/consume façade exposed to IPC; one instance owns the bounded offer registry. */
 export interface CodexRateLimitResetService {
-  read(): Promise<MobileCodexRateLimitsResult>;
-  consume(idempotencyKey: string): Promise<MobileCodexRateLimitResetResult>;
+  read(automatic?: boolean): Promise<MobileCodexRateLimitsResult>;
+  consume(idempotencyKey: string, stillAuthorized?: () => boolean): Promise<MobileCodexRateLimitResetResult>;
 }
 
-export type CodexRateLimitResetRejection = 'OFFER_EXPIRED' | 'ACCOUNT_CHANGED';
+export type CodexRateLimitResetRejection = 'OFFER_EXPIRED' | 'ACCOUNT_CHANGED' | 'RESET_IN_PROGRESS';
 
 /** Expected reset rejection that the IPC boundary must expose as a stable precondition error. */
 export class CodexRateLimitResetRejectedError extends Error {
@@ -58,6 +63,8 @@ export class CodexRateLimitResetRejectedError extends Error {
 
 /** In-memory state for one retryable reset attempt. */
 interface ResetOfferEntry {
+  /** An explicit row offer must not replace the default earliest-expiry offer. */
+  forCredit?: boolean;
   account: CodexRateLimitAccountIdentity;
   creditId: string | null;
   creditExpiresAt: number | null;
@@ -190,7 +197,7 @@ function selectEarliestExpiringCredit(
 /**
  * Build the desktop-owned reset control plane.
  *
- * Mobile never chooses a credit directly. A read creates a short-lived, account-bound UUID;
+ * Backend credit ids stay on desktop. A read creates short-lived, account-bound UUIDs;
  * retries reuse that UUID, and completed outcomes stay cached until the offer expires.
  */
 export function createCodexRateLimitResetService(
@@ -215,12 +222,13 @@ export function createCodexRateLimitResetService(
     }
   };
 
-  const read = async (): Promise<MobileCodexRateLimitsResult> => {
+  const read = async (automatic = false): Promise<MobileCodexRateLimitsResult> => {
     pruneOffers();
     // Auth may be replaced while app-server is answering. Bracket the RPC with identity
     // reads so an old-account snapshot can never be labelled or offered as the new account.
-    const identityBeforeRead = await deps.readAccountIdentity();
-    const response = await deps.readRateLimits();
+    const combined = automatic ? await deps.readAccountAndRateLimits?.() : undefined;
+    const identityBeforeRead = combined ? combined.identity : await deps.readAccountIdentity();
+    const response = combined ? combined.response : await deps.readRateLimits();
     const identity = await deps.readAccountIdentity();
     if (!sameAccount(identityBeforeRead, identity)) {
       throw new CodexRateLimitResetRejectedError(
@@ -239,7 +247,7 @@ export function createCodexRateLimitResetService(
         source: 'codex-app-server',
         updatedAt: now(),
         accountId,
-      });
+      }, identity);
     }
 
     const availableCount = normalizeAvailableCount(
@@ -251,14 +259,23 @@ export function createCodexRateLimitResetService(
     // Detailed rows must contain an eligible Codex credit. Count-only responses may still
     // mint an offer because app-server officially supports backend credit selection.
     const hasEligibleCredit = credits === null || selectedCredit !== null;
-    let existing = [...offers.entries()].find(([, offer]) => (
+    for (const [key, offer] of offers) {
+      if (offer.forCredit && !offer.pending && !offer.attempted && sameAccount(offer.account, identity)
+        && !credits?.some(credit => credit.id === offer.creditId && credit.status === 'available'
+          && credit.resetType === 'codexRateLimits' && credit.expiresAt === offer.creditExpiresAt
+          && (credit.expiresAt === null || credit.expiresAt * 1000 > now()))) offers.delete(key);
+    }
+    const accountOffers = [...offers.entries()].filter(([, offer]) => (
       !offer.settled && sameAccount(offer.account, identity)
     ));
+    let existing = accountOffers.find(([, offer]) => offer.pending || offer.attempted)
+      ?? accountOffers.find(([, offer]) => !offer.forCredit);
     if (existing && (existing[1].pending || existing[1].attempted)) {
       // A backend consume may already have happened. Return the frozen offer even when the
       // refreshed count/credit rows changed, so Mobile can safely recover an ambiguous result.
       resetOffer = {
         idempotencyKey: existing[0],
+        retryOnly: true,
         expiresAt: existing[1].creditExpiresAt,
         validUntil: existing[1].validUntil,
       };
@@ -268,12 +285,16 @@ export function createCodexRateLimitResetService(
       // Before any consume starts, a fresh authoritative read may replace a stale detailed
       // credit (expired/redeemed elsewhere). Once a consume is pending or ambiguous, freeze
       // both the backend idempotency key and credit parameters until the offer TTL ends.
-      if (existing && !existing[1].pending && !existing[1].attempted
-        && (existing[1].creditId !== selectedCreditId
-          || existing[1].creditExpiresAt !== selectedCreditExpiresAt)) {
+      if (existing && (existing[1].creditId !== selectedCreditId
+        || existing[1].creditExpiresAt !== selectedCreditExpiresAt)) {
         offers.delete(existing[0]);
         existing = undefined;
       }
+      // Reuse a promoted row's key; do not give one credit two redeemable offers.
+      existing ??= [...offers.entries()].find(([, offer]) => !offer.settled
+        && sameAccount(offer.account, identity) && offer.creditId === selectedCreditId
+        && offer.creditExpiresAt === selectedCreditExpiresAt);
+      if (existing) existing[1].forCredit = false;
       const idempotencyKey = existing?.[0] ?? createIdempotencyKey();
       const entry = existing?.[1] ?? {
         account: identity,
@@ -296,18 +317,40 @@ export function createCodexRateLimitResetService(
       offers.delete(existing[0]);
     }
 
+    const displayedCredits = displayResetCredits(credits);
+    if (displayedCredits && credits && availableCount > 0 && canBindResetOffer(identity)) {
+      credits.forEach((credit, index) => {
+        if (credit.status !== 'available' || credit.resetType !== 'codexRateLimits'
+          || !credit.id?.trim() || (credit.expiresAt !== null && credit.expiresAt * 1000 <= now())) return;
+        const row = [...offers.entries()].find(([, offer]) => (
+          !offer.settled && sameAccount(offer.account, identity) && offer.creditId === credit.id
+          && (offer.pending || offer.attempted || offer.creditExpiresAt === credit.expiresAt)
+        ));
+        const key = row?.[0] ?? createIdempotencyKey();
+        const entry = row?.[1] ?? {
+          forCredit: true, account: identity, creditId: credit.id,
+          creditExpiresAt: credit.expiresAt, validUntil: now() + RESET_OFFER_TTL_MS,
+          attempted: false, settled: false, pending: null, result: null,
+        };
+        if (!row) offers.set(key, entry);
+        displayedCredits[index].resetOffer = {
+          idempotencyKey: key, expiresAt: entry.creditExpiresAt, validUntil: entry.validUntil,
+        };
+      });
+    }
+
     return {
       account: displayAccount(identity, response.rateLimits.planType ?? null),
       rateLimits: mobileRateLimits,
       rateLimitsByLimitId: displayRateLimitsById(response.rateLimitsByLimitId),
       rateLimitResetCredits: response.rateLimitResetCredits
-        ? { availableCount, credits: displayResetCredits(credits) }
+        ? { availableCount, credits: displayedCredits }
         : null,
       resetOffer,
     };
   };
 
-  const consume = async (idempotencyKey: string): Promise<MobileCodexRateLimitResetResult> => {
+  const consume = async (idempotencyKey: string, stillAuthorized?: () => boolean): Promise<MobileCodexRateLimitResetResult> => {
     pruneOffers();
     const offer = offers.get(idempotencyKey);
     if (!offer) {
@@ -327,6 +370,12 @@ export function createCodexRateLimitResetService(
       return offer.result;
     }
     if (offer.pending) return await offer.pending;
+    if ([...offers.values()].some(other => other !== offer && !other.settled
+      && (other.pending || other.attempted) && sameAccount(other.account, offer.account))) {
+      throw new CodexRateLimitResetRejectedError(
+        'RESET_IN_PROGRESS', 'Another reset is pending; retry that same reset before choosing another',
+      );
+    }
 
     const run = (async (): Promise<MobileCodexRateLimitResetResult> => {
       // Identity verification belongs inside the shared promise. Otherwise two clicks can
@@ -340,11 +389,14 @@ export function createCodexRateLimitResetService(
       }
       // From this point a transport failure is ambiguous: the backend may have consumed the
       // credit. Every later read/retry must keep this exact key + credit selection.
+      if (stillAuthorized && !stillAuthorized()) {
+        throw new CodexRateLimitResetRejectedError('OFFER_EXPIRED', 'Automatic reset settings changed');
+      }
       offer.attempted = true;
       const response = await deps.consumeResetCredit({
         idempotencyKey,
         ...(offer.creditId ? { creditId: offer.creditId } : {}),
-      });
+      }, currentAccount);
       // Mark the attempt settled before refreshing. That refresh may expose another
       // available credit and must receive a fresh idempotency key, while concurrent
       // retries of this attempt still join offer.pending until the final result is ready.

@@ -1,3 +1,4 @@
+import type { ModelDisplayPricing } from './modelDisplayPricing.js';
 import type { ModelMetadata } from "./modelMetadataLayers.js";
 /**
  * @cindy/model-providers — 类型定义。
@@ -54,6 +55,13 @@ export const PI_MODEL_APIS = [
   "mistral-conversations",
 ] as const;
 export type PiModelApi = (typeof PI_MODEL_APIS)[number];
+
+/** Standalone async video APIs a custom connection can opt into, independent of its chat protocol. */
+export const PROVIDER_VIDEO_APIS = ["xai-videos", "minimax-videos", "openai-videos"] as const;
+export type ProviderVideoApi = (typeof PROVIDER_VIDEO_APIS)[number];
+export function isProviderVideoApi(value: unknown): value is ProviderVideoApi {
+  return (PROVIDER_VIDEO_APIS as readonly unknown[]).includes(value);
+}
 
 /**
  * Cindy 自带鉴权的订阅账号家族(ChatGPT / Claude / SuperGrok)。新增订阅家族只在这里加一项:
@@ -183,6 +191,11 @@ export type OAuthProviderDescriptor =
  * 真实上游 + 鉴权 + model id 还原。加新供应商 = 加这份数据，不改路由器代码。
  */
 export interface RoutingDescriptor {
+  /** Originating BYOK preset, available even when this runtime contains no models. */
+  catalogPresetId?: string;
+  /** Verified public connection preset for aggregate usage reporting. */
+  usagePresetId?: string;
+  modelInterface?: ModelInterfaceSnapshot;
   /**
    * 上游 wire protocol。Claude Code / Codex 缺省保持历史语义；Pi 必须显式声明。
    * Codex 的 openai-chat / anthropic-messages 会分别进入对应的本地 Responses bridge。
@@ -199,6 +212,10 @@ export interface RoutingDescriptor {
    * 缺省按 false 处理；它与模型图片输入能力独立，也不得从模型名推断。
    */
   supportsImageGeneration?: boolean;
+  /** Explicit standalone image API; independent of chat wire and Codex hosted tools. */
+  imageApi?: "openai-images";
+  /** Explicit standalone async video API, independent of the chat protocol. */
+  videoApi?: ProviderVideoApi;
   /** Enterprise BYOK image model binding used by the Codex Images route. */
   imageModel?: { wireModel: string; litellmModel: string; supportsEdit: boolean };
   /** 真实上游 base URL（direct 时是供应商自家；gateway 时是 XD 网关 base）。 */
@@ -213,6 +230,8 @@ export interface RoutingDescriptor {
   requestPath?: string;
   /** 鉴权策略（见 AuthStrategy）。 */
   authStrategy: AuthStrategy;
+  /** Enterprise BYOK API-key routes force Cindy's Codex originator, including resumed threads. */
+  forceCindyCodexOriginator?: boolean;
   /**
    * 配置保留用于展示/修复，但运行时不得向该上游路由。用于把升级前不再满足安全边界的
    * 历史配置留在设置页，同时让所有路由解析 fail closed。
@@ -300,20 +319,64 @@ export interface ModelCost {
  * per-agent 拆分正是为了表达这种分歧:各 agent 列表里各写各的值。同一 agent 内、同一 id
  * 跨 provider(如 gpt-5.5 同时由 openai 与 xd 提供)则必须元数据一致(见 catalog.ts 校验)。
  */
+/** Non-sensitive, atomic execution selection. Stored with a running task. */
+export interface ModelInterfaceSnapshot {
+  profileId: string;
+  providerId: string;
+  revision: string;
+  api: PiModelApi;
+  wireModelId: string;
+  route: ProviderModelRouteConfig;
+  defaults: ModelMetadata;
+  compatibility: string[];
+  preferred: boolean;
+  nativeApis?: import('./modelAccessBean.js').ModelNativeApi[] | null;
+}
 export interface CatalogModel {
+  opaqueModelId?: true;
+  discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
+  interfaceUnavailable?: boolean;
+  selectedInterface?: ModelInterfaceSnapshot;
+  availableInterfaces?: ModelInterfaceSnapshot[];
+  nativeApis?: import("./modelAccessBean.js").ModelNativeApi[] | null;
+  /** Catalog-recommended engine for this source and model (Registry `recommendedAgents`). */
+  recommendedAgent?: AgentKind;
+  /** This engine is the silent switch target in the current Cindy AI model directory. */
+  silentSwitch?: true;
+  /** Same-provider display-only pricing; never inherited through public model metadata. */
+  displayPricing?: ModelDisplayPricing;
+  currency?: 'USD' | 'CNY';
+  costDiscount?: number;
+
+  /** Execution-host derived display identity only; original id remains the request/storage key. */
+  selectionAliasKey?: string;
   supportsToolCalls?: boolean;
+  supportsReasoning?: boolean;
+  reasoningOffEffort?: ModelMetadata["reasoningOffEffort"];
   reasoningRequired?: boolean;
   userModelConfig?: ProviderRuntimeModelConfig;
+  /** Local Pi Chat compatibility override; not inherited public model metadata. */
+  supportsStore?: boolean;
+  supportsLongCacheRetention?: false;
+  /** Connection-scoped Pi Chat ID constraint; null explicitly preserves native IDs. */
+  maxToolCallIdLength?: 64 | null;
   catalogPresetId?: string;
   discoveredMetadata?: ModelMetadata;
   discoveredCost?: ModelCost;
   nameExplicit?: boolean;
   /** Canonical model API from the accepted Registry; null explicitly means unverified. */
-  nativeApi?: PiModelApi | null;
+  nativeApi?: PiModelApi | import('./modelAccessBean.js').ModelNativeApi | null;
   /** 与 maker-core 现有 model id 一致（如 'claude-opus-4-8' / 'gpt-5.5' / 'codex/gpt-5.5'）。 */
   id: string;
   /** Server entitlement state. Paid-locked models remain present for UI but are never routable. */
   availability?: "available" | "requires_payment";
+  /**
+   * Organization supplier lock (BYOK directory v3 `upstreamAccess`): the member must apply with
+   * the supplier's upstream first. Always paired with `availability: 'requires_payment'`, so every
+   * existing lock path (route guard, defaults, device-link projection) applies unchanged; only the
+   * copy and the click action differ — apply upstream instead of paying.
+   */
+  upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
   /** Explicit Pi serializer; missing fields may use the matching native transport fallback. */
   /** Upstream execution API, shared by Claude Code, Codex and Pi. */
   api?: PiModelApi;
@@ -328,7 +391,7 @@ export interface CatalogModel {
    * 厂商分组 id —— 决定模型在选择器右栏的分组归属（替代渲染层按 id 前缀硬猜）。
    * 当前取值与渲染层 ModelCategory 对齐：'anthropic' | 'gpt' | 'gpt-budget' | 'grok' |
    * 'google' | 'china' | 'ungrouped' | 'image' | 'video' | 'tts' | 'stt' | 'realtime' |
-   * 'embedding' | 'compression' | 'other'。
+   * 'embedding' | 'decision' | 'compression' | 'other'。
    * 缺省时渲染层回退到 id 前缀归类（categorize）。新增未知分组需在渲染层补 i18n 标签。
    */
   group?: string;
@@ -347,6 +410,8 @@ export interface CatalogModel {
   sortOrder?: number;
   /** 上下文窗口（tokens）。该 agent 下的权威值(host 派生进 ModelDescriptor.contextWindow)。 */
   contextWindow: number;
+  /** Host-owned explicit working budget. Kept separate from the catalog default for settings. */
+  contextWindowOverride?: number;
   /** Provider-declared maximum before a per-harness recommended window is applied. */
   contextWindowMax?: number;
   /**
@@ -419,6 +484,8 @@ export interface CatalogModel {
    * 不能读跨 provider 拍平去重后的列表（那只保留首个 provider 的值，会错）。
    */
   supportsFastMode?: boolean;
+  /** Account-discovered Ultrafast access. Never inferred from a model name or plan label. */
+  supportsUltrafastMode?: boolean;
   /** Same-provider, same-harness catalog model used for Fast. null explicitly disables mapping.
    * Unlike a service tier, this changes the upstream model; availability must be checked per account.
    */
@@ -509,6 +576,12 @@ export interface ProviderMediaModel extends Pick<
   discoveredMetadata?: ModelMetadata;
   /** Local projection provenance; not part of the public Registry metadata. */
   sourceAgent?: AgentKind;
+  /** All actual runtime connections; sourceAgent is set only for a unique preferred route. */
+  sourceAgents?: AgentKind[];
+  /** Same-provider display-only pricing; never inherited through public model metadata. */
+  displayPricing?: ModelDisplayPricing;
+  currency?: 'USD' | 'CNY';
+  costDiscount?: number;
   id: string;
   name: string;
   availability?: "available" | "requires_payment";
@@ -527,6 +600,8 @@ export interface Provider {
   name: string;
   /** 内置 / 用户自定义 / 企业下发。企业连接走自定义路由，但不能当个人连接编辑。 */
   source: ProviderSource;
+  /** Owner-only display artwork: sanitized organization SVG or a small user connection PNG data URL. */
+  customIcon?: string;
   /** ★这家能用在哪些 agent；决定它出现在哪个 agent 的来源列表里 + 路由按哪个 agent 取。 */
   agents: AgentKind[];
   /**
@@ -535,6 +610,11 @@ export interface Provider {
    * （anthropic / openai / xai 现状）。
    */
   auth: { method: AuthMethod; oauth?: OAuthProviderDescriptor; native?: NativeSubscriptionAuth };
+  /**
+   * 2026-11-13：Cindy 为订阅账号新建的供应商（单独供应商或用户合并出的同类供应商），沿用该内置订阅
+   * （`openai` / `anthropic`）的路由与模型，账号由本机账号池按该供应商自己的账号分配。旧端忽略。
+   */
+  subscriptionPool?: 'openai' | 'anthropic';
   /** 用户使用该供应商时的额度来源；旧目录可缺省，由 source 从 bundled 同 id 条目补齐。 */
   access?: ProviderAccess;
   /**
@@ -577,6 +657,8 @@ export interface Provider {
   videoModels?: ProviderMediaModel[];
   /** Speech, transcription and realtime audio; each entry retains its explicit mode. */
   audioModels?: ProviderMediaModel[];
+  /** Non-chat decision and reranking endpoints. */
+  evaluationModels?: ProviderMediaModel[];
   /**
    * 视频能力的默认选型(与 videoModels 配套;值必须是 videoModels 里的 id;
    * 语义同 imageDefaults:standard 必填,draft/best 缺省回落 standard)。
@@ -613,6 +695,29 @@ export interface Provider {
  * 并随用户配置持久化，避免已知长上下文模型被错误降级。
  */
 export interface ProviderRuntimeModelConfig extends ModelMetadata {
+  opaqueModelId?: true;
+  /**
+   * Set only when a manual Settings refresh found this ID in the runtime's own catalog.
+   * Only such models may later be offered as withdrawn (#11298); manual, preset, import
+   * and pre-upgrade rows stay unmarked and are never offered for removal.
+   */
+  listedUpstream?: true;
+  /**
+   * Current-absence receipt (#11298): the latest complete Settings refresh did not list
+   * this marked model. A later refresh that lists it again clears it, and it is never
+   * inherited across saves, so only a still-current absence can be confirmed for removal.
+   */
+  missingUpstream?: true;
+  /** Transient discovery receipt; normalization excludes it from persistent configuration. */
+  discoverySnapshotId?: string;
+  discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
+  /** User override; absent follows the directory. Never persist derived snapshots. */
+  interfaceId?: string;
+  interfaceUnavailable?: boolean;
+  selectedInterface?: ModelInterfaceSnapshot;
+  availableInterfaces?: ModelInterfaceSnapshot[];
+  /** Current account discovery only; deliberately excluded from inheritable ModelMetadata. */
+  supportsUltrafastMode?: boolean;
   discoveredMetadata?: ModelMetadata;
   discoveredCost?: ModelCost;
   nameExplicit?: boolean;
@@ -769,6 +874,9 @@ export interface CustomProviderRuntimeConfig {
   requestPath?: string;
   /** Codex Responses runtime 是否支持原生图片生成与编辑；缺省为 false。 */
   supportsImageGeneration?: boolean;
+  /** Opt-in to standalone OpenAI Images generation/edits on this runtime's connection. */
+  imageApi?: "openai-images";
+  videoApi?: ProviderVideoApi;
   /** 用户模型；contextWindow 可由预设带入，缺省时由 `buildUserProvider` 补保守默认。 */
   models: ProviderRuntimeModelConfig[];
   /**

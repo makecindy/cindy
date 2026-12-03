@@ -20,7 +20,42 @@ const frame = (dst: string): Envelope => ({ v: PROTOCOL_VERSION, kind: 'invoke',
 const BOTH = { sharedTask: true, providerShare: true };
 const TOKEN = 'a'.repeat(43);
 
+// G8 / unit: public SDK parsing is the local aggregation boundary. A malformed
+// retention budget must not create an unbounded membership lease. Existing list
+// parsing cases had no freshness metadata; minimal input is an empty list + budget.
+it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, 120_001])('rejects an invalid membership continuity budget (%s)', async remainingMs => {
+  const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
+    request: async () => ({ shares: [], shareBudgets: [{ shareId: 'share-1', remainingMs }] }) });
+  await expect(api.listOwned()).rejects.toThrow('Invalid provider share budget');
+});
+
+// Local receipt crosses the real SDK parser, then changes under its consumer.
+// Serializing a roster must still yield only rows, never executable metadata.
+it('preserves a revocable local authority receipt without serializing it', async () => {
+  let current = true;
+  const api = createProviderShareApi({ captureScope: () => ({ isCurrent: () => true }),
+    request: async () => ({ shares: [], authorityCurrent: () => current }) });
+  const snapshot = await api.listOwned();
+  expect(snapshot.authorityCurrent?.()).toBe(true);
+  current = false;
+  expect(snapshot.authorityCurrent?.()).toBe(false);
+  expect(JSON.stringify(snapshot)).toBe('[]');
+});
+
 describe('provider share local handles', () => {
+  // Unit: cross-account catalogs must not reveal enterprise membership via the built-in palette or uploaded SVG.
+  it('removes organization branding from shared catalogs while preserving ordinary brands', async () => {
+    const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
+    const enterprise = { id: 'byok-test', source: 'organization', name: 'Team provider', logoKind: 'openai-spectrum', customIcon: '<svg/>' };
+    const ordinary = { id: 'openai', source: 'builtin', name: 'OpenAI', logoKind: 'openai' };
+    expect(scrubSharedProviderCatalog({ providers: [enterprise, ordinary] }).providers).toEqual([
+      { id: enterprise.id, source: enterprise.source, name: enterprise.name }, ordinary,
+    ]);
+    const personal = { id: 'zhipu-home', name: 'GLM', source: 'user' };
+    expect(scrubSharedProviderCatalog({ providers: [{ ...personal, logoKind: 'personal' }] }).providers).toEqual([personal]);
+    expect(scrubSharedProviderCatalog({ providers: [{ ...personal, logoKind: 'mark-deepseek' }] }).providers).toEqual([personal]);
+    expect(enterprise.logoKind).toBe('openai-spectrum');
+  });
   it('round-trips host and guest keys and never collides with shared-task keys or device ids', () => {
     const host = providerShareHostPeer('share-1', 'desktop');
     const guest = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -107,12 +142,45 @@ describe('provider share api', () => {
     expect(shares[0].owner).toEqual({ displayName: 'Magi', avatarUrl: 'https://cdn.example/a.png', region: 'global' });
   });
 
+  it('keeps original host presence distinct from an authorized standby and accepts legacy servers', async () => {
+    const row = { shareId: 's1', memberId: 'm1', providerId: 'p', providerLabel: 'Fake', hostDeviceId: 'primary', deviceName: 'Fake',
+      owner: { displayName: 'Fake', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: false, hostCapable: true };
+    expect((await api({ shares: [{ ...row, standbyOnline: true }] }).listReceived())[0]).toMatchObject({ hostOnline: true, hostDeviceOnline: false, standbyOnline: true });
+    const legacy = (await api({ shares: [row] }).listReceived())[0];
+    expect(legacy.hostOnline).toBe(false);
+    expect(legacy).not.toHaveProperty('hostDeviceOnline');
+  });
+
   it('rejects malformed pairing codes and sends invitations only in the body', async () => {
     await expect(api({ requestId: 'r1', status: 'pending', pairingCode: '12a4', expiresAt: new Date().toISOString() })
       .sendRequest(TOKEN, 'card')).rejects.toThrow();
     const calls: Array<{ path: string; body?: unknown }> = [];
     await api({ requestId: 'r1', status: 'pending', pairingCode: '0042', expiresAt: new Date().toISOString() }, calls).sendRequest(TOKEN, 'card');
     expect(calls[0]).toEqual({ path: '/api/device-link/provider-shares/requests', body: { invitation: TOKEN, identityCard: 'card' } });
+  });
+
+  it.each([undefined, 'a'.repeat(64)])('accepts old and new link responses and preserves linkId %s', async (linkId) => {
+    const expiresAt = new Date().toISOString();
+    const result = await api({ shareId: 's1', invitation: TOKEN, expiresAt, linkId }).createLink({
+      providerId: 'anthropic', providerLabel: 'Anthropic', deviceName: 'Computer', identityCard: 'card',
+    });
+    expect(result.linkId).toBe(linkId);
+    const request = { requestId: 'r1', linkId, displayName: 'Guest', avatarUrl: null, region: 'global',
+      pairingCode: '0042', createdAt: expiresAt, expiresAt };
+    const shares = await api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt: expiresAt, members: [], requests: [request] }] }).listOwned();
+    expect(shares[0].requests[0].linkId).toBe(linkId);
+  });
+
+  it.each(['invalid', 'A'.repeat(64), 'a'.repeat(63), null])('rejects malformed linkId %s on links and owner requests', async (linkId) => {
+    const expiresAt = new Date().toISOString();
+    await expect(api({ shareId: 's1', invitation: TOKEN, expiresAt, linkId }).createLink({
+      providerId: 'anthropic', providerLabel: 'Anthropic', deviceName: 'Computer', identityCard: 'card',
+    })).rejects.toThrow('Invalid provider share link id');
+    await expect(api({ shares: [{ shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic',
+      hostDeviceId: 'desktop', createdAt: expiresAt, members: [], requests: [{ requestId: 'r1', linkId,
+        displayName: 'Guest', avatarUrl: null, region: 'global', pairingCode: '0042', createdAt: expiresAt, expiresAt }] }] })
+      .listOwned()).rejects.toThrow('Invalid provider share link id');
   });
 });
 
@@ -128,9 +196,45 @@ describe('provider share received catalogs', () => {
     expect(parsed).toEqual([{ ...entry, owner: { displayName: 'Magi', avatarUrl: null } }]);
     expect(parseProviderShareReceivedCatalogs(null)).toEqual([]);
   });
+
+  it('keeps a matching favorite identity and drops a mismatched one without dropping the catalog', async () => {
+    const { parseProviderShareReceivedCatalogs } = await import('../providerShareCatalog.js');
+    const entry = {
+      agentDeviceId: 'share:s1', shareId: 's1', providerId: 'anthropic', providerLabel: 'Anthropic', deviceName: 'Mac',
+      owner: { displayName: 'Magi', avatarUrl: null }, status: 'active', hostOnline: true, catalog: { providers: [] },
+    };
+    const favoriteSource = { shareId: 's1', memberId: 'member-1', providerId: 'anthropic', owner: { region: 'global' } };
+    const [matched, mismatched, malformed] = parseProviderShareReceivedCatalogs({ shares: [
+      { ...entry, favoriteSource },
+      { ...entry, favoriteSource: { ...favoriteSource, memberId: 'other', shareId: 'other' } },
+      { ...entry, favoriteSource: { shareId: 's1', memberId: '', providerId: 'anthropic', owner: { region: 'global' } } },
+    ] });
+    expect(matched?.favoriteSource).toEqual(favoriteSource);
+    expect(mismatched?.favoriteSource).toBeUndefined();
+    expect(malformed?.favoriteSource).toBeUndefined();
+    expect(mismatched?.providerId).toBe('anthropic');
+  });
 });
 
 describe('provider share identity scrubbing', () => {
+  // provider-sharing.md §6: org/membership suffixes must not cross accounts.
+  // Existing cases covered subscription identities, not Cindy AI membership names.
+  it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])('removes membership identity from shared labels and catalogs: %s', async (name) => {
+    const { scrubProviderShareLabel, scrubSharedProviderCatalog, parseProviderShareReceivedCatalogs } = await import('../providerShareCatalog.js');
+    const provider = { id: 'xd', name, logoKind: 'xd' };
+    expect(scrubProviderShareLabel(name)).toBe('Cindy AI');
+    expect(scrubSharedProviderCatalog({ providers: [provider] })).toEqual({ providers: [{ id: 'xd', name: 'Cindy AI' }] });
+    const [entry] = parseProviderShareReceivedCatalogs({ shares: [{
+      agentDeviceId: 'share:s1', shareId: 's1', providerId: 'xd', providerLabel: name, deviceName: 'Cindy',
+      owner: { displayName: 'Alice', avatarUrl: null }, status: 'active', hostOnline: true,
+      catalog: { providers: [provider] },
+    }] });
+    expect(entry?.providerLabel).toBe('Cindy AI');
+    expect(entry?.catalog).toEqual({ providers: [{ id: 'xd', name: 'Cindy AI' }] });
+    expect(provider.name).toBe(name); // Same-account presentation is not mutated.
+    expect(provider.logoKind).toBe('xd');
+  });
+
   it('drops account identity fields and removes login names or emails from provider names', async () => {
     const { scrubProviderShareLabel, scrubSharedProvider, scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
     expect(scrubProviderShareLabel('OpenAI · alice@corp.com')).toBe('OpenAI');
@@ -139,6 +243,11 @@ describe('provider share identity scrubbing', () => {
     expect(scrubProviderShareLabel('My Gateway')).toBe('My Gateway');
     const provider = {
       id: 'openai-2', name: 'OpenAI · alice@corp.com', connected: true,
+      // The guest still uses this original shared connection, not the owner's whole account pool.
+      subscriptionPoolAlias: true,
+      subscriptionPoolTarget: 'private-pool-target',
+      subscriptionAccountKeys: ['private-owner-identity-key'],
+      customName: true,
       subscriptionAccount: { source: 'local', identity: 'alice@corp.com' },
       openAiAccount: { source: 'oauth', identity: 'alice@corp.com' },
     };
@@ -159,6 +268,34 @@ describe('provider share identity scrubbing', () => {
     expect(readProviderShareGroupSize({ groupSize: 4 })).toBe(4);
     expect(readProviderShareGroupSize({ groupSize: '4' })).toBeNull();
     expect(readProviderShareGroupSize(null)).toBeNull();
+  });
+
+  // provider-groups.md §6 / provider-sharing.md §5.1 (2026-11-02): the sharer's group still places tasks on
+  // other members when its own login is down, so guests (desktop, phone, scheduled checks) must not drop the
+  // whole shared group from the model list because the group computer's own copy reports connected: false.
+  it.each([
+    ['a shared group whose own login is down stays selectable', { groupSize: 3, connected: false }, true],
+    ['a plain share keeps its own connection state', { connected: false }, false],
+    ['an invalid group size is not treated as a group', { groupSize: 0, connected: false }, false],
+  ])('%s', async (_name, fields, connected) => {
+    const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
+    const [provider] = scrubSharedProviderCatalog({ providers: [{ id: 'anthropic', ...fields }] }).providers;
+    expect(provider).toMatchObject({ id: 'anthropic', connected });
+  });
+
+  it('keeps only anonymous status enums and preserves positions for unknown or malicious entries', async () => {
+    const { readProviderShareGroupStatus, scrubSharedProvider } = await import('../providerShareCatalog.js');
+    const provider = {
+      id: 'anthropic', groupSize: 3, group: { members: [{ label: 'private-name' }] },
+      groupStatus: ['available', { state: 'busy', label: 'private-name', running: 7 }, 'private-device-id'],
+    };
+    expect(scrubSharedProvider(provider)).toEqual({ id: 'anthropic', groupSize: 3, groupStatus: ['available', 'unknown', 'unknown'] });
+    for (const groupStatus of [null, {}, ['available'], Array(513).fill('available')]) {
+      expect(readProviderShareGroupStatus({ groupSize: 3, groupStatus })).toBeNull();
+      expect(scrubSharedProvider({ groupSize: 3, groupStatus })).toEqual({ groupSize: 3 });
+    }
+    expect(readProviderShareGroupStatus({ groupStatus: ['available'] })).toBeNull();
+    expect(readProviderShareGroupStatus({ groupSize: 2, groupStatus: ['needs-update', 'busy'] })).toEqual(['needs-update', 'busy']);
   });
 
   it('keeps only a sane guest running count', async () => {

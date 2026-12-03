@@ -9,7 +9,8 @@
  *
  * 安装目标：
  *   - 未传 installPath → 默认 `~/.agents/skills/<name>/`（双引擎共享）
- *     + 额外创建 `~/.claude/skills/<name>` symlink
+ *     + 额外创建 `~/.claude/skills/<name>` symlink（#9282：仅当允许 Claude 投影，
+ *       即 opt-in 或本地已有 `~/.claude`）
  *   - 传入项目级 `.agents/skills/<name>` → 直接使用，并创建 Claude 兼容链接
  *   - 其它自定义 installPath（完整路径）→ 直接使用，main 不做语义拼接
  *
@@ -27,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { app, shell } from 'electron';
-import { download, DownloadError } from '../downloader/index.js';
+import { createDownloadProgressReporter, download, DownloadError } from '../downloader/index.js';
 import { isLocalSkillTargetCurrent, type LocalSkillTarget } from './localSkillTarget';
 import {
   isCindySkillEnabled,
@@ -37,6 +38,7 @@ import {
 } from './activationPreferences';
 import {
   fileIdentity,
+  compareFileIdentity,
   writeUninstallCleanup,
   readUninstallCleanup,
   listUninstallCleanups,
@@ -68,6 +70,7 @@ import {
   prepareSharedGlobalSkillLinks,
   prepareSharedProjectSkillLinks,
   projectWorkingDirFromSkillPath,
+  shouldProjectToClaudeSkills,
 } from '../maker-host/shared-global-skills.js';
 import {
   clearIgnoredAutoSyncSkill,
@@ -76,6 +79,7 @@ import {
   isKnownAutoSyncCandidateSkill,
 } from './autoSyncPreferences';
 import { withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
+import type { DownloadProgress } from '../../shared/downloadProgress';
 
 import { createLogger } from '../logger';
 
@@ -124,7 +128,8 @@ export type InstallErrorCode =
 
 export type InstallProgressEvent =
   | { phase: 'fetching-info'; name: string }
-  | { phase: 'downloading'; name: string }
+  /** `download` (local IPC only) drives the shared DownloadMeter; remote receipts ignore it. */
+  | { phase: 'downloading'; name: string; download?: DownloadProgress }
   | { phase: 'verifying'; name: string }
   | { phase: 'extracting'; name: string }
   | { phase: 'registering'; name: string }
@@ -169,7 +174,7 @@ export type InstallResult =
 
 export type UninstallResult =
   | ({ success: true; cleanupToken?: string } & ProjectSkillMutationMetadata)
-  | { success: false; errorCode: InstallErrorCode; message: string };
+  | { success: false; errorCode: InstallErrorCode; message: string; cleanupToken?: string };
 
 // ── 内部状态：记录每个 name 当前正在跑的 AbortController ────────────────────────
 
@@ -515,7 +520,7 @@ function safeJoin(dest: string, relPath: string): string | null {
 
 // ── 主入口：install ─────────────────────────────────────────────────────────
 
-export async function install(p: InstallParams, onProgress: ProgressCb): Promise<InstallResult> {
+export async function install(p: InstallParams, onProgress: ProgressCb, remoteGuard?: { current(): boolean; beforeCommit(): Promise<boolean> }): Promise<InstallResult> {
   const userId = getCurrentUserId();
   if (!userId) {
     onProgress({ phase: 'failed', name: p.name, errorCode: 'AUTH_REQUIRED', message: '未登录' });
@@ -560,6 +565,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb): Promise
   const checkAbort = (): boolean => {
     if (
       signal.aborted ||
+      (remoteGuard !== undefined && !remoteGuard.current()) ||
       !getAppCapabilities().canUseSkillHubCloud ||
       getCurrentDataOwnerId() !== installOwnerId
     ) {
@@ -626,7 +632,16 @@ export async function install(p: InstallParams, onProgress: ProgressCb): Promise
       onProgress({ phase: 'failed', name: p.name, errorCode: 'DOWNLOAD_FAILED', message });
       return { success: false, errorCode: 'DOWNLOAD_FAILED', message };
     }
-    onProgress({ phase: 'downloading', name: p.name });
+    const reporter = createDownloadProgressReporter({
+      initialPhase: 'downloading',
+      total: info.fileSize,
+      emit: (download) => {
+        // Verifying and later phases keep their existing events.
+        if (download.phase === 'downloading' || download.phase === 'retrying')
+          onProgress({ phase: 'downloading', name: p.name, download });
+      },
+    });
+    onProgress({ phase: 'downloading', name: p.name, download: reporter.snapshot() });
     let zipBuf: Uint8Array;
     let downloadDir: string | undefined;
     try {
@@ -640,7 +655,10 @@ export async function install(p: InstallParams, onProgress: ProgressCb): Promise
         maxBytes: MAX_SKILL_ZIP,
         signal,
         resume: false,
-        retry: { maxAttempts: 1 },
+        // Up to 3 tries (user decision 2026-11-17); the signed URL is reused within its expiry.
+        retry: { maxAttempts: 3 },
+        onProgress: reporter.callbacks.onProgress,
+        onRetry: reporter.callbacks.onRetry,
       });
       zipBuf = await fs.promises.readFile(archive);
     } catch (error) {
@@ -719,6 +737,12 @@ export async function install(p: InstallParams, onProgress: ProgressCb): Promise
       return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     }
 
+    // A remote approval is tied to the scanned physical instance/content. Recheck
+    // after download/extraction while the original mutation leases are held.
+    if (remoteGuard && !(await remoteGuard.beforeCommit())) {
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+    }
     // 6) final switch: staging → final。只有此时才移动/删除旧目录。
     // 物理 Skill 自身可能还是一层用户链接；替换后再 realpath 已看不到旧 registry key。
     const preSwitchPhysicalRealDir = !pathTextEquals(
@@ -938,7 +962,8 @@ export async function install(p: InstallParams, onProgress: ProgressCb): Promise
     }
 
     // best-effort:让同一份 Skill 同时出现在两个 Agent 的 discovery root。
-    if (!p.installPath) {
+    // #9282:未 opt-in 且本地没有 ~/.claude 时不主动创建 Claude 侧链接。
+    if (!p.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', p.name);
       try {
         await ensureSymlinkToShared(claudeLink, finalDir);
@@ -990,6 +1015,7 @@ export async function uninstall(
   absolutePath: string,
   target?: LocalSkillTarget,
   canMutate: () => boolean = () => true,
+  beforeCommit?: () => boolean | Promise<boolean>,
 ): Promise<UninstallResult> {
   // 防御：resolve 后验证路径是精确的 skill 根目录（只允许一层 slug，防 traversal）
   let resolved: string;
@@ -1062,6 +1088,9 @@ export async function uninstall(
       };
     }
 
+    if (beforeCommit && !(await beforeCommit())) {
+      return { success: false, errorCode: 'INTERNAL', message: 'Skill source changed; refresh and retry' };
+    }
     const cloudUserId = getCurrentUserId();
     return await uninstallLocked(
       absolutePath,
@@ -1227,7 +1256,7 @@ async function uninstallLocked(
       }
     });
     cleanup = {
-      version: 1,
+      version: 2,
       token: crypto.randomUUID(),
       ownerId,
       phase: 'prepared',
@@ -1242,6 +1271,7 @@ async function uninstallLocked(
       linkOnly: target?.linkOnly ?? false,
       activation: target?.linkOnly ? null : snapshotSkillActivation(resolved),
       undoIgnore: recordIgnore && !wasIgnored,
+      deferIgnore: true,
       cloudUserId,
     };
     // Journal first, then the shared barrier, then side effects. A crash in any
@@ -1257,10 +1287,16 @@ async function uninstallLocked(
   }
 
   let trashError: unknown;
+  let trashAttempted = false;
   try {
-    if (cleanup.undoIgnore) await ignoreAutoSyncSkill(skillName, cloudUserId ?? undefined);
-    if (!allowed() || (target && !isLocalSkillTargetCurrent(target)))
+    if (
+      !allowed() ||
+      (target && !isLocalSkillTargetCurrent(target)) ||
+      compareFileIdentity(operationPath, cleanup.operationIdentity) !== 'same' ||
+      compareFileIdentity(resolved, cleanup.sourceIdentity, true) !== 'same'
+    )
       throw new Error('Skill source changed; refresh and retry');
+    trashAttempted = true;
     await shell.trashItem(operationPath);
     cleanup.phase = 'removed';
     writeUninstallCleanup(cleanup);
@@ -1268,18 +1304,25 @@ async function uninstallLocked(
     trashError = error;
   }
 
+  if (!trashAttempted) {
+    // No opt-out has been written. Cancellation needs no compensating write;
+    // even a prepared receipt left by failed finalization cannot leak one.
+    cleanup.cancelledBeforeTrash = true;
+  }
+
   // Even a rejected trash call can have removed its entry. Recovery inspects
   // the original identity; it never repeats the destructive operation.
   const complete = await finishUninstallCleanup(cleanup, lease, allowed);
   if (
-    trashError &&
-    cleanup.phase === 'completed' &&
-    fileIdentity(operationPath) === cleanup.operationIdentity
+    !trashAttempted ||
+    (trashError && cleanup.phase === 'completed' &&
+      compareFileIdentity(operationPath, cleanup.operationIdentity) === 'same')
   ) {
     return {
       success: false,
       errorCode: 'WRITE_FAILED',
       message: trashError instanceof Error ? trashError.message : String(trashError),
+      ...(!complete ? { cleanupToken: cleanup.token } : {}),
     };
   }
   // Cache invalidation needs the cwd, not a broad link reconciliation: that
@@ -1300,6 +1343,21 @@ export function listPendingUninstallCleanups(): Array<{ token: string; name: str
     .map((record) => ({ token: record.token, name: record.skillName }));
 }
 
+/** A changed saved target disproves a link even when its old inode was rounded. */
+function compareUninstallEntryIdentity(
+  file: string,
+  identity: string,
+  savedLink?: UninstallCleanup['links'][number],
+) {
+  const state = compareFileIdentity(file, identity);
+  if (
+    (state === 'same' || state === 'unknown') &&
+    savedLink &&
+    fs.readlinkSync(file) !== savedLink.value
+  ) return 'different';
+  return state;
+}
+
 async function finishUninstallCleanup(
   cleanup: UninstallCleanup,
   lease: SkillMutationRelease,
@@ -1308,29 +1366,63 @@ async function finishUninstallCleanup(
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
+      // Inspect all saved evidence before cleanup. Target changes can disprove
+      // rounded link IDs; genuinely ambiguous entries retain receipt and barrier.
+      lease.retainUntilComplete(cleanup.token);
+      const operationLink = cleanup.links.find((link) => link.path === cleanup.operationPath);
+      const compareOperation = () => compareUninstallEntryIdentity(
+        cleanup.operationPath, cleanup.operationIdentity, operationLink,
+      );
+      const operationState = cleanup.cancelledBeforeTrash
+        ? null
+        : compareOperation();
+      if (!cleanup.cancelledBeforeTrash && (
+        operationState === 'unknown' ||
+        compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
+        cleanup.links.some((link) =>
+          compareUninstallEntryIdentity(link.path, link.identity, link) === 'unknown')
+      ))
+        return false;
       if (
-        cleanup.phase === 'prepared' &&
-        fileIdentity(cleanup.operationPath) === cleanup.operationIdentity
+        cleanup.cancelledBeforeTrash ||
+        (cleanup.phase === 'prepared' &&
+          (operationState === 'same' || (cleanup.deferIgnore && operationState === 'different')))
       ) {
-        // The trash operation never committed (or the original was restored).
-        if (cleanup.undoIgnore)
+        // A known no-trash cancellation only undoes this operation's opt-out;
+        // it never cleans paths, even if the source has since been replaced.
+        // Legacy prepared receipts also roll back when the original remains.
+        if (cleanup.undoIgnore && !cleanup.deferIgnore)
           await clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
       } else {
+        if (cleanup.deferIgnore && cleanup.undoIgnore && (
+          cleanup.phase === 'removed' ||
+          operationState === 'missing'
+        )) {
+          // The original is proven removed. Commit that outcome before the
+          // preference so every retry knows whether the opt-out may exist.
+          cleanup.phase = 'removed';
+          writeUninstallCleanup(cleanup);
+          await ignoreAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
+          if (!canMutate()) return false;
+        }
         for (const link of cleanup.links) {
           if (!canMutate()) return false;
-          if (
-            fileIdentity(link.path) !== link.identity ||
-            fs.readlinkSync(link.path) !== link.value
-          )
-            continue;
-          const currentTarget = fileIdentity(link.path, true);
+          const linkIdentity = compareUninstallEntryIdentity(link.path, link.identity, link);
+          if (linkIdentity === 'unknown') return false;
+          if (linkIdentity !== 'same') continue;
+          const currentTarget = compareFileIdentity(link.path, cleanup.sourceIdentity, true);
+          if (currentTarget === 'unknown') return false;
+          const currentOperation = cleanup.linkOnly && currentTarget === 'same'
+            ? compareOperation()
+            : null;
+          if (currentOperation === 'unknown') return false;
           // Remove only links still serving the old source (external imports),
           // or broken links whose source is still absent. A replaced source wins.
           if (
             (cleanup.linkOnly &&
-              currentTarget === cleanup.sourceIdentity &&
-              fileIdentity(cleanup.operationPath) !== cleanup.operationIdentity) ||
-            (currentTarget === null && fileIdentity(cleanup.resolved, true) === null)
+              currentTarget === 'same' &&
+              currentOperation !== 'same') ||
+            (currentTarget === 'missing' && fileIdentity(cleanup.resolved, true) === null)
           )
             fs.unlinkSync(link.path);
         }

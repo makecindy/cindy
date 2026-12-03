@@ -1,5 +1,9 @@
-import { peerMediaUri, peerMediaExpiry } from "@/device-link/peerFileRegistry";
+import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
+import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
+import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
 import type { NormalizedToolMedia } from "@/session/messageNormalize";
+import type { RemoteMediaDiskCache } from "./remoteMediaDiskCache";
+import { isCanonicalBase64 } from "@cindy/maker-shared";
 import {
   isPayloadDesktopLocalMediaUrl,
   isPayloadDirectPreviewableUrl,
@@ -22,6 +26,9 @@ export function mediaLoadFailureKey(error: unknown): 'message.lightbox.sourceMis
 }
 
 export interface MobileRemoteMediaFetchResult {
+  version?: string;
+  /** Local adapter only; never sent over device-link. Copies an OSS result into the shared file cache. */
+  cacheDownload?: (downloadUrl: string) => Promise<MobileRemoteMediaFetchResult | null>;
   /** inline 缩略图回包(新被控端)时为空串。 */
   ossKey: string;
   mimeType: string;
@@ -33,9 +40,14 @@ export interface MobileRemoteMediaFetchResult {
 export interface MobileRemoteMediaPresignResult {
   getUrl: string;
   expiresAt: string;
+  /** Local-only receipt; accepted only with the native adapter's object identity. */
+  protectLocalFile?(): () => void;
 }
 
 export interface MobileResolvedRemoteMedia {
+  isAvailable?(): boolean;
+  /** Local-only consumer lease; never serialized over device-link. */
+  protectLocalFile?(): () => void;
   url: string;
   /** inline 缩略图 / 本地磁盘缓存命中没有在世 OSS 对象,为空串(退屏清理跳过 DELETE)。 */
   ossKey: string;
@@ -48,6 +60,15 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  /** Local player intent, never serialized into a media:fetch request. */
+  playback?: boolean;
+  /** Await Host version validation; still reuse bytes for that confirmed version. */
+  revalidate?: boolean;
+  /** Local callbacks: only connect on a cache miss or during background revalidation. */
+  beforeFetch?: () => Promise<unknown>;
+  retainBackground?: (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => Promise<void>;
+  /** Local receiver bytes; never sent to the remote computer. */
+  onProgress?: (loaded: number, total: number) => void;
   /** Local read intent only; false for consumers that copy complete bytes. */
   stream?: boolean;
   skipCache?: boolean;
@@ -58,6 +79,11 @@ export interface MobileRemoteMediaFetchOptions {
 }
 
 export interface MobileRemoteMediaResolverDeps {
+  findLocalImage?(url: string): Promise<{ uri: string; mimeType: string; size: number } | null>;
+  /** Retain completed video bytes before releasing the peer's short-lived staging file. */
+  retainLocalVideo?(media: MobileResolvedRemoteMedia): Promise<MobileResolvedRemoteMedia>;
+  /** Full images may use peer transport only when the viewer owns a durable copy. */
+  retainLocalImage?(media: MobileResolvedRemoteMedia): Promise<MobileResolvedRemoteMedia>;
   fetchRemoteMedia(
     url: string,
     opts?: MobileRemoteMediaFetchOptions,
@@ -66,6 +92,10 @@ export interface MobileRemoteMediaResolverDeps {
 }
 
 export interface MobileRemoteMediaResolveOptions {
+  revalidate?: boolean;
+  beforeFetch?: () => Promise<unknown>;
+  discardBackgroundOssKey?: (key: string) => void;
+  onProgress?: (loaded: number, total: number) => void;
   stream?: boolean;
   signal?: AbortSignal;
   /** 强制被控端绕过上传去重缓存(上次的 ossKey 已悬空时的自愈路径)。 */
@@ -104,6 +134,7 @@ export type ResolveRemoteMediaFn = (
     front?: boolean;
     signal?: AbortSignal;
     forceRefresh?: boolean;
+    /** 不新建取件;与 front 同用可提升已有排队项。 */
     cachedOnly?: boolean;
   },
 ) => Promise<MobileResolvedRemoteMedia>;
@@ -161,13 +192,35 @@ export function localCopyResolvedMedia(
   };
 }
 
+export async function cacheInlineRemoteMedia(
+  kind: NormalizedToolMedia["kind"] | "file",
+  resolved: MobileResolvedRemoteMedia,
+  diskCache: Pick<RemoteMediaDiskCache, "storeBytes" | "lookup">,
+  diskSource: string,
+): Promise<MobileResolvedRemoteMedia> {
+  const { inlineBase64, url, mimeType, size, expiresAt, previewable } = resolved;
+  // The HTTPS WebView needs the inline audio URL to play.
+  if (!inlineBase64 || kind === "audio") return resolved;
+
+  await diskCache.storeBytes(diskSource, inlineBase64, mimeType).catch(() => undefined);
+  const hit = await diskCache.lookup(diskSource).catch(() => null);
+  return {
+    url: hit?.uri ?? url,
+    ossKey: "",
+    mimeType,
+    size: hit?.size ?? size,
+    expiresAt,
+    previewable,
+  };
+}
+
 export function isResolvedRemoteMediaFresh(
-  media: Pick<MobileResolvedRemoteMedia, "expiresAt">,
+  media: Pick<MobileResolvedRemoteMedia, "expiresAt" | "isAvailable">,
   now = Date.now(),
 ): boolean {
   const expiresAt = Date.parse(media.expiresAt);
   return (
-    Number.isFinite(expiresAt) && expiresAt - now > EXPIRY_SAFETY_WINDOW_MS
+    media.isAvailable?.() !== false && Number.isFinite(expiresAt) && expiresAt - now > EXPIRY_SAFETY_WINDOW_MS
   );
 }
 
@@ -176,11 +229,55 @@ export async function resolveMobileRemoteMedia(
   deps: MobileRemoteMediaResolverDeps,
   opts?: MobileRemoteMediaResolveOptions,
 ): Promise<MobileResolvedRemoteMedia> {
+  const retainCopy = media.kind === 'video' ? deps.retainLocalVideo
+    : media.kind === 'image' && !opts?.thumbnail ? deps.retainLocalImage : undefined;
+  // Complete-file reads can use authenticated peer transport. Playback must own
+  // a durable copy first: peer staging files expire after five minutes.
+  const stream = retainCopy ? false : opts?.stream;
+  const retain = async (resolved: MobileResolvedRemoteMedia, fallback?: MobileResolvedRemoteMedia) => {
+    if (!retainCopy) return resolved;
+    try { return await retainCopy(resolved); }
+    catch (error) {
+      if (media.kind !== 'image') throw error;
+      if (fallback) return fallback;
+      // A full disk must not break an otherwise viewable image. Fall back once
+      // to the existing retained URL path, without exposing expiring peer files.
+      return resolveMobileRemoteMedia(media, { ...deps, retainLocalImage: undefined }, { ...opts, stream: true });
+    }
+    finally { releasePeerMedia(resolved.url); }
+  };
+  if (media.kind === 'image' && !opts?.skipCache) {
+    // Shared by task history, group chat and file viewers. Keeping this here
+    // avoids fixing thumbnails in one screen while original-image reads still go online.
+    const local = await (deps.findLocalImage
+      ? deps.findLocalImage(media.url)
+      : import('./sentAttachmentThumbStore').then((store) => store.resolveSentAttachmentThumb(media.url)))
+      .catch(() => null);
+    if (local) return {
+      url: local.uri, mimeType: local.mimeType, size: local.size,
+      ossKey: '', expiresAt: REMOTE_MEDIA_NEVER_EXPIRES, previewable: true,
+    };
+  }
   if (!isDesktopLocalMediaUrl(media.url)) {
     throw new Error(i18n.t("composer.attachments.notFetchableMedia"));
   }
   const fetchOpts = {
-    ...(opts?.stream !== undefined ? { stream: opts.stream } : {}),
+    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
+    // Old peer caches may carry octet-stream for a video. Revalidate metadata,
+    // not bytes: a matching version still reuses the downloaded local file.
+    ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
+    ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
+    ...(stream === false ? { retainBackground: async (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => {
+      if (!result.ossKey || isCurrent?.() === false) return;
+      try {
+        const signed = await deps.presignGet(result.ossKey);
+        const copy = await result.cacheDownload?.(signed.getUrl);
+        const uri = copy && peerMediaUri(copy);
+        if (uri) releasePeerMedia(uri);
+      } finally { if (isCurrent?.() !== false) opts?.discardBackgroundOssKey?.(result.ossKey); }
+    } } : {}),
+    ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
+    ...(stream !== undefined ? { stream } : {}),
     ...(opts?.onOssKey ? { onDiscardOssKey: opts.onOssKey } : {}),
     ...(opts?.signal ? { signal: opts.signal } : {}),
     ...(opts?.skipCache ? { skipCache: true } : {}),
@@ -190,16 +287,36 @@ export async function resolveMobileRemoteMedia(
     media.url,
     Object.keys(fetchOpts).length > 0 ? fetchOpts : undefined,
   );
+  const playback = peerMediaPlayback(fetched);
+  if (playback) {
+    let consumers = 0;
+    return {
+    url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
+    previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    isAvailable: () => playback.isOpen(),
+    protectLocalFile: () => {
+      const releaseIdleProtection = playback.retain?.();
+      consumers++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        releaseIdleProtection?.();
+        if (--consumers === 0) void playback.close();
+      };
+    },
+  };
+  }
   const local = peerMediaUri(fetched);
   if (local)
-    return {
+    return retain({
       url: local,
       ossKey: "",
       size: fetched.size,
       mimeType: fetched.mimeType,
       expiresAt: peerMediaExpiry(fetched)!,
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
-    };
+    });
   // inline 回包:字节已随 invoke 帧到手,无 OSS 对象,跳过 presign。
   // 缩略图给 data:image;小音视频若仍以内联回包到达,也走 data URI,由播放器直接打开。
   // 图片宿主(会话屏)会把字节落盘并换成 file://。
@@ -238,20 +355,29 @@ export async function resolveMobileRemoteMedia(
     mobileDebugLog("warn", "files", "remote media presign invalid", { kind: media.kind });
     throw new Error(i18n.t("composer.attachments.mediaUrlInvalid"));
   }
-  if (media.kind !== "image")
-    mobileDebugLog("debug", "files", "remote media presigned", {
-      kind: media.kind,
-      ms: Date.now() - presignStartedAt,
-      size: fetched.size,
-    });
-  return {
+  const signedMedia: MobileResolvedRemoteMedia = {
     url: signed.getUrl,
+    ...(isLocalAgentNetMediaReceipt(signed) ? { protectLocalFile: signed.protectLocalFile } : {}),
     ossKey: fetched.ossKey,
     mimeType: fetched.mimeType,
     size: fetched.size,
     expiresAt: signed.expiresAt,
     previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
   };
+  const downloaded = await fetched.cacheDownload?.(signed.getUrl);
+  const downloadedUri = downloaded && peerMediaUri(downloaded);
+  if (downloadedUri) return retain({
+    url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
+    expiresAt: peerMediaExpiry(downloaded!)!,
+    previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
+  }, signedMedia);
+  if (media.kind !== "image")
+    mobileDebugLog("debug", "files", "remote media presigned", {
+      kind: media.kind,
+      ms: Date.now() - presignStartedAt,
+      size: fetched.size,
+    });
+  return signedMedia;
 }
 
 export function formatRemoteMediaSize(bytes: number): string {
@@ -277,9 +403,7 @@ function isValidInlineResult(
     Number.isSafeInteger(value.size) &&
     value.size >= 0 &&
     value.inlineBase64.length <= 1024 * 1024 &&
-    /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value.inlineBase64,
-    ) &&
+    isCanonicalBase64(value.inlineBase64) &&
     (value.inlineBase64.length / 4) * 3 -
       (value.inlineBase64.endsWith("==")
         ? 2
@@ -307,7 +431,7 @@ function isValidPresignResult(value: MobileRemoteMediaPresignResult): boolean {
   return (
     !!value &&
     typeof value.getUrl === "string" &&
-    value.getUrl.startsWith("http") &&
+    (value.getUrl.startsWith("http") || (isLocalAgentNetMediaReceipt(value) && value.getUrl.startsWith('file://'))) &&
     typeof value.expiresAt === "string" &&
     Number.isFinite(Date.parse(value.expiresAt))
   );

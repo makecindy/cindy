@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBackgroundResults } from '../backgroundResults';
+import { setSilencedRunProbe } from '../../scheduler-host/silent-output';
 import type { HookContinuationWatchRequest, HookSessionRunner } from '../dispatcher';
 
 function fixture(key = 'telegram:dm:bot:user:g0') {
@@ -23,15 +24,18 @@ function fixture(key = 'telegram:dm:bot:user:g0') {
 const result = { status: 'ok' as const, finalText: '自动执行结果', errorMessage: null, durationMs: 10 };
 
 describe('IM session background results', () => {
+  afterEach(() => setSilencedRunProbe(null));
+
   it.each([
     'telegram:dm:bot:user:g0', 'slack:T:C:1.2', 'slack:dm:T1:U1:g2',
     'team-slack:C1:1.1', 'T1:C1:1.1', 'dm:U1:g2', 'dm:T1:U1:g2',
   ])('forwards %s once, including attachments', (key) => {
     const f = fixture(key);
-    f.output.start('session', '/work');
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
+    f.output.start('session', '/work', 'other-task');
     expect(f.watchContinuation).toHaveBeenCalledTimes(1);
     const outcome = { ...result, attachments: [{ mimeType: 'text/plain', dataBase64: 'YQ==', name: 'a.txt' }] };
+    f.watch().onSettling?.();
     f.watch().onEnd(outcome);
     f.watch().onEnd(outcome);
     expect(f.send).toHaveBeenCalledTimes(1);
@@ -41,10 +45,11 @@ describe('IM session background results', () => {
     }) }));
   });
 
-  it.each(['x:post:1', 'discord:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
+  // 官方 Discord 未协商 session-result-v1(服务端丢弃 background 帧), 与未知渠道一样不观察。
+  it.each(['x:post:1', 'discord:dm:100000000000000001:200000000000000002:g0', 'matrix:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
     'does not observe unsupported lane %s', (key) => {
       const f = fixture(key);
-      f.output.start('session', '/work');
+      f.output.start('session', '/work', 'other-task');
       expect(f.watchContinuation).not.toHaveBeenCalled();
       expect(f.send).not.toHaveBeenCalled();
     },
@@ -53,17 +58,19 @@ describe('IM session background results', () => {
   it('excludes old servers and turns already owned by normal IM/reopen delivery', () => {
     const f = fixture();
     f.owned.mockReturnValue(true);
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
+    // A harness wake-up while the hook turn still observes the session belongs to that turn.
+    f.output.start('session', '/work', 'provider-wake');
     expect(f.watchContinuation).not.toHaveBeenCalled();
     f.owned.mockReturnValue(false);
     f.sender.mockReturnValue(undefined as never);
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     expect(f.watchContinuation).not.toHaveBeenCalled();
   });
 
   it.each(['binding', 'directory', 'connection', 'account'] as const)('discards late results after %s changes', (kind) => {
     const f = fixture();
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     f.watch().onSettling?.();
     if (kind === 'binding') f.get.mockReturnValue('replacement');
     if (kind === 'directory') f.allowed.mockReturnValue(false);
@@ -75,7 +82,7 @@ describe('IM session background results', () => {
 
   it('teardown suppresses the observer cancellation result', () => {
     const f = fixture();
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     f.output.clear();
     expect(f.cancel).toHaveBeenCalledOnce();
     expect(f.send).not.toHaveBeenCalled();
@@ -83,24 +90,76 @@ describe('IM session background results', () => {
 
   it('a cancelled preflight cannot claim the next turn', () => {
     const f = fixture();
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     const abandoned = f.watch();
     f.output.cancel('session');
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     abandoned.onEnd(result);
     expect(f.send).not.toHaveBeenCalled();
+    f.watch().onSettling?.();
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledOnce();
   });
 
-  it('ignores empty output and admits the following turn during attachment collection', () => {
+  it('relays only scheduler, other-task and harness wake-up turns, never desktop input', () => {
     const f = fixture();
     f.output.start('session', '/work');
+    f.watch().onSettling?.(undefined);
+    f.watch().onEnd(result);
+    expect(f.send).not.toHaveBeenCalled();
+
+    f.output.start('session', '/work');
+    f.watch().onSettling?.({ kind: 'scheduler', scheduleId: 's', runId: 'r' });
+    f.watch().onEnd(result);
+    expect(f.send).toHaveBeenCalledOnce();
+
+    f.output.start('session', '/work', 'other-task');
+    f.watch().onSettling?.(undefined);
+    f.watch().onEnd(result);
+    expect(f.send).toHaveBeenCalledTimes(2);
+
+    f.output.start('session', '/work', 'provider-wake');
+    f.watch().onSettling?.(undefined);
+    f.watch().onEnd(result);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ background: true }) }));
+  });
+
+  it('keeps a silenced scheduler run quiet but still delivers its failure', () => {
+    const silencedRuns = new Set(['quiet-run']);
+    setSilencedRunProbe((runId) => silencedRuns.has(runId));
+    const origin = (runId: string) => ({ kind: 'scheduler' as const, scheduleId: 's', runId });
+    const f = fixture();
+
+    f.output.start('session', '/work');
+    f.watch().onSettling?.(origin('quiet-run'));
+    // The run finishes after the terminal event; the decision taken at settle time stands.
+    silencedRuns.delete('quiet-run');
+    f.watch().onSettling?.();
+    f.watch().onEnd(result);
+    expect(f.send).not.toHaveBeenCalled();
+
+    silencedRuns.add('failed-run');
+    f.output.start('session', '/work');
+    f.watch().onSettling?.(origin('failed-run'));
+    f.watch().onEnd({ status: 'error', finalText: '', errorMessage: 'boom', durationMs: 1 });
+    expect(f.send).toHaveBeenCalledOnce();
+
+    f.output.start('session', '/work');
+    f.watch().onSettling?.(origin('notified-run'));
+    f.watch().onEnd(result);
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores empty output and admits the following turn during attachment collection', () => {
+    const f = fixture();
+    f.output.start('session', '/work', 'other-task');
     const first = f.watch();
     first.onSettling?.();
-    f.output.start('session', '/work');
+    f.output.start('session', '/work', 'other-task');
     expect(f.watchContinuation).toHaveBeenCalledTimes(2);
     first.onEnd({ ...result, finalText: '' });
+    f.watch().onSettling?.();
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledOnce();
   });

@@ -1,9 +1,19 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { AlertCircle, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Tip } from '@/components/ui/tooltip';
+import { useNavigate } from 'react-router-dom';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { Button } from '@/components/ui/button';
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { cn } from '@/lib/utils';
-import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import {
+  scheduleFailureMessageKey,
+  scheduleFailureMessageParams,
+  scheduleFailureDetails,
+  type ScheduleMissingPlugin,
+} from '@cindy/maker-shared/schedule-model';
+import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
+import { usePluginInPlace } from '@/features/plugin/lib/pluginInPlace';
 import {
   compareFailedScheduleRuns,
   dismissScheduleFailure,
@@ -16,6 +26,9 @@ interface BannerProps {
   dataOwnerId: string | null;
   sessionId: string;
   latestFailedRun: FailedScheduleRunSnapshot;
+  /** Remote tasks run on another computer; the plugin pages here would act on this one. */
+  remote?: boolean;
+  onDiagnose?: (error: ErrorDiagnosisSource) => void;
   className?: string;
   style?: CSSProperties;
 }
@@ -34,10 +47,12 @@ function FailedScheduleNotice({
   dataOwnerId,
   sessionId,
   latestFailedRun,
+  remote,
+  onDiagnose,
   className,
   style,
 }: BannerProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   // 关闭是本机 UI 偏好，不修改运行记录或已读回执。
   const prefix = dataOwnerId ? failedScheduleDismissalPrefix(dataOwnerId, sessionId) : null;
   const [dismissedRun, setDismissedRun] = useState(() =>
@@ -77,31 +92,59 @@ function FailedScheduleNotice({
     setDismissedRun(latestFailedRun);
   };
 
+  const missingPlugin = latestFailedRun.failureKind === 'precheck' ? latestFailedRun.missingPlugin : undefined;
+  const key = scheduleFailureMessageKey(latestFailedRun);
+  const messageKey = key === 'precheck' && latestFailedRun.preRunBlocked === true ? 'preRunBlocked' : key;
+  const message = t(`chat.unreadFailedScheduleBanner.${messageKey}`,
+    scheduleFailureMessageParams(latestFailedRun, i18n?.resolvedLanguage));
+
   return (
-    <div
-      className={cn(
-        'mx-auto flex select-none items-start gap-2 rounded-md px-3 py-2',
-        'border bg-[var(--error-bg)] border-[var(--error-border)]',
-        className,
-      )}
+    <ErrorNotice
+      className={cn('mx-auto', className)}
       style={style}
       data-testid="unread-failed-schedule-banner"
       data-banner-kind="unread-failed-schedule"
-    >
-      <AlertCircle size={14} className="shrink-0 mt-[2px] text-[var(--error-fg)]" />
-      <span className="flex-1 min-w-0 text-xs break-all text-[var(--error-fg)]">
-        {t(`chat.unreadFailedScheduleBanner.${scheduleFailureMessageKey(latestFailedRun)}`)}
-      </span>
-      <Tip text={t('chat.unreadFailedScheduleBanner.dismissTitle')}>
-        <button
-          type="button"
-          onClick={dismiss}
-          aria-label={t('chat.unreadFailedScheduleBanner.dismissTitle')}
-          className="shrink-0 rounded-full p-0.5 text-[var(--error-fg)] hover:bg-[var(--button-primary-hover)] active:bg-[var(--button-primary-pressed)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-        >
-          <X size={14} aria-hidden="true" />
-        </button>
-      </Tip>
-    </div>
+      message={message}
+      actions={missingPlugin && !remote ? <MissingPluginAction plugin={missingPlugin} onReady={dismiss} /> : undefined}
+      details={latestFailedRun.errorMsg}
+      onDiagnose={onDiagnose && latestFailedRun.errorMsg ? () => onDiagnose({
+        message,
+        details: scheduleFailureDetails(latestFailedRun),
+      }) : undefined}
+      onDismiss={dismiss}
+      dismissLabel={t('chat.unreadFailedScheduleBanner.dismissTitle')}
+    />
+  );
+}
+
+/**
+ * Installs or turns on the plugin right here; the check recovers on its next run,
+ * so the notice closes once the plugin is usable. A plugin that is already on is
+ * looked at on its page.
+ */
+function MissingPluginAction({ plugin, onReady }: { plugin: ScheduleMissingPlugin; onReady: () => void }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { run, isBusy } = usePluginInPlace();
+  const resolved = resolvePluginInstanceQuery(readInstalledGhostsSnapshot(), plugin.ghostId, plugin.namespace ?? null);
+  const installed = resolved.status === 'unique' ? resolved.ghost : null;
+  // A record without a namespace names the root source, never "any source".
+  const target = {
+    ghostId: plugin.ghostId,
+    namespace: plugin.namespace ?? null,
+    ...(plugin.pluginId ? { marketPluginId: plugin.pluginId } : {}),
+  };
+  if (installed?.enabled) {
+    return (
+      <Button size="sm" compact type="button"
+        onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(installedGhostStoragePart(installed))}`)}>
+        {t('chat.unreadFailedScheduleBanner.openPlugin')}
+      </Button>
+    );
+  }
+  return (
+    <Button size="sm" compact type="button" loading={isBusy(target)} onClick={() => void run(target, { onReady })}>
+      {t(installed ? 'chat.unreadFailedScheduleBanner.enablePlugin' : 'chat.unreadFailedScheduleBanner.installPlugin')}
+    </Button>
   );
 }

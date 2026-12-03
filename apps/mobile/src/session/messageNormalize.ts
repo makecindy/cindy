@@ -1,9 +1,22 @@
+import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
+import {
+  answerKey,
+  classifyAskUserCard,
+  normalizeAskQuestionResponder,
+  normalizeAskQuestions,
+  normalizeAskSkippedKeys,
+  type AskUserCardClassification,
+} from "@cindy/maker-shared/interaction";
+import { readChatReplyQuote, type ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
+import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { formatDuration } from '@cindy/maker-shared/message-render';
+import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
-import { extractPayloadToolResultFiles, extractPayloadToolCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
+import type { MobileBotStartedTask } from './companionStartedTasks';
+import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
-import type { RemoteMessage, RemoteMessageRole } from '@/session/types';
+import type { MobileSystemCardData, RemoteMessage, RemoteMessageRole } from '@/session/types';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import { contentToPreview } from '@/utils/contentPreview';
 import { i18n } from '@/i18n';
@@ -21,18 +34,22 @@ import {
   normalizeAgentTaskTerminalStatus,
   type AgentTaskTerminalStatus,
 } from '@cindy/maker-shared/agent-task';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
+} from '@cindy/maker-shared/interaction';
 import {
   isHookSchedulerOrigin,
   readMessageSourceDevice,
   readMessageSourceGroup,
   readMessageSourcePlugin,
   sanitizeSourceName,
+  splitPluginMessage,
   type MessageSourceDevice,
   type MessageSourceGroup,
   type MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
-import { sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import {
   formatToolResultCompactionBytes,
@@ -48,7 +65,7 @@ import {
   parseOrcaPersistedMessage,
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
-import { isMobileImPlatform, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
 import {
   parseMobilePersistedSessionReferenceMetadata,
   type MobilePersistedSessionReferenceMetadata,
@@ -89,6 +106,8 @@ export interface NormalizedRemoteMessage {
   role: RemoteMessageRole;
   label: string;
   body: string;
+  /** Original forwarded envelope for fork / rewind; display-only decoding must not change drafts. */
+  draftBody?: string;
   rawError?: string;
   errorSummaryKey?: string;
   /** user 消息正文包含产品引用编码；驱动跨端 marker/legacy 解析。 */
@@ -99,9 +118,12 @@ export interface NormalizedRemoteMessage {
   slashCommandRanges?: Array<{ start: number; end: number }>;
   /** user Composer 的结构化语义引用；用于 fork / rewind 恢复同款 chip。 */
   agentReferences?: AgentInputReference[];
+  /** user 专用：伙伴私聊的引用回复（信封 replyQuote），气泡正文上方显示引用块。 */
+  replyQuote?: ChatReplyQuote;
   secondaryBody?: string;
+  voiceCall?: VoiceCallRecord;
   authorization?: Record<string, unknown>;
-  systemCardData?: Record<string, unknown>;
+  systemCardData?: MobileSystemCardData;
   systemCardType?: MobileSystemCardType;
   attachments?: NormalizedAttachment[];
   /** user 专用：目标桌面落库的引用范围摘要，不含被引用消息正文。 */
@@ -109,6 +131,7 @@ export interface NormalizedRemoteMessage {
   media?: NormalizedToolMedia[];
   files?: PayloadToolFile[];
   cardIds?: string[];
+  turnEndCardIds?: string[];
   pluginInvocations?: PluginInvocation[];
   diff?: NormalizedToolDiff;
   align: 'user' | 'agent';
@@ -121,6 +144,7 @@ export interface NormalizedRemoteMessage {
   isStreaming?: boolean;
   /** Host 在 SDK done 边界写入；后台自动续跑时同一 turn 可有多次 seal，最后一次是最终答复。 */
   turnCompleted?: boolean;
+  failedSamplingAttempt?: boolean;
   turnMoney?: RemoteMoney;
   /** 旧 Desktop 消息兼容字段。 */
   turnCostUsd?: number;
@@ -129,11 +153,21 @@ export interface NormalizedRemoteMessage {
    * 只落这一份用量事实,操作行据此退回显示 token 而不是空着一格。
    */
   turnTotalTokens?: number;
-  /** assistant 专用:本轮模型降级标记(agentMeta.modelMismatch,桌面 main 在 turn 结束检测命中时落库)。 */
-  modelMismatch?: { selected: string; actual: string };
+  /** error 行专用：桌面落库的稳定 reason key 与出错来源 providerId，供「了解原因」浮层匹配。 */
+  errorReason?: string;
+  errorProviderId?: string;
+  /** assistant 专用:本轮模型改派标记(agentMeta.modelMismatch,桌面 main 在 turn 结束检测命中时落库)。 */
+  modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
+  /** Structured settled ask_user classification for rich history card & safe expired follow-up. */
+  askUserCard?: {
+    requestId?: string;
+    classification: AskUserCardClassification;
+  };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
+  /** assistant 专用:本轮伙伴回复开启或交出的任务列表(由 companionProcessItems 挂载)。 */
+  botStartedTasks?: readonly MobileBotStartedTask[];
   /** tool 消息专用:tool_result 是否已到达(含被隐藏的 orca 空结果),驱动工具行 running/done 状态。 */
   toolSettled?: boolean;
   /** Large settled tool input is fetched only when the user asks to view it. */
@@ -170,6 +204,8 @@ export interface NormalizedRemoteMessage {
   sharedAuthorName?: string;
   /** 共享任务成员 id(作者标签长按显示,与模型 `[消息来源]` 的 member_id 同源)。 */
   sharedAuthorMemberId?: string;
+  /** 共享任务作者账号 id;只用于展示归属(如「我的消息气泡颜色」只染自己的消息),不作权限依据。 */
+  sharedAuthorAccountId?: string;
   /**
    * user 专用:合成 UI 指令行(桌面「失败后继续 / 中断续跑」等隐藏 prompt,
    * `[UI_ACTION_TRIGGER]` 前缀,对齐桌面 makerChatStore 同名标记)。保留在
@@ -219,6 +255,8 @@ export interface NormalizedAttachment {
   path?: string;
   mimeType?: string;
   sha256?: string;
+  /** Optional stable cache key for images whose URI rotates (e.g. short-lived signed URLs). */
+  cacheKey?: string;
   previewable: boolean;
 }
 
@@ -227,6 +265,8 @@ export interface NormalizedToolMedia {
   url: string;
   mimeType?: string;
   title?: string;
+  /** Optional stable cache key for expo-image and intrinsic size cache across signed URL rotations. */
+  cacheKey?: string;
   previewable: boolean;
   actions?: NormalizedToolMediaActions;
 }
@@ -260,7 +300,7 @@ const toolUsePayloadByMessage = new WeakMap<RemoteMessage, ToolUsePayload>();
 
 export function normalizeRemoteMessages(
   messages: readonly RemoteMessage[],
-  options: { preserveSourceOrder?: boolean; sessionSource?: string | null } = {},
+  options: { preserveSourceOrder?: boolean; sessionSource?: string | null; includeInteractionTools?: boolean; pendingQuestionIds?: ReadonlySet<string> } = {},
 ): NormalizedRemoteMessage[] {
   // History views already place live tails after their persisted prefix. A live
   // row's provisional timestamp must not undo that order during normalization.
@@ -288,6 +328,23 @@ export function normalizeRemoteMessages(
   for (const message of sorted) {
     if (message.role === 'tool_result') continue;
     if (message.role === 'assistant') {
+      const call = readVoiceCallRecord(message.agentMeta?.voiceCall);
+      if (call) {
+        if (hasVoiceCallContent(call)) {
+          result.push({
+            key: messageNormalizeKey(message), source: message, kind: 'system', role: message.role,
+            label: 'voice-call', body: '', align: 'agent', createdAt: message.createdAt, voiceCall: call,
+          });
+        }
+        continue;
+      }
+      const app = message.agentMeta?.mcpApp === true ? parseMcpAppHistory(message.content) : undefined;
+      if (app) {
+        result.push({ key: messageNormalizeKey(message), source: message, kind: 'system', role: message.role,
+          label: 'system:mcp-app', body: '', systemCardType: 'mcp-app',
+          systemCardData: { title: app.title, fallbackText: app.text, plugin: app.plugin, customMcp: app.customMcp, initialHeight: app.initialHeight }, align: 'agent', createdAt: message.createdAt });
+        continue;
+      }
       const authorization = readRecord(message.agentMeta?.botAuthorization);
       const snapshot = readRecord(authorization?.snapshot);
       if (authorization?.v === 1 && authorization.sessionId === message.sessionId && snapshot?.kind === 'plugin_setup') {
@@ -319,7 +376,10 @@ export function normalizeRemoteMessages(
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(
         message.agentMeta?.agentTaskStatus,
       );
-      if (tool.toolName === 'AskUserQuestion' || tool.toolName === 'ExitPlanMode') continue;
+      // Private chat has dedicated interaction rows; process-only views need
+      // the read-only call/result too, or an entire work segment disappears.
+      const interactionTool = tool.toolName === 'AskUserQuestion' || tool.toolName === 'ExitPlanMode';
+      if (interactionTool && !options.includeInteractionTools) continue;
       // Lead 派活(create_worker / send_to_worker)→ 渲染成 dispatch 卡片(kind:'system' 使其成为
       // 独立卡片而非折叠进 tool_group),其余 tool 照常走下面的 tool 渲染。
       const dispatchCard = buildOrcaDispatchCard(tool.toolName, tool.input);
@@ -344,11 +404,12 @@ export function normalizeRemoteMessages(
         kind: 'tool',
         role: message.role,
         label: tool.toolName || 'tool_use',
-        body: tool.summary,
+        body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
         media: extractToolResultMedia(secondaryBody ?? ''),
         files: extractPayloadToolResultFiles(secondaryBody ?? ''),
         cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
+        turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
         diff: tool.diff,
         align: 'agent',
         createdAt: message.createdAt,
@@ -362,7 +423,7 @@ export function normalizeRemoteMessages(
     }
 
     if (message.role === 'ask_user') {
-      const ask = normalizeAskUser(message);
+      const ask = normalizeAskUser(message, options.pendingQuestionIds);
       if (ask) result.push(ask);
       continue;
     }
@@ -385,8 +446,22 @@ export function normalizeRemoteMessages(
     if (message.role === 'error') {
       const c = parseMaybeJsonObject(message.content);
       const rawText = typeof c?.message === 'string' ? c.message : contentToPreview(message.content);
+      const errorReason = typeof c?.reason === 'string' ? c.reason : undefined;
+      const errorProviderId =
+        (typeof c?.providerId === 'string' && c.providerId.trim()) ||
+        readString(message.agentMeta?.errorProviderId)?.trim() ||
+        undefined;
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
-      const guidance = describeAgentAuthError(rawText) ?? localizeAgentError(c?.reason, toolLoop);
+      const guidance =
+        describeAgentAuthError(rawText) ??
+        localizeAgentError(
+          c?.reason,
+          toolLoop,
+          rawText,
+          c?.outputLimit,
+          c?.reconnectHandoff,
+          errorProviderId ? { providerId: errorProviderId } : undefined,
+        );
       const errText = guidance ?? localizeUnclassifiedAgentError(rawText, options.sessionSource);
       result.push({
         key: messageNormalizeKey(message),
@@ -396,6 +471,8 @@ export function normalizeRemoteMessages(
         label: 'error',
         body: errText,
         rawError: rawText,
+        ...(errorReason ? { errorReason } : {}),
+        ...(errorProviderId ? { errorProviderId } : {}),
         ...(!guidance ? { errorSummaryKey: unclassifiedAgentErrorI18nKey(rawText, options.sessionSource) } : {}),
         align: 'agent',
         createdAt: message.createdAt,
@@ -403,6 +480,15 @@ export function normalizeRemoteMessages(
       continue;
     }
 
+    if (message.role === 'assistant' && readRecord(message.agentMeta?.modelChange)) {
+      result.push({
+        key: messageNormalizeKey(message), source: message, kind: 'system',
+        role: message.role, label: 'system:agent-switch', body: '',
+        systemCardType: 'agent-switch', systemCardData: readRecord(message.agentMeta?.modelChange)!,
+        align: 'agent', createdAt: message.createdAt,
+      });
+      continue;
+    }
     // Desktop persists context rebuilds as empty assistant rows with metadata.
     if (message.role === 'assistant') {
       const rebuild = readRecord(message.agentMeta?.contextRebuild);
@@ -418,6 +504,9 @@ export function normalizeRemoteMessages(
           systemCardData: {
             reason: typeof rebuild.reason === 'string' ? rebuild.reason : 'context-overflow',
             handoff: typeof rebuild.handoff === 'string' ? rebuild.handoff : '',
+            ...(rebuild.handoffCoverage === 'complete' || rebuild.handoffCoverage === 'condensed'
+              ? { handoffCoverage: rebuild.handoffCoverage }
+              : {}),
           },
           align: 'agent',
           createdAt: message.createdAt,
@@ -432,6 +521,22 @@ export function normalizeRemoteMessages(
       const goalCard = normalizeGoalCard(message);
       if (goalCard) {
         result.push(goalCard);
+        continue;
+      }
+      const routeNote = readRecord(message.agentMeta?.pluginModelRoute);
+      if (routeNote) {
+        result.push({
+          key: messageNormalizeKey(message),
+          source: message,
+          kind: 'system',
+          role: message.role,
+          label: 'system:plugin-model-route',
+          body: '',
+          systemCardType: 'plugin-model-route',
+          systemCardData: routeNote,
+          align: 'agent',
+          createdAt: message.createdAt,
+        });
         continue;
       }
     }
@@ -478,6 +583,7 @@ export function normalizeRemoteMessages(
       const reportCard = parseOrcaPersistedMessage(
         message.content,
         orcaOrigin?.kind === 'orca' ? readString(orcaOrigin.senderLabel) ?? undefined : undefined,
+        orcaAutoBridgeBatchCount(orcaOrigin),
       );
       if (reportCard) {
         result.push({
@@ -492,7 +598,7 @@ export function normalizeRemoteMessages(
           orcaCard: reportCard,
           align: 'agent',
           createdAt: message.createdAt,
-          ...readSessionOrigin(message),
+          ...(orcaAutoBridgeBatchCount(orcaOrigin) ? {} : readSessionOrigin(message)),
         });
         continue;
       }
@@ -528,6 +634,24 @@ export function normalizeRemoteMessages(
     const userContent = message.role === 'user' ? parseUserContent(message.content) : null;
     // 合成 UI 指令行(隐藏续跑 prompt 等):打标 + body 置空,不渲染但保留 turn 边界。
     if (userContent && isSyntheticTriggerText(userContent.text)) {
+      const handoffRecord = parseInputHandoffEndRecord(userContent.text);
+      if (handoffRecord) {
+        // 代输入结束:只留一条无值的记录行(对齐桌面),turn 边界照旧。
+        result.push({
+          key: messageNormalizeKey(message),
+          source: message,
+          kind: 'user',
+          role: message.role,
+          label: 'user',
+          body: '',
+          systemCardType: 'input-handoff',
+          isSyntheticTrigger: true,
+          systemCardData: { ...handoffRecord, at: message.createdAt },
+          align: 'agent',
+          createdAt: message.createdAt,
+        });
+        continue;
+      }
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -541,13 +665,39 @@ export function normalizeRemoteMessages(
       });
       continue;
     }
-    const rawBody = userContent ? userContent.text : contentToPreview(message.content);
-    const hookSource = message.role === 'user' ? readHookSource(message, rawBody) : undefined;
+    // The question card already shows this answer: the row keeps its place in the
+    // timeline (like the hidden instruction rows above) without a second copy as a bubble.
+    if (userContent && isAnsweredAsyncQuestionClientId(message.clientId)) {
+      result.push({
+        key: messageNormalizeKey(message),
+        source: message,
+        kind: 'user',
+        role: message.role,
+        label: 'user',
+        body: '',
+        isSyntheticTrigger: true,
+        align: 'user',
+        createdAt: message.createdAt,
+      });
+      continue;
+    }
+    // Replies saved before the readable copy existed hold the text sent to the model.
+    const rawBody = userContent
+      ? (isAsyncQuestionReplyClientId(message.clientId) ? asyncQuestionReplyDisplayText(userContent.text) : userContent.text)
+      : contentToPreview(message.content);
+    const imHookSource = message.role === 'user' ? readHookSource(message, rawBody) : undefined;
+    const pluginRelay = message.role === 'user' && !imHookSource
+      ? readPluginRelayHookSource(message, rawBody, userContent?.pastedTextRanges)
+      : undefined;
+    const hookSource = imHookSource ?? pluginRelay?.hookSource;
     // /goal 裁决块只给 Desktop 驱动续跑,与 Desktop 一致只在显示层剥掉(原文仍在 source)。
     // 本机 IM 落库的就是用户原文:正文保持完整落库内容,分叉 / 回退据此恢复草稿。
-    const body = hookSource && !hookSource.userTextContent
+    // 插件转发的 IM 消息只显示插件的可见正文,分叉 / 回退也以它为草稿。
+    const body = pluginRelay ? pluginRelay.body
+      : hookSource && !hookSource.userTextContent
       ? hookSource.userText
-      : message.role === 'assistant' ? stripGoalVerdictBlock(rawBody) : rawBody;
+      : message.role === 'assistant' ? stripGoalVerdictBlock(rawBody)
+        : readRecord(message.agentMeta?.origin)?.kind === 'session' ? forwardedRequestDisplayText(rawBody) : rawBody;
     const turnCost = readTurnCost(message);
     result.push({
       key: messageNormalizeKey(message),
@@ -556,10 +706,12 @@ export function normalizeRemoteMessages(
       role: message.role,
       label: message.role,
       body,
+      ...(message.role === 'user' && !hookSource && body !== rawBody ? { draftBody: rawBody } : {}),
       attachments: userContent?.attachments,
       ...(userContent?.quotesEncoded === true ? { quotesEncoded: true } : {}),
       sessionReferences: userContent?.sessionReferences,
-      ...(userContent?.pastedTextRanges?.length
+      // 转发卡片的正文已去掉资料段,原正文上的范围不再适用。
+      ...(userContent?.pastedTextRanges?.length && !pluginRelay
         ? { pastedTextRanges: userContent.pastedTextRanges }
         : {}),
       ...(userContent?.slashCommandRanges !== undefined
@@ -568,6 +720,7 @@ export function normalizeRemoteMessages(
       ...(userContent?.agentReferences?.length
         ? { agentReferences: userContent.agentReferences }
         : {}),
+      ...(userContent?.replyQuote ? { replyQuote: userContent.replyQuote } : {}),
       align: message.role === 'user' && hookSource === undefined ? 'user' : 'agent',
       createdAt: message.createdAt,
       isStreaming: readMessageStreaming(message) || undefined,
@@ -576,6 +729,7 @@ export function normalizeRemoteMessages(
         : {}),
       ...turnCost,
       ...readModelMismatch(message),
+      ...(message.role === 'assistant' && message.agentMeta?.failedSamplingAttempt ? { failedSamplingAttempt: true } : {}),
       ...(message.role === 'assistant' ? { sourceGroup: readMessageSourceGroup(message.agentMeta) } : {}),
       ...(message.role === 'assistant' && message.agentMeta?.explicitDelivery === true ? { explicitDelivery: true } : {}),
       ...(message.role === 'user' ? readAutomationOrigin(message) : {}),
@@ -583,6 +737,24 @@ export function normalizeRemoteMessages(
       ...(message.role === 'user' ? readMessageSourceFields(message) : {}),
       ...(hookSource ? { hookSource } : {}),
     });
+    const quotaResumeInfo = readRecord(message.agentMeta?.autoResumeInfo);
+    if (message.role === 'user' && quotaResumeInfo?.reason === 'usage-limit-reset') {
+      // Same durable row, two visible parts: retain the user's original input
+      // and show the existing recovery activity without creating another turn.
+      result.push({
+        key: `${messageNormalizeKey(message)}:usage-limit-resume`,
+        source: message,
+        kind: 'system',
+        role: message.role,
+        label: 'system:auto-resume',
+        body: '',
+        systemCardType: 'auto-resume',
+        systemCardData: quotaResumeInfo,
+        isSyntheticTrigger: true,
+        align: 'agent',
+        createdAt: message.createdAt,
+      });
+    }
   }
 
   const pluginInvocations = collectPluginInvocations(sorted, toolResultPairing);
@@ -651,6 +823,9 @@ function toolResultContentToPreview(content: unknown): string {
 }
 
 function uncachedToolResultContentToPreview(content: unknown): string {
+  // History and durable row pushes carry decoded JSON. Unwrapping only `text`
+  // would discard the managed media needed by tool previews and their viewer.
+  if (Array.isArray(readRecord(content)?.cindy_process_media)) return JSON.stringify(content);
   const compacted = parseToolResultCompactionMarker(content);
   if (!compacted) return contentToPreview(content);
   return i18n.t('message.renderer.toolResultCompacted', {
@@ -688,6 +863,12 @@ function parseToolUse(message: RemoteMessage): ToolUsePayload {
   return payload;
 }
 
+/** Same decoding used by user bubbles, including JSON-encoded durable rows. */
+export function remoteUserMessageIsSynthetic(content: unknown): boolean {
+  const parsed = parseMaybeJsonObject(content);
+  return isSyntheticTriggerText(typeof parsed?.text === 'string' ? parsed.text : contentToPreview(content));
+}
+
 function parseUserContent(content: unknown): {
   text: string;
   attachments: NormalizedAttachment[];
@@ -696,6 +877,7 @@ function parseUserContent(content: unknown): {
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
   agentReferences?: AgentInputReference[];
+  replyQuote?: ChatReplyQuote;
 } {
   const parsed = parseMaybeJsonObject(content);
   if (!parsed) {
@@ -710,8 +892,10 @@ function parseUserContent(content: unknown): {
   const pastedTextRanges = readSentPastedTextRanges(parsed.pastedTextRanges, text);
   const slashCommandRanges = readSentSlashCommandRanges(parsed.slashCommandRanges, text);
   const agentReferences = readAgentInputReferences(parsed.agentReferences, text);
+  const replyQuote = readChatReplyQuote(parsed.replyQuote);
   return {
     text,
+    ...(replyQuote ? { replyQuote } : {}),
     quotesEncoded: parsed.quotesEncoded === true,
     ...(pastedTextRanges ? { pastedTextRanges } : {}),
     ...(slashCommandRanges !== undefined ? { slashCommandRanges } : {}),
@@ -791,23 +975,47 @@ function normalizeGoalCard(message: RemoteMessage): NormalizedRemoteMessage | nu
   };
 }
 
-function normalizeAskUser(message: RemoteMessage): NormalizedRemoteMessage | null {
+function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlySet<string>): NormalizedRemoteMessage | null {
   const content = readRecord(message.content);
   if (!content) return null;
-  if (content.status !== 'answered') return null;
+  const withdrawalReason = content.status === 'cancelled' ? readString(content.withdrawalReason) : undefined;
+  const requestId = readString(content.requestId) ?? undefined;
+  if (content.status === 'pending' && (pendingQuestionIds === undefined || (requestId !== undefined && pendingQuestionIds.has(requestId)))) return null;
+  if (!['answered', 'cancelled', 'expired', 'pending'].includes(String(content.status))) return null;
 
-  const questions = readQuestionTexts(content.questions);
+  const questions = normalizeAskQuestions(content.questions);
   const answers = readStringRecord(content.answers);
-  const pairs = questions.length > 0
-    ? questions.map((question) => ({ question, answer: answers?.[question] ?? '' }))
-    : [{
-        question: readString(content.question) ?? contentToPreview(message.content),
-        answer: readString(content.reply) ?? '',
-      }];
+  const skippedKeys = normalizeAskSkippedKeys(content.skippedKeys);
+  const answeredBy = normalizeAskQuestionResponder(content.answeredBy);
+  const legacyQuestion = readString(content.question) ?? contentToPreview(message.content);
+  const legacyReply = readString(content.reply);
+  const effectiveStatus = content.status === 'answered' ? 'answered' : 'expired';
 
-  const body = pairs
-    .filter((pair) => pair.question || pair.answer)
-    .map((pair) => `Q: ${pair.question}\nA: ${pair.answer || '(skipped)'}`)
+  const classification = classifyAskUserCard({
+    status: effectiveStatus,
+    questions,
+    legacyQuestion,
+    legacyReply,
+    answers,
+    skippedKeys,
+    withdrawalReason: withdrawalReason ?? undefined,
+    answeredBy,
+  });
+
+  const body = classification.items
+    .filter((item) => item.question.question || item.answerItems.length > 0)
+    .map((item) => {
+      if (item.status === 'answered') {
+        return `Q: ${item.question.question}\nA: ${item.answerItems.join(', ')}`;
+      }
+      if (item.status === 'skipped') {
+        return `Q: ${item.question.question}\nA: (skipped)`;
+      }
+      if (item.status === 'withdrawn') {
+        return `Q: ${item.question.question}\n${classification.withdrawalReason ? `${i18n.t('interaction.panel.questionWithdrawn')} · ${classification.withdrawalReason}` : i18n.t('interaction.panel.questionWithdrawn')}`;
+      }
+      return `Q: ${item.question.question}\n${i18n.t('interaction.panel.questionUnanswered')}`;
+    })
     .join('\n\n');
 
   if (!body) return null;
@@ -818,6 +1026,10 @@ function normalizeAskUser(message: RemoteMessage): NormalizedRemoteMessage | nul
     role: message.role,
     label: 'ask_user',
     body,
+    askUserCard: {
+      ...(requestId ? { requestId } : {}),
+      classification,
+    },
     align: 'agent',
     createdAt: message.createdAt,
   };
@@ -895,13 +1107,6 @@ function buildToolDiff(toolName: string, input: unknown): NormalizedToolDiff | u
 
 export function extractToolResultMedia(toolResult: string): NormalizedToolMedia[] {
   return extractPayloadToolResultMedia(toolResult);
-}
-
-function readQuestionTexts(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((item) => readString(readRecord(item)?.question))
-    .filter((item): item is string => !!item);
 }
 
 function readStringRecord(value: unknown): Record<string, string> | null {
@@ -1009,6 +1214,7 @@ export function remoteMessageCompletesTurn(
   message: RemoteMessage,
   turnCost = readTurnCost(message),
 ): boolean {
+  if (message.agentMeta?.failedSamplingAttempt) return false;
   return message.role === 'assistant' && (
     message.agentMeta?.turnCompleted === true
     || (turnCost.turnMoney?.amount ?? 0) > 0
@@ -1046,8 +1252,8 @@ function readTurnCost(
   return projected ? { ...usage, ...projected } : usage;
 }
 
-// 桌面 main 在 turn 结束检测到模型被上游降级时写 agentMeta.modelMismatch =
-// { selected, actual }(modelMismatchBroadcaster);字段不全的一律忽略。
+// 桌面 main 在 turn 结束检测到模型被供应商改派时写 agentMeta.modelMismatch =
+// { selected, actual, providerName? }(modelMismatchBroadcaster);字段不全的一律忽略。
 function readModelMismatch(message: RemoteMessage): Pick<NormalizedRemoteMessage, 'modelMismatch'> {
   if (message.role !== 'assistant') return {};
   const mm = readRecord(message.agentMeta?.modelMismatch);
@@ -1055,7 +1261,8 @@ function readModelMismatch(message: RemoteMessage): Pick<NormalizedRemoteMessage
   const selected = readString(mm.selected);
   const actual = readString(mm.actual);
   if (!selected || !actual) return {};
-  return { modelMismatch: { selected, actual } };
+  const providerName = readString(mm.providerName)?.trim() || undefined;
+  return { modelMismatch: { selected, actual, ...(providerName ? { providerName } : {}) } };
 }
 
 // 工具投递落库时在 agentMeta.origin 写 { kind:'session', senderSessionId, senderSessionTitle? };
@@ -1103,16 +1310,18 @@ function readAutomationOrigin(message: RemoteMessage): Pick<NormalizedRemoteMess
 // message-source 助手,与发给模型的来源说明同一份事实。
 function readMessageSourceFields(
   message: RemoteMessage,
-): Pick<NormalizedRemoteMessage, 'sourceDevice' | 'sourcePlugin' | 'sharedAuthorName' | 'sharedAuthorMemberId'> {
+): Pick<NormalizedRemoteMessage, 'sourceDevice' | 'sourcePlugin' | 'sharedAuthorName' | 'sharedAuthorMemberId' | 'sharedAuthorAccountId'> {
   const sourceDevice = readMessageSourceDevice(message.agentMeta);
   const sourcePlugin = readMessageSourcePlugin(message.agentMeta);
   const sharedAuthorName = sanitizeSourceName(sharedTaskAuthorName(message.agentMeta));
   const sharedAuthorMemberId = sharedAuthorName ? sharedTaskAuthorMemberId(message.agentMeta) : undefined;
+  const sharedAuthorAccountId = sharedTaskAuthorAccountId(message.agentMeta);
   return {
     ...(sourceDevice ? { sourceDevice } : {}),
     ...(sourcePlugin ? { sourcePlugin } : {}),
     ...(sharedAuthorName ? { sharedAuthorName } : {}),
     ...(sharedAuthorMemberId ? { sharedAuthorMemberId } : {}),
+    ...(sharedAuthorAccountId ? { sharedAuthorAccountId } : {}),
   };
 }
 
@@ -1144,6 +1353,25 @@ function readHookSource(message: RemoteMessage, fallbackBody: string): Normalize
     userTextContent: source.contentFormat === 'user-text',
     ...(channelName ? { channelName } : {}),
     ...(threadContext.length > 0 ? { threadContext } : {}),
+  };
+}
+
+/**
+ * 插件经 tasks.send 转进来的 IM 消息(主机盖章的 agentMeta.sourcePlugin.relay):已知平台按本机 IM 卡片显示,
+ * 卡头沿用「Cindy · 来自 X」(手机端不显示发言人、群名与背景,与其它 IM 一致),正文只取插件的可见 text。
+ * 插件来源标签照常显示在卡片上方;未知平台保持插件气泡。只是展示投影,不改落库数据。
+ */
+function readPluginRelayHookSource(
+  message: RemoteMessage,
+  rawBody: string,
+  pastedTextRanges: Array<{ start: number; end: number }> | undefined,
+): { hookSource: NormalizedHookSource; body: string } | undefined {
+  const relay = readMessageSourcePlugin(message.agentMeta)?.relay;
+  if (!relay || !isMobileImPlatform(relay.platform)) return undefined;
+  const { text } = splitPluginMessage(rawBody, pastedTextRanges);
+  return {
+    hookSource: { im: relay.platform, userText: text.slice(0, 20_000), userTextContent: true },
+    body: text,
   };
 }
 

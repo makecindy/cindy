@@ -23,6 +23,7 @@ vi.mock("../../../modules/cindy-remote-credentials/src", () => ({
   remoteCredentials: fixture.native,
 }));
 import {
+  credentialErrorKey,
   isCredentialFailure,
   RemoteDesktopCredentialSession,
 } from "../credentialSession";
@@ -78,6 +79,63 @@ describe("native credential session coordination", () => {
       "exchange",
       "exchange",
     ]);
+  });
+  // 回归：原生 receive 以异常/固定 code 传递 Host failure；旧用例误造 JSON failure。
+  // 生产入口 ensure；最小输入 receive reject；unit，不访问真实锁屏或密码。
+  it.each([
+    [new Error("CREDENTIAL_UNLOCK_UNAVAILABLE"), "credentialUnlockUnavailable"],
+    [
+      {
+        code: "CREDENTIAL_ACCESSIBILITY_REQUIRED",
+        message: "private OS detail",
+      },
+      "credentialAccessibilityRequired",
+    ],
+    [new Error("CREDENTIAL_CANCELLED"), "credentialCancelled"],
+  ])(
+    "preserves native failure %s and its user-facing key",
+    async (failure, expected) => {
+      fixture.native.receive
+        .mockReset()
+        .mockResolvedValueOnce(JSON.stringify({ kind: "ready", saved: true }))
+        .mockRejectedValueOnce(failure);
+      const session = new RemoteDesktopCredentialSession();
+      const error = await session
+        .ensure("computer", invoke, "en", "light")
+        .catch((error: unknown) => error);
+      expect(error).toBe(failure);
+      expect(credentialErrorKey(error)).toBe(expected);
+      expect(fixture.native.password).toHaveBeenCalledTimes(1);
+      session.close();
+    },
+  );
+  it("reports accepted:false without a native failure as password rejection", async () => {
+    fixture.native.receive
+      .mockReset()
+      .mockResolvedValueOnce(JSON.stringify({ kind: "ready", saved: true }))
+      .mockResolvedValueOnce(
+        JSON.stringify({ kind: "authenticated", accepted: false }),
+      );
+    const session = new RemoteDesktopCredentialSession();
+    await expect(
+      session.ensure("computer", invoke, "en", "light"),
+    ).rejects.toThrow("CREDENTIAL_PASSWORD_REJECTED");
+    expect(session.matches("local")).toBe(false);
+    expect(fixture.native.password).toHaveBeenCalledTimes(1);
+    session.close();
+  });
+  it.each(["INVOKE_TIMEOUT", "DEVICE_LINK_TIMEOUT"])("recovers %s by asking for the outcome once", async (code) => {
+    const transport = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (...args) => {
+      if (args[2][0].ciphertext === "encrypted-authentication") throw Object.assign(new Error("timeout"), { code });
+      return transport(...args);
+    });
+    const session = new RemoteDesktopCredentialSession();
+    await session.ensure("computer", invoke, "en", "dark");
+    expect(session.matches("local")).toBe(true);
+    expect(fixture.native.password).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter((call) => call[2][0].kind === "exchange").map((call) => call[2][0].ciphertext))
+      .toEqual(["encrypted-ready", "encrypted-authentication", "encrypted-status"]);
   });
   it.each(["frame", "cancel", "close", "owner"])(
     "prepares the channel before the first-frame gate and handles %s",

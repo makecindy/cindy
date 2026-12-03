@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { isCanonicalBase64 } from '@cindy/maker-shared';
 
 import {
   buildWindowsNetworkDriveProbeScript,
   buildWindowsPathKindProbeScript,
   buildWindowsRegistryProbeScript,
   maxWindowsPathKindProbeBatchCount,
-  terminateWindowsPowerShellDescendants,
   type WindowsGitPathLogger,
   warnWindowsGitPathProbeDiagnostics,
   warnWindowsGitPathProbeFailure,
@@ -57,11 +57,7 @@ export function decodeWindowsRegistryBase64Lines(output: string): string[] {
   const values: string[] = [];
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (
-      line.length === 0
-      || line.length % 4 !== 0
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(line)
-    ) {
+    if (line.length === 0 || !isCanonicalBase64(line)) {
       continue;
     }
     const bytes = Buffer.from(line, 'base64');
@@ -112,10 +108,7 @@ export function decodeWindowsPathKindLines(output: string): Map<string, WindowsP
     const match = rawLine.trim().match(/^([FD])\t(.+)$/);
     if (!match) continue;
     const encoded = match[2];
-    if (
-      encoded.length % 4 !== 0
-      || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
-    ) {
+    if (!isCanonicalBase64(encoded)) {
       continue;
     }
     const bytes = Buffer.from(encoded, 'base64');
@@ -267,11 +260,8 @@ function defaultProbeWindowsPathKindBatches(
     warnWindowsGitPathProbeDiagnostics(logger, 'path-kinds', output);
     return decodeWindowsPathKindLines(output);
   } catch (error) {
-    terminateWindowsPowerShellDescendants(
-      powershell,
-      (error as { pid?: number } | undefined)?.pid,
-      logger,
-    );
+    // The coordinator's private kill-on-close job owns any nested probes,
+    // including when execFileSync terminates the coordinator on timeout.
     warnWindowsGitPathProbeFailure(logger, 'path-kinds', error);
     return decodeWindowsPathKindsFromProbeError(error);
   }

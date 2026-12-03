@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
+import JSZip from 'jszip';
 
 import {
   GhostLibrarySlot,
@@ -15,19 +16,25 @@ import {
   libraryAvailableRef,
   mintLibraryEpochIdentity,
   parseLibraryAssetRef,
+  registerLibraryQuit,
   resolveLibraryAssetPath,
   type GhostLibrarySlotDeps,
 } from '../librarySlot.js';
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
-import { LibraryBindingStore } from '../libraryBinding.js';
-import { LibraryVault } from '../libraryVault.js';
-import { initCustomLibraryTree, openExistingCustomLibrary } from '../libraryDirFd.js';
+import { LibraryBindingStore, relocateLibraryMetaOwner } from '../libraryBinding.js';
+import { LibraryVault, readLibraryUsageSnapshot, type LibraryVaultDeps } from '../libraryVault.js';
+import { initCustomLibraryTree, openExistingCustomLibrary, parseExistingStdout } from '../libraryDirFd.js';
 import { createLibraryDbCore, type SqliteDatabaseConstructor } from '../libraryDbCore.js';
 import { LibrarySqlService } from '../librarySqlService.js';
+import { GhostManager } from '../GhostManager.js';
+import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
+import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import {
   classifyGhostLibraryOperationSupport,
   GHOST_LIBRARY_CAPABILITIES_V1,
+  ghostInstallApprovalToken,
   type InstalledGhost,
 } from '../../../shared/ghost.js';
 
@@ -70,6 +77,8 @@ describe('GhostLibrarySlot', () => {
   let resolveLibraryRoot: ReturnType<typeof vi.fn>;
   let createVault: ReturnType<typeof vi.fn>;
   let createSqlService: ReturnType<typeof vi.fn>;
+  let getGhost: GhostLibrarySlotDeps['getGhost'];
+  let slotDeps: GhostLibrarySlotDeps;
   let clock: number;
 
   beforeEach(async () => {
@@ -82,6 +91,7 @@ describe('GhostLibrarySlot', () => {
     await fs.promises.mkdir(candidate, { recursive: true });
     ghost = makeGhost(true);
     ghosts = new Map([[GHOST_ID, ghost]]);
+    getGhost = (id) => ghosts.get(id) ?? null;
     bindingStore = new LibraryBindingStore({
       getFile: () => bindingFile,
       getManagedRoots: () => [path.join(tmp, 'managed')],
@@ -100,7 +110,7 @@ describe('GhostLibrarySlot', () => {
       }),
     );
     const deps: GhostLibrarySlotDeps = {
-      getGhost: (id) => ghosts.get(id) ?? null,
+      getGhost: (id) => getGhost(id),
       bindingStore,
       getDefaultRoot: (id) => path.join(defaultRootBase, id),
       captureOwnerScope: () => captureOwnerScope(),
@@ -120,12 +130,200 @@ describe('GhostLibrarySlot', () => {
     showSaveDialog = vi.fn(async () => ({ canceled: true }));
     writeClipboardPng = vi.fn(async () => {});
     syncAgentReadonlyExtraDir = vi.fn(async () => {});
+    slotDeps = deps;
     slot = new GhostLibrarySlot(deps);
   });
 
   afterEach(async () => {
     await slot.disposeAll();
     await fs.promises.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('bounds installed plugin lookups for read and write on an existing default session', async () => {
+    const lookup = vi.fn(getGhost);
+    getGhost = lookup;
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    await fs.promises.writeFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'before');
+
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'read', path: 'one.txt' }))
+      .resolves.toMatchObject({ ok: true, content: 'before' });
+    const readLookups = lookup.mock.calls.length;
+    lookup.mockClear();
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'one.txt', content: 'after' }))
+      .resolves.toMatchObject({ ok: true, bytes: 5 });
+    expect(await fs.promises.readFile(path.join(defaultRootBase, GHOST_ID, 'one.txt'), 'utf8')).toBe('after');
+    expect({ read: readLookups, write: lookup.mock.calls.length }).toEqual({ read: 5, write: 6 });
+  });
+
+  it('rejects an uninstall during host preparation before writing', async () => {
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({
+      ...slotDeps,
+      prepareRequest: () => Promise.resolve().then(() => { ghosts.delete(GHOST_ID); }),
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_DECLARED', reason: 'PERMISSION_DENIED' });
+    expect(resolveLibraryRoot).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+  });
+
+  it('does not reuse the pre-queue lookup when a plugin is disabled before writing', async () => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' });
+    ghosts.set(GHOST_ID, { ...ghost, enabled: false });
+    await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
+  });
+
+  it.each([
+    { boundary: 'binding resolution', microtasks: 1, change: 'revision' },
+    { boundary: 'default root confirmation', microtasks: 2, change: 'relocation' },
+    { boundary: 'session acquisition', microtasks: 3, change: 'owner' },
+  ])('rejects a changed $change while awaiting $boundary before writing', async ({ microtasks, change }) => {
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ ok: true });
+    const resolve = LibraryBindingStore.prototype.resolveLibraryRoot.bind(bindingStore);
+    resolveLibraryRoot.mockImplementationOnce(async (id: string) => {
+      const root = await resolve(id);
+      const changeTarget = (remaining: number): void => {
+        if (remaining > 0) {
+          queueMicrotask(() => changeTarget(remaining - 1));
+        } else if (change === 'revision') {
+          ghosts.set(GHOST_ID, { ...ghost, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' } });
+        } else if (change === 'relocation') {
+          slot.setRelocating(GHOST_ID, true);
+        } else {
+          scopeKey = 'local:owner-b:2';
+        }
+      };
+      changeTarget(microtasks);
+      return root;
+    });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'late' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'late.txt'))).toBe(false);
+  });
+
+  it('Desktop 异步退出等待已打开的作品库收尾，不新建会话', async () => {
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const register = vi.fn<(name: string, disposer: () => Promise<void>, phase: 'async') => void>();
+    registerLibraryQuit(register, () => slot);
+    const [name, dispose, phase] = register.mock.calls[0]!;
+    expect({ name, phase }).toEqual({ name: 'plugin-library', phase: 'async' });
+    expect(slot.getLiveUsageSnapshot(GHOST_ID, root)).toBeNull();
+    expect(createVault).not.toHaveBeenCalled();
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'asset.txt', content: 'abc' })).toMatchObject({ ok: true });
+    expect(slot.getLiveUsageSnapshot(GHOST_ID, root)).toEqual({ fileCount: 1, usedBytes: 3 });
+    expect(await readLibraryUsageSnapshot(root)).toBeNull();
+    await dispose();
+    expect(await readLibraryUsageSnapshot(root)).toMatchObject({ checkpoint: 'clean', files: 1, bytes: 3 });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'late.txt', content: 'abc' })).toMatchObject({ ok: false });
+    expect(createVault).toHaveBeenCalledTimes(1);
+  });
+
+  it('文件用量重扫超限时仍可查询已有 SQLite 数据', async () => {
+    const root = path.join(defaultRootBase, GHOST_ID);
+    await fs.promises.mkdir(path.join(root, '.cindy-library'), { recursive: true });
+    const dbPath = 'library.sqlite';
+    const db = new Database(path.join(root, dbPath));
+    try {
+      db.exec("CREATE TABLE works (title TEXT); INSERT INTO works VALUES ('draft')");
+    } finally {
+      db.close();
+    }
+    const ledgerPath = path.join(root, '.cindy-library', 'usage.json');
+    const ledger = JSON.stringify({ files: 1, bytes: 8192, checkpoint: 'dirty' });
+    await fs.promises.writeFile(ledgerPath, ledger);
+    createVault.mockImplementationOnce((deps: LibraryVaultDeps) => new LibraryVault({
+      ...deps, limits: { usageScanFuse: 0 },
+    }));
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({
+      ok: true, state: 'readonly', reason: 'usage-scan-limit',
+    });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'no' }))
+      .toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath })).toMatchObject({ ok: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.check', dbPath }))
+      .toMatchObject({ ok: true, healthy: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.exec', dbPath, sql: 'SELECT title FROM works' }))
+      .toMatchObject({ ok: true, rows: [{ title: 'draft' }] });
+    await slot.disposeAll();
+    expect(await fs.promises.readFile(ledgerPath, 'utf8')).toBe(ledger);
+  });
+
+  it('超限旧库正常关闭 SQLite 后仍可写，且账本计入数据库增长', async () => {
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const metadata = path.join(root, '.cindy-library');
+    await fs.promises.mkdir(metadata, { recursive: true });
+    const dbPath = 'library.sqlite';
+    const filename = path.join(root, dbPath);
+    const db = new Database(filename);
+    try {
+      db.exec('CREATE TABLE works (data BLOB)');
+    } finally {
+      db.close();
+    }
+    await fs.promises.writeFile(path.join(metadata, 'usage.json'), JSON.stringify({
+      files: 1, bytes: (await fs.promises.stat(filename)).size, mutations: 1, updatedAt: 1,
+    }));
+    createVault.mockImplementation((deps: LibraryVaultDeps) => new LibraryVault({
+      ...deps, limits: { usageScanFuse: 0 },
+    }));
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath })).toMatchObject({ ok: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'INSERT INTO works VALUES (zeroblob(16384))',
+    })).toMatchObject({ ok: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'asset.txt', content: 'abc' }))
+      .toMatchObject({ ok: true });
+    await slot.disposeAll();
+    const usedBytes = (await fs.promises.stat(filename)).size + 3;
+    expect(await readLibraryUsageSnapshot(root)).toMatchObject({ checkpoint: 'clean', files: 2, bytes: usedBytes });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' }))
+      .toMatchObject({ ok: true, state: 'ready', fileCount: 2, usedBytes });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'asset.txt', content: 'abcd' }))
+      .toMatchObject({ ok: true });
+  });
+
+  function pauseNextLibraryRootResolution() {
+    let resume!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const original = LibraryBindingStore.prototype.resolveLibraryRoot.bind(bindingStore);
+    resolveLibraryRoot.mockImplementationOnce(async (id: string) => {
+      const resolution = await original(id);
+      entered();
+      await gate;
+      return resolution;
+    });
+    return { resume, started };
+  }
+
+  it('settles host preparation before a request resolves the library root', async () => {
+    let release!: () => void;
+    const prepared = new Promise<void>((resolve) => { release = resolve; });
+    await slot.disposeAll();
+    const prepareRequest = vi.fn(() => prepared);
+    slot = new GhostLibrarySlot({ ...slotDeps, prepareRequest });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    expect(prepareRequest).toHaveBeenCalledWith(GHOST_ID);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(resolveLibraryRoot).not.toHaveBeenCalled();
+    release();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(resolveLibraryRoot).toHaveBeenCalled();
+  });
+
+  it('does not run host preparation for capability queries, invalid ops or undeclared plugins', async () => {
+    const prepareRequest = vi.fn(() => Promise.resolve());
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({ ...slotDeps, prepareRequest });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'capabilities' })).resolves.toMatchObject({ ok: true });
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'nope' })).resolves.toMatchObject({ ok: false });
+    ghosts.set(GHOST_ID, makeGhost(false));
+    await expect(slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).resolves.toMatchObject({ errorCode: 'NOT_DECLARED' });
+    await expect(slot.resolvePanelFilePath(GHOST_ID, 'a.txt')).resolves.toBeNull();
+    expect(prepareRequest).not.toHaveBeenCalled();
   });
 
   it('资格审:未声明 library 能力/停用 → NOT_DECLARED', async () => {
@@ -154,6 +352,15 @@ describe('GhostLibrarySlot', () => {
     expect(captureOwnerScope).not.toHaveBeenCalled();
     expect(resolveLibraryRoot).not.toHaveBeenCalled();
     ghosts.set(GHOST_ID, makeGhost(true));
+  });
+
+  // B2/B4 Host streaming must use the same owner/session epoch as public Library writes.
+  // Existing writeChunk cases do not call this entry. Minimum: owner changes between two chunks. Tier: unit.
+  it('does not publish a Host import after its owner changes', async () => {
+    async function* changed() { yield Buffer.from('a'); scopeKey = 'local:owner-b:1'; yield Buffer.from('b'); }
+    await expect(slot.importStream(GHOST_ID, { path: 'input.txt', source: changed(), assertCurrent() {} })).rejects.toThrow('Library 请求目标已变化');
+    await expect(fs.promises.stat(path.join(defaultRootBase, GHOST_ID, 'input.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.promises.readdir(path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'tmp'))).toEqual([]);
   });
 
   it('capabilities: 资格审后、会话创建前返回 v1 清单,首请求零副作用', async () => {
@@ -302,6 +509,350 @@ describe('GhostLibrarySlot', () => {
     const backupsDir = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'backups');
     const backups = await fs.promises.readdir(backupsDir);
     expect(backups.some((f) => f.startsWith('pre-migrate-'))).toBe(true);
+  });
+
+  async function relocateLibraryState(
+    fromPart: string,
+    toPart: string,
+    afterRelocate?: () => Promise<void>,
+  ): Promise<void> {
+    slot.setRelocating(fromPart, true);
+    slot.setRelocating(toPart, true);
+    try {
+      await slot.disposeGhost(fromPart);
+      await slot.disposeGhost(toPart);
+      const binding = await bindingStore.getBinding(fromPart);
+      let destination: string;
+      if (binding) {
+        await bindingStore.relocateBinding(fromPart, toPart);
+        destination = path.join(binding.realPathAtGrant, toPart);
+      } else {
+        destination = path.join(defaultRootBase, toPart);
+        if (fs.existsSync(destination)) throw new Error('Library relocation destination already exists');
+        await fs.promises.rename(path.join(defaultRootBase, fromPart), destination);
+      }
+      await relocateLibraryMetaOwner(destination, fromPart, toPart);
+      await afterRelocate?.();
+    } finally {
+      try {
+        await slot.disposeGhost(fromPart);
+        await slot.disposeGhost(toPart);
+      } finally {
+        slot.setRelocating(fromPart, false);
+        slot.setRelocating(toPart, false);
+      }
+    }
+  }
+
+  async function seedSourceDatabase(value: string, instanceId = GHOST_ID): Promise<void> {
+    const opened = await slot.handleLibraryRequest(instanceId, { op: 'db.open', dbPath: 'library.sqlite' });
+    expect(opened, JSON.stringify(opened))
+      .toMatchObject({ ok: true, op: 'db.open' });
+    expect(await slot.handleLibraryRequest(instanceId, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'CREATE TABLE source_state (value TEXT)',
+    })).toMatchObject({ ok: true, op: 'db.exec' });
+    expect(await slot.handleLibraryRequest(instanceId, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'INSERT INTO source_state VALUES (?)', params: [value],
+    })).toMatchObject({ ok: true, op: 'db.exec' });
+    expect(await slot.handleLibraryRequest(instanceId, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'SELECT value FROM source_state',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ value }] });
+  }
+
+  function useInProcessCustomTreeForArchiveTests(): void {
+    // These cases exercise real SQLite data, binding relocation and rollback.
+    // Repeated PowerShell startup/Add-Type under parallel Windows CI can exceed
+    // the native helper's 15s deadline before any archive assertion runs. Keep
+    // fixture metadata on disk, but inject helper IO here only; the custom-root
+    // swap/held-fd cases below and libraryVault.test.ts retain the real helpers.
+    const readIfPresent = async (file: string): Promise<string | null> => {
+      try {
+        return await fs.promises.readFile(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    };
+    createVault.mockImplementation((deps: LibraryVaultDeps) => {
+      const metaDir = path.join(deps.rootDir(), '.cindy-library');
+      const metaFile = path.join(metaDir, 'meta.json');
+      return new LibraryVault({
+        ...deps,
+        openExistingCustom: async () => {
+          const meta = await readIfPresent(metaFile);
+          if (meta === null) return { ok: false, code: 'MISSING' };
+          const usage = await readIfPresent(path.join(metaDir, 'usage.json'));
+          return parseExistingStdout(`OK\n${meta}\n${usage ?? ''}`);
+        },
+        initCustomTree: async ({ metaJson }) => {
+          await fs.promises.mkdir(path.join(metaDir, 'tmp'), { recursive: true });
+          await fs.promises.mkdir(path.join(metaDir, 'backups'), { recursive: true });
+          try {
+            await fs.promises.writeFile(metaFile, metaJson, { flag: 'wx' });
+            return { ok: true, createdMeta: true };
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { ok: true, createdMeta: false };
+            throw error;
+          }
+        },
+      });
+    });
+  }
+
+  it.each(['default', 'custom'] as const)('source archive wrapper isolates the real SQLite %s Library from a replacement source', async (location) => {
+    useInProcessCustomTreeForArchiveTests();
+    if (location === 'custom') {
+      expect((await bindingStore.setBinding(GHOST_ID, candidate)).ok).toBe(true);
+    }
+    await seedSourceDatabase('old-source');
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    await relocateLibraryState(GHOST_ID, archivePart);
+    ghosts.set(GHOST_ID, {
+      ...makeGhost(true),
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' },
+    });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' }))
+      .toMatchObject({ ok: true, op: 'db.open' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath: 'library.sqlite',
+      sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'source_state'",
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [] });
+    await seedSourceDatabase('new-source');
+    const archivedRoot = location === 'custom' ? candidate : defaultRootBase;
+    const archived = new Database(path.join(archivedRoot, archivePart, 'library.sqlite'), { readonly: true });
+    try {
+      expect(archived.prepare('SELECT value FROM source_state').all()).toEqual([{ value: 'old-source' }]);
+    } finally {
+      archived.close();
+    }
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'SELECT value FROM source_state',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ value: 'new-source' }] });
+  });
+
+  it.each(['default', 'custom'] as const)('source archive wrapper restores the real SQLite %s Library on inverse after failure', async (location) => {
+    useInProcessCustomTreeForArchiveTests();
+    if (location === 'custom') {
+      expect((await bindingStore.setBinding(GHOST_ID, candidate)).ok).toBe(true);
+    }
+    await seedSourceDatabase('original-source');
+    const initialService = createSqlService.mock.results[0].value as LibrarySqlService;
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    await expect(relocateLibraryState(GHOST_ID, archivePart, async () => {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' }))
+        .toMatchObject({ ok: false, errorCode: 'LIBRARY_READONLY' });
+      throw new Error('failure before source receipt commit');
+    })).rejects.toThrow('failure before source receipt commit');
+    expect(await initialService.exec(path.join(defaultRootBase, GHOST_ID, 'library.sqlite'), 'SELECT 1'))
+      .toMatchObject({ ok: false, code: 'DB_ERROR' });
+    const originalRoot = location === 'custom' ? candidate : defaultRootBase;
+    expect(fs.existsSync(path.join(originalRoot, GHOST_ID))).toBe(false);
+    await relocateLibraryState(archivePart, GHOST_ID);
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' }))
+      .toMatchObject({ ok: true, op: 'db.open' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'SELECT value FROM source_state',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ value: 'original-source' }] });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath: 'library.sqlite', sql: 'INSERT INTO source_state VALUES (?)', params: ['after-rollback'],
+    })).toMatchObject({ ok: true, op: 'db.exec', changes: 1 });
+    expect(fs.existsSync(path.join(originalRoot, archivePart))).toBe(false);
+    const restored = new Database(path.join(originalRoot, GHOST_ID, 'library.sqlite'), { readonly: true });
+    try {
+      expect(restored.prepare('SELECT value FROM source_state ORDER BY rowid').all())
+        .toEqual([{ value: 'original-source' }, { value: 'after-rollback' }]);
+    } finally {
+      restored.close();
+    }
+  });
+
+  it.each(['default', 'custom'] as const)('delayed session creation does not block real Manager %s source archive rollback', async (location) => {
+    useInProcessCustomTreeForArchiveTests();
+    const manager = new GhostManager({
+      getRootDir: () => path.join(tmp, 'ghosts'),
+      onArchiveSourceState: relocateLibraryState,
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    getGhost = (id) => findInstalledGhostByInstanceId(manager.list(), id) ?? null;
+    const pack = async (version: string): Promise<string> => {
+      const zip = new JSZip();
+      zip.file('ghost.json', JSON.stringify({
+        schemaVersion: 2, id: GHOST_ID, name: 'Library regression', version,
+        kind: 'chip', entry: 'main.js', slots: ['library'],
+      }));
+      const file = path.join(tmp, version + '.cindy');
+      await fs.promises.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+      return file;
+    };
+    expect(await manager.install(await pack('1.0.0'))).toHaveProperty('ghost');
+    const instanceId = installedGhostStoragePart(manager.list()[0]);
+    if (location === 'custom') expect((await bindingStore.setBinding(instanceId, candidate)).ok).toBe(true);
+    await seedSourceDatabase('original-source', instanceId);
+    await slot.disposeGhost(instanceId);
+    const { resume, started } = pauseNextLibraryRootResolution();
+    const pending = slot.handleLibraryRequest(instanceId, { op: 'db.open', dbPath: 'late.sqlite' });
+    await started;
+    const store = (manager as unknown as { receiptStore: GhostInstallReceiptStore }).receiptStore;
+    const write = vi.spyOn(store, 'write').mockImplementationOnce(async () => {
+      expect(manager.list()[0]?.approval.state).toBe('invalid');
+      resume();
+      await pending;
+      throw new Error('simulated receipt write failure');
+    });
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    let result;
+    try {
+      result = await manager.update(await pack('2.0.0'), {
+        expectedInstalledApproval: ghostInstallApprovalToken(manager.list()[0]?.approval),
+        sourceStateArchiveId: archivePart,
+      });
+    } finally {
+      resume();
+      write.mockRestore();
+    }
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE', reason: 'CANCELLED' });
+    expect(result).toMatchObject({ rejection: { code: 'io', reason: 'simulated receipt write failure' } });
+    expect(result).not.toHaveProperty('rejection.rollbackFailed');
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(manager.list()[0]).toMatchObject({ manifest: { version: '1.0.0' }, approval: { state: 'approved' } });
+    expect(store.readPendingMutationSync('_ns/_root/' + GHOST_ID).state).toBe('missing');
+    const restoredRoot = path.join(location === 'custom' ? candidate : defaultRootBase, instanceId);
+    expect(fs.existsSync(path.join(restoredRoot, 'late.sqlite'))).toBe(false);
+    expect(fs.existsSync(path.join(location === 'custom' ? candidate : defaultRootBase, archivePart))).toBe(false);
+    const restored = new Database(path.join(restoredRoot, 'library.sqlite'), { readonly: true });
+    try {
+      expect(restored.prepare('SELECT value FROM source_state').all()).toEqual([{ value: 'original-source' }]);
+    } finally {
+      restored.close();
+    }
+    expect(await slot.handleLibraryRequest(instanceId, { op: 'db.open', dbPath: 'library.sqlite' })).toMatchObject({ ok: true });
+  });
+
+  it.each(['open', 'db.open'] as const)('delayed %s and queued writes stay cancelled after relocation flags clear', async (op) => {
+    await seedSourceDatabase('original-source');
+    await slot.disposeGhost(GHOST_ID);
+    const { resume, started } = pauseNextLibraryRootResolution();
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op, dbPath: 'late.sqlite' });
+    await started;
+    const queued = op === 'db.open'
+      ? slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'queued.sqlite' })
+      : undefined;
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    try {
+      await relocateLibraryState(GHOST_ID, archivePart);
+    } finally {
+      resume();
+    }
+    expect(await pending).toMatchObject({ ok: false, reason: 'CANCELLED' });
+    if (queued) expect(await queued).toMatchObject({ ok: false, reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+    await relocateLibraryState(archivePart, GHOST_ID);
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' })).toMatchObject({ ok: true });
+  });
+
+  it.each(['receipt', 'unapproved', 'directory'] as const)('delayed session creation rejects a changed %s target without relocation', async (change) => {
+    const { resume, started } = pauseNextLibraryRootResolution();
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    await started;
+    ghosts.set(GHOST_ID, {
+      ...ghost,
+      ...(change === 'directory' ? { dir: '/tmp/replaced-install' } : {
+        approval: change === 'unapproved'
+          ? { state: 'invalid' }
+          : { state: 'approved', revision: '00000000-0000-4000-8000-000000000003' },
+      }),
+    });
+    resume();
+    expect(await pending).toMatchObject({ ok: false, reason: 'CANCELLED' });
+    expect(createVault).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+  });
+
+  it('locale projection changes keep the same approved Library request and session current', async () => {
+    const original = LibraryBindingStore.prototype.resolveLibraryRoot.bind(bindingStore);
+    resolveLibraryRoot.mockImplementationOnce(async (id: string) => {
+      const resolution = await original(id);
+      ghosts.set(GHOST_ID, {
+        ...ghost, manifest: { ...ghost.manifest, name: 'Localized Library', resolvedLocale: 'en' },
+      });
+      return resolution;
+    });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+    ghosts.set(GHOST_ID, { ...ghost, manifest: { ...ghost.manifest, resolvedLocale: 'zh-CN' } });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' })).toMatchObject({ ok: true });
+    expect(createVault).toHaveBeenCalledTimes(1);
+    expect(createSqlService).toHaveBeenCalledTimes(1);
+  });
+
+  it('queued vault open cannot publish a disposed session after archive', async () => {
+    await seedSourceDatabase('original-source');
+    await slot.disposeGhost(GHOST_ID);
+    let resume!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const original = LibraryVault.prototype.open;
+    const open = vi.spyOn(LibraryVault.prototype, 'open').mockImplementationOnce(async function (this: LibraryVault) {
+      entered();
+      await gate;
+      return original.call(this);
+    });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+    await started;
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    try {
+      await relocateLibraryState(GHOST_ID, archivePart);
+    } finally {
+      resume();
+      open.mockRestore();
+    }
+    expect(await pending).toMatchObject({ ok: false, reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+    expect(syncAgentReadonlyExtraDir).not.toHaveBeenCalledWith(GHOST_ID, path.join(defaultRootBase, GHOST_ID));
+    await relocateLibraryState(archivePart, GHOST_ID);
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+  });
+
+  it('delayed db path resolution cannot recreate the original root after relocation', async () => {
+    await seedSourceDatabase('original-source');
+    syncAgentReadonlyExtraDir.mockClear();
+    let resume!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { resume = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const original = LibraryVault.prototype.resolveDbTarget;
+    const resolve = vi.spyOn(LibraryVault.prototype, 'resolveDbTarget').mockImplementationOnce(async function (this: LibraryVault, relativePath: string) {
+      const target = await original.call(this, relativePath);
+      entered();
+      await gate;
+      return target;
+    });
+    const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'late.sqlite' });
+    await started;
+    const archivePart = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__mivo-canvas';
+    try {
+      await relocateLibraryState(GHOST_ID, archivePart);
+    } finally {
+      resume();
+      resolve.mockRestore();
+    }
+    expect(await pending).toMatchObject({ ok: false, reason: 'CANCELLED' });
+    expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+    await relocateLibraryState(archivePart, GHOST_ID);
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'library.sqlite' })).toMatchObject({ ok: true });
+  });
+
+  it('open during relocation cannot create an empty default root', async () => {
+    slot.setRelocating(GHOST_ID, true);
+    try {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: false });
+      expect(createVault).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID))).toBe(false);
+    } finally {
+      slot.setRelocating(GHOST_ID, false);
+    }
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
   });
 
   it('dbPath 非法/越界 → PATH_INVALID + INVALID_REQUEST', async () => {
@@ -2023,7 +2574,9 @@ describe('GhostLibrarySlot', () => {
     expect(fs.existsSync(path.join(tmp, 'library-staging', GHOST_ID, 'tasks', begin.stagingId, 'blob.bin'))).toBe(true);
   });
 
-  it('staging.release 与并发 delete 互斥:核验结束前正本仍在,release 成功后再删', async () => {
+  // #7924 / 4420767919: host import must share the release lock; existing unit only
+  // covered delete. An overwrite during release must wait until the original is released.
+  it.each(['delete', 'import'] as const)('staging.release 与并发 %s 互斥', async (operation) => {
     const body = 'pixel-bytes';
     const sha = createHash('sha256').update(body).digest('hex');
     const rel = `assets/${sha.slice(0, 2)}/${sha}/blob.png`;
@@ -2067,7 +2620,10 @@ describe('GhostLibrarySlot', () => {
         libraryGeneration: archived.libraryGeneration,
       });
       await started;
-      const deleteP = slot.handleLibraryRequest(GHOST_ID, { op: 'delete', path: rel });
+      const mutation = operation === 'delete'
+        ? slot.handleLibraryRequest(GHOST_ID, { op: 'delete', path: rel })
+        : slot.importStream(GHOST_ID, { path: rel, totalBytes: 11, assertCurrent() {},
+            source: (async function* () { yield Buffer.from('replacement'); })() });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(fs.existsSync(canonical)).toBe(true);
       resume();
@@ -2075,9 +2631,9 @@ describe('GhostLibrarySlot', () => {
       expect(released).toEqual({
         ok: true, op: 'staging.release', stagingId: begin.stagingId, released: true,
       });
-      const deleted = await deleteP;
-      expect(deleted).toMatchObject({ ok: true, op: 'delete' });
-      expect(fs.existsSync(canonical)).toBe(false);
+      expect(await mutation).toMatchObject({ ok: true });
+      if (operation === 'delete') expect(fs.existsSync(canonical)).toBe(false);
+      else expect(await fs.promises.readFile(canonical, 'utf8')).toBe('replacement');
       expect(fs.existsSync(path.join(tmp, 'library-staging', GHOST_ID, 'tasks', begin.stagingId, 'blob.bin'))).toBe(false);
     } finally {
       spy.mockRestore();

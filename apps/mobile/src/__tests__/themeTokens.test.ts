@@ -7,6 +7,7 @@ import {
   lineHeight,
   motionDuration,
   palettes,
+  resolveThemeColors,
   textStyles,
   typeScale,
   type ThemeColors,
@@ -35,6 +36,23 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe('theme tokens', () => {
+  // P1-6: validate the optional status palette on every neutral surface that
+  // carries a badge or dot. Default palette contracts below still apply in full.
+  it('keeps friendly status inks distinct and legible on light and dark surfaces', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      expect(resolveThemeColors(mode, false)).toBe(palettes[mode]);
+      const colors = resolveThemeColors(mode, true);
+      expect(new Set([colors.statusReady, colors.warningFg, colors.statusError]).size).toBe(3);
+      for (const ink of [colors.statusReady, colors.statusDone, colors.statusConnecting, colors.statusOffline,
+        colors.statusUnavailable, colors.statusAwaiting, colors.statusAccent, colors.statusError, colors.warningFg,
+        colors.toolRunning, colors.toolDone, colors.toolError, colors.taskDone]) {
+        for (const surface of [colors.surface, colors.surfaceElevated, colors.surfaceChip, colors.chatCodeSurface]) {
+          expect(contrastRatio(ink, surface)).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('file tile micro labels meet normal-text contrast on both attachment surfaces', () => {
     for (const colors of [lightColors, darkColors]) {
       for (const background of [colors.surface, colors.surfaceElevated]) {
@@ -264,8 +282,8 @@ describe('theme tokens', () => {
     }
   });
 
-  it('字号阶梯收拢为 11 档(2026-09-27 用户定稿:14 并入 15、19 并入 20)', () => {
-    expect(Object.values(typeScale)).toEqual([11, 12, 13, 15, 16, 17, 18, 20, 24, 30, 40]);
+  it('字号阶梯保留原档并登记 V9 邀请标题 22pt（2026-10-28 用户定稿）', () => {
+    expect(Object.values(typeScale)).toEqual([11, 12, 13, 15, 16, 17, 18, 20, 22, 24, 30, 40]);
     expect(typeScale.bodySmall).toBe(15);
     expect(lineHeight.bodySmall).toBe(20);
     expect(textStyles.bodySmall).toEqual({ fontSize: 15, lineHeight: 20 });

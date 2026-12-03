@@ -22,6 +22,23 @@ binding, rechecking and restoration. Run the Windows crate's `cargo test` with a
 task-specific `--target-dir` outside the checkout. It is separate from Node unit
 tests and does not prove lock/UAC or physical cross-device behavior.
 
+## Windows service pipe access
+
+The broker pipe of the lock-screen control service grants interactive clients
+data, synchronization and read-attributes access. Windows `CreateFileW` checks
+`FILE_READ_ATTRIBUTES` even when a client requests only data access, so omitting
+it leaves the service running but rejects every connection with Win32 error 5 —
+the elevated install reports a failed authorization and settings shows
+"authorization was not completed". Do not substitute generic write access, which
+would also grant creation of pipe server instances.
+
+`pipe::tests::interactive_client_can_open_service_pipe_and_exchange_probe` runs
+the production ACL from an interactive, non-SYSTEM account: it opens the client
+end, exchanges a probe, and proves the same account still cannot create a second
+server instance. Run it with the crate's `cargo test` (same task-specific
+`--target-dir` as above); an ad-hoc pipe test with a caller-owned default ACL
+does not cover this grant.
+
 ## macOS input helper trust boundary
 
 The input helper authenticates its caller before inspecting any command or
@@ -91,3 +108,26 @@ main-page capture rejection, fake microphone capture, and webContents destructio
 Mixed microphone/legacy-desktop requests were rejected by Chromium's bad-IPC
 validation before our permission callback. These synthetic tests do not replace
 real system audio, Windows lock/UAC or mobile cross-NAT release validation.
+
+## Persistent remote-exit covers
+
+Windows `--away-guard` keeps physical keyboard/mouse input behind the cover while
+allowing injected input until local interaction starts locking. Mouse drift and
+release edges do not lock. Main EOF or missing heartbeats also requests a lock.
+`--lock-screen` reports success only after the current user's session is locked;
+`--lock-state` returns `locked`, `unlocked` or `unavailable`.
+[LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation)
+is asynchronous, so the helper checks the current session's
+[WTS SessionFlags](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w),
+not merely whether the input desktop changed (which can also mean UAC).
+No elevation or SYSTEM broker is needed to lock the caller's own session.
+A cover cannot protect a UAC desktop: startup refuses it, and an active guard
+requests locking if Windows changes away from the covered Default desktop.
+
+Hyprland's `away` command adopts its existing privacy token. Its watchdog and
+physical input request the system locker without dropping the mask. A confirmed
+compositor session lock releases the input fence so authentication works normally.
+Main's `stop` cannot uncover an unlocked persistent cover. `lock` requests the
+same transition for application shutdown. `gate.hpp` tests and the production
+watchdog-body test run without touching any real desktop; the full plugin must
+still be built and exercised against its pinned Hyprland ABI on Linux.

@@ -370,9 +370,9 @@ describe('createPendingWriteTracker', () => {
 
 describe('writeGuardFields', () => {
   it('delete / archive(移行写)取代全部元数据字段(review P2:归档后在途重命名让位)', () => {
-    expect(writeGuardFields({ status: 'deleted' }).sort()).toEqual(['pinnedAt', 'status', 'title']);
+    expect(writeGuardFields({ status: 'deleted' }).sort()).toEqual(['archivedAt', 'pinnedAt', 'snoozedAt', 'snoozedUntil', 'status', 'title']);
     expect(writeGuardFields({ status: 'archived', pinnedAt: null } as { status: string }).sort())
-      .toEqual(['pinnedAt', 'status', 'title']);
+      .toEqual(['archivedAt', 'pinnedAt', 'snoozedAt', 'snoozedUntil', 'status', 'title']);
   });
 
   it('restore / 置顶 / 重命名(不移行)按 patch 自身字段', () => {
@@ -498,7 +498,9 @@ describe('会话元数据写的设备解析(首页与会话页同口径)', () =>
 
   it('首页 / 设备页写路径共用同一解析,回滚同样先释放在途登记', () => {
     const source = read('src/session/useSessionListActions.ts');
-    expect(source).toContain('resolveSessionWriteDevices(session.id, session)');
+    // PR #6863：详情归档也复用此入口，必须保留路由 RPC 设备覆盖，
+    // 乐观写与回滚仍使用解析出的物理 shard（跨文件设备路由 guard）。
+    expect(source).toContain('resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId)');
     expect(source.indexOf('releasePending();')).toBeLessThan(source.indexOf('upsertDeviceSession(shardId'));
   });
 });

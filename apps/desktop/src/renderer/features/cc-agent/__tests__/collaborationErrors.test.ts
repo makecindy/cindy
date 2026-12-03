@@ -76,3 +76,21 @@ describe('executionDeviceErrorMessage', () => {
     },
   );
 });
+
+describe('remote session capacity errors', () => {
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('retains %s through INTERNAL and IPC wrappers', reason => {
+    const error = new Error('Error invoking remote method: Error: [INTERNAL] [REMOTE_AGENT_BUSY] [' + reason + '] reached');
+    expect(getCollaborationStartErrorMessage(error, t)).toBe('chat.remoteError.REMOTE_AGENT_' + reason);
+    expect(getCollaborationStartErrorMessage(error, t, { continueAsSingleSession: true }))
+      .toContain('newChat.collaboration.remoteContinueNotice');
+  });
+
+  // Unit: shared-task capacity/rate recovery errors wrapped in [REMOTE_AGENT_BUSY]
+  // must resolve to sharedTaskRecovery copy instead of single-host REMOTE_AGENT_BUSY.
+  it.each(['capacity', 'rate'] as const)('maps shared-task %s errors to sharedTaskRecovery copy', reason => {
+    const error = new Error(`[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_allocation] Shared task recovery failed`);
+    expect(getCollaborationStartErrorMessage(error, t)).toBe(`sharedTaskRecovery.reason.${reason}`);
+    expect(getCollaborationStartErrorMessage(error, t, { continueAsSingleSession: true }))
+      .toBe(`sharedTaskRecovery.reason.${reason}newChat.collaboration.remoteContinueNotice`);
+  });
+});

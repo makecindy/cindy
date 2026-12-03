@@ -7,7 +7,6 @@ import {
   isAgentIslandVisibleSessionOwnedByWorkdirBrowseRoute,
   isAgentIslandVisibleSessionOwnedByBotRoute,
   resolveAgentIslandVisibleSessionsFromPath,
-  resolveAgentIslandVisibleSessionFromRouteTarget,
   resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail,
   resolveAgentIslandVisibleSessionIdFromPath,
 } from '@/lib/agentIslandVisibleSessionRoute';
@@ -41,6 +40,8 @@ describe('bot and split route visibility', () => {
   it.each([
     ['/bots/bot-a/session/chat-a', true],
     ['/bots/bot-a/history/history-a', true],
+    ['/bots/remote/device-a/bot-a/session/chat-a', true],
+    ['/bots/remote/device-a/bot-a', true],
     ['/bots/bot-a', false],
     ['/bots', false],
     ['/bots/roster', false],
@@ -49,7 +50,15 @@ describe('bot and split route visibility', () => {
     expect(isAgentIslandVisibleSessionOwnedByBotRoute(pathname)).toBe(expected);
   });
 
-  it('keeps stale splits out of bot pages across navigation and settings', () => {
+  // Unit #11517 regression: one ordinary task beside a companion remains viewed.
+  // Existing coverage assumed task panes disappeared on every companion route.
+  it.each(['/bots/mate', '/bots/mate/session/chat', '/bots/groups/group', '/bots/remote/mac/mate'])(
+    'keeps one visible task protected on %s', path => {
+      expect(resolveAgentIslandVisibleSessionsFromPath(path, ['task-a'])).toEqual(['task-a']);
+    },
+  );
+
+  it('protects mounted task splits across companion navigation while excluding hidden layouts', () => {
     const splits = ['task-a', 'task-b'];
     const targets = [
       '/cc-agent/task-a',
@@ -67,7 +76,7 @@ describe('bot and split route visibility', () => {
       new URL(target, 'https://cindy.invalid').pathname,
       splits,
     ))).toEqual([
-      ['task-a', 'task-b'], null, null, null, null, null, null, null,
+      ['task-a', 'task-b'], splits, splits, splits, splits, null, null, null,
       ['task-a', 'task-b'],
     ]);
     expect(resolveAgentIslandVisibleSessionsFromPath('/cc-agent/task-a', [])).toBe('task-a');
@@ -91,19 +100,6 @@ describe('resolveAgentIslandVisibleSessionIdFromPath', () => {
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/scheduled')).toBeNull();
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/files/session-a')).toBeNull();
     expect(resolveAgentIslandVisibleSessionIdFromPath('/cc-agent/orca/new')).toBeNull();
-  });
-
-  it('preserves Orca worker targets when acknowledging a complete route target', () => {
-    expect(
-      resolveAgentIslandVisibleSessionFromRouteTarget(
-        '/cc-agent/lead-a?worker=worker-b&source=notification',
-      ),
-    ).toEqual(['lead-a', 'worker-b']);
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/cc-agent/lead-a')).toBe('lead-a');
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/cc-agent/lead-a?worker=new')).toBe(
-      'lead-a',
-    );
-    expect(resolveAgentIslandVisibleSessionFromRouteTarget('/settings?worker=worker-b')).toBeNull();
   });
 
   it('lets the workdir browse route own visible-session reports for doc-mode rails', () => {
@@ -150,16 +146,9 @@ describe('resolveAgentIslandVisibleSessionIdFromPath', () => {
     expect(workdirBrowseRouteSource).toContain('if (!isAgentIslandSupported()) return;');
     expect(workdirBrowseRouteSource).toContain('window.electronAPI.agentIsland?.setVisibleSession?.(agentIslandVisibleSessionId)');
     expect(orcaWorkerPanelSource).toContain('window.electronAPI.agentIsland?.setVisibleSession?.(visibleSessionIds)');
-    expect(orcaWorkerPanelSource).toContain('viewVisible && workerSessionId && workerSessionId !== leadSessionId');
-  });
-
-  it('acknowledges notification focus navigation to collapse Agent Island after jumping', () => {
-    expect(mainLayoutSource).toContain(
-      'const visibleSession = resolveAgentIslandVisibleSessionFromRouteTarget(target);',
+    expect(orcaWorkerPanelSource).toContain(
+      'workerConversationVisible && workerSessionId && workerSessionId !== leadSessionId',
     );
-    expect(mainLayoutSource).toContain(`if (isAgentIslandSupported()) {
-          void window.electronAPI.agentIsland?.setVisibleSession?.(visibleSession);
-        }`);
   });
 
   it('routes plugin setup navigation through the owning session view', () => {

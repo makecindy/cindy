@@ -14,7 +14,7 @@
  *   - feishuBot:clear           断开 + 清除所有
  */
 
-import { getHost, getLog } from './moduleScope.js';
+import { bindScope, getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { feishuEvents } from './events.js';
 import * as wsClient from './wsClient.js';
 import * as storage from './storage.js';
@@ -28,8 +28,18 @@ import {
 } from './appRegistration.js';
 import type { FeishuPublicState } from './internal-types.js';
 
-let registered = false;
-let registrationRunId = 0;
+const ipc_SLOT = Symbol('feishu.ipc');
+
+/** 凭证没能落盘时回给 renderer 的错误码; 由设置页翻译成可重试的提示。 */
+export const CREDENTIAL_SAVE_FAILED = 'CREDENTIAL_SAVE_FAILED';
+function createIpcState() {
+  return {
+    registered: false,
+    registrationRunId: 0,
+  };
+}
+/** 本实例(FeishuScope)的模块状态; 没有 scope 时落在默认实例上。 */
+const S = () => scopeSlot(ipc_SLOT, createIpcState);
 
 interface CapturedAccountScope {
   guarded: boolean;
@@ -62,19 +72,30 @@ async function runInAccountScope<T>(
 
 /** Invalidate any background registration before account transport shutdown. */
 export function cancelAppRegistration(): void {
-  registrationRunId += 1;
+  S().registrationRunId += 1;
+}
+
+/** 只有设置页那份实例(scope.ipc)才向 renderer 广播; 伙伴自有连接走宿主自己的 IPC。 */
+function broadcast(channel: string, payload: unknown): void {
+  if (!getScope().ipc) return;
+  getHost().ipc.broadcast(channel, payload);
 }
 
 export function registerFeishuIpc(): void {
-  if (registered) return;
-  registered = true;
+  const scope = getScope();
+  // 通道名固定: 伙伴自有连接(scope.ipc=false)不注册, 否则第二份实例会重复注册。
+  if (!scope.ipc || S().registered) return;
+  S().registered = true;
 
   const log = getLog();
   const host = getHost();
+  // Electron 从 IPC 进来时没有作用域: 每个 handler 显式绑回本实例。
+  const handle: typeof host.ipc.handle = (channel, handler) =>
+    host.ipc.handle(channel, bindScope(scope, handler));
 
-  host.ipc.handle('feishuBot:get-state', async () => getPublicState());
+  handle('feishuBot:get-state', async () => getPublicState());
 
-  host.ipc.handle('feishuBot:save', async (payload) => {
+  handle('feishuBot:save', async (payload) => {
     const p = payload as { appId?: unknown; appSecret?: unknown; service?: unknown } | undefined;
     if (
       !p ||
@@ -94,34 +115,36 @@ export function registerFeishuIpc(): void {
     );
   });
 
-  host.ipc.handle('feishuBot:clear', async () => {
+  handle('feishuBot:clear', async () => {
     await clearAndDisconnect();
     return { ok: true };
   });
 
-  host.ipc.handle('feishuBot:set-lifecycle-announcement', async (payload) => {
+  handle('feishuBot:set-lifecycle-announcement', async (payload) => {
     const p = payload as { enabled?: unknown } | undefined;
     const enabled = typeof p?.enabled === 'boolean' ? p.enabled : true;
-    storage.writeLifecycleAnnouncement(enabled);
+    if (!storage.writeLifecycleAnnouncement(enabled)) {
+      throw new Error('Feishu lifecycle preference could not be saved');
+    }
     wsClient.setLifecycleAnnouncement(enabled);
     return { ok: true };
   });
 
-  host.ipc.handle('feishuBot:registration-begin', async (payload) => {
+  handle('feishuBot:registration-begin', async (payload) => {
     const p = payload as { service?: unknown } | undefined;
     if (p?.service !== 'feishu' && p?.service !== 'lark') {
       return { ok: false, error: '[INVALID_PAYLOAD] service required' };
     }
     const service = p.service;
-    registrationRunId++;
-    const runId = registrationRunId;
+    S().registrationRunId++;
+    const runId = S().registrationRunId;
     const accountScope = captureAccountScope();
     if (!isAccountScopeCurrent(accountScope)) {
       return { ok: false, error: '[IM_NOT_READY] IM account is not active' };
     }
     try {
       const begin = await requestAppRegistration(host.httpPostForm, service);
-      if (runId !== registrationRunId || !isAccountScopeCurrent(accountScope)) {
+      if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) {
         return {
           ok: false,
           error: '[IM_NOT_READY] IM account changed during registration',
@@ -134,7 +157,7 @@ export function registerFeishuIpc(): void {
         begin.expiresIn,
         accountScope,
       );
-      return { ok: true, ...begin };
+      return { ok: true, ...begin, runId };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       log.warn(`[feishu/ipc] registration begin failed: ${error}`);
@@ -142,20 +165,24 @@ export function registerFeishuIpc(): void {
     }
   });
 
-  host.ipc.handle('feishuBot:registration-cancel', async () => {
+  handle('feishuBot:registration-cancel', async (payload) => {
+    const p = payload as { runId?: unknown } | undefined;
+    const cancelledRunId = S().registrationRunId;
+    // 旧窗口只能取消自己那一轮: 当前轮次已被别的窗口取代时不能误杀。
+    if (typeof p?.runId === 'number' && p.runId !== cancelledRunId) {
+      return { ok: true };
+    }
     cancelAppRegistration();
-    host.ipc.broadcast('feishuBot:registration-status', {
-      status: 'cancelled',
-    });
+    broadcast('feishuBot:registration-status', { status: 'cancelled', runId: cancelledRunId });
     return { ok: true };
   });
 
   feishuEvents.on('status', (update) => {
-    host.ipc.broadcast('feishuBot:status-change', update);
+    broadcast('feishuBot:status-change', update);
   });
 
   feishuEvents.on('conflict', (payload) => {
-    host.ipc.broadcast('feishuBot:conflict', payload);
+    broadcast('feishuBot:conflict', payload);
   });
 
   log.info('[feishu/ipc] handlers registered');
@@ -170,6 +197,7 @@ export function getPublicState(): FeishuPublicState {
   // across get-state ↔ init). storage.readOwnerOpenId is the source of truth.
   return {
     status: wsClient.getCurrentStatus(),
+    error: wsClient.getCurrentError(),
     appId: creds?.appId ?? null,
     appSecret: creds?.appSecret ?? null,
     hasSecret: creds != null,
@@ -270,12 +298,12 @@ async function pollRegistrationInBackground(
 
   while (
     Date.now() < deadline &&
-    runId === registrationRunId &&
+    runId === S().registrationRunId &&
     isAccountScopeCurrent(accountScope)
   ) {
     if (!pollWithoutDelay) {
       await delay(currentInterval * 1000);
-      if (runId !== registrationRunId || !isAccountScopeCurrent(accountScope)) return;
+      if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) return;
     }
     pollWithoutDelay = false;
 
@@ -288,15 +316,16 @@ async function pollRegistrationInBackground(
         currentInterval,
       );
     } catch (err) {
-      if (runId !== registrationRunId || !isAccountScopeCurrent(accountScope)) return;
+      if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) return;
       const error = err instanceof Error ? err.message : String(err);
-      host.ipc.broadcast('feishuBot:registration-status', {
+      broadcast('feishuBot:registration-status', {
         status: 'error',
+        runId,
         error,
       });
       return;
     }
-    if (runId !== registrationRunId || !isAccountScopeCurrent(accountScope)) return;
+    if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) return;
 
     const discoveredBrand =
       result.status === 'success' ? result.result.tenantBrand : result.tenantBrand;
@@ -307,16 +336,18 @@ async function pollRegistrationInBackground(
     }
 
     if (result.status === 'pending') {
-      host.ipc.broadcast('feishuBot:registration-status', {
+      broadcast('feishuBot:registration-status', {
         status: 'pending',
+        runId,
       });
       continue;
     }
 
     if (result.status === 'slow_down') {
       currentInterval = result.interval;
-      host.ipc.broadcast('feishuBot:registration-status', {
+      broadcast('feishuBot:registration-status', {
         status: 'pending',
+        runId,
       });
       continue;
     }
@@ -324,35 +355,64 @@ async function pollRegistrationInBackground(
     if (result.status === 'success') {
       const success = result.result;
       if (!success.clientId || !success.clientSecret) {
-        host.ipc.broadcast('feishuBot:registration-status', {
+        broadcast('feishuBot:registration-status', {
           status: 'pending',
+          runId,
         });
         continue;
       }
 
+      const service = success.tenantBrand ?? pollBrand;
       let verdict: 'connected' | 'conflict' | 'error' | 'pending';
       try {
-        ({ verdict } = await runInAccountScope(accountScope, async () => {
-          return saveAndConnect(
-            success.clientId,
-            success.clientSecret,
-            success.tenantBrand ?? pollBrand,
-            {
-              replacementOwnerOpenId: success.ownerOpenId,
-            },
-          );
-        }));
+        const saved = await runInAccountScope(accountScope, async () => {
+          // runInAccountScope 会把这次保存排进连接生命周期队列。排队期间用户
+          // 可能已经取消或重新发起: 这一轮不再是当前轮时不能再落盘, 更不能
+          // 把连接拉起来 —— 否则被取消的授权仍会变成实际生效的机器人。
+          if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) {
+            return null;
+          }
+          return saveAndConnect(success.clientId, success.clientSecret, service, {
+            replacementOwnerOpenId: success.ownerOpenId,
+          });
+        });
+        if (saved === null) return;
+        verdict = saved.verdict;
       } catch (err) {
         if (!isAccountScopeCurrent(accountScope)) return;
         const error = err instanceof Error ? err.message : String(err);
-        host.ipc.broadcast('feishuBot:registration-status', {
+        broadcast('feishuBot:registration-status', {
           status: 'error',
+          runId,
           error,
         });
         return;
       }
-      host.ipc.broadcast('feishuBot:registration-status', {
+      // saveAndConnect 是 await 的: 期间用户可能已取消或重新发起。这一轮
+      // 已经不是当前轮时, 界面显示的是"已取消" / 新一轮的二维码; 但凭证已经
+      // 写盘、连接可能已经起来, 不能只拦 success 广播就完事 —— 还要把这一轮
+      // 自己写下的绑定撤回, 否则用户以为取消了, 机器人实际仍然生效。
+      if (runId !== S().registrationRunId) {
+        await rollbackCancelledRegistration(accountScope, success.clientId);
+        return;
+      }
+      if (verdict === 'error') {
+        // 'error' 可能来自凭证没落盘, 也可能来自凭证已保存但连接失败。前者
+        // 这轮授权等于作废, 必须让用户看到失败并可重试; 后者设置卡会显示
+        // 已绑定 + 连接失败, 不能再报一次"创建成功"。
+        const savedCreds = storage.readCredentials();
+        if (savedCreds?.appId !== success.clientId || savedCreds.service !== service) {
+          broadcast('feishuBot:registration-status', {
+            status: 'error',
+            runId,
+            error: CREDENTIAL_SAVE_FAILED,
+          });
+          return;
+        }
+      }
+      broadcast('feishuBot:registration-status', {
         status: 'success',
+        runId,
         appId: success.clientId,
         ownerOpenId: success.ownerOpenId,
         verdict,
@@ -361,25 +421,55 @@ async function pollRegistrationInBackground(
     }
 
     if (result.status === 'expired') {
-      host.ipc.broadcast('feishuBot:registration-status', {
+      broadcast('feishuBot:registration-status', {
         status: 'expired',
+        runId,
         error: result.message,
       });
       return;
     }
 
     if (result.status === 'denied' || result.status === 'error') {
-      host.ipc.broadcast('feishuBot:registration-status', {
+      broadcast('feishuBot:registration-status', {
         status: 'error',
+        runId,
         error: result.message,
       });
       return;
     }
   }
 
-  if (runId === registrationRunId && isAccountScopeCurrent(accountScope)) {
+  if (runId === S().registrationRunId && isAccountScopeCurrent(accountScope)) {
     log.info('[feishu/ipc] registration expired');
-    host.ipc.broadcast('feishuBot:registration-status', { status: 'expired' });
+    broadcast('feishuBot:registration-status', { status: 'expired', runId });
+  }
+}
+
+/** 撤回一轮在保存 / 握手期间被取消或取代的授权: 只清掉这一轮自己写下的凭证与连接。 */
+async function rollbackCancelledRegistration(
+  accountScope: CapturedAccountScope,
+  appId: string,
+): Promise<void> {
+  try {
+    // 排进与 saveAndConnect 同一条连接生命周期队列: 新一轮的保存不会与这次
+    // 清理交错, 否则 stop/clear 可能落在刚建好的新绑定上。
+    await runInAccountScope(accountScope, async () => {
+      // 新一轮可能已经写入了自己的凭证; 只撤回仍然是这一轮的绑定。
+      if (storage.readCredentials()?.appId !== appId) return;
+      await wsClient.stop({
+        reason: 'registration-cancelled',
+        clearOwnerBeforeIdle: true,
+        discardPendingTopicLeases: true,
+      });
+      // stop 期间账号或绑定可能已经换人: 清理前再核对一次, 避免误清新绑定。
+      if (storage.readCredentials()?.appId !== appId) return;
+      outbound.forgetBoundAccount();
+      storage.clearAll();
+    });
+  } catch (err) {
+    getLog().warn(
+      `[feishu/ipc] registration rollback failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 
@@ -396,8 +486,7 @@ export async function clearAndDisconnect(): Promise<void> {
   });
   // 逻辑凭证清除(而非 transport 重连): 清掉账号态并重置 lastBoundCreds —
   // 之后重新保存相同 appId/service 不会被误判为同账号重连, 登出前的
-  // opener/锚点不会被新一轮会话认领; 挂起的孤儿提示重试同样丢弃。
+  // opener/锚点不会被新一轮会话认领。
   outbound.forgetBoundAccount();
-  wsClient.clearOrphanRetriesForCredentialClear();
   storage.clearAll();
 }

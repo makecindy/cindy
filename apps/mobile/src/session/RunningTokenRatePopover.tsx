@@ -1,16 +1,6 @@
-import type { ResponseSpeedSnapshot } from "@cindy/maker-shared/usage-format";
-import { responseSpeedActivity, responseSpeedHistory } from "@cindy/maker-shared/usage-format";
+import type { ViewInstance, TextInstance } from 'react-native';
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  AccessibilityInfo,
-  BackHandler,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-  useWindowDimensions,
-  type Text as RNText,
-} from "react-native";
+import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Text } from "@/components/AppText";
 import Svg, { Circle, Path } from "react-native-svg";
 import { useTranslation } from "react-i18next";
@@ -19,7 +9,6 @@ import {
   loadCachedRateHistory,
   recordRunningTokenRate,
   saveCachedRateHistory,
-  RATE_SAMPLE_FRESH_MS,
   type RateHistory,
 } from "@cindy/maker-shared/usage-format";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
@@ -48,10 +37,11 @@ export function formatTokenRate(rate: number | null): string {
 
 /** Key this component by account/device/session so gestures and counters never cross tasks. */
 export function RunningTokenRatePopover({
-  responseSpeed,
   sessionKey,
   startedAt,
   outputTokens,
+  totalOutputTokens = outputTokens,
+  measuredAverage,
   generationDurationMs,
   generationReliable,
   children,
@@ -60,10 +50,11 @@ export function RunningTokenRatePopover({
   enabled = true,
   history: managedHistory,
 }: {
-  responseSpeed?: ResponseSpeedSnapshot;
   sessionKey: string;
   startedAt: number | null;
   outputTokens: number;
+  totalOutputTokens?: number;
+  measuredAverage?: number | null;
   generationDurationMs: number;
   generationReliable: boolean;
   children: ReactNode;
@@ -79,10 +70,10 @@ export function RunningTokenRatePopover({
   const viewport = usePaneViewport();
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const anchorRef = useRef<View>(null);
-  const triggerRef = useRef<View>(null);
+  const anchorRef = useRef<ViewInstance>(null);
+  const triggerRef = useRef<ViewInstance>(null);
   // Plain Views are not accessibility elements; focus the card's first label.
-  const cardFocusTarget = useRef<RNText>(null);
+  const cardFocusTarget = useRef<TextInstance>(null);
   const [anchor, setAnchor] = useState({ x: 0, y: 0, width: 0, height: 0 });
   const [cardHeight, setCardHeight] = useState(0);
   const measureAnchor = () =>
@@ -201,7 +192,7 @@ export function RunningTokenRatePopover({
       : emptyRateHistory(null);
   });
   useEffect(() => {
-    if (managedHistory || responseSpeed) return;
+    if (managedHistory) return;
     setInternalHistory((previous) =>
       recordRunningTokenRate(previous, {
         startedAt,
@@ -212,7 +203,6 @@ export function RunningTokenRatePopover({
     );
   }, [
     managedHistory,
-    responseSpeed,
     startedAt,
     outputTokens,
     generationDurationMs,
@@ -223,32 +213,20 @@ export function RunningTokenRatePopover({
     if (managedHistory) return;
     saveCachedRateHistory(sessionKey, internalHistory);
   }, [managedHistory, sessionKey, internalHistory]);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const sampledAt = responseSpeed?.sampledAt ?? history.latestSampleAt;
-    if (sampledAt === undefined || responseSpeed?.phase === 'complete') return;
-    setNow(Date.now());
-    const timer = setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, sampledAt + RATE_SAMPLE_FRESH_MS - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [history.latestSampleAt, responseSpeed]);
   // Keep observing counters before the first rate is available. Only the
   // interaction surface is conditional; it must not own sampling lifetime.
   if (!enabled) return <View pointerEvents="none">{children}</View>;
-  const recent = responseSpeed ? responseSpeedHistory(responseSpeed, Math.max(now, Date.now())).latestRate :
-    generationReliable &&
-    (startedAt === null || startedAt === history.startedAt) &&
-    history.latestSampleAt !== undefined &&
-    Math.max(now, Date.now()) - history.latestSampleAt < RATE_SAMPLE_FRESH_MS
+  // The turn's last measured reading, at any age: the card describes the turn, not this
+  // instant. An unreliable or withdrawn measurement has already cleared it in the history.
+  const recent =
+    startedAt === null || startedAt === history.startedAt
       ? history.latestRate
       : null;
-  const average = responseSpeed ? responseSpeed.averageRate :
+  const average = measuredAverage !== undefined ? measuredAverage :
     generationReliable && generationDurationMs > 0 && outputTokens > 0
       ? (outputTokens * 1000) / generationDurationMs
       : null;
-  const samples = responseSpeed?.samples ?? history.samples;
+  const samples = history.samples;
   const firstTime = samples[0]?.durationMs ?? 0;
   const span = (samples.at(-1)?.durationMs ?? 0) - firstTime;
   const ceiling = Math.max(1, ...samples.map((sample) => sample.rate));
@@ -264,10 +242,6 @@ export function RunningTokenRatePopover({
     rate === null
       ? "—"
       : t("session.screen.tokenRate", { rate: formatTokenRate(rate) });
-  const approximate = (value: string | number, estimated = true) => estimated && value !== '—'
-    ? t('session.screen.estimatedValue', { value }) : value;
-  const displayedOutput = responseSpeed?.outputTokens ?? outputTokens;
-  const activity = responseSpeed ? responseSpeedActivity(responseSpeed, Math.max(now, Date.now())) : null;
   const card = (
     <View
       pointerEvents={mode === "held" ? "none" : "auto"}
@@ -307,17 +281,10 @@ export function RunningTokenRatePopover({
         <View style={styles.top}>
           <View style={styles.metric}>
             <Text ref={cardFocusTarget} style={styles.label}>
-              {t(activity === 'failed' ? 'session.screen.responseFailed'
-              : activity === 'cancelled' ? 'session.screen.responseCancelled'
-                : activity === 'retrying' ? 'session.screen.responseRetrying'
-                  : activity === 'complete' ? 'session.screen.finalAverage'
-                : activity === 'waiting' ? 'session.screen.responsePending'
-                  : activity === 'tool' ? 'session.screen.toolRunning'
-                    : activity === 'paused' ? 'session.screen.generationPaused'
-                      : activity === 'quiet' ? 'session.screen.responsePending' : 'session.screen.currentRate')}
+              {t(history.latestKind === "request" && recent !== null ? "session.screen.lastRequestRate" : "session.screen.currentRate")}
             </Text>
             <Text style={styles.value}>
-              {recent === null ? '—' : approximate(formatTokenRate(recent), Boolean(responseSpeed) && (responseSpeed?.phase !== 'complete' || responseSpeed.estimated))}{" "}
+              {formatTokenRate(recent)}{" "}
               <Text style={styles.label}>
                 {t("session.screen.tokenRateUnit")}
               </Text>
@@ -346,6 +313,9 @@ export function RunningTokenRatePopover({
                 />
               </>
             )}
+            {points.map((point, index) => samples[index].kind === "request" && (
+              <Circle key={index} cx={point.x} cy={point.y} r={2} fill={colors.textPrimary} />
+            ))}
             {last && (
               <Circle
                 cx={last.x}
@@ -358,15 +328,17 @@ export function RunningTokenRatePopover({
         </View>
         <View style={styles.top}>
           {[
-            ["averageRate", approximate(rateText(average), responseSpeed?.estimated ?? false)],
+            ["averageRate", rateText(average)],
             [
               "outputTotal",
               t("session.screen.tokenCount", {
                 tokens:
-                  approximate(displayedOutput >= 1000 ? `${(displayedOutput / 1000).toFixed(1)}k` : displayedOutput, responseSpeed?.estimated ?? false),
+                  totalOutputTokens >= 1000
+                    ? `${(totalOutputTokens / 1000).toFixed(1)}k`
+                    : totalOutputTokens,
               }),
             ],
-            ["observedPeak", approximate(rateText(samples.length ? Math.max(...samples.map(sample => sample.rate)) : null), Boolean(responseSpeed))],
+            ["observedPeak", rateText(samples.length || history.peak > 0 ? history.peak : null)],
           ].map(([key, value]) => (
             <View style={styles.metric} key={key}>
               <Text style={styles.label}>{t(`session.screen.${key}`)}</Text>
@@ -374,12 +346,6 @@ export function RunningTokenRatePopover({
             </View>
           ))}
         </View>
-        {responseSpeed && (
-          <View style={styles.top}>
-            <Text style={styles.label}>{t(`session.screen.${responseSpeed.waitOrigin === 'stream' ? 'streamWait' : 'firstResponse'}`)}</Text>
-            <Text style={styles.detail}>{responseSpeed.firstResponseMs === null ? '—' : t('session.screen.waitSeconds', { seconds: (responseSpeed.firstResponseMs / 1000).toFixed(1) })}</Text>
-          </View>
-        )}
       </ScrollView>
     </View>
   );

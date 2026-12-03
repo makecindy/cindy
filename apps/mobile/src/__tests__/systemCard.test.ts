@@ -193,11 +193,22 @@ describe('formatMobileSystemCard — 中断自动重连状态', () => {
   it('uses persisted outcome while keeping silent-stop records on their original copy', () => {
     expect(['succeeded', 'failed', undefined].map((outcome) =>
       formatMobileSystemCard('auto-resume', outcome ? { ...info, outcome } : {}).title,
-    )).toEqual(['Reconnected', 'Reconnect failed', 'Connection interrupted — resumed automatically']);
+    )).toEqual(['Reconnected', 'Reconnect failed', 'Empty response — resumed automatically']);
   });
 });
 
 describe('formatMobileSystemCard — Agent 切换', () => {
+  // Unit, 2026-11-18 decision. A newer host can report coverage alongside
+  // nativeHistory=fallback. A location-only fixture cannot catch stale copy.
+  it.each([
+    ['complete', 'Full chat history carried over'],
+    ['condensed', 'Earlier messages were condensed. The full chat history is still available.'],
+    [undefined, 'Continued from summary'],
+  ] as const)('prefers reported coverage to the legacy fallback (%s)', (handoffCoverage, value) => {
+    const card = formatMobileSystemCard('agent-switch', { nativeHistory: 'fallback', handoffCoverage });
+    expect(card.rows).toHaveLength(1);
+    expect(card.rows[0].value).toBe(value);
+  });
   it('keeps Pi distinct from Claude Code in persisted switch cards', () => {
     expect(formatMobileSystemCard('agent-switch', {
       fromAgentKind: 'pi',
@@ -240,6 +251,15 @@ describe('formatMobileSystemCard — Agent 切换', () => {
       toAgentDeviceName: 'Studio Mac',
     }).title).toBe(
       `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Studio Mac' })} · Codex`,
+    );
+    // 用户确认为了先用那台的配额换过去(provider-groups.md §6.2)：与桌面一样写明原因。
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      toAgentDeviceId: 'device-office-pc',
+      toAgentDeviceName: 'Office PC',
+      switchReason: 'quota-rebalance',
+    }).title).toBe(
+      `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Office PC' })} · ${i18n.t('message.systemCard.agentSwitchLocationQuotaRebalance')}`,
     );
   });
 });

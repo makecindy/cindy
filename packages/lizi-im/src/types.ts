@@ -6,6 +6,7 @@
  * `IMHost` shape using whatever Electron / Node / browser APIs they need.
  */
 
+import type { AttachmentRef } from './feishu/incomingContent.js';
 import type { Logger } from './logger.js';
 
 /** Result of a secret read when callers must distinguish absence from failure. */
@@ -34,6 +35,8 @@ export interface IMHost {
     readResult?(name: string): IMSecretReadResult;
     /** Remove (no-op if missing). */
     remove(name: string): void;
+    /** Remove and confirm absence; false if any stored copy could not be removed. */
+    removeConfirmed?(name: string): boolean;
     /** Whether encryption is currently usable (e.g. Linux without keychain). */
     isAvailable(): boolean;
   };
@@ -66,7 +69,11 @@ export interface IMHost {
     run<T>(token: unknown, operation: () => Promise<T>): Promise<T>;
   };
 
-  /** Filesystem path config; hosts derive these from `app.getPath('userData')`. */
+  /**
+   * Filesystem path config; hosts derive these from `app.getPath('userData')`.
+   * 只读兼容: 新入站附件不再写这些目录(媒体走 `media`, 非媒体文件走 `files`),
+   * 仅供读取历史消息里已有的路径/地址。
+   */
   paths: {
     /** Root for downloaded feishu media (images / files). MUST equal the media root the host wires elsewhere (e.g. the xdt-image:// media service) so xdt-image:// URLs resolve consistently across contexts. */
     feishuMediaDir: string;
@@ -80,10 +87,17 @@ export interface IMHost {
 
   /**
    * host 托管的媒体缓存(cindy-media 媒体总仓)。可选——注入后入站图片及
-   * host 明确支持的其它媒体改走内容寻址仓;非媒体文件仍走
-   * `paths.*MediaDir`。包侧只摸字节和字符串,落盘/记账细节全在 host。
+   * host 明确支持的其它媒体改走内容寻址仓。包侧只摸字节和字符串,落盘/记账
+   * 细节全在 host。
    */
   media?: IMHostMediaCache;
+
+  /**
+   * 入站非媒体文件(PDF / docx / zip …)的 host 受控暂存。可选——未提供时 transport
+   * 把这类文件标为不支持, 不得写入 `paths.*MediaDir`(`cc-agent/*-media` 是冻结的
+   * 历史兼容层, 只读)。
+   */
+  files?: IMHostFileStaging;
 
   httpPostForm(url: string, form: URLSearchParams): Promise<{ status: number; body: unknown }>;
 
@@ -95,24 +109,44 @@ export interface IMHost {
 // p2p only — group_chat / topic_chat events are dropped at wsClient before
 // emitting, so handlers never see them.
 
+/**
+ * 入站非媒体文件暂存(见 IMHost.files)。暂存文件不属于任何任务; host 在消息
+ * 路由到任务后把它移入该任务的附件目录(随任务删除而清理), 未被任何任务领走的
+ * 暂存文件由 host 过期清理。
+ */
+export interface IMHostFileStaging {
+  stage(params: {
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    buffer: Uint8Array;
+    /** 平台给的原始文件名(不可信, host 负责消毒)。 */
+    fileName: string;
+  }): Promise<{ absPath: string; discard: () => Promise<void> }>;
+}
+
 /** host 托管媒体缓存回调组(见 IMHost.media)。 */
 export interface IMHostMediaCache {
   /** 图片字节入 host 总仓;返回仓内绝对路径(喂 agent)+ 渲染 URL(cindy-media://)。 */
   cacheImage(params: {
-    integration: 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom';
     /** 平台侧稳定 token(feishu image_key / discord attachment id / telegram file_id),host 据此免重下。 */
     token: string;
     buffer: Uint8Array;
     mimeType: string;
     /** Keep the blob reclaimable until the transport confirms account ownership after the write. */
     staging?: boolean;
-  }): Promise<{ absPath: string; url: string; discard?: () => Promise<void> }>;
+  }): Promise<{
+    absPath: string;
+    url: string;
+    /** host 按真实字节核验后的规范 MIME(调用方写进附件时以它为准, 不用自己推断的值)。 */
+    mimeType?: string;
+    discard?: () => Promise<void>;
+  }>;
   /**
    * 其它 Cindy 托管媒体入总仓。未提供时 transport 必须降级为 unsupported，
    * 不得新增写入冻结的 `cc-agent/*-media` 历史目录。
    */
   cacheMedia?(params: {
-    integration: 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
     token: string;
     buffer: Uint8Array;
     mimeType: string;
@@ -125,11 +159,13 @@ export interface IMHostMediaCache {
   }>;
   /** 按 token 查已缓存图片;未缓存返回 null(调用方去真下载)。 */
   getCachedImage(
-    integration: 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom',
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom',
     token: string,
     options?: {
       /** Re-check transport/account ownership after the async lookup, before host-side pinning. */
       shouldReuse?: () => boolean;
+      /** Background-only reuse keeps the blob eligible for cache collection. */
+      staging?: boolean;
     },
   ): Promise<{ absPath: string; url: string; mimeType: string } | null>;
   /** host 托管媒体 URL(cindy-media://)→ 绝对路径;认不出返回 null(出站上传用)。 */
@@ -147,7 +183,7 @@ export interface IMHostMediaCache {
 
 export interface IMAttachment {
   kind: 'image' | 'file';
-  /** 下载副本的绝对路径:老目录(`host.paths.*MediaDir`)或 host 媒体总仓内(经 media.cacheImage 提升后)。 */
+  /** 下载副本的绝对路径: host 媒体总仓(cindy-media)或 host 文件暂存/任务附件目录; 历史消息可能仍指向老目录。 */
   absPath: string;
   /** Original filename from the IM platform. */
   originalName: string;
@@ -162,9 +198,30 @@ export interface IMUnsupportedEntry {
   type: string;
   /** Localised label suitable for showing the user. */
   label: string;
+  /**
+   * The model can fetch it with a channel tool (an original over the direct-delivery cap, or the
+   * original behind a preview). Such an entry still invokes the model and is not reported to the
+   * sender as unsupported.
+   */
+  retrievable?: boolean;
 }
 
 export interface IMMessageEvent {
+  /** In-process ingress lease. Recheck before admitting queued work; never serialize to models or clients. */
+  assertCurrent?(): void;
+  /** In-process durable transport handoff; never serialized to the model or remote clients. */
+  delivery?: {
+    /** A queued retry was withdrawn by a later owner stop command. */
+    isCancelled?(): boolean;
+    /** Persistently withdraw this chat's queued inputs; leave other chats and the stop itself intact. */
+    cancelPending?(): number;
+    /** Agent dispatch must be acknowledged only by the persisted-user-message callback. */
+    awaitPersistence(): void;
+    /** External runner rejected dispatch as busy; retain the durable queue item for retry. */
+    defer(): void;
+    /** A terminal pre-dispatch rejection was handled without model execution. */
+    accept(): void;
+  };
   /** Optional transport-owned display context for shared permission prompts. */
   interactionSource?: {
     chatName?: string;
@@ -234,14 +291,22 @@ export interface IMMessageEvent {
    * 不支持引用语义的渠道恒 undefined。
    */
   replyContext?: {
+    /** Original send time, in epoch milliseconds when the platform supplies it. */
+    sentAt?: number;
+    /** Original message ID, distinct from the current trigger message. */
+    messageId?: string;
     author: string;
     text: string;
     isBot?: boolean;
-    /** 被引消息的附件数(已并入本事件 attachments;0/缺省 = 无)。 */
+    /** 被引消息已随本轮提供的附件数(transport attachments 或 host contextAttachments)。 */
     attachmentCount?: number;
     /** Referenced media that was not supplied to this turn. */
     unavailableAttachments?: string[];
   };
+  /** Verified BlueBubbles inline-reply root, resolved in the same connected chat. */
+  imessageReplyGuid?: string;
+  /** Feishu quote resources; host downloads after accepting the inbound turn. */
+  feishuReplyAttachments?: AttachmentRef[];
   /** Native private topic metadata. Root message id and thread id are distinct. */
   replyThread?: { rootMessageId: string; threadId: string };
   /** Channel-specific raw event for debug. */
@@ -256,6 +321,8 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  /** Authenticated platform actor, before group lane normalization. */
+  actorId?: string;
   channelName: string;
   /**
    * Identity of the user who pressed the button. For group cards on lane
@@ -321,6 +388,28 @@ export interface InteractiveCardSpec {
   /** Markdown body. */
   body: string;
   buttons: InteractiveCardButton[];
+  /**
+   * 按钮排布。`row`(默认): 少量短按钮横排, 如允许 / 拒绝。
+   * `list`: 选项列表(模型、项目、会话等), 每个选项独占一行、按卡片宽度展开,
+   * 避免多按钮挤在一行时文字被压缩截断。不支持排布的渠道忽略此字段。
+   */
+  buttonLayout?: 'row' | 'list';
+}
+
+/**
+ * 一轮工作的过程记录(用了哪些工具、想了什么), 收口时随终稿交给渠道。
+ * 支持折叠的渠道把它收成一行、点开可回看; 不支持的渠道忽略, 终稿只留正文。
+ */
+export interface StreamingProcessRecord {
+  /** 折叠后露出的那一行, 如「过程记录 · 12 项 · 1m20s」。 */
+  title: string;
+  /** 逐项记录, 一项一行(纯展示文本)。 */
+  lines: readonly string[];
+}
+
+export interface StreamingFinalizeOptions {
+  /** 本轮的过程记录; 没有工作项的快答不带。 */
+  process?: StreamingProcessRecord;
 }
 
 /** Handle returned by `startStreamingText`; allows throttled append + finalise. */
@@ -336,8 +425,9 @@ export interface StreamingTextHandle {
   replace(fullText: string): void;
   /**
    * Replace the card with `finalText` and stop throttling.
+   * `options.process` 是可选的过程记录, 由支持折叠的渠道与正文一起呈现。
    */
-  finalize(finalText: string): Promise<void>;
+  finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void>;
   /** Cancel without finalising (still leaves the last rendered text on screen). */
   close(): void;
   /**
@@ -353,6 +443,13 @@ export interface StreamingTextHandle {
 
 export interface SendFileResult {
   ok: boolean;
-  reason?: 'NOT_FOUND' | 'EMPTY' | 'TOO_LARGE' | 'UPLOAD_FAIL' | 'SEND_FAIL';
+  reason?:
+    | 'NOT_FOUND'
+    | 'EMPTY'
+    | 'TOO_LARGE'
+    | 'UPLOAD_FAIL'
+    | 'SEND_FAIL'
+    | 'SEND_REJECTED'
+    | `SEND_REJECTED:${number}`;
   messageId?: string;
 }

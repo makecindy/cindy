@@ -251,8 +251,7 @@ export function AgentSelect({
           ? cn('w-full min-w-0 px-3', dense ? 'h-9' : 'h-10')
           : cn(
               'shrink-0',
-              // 工具条高度是 CREATE AGENT 视觉契约锁定值(见
-              // newMakerCreateAgentVisualContract.test.ts), 保持独立字面量。
+              // 工具条高度是 CREATE AGENT 视觉契约锁定值，保持独立字面量。
               'h-[30px]',
               iconOnly ? 'w-[34px] min-w-[34px] justify-center px-0' : 'px-2.5',
             ),
@@ -266,7 +265,7 @@ export function AgentSelect({
               // 字段形态用设置页输入框底色; 工具条形态用 composer pill 底色。
               isField
                 ? 'bg-[var(--settings-input-bg)]'
-                : 'bg-[var(--composer-pill-bg,#FCFCFC)] dark:bg-[var(--composer-pill-bg,#393838)]',
+                : 'bg-[var(--composer-pill-bg)]',
               'text-[var(--text-primary)]',
             ],
         // 交互态按变体取:create-agent 有自己的 hover/pressed token(某些主题下
@@ -309,7 +308,7 @@ export function AgentSelect({
               'shrink-0',
               isCreateAgent
                 ? 'text-[var(--create-agent-control-icon)]'
-                : 'text-[var(--composer-pill-icon,#3C3F43)] dark:text-[var(--composer-pill-icon,#D9D9D9)]',
+                : 'text-[var(--composer-pill-icon)]',
             )}
           />
         </>
@@ -378,7 +377,7 @@ export function AgentSelect({
         panelClassName="p-2"
         panelAriaLabel={t('newChat.agentSelect.label')}
         startBg={
-          isCreateAgent ? 'var(--create-agent-control-bg)' : 'var(--composer-pill-bg, #FCFCFC)'
+          isCreateAgent ? 'var(--create-agent-control-bg)' : 'var(--composer-pill-bg)'
         }
         startBorderColor={
           isCreateAgent ? 'var(--create-agent-control-border)' : 'var(--border-default)'
@@ -408,7 +407,7 @@ export function AgentSelect({
         }}
         className={cn(
           isField ? 'w-[var(--radix-popover-trigger-width)]' : 'w-[196px]',
-          'overflow-hidden rounded-[12px] border p-2 shadow-[var(--shadow-menu)]',
+          'overflow-hidden rounded-xl border p-2 shadow-[shadow:var(--shadow-menu)]',
           'border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)]',
           overlayContentClassName,
         )}

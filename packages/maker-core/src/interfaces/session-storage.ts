@@ -5,18 +5,22 @@
  * CLI host：可以写 ~/.config/lizi-maker/sessions.json 或纯内存。
  */
 
-import type { AgentKind, Effort, PermissionMode, WorkspaceKind } from '../types/common.js';
+import type { EngineKind, Effort, PermissionMode, WorkspaceKind } from '../types/common.js';
 
 export interface SessionMeta {
   id: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   workDir: string;
   title: string;
   model: string;
+  /** Selected connection, stored with the task. null is an intentional default route. */
+  providerId?: string | null;
   workspaceKind?: WorkspaceKind;
+  /** Product project membership, independent of the agent's execution directory. */
+  projectDir?: string | null;
   effort?: Effort;
   permissionMode?: PermissionMode;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   /** Initial plan selection, persisted with the task rather than after creation. */
   planMode?: boolean;
   /** Persist the host-owned Review purpose atomically with session creation. */

@@ -15,6 +15,8 @@ import { ImageOff, LoaderCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Tooltip } from '@/components/ui/tooltip';
+import { Button } from '@/components/ui/button';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
 
 interface ImageMissingPlaceholderProps {
   status?: 'loading' | 'missing' | 'unavailable';
@@ -22,6 +24,14 @@ interface ImageMissingPlaceholderProps {
   className?: string;
   /** Pixel cap to roughly match the original image bounds. */
   maxWidth?: number;
+  /** Remount a readable image after a transient display failure; never regenerate it. */
+  onRetry?: () => void;
+  onOpen?: () => void;
+  /**
+   * 已本地化的原因说明(例如「图片在远程设备上」)。给定时顶替默认标题,让用户知道
+   * 为什么看不到图,而不是只看到一个「图片暂时无法显示」。
+   */
+  message?: string;
 }
 
 export function ImageMissingPlaceholder({
@@ -29,45 +39,79 @@ export function ImageMissingPlaceholder({
   filename,
   className,
   maxWidth = 280,
+  onRetry,
+  onOpen,
+  message,
 }: ImageMissingPlaceholderProps) {
   const { t } = useTranslation();
   return (
-    <div
+    <span
       className={cn(
         'flex flex-col items-center justify-center gap-2',
-        'rounded-[12px] border border-dashed',
-        'border-[var(--border)] bg-[var(--muted)]',
-        'p-4 text-[var(--muted-foreground)]',
+        'rounded-xl border border-dashed',
+        // These tokens are HSL channels: `var(--border)` alone is invalid CSS and drew a black border.
+        'border-border bg-muted',
+        'p-4 text-muted-foreground',
         className,
       )}
       style={{ maxWidth, minHeight: 140 }}
     >
       {status === 'loading' ? (
         <span
-          className="inline-flex animate-spin motion-reduce:animate-none opacity-60"
+          className="inline-flex animate-spin motion-reduce:animate-none text-[var(--text-tertiary)]"
           aria-hidden="true"
         >
           <LoaderCircle className="h-8 w-8" />
         </span>
       ) : (
-        <ImageOff className="h-8 w-8 opacity-60" aria-hidden="true" />
+        <ImageOff className="h-8 w-8 text-[var(--text-tertiary)]" aria-hidden="true" />
       )}
-      <div className="text-xs font-medium">
-        {t(
-          status === 'missing'
-            ? 'chat.imageMissing.title'
-            : status === 'loading'
-              ? 'chat.imageMissing.loading'
-              : 'chat.imageMissing.unavailable',
-        )}
-      </div>
+      <span className="text-xs font-medium">
+        {message ??
+          t(
+            status === 'missing'
+              ? 'chat.imageMissing.title'
+              : status === 'loading'
+                ? 'chat.imageMissing.loading'
+                : 'chat.imageMissing.unavailable',
+          )}
+      </span>
       {/* v5: 原生 title 替换为 Radix Tooltip(mono) — 文件名走 mono 风格。 */}
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
-          <div className="max-w-full truncate text-11 opacity-75">{filename}</div>
+          <span className="max-w-full truncate text-11 text-[var(--text-tertiary)]">{filename}</span>
         </Tooltip.Trigger>
         <Tooltip.Content variant="mono">{filename}</Tooltip.Content>
       </Tooltip.Root>
-    </div>
+      {status === 'unavailable' && ([
+        { label: t('commonUi.retry'), activate: onRetry },
+        { label: t('chat.media.openWithApp'), activate: onOpen },
+      ].map(({ label, activate }) => activate && (
+        <Button
+          {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+          key={label}
+          type="button"
+          variant="secondary"
+          size="sm"
+          aria-label={`${label}: ${filename}`}
+          onKeyDown={(event) => {
+            // Linked images also activate their outer target on Enter/Space.
+            // Keep the button's native keyboard click without activating that link.
+            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+          }}
+          onAuxClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            activate();
+          }}
+        >
+          {label}
+        </Button>
+      )))}
+    </span>
   );
 }

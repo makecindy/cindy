@@ -46,6 +46,31 @@ export const SHARE_EXCLUDE_ATTR = 'data-share-exclude';
  * 发给别人既无意义又可能泄露身份;正文保留。
  */
 export const SHARE_SOURCE_ATTR = 'data-share-source';
+/**
+ * 流里尚未加载完、暂时隐藏的图片(ChatLoadingImage)。分享管线自己读图片字节,
+ * 克隆时恢复显示,不能因为流里还在转圈就让图从产物里消失。
+ */
+export const SHARE_PENDING_IMAGE_ATTR = 'data-share-image-pending';
+/**
+ * 远程任务里还没滚到附近、尚未开始取的图片(ChatLoadingImage 按需加载):`<img>` 暂不带
+ * src,地址放在这个属性上。克隆时还原成 src,分享产物不因用户没滚到而缺图。
+ */
+export const SHARE_DEFERRED_IMAGE_SRC_ATTR = 'data-share-image-src';
+/** 选择态临时附加的布局类(如勾选框留出的 ml-8 / ml-10),克隆进导出图时剥离。 */
+export const SHARE_STRIP_CLASS_ATTR = 'data-share-strip-class';
+/** 群聊消息的发言人标识键:用于判定导出序列中是否需要补全头像与名字。 */
+export const SHARE_SPEAKER_ATTR = 'data-share-speaker-key';
+/** 消息流将本条归入上一发言段。 */
+export const SHARE_CONTINUED_ATTR = 'data-share-continued';
+/**
+ * 群聊分享图的身份元素标记:
+ * - `show`: 流内隐藏、当本条在导出图中作为新发言段首条时展示(如自己的头像/名字,或跳选出的连发消息头像/名字)
+ * - `spacer`: 流内隐藏、当本条与导出图前一条同发言人连续时占位对齐
+ * - `continued-only`: 流内连发消息的 hover 时间占位,导出时移除
+ */
+export const SHARE_IDENTITY_ATTR = 'data-share-identity';
+/** 头像图片内联失败时的首字兜底文本,避免头像退化成空色圆。 */
+export const SHARE_AVATAR_FALLBACK_ATTR = 'data-share-avatar-fallback';
 
 /**
  * 克隆体里必须清掉的锚点属性:离屏容器挂在 document 内,这些 data 属性会让
@@ -60,6 +85,10 @@ const CLONE_STRIPPED_ATTRS = [
   'data-message-client-ids',
   SHARE_SESSION_ATTR,
   SHARE_MESSAGE_ATTR,
+  SHARE_SPEAKER_ATTR,
+  SHARE_CONTINUED_ATTR,
+  SHARE_STRIP_CLASS_ATTR,
+  SHARE_IDENTITY_ATTR,
 ] as const;
 
 export interface BuildShareImageOptions {
@@ -127,12 +156,98 @@ export function stripMessageSources(root: HTMLElement): void {
   root.querySelectorAll(`[${SHARE_SOURCE_ATTR}]`).forEach((el) => el.remove());
 }
 
+/** 恢复流里仍在加载、被隐藏的图片(见 SHARE_PENDING_IMAGE_ATTR)。 */
+export function revealPendingImages(root: HTMLElement): void {
+  root.querySelectorAll<HTMLElement>(`[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
+    el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
+    el.style.removeProperty('display');
+    const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+    if (deferredSrc) {
+      el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+      el.setAttribute('src', deferredSrc);
+    }
+  });
+}
+
 /** 清掉会污染全局 querySelector 的锚点属性(见 CLONE_STRIPPED_ATTRS 注释)。 */
 export function stripCloneAnchors(root: HTMLElement): void {
   for (const attr of CLONE_STRIPPED_ATTRS) {
     if (root.hasAttribute(attr)) root.removeAttribute(attr);
     root.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
   }
+}
+
+/**
+ * 纯布局容器标签:清洗后若只剩这些且没有文字,就是空壳。判空用「只剩容器」而不是
+ * 「有某几种媒体」—— 音频播放器、分隔线等非文字元素种类多且会增加,白名单漏一种
+ * 就会把整条有内容的消息误删。
+ */
+const SHARE_LAYOUT_ONLY_TAGS = new Set(['DIV', 'SPAN', 'P', 'SECTION', 'BR']);
+
+/** 剥离仅用于选择态布局的临时 class(见 SHARE_STRIP_CLASS_ATTR)。 */
+function stripSelectionClasses(root: HTMLElement): void {
+  const targets: HTMLElement[] = [];
+  if (root.hasAttribute(SHARE_STRIP_CLASS_ATTR)) targets.push(root);
+  root.querySelectorAll<HTMLElement>(`[${SHARE_STRIP_CLASS_ATTR}]`).forEach((el) => targets.push(el));
+  for (const el of targets) {
+    const tokens = (el.getAttribute(SHARE_STRIP_CLASS_ATTR) ?? '').split(/\s+/).filter(Boolean);
+    if (tokens.length > 0) el.classList.remove(...tokens);
+    el.removeAttribute(SHARE_STRIP_CLASS_ATTR);
+  }
+}
+
+/** 根据本条在导出序列中的位置,展开或收起群聊分享图的发言人身份元素。 */
+function resolveShareSpeakerIdentity(root: HTMLElement, startSpeakerBlock: boolean): void {
+  root.querySelectorAll<HTMLElement>(`[${SHARE_IDENTITY_ATTR}]`).forEach((el) => {
+    const role = el.getAttribute(SHARE_IDENTITY_ATTR);
+    if (role === 'show') {
+      if (startSpeakerBlock) {
+        el.classList.remove('hidden');
+        el.style.removeProperty('display');
+        el.removeAttribute(SHARE_IDENTITY_ATTR);
+      } else {
+        el.remove();
+      }
+      return;
+    }
+    if (role === 'spacer') {
+      if (!startSpeakerBlock) {
+        el.classList.remove('hidden');
+        el.style.removeProperty('display');
+        el.removeAttribute(SHARE_IDENTITY_ATTR);
+      } else {
+        el.remove();
+      }
+      return;
+    }
+    if (role === 'continued-only') {
+      el.remove();
+    }
+  });
+}
+
+/**
+ * 克隆一条消息并做完全部清洗(交互件、来源标注、收起态、锚点)。清洗后没有文字、
+ * 也只剩纯布局容器时返回 null:例如只发了 `$指令` 的消息,插件标注被剥掉后只剩
+ * 空壳,留着会在图里占一段空白,单独分享时更会生成只有页脚的空图。
+ */
+export function prepareShareMessageClone(
+  node: HTMLElement,
+  options?: { startSpeakerBlock?: boolean },
+): HTMLElement | null {
+  const clone = node.cloneNode(true) as HTMLElement;
+  stripSelectionClasses(clone);
+  stripInteractiveElements(clone);
+  stripMessageSources(clone);
+  resolveShareSpeakerIdentity(clone, options?.startSpeakerBlock ?? true);
+  revealPendingImages(clone);
+  expandCollapsedMessages(clone);
+  stripCloneAnchors(clone);
+  if ((clone.textContent ?? '').trim().length > 0) return clone;
+  const hasNonLayoutElement = Array.from(clone.querySelectorAll('*')).some(
+    (el) => !SHARE_LAYOUT_ONLY_TAGS.has(el.tagName),
+  );
+  return hasNonLayoutElement ? clone : null;
 }
 
 const REDACTION_SCOPE_TAGS = new Set([
@@ -269,41 +384,68 @@ export function redactTextNodes(root: HTMLElement): void {
  * 把克隆体里的图片换成 data URL。自定义协议图不转就会 taint canvas(见文件头)。
  * 字节不可达的图直接移除:留着会在产物里渲染成 broken 图标,比缺图更难看。
  */
+function removeOrFallbackImage(img: HTMLImageElement): void {
+  const fallback = img.getAttribute(SHARE_AVATAR_FALLBACK_ATTR)?.trim();
+  if (fallback) {
+    const span = document.createElement('span');
+    span.className = 'font-medium text-[var(--text-primary)]';
+    span.textContent = fallback;
+    img.replaceWith(span);
+    return;
+  }
+  img.remove();
+}
+
 export async function inlineCloneImages(root: HTMLElement): Promise<void> {
   const images = Array.from(root.querySelectorAll('img'));
   await Promise.all(
     images.map(async (img) => {
       const src = img.getAttribute('src');
       if (!src) {
-        img.remove();
+        removeOrFallbackImage(img);
         return;
       }
-      // Bundled avatars use relative asset URLs. Read them like the bundled
-      // footer artwork; absolute/managed URLs retain the shared byte reader.
-      const relativeAsset = !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src);
-      if (!relativeAsset && !isImageBytesReachable(src)) {
+      // Vite emits relative URLs in dev, but new URL(..., import.meta.url)
+      // produces file: URLs for assets in the packaged renderer. Read both
+      // like the footer artwork, without admitting arbitrary local files.
+      const bundledAsset = isBundledShareImage(src);
+      if (!bundledAsset && !isImageBytesReachable(src)) {
         log.warn('share image: unreachable image source, dropping', {
           scheme: src.slice(0, 16),
         });
-        img.remove();
+        removeOrFallbackImage(img);
         return;
       }
       try {
-        if (relativeAsset) img.setAttribute('src', await sameOriginToDataUrl(src));
+        if (bundledAsset) img.setAttribute('src', await sameOriginToDataUrl(src));
         else {
           const { base64, mimeType } = await loadImageSourceBase64(src);
           img.setAttribute('src', `data:${mimeType};base64,${base64}`);
         }
         img.setAttribute('loading', 'eager');
         img.removeAttribute('srcset');
+        img.removeAttribute(SHARE_AVATAR_FALLBACK_ATTR);
       } catch (err) {
         log.warn('share image: failed to inline image, dropping', {
           error: err instanceof Error ? err.message : String(err),
         });
-        img.remove();
+        removeOrFallbackImage(img);
       }
     }),
   );
+}
+
+function isBundledShareImage(src: string): boolean {
+  if (!/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(src)) return true;
+  if (window.location.protocol !== 'file:') return false;
+  try {
+    const asset = new URL(src);
+    const directory = new URL('./assets/', window.location.href);
+    return asset.protocol === 'file:' && asset.host === directory.host
+      && asset.pathname.startsWith(directory.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -388,6 +530,53 @@ export function expandCollapsedMessages(root: HTMLElement): void {
 }
 
 /**
+ * 按选中顺序把清洗后的消息放进 stage,返回实际放入的条数。
+ *
+ * 跳选断点按「选中序列」判定(orderInAll 为当前已渲染可选序列的位置);清洗后为空的
+ * 消息(本身是选中项)不放进图里,但它之前出现的断点要延续到下一条实际放进图里的
+ * 消息,不能被吞掉。图首不放断点标记:前面没有内容可与之区隔。
+ */
+export function appendShareMessages(
+  stage: HTMLElement,
+  sourceNodes: readonly HTMLElement[],
+  orderedSelectedIds: readonly string[],
+  orderInAll: ReadonlyMap<string, number>,
+): number {
+  let prevIndex: number | null = null;
+  let prevSpeakerKey: string | null = null;
+  let messageContainer = stage;
+  let appendedCount = 0;
+  let gapPending = false;
+  for (const [i, node] of sourceNodes.entries()) {
+    const currentIndex = orderInAll.get(orderedSelectedIds[i]) ?? null;
+    if (prevIndex !== null && currentIndex !== null && currentIndex - prevIndex > 1) {
+      gapPending = true;
+    }
+    prevIndex = currentIndex;
+    const speakerKey = node.getAttribute(SHARE_SPEAKER_ATTR);
+    const startSpeakerBlock =
+      !node.hasAttribute(SHARE_CONTINUED_ATTR) || !speakerKey || gapPending || speakerKey !== prevSpeakerKey;
+    const clone = prepareShareMessageClone(node, { startSpeakerBlock });
+    if (!clone) continue;
+    if (gapPending && appendedCount > 0) stage.appendChild(buildShareImageGapMarker());
+    gapPending = false;
+    if (startSpeakerBlock) {
+      messageContainer = stage;
+      if (speakerKey) {
+        // Match the timeline's spacing within a run. The stage spaces separate runs and omissions.
+        messageContainer = document.createElement('div');
+        messageContainer.className = 'flex flex-col gap-0.5';
+        stage.appendChild(messageContainer);
+      }
+    }
+    messageContainer.appendChild(clone);
+    prevSpeakerKey = speakerKey;
+    appendedCount += 1;
+  }
+  return appendedCount;
+}
+
+/**
  * 跳选断点处的省略标记。
  *
  * 选了第 1、第 5 条时,两条在图里直接相邻 —— 接收方看不出中间还有对话被跳过,
@@ -403,6 +592,20 @@ export function buildShareImageGapMarker(): HTMLElement {
   marker.style.color = 'var(--text-tertiary)';
   marker.setAttribute('data-share-gap', '');
   return marker;
+}
+
+/**
+ * 冻结 stage 内的入场动画。克隆体挂进 document 时,图片淡入、消息浮入等动画会
+ * 从头重播,html-to-image 按动画中途的 computed style 内联。2026-10-14 实测:聊天
+ * 图片带 ChatLoadingImage 的 `animate-fade-in` 时,产物里整块留白、图片不见;
+ * 冻结后正常。样式表挂在 host 上、不在 stage 内,不会被序列化进产物。
+ */
+export function buildShareStageMotionFreeze(): HTMLStyleElement {
+  const style = document.createElement('style');
+  style.textContent =
+    '[data-share-export],[data-share-export] *,[data-share-export] *::before,' +
+    '[data-share-export] *::after{animation:none!important;transition:none!important}';
+  return style;
 }
 
 /**
@@ -446,11 +649,11 @@ export function buildShareImageFooter({
 }: ShareImageFooterAssets): HTMLElement {
   const footer = document.createElement('div');
   footer.className = 'flex flex-col items-center';
-  footer.style.paddingTop = '48px';
+  footer.style.paddingTop = 'var(--space-12)';
 
   const lockup = document.createElement('div');
   lockup.className = 'flex items-center justify-center';
-  lockup.style.gap = '8px';
+  lockup.style.gap = 'var(--space-2)';
 
   if (characterSrc) {
     const character = document.createElement('img');
@@ -458,7 +661,7 @@ export function buildShareImageFooter({
     character.alt = '';
     character.style.height = `${FOOTER_CHARACTER_PX}px`;
     character.style.width = `${FOOTER_CHARACTER_PX}px`;
-    character.style.borderRadius = '8px';
+    character.style.borderRadius = 'var(--radius)';
     character.style.objectFit = 'cover';
     character.style.flexShrink = '0';
     character.setAttribute('loading', 'eager');
@@ -503,7 +706,7 @@ export async function buildShareImageBlob({
   if (sourceNodes.length === 0) throw new ShareImageNoContentError();
 
   // 实底色取自真实聊天流(天然跟随当前主题)。起点用消息的**父容器**而不是消息自身:
-  // 搜索命中态的消息带高亮底色(--search-match-bg),从它起找会让整张图变成高亮色。
+  // 跳转定位中的消息带临时底色(CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS),从它起找会让整张图变成高亮色。
   const background = resolveExportBackground(sourceNodes[0].parentElement ?? sourceNodes[0]);
 
   // 离屏定位必须挂在**外层 host** 上,不能放到被光栅化的 stage 自己身上:
@@ -517,6 +720,7 @@ export async function buildShareImageBlob({
   host.style.top = '0';
   host.style.zIndex = '-1';
   host.style.pointerEvents = 'none';
+  host.appendChild(buildShareStageMotionFreeze());
 
   const stage = document.createElement('div');
   stage.setAttribute('data-share-export', '');
@@ -529,7 +733,7 @@ export async function buildShareImageBlob({
   stage.style.width = `${Math.max(320, Math.round(contentWidth))}px`;
   stage.style.backgroundColor = background;
   // 图片四周留一圈呼吸空间(产物是独立的一张图,不是页面局部截取)。
-  stage.style.padding = '40px';
+  stage.style.padding = 'var(--space-10)';
   // 条间距刻意比流内的 14px 宽:流内紧凑是为了信息密度,而独立的一张图要留白
   // 才读得开(§5「留白即品牌」)。
   stage.className = 'flex flex-col gap-6';
@@ -541,19 +745,8 @@ export async function buildShareImageBlob({
   const orderInAll = new Map(allIds.map((id, index) => [id, index]));
 
   try {
-    let prevIndex: number | null = null;
-    for (const [i, node] of sourceNodes.entries()) {
-      const currentIndex = orderInAll.get(orderedSelectedIds[i]) ?? null;
-      if (prevIndex !== null && currentIndex !== null && currentIndex - prevIndex > 1) {
-        stage.appendChild(buildShareImageGapMarker());
-      }
-      stage.appendChild(node.cloneNode(true) as HTMLElement);
-      prevIndex = currentIndex;
-    }
-    stripInteractiveElements(stage);
-    stripMessageSources(stage);
-    expandCollapsedMessages(stage);
-    stripCloneAnchors(stage);
+    const appendedCount = appendShareMessages(stage, sourceNodes, orderedSelectedIds, orderInAll);
+    if (appendedCount === 0) throw new ShareImageNoContentError();
     redactTextNodes(stage);
 
     // 品牌素材是同源打包资源,html-to-image 本可自行内联;预先转掉是为了把

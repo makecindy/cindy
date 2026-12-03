@@ -1,8 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  askQuestionOptions,
+  splitQuestionReferences,
+  asyncQuestionNeedsSupplement,
+  asyncQuestionReplyDisplayText,
+  formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement,
+  withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
   buildAskQuestionReviewPresentation,
+  buildAskUserFollowUpIndex,
   buildAskUserQuestionDecision,
+  classifyAskUserCard,
+  findAskQuestionContextTarget,
+  normalizeAndStampAskUserDecision,
+  parseAskUserFollowUpClientId,
   buildIssueConfirmDecision,
   buildIssueConfirmDecisionSummary,
   buildIssueConfirmReviewPresentation,
@@ -19,12 +31,13 @@ import {
   canStartInteractionResolve,
   encodeMultiSelectAnswer,
   extractPlanOutline,
+  describePermissionAction,
   formatPermissionInput,
   interactionBlocksRemoteComposer,
+  pendingInteractionsBlockRemoteComposer,
   isFreeTextAskOptionLabel,
   normalizeAskQuestions,
   normalizeIssueConfirm,
-  pendingInteractionsBlockRemoteComposer,
   permissionRiskSummary,
   permissionTitle,
   remoteInteractionHandling,
@@ -36,7 +49,139 @@ import {
   type PendingInteractionLike,
 } from '../interaction.js';
 
+it('restores the composer for collapsed questions while another approval still blocks it', () => {
+  const question = { request: { kind: 'ask_user_question', requestId: 'q', delivery: 'async' } };
+  const permission = { request: { kind: 'permission', requestId: 'p' } };
+  expect(pendingInteractionsBlockRemoteComposer([question])).toBe(true);
+  expect(pendingInteractionsBlockRemoteComposer([question], ['q'])).toBe(false);
+  expect(pendingInteractionsBlockRemoteComposer([question, permission], ['q', 'p'])).toBe(true);
+});
+
 describe('interaction shared model', () => {
+  // Unit regression: existing question presentation tests only covered prose.
+  // Bug: review questions hid the only way to open their evidence.
+  // exercise the shared presentation entry, including punctuation and unsafe links.
+  it('finds question evidence without consuming prose or unsupported link targets', () => {
+    expect(splitQuestionReferences('请查看 sidebar-layout-v1.html 或 https://example.com/view。再确认。')).toEqual([
+      { text: '请查看 ' },
+      { text: 'sidebar-layout-v1.html', href: 'sidebar-layout-v1.html' },
+      { text: ' 或 ' },
+      { text: 'https://example.com/view', href: 'https://example.com/view' },
+      { text: '。再确认。' },
+    ]);
+    expect(splitQuestionReferences('[查看原型](<docs/my prototype.html>) 与 `src/app.ts:42`')).toEqual([
+      { text: '查看原型', href: 'docs/my prototype.html' },
+      { text: ' 与 ' },
+      { text: 'src/app.ts:42', href: 'src/app.ts:42' },
+    ]);
+    expect(splitQuestionReferences('[坏链接](javascript:evil.html) data:evil.html')).toEqual([
+      { text: '[坏链接](javascript:evil.html) data:evil.html' },
+    ]);
+    expect(splitQuestionReferences('请查看 页面.html:42 和 docs/设计稿/index.html')).toEqual([
+      { text: '请查看 ' }, { text: '页面.html:42', href: '页面.html:42' },
+      { text: ' 和 ' }, { text: 'docs/设计稿/index.html', href: 'docs/设计稿/index.html' },
+    ]);
+    expect(splitQuestionReferences('`src/app.ts:10-20` 和 [实现](src/app.ts:10-20)')).toEqual([
+      { text: 'src/app.ts:10-20', href: 'src/app.ts:10-20' }, { text: ' 和 ' },
+      { text: '实现', href: 'src/app.ts:10-20' },
+    ]);
+    const spacedPath = String.raw`C:\Program Files\Cindy\app.log`;
+    expect(splitQuestionReferences(spacedPath)).toEqual([{ text: spacedPath }]);
+    expect(splitQuestionReferences('`' + spacedPath + '`')).toEqual([{ text: spacedPath, href: spacedPath }]);
+    expect(splitQuestionReferences('请查看 /tmp\n然后查看 notes.txt')).toEqual([
+      { text: '请查看 ' }, { text: '/tmp', href: '/tmp' },
+      { text: '\n然后查看 ' }, { text: 'notes.txt', href: 'notes.txt' },
+    ]);
+    const windowsHosts = String.raw`C:\Windows\System32\drivers\etc\hosts`;
+    expect(splitQuestionReferences(windowsHosts)).toEqual([{ text: windowsHosts, href: windowsHosts }]);
+    expect(splitQuestionReferences('/etc/hosts 和 /usr/bin/node')).toEqual([
+      { text: '/etc/hosts', href: '/etc/hosts' }, { text: ' 和 ' },
+      { text: '/usr/bin/node', href: '/usr/bin/node' },
+    ]);
+    expect(splitQuestionReferences('/etc/hosts, /usr/bin/node notes.txt')).toEqual([
+      { text: '/etc/hosts', href: '/etc/hosts' }, { text: ', ' },
+      { text: '/usr/bin/node', href: '/usr/bin/node' }, { text: ' ' },
+      { text: 'notes.txt', href: 'notes.txt' },
+    ]);
+    expect(splitQuestionReferences('/etc/hosts 和 `' + windowsHosts + '` 与 [hosts](/etc/hosts)')).toEqual([
+      { text: '/etc/hosts', href: '/etc/hosts' }, { text: ' 和 ' },
+      { text: windowsHosts, href: windowsHosts }, { text: ' 与 ' },
+      { text: 'hosts', href: '/etc/hosts' },
+    ]);
+    expect(splitQuestionReferences('请查看 HTTPS://en.wikipedia.org/wiki/Foo_(bar)。')).toEqual([
+      { text: '请查看 ' },
+      { text: 'HTTPS://en.wikipedia.org/wiki/Foo_(bar)', href: 'HTTPS://en.wikipedia.org/wiki/Foo_(bar)' },
+      { text: '。' },
+    ]);
+  });
+  it('keeps original questions attached to late answers without including skipped questions', () => {
+    expect(formatAsyncQuestionSupplement([{ question: 'Scope?\nDetails?', header: 'Scope' }, { question: 'Skipped?' }],
+      { Scope: 'Mobile too', 'Skipped?': '' })).toBe('> Scope?\n> Details?\n\nMobile too');
+    expect(formatAsyncQuestionSupplement([{ question: 'Q?' }], {})).toBe('');
+  });
+
+
+  it('keeps delayed-answer context outside the native reply and never sends an empty reply', () => {
+    const question = { id: '["request_user_input_async","item",0]', question: 'Install?' };
+    const text = formatAsyncQuestionSupplement([question], { [question.id]: 'Yes' }, { late: true });
+    expect(text).toContain('</send_user_message_question_reply>\n\n<cindy_question_context>');
+    expect(text).toContain('whether the question still applies');
+    expect(text).toContain("not part of the user's answer or new authorization");
+    expect(formatAsyncQuestionSupplement([question], {}, { late: true })).toBe('');
+    expect(withdrawnQuestionDraftText('Details', ['A', 'B'])).toBe('A\nB\nDetails');
+    expect(withdrawnQuestionDraftText('', [], '["A","B"]')).toBe('A\nB');
+  });
+
+  // Bug: an answer to a Codex question appeared in the conversation as the reply markup and
+  // the delayed-answer note sent to the model. Entry: the shared formatters every client uses.
+  it('reads an answer as question and answer, including rows saved in the model format', () => {
+    const question = { id: '["request_user_input_async","item",0]', question: 'Install?\nNow?' };
+    const answers = { [question.id]: ' Yes ' };
+    expect(formatAsyncQuestionReplyDisplay([question], answers)).toBe('> Install?\n> Now?\n\nYes');
+    expect(formatAsyncQuestionReplyDisplay([question], {})).toBe('');
+    expect(asyncQuestionReplyDisplayText(formatAsyncQuestionSupplement([question], answers, { late: true })))
+      .toBe('> Install?\n> Now?\n\nYes');
+    expect(asyncQuestionReplyDisplayText(formatAsyncQuestionSupplement([{ question: 'Q?' }], { 'Q?': 'A' }, { late: true })))
+      .toBe('> Q?\n\nA');
+    const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
+    expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+  });
+
+  // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
+  // Entry: formatAsyncQuestionSupplement / formatAsyncQuestionReplyDisplay; tier: unit.
+  it('formats pure-image async answers with question context and no fabricated path text', () => {
+    const plain = { question: 'Which layout looks right?' };
+    const native = { id: '["request_user_input_async","item",0]', question: 'Which layout looks right?' };
+    expect(formatAsyncQuestionSupplement([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    expect(formatAsyncQuestionReplyDisplay([plain], {}, { hasAttachments: true })).toBe('> Which layout looks right?');
+    const nativePure = formatAsyncQuestionSupplement([native], {}, { late: true, hasAttachments: true });
+    expect(nativePure).toContain('<send_user_message_question_reply>');
+    expect(nativePure).toContain('"answer":""');
+    expect(nativePure).toContain('<cindy_question_context>');
+    expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
+  });
+
+  it('never supplements an accepted native answer', async () => {
+    const read = vi.fn();
+    expect(await asyncQuestionNeedsSupplement(async () => ({ accepted: true }), read, 'q1')).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(['answered', 'cancelled', 'pending', 'missing'])('checks the original Host row after a lost receipt: %s', async (status) => {
+    const result = asyncQuestionNeedsSupplement(async () => { throw new Error('lost receipt'); },
+      async () => status === 'missing' ? undefined : JSON.stringify({ requestId: 'q1', status }), 'q1');
+    if (status === 'answered') expect(await result).toBe(false);
+    else if (status === 'cancelled') expect(await result).toBe(true);
+    else await expect(result).rejects.toThrow('not confirmed');
+  });
+
+  it('does not deliver against a different question or a still-pending paused question', async () => {
+    await expect(asyncQuestionNeedsSupplement(async () => ({ accepted: false }),
+      async () => ({ requestId: 'other', status: 'cancelled' }), 'q1')).rejects.toThrow();
+    await expect(asyncQuestionNeedsSupplement(async () => ({ accepted: false }),
+      async () => ({ requestId: 'q1', status: 'pending' }), 'q1')).rejects.toThrow();
+  });
+
   it('builds resolve action presentation for requestId, busy, invalid, and confirm states', () => {
     expect(buildInteractionResolveActionPresentation({
       label: '允许一次',
@@ -180,9 +325,92 @@ describe('interaction shared model', () => {
         title: '高风险授权需要二次确认',
         detail: '先核对命令内容，再点一次确认允许；不确定就拒绝。',
       },
-      title: '允许使用 Bash?',
+      title: '允许运行这条命令？',
       toolName: 'Bash',
     });
+  });
+
+  // 2026-10-24: an Auto ask from Codex showed "Allow Codex to run this command?" with raw JSON
+  // and no reason. The card must say what runs, why Auto asked, and warn on risky exec commands.
+  it('explains Auto asks with the reviewer reason and the readable operation across harness tool names', () => {
+    const exec = buildPermissionReviewPresentation({
+      kind: 'permission',
+      requestId: 'p-ask',
+      toolName: 'exec',
+      title: 'Allow Codex to run this command?',
+      input: { command: 'xcrun simctl delete all', cwd: '/repo' },
+      metadata: { autoReviewReason: '这会删除电脑上的所有 iOS 模拟器，你只让我排查键盘问题。' },
+    });
+    expect(exec).toMatchObject({
+      title: '允许运行这条命令？',
+      code: 'xcrun simctl delete all\n# cwd: /repo',
+      autoReviewReason: '这会删除电脑上的所有 iOS 模拟器，你只让我排查键盘问题。',
+    });
+
+    const plugin = buildPermissionReviewPresentation({
+      kind: 'permission',
+      requestId: 'p-plugin',
+      toolName: 'mcp:cindy:ghost_call',
+      input: { ghost_id: 'cindy-github', tool: 'call_tool', args: { name: 'get_user', args: { username: 'octo' } } },
+    });
+    expect(plugin).toMatchObject({ title: '允许使用插件「cindy-github」？', code: 'get_user {"username":"octo"}', autoReviewReason: null });
+
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission',
+      requestId: 'p-browser',
+      toolName: 'mcp:cindy_browser:call_tool',
+      input: { name: 'browser', args: { action: 'navigate', url: 'https://x.com/compose/post' } },
+    })).toMatchObject({ title: '允许浏览器执行这一步？', code: expect.stringContaining('navigate {"url":"https://x.com/compose/post"}') });
+
+    // The summary must not hide what the user is approving (review 2026-10-24: recipe/typed text, move/diff).
+    expect(describePermissionAction('mcp:cindy_browser:call_tool', {
+      name: 'browser', args: { action: 'recipe', recipeId: 'post-reply', site: 'x.com', text: 'hello' },
+    }).preview).toBe('recipe {"recipeId":"post-reply","site":"x.com","text":"hello"}');
+    // MCP names parse by plain string scan: both separators work and hostile names stay linear (CodeQL ReDoS).
+    expect(describePermissionAction('mcp__cindy_orca__create_workers', { n: 1 })).toMatchObject({ kind: 'mcp', subject: 'cindy_orca', preview: 'create_workers {"n":1}' });
+    expect(describePermissionAction('mcp:my-server:do_it', {})).toMatchObject({ kind: 'mcp', subject: 'my-server', preview: 'do_it' });
+    expect(describePermissionAction('mcp__', {}).kind).toBe('tool');
+    const hostile = `mcp:9${'-9'.repeat(50_000)}`;
+    const started = Date.now();
+    expect(describePermissionAction(hostile, {}).kind).toBe('tool');
+    expect(Date.now() - started).toBeLessThan(500);
+    // argv arrays keep argument boundaries.
+    expect(describePermissionAction('shell', { command: ['printf', '%s', 'a b', "it's", ''] }).preview)
+      .toBe("printf %s 'a b' 'it'\\''s' ''");
+    expect(describePermissionAction('exec', { command: 'rm -rf build', cwd: '/repo/app' }).preview)
+      .toBe('rm -rf build\n# cwd: /repo/app');
+    expect(describePermissionAction('Grep', { pattern: 'AKIA', path: '/Users/me' }).preview).toBe('AKIA \u2192 /Users/me');
+    expect(describePermissionAction('grep', { pattern: 'TODO' }).preview).toBe('TODO');
+    // call_tool.args stringified by the caller (issue #350) is parsed like the approval policy does.
+    expect(describePermissionAction('mcp:cindy_browser:call_tool', {
+      name: 'browser', args: JSON.stringify({ action: 'recipe', recipeId: 'post-reply' }),
+    }).preview).toBe('recipe {"recipeId":"post-reply"}');
+    expect(describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'cindy-github', tool: 'call_tool', args: JSON.stringify({ name: 'get_user', args: JSON.stringify({ username: 'octo' }) }),
+    }).preview).toBe('get_user {"username":"octo"}');
+    expect(describePermissionAction('file_change', { changes: [
+      { path: '/repo/a.ts', kind: { type: 'update', move_path: '/repo/b.ts' }, diff: '@@ -1 +1 @@' },
+      { path: '/repo/old.ts', kind: { type: 'delete' } },
+    ] }).preview).toBe('update /repo/a.ts \u2192 /repo/b.ts\n@@ -1 +1 @@\ndelete /repo/old.ts');
+
+    // A failed review shows its own fixed copy, never a stale model reason.
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission',
+      requestId: 'p-down',
+      toolName: 'Bash',
+      metadata: { autoReviewUnavailable: true, autoReviewReason: 'stale' },
+    }).autoReviewReason).toBeNull();
+  });
+
+  // Regression: ordinary MCP servers were labeled plugins and hid the Host's own title.
+  // Public presentation entry; unit tier; direct and progressive calls cover both preview paths.
+  it.each([
+    ['mcp__cindy_scheduler__schedule_delete', { id: 'completed-followup' }, '确认任务操作', '确认任务操作', 'schedule_delete {"id":"completed-followup"}'],
+    ['mcp:external-service:call_tool', { name: 'update_item', args: { id: 'item' } }, undefined, '允许使用 external-service?', 'update_item {"id":"item"}'],
+  ])('presents %s as an MCP tool without replacing an explicit title', (toolName, input, title, expectedTitle, code) => {
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission', requestId: 'mcp-confirmation', toolName, input, title,
+    })).toMatchObject({ title: expectedTitle, code });
   });
 
   it('marks auto-review unavailable handoffs so mobile can localize the confirmation copy', () => {
@@ -330,14 +558,19 @@ describe('interaction shared model', () => {
         header: '选择',
         multiSelect: true,
         options: [
-          { label: 'React Native', description: '原生端' },
-          { label: 'Expo' },
+          { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+          { label: 'Expo', preview: '   \n  ' },
         ],
       },
       { question: 123 },
     ]);
 
     expect(questions).toHaveLength(1);
+    expect(questions[0].options).toEqual([
+      { label: 'React Native', description: '原生端', preview: '  const app = true;\n' },
+      { label: 'Expo' },
+    ]);
+    expect(askQuestionOptions(questions[0])).toEqual(questions[0].options);
     const answer = encodeMultiSelectAnswer(
       questions[0].options ?? [],
       new Set(['Expo']),
@@ -579,7 +812,7 @@ describe('interaction shared model', () => {
     ]);
   });
 
-  it('normalizes issue confirmation and builds bridge-compatible decisions', () => {
+  it.each(['Claude Code', 'ACP'])('normalizes issue confirmation for %s and builds bridge-compatible decisions', (harness) => {
     const payload = normalizeIssueConfirm({
       kind: 'issue_confirm',
       requestId: 'i1',
@@ -588,7 +821,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: ' custom\nmodel ',
       },
     });
@@ -599,7 +832,7 @@ describe('interaction shared model', () => {
         appVersion: '0.1.0',
         platform: 'darwin',
         arch: 'arm64',
-        harness: 'Claude Code',
+        harness,
         modelId: 'custom model',
       },
     });
@@ -614,6 +847,7 @@ describe('interaction shared model', () => {
   });
 
   it('only lets remotely resolvable interactions take over the controller composer', () => {
+    expect(remoteInteractionHandling({ request: { kind: 'issue_confirm', requestId: 'i1', remoteConfirmSupported: true } })).toBe('resolvable');
     expect(remoteInteractionHandling({ request: { kind: 'permission', requestId: 'p1' } })).toBe('resolvable');
     expect(remoteInteractionHandling({ request: { kind: 'ask_user_question', requestId: 'a1' } })).toBe('resolvable');
     expect(remoteInteractionHandling({ request: { kind: 'plan_review', requestId: 'pl1' } })).toBe('resolvable');
@@ -636,6 +870,41 @@ describe('interaction shared model', () => {
     expect(interactionBlocksRemoteComposer({ request: { kind: 'plugin_setup', requestId: 's1', revision: 1 } })).toBe(false);
     expect(interactionBlocksRemoteComposer({ request: { kind: 'future_kind', requestId: 'f1' } })).toBe(false);
     expect(interactionBlocksRemoteComposer(null)).toBe(false);
+    // Feedback review must keep normal chat available.
+    // It remains resolvable only through its confirmation, and cannot hide
+    // another pending permission's composer gate. Tier: unit, shared entry.
+    const feedback = { request: { kind: 'issue_confirm', requestId: 'i1', remoteConfirmSupported: true } };
+    expect(remoteInteractionHandling(feedback)).toBe('resolvable');
+    expect(pendingInteractionsBlockRemoteComposer([feedback])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([feedback,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
+
+    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
+    const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
+    const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
+    expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
+    expect(remoteInteractionHandling(legacyGrant)).toBe('desktop-only');
+    expect(interactionBlocksRemoteComposer(remoteGrant)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
+  });
+
+  it('lets the controller answer 代输入 without taking over its composer', () => {
+    const live = { request: { kind: 'input_handoff', requestId: 'h1', revision: 3 } };
+    const ended = { request: { kind: 'input_handoff', requestId: 'h1', revision: 4, terminal: true } };
+    expect(remoteInteractionHandling(live)).toBe('resolvable');
+    expect(remoteInteractionHandling(ended)).toBe('desktop-only');
+    // A Host-owned wait outlives the turn; the owner must still be able to chat.
+    expect(interactionBlocksRemoteComposer(live)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([live])).toBe(false);
+    // A question the turn is blocked on still comes first.
+    expect(sortPendingInteractions([
+      live,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ]).map((item) => item.request.requestId)).toEqual(['p1', 'h1']);
   });
 
   it('keys composer blocking off the whole pending set, not the card being viewed', () => {
@@ -862,5 +1131,206 @@ describe('interaction shared model', () => {
       stepCount: 0,
       terminal: false,
     });
+  });
+
+  // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.
+  // Entry: classifyAskUserCard (single source of truth for Desktop and Mobile history cards).
+  // Minimum: 4-question partial card, explicit skip, legacy "", empty close, withdrawal, collaborator; tier: unit.
+  it('classifies answered, partial, skipped, unanswered, withdrawn, and collaborator states accurately', () => {
+    const fourQuestions = [
+      { id: 'q1', question: 'Q1?' },
+      { id: 'q2', question: 'Q2?' },
+      { id: 'q3', question: 'Q3?' },
+      { id: 'q4', question: 'Q4?' },
+    ];
+    const partial = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions,
+      answers: { q1: 'A' },
+      answeredBy: { kind: 'shared_member', displayName: 'Alice' },
+    });
+    expect(partial.kind).toBe('partial');
+    expect(partial.answeredCount).toBe(1);
+    expect(partial.unansweredCount).toBe(3);
+    expect(partial.skippedCount).toBe(0);
+    expect(partial.canFollowUp).toBe(true);
+    expect(partial.answeredBy).toEqual({ kind: 'shared_member', displayName: 'Alice' });
+    expect(partial.items.map((item) => item.status)).toEqual([
+      'answered',
+      'unanswered',
+      'unanswered',
+      'unanswered',
+    ]);
+    expect(partial.unansweredQuestions.map((q) => q.id)).toEqual(['q2', 'q3', 'q4']);
+
+    const explicitSkip = classifyAskUserCard({
+      status: 'answered',
+      questions: fourQuestions.slice(0, 2),
+      answers: { q1: 'A' },
+      skippedKeys: ['q2'],
+    });
+    expect(explicitSkip.kind).toBe('answered');
+    expect(explicitSkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+    expect(explicitSkip.canFollowUp).toBe(false);
+
+    const legacySkip = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Deploy?' }, { question: 'Notify?' }],
+      answers: { 'Deploy?': 'yes', 'Notify?': '' },
+    });
+    expect(legacySkip.kind).toBe('answered');
+    expect(legacySkip.items.map((item) => item.status)).toEqual(['answered', 'skipped']);
+
+    const emptyClose = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ question: 'Pick one?' }],
+      answers: {},
+    });
+    expect(emptyClose.kind).toBe('unanswered');
+    expect(emptyClose.items[0]?.status).toBe('unanswered');
+    expect(emptyClose.canFollowUp).toBe(true);
+
+    const withdrawn = classifyAskUserCard({
+      status: 'cancelled',
+      questions: [{ question: 'Logged in?' }],
+      withdrawalReason: 'Already verified in logs',
+    });
+    expect(withdrawn.kind).toBe('withdrawn');
+    expect(withdrawn.items[0]?.status).toBe('withdrawn');
+    expect(withdrawn.canFollowUp).toBe(false);
+  });
+
+  // Regression: PR #12995 option preview must stay intact, responder attribution must strip
+  // client-forged answeredBy, follow-up detection must handle colons in requestId while rejecting
+  // the keyless 'history' fallback, and context jump links must target same-turn or explicitly
+  // referenced images without crossing turns into unrelated screenshots.
+  // Entry: normalizeAskQuestions + normalizeAndStampAskUserDecision + buildAskUserFollowUpIndex + findAskQuestionContextTarget; tier: unit.
+  it('preserves option preview, stamps verified responders, indexes follow-ups, and resolves lightweight context jump targets', () => {
+    const normalized = normalizeAskQuestions([
+      {
+        question: 'Select layout',
+        options: [{ label: 'A', preview: '  +---+\n  | A |\n  +---+' }],
+      },
+    ]);
+    expect(normalized[0]?.options?.[0]?.preview).toBe('  +---+\n  | A |\n  +---+');
+
+    // Responder spoofing stripped & empty {} marked dismissed.
+    const stamped = normalizeAndStampAskUserDecision(
+      {
+        kind: 'ask_user_question',
+        answers: { q1: 'A' },
+        answeredBy: { kind: 'owner', displayName: 'Spoof' },
+      },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+    );
+    expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
+    expect(stamped.dismissed).toBeUndefined();
+
+    const emptyClose = normalizeAndStampAskUserDecision(
+      { kind: 'ask_user_question', answers: {} },
+      { isSharedTaskActive: true },
+    );
+    expect(emptyClose.dismissed).toBe(true);
+    expect(emptyClose.answeredBy).toBeUndefined();
+
+    // Follow-up clientId parsing handles colons in requestId and excludes keyless 'history'.
+    expect(parseAskUserFollowUpClientId('question-reply:followup:async-question:abc-123:0:deadbeef')).toBe(
+      'async-question:abc-123:0',
+    );
+    expect(parseAskUserFollowUpClientId('question-reply:followup:history:deadbeef')).toBeNull();
+
+    const followUps = buildAskUserFollowUpIndex(
+      [{ role: 'user', clientId: 'question-reply:followup:async-question:abc:0:1111' }],
+      ['question-reply:followup:async-question:abc:1:2222', 'question-reply:followup:history:3333'],
+    );
+    expect(followUps.get('async-question:abc:0')).toEqual({
+      status: 'sent',
+      clientId: 'question-reply:followup:async-question:abc:0:1111',
+    });
+    expect(followUps.get('async-question:abc:1')).toEqual({
+      status: 'sending',
+      clientId: 'question-reply:followup:async-question:abc:1:2222',
+    });
+    expect(followUps.has('history')).toBe(false);
+
+    // Lightweight jump targets: paired tool_result -> tool_use image in same turn, explicit
+    // filename across turns, never crossing user boundary for plain text questions, and pending scrolled context.
+    const blobA = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    const timeline = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'tu-old', role: 'tool_use', toolUseId: 'call-old' },
+      { clientId: 'tr-old', role: 'tool_result', toolUseId: 'call-old', hasImage: true, imageRefs: ['old-cover.png'] },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-text', role: 'assistant', text: 'Let us pick a database.' },
+      { clientId: 'ask-text', role: 'ask_user', askUserRequestId: 'req-text' },
+      { clientId: 'u-3', role: 'user' },
+      { clientId: 'tu-new', role: 'tool_use', toolUseId: 'call-new' },
+      { clientId: 'tr-new', role: 'tool_result', toolUseId: 'call-new', hasImage: true, imageRefs: [blobA] },
+      { clientId: 'ask-img', role: 'ask_user', askUserRequestId: 'req-img' },
+      { clientId: 'u-4', role: 'user' },
+    ];
+
+    // Text question in turn 2 must NOT link back to turn 1's unrelated image.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }],
+        isPending: false,
+      }),
+    ).toBeNull();
+
+    // Pending text question with newer messages after it offers a scrolled-context jump link.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Pick a database' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'asst-text', kind: 'context' });
+
+    // Same-turn tool_result image links to its paired tool_use clientId.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-img',
+        requestId: 'req-img',
+        questions: [{ question: 'Which cover do you prefer?' }],
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'tu-new', kind: 'image' });
+
+    // Explicit filename reference can jump directly to an earlier session turn's image message.
+    expect(
+      findAskQuestionContextTarget(timeline, {
+        messageClientId: 'ask-text',
+        requestId: 'req-text',
+        questions: [{ question: 'Should we reuse old-cover.png?' }],
+        isPending: false,
+      }),
+    ).toEqual({ clientId: 'tu-old', kind: 'image' });
+  });
+
+  // CodeQL #578/#579: the context jump must still recognize Markdown destinations
+  // that filename and managed-URL detection cannot see. Simplifying the regex
+  // dropped ![](preview(v2)). Entry: findAskQuestionContextTarget (unit, 1.25s file run).
+  it.each([
+    ['plain', '![](https://example.test/preview)'],
+    ['parentheses', '![](https://example.test/preview(v2))'],
+    ['angle brackets', '![](<https://example.test/preview (v2)>)'],
+    ['multiline label', '![first\nsecond](https://example.test/preview)'],
+    ['after an incomplete destination', '![unfinished](\n![](https://example.test/preview)'],
+  ])('resolves Markdown image context: %s', (_, markdown) => {
+    const assistant = { role: 'assistant', clientId: 'preview', text: markdown };
+    const question = { role: 'ask_user', clientId: 'ask' };
+    const target = { clientId: 'preview', kind: 'image' };
+
+    expect(findAskQuestionContextTarget([assistant, question], {
+      messageClientId: 'ask',
+    })).toEqual(target);
+    expect(findAskQuestionContextTarget([assistant, { role: 'user' }, question], {
+      messageClientId: 'ask',
+      questions: [{ question: markdown }],
+    })).toEqual(target);
   });
 });

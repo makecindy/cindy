@@ -40,6 +40,39 @@ describe('composeProgressView — 过程区/正文合成骨架(两侧共用)', (
   });
 });
 
+function status(data: Record<string, unknown>): AgentEvent {
+  return { type: 'status', data: { status: 'Running', isRunning: true, ...data } } as unknown as AgentEvent;
+}
+
+function speed(rate: number, tokens = 100): Record<string, unknown> {
+  return { rate, average: rate, tokens, elapsedMs: 1_000, streaming: true };
+}
+
+describe('createTurnPresenter — status 事件带出头部 tok/s', () => {
+  it('跟随宿主实测速度, 无读数的占位帧保留上一个值, 不可靠时隐藏', () => {
+    const presenter = createTurnPresenter({ mode: 'buffer-replace', startedAt: 0 });
+    presenter.applyToolUse(toolUse('Read', 'r1'));
+
+    expect(presenter.applyStatus(status({ tokenSpeed: speed(116.4) }))).toBe(true);
+    expect(presenter.activity.tokenRate).toBe(116);
+
+    // 占位帧(无 tokenSpeed)/ 首个输出前的 0 读数 / 坏数据: 不改头部, 避免来回闪。
+    expect(presenter.applyStatus(status({}))).toBe(false);
+    expect(presenter.applyStatus(status({ tokenSpeed: speed(0, 0) }))).toBe(false);
+    expect(presenter.applyStatus(status({ tokenSpeed: { rate: 'fast' } }))).toBe(false);
+    expect(presenter.activity.tokenRate).toBe(116);
+
+    expect(presenter.applyStatus(status({ tokenSpeed: speed(297) }))).toBe(true);
+    expect(presenter.composeRunning('').split('\n')[0]).toContain('· 297 tok/s');
+
+    // 与桌面运行状态栏同口径: 不可靠读数隐藏, 而不是显示错数。
+    expect(
+      presenter.applyStatus(status({ generationReliable: false, tokenSpeed: speed(300) })),
+    ).toBe(true);
+    expect(presenter.composeRunning('')).not.toContain('tok/s');
+  });
+});
+
 describe('createTurnPresenter — buffer-replace 策略(个人 IM 渠道现有行为)', () => {
   it('isFinal 用该条全文整体替换缓冲, 流式增量追加', () => {
     const p = createTurnPresenter({ mode: 'buffer-replace' });
@@ -633,6 +666,68 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
       sink.settlers[0].reject(); // 收口后失败: 既不发 B, 也不重试 A
       await flush();
       expect(sink.emitted).toEqual(['A']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+/*
+ * 测试价值（createTurnPresenter — 渲染能力边界与 cindy-ui 进度快照降级）
+ * - 生产入口与可观察结果：createTurnPresenter(onProgress) 为官方 hook 推送流式快照。
+ * - 依据：外部 IM（不支持 cindy-ui）在流式阶段收到未闭合/已提交 cindy-ui JSON 时不得透传原始协议，
+ *   同时保留 wholeText()/finalText() 原文供落库与上游收口判定；支持 cindy-ui 的 Cindy 原生端保留原文。
+ * - 覆盖缺口：既有用例仅测纯文本进度，未覆盖 cindy-ui 流式围栏、whole/latest 截断按降级长度计算及能力边界。
+ * - 最小失败输入：分块注入 ```cindy → ```cindy-ui\n{"version":1 → 完整 op；tier：unit。
+ */
+describe('createTurnPresenter — cindy-ui rendering capability boundary', () => {
+  const richBlock = '```cindy-ui\n'
+    + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'h', kind: 'heading', props: { text: '实时摘要' } }) + '\n'
+    + JSON.stringify({ seq: 2, op: 'create', id: 's', kind: 'steps', props: { items: [{ label: '拉取数据', status: 'done' }] } }) + '\n'
+    + '```';
+
+  it.each(['latest', 'whole'] as const)('projects cindy-ui in progress frames for external IM (%s) while keeping raw wholeText', (progressBodyMode) => {
+    vi.useFakeTimers();
+    try {
+      const frames: string[] = [];
+      const p = createTurnPresenter({
+        mode: 'finalized-segments',
+        progressBodyMode,
+        onProgress: (frame) => void frames.push(frame),
+      });
+      p.applyText(text('```cindy', false));
+      p.flushProgress();
+      p.applyText(text('-ui\n{"version":1,"seq":1', false));
+      p.flushProgress();
+      expect(frames).toEqual([]);
+
+      p.applyText(text(richBlock, true, { source: 'codex' }));
+      p.flushProgress();
+      expect(frames.at(-1)).toContain('### 实时摘要');
+      expect(frames.at(-1)).toContain('✓ 拉取数据');
+      expect(frames.join('\n')).not.toContain('cindy-ui');
+      expect(frames.join('\n')).not.toContain('"op"');
+      // 原始文本保持完整，供会话落库及收口链路独立处理。
+      expect(p.wholeText()).toContain('```cindy-ui');
+      p.stopProgress();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves raw cindy-ui when target client supports cindy-ui natively', () => {
+    vi.useFakeTimers();
+    try {
+      const frames: string[] = [];
+      const p = createTurnPresenter({
+        mode: 'finalized-segments',
+        renderCapabilities: { supportsCindyUi: true },
+        onProgress: (frame) => void frames.push(frame),
+      });
+      p.applyText(text(richBlock, true, { source: 'codex' }));
+      p.flushProgress();
+      expect(frames.at(-1)).toBe(richBlock);
+      p.stopProgress();
     } finally {
       vi.useRealTimers();
     }
