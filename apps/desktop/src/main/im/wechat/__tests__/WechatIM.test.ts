@@ -1416,6 +1416,93 @@ describe('WechatIM host boundary', () => {
     }
   });
 
+  // Codex r4785036775: an empty final (Agent ended without text or files) is a
+  // local-only outbox completion. tier: unit; public sendFile + outbox flush
+  // with the real health counter. Interleaving it must not reset the evidence.
+  it('does not reset send-rejection evidence when an empty outbox item completes', async () => {
+    const dataKey = Buffer.alloc(32, 7);
+    let activeBindingEpoch = '';
+    let emptyOutboxDue = false;
+    const delivered: string[] = [];
+    const dir = await mkdtemp(join(tmpdir(), 'wechat-empty-outbox-'));
+    const filePath = join(dir, 'empty-outbox.bin');
+    try {
+      await writeFile(filePath, 'x');
+      const context = () => encryptWechatContextToken('ctx-empty', dataKey, activeBindingEpoch, 'task-empty');
+      const db = fakeDb({
+        query: vi.fn(async (sql: string) => {
+          if (!sql.includes('FROM wechat_outbox') || !emptyOutboxDue) return [];
+          emptyOutboxDue = false;
+          const encrypted = context();
+          return [{
+            id: 'outbox-empty', bindingEpoch: activeBindingEpoch, taskId: 'task-empty',
+            clientId: 'empty-client', kind: 'final', chunkIndex: 0, text: '', mediaJson: '[]',
+            attempts: 0, createdAt: 100, receivedAt: 100, taskPayloadJson: '{}',
+            contextNonce: encrypted.nonce, contextCiphertext: encrypted.ciphertext, contextTag: encrypted.tag,
+          }];
+        }) as DbClient['query'],
+        queryOne: vi.fn(async (sql: string) => {
+          if (sql.includes('FROM wechat_sync_state')) return null;
+          if (sql.includes('COUNT(*) AS count')) return { count: 0 };
+          if (sql.includes('context_nonce')) {
+            const encrypted = context();
+            return { taskId: 'task-empty', sessionId: 'wechat-session-empty', contextNonce: encrypted.nonce,
+              contextCiphertext: encrypted.ciphertext, contextTag: encrypted.tag };
+          }
+          if (sql.includes('FROM wechat_inbox')) return { peerId: 'peer-empty' };
+          return null;
+        }) as DbClient['queryOne'],
+        exec: vi.fn(async () => ({ changes: 1, lastInsertRowid: 0 })),
+        tx: vi.fn(async (name: string, args: Record<string, unknown>) => {
+          if (name === 'wechatActivateBindingEpoch') {
+            activeBindingEpoch = String(args.bindingEpoch);
+            return { activated: true, previousActiveEpoch: null, activeBindingEpoch };
+          }
+          if (name === 'wechatMarkOutboxDelivered') {
+            delivered.push(String(args.outboxId));
+            return { changed: true, taskId: 'task-empty', taskCompleted: true };
+          }
+          if (name === 'wechatCloseBindingEpoch') return { closed: true };
+          if (name === 'wechatUnbindCleanup') return { deletedTasks: 0, deletedMediaRefs: 0, filePaths: [] };
+          return null;
+        }),
+      });
+      const testHost = host({ secretRead: (name: string) =>
+        name === 'wechat_data_key_v1' ? dataKey.toString('base64') : null });
+      const liveTransport = {
+        notifyStart: vi.fn(async () => undefined),
+        notifyStop: vi.fn(async () => undefined),
+        poll: vi.fn((_cursor: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            { once: true });
+        })),
+        sendMessage: vi.fn(async () => undefined),
+        uploadMedia: vi.fn(async () => ({ mediaId: 'media-ok' })),
+        sendMedia: vi.fn(async () => { throw new WechatIlinkError('SEND_REJECTED', 'send rejected', true); }),
+      } as unknown as WechatTransport;
+      const createTransport = vi.fn()
+        .mockReturnValueOnce(authorizationTransportReturning({ token: 'new-token', botId: 'empty-bot',
+          userId: 'new-user', baseUrl: 'https://ilinkai.weixin.qq.com' }))
+        .mockReturnValueOnce(liveTransport);
+      const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport }));
+      await im.authorize();
+      await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      try {
+        for (let i = 0; i < 2; i += 1) {
+          await expect(im.sendFile('peer-empty', filePath)).resolves.toMatchObject({ ok: false });
+        }
+        emptyOutboxDue = true;
+        await vi.waitFor(() => expect(delivered).toEqual(['outbox-empty']), { timeout: 3_000 });
+        expect(liveTransport.sendMessage).not.toHaveBeenCalled();
+        expect(im.getState().phase).toBe('connected');
+        await expect(im.sendFile('peer-empty', filePath)).resolves.toMatchObject({ ok: false });
+        expect(im.getState()).toMatchObject({ phase: 'needs_reauth', errorCode: 'send_rejected' });
+      } finally { await im.dispose(); }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('records a terminal outbox failure when uploadMedia hits a replaced authorization', async () => {
     const dataKey = Buffer.alloc(32, 5);
     let activeBindingEpoch = '';

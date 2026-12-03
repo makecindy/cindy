@@ -1915,7 +1915,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     // The whole outbox item is the success boundary: only after every
     // constituent send succeeded do we clear prior SEND_REJECTED evidence.
-    if (this.#isSendEpochCurrent(bindingEpoch, signal)) {
+    // An empty item completes locally without any send, so it proves nothing
+    // about delivery and must not reset the evidence.
+    if ((item.text || mediaItems.length > 0) && this.#isSendEpochCurrent(bindingEpoch, signal)) {
       this.#sendRejectionHealth.recordSuccess(bindingEpoch);
     }
   }
