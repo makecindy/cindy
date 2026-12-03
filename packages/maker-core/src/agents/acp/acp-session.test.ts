@@ -185,9 +185,9 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: { sessionId: 'sess-1', ...params } });
       });
     },
-    exit() {
+    exit(info: AcpTransportClosed = { reason: 'peer-exited', detail: 'exit code 1' }) {
       closed = true;
-      for (const listener of [...closeListeners]) listener({ reason: 'peer-exited', detail: 'exit code 1' });
+      for (const listener of [...closeListeners]) listener(info);
     },
   };
 }
@@ -1589,6 +1589,23 @@ describe('AcpSession stop and failure', () => {
     await ended;
     expect(events.at(-1)).toMatchObject({ type: 'error', data: { isTerminal: true, reason: 'acp-agent-exited' } });
     await expect(session.send({ type: 'user', content: 'again' })).rejects.toThrow('closed');
+  });
+
+  // #14989 · unit: exit codes do not identify an update. Exercise the public session with a
+  // pending prompt: only explicit Host context may change the explanation; keep continuation reason.
+  it.each([false, true])('explains an update interruption only with Host stop context (%s)', async (update) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+    await ended;
+    expect(events.at(-1)).toMatchObject({ type: 'error', data: {
+      isTerminal: true, reason: 'acp-agent-exited',
+      message: update
+        ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+        : 'The agent process ended unexpectedly.',
+    } });
   });
 
   // 测试价值：AcpAgent.startSession 发出的 session/new 是否带 ACP `systemPrompt`。依据 #13515：远程供应商与

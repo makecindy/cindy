@@ -555,7 +555,7 @@ describe('market Ghost session boundary', () => {
     // second resident), and restores the old version only after the stuck processes really exit.
     const stopHelperStart = source.indexOf('async function stopGhostNodeRuntimeForUpdate(');
     const stopHelper = source.slice(stopHelperStart, source.indexOf('\n}\n', stopHelperStart));
-    expect(stopHelper.indexOf('await broker.stopAndWait(instanceId);')).toBeGreaterThan(-1);
+    expect(stopHelper.indexOf("await broker.stopAndWait(instanceId, 'plugin-update');")).toBeGreaterThan(-1);
     expect(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'))
       .toBeGreaterThan(stopHelper.indexOf('} catch (error) {'));
     expect(stopHelper.indexOf('spawnIfResident(current);'))

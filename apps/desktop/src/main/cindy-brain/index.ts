@@ -8732,7 +8732,7 @@ async function stopGhostNodeRuntimeForUpdate(
   const instanceId = installedGhostStoragePart(previousGhost);
   const broker = getGhostNodeRuntimeBroker();
   try {
-    await broker.stopAndWait(instanceId);
+    await broker.stopAndWait(instanceId, 'plugin-update');
   } catch (error) {
     broker.whenProcessesExited(instanceId, () => {
       if (!isSameGhostMutationOwner(expectedOwner)) return;
