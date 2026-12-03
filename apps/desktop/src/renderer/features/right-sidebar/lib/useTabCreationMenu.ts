@@ -1,6 +1,7 @@
 import { useContext, useRef, useState, useSyncExternalStore } from 'react';
 import { MAIN_VIEW_ICONS, mainViewIconName } from '@/cindy-brain/mainViewIcons';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
@@ -118,6 +119,7 @@ export function useTabCreationMenu({
       if (tab) {
         options?.onGlobalTabSelected?.(tab.id, plugin.open);
         setActiveGlobalTabId(tab.id);
+        acceptPluginViewIntent(capturePluginViewIntent(plugin.instanceId, 'panel'), plugin.ghost);
       }
       return;
     }

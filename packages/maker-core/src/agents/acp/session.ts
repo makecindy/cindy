@@ -16,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  MAIN_OWNED_SEND_CONTEXT,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   type AgentDeps,
@@ -313,6 +315,12 @@ export interface OpenAcpSessionOptions {
   expandSlashInvocation?: (text: string) => Promise<string | null>;
   /** Host-local observation of usage for the confirmed model, separate from display notifications. */
   observeContextWindow?: (modelId: string, size: number) => void;
+  /** First successful transport write of a queued turn; carries only Host source kinds. */
+  onPromptSent?: (
+    origin?: NonNullable<SendOptions['origin']>['kind'],
+    channel?: TurnPermissionPolicy['origin']['kind'],
+    delegated?: true,
+  ) => void;
   /** Optional callback to update the host MCP bridge's mutable vendorOptions in-place. */
   onVendorOptionsChange?: (patch: Record<string, unknown>) => void;
   /** Called once when the session's event stream ends (closed, or the endpoint exited). */
@@ -885,6 +893,7 @@ export class AcpSession {
   private contextSelectionPending = 0;
   private modelDetailsListener?: (details: AcpReportedModelDetails | undefined) => void;
   private readonly observeContextWindow?: OpenAcpSessionOptions['observeContextWindow'];
+  private readonly onPromptSent?: OpenAcpSessionOptions['onPromptSent'];
   private readonly requireSelectedModel: boolean;
   private readonly initialModel: string;
   private capabilitiesSnapshot: Capabilities;
@@ -963,6 +972,7 @@ export class AcpSession {
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
     this.observeContextWindow = init.options.observeContextWindow;
+    this.onPromptSent = init.options.onPromptSent;
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
@@ -2041,7 +2051,13 @@ export class AcpSession {
       { authority: nextAuthority },
       isAutoReviewNewUserInput(next.sendOpts),
     );
-    this.runPrompt(turn, params, true, ordinary ? () => {
+    this.runPrompt(turn, params, true, () => {
+      const options = next.sendOpts;
+      try {
+        this.onPromptSent?.(options?.origin?.kind, options?.[MAIN_OWNED_SEND_CONTEXT]?.origin.kind,
+          options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
+      } catch { /* The turn was already written, regardless of telemetry. */ }
+      if (!ordinary) return;
       this.pendingBriefing = null;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
       if (consumedDurableRefresh) {
@@ -2058,7 +2074,7 @@ export class AcpSession {
       this.directoryGrantsDirty = false;
       discovery?.onSent();
       roleBriefing?.onSent();
-    } : undefined);
+    });
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {

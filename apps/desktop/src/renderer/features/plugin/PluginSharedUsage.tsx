@@ -1,6 +1,9 @@
 import { Activity, ArrowDownToLine } from 'lucide-react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PLUGIN_USAGE_KINDS, type PluginAuthorUsage, type PluginDailyDeviceCount } from '@cindy/plugin-protocol';
 import { Tip } from '@/components/ui/tooltip';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketMetric } from '../../../shared/pluginMarket';
 
 function formatCompactCount(count: bigint): string {
@@ -55,6 +58,73 @@ export function PluginSharedUsage({
       onClick={onClick}
       leadingSeparator={leadingSeparator}
     />
+  );
+}
+
+/** A detail-only read. Author metrics never enter the public catalog or its cache. */
+export function PluginAuthorUsageSection({ pluginId }: { pluginId: string }) {
+  const { t, i18n } = useTranslation();
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [loaded, setLoaded] = useState<{ owner: typeof owner; pluginId: string; usage: PluginAuthorUsage }>();
+  useEffect(() => {
+    if (!owner.dataOwnerId) return;
+    let active = true;
+    void window.electronAPI?.pluginMarket?.authorUsage?.(pluginId).then(usage => {
+      if (active && usage && isDataOwnerGenerationCurrent(owner)) setLoaded({ owner, pluginId, usage });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [owner, pluginId]);
+  if (!loaded || loaded.owner !== owner || loaded.pluginId !== pluginId) return null;
+
+  const { usage } = loaded;
+  const prefix = 'settings.ghosts.usage.author';
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const dateFormat = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const averageFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  const formatCount = (count: PluginDailyDeviceCount) => count.state === 'exact'
+    ? count.value.includes('.') ? averageFormat.format(Number(count.value)) : BigInt(count.value).toLocaleString(locale)
+    : t(`${prefix}.${count.state}`);
+
+  return (
+    <details className="mt-4 border-t border-[var(--border-default)]">
+      <summary className="cursor-pointer py-2 text-13 leading-normal text-[var(--text-primary)]">
+        <span className="font-medium">{t(`${prefix}.title`)}</span>
+        <span className="ml-2 tabular-nums text-[var(--text-secondary)]">
+          {t(`${prefix}.average`)} · {formatCount(usage.dailyAverage.total)}
+        </span>
+      </summary>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-12 leading-normal text-[var(--text-secondary)]">
+          <caption className="mb-2 text-left">{t(`${prefix}.caption`)}</caption>
+          <thead className="border-b border-[var(--border-default)]">
+            <tr>
+              <th className="py-1.5 pr-3 text-left font-medium" scope="col">{t(`${prefix}.kind`)}</th>
+              {usage.days.map(({ date }) => (
+                <th key={date} className="px-2 py-1.5 text-right font-medium" scope="col">
+                  <time dateTime={date}>{dateFormat.format(new Date(`${date}T00:00:00Z`))}</time>
+                </th>
+              ))}
+              <th className="py-1.5 pl-2 text-right font-medium" scope="col">{t(`${prefix}.average`)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(['total', ...PLUGIN_USAGE_KINDS] as const).map(kind => (
+              <tr key={kind} className="border-b border-[var(--border-default)] tabular-nums">
+                <th className="py-1.5 pr-3 text-left font-medium" scope="row">{t(`${prefix}.kinds.${kind}`)}</th>
+                {usage.days.map(day => (
+                  <td key={day.date} className="px-2 py-1.5 text-right">
+                    {formatCount(kind === 'total' ? day.total : day.byKind[kind])}
+                  </td>
+                ))}
+                <td className="py-1.5 pl-2 text-right">
+                  {formatCount(kind === 'total' ? usage.dailyAverage.total : usage.dailyAverage.byKind[kind])}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 

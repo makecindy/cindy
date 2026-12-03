@@ -1,6 +1,18 @@
+import type { PluginUsageKind, PluginUsageSource } from '@cindy/plugin-protocol';
+import type { DataOwnerPushStamp } from './dataOwnerPush.js';
+
 /** Personal records belong to the executing host's account database. */
 export type PluginUsageOutcome = 'unknown' | 'succeeded' | 'failed' | 'timed-out' | 'cancelled';
-export type PluginUsageEntryKind = 'tool' | 'execution';
+export type PluginUsageEntryKind = PluginUsageKind;
+
+export interface PluginViewUsageActivation {
+  eventId: string;
+  instanceId: string;
+  kind: Extract<PluginUsageKind, 'main-view' | 'panel' | 'task-view'>;
+  source: PluginUsageSource;
+  owner: DataOwnerPushStamp;
+  revision: string;
+}
 
 export interface PluginUsageSummary {
   subjectId: string;

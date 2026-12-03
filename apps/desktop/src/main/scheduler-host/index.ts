@@ -42,6 +42,7 @@ export interface SchedulerHostStartDeps {
     data: GhostScheduleRunPointData,
     target: PreRunPluginConfig,
   ) => Promise<GhostControlPointResult>;
+  onPluginControlApplied?: Parameters<typeof screenScheduleRun>[4];
   /** 保存插件前置检查时把插件解析为实例 id;插件不可选时抛错。 */
   resolvePreRunPlugin?: (pluginId: string) => string;
   /** 检查脚本失败时识别「所属插件未安装或未启用」，让失败提示能指向安装。 */
@@ -170,7 +171,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           if (reconciliation) return { sessionId: '', skipped: true };
           // 所有定时任务(Agent / 脚本)的唯一入口：插件前置检查放在检查脚本、建任务之前。
           const stopped = deps.screenControlPoint
-            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx, (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg))
+            ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
+              (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)
             : null;
           ctx.assertFireContext?.();
           if (stopped) return stopped;

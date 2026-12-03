@@ -11,8 +11,16 @@ import {
   type PluginDownloadResponse,
   parsePluginUsageAck,
   parsePluginUsageBucketAck,
+  parsePluginUsageCapabilities,
+  parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
+  PLUGIN_USAGE_BUCKET_FORMAT_V2,
+  PLUGIN_USAGE_KINDS,
+  PLUGIN_USAGE_SOURCES,
   type PluginUsageBucket,
+  type PluginUsageBucketFormat,
+  type PluginUsageBucketV2,
+  type PluginUsageCapabilities,
   type PluginUsageEventInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
@@ -99,6 +107,17 @@ type Fetcher = <T>(
   options: Omit<ApiFetchOptions, 'baseUrl'>,
 ) => Promise<T>;
 
+interface UsageRequestContext {
+  token: string;
+  serverRoot: string;
+  signal?: AbortSignal;
+  assertCurrent(): void;
+}
+
+interface UsageCapabilityContext extends UsageRequestContext {
+  ownerScope: string;
+}
+
 type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFields & {
   plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
   /** Main-only, request-scoped query results for legacy installed-count deduction. */
@@ -121,6 +140,11 @@ const defaultFetcher: Fetcher = (apiPath, options) =>
 export class PluginMarketApi {
   /** 按市场地址记住旧服务端，值为到期时间。 */
   private readonly legacyServerUntil = new Map<string, number>();
+  private usageProbe?: {
+    key: string;
+    expiresAt: number;
+    pending: Promise<PluginUsageCapabilities | undefined>;
+  };
 
   constructor(
     private readonly fetcher: Fetcher = defaultFetcher,
@@ -508,35 +532,85 @@ export class PluginMarketApi {
     );
   }
 
+  private usageRequestOptions(context: UsageRequestContext): Omit<ApiFetchOptions, 'baseUrl'> {
+    return {
+      ...this.requestOptions(),
+      token: context.token,
+      signal: context.signal,
+      timeoutMs: 5_000,
+      skipAutoRefresh: true,
+      skipSessionInvalidation: true,
+      redirect: 'error',
+      beforeHop: baseUrl => {
+        if (baseUrl.replace(/\/+$/, '') !== context.serverRoot)
+          throw new Error('Plugin usage endpoint changed');
+        context.assertCurrent();
+      },
+    };
+  }
+
+  async usageCapabilities(context: UsageCapabilityContext, refresh = false): Promise<PluginUsageCapabilities | undefined> {
+    context.assertCurrent();
+    const key = JSON.stringify([context.ownerScope, context.serverRoot]);
+    let probe = this.usageProbe;
+    if (probe?.key !== key || probe.expiresAt <= this.now() || (refresh && probe.expiresAt !== Infinity)) {
+      const entry: NonNullable<PluginMarketApi['usageProbe']> = { key, expiresAt: Infinity, pending: this.fetchWithRateLimit<unknown>(
+        '/api/plugins/usage/capabilities', this.usageRequestOptions(context),
+      ).then(parsePluginUsageCapabilities).catch(error => {
+        if (httpStatus(error) === 404) return undefined;
+        if (this.usageProbe === entry) this.usageProbe = undefined;
+        throw error;
+      }).finally(() => { entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS; }) };
+      probe = this.usageProbe = entry;
+    }
+    const result = await probe.pending;
+    context.assertCurrent();
+    return result;
+  }
+
+  async authorUsage(pluginId: string, context: UsageCapabilityContext) {
+    if (!(await this.usageCapabilities(context))?.authorUsageSchemaVersion) return null;
+    try {
+      const response = await this.fetchWithRateLimit<unknown>(
+        `/api/plugins/${encodeURIComponent(pluginId)}/author-usage`, this.usageRequestOptions(context),
+      );
+      context.assertCurrent();
+      return parsePluginAuthorUsage(response);
+    } catch (error) {
+      context.assertCurrent();
+      if ([401, 403, 404].includes(httpStatus(error) ?? 0)) return null;
+      throw error;
+    }
+  }
+
   async reportUsageBuckets(
     pluginId: string,
     buckets: PluginUsageBucket[],
-    context: { token: string; serverRoot: string; signal: AbortSignal; assertCurrent(): void },
+    context: UsageRequestContext,
+    format: PluginUsageBucketFormat = PLUGIN_USAGE_BUCKET_FORMAT,
   ) {
+    const payload = buckets.map(bucket => {
+      const { eventId, releaseId, bucketStart, count } = bucket;
+      const base = { eventId, releaseId, bucketStart, count };
+      if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
+      const { kind, source } = bucket as PluginUsageBucketV2;
+      if (!PLUGIN_USAGE_KINDS.includes(kind) || !PLUGIN_USAGE_SOURCES.includes(source))
+        throw new Error('Invalid plugin usage bucket dimensions');
+      return { ...base, kind, source };
+    });
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
       {
-        ...this.requestOptions(),
+        ...this.usageRequestOptions(context),
         method: 'POST',
-        token: context.token,
-        signal: context.signal,
-        timeoutMs: 5_000,
-        skipAutoRefresh: true,
-        skipSessionInvalidation: true,
-        redirect: 'error',
-        beforeHop: baseUrl => {
-          if (baseUrl.replace(/\/+$/, '') !== context.serverRoot)
-            throw new Error('Plugin usage endpoint changed');
-          context.assertCurrent();
-        },
         bodyFactory: () => {
           context.assertCurrent();
-          return { format: PLUGIN_USAGE_BUCKET_FORMAT, buckets };
+          return { format, buckets: payload };
         },
       },
     );
     context.assertCurrent();
-    return parsePluginUsageBucketAck(response, buckets);
+    return parsePluginUsageBucketAck(response, buckets, format);
   }
 
   async reportUsage(

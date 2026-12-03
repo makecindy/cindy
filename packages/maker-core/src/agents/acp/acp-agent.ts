@@ -60,6 +60,7 @@ import {
   type AcpVerificationRecovery,
   type AcpSession,
   type AcpReportedModelDetails,
+  type OpenAcpSessionOptions,
 } from './session.js';
 
 export const ACP_PLUGIN_PROVIDER_PREFIX = 'acp-plugin:';
@@ -123,6 +124,7 @@ export interface AcpAgentDeps extends AgentDeps {
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   /** Scoped to the same local provider as the model details; never observes hosted tasks. */
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
+  observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
   /** Optional host persistence for ACP context watermarks across idle release / restarts. */
   contextWatermarkStore?: AcpContextWatermarkStore;
   /**
@@ -266,6 +268,7 @@ export class AcpAgent extends BaseAgent {
     if (!harnessKey) {
       throw new AgentStartupStoppedError(new Error('A plugin engine task needs its harness id (acp-plugin:<plugin>:<harness>)'));
     }
+    const onPromptSent = hosted?.guest ? undefined : this.acpDeps.observeTurnStart?.(harnessKey, opts.sessionId);
 
     let reviewReadGrants: ReviewReadGrant[] = [];
     if (reviewMode) {
@@ -529,6 +532,7 @@ export class AcpAgent extends BaseAgent {
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
+          ...(onPromptSent ? { onPromptSent } : {}),
           logger,
           onVendorOptionsChange: (patch) => {
             for (const [key, value] of Object.entries(patch)) {

@@ -214,14 +214,17 @@ const NOTES = resolve('attachments', 'notes.md');
 // the endpoint's whole-line budget. Use a small injected budget and the normal send path.
 it('refuses oversized image prompts before writing and accepts a smaller retry', async () => {
   const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
-  const { session } = await open(agent, { imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
+  const onPromptSent = vi.fn();
+  const { session } = await open(agent, { onPromptSent, imagePromptByteLimit: 1024, readFile: async () => Buffer.alloc(400) });
   const image = { type: 'image' as const, path: SHOT };
   try {
     await expect(session.send({ type: 'user', content: [image, image] }))
       .rejects.toMatchObject({ diagnostic: 'acp-image-prompt-too-large' });
     expect(agent.prompts).toHaveLength(0);
-    await session.send({ type: 'user', content: [image] });
+    expect(onPromptSent).not.toHaveBeenCalled();
+    await session.send({ type: 'user', content: [image] }, { origin: { kind: 'user' } });
     expect(agent.prompts).toHaveLength(1);
+    expect(onPromptSent).toHaveBeenCalledExactlyOnceWith('user', undefined, undefined);
     const wire = agent.sent.find(request => request.method === 'session/prompt')!;
     const bytes = Buffer.byteLength(JSON.stringify(wire));
     for (const imagePromptByteLimit of [bytes, bytes - 1]) {

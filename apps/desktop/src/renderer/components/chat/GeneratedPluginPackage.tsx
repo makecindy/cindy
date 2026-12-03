@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { installInspectedGhostFromFile } from '@/cindy-brain/installFlow';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent, pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { Button } from '@/components/ui/button';
 import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import {
@@ -87,7 +88,7 @@ export function GeneratedPluginPackage({
       }
       const instanceId = installedGhostStoragePart(matched);
       if (matched.manifest.panel?.position === 'tab') {
-        navigate('/plugins?panel=' + encodeURIComponent(instanceId));
+        navigate('/plugins?panel=' + encodeURIComponent(instanceId), { state: pluginViewNavigationState(instanceId, 'panel') });
       } else if (matched.manifest.panel) {
         if (!focusExistingPluginTab(matched, 'panel')) await openPluginInSidebar(matched, 'panel');
       } else if (matched.manifest.mainView) {
@@ -95,9 +96,12 @@ export function GeneratedPluginPackage({
         const target = resolvePluginOpenTarget(matched);
         if (target === 'sidebar') await openPluginInSidebar(matched);
         else if (target === 'window') openPluginInWindow(matched);
-        else navigate('/apps/' + encodeURIComponent(instanceId));
+        else navigate('/apps/' + encodeURIComponent(instanceId), { state: pluginViewNavigationState(instanceId, 'main-view') });
       } else if (matched.manifest.taskView) {
-        await openPluginTaskTab(sessionId, instanceId);
+        const activation = capturePluginViewIntent(instanceId, 'task-view');
+        await openPluginTaskTab(sessionId, instanceId, {
+          onOpened: () => acceptPluginViewIntent(activation, matched),
+        });
       } else if (
         !insertPromptIntoComposer({ targetSessionId: sessionId, pluginInstanceId: instanceId })
       ) {

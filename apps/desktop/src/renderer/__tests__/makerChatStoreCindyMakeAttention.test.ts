@@ -88,6 +88,31 @@ afterEach(() => {
 });
 
 describe('Make result dots at the real message ingress', () => {
+  // D2: opening a plugin task view counts only after the tab accepts it for the original owner.
+  // The existing routing cases do not cover a failed tab open or completion after an owner switch.
+  it('records the task-view push only after tab acceptance and within the original owner generation', async () => {
+    const recordViewActivation = vi.fn(async () => {});
+    window.electronAPI.ghosts.recordViewActivation = recordViewActivation;
+    const owner = { dataOwnerId: 'make-owner', ownerGeneration: 1 };
+    const usageActivation = { eventId: 'host-generated', instanceId: 'sim', kind: 'task-view',
+      source: 'user', revision: 'rev', owner };
+    const push = { instanceId: 'sim', sessionId, focus: true, usageActivation };
+    const open = vi.mocked(openPluginTaskTab);
+    open.mockRejectedValueOnce(new Error('tab unavailable'));
+    taskView(push, owner);
+    await Promise.resolve();
+    expect(recordViewActivation).not.toHaveBeenCalled();
+
+    taskView(push, owner);
+    const accepted = open.mock.lastCall?.[2]?.onOpened;
+    expect(accepted).toBeTypeOf('function');
+    expect(recordViewActivation).not.toHaveBeenCalled();
+    accepted?.();
+    expect(recordViewActivation).toHaveBeenCalledExactlyOnceWith(usageActivation);
+    setDataOwnerGeneration('other-owner', 2);
+    accepted?.();
+    expect(recordViewActivation).toHaveBeenCalledTimes(1);
+  });
   // 同一主进程广播只允许一个 renderer 落页签；原有消息点测试不覆盖插件开页。
   // 最小失败输入：副任务窗口收到 taskView/preview 广播（unit，无真实窗口）。
   it.each(['primary', 'secondary', 'sidebar'] as const)('routes plugin page broadcasts only in the primary renderer: %s', async (role) => {
