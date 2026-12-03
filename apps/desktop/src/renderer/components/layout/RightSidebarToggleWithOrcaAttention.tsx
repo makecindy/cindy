@@ -1,31 +1,33 @@
 import { useTranslation } from 'react-i18next';
 
+import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   getOrcaWorkersAttentionLabelKey,
   useOrcaWorkersAttentionTone,
 } from '@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon';
-import {
-  RightSidebarToggle,
-  type RightSidebarToggleProps,
-} from './RightSidebarToggle';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { RightSidebarToggle, type RightSidebarToggleProps } from './RightSidebarToggle';
 
 export interface RightSidebarToggleWithOrcaAttentionProps
-  extends Omit<RightSidebarToggleProps, 'attentionTone' | 'attentionLabel'> {
+  extends Omit<RightSidebarToggleProps, 'attentionBadge'> {
   sessionId: string | null;
 }
 
-function SubscribedCollapsedRightSidebarToggle({
-  sessionId,
-  ...props
-}: Omit<RightSidebarToggleWithOrcaAttentionProps, 'sessionId'> & { sessionId: string }) {
+function OrcaAttentionBadge({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
-  const tone = useOrcaWorkersAttentionTone(sessionId, false);
+  const tone = useOrcaWorkersAttentionTone(sessionId, false, {
+    includeUnacknowledgedDone: isSecondaryWindow(),
+  });
+  if (!tone) return null;
   return (
-    <RightSidebarToggle
-      {...props}
-      attentionTone={tone}
-      attentionLabel={tone ? t(getOrcaWorkersAttentionLabelKey(tone)) : undefined}
-    />
+    <span
+      role="img"
+      aria-label={t(getOrcaWorkersAttentionLabelKey(tone))}
+      className="pointer-events-none absolute -right-[3px] -top-[3px] inline-flex rounded-full"
+      style={{ boxShadow: '0 0 0 1.5px var(--surface)' }}
+    >
+      <AttentionDot size={6} tone={tone} />
+    </span>
   );
 }
 
@@ -37,8 +39,10 @@ export function RightSidebarToggleWithOrcaAttention({
   sessionId,
   ...props
 }: RightSidebarToggleWithOrcaAttentionProps) {
-  if (!props.collapsed || props.action === 'close' || !sessionId) {
-    return <RightSidebarToggle {...props} />;
-  }
-  return <SubscribedCollapsedRightSidebarToggle {...props} sessionId={sessionId} />;
+  return (
+    <RightSidebarToggle
+      {...props}
+      attentionBadge={sessionId ? <OrcaAttentionBadge sessionId={sessionId} /> : undefined}
+    />
+  );
 }

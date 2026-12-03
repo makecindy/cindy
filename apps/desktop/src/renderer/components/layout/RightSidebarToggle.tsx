@@ -16,12 +16,11 @@
  */
 
 import { PanelLeft, PanelRight, X } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Tip } from '@/components/ui/tooltip';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
-import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { cn } from '@/lib/utils';
 
 export interface RightSidebarToggleProps {
@@ -32,10 +31,7 @@ export interface RightSidebarToggleProps {
   side?: 'left' | 'right';
   /** toggle 表达展开 / 收起；show 是聊天区的显示入口；close 是侧栏的关闭入口。 */
   action?: 'toggle' | 'show' | 'close';
-  /** 折叠态时显示在展开按钮图标右上角的协同提醒圆点（出错红 > 等待确认蓝 > 完成未读绿）。 */
-  attentionTone?: AttentionKind | null;
-  /** 角标圆点的无障碍标签。 */
-  attentionLabel?: string;
+  attentionBadge?: ReactNode;
 }
 
 export function RightSidebarToggle({
@@ -43,8 +39,7 @@ export function RightSidebarToggle({
   onToggle,
   side = 'right',
   action = 'toggle',
-  attentionTone = null,
-  attentionLabel,
+  attentionBadge,
 }: RightSidebarToggleProps) {
   const { t } = useTranslation();
   const Icon = action === 'close' ? X : side === 'left' ? PanelLeft : PanelRight;
@@ -61,7 +56,6 @@ export function RightSidebarToggle({
   );
 
   const panelToggleShortcut = useAppShortcutDisplay('toggle-right-sidebar');
-  const showAttentionDot = collapsed && action !== 'close' && Boolean(attentionTone);
 
   return (
     <Tip text={label} shortcut={panelToggleShortcut} side="bottom">
@@ -79,16 +73,7 @@ export function RightSidebarToggle({
       >
         <span className="relative inline-flex">
           <Icon size={15} />
-          {showAttentionDot && attentionTone && (
-            <span
-              role={attentionLabel ? 'img' : undefined}
-              aria-label={attentionLabel}
-              className="pointer-events-none absolute -right-[3px] -top-[3px] inline-flex rounded-full"
-              style={{ boxShadow: '0 0 0 1.5px var(--surface)' }}
-            >
-              <AttentionDot size={6} tone={attentionTone} />
-            </span>
-          )}
+          {collapsed && action !== 'close' && attentionBadge}
         </span>
       </button>
     </Tip>

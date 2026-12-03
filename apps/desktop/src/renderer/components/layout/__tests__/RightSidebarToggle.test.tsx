@@ -1,32 +1,41 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const useOrcaWorkersAttentionToneMock = vi.fn();
+const state = vi.hoisted(() => ({ secondary: false, status: 'running', awaiting: false }));
+const useWorkerProjectionMock = vi.fn((sessionId: string) => ({
+  workers: sessionId === 'lead-1'
+    ? [{ workerId: 'worker-1', sessionId: 'worker-session', focused: true, status: state.status }]
+    : [],
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon', () => ({
-  getOrcaWorkersAttentionLabelKey: (tone: 'error' | 'awaiting' | 'done') =>
-    tone === 'error'
-      ? 'orca.rolePill.errorBadgeAria'
-      : tone === 'awaiting'
-        ? 'orca.rolePill.awaitingBadgeAria'
-        : 'orca.rolePill.unread',
-  useOrcaWorkersAttentionTone: (...args: unknown[]) =>
-    useOrcaWorkersAttentionToneMock(...args),
+vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => state.secondary }));
+vi.mock('@/features/cc-agent/hooks/workerProjectionStore', () => ({
+  useWorkerProjection: (sessionId: string) => useWorkerProjectionMock(sessionId),
+}));
+vi.mock('@/features/cc-agent/lib/orcaWorkerTaskAttention', () => ({
+  useOrcaWorkerTaskAttentionKinds: () =>
+    state.awaiting ? new Map([['worker-session', 'awaiting']]) : new Map(),
+  isLocalOrcaWorkerTask: () => true,
+  localOrcaWorkerSessionIds: () => ['worker-session'],
 }));
 
+import { clearWorkerAttention } from '@/features/cc-agent/lib/workerAttentionStore';
 import { RightSidebarToggle } from '../RightSidebarToggle';
 import { RightSidebarToggleWithOrcaAttention } from '../RightSidebarToggleWithOrcaAttention';
 
 describe('RightSidebarToggle', () => {
   beforeEach(() => {
-    useOrcaWorkersAttentionToneMock.mockReset();
-    useOrcaWorkersAttentionToneMock.mockReturnValue(null);
+    state.secondary = false;
+    state.status = 'running';
+    state.awaiting = false;
+    useWorkerProjectionMock.mockClear();
+    clearWorkerAttention('worker-1');
   });
 
   it.each([true, false])(
@@ -61,43 +70,38 @@ describe('RightSidebarToggle', () => {
   });
 
   it('shows attention dot only when collapsed and not a close action', () => {
-    const { container, rerender } = render(
+    const { rerender } = render(
       <RightSidebarToggle
         collapsed
         onToggle={vi.fn()}
-        attentionTone="error"
-        attentionLabel="orca.rolePill.errorBadgeAria"
+        attentionBadge={<span role="img" aria-label="unread" />}
       />,
     );
 
-    const badge = screen.getByRole('img', { name: 'orca.rolePill.errorBadgeAria' });
-    expect(badge).toBeTruthy();
-    expect(container.querySelector('.bg-\\[var\\(--card-status-error\\)\\]')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'unread' })).toBeTruthy();
 
     rerender(
       <RightSidebarToggle
         collapsed={false}
         onToggle={vi.fn()}
-        attentionTone="error"
-        attentionLabel="orca.rolePill.errorBadgeAria"
+        attentionBadge={<span role="img" aria-label="unread" />}
       />,
     );
-    expect(screen.queryByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'unread' })).toBeNull();
 
     rerender(
       <RightSidebarToggle
         action="close"
         collapsed
         onToggle={vi.fn()}
-        attentionTone="error"
-        attentionLabel="orca.rolePill.errorBadgeAria"
+        attentionBadge={<span role="img" aria-label="unread" />}
       />,
     );
-    expect(screen.queryByRole('img', { name: 'orca.rolePill.errorBadgeAria' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'unread' })).toBeNull();
   });
 
   it('subscribes to Orca attention only when collapsed with a sessionId', () => {
-    useOrcaWorkersAttentionToneMock.mockReturnValue('awaiting');
+    state.awaiting = true;
 
     const { container, rerender } = render(
       <RightSidebarToggleWithOrcaAttention
@@ -108,11 +112,11 @@ describe('RightSidebarToggle', () => {
       />,
     );
 
-    expect(useOrcaWorkersAttentionToneMock).toHaveBeenCalledWith('lead-1', false);
+    expect(useWorkerProjectionMock).toHaveBeenCalledWith('lead-1');
     expect(screen.getByRole('img', { name: 'orca.rolePill.awaitingBadgeAria' })).toBeTruthy();
     expect(container.querySelector('.bg-\\[var\\(--card-status-awaiting\\)\\]')).toBeTruthy();
 
-    useOrcaWorkersAttentionToneMock.mockClear();
+    useWorkerProjectionMock.mockClear();
     rerender(
       <RightSidebarToggleWithOrcaAttention
         action="toggle"
@@ -121,10 +125,10 @@ describe('RightSidebarToggle', () => {
         onToggle={vi.fn()}
       />,
     );
-    expect(useOrcaWorkersAttentionToneMock).not.toHaveBeenCalled();
+    expect(useWorkerProjectionMock).not.toHaveBeenCalled();
     expect(screen.queryByRole('img', { name: 'orca.rolePill.awaitingBadgeAria' })).toBeNull();
 
-    useOrcaWorkersAttentionToneMock.mockClear();
+    useWorkerProjectionMock.mockClear();
     rerender(
       <RightSidebarToggleWithOrcaAttention
         action="toggle"
@@ -133,6 +137,44 @@ describe('RightSidebarToggle', () => {
         onToggle={vi.fn()}
       />,
     );
-    expect(useOrcaWorkersAttentionToneMock).not.toHaveBeenCalled();
+    expect(useWorkerProjectionMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps keyboard focus on the same button when the panel opens and closes', () => {
+    const onToggle = vi.fn();
+    const toggle = (collapsed: boolean) => (
+      <RightSidebarToggleWithOrcaAttention collapsed={collapsed} sessionId="lead-1" onToggle={onToggle} />
+    );
+    const { rerender } = render(toggle(true));
+    const button = screen.getByRole('button', { name: 'contentHeader.expandPanel' });
+    act(() => button.focus());
+
+    rerender(toggle(false));
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'contentHeader.collapsePanel' }),
+    );
+    rerender(toggle(true));
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('shows unread completion in a secondary window without a mounted task sidebar', () => {
+    state.secondary = true;
+    const onToggle = vi.fn();
+    const toggle = (collapsed: boolean) => (
+      <RightSidebarToggleWithOrcaAttention collapsed={collapsed} sessionId="lead-1" onToggle={onToggle} />
+    );
+    const { rerender } = render(toggle(true));
+    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
+
+    state.status = 'done';
+    rerender(toggle(true));
+    expect(screen.getByRole('img', { name: 'orca.rolePill.unread' })).toBeTruthy();
+
+    rerender(toggle(false));
+    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
+
+    state.status = 'idle';
+    rerender(toggle(true));
+    expect(screen.queryByRole('img', { name: 'orca.rolePill.unread' })).toBeNull();
   });
 });

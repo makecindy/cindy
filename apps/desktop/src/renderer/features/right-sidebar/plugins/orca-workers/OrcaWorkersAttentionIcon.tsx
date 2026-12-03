@@ -38,6 +38,7 @@ export function getOrcaWorkersAttentionLabelKey(tone: AttentionKind): string {
 export function useOrcaWorkersAttentionTone(
   sessionId: string | null,
   active: boolean,
+  { includeUnacknowledgedDone = false }: { includeUnacknowledgedDone?: boolean } = {},
 ): AttentionKind | null {
   const attention = useWorkerAttentionSnapshot();
   const projection = useWorkerProjection(sessionId ?? '');
@@ -57,7 +58,11 @@ export function useOrcaWorkersAttentionTone(
         ? 'awaiting'
         : undefined;
   const hasDoneAttention = Boolean(
-    sessionId && projection.workers.some((worker) => attention.has(worker.workerId)),
+    sessionId &&
+      projection.workers.some(
+        (worker) =>
+          attention.has(worker.workerId) || (includeUnacknowledgedDone && worker.status === 'done'),
+      ),
   );
   return resolveOrcaWorkersTabTone({ urgentKind, hasDoneAttention, active });
 }
