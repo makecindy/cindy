@@ -78,7 +78,7 @@ describe('buildHookPromptNote', () => {
     expect(feishu).toContain('作为 飞书 / Lark 附件发回');
     expect(feishu).toContain('[飞书回复格式]');
     expect(feishu).toContain('回复会自动发回当前飞书 / Lark 对话');
-    expect(feishu).toContain('不要用 cindy_feishu_bot 发送普通消息或文件');
+    expect(feishu).toContain('不要用 cindy_feishu_bot 发送普通消息或文件(那是用户另行配置的个人机器人),除非用户明确要求通过它发送。');
     expect(feishu).toContain('用户明确要求卡片或表单时,可用其中的 task_card,卡片会发到当前对话');
     expect(feishu).not.toContain('本会话来自 Slack');
     expect(feishu).not.toContain('除非用户明确要求发到飞书');
