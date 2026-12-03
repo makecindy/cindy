@@ -859,7 +859,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const { t, i18n } = useTranslation();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const savedDraft = useNewMakerDraft();
-  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel] = useAlternateDraftModel(
+  const [alternateModel, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup] = useAlternateDraftModel(
     NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId,
   );
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
@@ -1486,88 +1486,141 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     draftPermissionPreference,
   ]);
   const pluginEnginesProps = useMemo(
-    () => (
-      (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length)) ||
-      controlledPluginEnginesAllowed
-    )
-      ? {
-          engines: pluginEngineChoices,
-          active: activePluginEngine
-            ? {
-                providerId: activePluginEngine.engine.providerId,
-                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
-                modelId: activePluginEngine.modelId,
-                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
-              }
-            : null,
-          readCatalogue: readPluginEngineCatalogues,
-          // 换引擎或换模型都沿用新建任务统一的权限选择（跨内置 Harness 与插件引擎共享），
-          // 以及上一次为插件引擎选过的思考深度；新引擎不支持该权限档时由 resolveActivePluginEngine 安全回落。
-          onSelect: (selection: PluginEngineSelection) => {
-            if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
-              const currentDraft = getDraft();
-              if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
-                if (currentDraft.agentDeviceId) {
-                  setDlSel(null);
-                  dlSeedKeyRef.current = null;
-                  dlSeedCapabilitiesRef.current = null;
-                  dlRuntimeTouchedRef.current = false;
-                  dlExplicitChoiceRef.current = false;
-                }
-                patchDraft({
-                  ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-                  ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
-                });
-              }
-              setRemoteDraftPluginEngine((prev) => {
-                const previous = prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null;
-                const effort = selection.effort ?? previous?.effort;
-                const carriedPermission = remoteDraftPermissionForDevice ?? remoteDraftPermissionRef.current ?? previous?.permissionMode;
-                return {
-                  deviceId: effectiveDeviceLinkDeviceId,
-                  selection: {
-                    providerId: selection.providerId,
-                    // 被控电脑名单里的另一台电脑或分享：Agent 在那里运行，任务仍建在被控电脑。
-                    ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
-                    modelId: selection.modelId,
-                    ...(isPluginEnginePermissionModeId(carriedPermission) ? { permissionMode: carriedPermission } : {}),
-                    ...(effort ? { effort } : {}),
-                  },
-                };
-              });
-              return;
-            }
-            setAlternateModel(null);
-            forgetRemoteAlternateDraftModel();
-            const currentDraft = getDraft();
-            const leavesAgentDevice = !!currentDraft.agentDeviceId;
-            if (leavesAgentDevice) {
-              // 草稿的「Agent 在另一台电脑」只描述内置模型的目录选择：选中插件引擎就与模型面板里「回到本机」
-              // 同一套清理，丢掉那台电脑的目录选择。引擎自己在哪台电脑由 pluginEngine.deviceId 记着。
+    () => {
+      if (!(
+        (pluginEnginesAllowed && (pluginEngineList.length || pluginEngineDevices.length)) ||
+        controlledPluginEnginesAllowed
+      )) {
+        return undefined;
+      }
+      const selectPluginEngine = (selection: PluginEngineSelection) => {
+        if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
+          const currentDraft = getDraft();
+          if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
+            if (currentDraft.agentDeviceId) {
               setDlSel(null);
               dlSeedKeyRef.current = null;
               dlSeedCapabilitiesRef.current = null;
               dlRuntimeTouchedRef.current = false;
               dlExplicitChoiceRef.current = false;
             }
-            const previous = currentDraft.pluginEngine;
-            const effort = selection.effort ?? previous?.effort;
-            const carriedPermission = getDraftPermissionPreference(currentDraft);
+            // 远控插件选择只保存在按设备区分的 remoteDraftPluginEngine，不污染本机持久草稿的 sourcePinned；
+            // 远控期间的钉选态由 !!dlPluginEngine 实时推导（见 sourceRoutesImplicit / modelGroupsProps.memberPinned）。
             patchDraft({
-              pluginEngine: {
+              ...(currentDraft.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
+              ...(currentDraft.modelGroup ? { modelGroup: null } : {}),
+            });
+          }
+          setRemoteDraftPluginEngine((prev) => {
+            const previous = prev?.deviceId === effectiveDeviceLinkDeviceId ? prev.selection : null;
+            const effort = selection.effort ?? previous?.effort;
+            const carriedPermission = remoteDraftPermissionForDevice ?? remoteDraftPermissionRef.current ?? previous?.permissionMode;
+            return {
+              deviceId: effectiveDeviceLinkDeviceId,
+              selection: {
                 providerId: selection.providerId,
+                // 被控电脑名单里的另一台电脑或分享：Agent 在那里运行，任务仍建在被控电脑。
                 ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
                 modelId: selection.modelId,
                 ...(isPluginEnginePermissionModeId(carriedPermission) ? { permissionMode: carriedPermission } : {}),
                 ...(effort ? { effort } : {}),
               },
-              pluginModel: null,
-              modelGroup: null,
-              ...(leavesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
-            });
-          },
+            };
+          });
+          return;
         }
-      : undefined,
+        setAlternateModel(null);
+        forgetRemoteAlternateDraftModel();
+        const currentDraft = getDraft();
+        const leavesAgentDevice = !!currentDraft.agentDeviceId;
+        if (leavesAgentDevice) {
+          // 草稿的「Agent 在另一台电脑」只描述内置模型的目录选择：选中插件引擎就与模型面板里「回到本机」
+          // 同一套清理，丢掉那台电脑的目录选择。引擎自己在哪台电脑由 pluginEngine.deviceId 记着。
+          setDlSel(null);
+          dlSeedKeyRef.current = null;
+          dlSeedCapabilitiesRef.current = null;
+          dlRuntimeTouchedRef.current = false;
+          dlExplicitChoiceRef.current = false;
+        }
+        const previous = currentDraft.pluginEngine;
+        const effort = selection.effort ?? previous?.effort;
+        const carriedPermission = getDraftPermissionPreference(currentDraft);
+        // 手动在具体插件引擎那一格选模型 = 取消模型组并记下「只用这一家」，避免发送时被隐式拉回合并路由
+        // (选的是合并后的插件引擎路由行时，面板随后经 modelGroupsProps.onAttach 补记路由并清掉 sourcePinned)。
+        patchDraft({
+          pluginEngine: {
+            providerId: selection.providerId,
+            ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+            modelId: selection.modelId,
+            ...(isPluginEnginePermissionModeId(carriedPermission) ? { permissionMode: carriedPermission } : {}),
+            ...(effort ? { effort } : {}),
+          },
+          pluginModel: null,
+          modelGroup: null,
+          sourcePinned: true,
+          ...(leavesAgentDevice ? { agentDeviceId: null, agentDeviceName: null } : {}),
+        });
+      };
+      // 仅调整当前插件引擎模型的推理强度(如收起态胶囊右侧快捷按钮)：保留既有 modelGroup 与 sourcePinned，
+      // 避免把已选的合并插件引擎路由误清并钉死在代表成员上；若调的是其他引擎/模型行则按正常选择处理。
+      const selectPluginEngineEffort = (selection: PluginEngineSelection) => {
+        if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
+          const sameControlled =
+            dlPluginEngine?.providerId === selection.providerId
+            && (dlPluginEngine.deviceId ?? null) === (selection.deviceId ?? null)
+            && dlPluginEngine.modelId === selection.modelId;
+          if (!sameControlled) {
+            selectPluginEngine(selection);
+            return;
+          }
+          setRemoteDraftPluginEngine((prev) => {
+            if (!prev || prev.deviceId !== effectiveDeviceLinkDeviceId) return prev;
+            const effort = selection.effort ?? prev.selection.effort;
+            return {
+              deviceId: effectiveDeviceLinkDeviceId,
+              selection: {
+                ...prev.selection,
+                ...(effort ? { effort } : {}),
+              },
+            };
+          });
+          return;
+        }
+        const currentDraft = getDraft();
+        const previous = currentDraft.pluginEngine;
+        const sameLocal =
+          previous?.providerId === selection.providerId
+          && (previous.deviceId ?? null) === (selection.deviceId ?? null)
+          && previous.modelId === selection.modelId;
+        if (!sameLocal) {
+          selectPluginEngine(selection);
+          return;
+        }
+        const effort = selection.effort ?? previous.effort;
+        patchDraft({
+          pluginEngine: {
+            ...previous,
+            ...(effort ? { effort } : {}),
+          },
+        });
+      };
+      return {
+        engines: pluginEngineChoices,
+        active: activePluginEngine
+          ? {
+              providerId: activePluginEngine.engine.providerId,
+              ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
+              modelId: activePluginEngine.modelId,
+              ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+            }
+          : null,
+        readCatalogue: readPluginEngineCatalogues,
+        // 换引擎或换模型都沿用新建任务统一的权限选择（跨内置 Harness 与插件引擎共享），
+        // 以及上一次为插件引擎选过的思考深度；新引擎不支持该权限档时由 resolveActivePluginEngine 安全回落。
+        onSelect: selectPluginEngine,
+        onSelectEffort: selectPluginEngineEffort,
+      };
+    },
     [
       pluginEnginesAllowed,
       controlledPluginEnginesAllowed,
@@ -1576,6 +1629,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEngineDevices,
       pluginEngineChoices,
       activePluginEngine,
+      dlPluginEngine,
       readPluginEngineCatalogues,
       remoteDraftPermissionForDevice,
       setAlternateModel,
@@ -2997,16 +3051,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const implicitDraftSourceRoute = useMemo(
     () =>
       !activeModelGroup && sourceRoutesImplicit
-        ? implicitSourceRouteSelection(modelGroupsConfig, {
-            providerId: chatInitialProviderId,
-            model: draftInitialModel,
-            agentDeviceId: effectiveAgentDeviceId,
-          })
+        ? implicitSourceRouteSelection(modelGroupsConfig, activePluginEngine
+            ? {
+                providerId: activePluginEngine.engine.providerId,
+                model: activePluginEngine.modelId,
+                agentDeviceId: activePluginEngine.engine.deviceId,
+              }
+            : {
+                providerId: chatInitialProviderId,
+                model: draftInitialModel,
+                agentDeviceId: effectiveAgentDeviceId,
+              })
         : null,
     [
       activeModelGroup,
       sourceRoutesImplicit,
       modelGroupsConfig,
+      activePluginEngine,
       chatInitialProviderId,
       draftInitialModel,
       effectiveAgentDeviceId,
@@ -3039,11 +3100,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             patchDraft({ modelGroup: selection, sourcePinned: false, pluginModel: null, pluginEngine: null });
           },
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
+          // 若刚刚落进临时替代模型分支(localModelIssue)，挂接到该临时替代模型本身，避免被 applyAlternateDraftModel 吞掉。
           ...(effectiveRemoteHostId ? {} : {
-            onAttach: (selection: ModelGroupSelection) => patchDraft({ modelGroup: selection, sourcePinned: false }),
+            onAttach: (selection: ModelGroupSelection) => {
+              const currentDraft = getDraft();
+              if (
+                !currentDraft.deviceLinkDeviceId
+                && !currentDraft.remoteHostId
+                && !currentDraft.agentDeviceId
+                && attachAlternateModelGroup(selection)
+              ) {
+                return;
+              }
+              patchDraft({ modelGroup: selection, sourcePinned: false });
+            },
           }),
-          // 这份草稿是在某一家自己那一格里选的：面板不再把它算进合并后的供应商。
-          memberPinned: draft.sourcePinned,
+          // 这份草稿是在某一家自己那一格里选的（或被控电脑当前选了具体插件引擎）：面板不再把它算进合并后的供应商。
+          memberPinned: draft.sourcePinned || !!dlPluginEngine,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
           ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
@@ -3055,7 +3128,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned, dlPluginEngine],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -5356,7 +5429,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   remoteHostId: targetDraft.remoteHostId,
                   agentDeviceId: targetDraft.agentDeviceId,
                   agentDeviceName: targetDraft.agentDeviceName,
-                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend } : {}),
+                  ...(!remoteDeviceId ? { pluginEngine: engineSelectionAtSend, sourcePinned: targetDraft.sourcePinned } : {}),
                   extraDirs: targetDraft.extraDirs,
                   writableDirs: targetDraft.writableDirs,
                   vendor: targetDraft.vendor,
