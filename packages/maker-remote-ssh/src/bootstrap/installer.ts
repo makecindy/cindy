@@ -21,6 +21,7 @@ import codexLatest from '../../../../tools/codex-package/latest.json';
 import piLatest from '../../../../tools/pi/latest.json';
 import {
   BOOTSTRAP_SH,
+  SELECT_DOWNLOADER_SH,
   BUNDLED_NODE_VERSION,
   NODE_DIST_BASE_URL_DEFAULT,
   PROBE_BUNDLED_NODE_SH,
@@ -138,14 +139,13 @@ case "$OS_TAG-$ARCH_TAG" in
 esac
 URL="https://github.com/earendil-works/pi/releases/download/v${'$'}{PI_VERSION}/pi-${'$'}{OS_TAG}-${'$'}{ARCH_TAG}.tar.gz"
 printf 'INSTALL_START pi\n'
+${SELECT_DOWNLOADER_SH}
 TMP="$INSTALL_DIR/pi-dl-$$"
 rm -rf "$TMP"; mkdir -p "$TMP"
-if command -v curl >/dev/null 2>&1; then
+if [ "$DL" = curl ]; then
   curl -fsSL -o "$TMP/pi.tgz" "$URL" || { printf 'ERROR download failed\n'; rm -rf "$TMP"; exit 7; }
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -O "$TMP/pi.tgz" "$URL" || { printf 'ERROR download failed\n'; rm -rf "$TMP"; exit 7; }
 else
-  printf 'ERROR neither curl nor wget found\n'; rm -rf "$TMP"; exit 7
+  wget -q -O "$TMP/pi.tgz" "$URL" || { printf 'ERROR download failed\n'; rm -rf "$TMP"; exit 7; }
 fi
 # SHA256 校验(shasum=macOS / sha256sum=Linux coreutils)
 if command -v shasum >/dev/null 2>&1; then
