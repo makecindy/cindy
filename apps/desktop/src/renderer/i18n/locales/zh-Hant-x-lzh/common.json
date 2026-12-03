@@ -2195,6 +2195,18 @@
         "trust": "信新金鑰並重連",
         "updateFailed": "無法更新主機信任之錄。連線資訊或已存金鑰或已變，抑或記錄卷不可寫。請重連以更新指紋，並查卷之權柄"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 驗身未成：所設之身{{identitySet}}皆未載於 ssh-agent，故無鑰可呈。請以 `ssh-add` 載之，或以已載之身重添此主機。",
+        "agentSignFailed": "{{target}} 驗身未成：ssh-agent 不能以所設之身{{identitySet}}署名（代理已鎖、硬體鑰之確認見拒，或署名程式有誤）。請解代理之鎖，或重確其鑰，然後再試。",
+        "agentSignedNotAccepted": "{{target}} 驗身未成：遠端願納所設諸身{{identitySet}}中之一鑰，ssh-agent 亦已以之署名，然驗身終未竟。伺服器或需他法驗身，或已拒其署名；請查伺服器之 sshd 日誌。",
+        "agentPinned": "以所設諸身{{identitySet}}連 {{target}}，驗身未成。請確此身之公鑰已置於遠端，或以正身重添此主機；若相應私鑰不在 ssh-agent，請以 `ssh-add` 載之。",
+        "agentUnpinned": "ssh-agent 中無遠端所納之鑰。請於終端執行 `{{command}}` 以置公鑰，或改以「私鑰卷」驗身重添此主機。",
+        "keyRejected": "所設私鑰卷{{identitySet}}為遠端所拒。請確其為 {{target}} 之鑰，或以相配之公鑰執行 `{{command}}`。",
+        "generic": "以 {{target}} 連線，驗身未成。"
+      },
       "fromMyDevice": "出自吾之裝置",
       "fromMyDeviceKeyPinned": "出自吾之裝置 · 主機指紋已核",
       "deviceUnavailable": "暫不可用"

@@ -2225,6 +2225,18 @@
         "trust": "Neuem Schlüssel vertrauen und erneut verbinden",
         "updateFailed": "Das Host-Vertrauen konnte nicht aktualisiert werden. Die Verbindungsdaten oder der gespeicherte Schlüssel könnten sich geändert haben, oder die Vertrauensdatei konnte nicht geschrieben werden. Verbinde dich erneut, um die Fingerabdrücke zu aktualisieren, und prüfe die Dateiberechtigungen."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Authentifizierung für {{target}} fehlgeschlagen: Keine der konfigurierten Identitäten{{identitySet}} ist derzeit in ssh-agent geladen, daher wurde kein Schlüssel angeboten. Lade sie mit `ssh-add` oder füge diesen Host mit der geladenen Identität erneut hinzu.",
+        "agentSignFailed": "Authentifizierung für {{target}} fehlgeschlagen: ssh-agent konnte mit der konfigurierten Identität{{identitySet}} nicht signieren (Agent gesperrt, Bestätigung am Hardwareschlüssel abgelehnt oder Fehler beim Signieren). Entsperre den Agenten oder bestätige den Schlüssel erneut und versuche es noch einmal.",
+        "agentSignedNotAccepted": "Authentifizierung für {{target}} fehlgeschlagen: Der Remote-Host war bereit, einen Schlüssel aus der konfigurierten Identitätsmenge{{identitySet}} zu akzeptieren, und ssh-agent hat damit signiert, aber die Authentifizierung wurde trotzdem nicht abgeschlossen. Der Server verlangt möglicherweise eine zusätzliche Authentifizierungsmethode oder hat die Signatur abgelehnt; prüfe das sshd-Protokoll des Servers.",
+        "agentPinned": "Authentifizierung für {{target}} mit der konfigurierten Identitätsmenge{{identitySet}} fehlgeschlagen. Prüfe, ob der öffentliche Schlüssel dieser Identität auf dem Remote-Host installiert ist, füge diesen Host mit der richtigen Identität erneut hinzu oder lade den passenden Schlüssel mit `ssh-add`, falls er nicht im Agenten ist.",
+        "agentUnpinned": "ssh-agent hat keinen Schlüssel, den der Remote-Host akzeptiert. Führe `{{command}}` im Terminal aus, um deinen öffentlichen Schlüssel zu installieren, oder füge diesen Host mit der Authentifizierung „Identitätsdatei“ erneut hinzu.",
+        "keyRejected": "Die konfigurierte Identitätsdatei{{identitySet}} wurde vom Remote-Host abgelehnt. Prüfe, ob es der richtige Schlüssel für {{target}} ist, oder führe `{{command}}` mit dem passenden öffentlichen Schlüssel aus.",
+        "generic": "Authentifizierung beim Verbinden als {{target}} fehlgeschlagen."
+      },
       "fromMyDevice": "Von meinen Geräten",
       "fromMyDeviceKeyPinned": "Von meinen Geräten · Fingerabdruck des Hosts überprüft",
       "deviceUnavailable": "Nicht verfügbar"

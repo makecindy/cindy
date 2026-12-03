@@ -2263,6 +2263,18 @@
         "trust": "Approuver la nouvelle clé et se reconnecter",
         "updateFailed": "Impossible de mettre à jour la confiance de l'hôte. Les détails de connexion ou la clé enregistrée ont peut-être changé, ou le fichier de confiance n'a pas pu être écrit. Reconnectez-vous pour actualiser les empreintes et vérifiez les autorisations du fichier."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile : {{identities}})",
+        "cause": "ssh : {{cause}}",
+        "agentNotLoaded": "Échec de l’authentification pour {{target}} : aucune des identités configurées{{identitySet}} n’est chargée dans ssh-agent, aucune clé n’a donc été proposée. Chargez-la avec `ssh-add`, ou ajoutez à nouveau cet hôte avec l’identité chargée.",
+        "agentSignFailed": "Échec de l’authentification pour {{target}} : ssh-agent n’a pas pu signer avec l’identité configurée{{identitySet}} (agent verrouillé, confirmation de la clé matérielle refusée ou erreur du signataire). Déverrouillez l’agent ou confirmez à nouveau la clé, puis réessayez.",
+        "agentSignedNotAccepted": "Échec de l’authentification pour {{target}} : l’hôte distant était prêt à accepter une clé de l’ensemble d’identités configuré{{identitySet}} et ssh-agent a signé avec elle, mais l’authentification n’a pas abouti. Le serveur exige peut-être une méthode d’authentification supplémentaire ou a refusé la signature ; consultez le journal sshd du serveur.",
+        "agentPinned": "Échec de l’authentification pour {{target}} avec l’ensemble d’identités configuré{{identitySet}}. Vérifiez que la clé publique de cette identité est installée sur l’hôte distant, ajoutez à nouveau cet hôte avec la bonne identité, ou chargez la clé correspondante avec `ssh-add` si elle n’est pas dans l’agent.",
+        "agentUnpinned": "ssh-agent ne contient aucune clé acceptée par l’hôte distant. Exécutez `{{command}}` dans le terminal pour installer votre clé publique, ou ajoutez à nouveau cet hôte avec l’authentification « Fichier d'identité ».",
+        "keyRejected": "Le fichier d’identité configuré{{identitySet}} a été refusé par l’hôte distant. Vérifiez qu’il s’agit de la bonne clé pour {{target}}, ou exécutez `{{command}}` avec la clé publique correspondante.",
+        "generic": "Échec de l’authentification lors de la connexion en tant que {{target}}."
+      },
       "fromMyDevice": "De mes appareils",
       "fromMyDeviceKeyPinned": "De mes appareils · Empreinte de l'hôte vérifiée",
       "deviceUnavailable": "Indisponible"
