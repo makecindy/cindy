@@ -4634,3 +4634,26 @@ describe('claude turn model mismatch detection', () => {
     });
   });
 });
+
+describe('fallback gitSnapshotCoordinator.onTurnStart rejection handling', () => {
+  it('catches rejection from fallback onTurnStart without unhandledRejection', async () => {
+    const h = harness();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      effects.fn('git-start').mockRejectedValueOnce(new Error('Snapshot cancelled'));
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      await microtasks();
+      expect(effects.fn('git-start')).toHaveBeenCalledWith('task');
+      expect(h.deps.log.debug).toHaveBeenCalledWith(
+        'fallback git snapshot turn-start failed or cancelled',
+        expect.objectContaining({ sessionId: 'task', error: 'Snapshot cancelled' }),
+      );
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await h.dispose();
+    }
+  });
+});

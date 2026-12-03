@@ -25045,6 +25045,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           withRehydrateCloseSuppressed,
           cleanupPendingInteractions: (sid) =>
             cleanupPendingInteractionsForSession(sid, 'session_closed'),
+          isBusyForIdleClose: (sid) =>
+            isSessionInTurn(sid)
+            || Boolean(maker.getSession(sid)?.isTurnRunning())
+            || (maker.getSession(sid)?.listBackgroundTasks().length ?? 0) > 0
+            || isSessionTurnPendingCompletion(sid)
+            || Boolean(getClaudeSessionBackgroundActivity(sid))
+            || hasPendingAgentInteractionForSession(sid)
+            || inputCoordinator.hasPendingQueuedWork(sid)
+            || inputCoordinator.hasQueuedItemWhere(sid, () => true, { includeRecovery: true }),
         },
         sessionId,
         opts,

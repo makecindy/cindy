@@ -266,10 +266,12 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         }
       }
 
-      // 关子进程:排在乐观更新之后 —— 它只是 fire-and-forget 地通知 main 收掉 SDK
-      // query,不影响列表,没有理由挤在用户等着看到行消失的那一段前面。
-      if (rowTarget) makerChatStore.closeSessionQuery(sessionId, deviceId ?? null);
-      else makerChatStore.closeSessionQuery(sessionId);
+      // 删除允许立即收掉子进程；归档必须等后端在路由锁内校验非运行并落库成功后，
+      // 再以 onlyIfIdle 方式关闭空闲子进程，避免与入站消息竞态把刚启动的新轮次强杀。
+      if (action === 'delete') {
+        if (rowTarget) makerChatStore.closeSessionQuery(sessionId, deviceId ?? null);
+        else makerChatStore.closeSessionQuery(sessionId);
+      }
 
       const statusWriteStartedAt = performance.now();
       let statusWriteFinishedAt = statusWriteStartedAt;
@@ -307,6 +309,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         return;
       }
       const statusConvergedAt = performance.now();
+
+      if (action === 'archive') {
+        if (rowTarget) makerChatStore.closeSessionQuery(sessionId, deviceId ?? null, { onlyIfIdle: true });
+        else makerChatStore.closeSessionQuery(sessionId, undefined, { onlyIfIdle: true });
+      }
 
       if (action === 'delete') {
         if (statusWriteTarget.kind === 'device-link') {

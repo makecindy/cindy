@@ -20304,12 +20304,18 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string, origin?: string | null): void {
+function closeSessionQuery(
+  sessionId: string,
+  origin?: string | null,
+  opts?: { onlyIfIdle?: boolean },
+): void {
   if (!sessionId) return;
   const maker = origin === undefined ? makerApiFor(sessionId)
     : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
-  maker.closeSession(sessionId)
-    .catch((err) => log.warn('maker.closeSession failed:', err));
+  const pending = opts?.onlyIfIdle
+    ? maker.closeSession(sessionId, { onlyIfIdle: true })
+    : maker.closeSession(sessionId);
+  pending.catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
 /**
