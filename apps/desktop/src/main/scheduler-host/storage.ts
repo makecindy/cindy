@@ -563,10 +563,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'preserve-claim' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
-    // All ordinary scheduling writes advance scheduleRevision so stale claims and prior replan
-    // receipts lose ownership, including pause/resume or same-cron reschedules. Metadata edits
-    // and mid-run claim-preserving writes (`preserve-claim` while active, !manual, nextFireAt IS NULL)
-    // keep the active automatic claim's scheduleRevision intact while full CAS still guards every field.
+    // All ordinary scheduling writes advance scheduleRevision and clear claimedRevision so
+    // stale claims and prior replan receipts lose ownership, including pause/resume or same-cron
+    // reschedules. Metadata edits and mid-run claim-preserving writes (`preserve-claim` while
+    // status='active', manual=0, next_fire_at IS NULL, AND claimed_revision = schedule_revision)
+    // keep both scheduleRevision and claimedRevision intact while full CAS still guards every field.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
     const preservesClaim =
@@ -575,11 +576,19 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       && patch.nextFireAt === undefined;
     const setObj = {
       ...schedulePatchToRow(patch),
-      ...(changesScheduling && mode !== 'replan' ? {
-        scheduleRevision: preservesClaim
-          ? sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL THEN ${schedules.scheduleRevision} ELSE ${schedules.scheduleRevision} + 1 END`
-          : sql`${schedules.scheduleRevision} + 1`,
-      } : {}),
+      ...(changesScheduling ? (
+        mode === 'replan'
+          ? { claimedRevision: null }
+          : preservesClaim
+            ? {
+                scheduleRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.scheduleRevision} ELSE ${schedules.scheduleRevision} + 1 END`,
+                claimedRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.claimedRevision} ELSE NULL END`,
+              }
+            : {
+                scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+                claimedRevision: null,
+              }
+      ) : {}),
       // Completion time is a watermark, including ordinary writes after a
       // recovery loses CAS. Compare in the write, never in a prior SELECT.
       ...(patch.lastFinishedAt !== undefined ? {
@@ -593,6 +602,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       mode === 'replan' ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
+        sql`${schedules.claimedRevision} IS ${expected.claimedRevision ?? null}`,
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,
         sql`${schedules.nextFireAt} IS ${expected.nextFireAt ?? null}`,
         eq(schedules.status, expected.status),
@@ -660,7 +670,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const db = this.getDb();
     const [claimed] = await db
       .update(schedules)
-      .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
+      .set({
+        nextFireAt: null,
+        scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+        claimedRevision: sql`${schedules.scheduleRevision} + 1`,
+      })
       .where(
         and(
           eq(schedules.id, id),

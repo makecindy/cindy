@@ -429,6 +429,8 @@ export interface Schedule {
   lastFiredAt?: number;
   /** Persistent generation of the schedule used to distinguish replan receipts across instances. */
   scheduleRevision?: number;
+  /** Persistent claim ownership marker; equals `scheduleRevision` iff an automatic claim holds this row. */
+  claimedRevision?: number;
   /** 上一次终态完成（success/failed/aborted）的时间戳。从未跑完过 = undefined。 */
   lastFinishedAt?: number;
   nextFireAt?: number;

@@ -932,6 +932,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     scheduleRevision: row.scheduleRevision,
+    claimedRevision: row.claimedRevision ?? undefined,
     lastFiredAt: row.lastFiredAt ?? undefined,
     lastFinishedAt: row.lastFinishedAt ?? undefined,
     nextFireAt: row.nextFireAt ?? undefined,

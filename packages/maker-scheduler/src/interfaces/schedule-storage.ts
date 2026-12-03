@@ -12,11 +12,13 @@ export interface ScheduleStorage {
   /** Numeric lastFinishedAt writes atomically retain the greater completion time.
    * With expected, atomically match the snapshot's timing and scheduling
    * fields (lastFiredAt, nextFireAt, status, recurring, manual, cronExpr,
-   * timezone, intervalMs, expireAt); return null on mismatch without applying the patch.
-   * With mode === 'preserve-claim', persistent stores keep scheduleRevision unchanged
-   * while an active automatic claim is still in flight (status='active', manual=false,
-   * nextFireAt=undefined) so mid-run metadata/deadline/recurring edits do not revoke
-   * that claim's completion ownership. */
+   * timezone, intervalMs, expireAt, plus scheduleRevision / claimedRevision);
+   * return null on mismatch without applying the patch.
+   * With mode === 'preserve-claim', persistent stores keep scheduleRevision and
+   * claimedRevision unchanged while an active automatic claim holds the row
+   * (status='active', manual=false, nextFireAt=undefined, claimedRevision=scheduleRevision)
+   * so mid-run metadata/deadline/recurring edits or concurrent manual runNow do not
+   * revoke that claim's completion ownership. */
   update(
     id: string,
     patch: Partial<Schedule>,

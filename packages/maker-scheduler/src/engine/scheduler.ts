@@ -689,20 +689,46 @@ function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): 
 }
 
 /**
- * An automatic `claimDueFire` atomically clears `nextFireAt` and advances `scheduleRevision`
- * on the persisted schedule row. That claim owns the schedule's next firing slot (and one-shot
- * consumption) iff the row remains active, automatic (`!manual`), with `nextFireAt === undefined`,
- * and with the exact same `scheduleRevision`:
+ * Single persisted source of truth for whether an active automatic claim currently holds
+ * this schedule row (from atomic `claimDueFire` until settlement/defer/explicit revocation).
+ * Manual `runNow` never sets `claimedRevision`; any non-claim scheduling write clears it
+ * and advances `scheduleRevision`, so even unknown/older writers incrementing `scheduleRevision`
+ * self-invalidate the claim (`claimedRevision !== scheduleRevision`).
+ */
+function hasPersistedActiveAutomaticClaim(row: Schedule): boolean {
+  return (
+    row.status === 'active' &&
+    !row.manual &&
+    row.nextFireAt === undefined &&
+    row.claimedRevision !== undefined &&
+    row.claimedRevision === row.scheduleRevision
+  );
+}
+
+/**
+ * An automatic `claimDueFire` atomically clears `nextFireAt`, advances `scheduleRevision`,
+ * and sets `claimedRevision = scheduleRevision` on the persisted row. That claim owns the
+ * schedule's next firing slot (and one-shot consumption) iff the row remains active,
+ * automatic (`!manual`), with `nextFireAt === undefined`, and with the exact same
+ * `claimedRevision === scheduleRevision`:
  * - Any write that takes over scheduling (recomputing `nextFireAt` even with the same `cronExpr`,
- *   `pause`, `resume`, `manual`, or a subsequent `claimDueFire`) advances `scheduleRevision`, so a
- *   stale claim loses write ownership permanently even across same-cron reschedule + reclaim (ABA).
- * - Mid-run edits that intentionally leave `nextFireAt === undefined` (`expireAt` while in-flight,
+ *   `pause`, `resume`, `manual`, or a subsequent `claimDueFire`) advances `scheduleRevision`
+ *   (and clears/replaces `claimedRevision`), so a stale claim loses write ownership permanently
+ *   even across same-cron reschedule + reclaim (ABA).
+ * - Mid-run edits that intentionally preserve the active automatic claim (`expireAt` while claimed,
  *   `recurring`-only toggle, metadata edits, or concurrent `runNow` `{ lastFiredAt }`) use
- *   `mode: 'preserve-claim'` so SQLite preserves `scheduleRevision` while the claim holds the row.
+ *   `mode: 'preserve-claim'` so SQLite preserves both `scheduleRevision` and `claimedRevision`.
  */
 function automaticClaimStillOwnsSchedule(claimed: Schedule, current: Schedule): boolean {
   if (current.status !== 'active' || current.manual || current.nextFireAt !== undefined) {
     return false;
+  }
+  if (claimed.claimedRevision !== undefined || current.claimedRevision !== undefined) {
+    return (
+      claimed.claimedRevision !== undefined &&
+      current.claimedRevision === claimed.claimedRevision &&
+      current.scheduleRevision === claimed.scheduleRevision
+    );
   }
   if (claimed.scheduleRevision !== undefined && current.scheduleRevision !== undefined) {
     return current.scheduleRevision === claimed.scheduleRevision;
@@ -3260,6 +3286,7 @@ export class Scheduler extends EventEmitter {
     //   - manual:false 且 触发字段没动 → nextFireAt 保留（避免 update 副作用）
     // intervalMs 按「key 是否在场」判定而不是「值是否 undefined」：显式清空
     // （key 在、值 undefined）同样是触发字段变化，必须重算回 cron 槽位。
+    const tracksClaimedRevision = existing.scheduleRevision !== undefined;
     const explicitRecompute =
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
@@ -3272,8 +3299,9 @@ export class Scheduler extends EventEmitter {
       existing.status === 'active' &&
       !existing.manual &&
       existing.nextFireAt === undefined &&
-      (this.hasInflightAutomaticAttempt(id) ||
-        (typeof this.storage.hasRunningRuns === 'function' && await this.storage.hasRunningRuns(id)));
+      (tracksClaimedRevision
+        ? hasPersistedActiveAutomaticClaim(existing)
+        : this.hasInflightAutomaticAttempt(id));
     const needsRecompute =
       explicitRecompute ||
       (expiryChanged && existing.nextFireAt === undefined && !hasActiveAutomaticClaim);
@@ -3331,6 +3359,7 @@ export class Scheduler extends EventEmitter {
       existing.status === 'active' &&
       !existing.manual &&
       existing.nextFireAt === undefined &&
+      (!tracksClaimedRevision || hasPersistedActiveAutomaticClaim(existing)) &&
       !needsRecompute &&
       !pauseOnUpdate &&
       updates.status === undefined &&

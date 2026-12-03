@@ -10079,6 +10079,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         if (!ex) return null;
         if (expected) {
           if ((ex.scheduleRevision ?? 0) !== (expected.scheduleRevision ?? 0)) return null;
+          if ((ex.claimedRevision ?? undefined) !== (expected.claimedRevision ?? undefined)) return null;
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
         }
         const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
@@ -10088,12 +10089,18 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
           patch.nextFireAt === undefined &&
           ex.status === 'active' &&
           !ex.manual &&
-          ex.nextFireAt === undefined;
+          ex.nextFireAt === undefined &&
+          ex.claimedRevision !== undefined &&
+          ex.claimedRevision === ex.scheduleRevision;
         const merged: Schedule = {
           ...ex,
           ...patch,
-          ...(changesScheduling && mode !== 'replan' && !preservesClaim
-            ? { scheduleRevision: (ex.scheduleRevision ?? 0) + 1 }
+          ...(changesScheduling
+            ? mode === 'replan'
+              ? { claimedRevision: undefined }
+              : preservesClaim
+                ? {}
+                : { scheduleRevision: (ex.scheduleRevision ?? 0) + 1, claimedRevision: undefined }
             : {}),
         };
         if (patch.lastFinishedAt !== undefined) {
@@ -10107,7 +10114,9 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
           || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
         ex.nextFireAt = undefined;
-        ex.scheduleRevision = (ex.scheduleRevision ?? 0) + 1;
+        const nextRev = (ex.scheduleRevision ?? 0) + 1;
+        ex.scheduleRevision = nextRev;
+        ex.claimedRevision = nextRev;
         return { ...ex };
       }
     }
