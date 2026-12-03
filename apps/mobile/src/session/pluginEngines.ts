@@ -1860,7 +1860,10 @@ function invalidateKnownPluginEngineCataloguesForResume(): void {
   for (const deviceId of new Set([...cache.keys(), ...inFlight.keys()])) {
     invalidatePluginEnginesCache(deviceId);
   }
-  for (const key of controlledCache.keys()) {
+  // A read that started before the app backgrounded has no cache entry yet, so it is in
+  // flight only: it needs the same marker, or its `finally` finds nothing to re-read and
+  // the recovered remote engine stays on 「读取中」.
+  for (const key of new Set([...controlledCache.keys(), ...controlledInFlight.keys()])) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {

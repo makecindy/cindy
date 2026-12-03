@@ -1249,6 +1249,29 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
     expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(false);
     expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(false);
 
+
+    // 审查 P2：后台前就发起的被控来源读取没有缓存条目，只能从 in-flight 里找到；
+    // 回前台后它的 finally 要能补一次读，否则恢复草稿会一直停在「读取中」。
+    vi.useFakeTimers();
+    try {
+      let resolveSlow!: (list: MobilePluginEngine[]) => void;
+      const slowInvoke = vi.fn<RemoteInvoke>()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveSlow = resolve; }))
+        .mockImplementation(async () => []);
+      const slowRead = loadControlledPluginEngines('resume-host', 'resume-inflight', slowInvoke, {
+        force: true,
+        isActive: () => true,
+      });
+      setMobileAppForegroundForPluginEngines(false);
+      setMobileAppForegroundForPluginEngines(true);
+      resolveSlow([]);
+      await slowRead;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+      expect(slowInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
     // 补读落定后，同一个空目录才重新算作「已读到的答案」。
     await loadPluginEngines('resume-local', {
       listPluginEngines: async () => [],

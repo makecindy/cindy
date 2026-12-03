@@ -1174,8 +1174,10 @@ export function resolveRecoveredPluginEngineState(input: {
 }): 'idle' | 'ready' | 'pending' | 'unavailable' {
   if (input.recoveryPending !== true) return 'idle';
   if (!input.controlledDeviceId || input.controlledDeviceId !== input.selectedDeviceId) return 'idle';
-  if (input.engineAvailable) return 'ready';
-  return input.catalogueSettled ? 'unavailable' : 'pending';
+  // A retained list is not an answer while the catalogue is being re-read: a push or a
+  // foreground resume asked for a fresh one, and the engine may have been disabled in the
+  // gap. Submitting it then would never show the unavailable guidance.
+  return input.engineAvailable && input.catalogueSettled ? 'ready' : input.catalogueSettled ? 'unavailable' : 'pending';
 }
 
 /**
