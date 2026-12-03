@@ -18,7 +18,8 @@ import { describe, expect, it } from 'vitest';
 import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
-import { admitPluginEngineSession as admitWith, admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import { admitPluginEngineSession as admitWith, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import type { PluginEngineModel, PluginEngineView } from '../../../shared/pluginEngines.js';
 
 // DSH 的 reasoning_effort 是 off / low / high / max(2026-11-19 实测)；Cindy 只认 low / high / max。
@@ -208,5 +209,31 @@ describe('switching an existing task onto a plugin engine', () => {
       .toThrow('DeepSeek Harness 的这个模型已在「设置 → 模型供应商」中关闭');
     expect(admitPluginEngineSwitchTarget(target({ model: 'no-levels' }), [oneModelOff]).model).toBe('no-levels');
     expect(admitPluginEngineSwitchTarget(target({ model: 'default' }), [oneModelOff]).model).toBe('default');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：admitRemotePluginEngineSwitchTarget（任务换到 / 恢复到另一台电脑的插件引擎都经它）；
+  //   读不到对方是网络失败，抛 REMOTE_AGENT_DEVICE_UNREACHABLE（Device Link 控制端为 PRECONDITION_FAILED），
+  //   不是会被当成「模型没了」的 MODEL_SELECTION_UNAVAILABLE。
+  // - Bug／规则依据：#15218（Device Link 熔断时抛出的链路错误被包成 MODEL_SELECTION_UNAVAILABLE，发送被挡住）。
+  // - 现有覆盖缺口：远程准入此前内联在 register.ts，没有用例；本地准入用例不涉及链路失败。
+  // - 最小失败输入：对方电脑熔断（listEngines 抛出 DEVICE_UNRESPONSIVE）。
+  // - tier：unit。
+  const offered = { ...view({ state: 'available' }), remoteUse: { supported: true, enabled: true } };
+  it.each([
+    ['the circuit to that computer is open', () => Promise.reject(createDeviceUnresponsiveError('remote-device'))],
+    ['that computer does not answer', () => Promise.resolve({ ok: false })],
+  ])('treats %s as unreachable, not as an unavailable model', async (_label, listEngines) => {
+    for (const unreachableCode of ['REMOTE_AGENT_DEVICE_UNREACHABLE', 'PRECONDITION_FAILED'] as const) {
+      await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode }, 'remote-device', target()))
+        .rejects.toMatchObject({ code: unreachableCode });
+    }
+  });
+  it('admits an offered remote engine and refuses one the user turned off here', async () => {
+    const listEngines = async () => ({ ok: true, result: [offered] });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' },
+      'remote-device', target())).resolves.toMatchObject({ model: 'deepseek-v4' });
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      suspended: () => true }, 'remote-device', target())).rejects.toThrow('已在「设置 → 模型供应商」中停用');
   });
 });
