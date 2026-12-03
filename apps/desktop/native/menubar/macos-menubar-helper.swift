@@ -45,6 +45,8 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let active: Bool?
   let when: String
   let whenLevel: String
+  /// Average remaining percent (0–100) of expiring-unused quota(s) inside this node; draws the pie beside `when`.
+  let expiringPercent: Double?
   let accessibilityLabel: String
 }
 
@@ -203,6 +205,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let headlinePrimary: String
   let headlineSecondary: String?
   let headlineAlert: Bool
+  let headlineExpiringPercent: Double?
   let childIds: [String]
   let detailId: String?
 }
@@ -213,6 +216,7 @@ struct MBRoutingScope: Decodable, Equatable, Identifiable {
   let headlinePrimary: String
   let headlineSecondary: String?
   let headlineAlert: Bool
+  let headlineExpiringPercent: Double?
   let nodeIds: [String]
 }
 
@@ -2437,10 +2441,53 @@ struct RefreshButton: View {
   }
 }
 
+/// Small pie showing how much of an expiring-unused quota is left (same mark as the model picker):
+/// soft track disc with a clockwise yellow wedge from 12 o'clock and no outer stroke.
+struct QuotaLeftPieView: View {
+  let percent: Double
+  var size: CGFloat = 8.5
+
+  var body: some View {
+    let fraction = max(0, min(1, percent / 100))
+    ZStack {
+      Circle().fill(Palette.ink4)
+      if fraction >= 0.999 {
+        Circle().fill(Palette.warn)
+      } else if fraction > 0 {
+        QuotaPieWedge(fraction: fraction).fill(Palette.warn)
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+private struct QuotaPieWedge: Shape {
+  let fraction: Double
+
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    let radius = min(rect.width, rect.height) / 2
+    path.move(to: center)
+    // SwiftUI y points down, so `clockwise: false` sweeps visually clockwise from 12 o'clock.
+    path.addArc(
+      center: center,
+      radius: radius,
+      startAngle: .degrees(-90),
+      endAngle: .degrees(-90 + 360 * fraction),
+      clockwise: false
+    )
+    path.closeSubpath()
+    return path
+  }
+}
+
 struct Headline: View {
   let primary: String
   let secondary: String?
   var alert = false
+  var expiringPercent: Double? = nil
   var short = false
 
   var body: some View {
@@ -2452,11 +2499,16 @@ struct Headline: View {
       if let secondary {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           if alert {
-            // Centered on the x-height of the first line, so it sits right on wrapped text too.
-            Circle()
-              .fill(Palette.warn)
-              .frame(width: 7, height: 7)
-              .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
+            if let expiringPercent {
+              QuotaLeftPieView(percent: expiringPercent, size: short ? 9 : 10)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1 : 1.5) }
+            } else {
+              // Centered on the x-height of the first line, so it sits right on wrapped text too.
+              Circle()
+                .fill(Palette.warn)
+                .frame(width: 7, height: 7)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
+            }
           }
           Text(secondary)
             .font(.system(size: short ? 14.5 : 16, weight: .semibold))
@@ -2620,18 +2672,32 @@ struct CellView: View {
         Group {
           VStack(spacing: 4) {
             LogoView(svg: cell.logoSvg, size: 12)
-            Text(cell.name)
-              .font(.system(size: 10.5))
-              .foregroundStyle(Palette.ink2)
-              .lineLimit(1)
-              .truncationMode(.tail)
+            HStack(spacing: 2) {
+              Text(cell.name)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.ink2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+              if route?.node.childIds.isEmpty == false {
+                Image(systemName: "chevron.right")
+                  .font(.system(size: 7.5, weight: .semibold))
+                  .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+                  .offset(x: hovering ? 1.5 : 0)
+                  .accessibilityHidden(true)
+              }
+            }
           }
-          NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
-            .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .frame(height: 15)
-            .padding(.top, -4)
+          HStack(spacing: 3) {
+            if let expiringPercent = cell.expiringPercent {
+              QuotaLeftPieView(percent: expiringPercent, size: 8.5)
+            }
+            NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10)
+              .foregroundStyle(Palette.level(cell.whenLevel) ?? Palette.ink2)
+              .lineLimit(1)
+              .minimumScaleFactor(0.75)
+          }
+          .frame(height: 15)
+          .padding(.top, -4)
         }
         .opacity(labelsShown ? 1 : 0)
         .offset(y: labelsShown ? 0 : -5)
@@ -2868,6 +2934,7 @@ struct RouteLayer: Equatable {
   var headlinePrimary: String { parent?.headlinePrimary ?? scope.headlinePrimary }
   var headlineSecondary: String? { parent.map(\.headlineSecondary) ?? scope.headlineSecondary }
   var headlineAlert: Bool { parent?.headlineAlert ?? scope.headlineAlert }
+  var headlineExpiringPercent: Double? { parent.map(\.headlineExpiringPercent) ?? scope.headlineExpiringPercent }
 }
 
 /// The tube a layer came out of, as one of that layer's tubes sees it.
@@ -3234,6 +3301,7 @@ struct RouteSection: View {
           primary: layer.headlinePrimary,
           secondary: layer.headlineSecondary,
           alert: layer.headlineAlert,
+          expiringPercent: layer.headlineExpiringPercent,
           short: store.short
         )
         .id(layer.key)

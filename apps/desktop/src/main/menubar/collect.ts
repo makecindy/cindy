@@ -144,7 +144,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     safe('remote', async () => (await deps.readRemoteSubscriptions?.()) ?? [], [] as MenubarSubscriptionInput[]),
   ]);
 
-  const modelNames = modelDisplayNames(providers);
+  const modelNames = modelDisplayNames(providers, pluginEngines);
   const sources: MenubarSourceInput[] = [];
   if (balance) sources.push(balanceSource(balance));
   const subscriptionReads = providers.map(async (provider): Promise<MenubarSourceInput | MenubarSourceInput[] | null> => {
@@ -767,18 +767,25 @@ export function usageModelKey(id: string): string {
 }
 
 /** Catalog display names by usage key, so usage reads "GPT-6 Astra" rather than a wire id. */
-export function modelDisplayNames(providers: readonly ProviderView[]): Map<string, string> {
+export function modelDisplayNames(
+  providers: readonly ProviderView[],
+  pluginEngines: readonly PluginEngineView[] = [],
+): Map<string, string> {
   const names = new Map<string, string>();
+  const keep = (id: string, rawName: string | undefined) => {
+    const key = usageModelKey(id);
+    const name = rawName?.trim();
+    // Providers may brand the same model ("Codex GPT-6.1 Sol"); the plainest name wins.
+    const current = names.get(key);
+    if (name && usageModelKey(name) !== key && (!current || name.length < current.length)) names.set(key, name);
+  };
   for (const provider of providers) {
     for (const models of Object.values(provider.models ?? {})) {
-      for (const model of models ?? []) {
-        const key = usageModelKey(model.id);
-        const name = model.name?.trim();
-        // Providers may brand the same model ("Codex GPT-6.1 Sol"); the plainest name wins.
-        const current = names.get(key);
-        if (name && usageModelKey(name) !== key && (!current || name.length < current.length)) names.set(key, name);
-      }
+      for (const model of models ?? []) keep(model.id, model.name);
     }
+  }
+  for (const engine of pluginEngines) {
+    for (const model of engine.models ?? []) keep(model.id, model.displayName);
   }
   return names;
 }

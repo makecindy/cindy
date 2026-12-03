@@ -829,6 +829,18 @@ class Builder {
       window.kind !== 'scoped' || models.some((model) => scopedLabelAppliesToModel(window.label, { id: model.id, displayName: model.name })));
   }
 
+  /** Governing window for `source` narrowed to `models`: tightest among the weekly/limit window and matched scoped windows. */
+  private routedLimit(source: MenubarSubscriptionInput, models: readonly MenubarRouteModelRef[]): WindowState | null {
+    const state = subscriptionState({ ...source, windows: this.windowsFor(source, models) }, this.input.nowMs);
+    const candidates = [
+      ...(state.limit ? [state.limit] : []),
+      ...state.windows.filter((item) => item.window.kind === 'scoped'),
+    ];
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs);
+    return candidates[0]!;
+  }
+
   /**
    * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
    * tube (the weekly window); with them only the windows governing those models count, and a
@@ -837,10 +849,32 @@ class Builder {
   private routedRemaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null {
     if (source.kind !== 'subscription' || source.lastSeenAtMs) return null;
     if (!models?.length) return this.remaining(source);
-    const state = subscriptionState({ ...source, windows: this.windowsFor(source, models) }, this.input.nowMs);
-    const scoped = state.windows.filter((item) => item.window.kind === 'scoped').map((item) => item.remaining);
-    const values = [state.remaining, ...scoped].filter((value): value is number => value !== null);
-    return values.length > 0 ? Math.min(...values) : null;
+    return this.routedLimit(source, models)?.remaining ?? null;
+  }
+
+  /** Account cell narrowed to `models`, updating value, countdown and expiring state together. */
+  private routedCell(source: MenubarSourceInput, models: readonly MenubarRouteModelRef[] | undefined, roomy: boolean): MenubarSourceCell {
+    const base = this.cell(source, false, roomy);
+    if (!models?.length || source.kind !== 'subscription' || source.lastSeenAtMs) return base;
+    const limit = this.routedLimit(source, models);
+    if (!limit || base.fill === null || base.reserve || base.valueUnit !== '%') return base;
+    const remaining = limit.remaining;
+    const resetsAtMs = limit.window.resetsAtMs;
+    const when = resetsAtMs !== null ? this.shortDuration(resetsAtMs - this.input.nowMs) : '';
+    const unusedAtReset = resetsAtMs !== null
+      && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
+    const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
+    const { unusedAtReset: _dropUnused, ...rest } = base;
+    return {
+      ...rest,
+      value: String(Math.round(remaining)),
+      fill: clamp(remaining / 100, 0, 1),
+      level: levelOf(remaining),
+      when,
+      whenLevel,
+      resetsAtMs,
+      ...(unusedAtReset ? { unusedAtReset: true } : {}),
+    };
   }
 
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
@@ -848,12 +882,14 @@ class Builder {
     if (this.input.gate || routes.length === 0) return undefined;
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return buildMenubarRouting(routes, {
+      nowMs: this.input.nowMs,
       t: this.t,
       settings: this.input.settings,
       visible: this.visible,
       routable: this.ordered.filter((source) => this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id))),
-      cell: (source) => this.cell(source, false, roomy),
+      cell: (source, models) => this.routedCell(source, models, roomy),
       remaining: (source, models) => this.routedRemaining(source, models),
+      shortDuration: (ms) => this.shortDuration(ms),
       flat,
       routeLogo: MENUBAR_ROUTE_LOGO,
     });

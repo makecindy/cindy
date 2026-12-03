@@ -471,6 +471,23 @@ describe('collectMenubarInputs', () => {
     expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
     // No routes at all: the view carries no routing and the panel stays the flat list.
     expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
+    // Plugin engine model display names resolve on custom routes instead of raw wire ids.
+    const agyRoute: ModelGroupsConfig = {
+      routes: [{ id: 'expert', name: 'Expert', strategy, candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+      ] }],
+    };
+    const agyCollected = await collectMenubarInputs(deps({
+      listPluginEngines: () => [{
+        key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'cindy-antigravity-acp',
+        name: 'Antigravity', reportsUsage: true, availability: { state: 'ready' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      } as never],
+      readRoutes: () => agyRoute,
+    }));
+    expect(agyCollected.routes).toMatchObject([
+      { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
+    ]);
   });
 
   // #10405, unit: a legacy connection can own several accounts. Previous fixtures only

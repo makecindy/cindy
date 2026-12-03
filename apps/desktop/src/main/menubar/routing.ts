@@ -13,7 +13,7 @@
  * own tube in the flat view, so a layer always adds up to the number the user tapped.
  */
 
-import { averageRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import { averageRemainingPercent, earliestExpiringPerAccount, expiringLeft } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import type { ProviderView } from '@cindy/model-providers';
 
@@ -154,6 +154,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
 
 /** What the routing view borrows from the flat view, so both describe a source the same way. */
 export interface MenubarRoutingHost {
+  nowMs: number;
   t: MenubarTranslate;
   settings: MenubarSettings;
   /** Visible sources in the user's order. */
@@ -163,27 +164,52 @@ export interface MenubarRoutingHost {
    * no tube of their own by default but are still what that row runs on.
    */
   routable: readonly MenubarSourceInput[];
-  /** The source's tube exactly as the flat view draws it. */
-  cell(source: MenubarSourceInput): MenubarSourceCell;
+  /** The source's tube, narrowed to `models` when given (value, countdown and expiring state). */
+  cell(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): MenubarSourceCell;
   /**
    * Percent left as the tube reads it, narrowed to the windows that govern `models` when given;
    * null when there is no usable reading (not read, pay-as-you-go, an unreachable computer).
    */
   remaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null;
+  /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
+  shortDuration(ms: number): string;
   /** Headline of the flat view; the account scope keeps it and the others borrow its second line. */
   flat: { primary: string; secondary: string | null; alert: boolean };
   /** Mark for a custom route, which belongs to no single provider. */
   routeLogo: string;
 }
 
+interface ExpiringLeaf {
+  /** Source id so one account reached through several branches only counts once. */
+  key: string;
+  /** Remaining percent (0–100) of the expiring quota. */
+  remaining: number;
+  /** Reset timestamp in ms. */
+  resetsAt: number;
+}
+
 interface Built {
   node: MenubarRouteNode;
   /** Percent the parent averages; null leaves it out of the average. */
   value: number | null;
-  /** Accounts below (or this one) about to reset with quota unused. */
-  expiring: number;
+  /** Expiring-unused quotas among this node's descendants (or this leaf itself). */
+  expiring: readonly ExpiringLeaf[];
+  /** Earliest upcoming reset/replenish timestamp (ms) among descendants (or this leaf). */
+  nextResetAtMs: number | null;
   /** Position among the visible sources, for ordering against stand-alone accounts. */
   order: number;
+}
+
+/** Shared computer name when every source of a connection lives on the same remote machine. */
+function remoteDeviceName(sources: readonly MenubarSourceInput[]): string | null {
+  let device: string | null = null;
+  for (const source of sources) {
+    if (source.kind !== 'subscription' || source.shared || !source.device?.name?.trim()) return null;
+    const current = source.device.name.trim();
+    if (device === null) device = current;
+    else if (device !== current) return null;
+  }
+  return device;
 }
 
 function levelOf(remaining: number): MenubarLevel {
@@ -231,18 +257,28 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    let cell = host.cell(source);
+    const baseCell = host.cell(source, models);
     const value = host.remaining(source, models);
-    // Narrowed to a model: the tube shows that model's room, the countdown stays the account's.
-    if (models?.length && value !== null && cell.fill !== null && !cell.reserve && cell.valueUnit === '%') {
-      const rounded = Math.round(value);
-      if (cell.value !== String(rounded)) {
-        cell = { ...cell, value: String(rounded), fill: Math.min(1, Math.max(0, value / 100)), level: levelOf(value) };
-      }
-    }
+    const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
+      ? baseCell.resetsAtMs
+      : null;
+    // "Expiring" is the shared reminder: a long window resets within a day with quota still unused
+    // at the current pace. Received shares belong to someone else and never trigger it.
+    const isShared = source.kind === 'subscription' && Boolean(source.shared);
+    const isExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
+      && value !== null && liveReset !== null;
+    const expiring: ExpiringLeaf[] = isExpiring
+      ? [{ key: source.id, remaining: Math.round(value), resetsAt: liveReset }]
+      : [];
+    const cell: MenubarSourceCell = {
+      ...baseCell,
+      id,
+      emphasized: false,
+      ...(isExpiring ? { expiringPercent: Math.round(value) } : {}),
+    };
     const node: MenubarRouteNode = {
       id,
-      cell: { ...cell, id, emphasized: false },
+      cell,
       title: cell.name,
       subtitle: '',
       headlinePrimary: '',
@@ -251,10 +287,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       childIds: [],
       detailId: source.id,
     };
-    // "Expiring" is the shared reminder: a long window resets within a day with quota still unused
-    // at the current pace. The flat tube already colors its countdown for exactly that case.
-    const expiring = cell.unusedAtReset === true && cell.whenLevel !== 'normal';
-    return keep({ node, value, expiring: expiring ? 1 : 0, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER });
+    return keep({ node, value, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -268,7 +301,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       },
       title: member.name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
     };
-    return keep({ node, value: null, expiring: 0, order: Number.MAX_SAFE_INTEGER });
+    return keep({ node, value: null, expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
 
   /** Several tubes read as one: a single tube at the average of `children`. */
@@ -280,7 +313,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     countKey: 'routing.accounts' | 'routing.sources' | 'routing.models',
   ): Built => {
     const value = averageRemainingPercent(children.map((child) => child.value));
-    const expiring = children.reduce((sum, child) => sum + child.expiring, 0);
+    const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring));
+    const expiringPercent = expiringLeft(uniqueExpiring);
+    const earliestExpiringAtMs = uniqueExpiring.length > 0
+      ? Math.min(...uniqueExpiring.map((item) => item.resetsAt))
+      : null;
+    const resetTimes = children
+      .map((child) => child.nextResetAtMs)
+      .filter((ms): ms is number => ms !== null && ms > host.nowMs);
+    const nextResetAtMs = resetTimes.length > 0 ? Math.min(...resetTimes) : null;
     const best = children.filter((child) => (child.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const valued = children.filter((child) => child.value !== null).length;
     // The outline marks the roomiest tube of a layer, as the flat view does.
@@ -290,6 +331,18 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
     const count = children.length;
     const countText = t(countKey, { count, n: count });
+    const hasExpiring = earliestExpiringAtMs !== null && expiringPercent !== null;
+    const when = hasExpiring
+      ? host.shortDuration(earliestExpiringAtMs - host.nowMs)
+      : nextResetAtMs !== null
+        ? host.shortDuration(nextResetAtMs - host.nowMs)
+        : countText;
+    const resetsAtMs = hasExpiring ? earliestExpiringAtMs : nextResetAtMs;
+    const a11yDetail = hasExpiring
+      ? `${countText} · ${t('routing.expiringShort')} ${when}`
+      : nextResetAtMs !== null
+        ? `${countText} · ${when}`
+        : countText;
     const cell: MenubarSourceCell = value === null
       ? {
           id, kind: 'subscription', logoSvg, name, value: null, valueUnit: null, valueLabel: '—', level: 'normal', fill: null,
@@ -301,10 +354,13 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           // The mixed number carries the color; one empty member behind a healthy average does not.
           level: levelOf(value), fill: value / 100, reserve: false, emphasized: false,
           active: children.some((child) => child.node.cell.active === true),
-          // Outside, the only reminder is quota about to reset unused, and it stays yellow.
-          when: expiring > 0 ? t('routing.expiringShort') : countText,
-          whenLevel: expiring > 0 ? 'warn' : 'normal',
-          accessibilityLabel: t('routing.a11y', { name, n: value, detail: countText }),
+          // Show the earliest expiring countdown in yellow with the model-picker pie when quota
+          // will go unused; otherwise show the earliest upcoming reset/replenish countdown.
+          when,
+          whenLevel: hasExpiring ? 'warn' : 'normal',
+          resetsAtMs,
+          ...(hasExpiring ? { unusedAtReset: true, expiringPercent } : {}),
+          accessibilityLabel: t('routing.a11y', { name, n: value, detail: a11yDetail }),
         };
     const node: MenubarRouteNode = {
       id,
@@ -312,13 +368,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       title: name,
       subtitle: countText,
       headlinePrimary: value === null ? t('routing.unread', { name }) : t('routing.left', { name, n: value }),
-      headlineSecondary: expiring > 0
-        ? expiringLine(expiring)
+      headlineSecondary: uniqueExpiring.length > 0
+        ? expiringLine(uniqueExpiring.length)
         : best && valued > 1 ? t('headline.recommend', { name: best.node.title }) : null,
-      headlineAlert: expiring > 0,
+      headlineAlert: uniqueExpiring.length > 0,
+      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent } : {}),
       childIds: children.map((child) => child.node.id),
     };
-    return keep({ node, value, expiring, order: Math.min(...children.map((child) => child.order)) });
+    return keep({ node, value, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
   };
 
   /**
@@ -330,14 +387,16 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     members: readonly MenubarRouteMemberInput[],
     name: string,
     logoSvg: string,
-    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean },
+    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string },
   ): Built | null => {
     const seen = new Set<string>();
     const accounts: Built[] = [];
+    const matchedSources: MenubarSourceInput[] = [];
     for (const item of members) {
       for (const source of options.sources) {
         if (seen.has(source.id) || !matches(source, item)) continue;
         seen.add(source.id);
+        matchedSources.push(source);
         accounts.push(leaf(`${prefix}/a:${source.id}`, source, item.models));
       }
     }
@@ -350,7 +409,17 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       return keep({ ...only, node: { ...only.node, id: prefix, cell: { ...only.node.cell, id: prefix } } });
     }
     accounts.sort((a, b) => a.order - b.order);
-    return group(prefix, name, accounts[0]!.node.cell.logoSvg || logoSvg, accounts, 'routing.accounts');
+    const device = remoteDeviceName(matchedSources);
+    const groupName = device && !name.toLowerCase().includes(device.toLowerCase()) ? `${name} · ${device}` : name;
+    const built = group(prefix, groupName, accounts[0]!.node.cell.logoSvg || logoSvg, accounts, 'routing.accounts');
+    // Inside a merged provider of the same brand ("Anthropic"), the tube already carries the brand
+    // logo under the brand's breadcrumb, so naming a remote connection by its computer ("Mac mini")
+    // avoids truncating "Anthropic · Mac..." while keeping the full title in the headline/path.
+    if (device && options.parentName && options.parentName.toLowerCase() === name.toLowerCase()) {
+      built.node = { ...built.node, cell: { ...built.node.cell, name: device } };
+      keep(built);
+    }
+    return built;
   };
 
   const covered = new Set<string>();
@@ -368,7 +437,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       // A member the panel reads nothing for is left out rather than listed as unreadable: an
       // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection.values()].flatMap((members, index) =>
-        memberNode(`${id}/s:${index}`, members, members[0]!.name, members[0]!.logoSvg, { sources: host.visible, listUnread: false }) ?? []);
+        memberNode(`${id}/s:${index}`, members, members[0]!.name, members[0]!.logoSvg, { sources: host.visible, listUnread: false, parentName: route.name }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
         // One account is all there is to read: it keeps its own tube instead of a merged tube of one.
@@ -398,13 +467,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         const title = t('routing.modelSource', { model: source.model.name, name: source.name });
         // Every row the user put in the route is listed, readable or not: the route is their own list.
         const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, { sources: host.routable, listUnread: true })!;
+        const resolvedTitle = built.node.childIds.length > 0 ? built.node.title : title;
         // The row is a model first: its tube and path carry the model's name.
         const node: MenubarRouteNode = {
           ...built.node,
-          title,
+          title: resolvedTitle,
           cell: { ...built.node.cell, name: source.model.name },
           ...(built.node.childIds.length > 0 && built.value !== null
-            ? { headlinePrimary: t('routing.left', { name: title, n: built.value }) }
+            ? { headlinePrimary: t('routing.left', { name: resolvedTitle, n: built.value }) }
             : {}),
         };
         return keep({ ...built, node });
@@ -449,13 +519,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         keep(item);
       }
     }
-    const expiring = built.reduce((sum, item) => sum + item.expiring, 0);
+    const uniqueExpiring = earliestExpiringPerAccount(built.flatMap((item) => item.expiring));
+    const expiringPercent = expiringLeft(uniqueExpiring);
     return {
       id,
       label,
       headlinePrimary: top ? t('headline.recommend', { name: top.node.title }) : host.flat.primary,
-      headlineSecondary: expiring > 0 ? expiringLine(expiring) : host.flat.secondary,
-      headlineAlert: expiring > 0 ? true : host.flat.alert,
+      headlineSecondary: uniqueExpiring.length > 0 ? expiringLine(uniqueExpiring.length) : host.flat.secondary,
+      headlineAlert: uniqueExpiring.length > 0 ? true : host.flat.alert,
+      ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent } : {}),
       nodeIds: built.map((item) => item.node.id),
     };
   };
@@ -469,7 +541,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     if (scopes.length === 0) {
       // No merged provider: the flat account view stays first, and the routes sit beside it.
       const accounts = host.visible.map((source) => leaf(`a:${source.id}`, source));
-      const flatScope = scope('accounts', t('routing.scopeAccounts'), accounts);
+      const { headlineExpiringPercent: _dropExpiring, ...flatScope } = scope('accounts', t('routing.scopeAccounts'), accounts);
       scopes.push({ ...flatScope, headlinePrimary: host.flat.primary, headlineSecondary: host.flat.secondary, headlineAlert: host.flat.alert });
     }
     scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));

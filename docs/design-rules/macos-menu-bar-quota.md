@@ -95,11 +95,21 @@ only keeps which scope and layer the user is looking at.
 - **A merged tube is one tube.** A merged provider or a route draws exactly like an account: one glass, one liquid at the
   average level, and the number above in the color of the mixed balance (yellow at 30%, red at 10%). It is not divided by
   member: a lane per member inside the glass read as clutter (owner correction, 2026-12-03), and which member is empty is
-  one tap away. The line under the name says what is inside (“3 accounts”, “2 sources”, “3 models”).
-- **Only one reminder reaches the outside.** “Expiring” (yellow, never red) replaces that line when an account below resets
-  within a day with quota still unused at the current pace, the shared rule of the routing map. The headline of a scope names
-  the tube with the most left and, when it applies, how many quotas are expiring; inside a layer the headline is the opened
-  tube's own balance (“Anthropic has 36% left.”) with the same second line.
+  one tap away. A quiet chevron (`›`) after the name marks a drillable group, and its tooltip / breadcrumb carries the
+  inner count (“3 accounts”, “2 sources”, “3 models”). Remote connections inside a merged provider append the computer's
+  name (“Anthropic · Mac mini”) so local and remote sources of the same brand stay distinct.
+- **Next reset time on every node, and the expiring pie.** Every node shows a countdown under its name rather than hiding
+  the timing behind a count or the word “Expiring” (owner correction, 2026-12-04):
+  - When any descendant account (excluding received shares) has a long window resetting within 24 hours with quota still
+    unused at the current pace, the line shows the earliest expiring countdown in yellow (`warn`, never red on a group)
+    with the model picker's small yellow pie (`QuotaLeftPie`, `expiringLeft` from `@cindy/maker-shared/mixed-balance`)
+    beside it showing how much of the expiring quota is still unused. The same pie replaces the headline's warning dot
+    whenever the second headline line is about expiring quotas, deduplicating accounts reached through multiple branches.
+  - Otherwise, the line shows the earliest upcoming reset/replenish countdown across the node's descendants in neutral ink
+    (falling back to the count only when no descendant reports a reset time). Model-narrowed rows read both percentage and
+    countdown from the window(s) governing those models.
+  - The headline of a scope names the tube with the most left and, when it applies, how many quotas are expiring; inside
+    a layer the headline is the opened tube's own balance (“Anthropic has 36% left.”) with the same second line.
 - **Unreadable members.** A member of a merged provider the panel reads nothing for is left out (an account signed in on two
   computers is one source, so its second member is not missing). A row of a custom route is always listed, because the route
   is the user's own list: “No reading” as a quiet row under the tubes, like any unmeasured source.

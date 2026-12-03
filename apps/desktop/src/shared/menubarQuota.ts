@@ -94,6 +94,11 @@ export interface MenubarSourceCell {
   stale?: boolean;
   /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
   unusedAtReset?: boolean;
+  /**
+   * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
+   * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
+   */
+  expiringPercent?: number;
   accessibilityLabel: string;
 }
 
@@ -252,6 +257,8 @@ export interface MenubarRouteNode {
   headlinePrimary: string;
   headlineSecondary: string | null;
   headlineAlert: boolean;
+  /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
+  headlineExpiringPercent?: number;
   /** Next layer, in display order; empty for a leaf. */
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
@@ -264,6 +271,8 @@ export interface MenubarRoutingScope {
   headlinePrimary: string;
   headlineSecondary: string | null;
   headlineAlert: boolean;
+  /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
+  headlineExpiringPercent?: number;
   /** Top layer, in display order. */
   nodeIds: string[];
 }
