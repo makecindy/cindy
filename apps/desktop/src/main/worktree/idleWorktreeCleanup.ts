@@ -39,7 +39,7 @@ import { getDbClient } from '../localDb/client/current';
 import { createLogger } from '../logger';
 import { readOriginDefaultBranch } from './branchSync';
 import { hasActiveGitOperation } from './conflictSnapshot';
-import { captureWorktreeContent } from './contentSnapshot';
+import { captureWorktreeContent, hasTrackedPathsMaskedByIndex } from './contentSnapshot';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
@@ -432,6 +432,30 @@ async function computeIdleDays(
   return Math.max(0, Math.floor((nowMs - latestMs) / MS_PER_DAY));
 }
 
+async function readCleanupDirtyFiles(
+  worktreePath: string,
+  exec: typeof gitExec,
+  checkActiveGitOp: (worktreePath: string) => Promise<boolean>,
+  managed: boolean,
+): Promise<number> {
+  try {
+    const statusRes = await exec(
+      ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
+      worktreePath,
+      GIT_READ_OPTS,
+    );
+    const count = countPorcelainEntries(statusRes.stdout);
+    if (count > 0) return count;
+    if (await checkActiveGitOp(worktreePath)) return 1;
+    if (managed && await hasTrackedPathsMaskedByIndex(worktreePath, {
+      ...GIT_READ_OPTS, repairSafeDirectory: false,
+    }, exec)) return 1;
+    return 0;
+  } catch {
+    return 1;
+  }
+}
+
 export async function listWorktreeCleanupCandidates(
   baseRepo: string,
   deps?: IdleCleanupDeps,
@@ -530,28 +554,7 @@ async function inspectCleanupCandidates(
     let merged = false;
     let unpushedCommits = 0;
     if (dirExists) {
-      try {
-        const statusRes = await exec(
-          ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
-          entry.physical,
-          GIT_READ_OPTS,
-        );
-        dirtyFiles = countPorcelainEntries(statusRes.stdout);
-      } catch {
-        // Fail-closed: if git status fails, treat as dirty so we never classify as safe.
-        dirtyFiles = 1;
-      }
-
-      if (dirtyFiles === 0) {
-        try {
-          if (await checkActiveGitOp(entry.physical)) {
-            dirtyFiles = 1;
-          }
-        } catch {
-          // Fail-closed if operation inspection fails.
-          dirtyFiles = 1;
-        }
-      }
+      dirtyFiles = await readCleanupDirtyFiles(entry.physical, exec, checkActiveGitOp, managed);
 
       if (defaultRef) {
         try {
@@ -809,22 +812,7 @@ async function cleanupWorktrees(
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
 
-          const checkCleanNow = async (): Promise<boolean> => {
-            try {
-              const statusRes = await exec(
-                ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
-                fresh.path,
-                GIT_READ_OPTS,
-              );
-              if (countPorcelainEntries(statusRes.stdout) > 0) return false;
-              if (await checkActiveGitOp(fresh.path)) return false;
-              return true;
-            } catch {
-              return false;
-            }
-          };
-
-          if (!(await checkCleanNow())) {
+          if (await readCleanupDirtyFiles(fresh.path, exec, checkActiveGitOp, true)) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
           }
 

@@ -324,31 +324,35 @@ describe('auto-cleanup policy & background sweep', () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const oldSafe = path.join(managedRoot, 'old-safe');
     const recentSafe = path.join(managedRoot, 'recent-safe');
+    const oldMasked = path.join(managedRoot, 'old-masked');
     fs.mkdirSync(oldSafe, { recursive: true });
     fs.mkdirSync(recentSafe, { recursive: true });
+    fs.mkdirSync(oldMasked, { recursive: true });
+    fs.writeFileSync(path.join(oldMasked, 'notes.txt'), 'masked local edits');
 
     const nowMs = Date.UTC(2026, 11, 3, 12, 0, 0);
     const tenDaysAgo = new Date(nowMs - 10 * 24 * 60 * 60 * 1000);
     const twoDaysAgo = new Date(nowMs - 2 * 24 * 60 * 60 * 1000);
     fs.utimesSync(oldSafe, tenDaysAgo, tenDaysAgo);
     fs.utimesSync(recentSafe, twoDaysAgo, twoDaysAgo);
+    fs.utimesSync(oldMasked, tenDaysAgo, tenDaysAgo);
 
     const porcelain = [
       porcelainEntry(repo, 'main'),
       porcelainEntry(oldSafe, 'cindy/old-safe'),
       porcelainEntry(recentSafe, 'cindy/recent-safe'),
+      porcelainEntry(oldMasked, 'cindy/old-masked'),
     ].join('');
 
     const removed: string[] = [];
     const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
       if (args[0] === 'status') return { stdout: '', stderr: '' };
+      if (args[0] === 'ls-files' && cwd === oldMasked) return { stdout: 'h notes.txt\0', stderr: '' };
       if (args[0] === 'merge-base' && args[1] === '--is-ancestor') return { stdout: '', stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
       if (args[0] === 'log') {
-        const epoch = cwd === oldSafe
-          ? Math.floor(tenDaysAgo.getTime() / 1000)
-          : Math.floor(twoDaysAgo.getTime() / 1000);
+        const epoch = Math.floor((cwd === recentSafe ? twoDaysAgo : tenDaysAgo).getTime() / 1000);
         return { stdout: `${epoch}\n`, stderr: '' };
       }
       if (args[0] === 'worktree' && args[1] === 'remove') {
@@ -487,6 +491,44 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(count).toBe(1);
     expect(removed).toEqual([first]);
     expect(deletedBranches).toEqual([]);
+  });
+
+  it.each([
+    { label: 'assume-unchanged', listing: 'h notes.txt\0', firstProbeClean: false, present: true, protected: true },
+    { label: 'skip-worktree added before removal', listing: 'S notes.txt\0', firstProbeClean: true, present: true, protected: true },
+    { label: 'absent sparse entry', listing: 'S notes.txt\0', firstProbeClean: false, present: false, protected: false },
+    { label: 'unreadable index', listing: null, firstProbeClean: false, present: true, protected: true },
+  ])('does not mistake $label for a clean checkout', async ({ listing, firstProbeClean, present, protected: preserve }) => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const target = path.join(managedRoot, 'target');
+    const notes = path.join(target, 'notes.txt');
+    fs.mkdirSync(target);
+    if (present) fs.writeFileSync(notes, 'local edits');
+    const porcelain = [porcelainEntry(repo, 'main'), porcelainEntry(target, 'cindy/target')].join('');
+    const remove = vi.fn();
+    let indexReads = 0;
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'ls-files') {
+        if (listing === null) throw new Error('cannot read index');
+        const clean = firstProbeClean && indexReads++ === 0;
+        return { stdout: clean ? 'H notes.txt\0' : listing, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') remove();
+      return { stdout: '', stderr: '' };
+    };
+    const result = await cleanupIdleWorktrees({ baseRepo: repo, paths: [target] }, {
+      gitExec: exec,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      estimateDiskBytes: async () => null,
+      withLock: async (_path, fn) => fn(),
+    });
+    expect(result.removedCount).toBe(preserve ? 0 : 1);
+    expect(remove).toHaveBeenCalledTimes(preserve ? 0 : 1);
+    if (preserve) expect(result.results[0]?.skippedReason).toBe('dirty');
   });
 
   it('preserves a directory when Git refuses removal and does not probe non-target worktrees', async () => {
