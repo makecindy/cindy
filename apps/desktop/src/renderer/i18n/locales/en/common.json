@@ -22046,6 +22046,7 @@
       "dingtalkBotDisconnectFailed": "Failed to unbind DingTalk bot"
     },
     "errors": {
+      "malformedToolMarkup": "The model returned a malformed tool call, so no tools ran in this turn. Resend your message to retry.",
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
