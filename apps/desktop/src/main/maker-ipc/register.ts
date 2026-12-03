@@ -2659,7 +2659,7 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
   if (sessionTurnActivityTracker.isSessionInTurn(sessionId)) return false;
-  if (coordinator.isExecutionPaused(sessionId) || coordinator.isQueuePaused(sessionId)) return false;
+  if (!coordinator.canResumeStartupInterruptedTurn(sessionId)) return false;
   if (hasSavedOrActiveUsageLimitWait(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
     return false;
   }
@@ -2692,6 +2692,10 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
   await coordinator.ensureQueueRestored(sessionId);
   if (scope !== activeOwnerScopeKey() || networkRecoverySuspended) return false;
   if (!(await isStartupInterruptedCandidateEligible(sessionId))) return false;
+  const generation = coordinator.getGeneration(sessionId);
+  const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+    && !networkRecoverySuspended && coordinator.getGeneration(sessionId) === generation
+    && coordinator.canResumeStartupInterruptedTurn(sessionId);
   const item = buildStartupContinueQueuedItem(row);
   const now = Date.now();
   const record: SavedNetworkRecoveryWait = {
@@ -2709,8 +2713,14 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
     route: usageLimitSavedRoute(row),
     startupInterruptedAt: row.activeTurnStartedAt,
   };
-  const saved = await networkRecoveryStore.save(record, () => scope === activeOwnerScopeKey() && !networkRecoverySuspended);
-  if (!saved || scope !== activeOwnerScopeKey() || networkRecoverySuspended) return false;
+  const saved = await networkRecoveryStore.save(record, isCurrent);
+  if (!saved) return false;
+  if (!isCurrent()) {
+    if (scope === activeOwnerScopeKey() && !networkRecoverySuspended) {
+      await networkRecoveryStore.take(sessionId, record.id);
+    }
+    return false;
+  }
   await restoreSavedNetworkRecoveryWait(sessionId);
   return savedNetworkRecoveryWaits.has(sessionId);
 }
@@ -2770,9 +2780,11 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   const queued = buildStartupContinueQueuedItem(row);
   const generation = coordinator.getGeneration(sessionId);
   const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
-    && coordinator.getGeneration(sessionId) === generation;
+    && coordinator.getGeneration(sessionId) === generation && coordinator.canResumeStartupInterruptedTurn(sessionId);
   const enqueue = (item: AgentInputQueuedMessage) => {
-    coordinator.enqueue(sessionId, item, { sendAtMs: Date.now(), manualUiSend: false });
+    if (!isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
+      throw new Error('Startup continuation was superseded');
+    }
   };
   const resumedScheduled = await resumeStartupScheduledContinuation(sessionId, queued, isCurrent, enqueue);
   if (resumedScheduled) {

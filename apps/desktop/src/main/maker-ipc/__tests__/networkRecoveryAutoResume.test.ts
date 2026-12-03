@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NETWORK_RECOVERY_EVENT_DEBOUNCE_MS,
@@ -480,6 +481,79 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each([
+    ['online', 'restore'], ['offline', 'restore'],
+    ['online', 'stop'], ['offline', 'stop'],
+    ['online', 'execution-pause'], ['offline', 'execution-pause'],
+  ] as const)('starts only the interrupted turn with a %s startup and %s queue', async (connectivity, pause) => {
+    const sessionId = 'interrupted-with-tail';
+    const tail = makeQueuedItem('tail', 'follow-up input');
+    const dispatched = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      loadQueueSnapshot: async () => [tail],
+      sendToAgent: async (_id, wire, _createOpts, options) => {
+        await options.persistUserMessage?.onPersisted?.(options.signal);
+        dispatched(wire);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    await coordinator.ensureQueueRestored(sessionId);
+    if (pause === 'stop') coordinator.stop(sessionId, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true });
+    if (pause === 'execution-pause') coordinator.setExecutionPaused(sessionId, true);
+
+    const saved = new Map<string, SavedNetworkRecoveryWait>();
+    let token: number | null = null;
+    const row = { id: sessionId, status: 'active', workingDir: '/tmp/project', model: 'gpt-5', activeTurnStartedAt: 5_000 };
+    const bindings = {
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      sessionTurnActivityTracker: { isSessionInTurn: () => false },
+      hasSavedOrActiveUsageLimitWait: () => false, hasSavedOrActiveNetworkRecoveryWait: () => false,
+      getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
+      isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
+      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
+      NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
+      networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait, isCurrent: () => boolean) => {
+        if (!isCurrent()) return false;
+        saved.set(sessionId, record);
+        return true;
+      } },
+      restoreSavedNetworkRecoveryWait: async () => {
+        const record = saved.get(sessionId)!;
+        token = coordinator.restoreNetworkRecovery(sessionId, record, coordinator.getGeneration(sessionId));
+        expect(token).not.toBeNull();
+        expect(coordinator.armNetworkRecoveryWait(sessionId, token!, record.expiresAt, 'network')).toBe(true);
+      },
+      schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
+    };
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('function buildStartupContinueQueuedItem(');
+    const end = source.indexOf('export function cancelStartupInterruptedAutoResume(', start);
+    if (start < 0 || end < 0) throw new Error('Startup interrupted recovery wiring not found');
+    const program = transpileModule(
+      source.slice(start, end) + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery};',
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+    const entry = new Function(...Object.keys(bindings), program)(...Object.values(bindings)) as
+      Record<typeof connectivity, (id: string) => Promise<boolean>>;
+    expect(await entry[connectivity](sessionId)).toBe(pause === 'restore');
+    if (pause === 'restore') {
+      if (connectivity === 'offline') {
+        expect(saved.get(sessionId)?.startupInterruptedAt).toBe(row.activeTurnStartedAt);
+        expect(dispatched).not.toHaveBeenCalled();
+        expect(await coordinator.continueAfterNetworkRecovery(sessionId, token!, {
+          reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS, sessionTotal: 0,
+        })).toBe('resumed');
+      }
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+      expect(JSON.stringify(dispatched.mock.calls[0])).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
+      coordinator.onTurnEvent(sessionId, 'done');
+    } else {
+      expect(dispatched).not.toHaveBeenCalled();
+      expect(saved.size).toBe(0);
+    }
+    expect(coordinator.getProjection(sessionId)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: tail.clientId }] });
+  });
+
   it.each(['scheduled', 'ordinary', 'cancelled'] as const)('wakes a startup wait via the scheduler only if it owns the turn: %s', async (mode) => {
     const sessionId = 'startup-task';
     const item = { ...makeQueuedItem('startup-continue'), originalSyntheticTrigger: 'continue' as const };

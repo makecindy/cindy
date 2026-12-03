@@ -1465,6 +1465,7 @@ function isAutomaticOriginItem(item: AgentInputQueuedMessage | null | undefined)
 // A same-process receipt: wire input and restored automation cannot impersonate
 // a fresh Continue click. Object spreads preserve it; JSON persistence does not.
 const manualSchedulerContinuation = Symbol('manual-scheduler-continuation');
+const startupInterruptedContinuation = Symbol('startup-interrupted-continuation');
 export function markManualSchedulerContinuation(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
   return Object.assign(item, { [manualSchedulerContinuation]: true as const });
 }
@@ -1651,7 +1652,7 @@ export class AgentInputCoordinator {
   /** The quota classification belongs to the recovery, and survives runtime/token replacement. */
   private readonly accountLimitRecoveries = new WeakSet<object>();
   /** Only this saved continuation can cross a restore pause; the ordinary queue stays paused. */
-  private readonly restoredUsageLimitRetryItems = new WeakSet<AgentInputQueuedMessage>();
+  private readonly restorePauseBypassItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
@@ -2391,6 +2392,24 @@ export class AgentInputCoordinator {
     return state.queuePaused || state.queueInteractionLocks.includes('execution-pause');
   }
 
+  canResumeStartupInterruptedTurn(sessionId: string): boolean {
+    const state = this.getState(sessionId);
+    return this.isQueueRestored(sessionId) && !this.isDispatchBoundaryBusy(sessionId, state)
+      && state.orcaReportsStopped !== true && state.lastUserActionAt === null
+      && !state.recovery && !state.error && !state.autoResumePending
+      && state.queueInteractionLocks.length === 0 && state.uncertainDeliveryClientId === null
+      && (!state.queuePaused || state.queuePausedByRestore)
+      && state.pendingQueue.every(item => state.queuePausedByRestore && this.restoredQueueItems.has(item));
+  }
+
+  enqueueStartupInterruptedContinuation(sessionId: string, item: AgentInputQueuedMessage): boolean {
+    if (!this.canResumeStartupInterruptedTurn(sessionId) || !isUiContinuationItem(captureOriginalSyntheticTrigger(item))) {
+      return false;
+    }
+    this.enqueue(sessionId, item, { [startupInterruptedContinuation]: true });
+    return true;
+  }
+
   /**
    * Rewind owns the whole active input boundary, including vendor turns and
    * unresolved interactions that can still resume the current turn.
@@ -2524,6 +2543,7 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       onDuplicate?: () => void;
+      [startupInterruptedContinuation]?: true;
     },
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
@@ -2609,7 +2629,7 @@ export class AgentInputCoordinator {
       // 若在这里发 onUiRetry(无论用哪个 clientId)会让无关的排队桌面消息认领
       // 并改写旧 hook/channel 的待续跑记账。
       if (state.recovery?.kind !== 'queue-head') {
-        this.deps.onUiRetry?.(sessionId, item.clientId, 'manual');
+        this.deps.onUiRetry?.(sessionId, item.clientId, opts?.[startupInterruptedContinuation] ? 'auto' : 'manual');
       }
     } else if (automaticOrigin && !preservesAutoResume) {
       this.deps.onAutomaticEnqueue?.(sessionId, item);
@@ -2672,6 +2692,7 @@ export class AgentInputCoordinator {
     // 复用 prepend helper 同时把本项加入 pending compact 的等待集合，避免
     // 已排队的 /compact 抢在续跑前执行，破坏原任务现场。
     if (isUiContinuationItem(item)) {
+      if (opts?.[startupInterruptedContinuation] && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       this.prependQueueHeadIfMissing(state, item);
       // 与 move() 对称：插队后原 credential-switch 等待目标不再是队首时，
       // 必须清掉 wait，否则横幅/取消仍绑定旧 clientId，会误删错误排队项。
@@ -2689,8 +2710,9 @@ export class AgentInputCoordinator {
     // 而静默顺延(PR #972 review P2)。侧栏排序的 bump 语义保留在派发时刻 ——
     // runner 的 accepted 回调按直发路径同款调 touchUserSendInDb(ctx.firedAt)。
     if (!automaticOrigin) {
-      if (isUiContinuationItem(item)) this.noteUserAction(sessionId);
-      else this.touchUserSend(sessionId, opts?.sendAtMs);
+      if (isUiContinuationItem(item)) {
+        if (!opts?.[startupInterruptedContinuation]) this.noteUserAction(sessionId);
+      } else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
     // 视觉连续性: 当这条入队后立即可派发(agent 空闲、队列此前为空、无暂停/锁/恢复
     // 阻塞)时, 跳过中间态 emit 并同步进入 drain —— drain 的同步前半段会先把队首
@@ -4609,7 +4631,7 @@ export class AgentInputCoordinator {
         this.quotaScheduleOrigins.set(state.pendingQueue[0], quotaOrigin);
         this.scheduledQuotaRetryItems.add(state.pendingQueue[0]);
       }
-      if ((usageWait || networkWait) && state.queuePausedByRestore) this.restoredUsageLimitRetryItems.add(state.pendingQueue[0]);
+      if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(state.pendingQueue[0]);
     }
     if (recovery.kind === 'active-turn') {
       let item = continueItem;
@@ -4668,7 +4690,7 @@ export class AgentInputCoordinator {
       // failed; its FireContext must not be inherited by the user's new turn.
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
       if (opts?.beforeDelivery) bindTaskActionInput(sessionId, item, opts.beforeDelivery);
-      if ((usageWait || networkWait) && state.queuePausedByRestore) this.restoredUsageLimitRetryItems.add(item);
+      if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       state.pendingQueue.unshift(item);
       this.prependPendingCompactWaitClientId(state, item.clientId);
       // 「用户显式重试」信号 —— **只在 active-turn recovery 上发**。这一支重试的是
@@ -6688,7 +6710,7 @@ export class AgentInputCoordinator {
       return 'queue-restore-failed';
     if (state.pendingQueue.length === 0) return 'queue-empty';
     if (state.pendingQueue[0].origin?.kind === 'orca' && requiresOrcaReportPersistence(state.pendingQueue[0]) && state.orcaReportsStopped) return 'orca-report-stopped';
-    if (state.queuePaused && !(state.queuePausedByRestore && (this.restoredUsageLimitRetryItems.has(state.pendingQueue[0])
+    if (state.queuePaused && !(state.queuePausedByRestore && (this.restorePauseBypassItems.has(state.pendingQueue[0])
       || this.restoredOrcaReports.has(state.pendingQueue[0]))))
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
     // 用户停点: 到这一条为止不再自动派发,后面的条目也不能越队。
