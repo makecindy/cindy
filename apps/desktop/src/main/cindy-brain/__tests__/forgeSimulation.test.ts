@@ -22,8 +22,22 @@ const point = read('control-point.json');
 
 afterEach(() => vi.useRealTimers());
 
-// Unit: a rejected gateway verdict and an intentional denial have the same
-// native decision, but must have different failure flags in the Forge report.
+// Unit: the Forge report identifies where a simulated tool outcome failed
+// even when different failures produce the same native decision.
+it.each([
+  ['host validation rejection', { action: 'tool', tool: { input: {} } }, 'deny', true],
+  ['timeout', 'timeout', 'allow', true],
+] as const)('reports %s through the tool lifecycle', async (_name, reply, resultType, failure) => {
+  const ghost: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { hooks: ['will-tool-call'] } } };
+  const data = { engine: 'claude-code', toolName: 'ExampleTool', input: {} } as const;
+  const scenario = { kind: 'control-point', name: 'will-tool-call', data } as const;
+  const deps = { isCurrent: () => true, readInstall: () => ghost };
+  vi.useFakeTimers();
+  const pending = simulateForgePlugin({ instanceId, scenario: { ...scenario, reply } }, deps);
+  await vi.runAllTimersAsync();
+  await expect(pending).resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType, failure, timedOut: reply === 'timeout' });
+});
+
 it('reports a rejected tool verdict as a failed denial', async () => {
   const ghost: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { hooks: ['will-tool-call'] } } };
   const data = { engine: 'claude-code', toolName: 'ExampleTool', input: {} } as const;

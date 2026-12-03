@@ -6,6 +6,8 @@ import { type createRuntimePluginControl, RuntimePluginControlError } from './ru
 export function createPluginToolLifecycle(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   control(): ReturnType<typeof createRuntimePluginControl>;
+  /** Simulation-only observation before failures are reduced to native verdicts. */
+  onVerdictFailure?(): void;
 }): ToolLifecycleControl {
   return {
     enabled: (sessionId, phase) => {
@@ -49,6 +51,7 @@ export function createPluginToolLifecycle(deps: {
       try { await pending; return verdict; }
       catch (error) {
         if (error instanceof RuntimePluginControlError && error.failure && error.reason === 'selection-changed') return {};
+        if (error instanceof RuntimePluginControlError && error.failure) deps.onVerdictFailure?.();
         if (error instanceof RuntimePluginControlError && error.action === 'block') return { decision: 'deny', reason: error.reason || 'Plugin tool hook blocked this operation' };
         // 插件自报的拒绝(action 有归属)只按它自己的策略走;其余错误(超时/异常/预算/
         // 钩子内部中止)在本节点选了 skip-optimization 时一律放行原结果。

@@ -182,20 +182,25 @@ export async function simulateForgePlugin(
       ? { [point]: [target] } : {};
     const settings = scenario.selection === 'default'
       ? withRuntimePluginDefaults(selected, runtimePluginDefaultTargets([pinned], installedGhostStoragePart)) : selected;
+    const toolPoint = point === 'will-tool-call' || point === 'did-tool-result';
     const control = createRuntimePluginControl({
       readSettings: () => settings,
       readTaskSettings: () => selected,
       captureOwner: () => ownerCurrent,
       screen: async (name, input, selection, ms) => {
         const answer = await gateway.screenControlPoint(name, input, selection, timeout(ms));
-        if ('failure' in answer && answer.failure) failure = true;
+        if (!toolPoint && 'failure' in answer && answer.failure) failure = true;
         return answer;
       },
     });
-    if (point === 'will-tool-call' || point === 'did-tool-result') {
+    if (toolPoint) {
       if (settings?.[point]?.length) {
         try {
-          const tools = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+          const tools = createPluginToolLifecycle({
+            readSettings: () => settings,
+            control: () => control,
+            onVerdictFailure: () => { failure = true; },
+          });
           const result = await tools.run(sessionId, data as GhostToolPointData, signal);
           resultType = result.degraded ? 'skip-optimization' : result.decision ??
             (Object.keys(result).length > 0 ? 'tool' : 'allow');
