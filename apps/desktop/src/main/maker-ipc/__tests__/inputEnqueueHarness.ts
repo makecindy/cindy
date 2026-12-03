@@ -13,6 +13,8 @@ import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
+import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
+import { queueSteerDeferredRouteSelection } from '../queueSteerDeferredSelection.js';
 
 // Execute the production IPC handler while injecting only its host services.
 // Shared by queue tests and the real scheduler-runner continuation regression.
@@ -153,6 +155,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
+  getPendingAgentSwitch?: PendingAgentSwitchRegistry['get'];
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
   const noop = () => undefined;
@@ -169,6 +172,12 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   });
   const bindings = {
     inputCoordinator: coordinator,
+    // Default host ports represent no pending picker choice or saved route.
+    agentSwitchPending: { get: options.getPendingAgentSwitch ?? noop },
+    isUserPendingAgentSwitchIntent,
+    modelChoiceStore: { read: async () => null },
+    queueSteerDeferredRouteSelection,
+    readModelGroupsConfigForSelected: () => ({ routes: [] }),
     handoffProvisioningHolder: null,
     CONTINUE_AFTER_APP_EXIT_PROMPT,
     markManualSchedulerContinuation,

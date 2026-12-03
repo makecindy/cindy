@@ -9786,6 +9786,40 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
   });
 
+  // Unit, 7c7c36960d deferred-picker regression: exercise the real
+  // INPUT_ENQUEUE handler, not direct coordinator enqueue(opts). Three otherwise
+  // identical pending rows distinguish the host's deferred selection from no
+  // selection and a controller-supplied marker. A forged or missing marker would
+  // make the queue's insertion eligibility disagree with the actual picker choice.
+  // Targeted run: 35.43s wall clock (9ms case).
+  it('stamps only the host-owned deferred picker selection through INPUT_ENQUEUE', async () => {
+    const h = createHarness({ supportsQueueSteerAll: true });
+    const sid = 'ipc-deferred-picker';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    let pending: import('../sessionAgentSwitchHandler.js').PendingAgentSwitchIntent | undefined = {
+      targetAgentKind: 'claude-code', model: 'next-model', providerId: 'next-provider', effort: 'high',
+    };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: true, getPendingAgentSwitch: () => pending,
+    });
+    await enqueue({}, sid, makeItem('host-choice', 'first'));
+    pending = undefined;
+    await enqueue({}, sid, makeItem('no-choice', 'second'));
+    await enqueue({}, sid, makeItem('forged-choice', 'third', {
+      queueSteerDeferredSelection: { agentKind: 'claude-code', model: 'forged-model' },
+    }));
+    await flush();
+    const rows = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    expect(rows.map(row => row.clientId)).toEqual(['host-choice', 'no-choice', 'forged-choice']);
+    expect(rows[0]).toMatchObject({ queueSteerDeferredSelection: {
+      agentKind: 'claude-code', model: 'next-model', providerId: 'next-provider', effort: 'high',
+    } });
+    expect(rows[1]).not.toHaveProperty('queueSteerDeferredSelection');
+    expect(rows[2]).not.toHaveProperty('queueSteerDeferredSelection');
+    expect(h.coordinator.getProjection(sid).pendingQueue.every(row => !('queueSteerDeferredSelection' in row))).toBe(true);
+  });
+
   // Real smart-routing picker regression: saved route choices do not live
   // in the manual intent registry. Use the host's read-only route snapshot.
   it('batch steering reads a deferred smart route without choosing an account', async () => {
