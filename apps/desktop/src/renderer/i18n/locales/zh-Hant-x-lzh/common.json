@@ -16955,6 +16955,7 @@
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "所薦",
       "unanswered": "未答",
       "withdrawn": "無須再答",
       "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",

@@ -6,6 +6,8 @@ import {
   answerKey,
   askQuestionOptions,
   encodeMultiSelectAnswer,
+  parseRecommendedOptionLabel,
+  presentAskAnswerItem,
   type AskQuestion,
   type AskQuestionContextMessage,
   type AskQuestionContextTarget,
@@ -14,6 +16,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
 import { Text, TextInput } from '@/components/AppText';
+import { AskOptionTitle, makeAskOptionRecommendationStyles } from './AskOptionRecommendation';
 import type { RemoteMessage } from '@/session/types';
 import {
   fontWeight,
@@ -124,6 +127,7 @@ export function AskUserHistoryCard({
   onFollowUp,
 }: AskUserHistoryCardProps) {
   const styles = useThemedStyles(makeStyles);
+  const recommendationStyles = useThemedStyles(makeAskOptionRecommendationStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [followUpOpen, setFollowUpOpen] = useState(false);
@@ -168,7 +172,7 @@ export function AskUserHistoryCard({
         }
       } else {
         const custom = (customTexts[k] ?? '').trim();
-        const chosen = (draftAnswers[k] ?? '').trim();
+        const chosen = draftAnswers[k] ?? '';
         const value = custom || chosen;
         if (value) out[k] = value;
       }
@@ -316,11 +320,15 @@ export function AskUserHistoryCard({
                     {t('interaction.panel.questionSkipped')}
                   </Text>
                 ) : (
-                  item.answerItems.map((ans, ansIndex) => (
-                    <Text key={ansIndex} selectable style={styles.answerText}>
-                      {ans}
-                    </Text>
-                  ))
+                  item.answerItems.map((answer, ansIndex) => {
+                    const { displayLabel, recommended } = presentAskAnswerItem(answer, options);
+                    return recommended ? (
+                      <View key={ansIndex} accessible accessibilityLabel={t('interaction.panel.recommendedOption', { label: displayLabel })}
+                        style={[styles.recommendedAnswer, recommendationStyles.surface]}>
+                        <AskOptionTitle displayLabel={displayLabel} recommended selectable style={styles.answerText} />
+                      </View>
+                    ) : <Text key={ansIndex} selectable style={styles.answerText}>{displayLabel}</Text>;
+                  })
                 )}
               </View>
               {showInlineToggleOnAnswer ? followUpToggle : null}
@@ -329,6 +337,7 @@ export function AskUserHistoryCard({
             {followUpOpen && item.status === 'unanswered' ? (
               <View style={styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
                 {options.map((opt, optIdx) => {
+                  const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                   const selected = item.question.multiSelect
                     ? (multiSelections[item.key] ?? []).includes(opt.label)
                     : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
@@ -336,6 +345,10 @@ export function AskUserHistoryCard({
                     <Pressable
                       key={`${opt.label}:${optIdx}`}
                       accessibilityRole="button"
+                      accessibilityState={{ selected, disabled: submitting }}
+                      accessibilityLabel={recommended
+                        ? [t('interaction.panel.recommendedOption', { label: displayLabel }), opt.description].filter(Boolean).join(' ')
+                        : undefined}
                       disabled={submitting}
                       onPress={() => {
                         if (item.question.multiSelect) {
@@ -353,6 +366,8 @@ export function AskUserHistoryCard({
                       style={({ pressed }) => [
                         styles.optionCard,
                         selected && styles.optionCardSelected,
+                        recommended && recommendationStyles.surface,
+                        recommended && selected && recommendationStyles.selected,
                         pressed && styles.pressed,
                       ]}
                     >
@@ -368,7 +383,7 @@ export function AskUserHistoryCard({
                         ) : null}
                       </View>
                       <View style={styles.optionCopy}>
-                        <Text style={styles.optionTitle}>{opt.label}</Text>
+                        <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                         {opt.description ? <Text style={styles.optionDesc}>{opt.description}</Text> : null}
                       </View>
                     </Pressable>
@@ -527,6 +542,11 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.medium,
+    },
+    recommendedAnswer: {
+      borderRadius: radius.control,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
     },
     mutedStatusText: {
       color: colors.textSecondary,

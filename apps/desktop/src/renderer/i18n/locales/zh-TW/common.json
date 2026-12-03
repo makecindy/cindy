@@ -16963,6 +16963,7 @@
     "jumpToBottom": "跳到底部",
     "prevMessageJump": "跳到上一則提問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "推薦",
       "unanswered": "未回答",
       "withdrawn": "無需再回答",
       "withdrawnDraft": "這個問題已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作為補充傳送。",

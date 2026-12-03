@@ -45,6 +45,7 @@
     "exit": "Quitter le mode plan"
   },
   "panel": {
+    "recommendedOption": "{{label}} (Recommandé)",
     "questionUnanswered": "Sans réponse",
     "questionWithdrawn": "Réponse désormais inutile",
     "withdrawnDraft": "Cette question ne nécessite plus de réponse.\n{{reason}}\nVotre brouillon est conservé et peut être envoyé en complément.",

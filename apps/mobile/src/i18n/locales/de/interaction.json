@@ -45,6 +45,7 @@
     "exit": "Planmodus beenden"
   },
   "panel": {
+    "recommendedOption": "{{label}} (Empfohlen)",
     "questionUnanswered": "Unbeantwortet",
     "questionWithdrawn": "Keine Antwort mehr nötig",
     "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten; du kannst ihn als Ergänzung senden.",

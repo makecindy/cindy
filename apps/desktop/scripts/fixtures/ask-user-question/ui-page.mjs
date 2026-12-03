@@ -252,6 +252,14 @@ export default {
       return;
     }
     if (ui.case.startsWith('option-preview')) {
+      // P3-3: verify the themed tint in Chromium. A class name alone can't
+      // catch CSS that silently discards opacity on a color variable.
+      const recommended = page.getByRole('button', { name: /发送/ }).filter({
+        has: page.getByRole('img', { name: await ui.t('chat.askUserQuestion.recommended') }),
+      });
+      assert.equal(await recommended.getByText('发送', { exact: true }).count(), 1);
+      const background = (node) => getComputedStyle(node).backgroundColor;
+      assert.notEqual(await recommended.evaluate(background), await page.getByRole('button', { name: /先不发/ }).evaluate(background));
       const previewBox = page.getByTestId('ask-user-option-preview-1');
       await previewBox.waitFor();
       assert.ok((await previewBox.textContent()).includes('镜像与自动更新'), 'Option preview markdown renders visibly');

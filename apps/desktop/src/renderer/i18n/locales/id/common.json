@@ -17033,6 +17033,7 @@
     "prevMessageJump": "Lompat ke pertanyaan sebelumnya: {{preview}}",
     "sessionLoading": "Memuat tugas",
     "askUserQuestion": {
+      "recommended": "Disarankan",
       "unanswered": "Belum dijawab",
       "withdrawn": "Tidak perlu dijawab lagi",
       "withdrawnDraft": "Pertanyaan ini tidak perlu dijawab lagi.\n{{reason}}\nDrafmu disimpan; kamu masih bisa mengirimnya sebagai tambahan.",

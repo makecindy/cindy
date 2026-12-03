@@ -16998,6 +16998,7 @@
     "prevMessageJump": "Zum vorherigen Prompt springen: {{preview}}",
     "sessionLoading": "Aufgabe wird geladen",
     "askUserQuestion": {
+      "recommended": "Empfohlen",
       "unanswered": "Unbeantwortet",
       "withdrawn": "Keine Antwort mehr nötig",
       "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten. Du kannst ihn als Ergänzung senden.",

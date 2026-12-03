@@ -4,6 +4,8 @@ import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
   askAnswerError,
   askQuestionOptions,
+  matchSpokenAskOptionIndices,
+  parseRecommendedOptionLabel,
   type AskQuestionContextTarget,
 } from '@cindy/maker-shared/interaction';
 import { deviceDisplayName } from '@/device-link/deviceName';
@@ -58,6 +60,7 @@ import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
 import { useAskCardVoice } from '@/session/useAskCardVoice';
+import { AskOptionTitle, makeAskOptionRecommendationStyles } from './AskOptionRecommendation';
 import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { PendingAnswerTrailingInsetContext } from '@/session/usePendingQuestionScroll';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
@@ -1316,6 +1319,7 @@ function AskUserQuestionForm({
   const { t, i18n: i18nInstance } = useTranslation();
   const companion = useContext(CompanionInteractionContext);
   const requestId = readRequestId(item) ?? '';
+  const recommendationStyles = useThemedStyles(makeAskOptionRecommendationStyles);
   const voiceCallTarget = useMobileVoiceCallState().target;
   const draftCompletedRef = useRef(false);
   // 表单按 requestId + 问题内容挂载,草稿在首帧同步恢复,
@@ -1672,14 +1676,16 @@ function AskUserQuestionForm({
       advance(spoken);
       return;
     }
-    const normalized = spoken.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
-    const choice = choices.find((option) => option.label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '') === normalized);
+    const normalize = (label: string) => label.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, '');
+    const normalized = normalize(spoken);
+    const matches = matchSpokenAskOptionIndices(normalized, choices.map((option) => option.label), normalize);
+    if (matches.length > 1) return;
     const ordinal = /^(?:选|選|选择|選擇)?(?:第)?([一二三四五六七八九十]|\d+)(?:个|個|项|項)?$/u.exec(normalized);
     const ordinalIndex = ordinal ? ({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) : null;
-    const answer = choice?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
+    const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(answer);
+      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
     }
   };
   useEffect(() => {
@@ -1870,6 +1876,8 @@ function AskUserQuestionForm({
       {options.length > 0 ? (
         <View style={styles.optionList}>
           {options.map((option, index) => {
+            const { displayLabel, recommended } = parseRecommendedOptionLabel(option.label, option.recommended);
+            const spokenLabel = recommended ? t('interaction.panel.recommendedOption', { label: displayLabel }) : displayLabel;
             const selected = isMulti
               ? selectedLabels.has(option.label)
               : existingAnswer === option.label;
@@ -1877,7 +1885,7 @@ function AskUserQuestionForm({
             return (
               <View key={option.label}>
                 <InteractionTouchButton
-                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: option.label })}
+                  accessibilityLabel={t('interaction.panel.selectAnswer', { label: spokenLabel })}
                   accessibilityHint={busy ? t('interaction.panel.submittingHint') : undefined}
                   disabled={busy || voiceLocked}
                   onPress={() => toggleLabel(option.label)}
@@ -1891,6 +1899,8 @@ function AskUserQuestionForm({
                       paddingHorizontal: touchLayout.cardPadding,
                     },
                     selected && styles.optionRowSelected,
+                    recommended && recommendationStyles.surface,
+                    recommended && selected && recommendationStyles.selected,
                   ]}
                   testID={`interaction.ask.option.${index + 1}`}
                 >
@@ -1914,7 +1924,7 @@ function AskUserQuestionForm({
                     ) : null}
                   </View>
                   <View style={styles.optionCopy}>
-                    <Text style={styles.optionTitle}>{option.label}</Text>
+                    <AskOptionTitle displayLabel={displayLabel} recommended={recommended} style={styles.optionTitle} />
                     {option.description ? <Text style={styles.optionDescription}>{option.description}</Text> : null}
                   </View>
                 </InteractionTouchButton>
