@@ -179,12 +179,14 @@ export function fitEstimator(
   if (!solved) return null;
 
   const weights = { ...FEATURE_PRIOR } as Record<FeatureKey, number>;
-  let intercept = meanY;
   for (let a = 0; a < size; a += 1) {
-    const weight = solved[a]! / scale[active[a]!]!;
-    weights[FEATURE_KEYS[active[a]!]!] = weight;
-    intercept -= weight * mean[active[a]!]!;
+    weights[FEATURE_KEYS[active[a]!]!] = solved[a]! / scale[active[a]!]!;
   }
+  // 截距要吸收**每一维**的加权均值：没参与拟合的恒定维度仍按先验权重估算，
+  // 若这里只扣参与拟合的维度，它们会和截距各算一次，估计偏高、残差永远过不了门控。
+  let intercept = meanY;
+  for (let i = 0; i < FEATURE_KEYS.length; i += 1)
+    intercept -= weights[FEATURE_KEYS[i]!] * mean[i]!;
   return { weights, samples: n, intercept };
 }
 

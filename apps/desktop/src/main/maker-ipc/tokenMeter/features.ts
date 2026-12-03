@@ -120,8 +120,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** 不参与特征的二进制与签名载荷：图片、内联文件、加密思考。 */
-const SKIP_KEYS = new Set(['data', 'signature', 'thinking_signature', 'cache_control']);
+/**
+ * 不参与特征的签名载荷。注意别跳过 `data`：工具参数里常有同名键（终端输入、
+ * 文件内容），那是正文的一部分；二进制载荷按块类型（image/inlineData）整块跳过。
+ */
+const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
 
 function countUnknown(counts: FeatureCounts, value: unknown): void {
   try {
@@ -171,6 +174,20 @@ function walkContent(counts: FeatureCounts, content: unknown): void {
   if (isRecord(content)) {
     const kind = typeof content.type === 'string' ? content.type : undefined;
     if (kind && MEDIA_BLOCK_TYPES.has(kind)) return;
+    // Gemini 把图片与文件放在没有 type 的 part 里，载荷挂在 inlineData/fileData 下。
+    if (
+      isRecord(content.inlineData) ||
+      isRecord(content.inline_data) ||
+      isRecord(content.fileData) ||
+      isRecord(content.file_data)
+    ) {
+      return;
+    }
+    // Gemini 的文本 part 没有 type，只有一个 text 字段。
+    if (kind === undefined && typeof content.text === 'string') {
+      countFeatureChars(counts, content.text);
+      return;
+    }
     if (kind && TEXT_BLOCK_TYPES.has(kind)) {
       const text = typeof content.text === 'string' ? content.text : content[kind];
       if (typeof text === 'string') countFeatureChars(counts, text);

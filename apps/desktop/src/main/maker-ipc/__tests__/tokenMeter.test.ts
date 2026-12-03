@@ -123,6 +123,51 @@ describe('token meter features', () => {
 
     expect(counts.latin).toBe('describe'.length + 'user'.length);
   });
+
+  it('counts tool arguments that use a "data" key, while still dropping inline media', () => {
+    // terminal_write sends the terminal input as `data`; dropping every `data` key would
+    // silently skip the very payload this meter exists to measure.
+    const withInput = featureCountsOfRequestBody({
+      messages: [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', name: 'terminal_write', input: { data: 'ls -la /tmp' } }],
+        },
+      ],
+    });
+    const emptyInput = featureCountsOfRequestBody({
+      messages: [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', name: 'terminal_write', input: { data: '' } }],
+        },
+      ],
+    });
+    const total = (counts: FeatureCounts): number =>
+      counts.han +
+      counts.kana +
+      counts.hangul +
+      counts.latin +
+      counts.digits +
+      counts.ws +
+      counts.punct +
+      counts.other;
+    expect(total(withInput) - total(emptyInput)).toBe('ls -la /tmp'.length);
+
+    // Gemini hangs images off a typeless part instead of an "image" block.
+    const gemini = featureCountsOfRequestBody({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'describe' },
+            { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo'.repeat(500) } },
+          ],
+        },
+      ],
+    });
+    expect(gemini.latin).toBe('describe'.length + 'user'.length);
+  });
 });
 
 describe('token meter estimator', () => {
@@ -187,6 +232,26 @@ describe('token meter estimator', () => {
     const fit = fitEstimator(state, TOKEN_METER_RENDER_VERSION);
     expect(fit).not.toBeNull();
     expect(fit!.weights.kana).toBeCloseTo(FEATURE_PRIOR.kana, 6);
+  });
+
+  it('does not count a feature twice once it drops out of the fit', () => {
+    // `ws` never varies, so its weight stays at the prior and the intercept has to absorb
+    // it. Leaving that term out of the intercept double-counts the fixed text and biases
+    // every estimate high, which keeps the residual gate shut for good.
+    const state = createEstimatorState(TOKEN_METER_RENDER_VERSION);
+    const sample = (i: number): FeatureCounts => {
+      const counts = emptyFeatureCounts();
+      counts.ws = 4_000;
+      counts.han = 300 + i * 5;
+      counts.latin = 500 + i * 2;
+      return counts;
+    };
+    for (let i = 0; i < 40; i += 1) addEstimationSample(state, sample(i), sampleFor(sample(i)));
+
+    const fit = fitEstimator(state, TOKEN_METER_RENDER_VERSION);
+    expect(fit).not.toBeNull();
+    expect(fit!.weights.ws).toBeCloseTo(FEATURE_PRIOR.ws, 6);
+    expect(estimateWithFit(fit, sample(0))).toBeCloseTo(sampleFor(sample(0)), -2);
   });
 
   it('ignores samples fitted under a different renderer', () => {

@@ -3395,7 +3395,13 @@ type PendingActivityRequest = {
  */
 function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void {
   if (ev.type === 'error') {
-    // 出错回合不会有用量回来，排队等待的请求必须当场丢弃：留着会与下一回合的
+    // 非终态错误（Claude Code 的重试进度）不代表回合结束：请求照原样发出去，
+    // 重试成功后用量还会回来，丢掉就白丢一次配对。
+    const data = (ev.data ?? {}) as { isTerminal?: unknown; willRetry?: unknown };
+    if (data.isTerminal === false || (data.isTerminal === undefined && data.willRetry === true)) {
+      return;
+    }
+    // 终态出错不会有用量回来，排队等待的请求必须当场丢弃：留着会与下一回合的
     // 请求混在一起，导致整轮配对失败、连续弃样。
     tokenMeter().discardTurn(sessionId);
     return;
