@@ -52,6 +52,9 @@ const owned = (requests: unknown[], members: unknown[] = []) => ({
   },
   respondedAt: 1,
 });
+const people = (count: number) => Array.from({ length: count }, (_, index) => ({
+  memberId: `m-${index}`, displayName: `Person ${index}`, avatarUrl: null, region: 'global', status: 'active', joinedAt: '2026-11-02T00:00:00.000Z',
+}));
 const replying = (reply: unknown) => vi.fn(async () => reply) as unknown as ShareManagementInvoke & ReturnType<typeof vi.fn>;
 const failing = (error: unknown) => vi.fn(async () => { throw error; }) as unknown as ShareManagementInvoke;
 const codeOf = (promise: Promise<unknown>) => promise.then(
@@ -76,8 +79,19 @@ describe('reading shares from the provider computer', () => {
     expect(share.members).toEqual([{ memberId: 'm-1', displayName: 'Bob', avatarUrl: null, status: 'paused', note: 'QA', runningTasks: 2 }]);
   });
 
+  it('accepts rosters as large as the sharing protocol allows', async () => {
+    // 分享人数不限(provider-sharing.md §3)；那台电脑按共享协议最多收 10,000 条，手机不能比它更严，否则整台电脑的名单都读不出来。
+    const [share] = await readOwnedShares(replying(owned([request()], people(10_000))), 'host-1');
+    expect(share.members).toHaveLength(10_000);
+    const shares = Array.from({ length: 300 }, (_, index) => ({
+      shareId: `share-${index}`, providerId: `provider-${index}`, providerLabel: `Provider ${index}`, createdAt: '2026-11-01T00:00:00.000Z', members: [], requests: [],
+    }));
+    expect(await readOwnedShares(replying({ result: { ready: true, shares }, respondedAt: 1 }), 'host-1')).toHaveLength(300);
+  });
+
   it.each([
     ['a pairing code that is not four digits', owned([request({ pairingCode: '48a1' })]), 'failed'],
+    ['a roster beyond what the sharing protocol accepts', owned([], people(10_001)), 'failed'],
     ['a link id that is not a digest', owned([request({ linkId: 'short' })]), 'failed'],
     ['a reply without the response time', { result: { ready: true, shares: [] } }, 'failed'],
     ['a sharing service that is not ready yet', { result: { ready: false, shares: [] }, respondedAt: 1 }, 'not-ready'],

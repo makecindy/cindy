@@ -112,10 +112,15 @@ export interface ShareQuotaAccount {
   balance: { remaining: number; total: number | null; currency: 'USD' | 'CNY' } | null;
 }
 
-const MAX_SHARES = 256;
-const MAX_PEOPLE = 2_000;
+/**
+ * 数量上限只挡远超协议的异常回包，不能比那台电脑自己接受的更严(否则合法的大名单会让整份作废)：
+ * 分享与每条分享的成员、申请沿用共享协议解析的上限(packages/device-link 的 providerShareApi.ts list()，10,000；
+ * 分享人数不限，见 provider-sharing.md §3)；组成员同 Desktop 的 PROVIDER_GROUP_STORAGE_MEMBER_CAP。
+ */
+const MAX_SHARES = 10_000;
+const MAX_PEOPLE = 10_000;
 const MAX_GROUP_MEMBERS = 512;
-/** 一台电脑上一个供应商的订阅账号上限(与 Desktop 的账号池上限同量级)，只用来挡异常回包。 */
+/** 一台电脑上一个供应商的订阅账号上限，同 Desktop 的 MAX_SUBSCRIPTION_ACCOUNTS；多出的不显示，不作废整份。 */
 const MAX_QUOTA_ACCOUNTS = 32;
 const MAX_QUOTA_WINDOWS = 32;
 const LINK_ID = /^[a-f0-9]{64}$/;
