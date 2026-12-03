@@ -53,7 +53,7 @@ const log = createLogger('provider-group');
 interface OwnerRuntime {
   owner: string;
   directory: ProviderGroupDirectory;
-  router: ProviderGroupRouter;
+  router: ReturnType<typeof createProviderGroupRouter>;
   externalLoad: ProviderGroupExternalLoad;
   applicationLoad: ReturnType<typeof createLocalAgentLoadRegistry>;
   accountsChanged(deviceId: string, providerId?: SubscriptionProvider, change?: unknown): void;
@@ -239,7 +239,13 @@ function runtimeForActiveOwner(): OwnerRuntime {
       const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
       const share = shareId ? receivedShare(shareId) : undefined;
       if (!share || share.status !== 'active' || !share.hostOnline || !share.hostCapable || !shareQuotaReader) return null;
-      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now());
+      const providerKind = share.providerId === 'anthropic' || share.providerId.startsWith('anthropic-sub-')
+        ? 'claude'
+        : share.providerId === 'openai' || share.providerId.startsWith('openai-sub-')
+          ? 'openai'
+          : undefined;
+      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now(),
+        providerKind ? { providerKind } : undefined);
     },
     isCurrent,
     captureCurrent: (member) => {
@@ -305,6 +311,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
     peekCodexUsage: (member) => mergeCodexUsage(codexUsage.peek(member), codexLimits.peek(member)),
     readShareQuota: (member) => shareQuota.read(member),
     invalidateUsage: (scope) => {
+      if (!scope?.preservePending) router.invalidatePreviewSchedules(scope);
       if (!scope?.preservePending) for (const key of poolScheduling.keys())
         if (providerGroupUsageMatches(key, scope)) poolScheduling.delete(key);
       if (!scope?.preservePending) {

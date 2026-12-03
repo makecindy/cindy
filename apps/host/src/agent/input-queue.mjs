@@ -616,10 +616,12 @@ export function createInputQueue(deps) {
         if (boundary) assertControlBoundary(id, boundary);
         coordinator.setExecutionPaused(id, true);
         try {
-          const result = fn();
+          const result = await fn();
           await flushed(id);
           return project(result);
         } finally {
+          // Release only the pause this mutation took. A persistence failure keeps its own
+          // pause: resuming there would send a queue the disk does not have.
           if (!state.persistenceError) unpause(id);
         }
       });
@@ -1287,7 +1289,15 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: id => command(id, () => { refuseWhileHeld(); return coordinator.retryLastError(id); }),
+      retryLastError: (id, opts) => command(id, () => {
+        refuseWhileHeld();
+        const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim() : undefined;
+        return coordinator.retryLastError(id, undefined, undefined, {
+          ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
+          confirmedRecoveryClientId,
+        });
+      }),
       clearError: id => command(id, () => coordinator.clearError(id)),
       steer(id, item, control) {
         return command(id, async (state, admission) => {
@@ -1428,6 +1438,21 @@ export function createInputQueue(deps) {
         });
       },
       move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
+      // 停点: clientId 有值 = 从该条开始暂停, null = 继续。与 desktop 的
+      // sessionControlService 走同一个 coordinator 实现。options 里的清空边界
+      // 必须在改队列前核对,否则 /clear 之前发出的旧请求会作用到新队列上。
+      // options.assertAuthorized 与 stop 的 assertAuthority 同口径:入口断言一次,
+      // 真正落停点前再断言一次 —— 插件权限可能在排队等待期间被撤销。
+      async setHold(id, clientId, options) {
+        const expected = readExpectedClearBoundary(options);
+        const assertAuthorized = options?.assertAuthorized;
+        await assertAuthorized?.();
+        return mutate(id, async () => {
+          await assertAuthorized?.();
+          assertExpectedClearBoundary(id, expected);
+          return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
+        });
+      },
       setExpanded: (id, expanded) => command(id, () => coordinator.setExpanded(id, expanded)),
       setInteractionLock: (id, lock, locked) => command(id, () => {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {

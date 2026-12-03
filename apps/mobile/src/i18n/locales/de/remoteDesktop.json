@@ -145,6 +145,7 @@
   "directConnection": "Direkt zum Computer",
   "videoRelay": "Videoübertragung über Server",
   "screenshotRelay": "Screenshot-Übertragung über Server",
+  "packetLoss": "Paketverlust {{value}}",
   "roundTrip": "RTT {{ms}} ms",
   "frameTime": "Frame-Vorbereitung {{ms}} ms",
   "rotate": "Bildschirm drehen",
