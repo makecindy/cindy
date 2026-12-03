@@ -465,6 +465,31 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it.each([
+    ["shifted quote", "# Result\n> - paragraph\n  >     ~~~\n  >   ![inside](url)\n  >     ~~~", []],
+    ["compact quote", "# Result\n>- paragraph\n>      ~~~\n>   ![inside](url)\n>      ~~~", []],
+    ["shifted active fence", "# Result\n> - ~~~\n  >   ![inside](url)\n  >     ~~~\n  >   ![outside](url)", ["outside"]],
+    ["shifted ordered continuation", "# Result\n> 1. paragraph\n  > 2. ~~~\n  >    ![inside](url)\n  >    ~~~", []],
+    ["unmatched root list", "# Result\n- ~~~\n> ![outside](url)", ["outside"]],
+    ["unmatched intervening list", "# Result\n> 100. > - ~~~\n> >   ![outside](url)", ["outside"]],
+  ] as const)("matches physical list parents with a %s", async (_name, text, escaped) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    let expected: string = text;
+    for (const label of escaped) expected = expected.replace(`![${label}]`, `!\\[${label}]`);
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(expected);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["HTTPS", "HtTp"])("recognizes case-insensitive %s link schemes", async (scheme) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

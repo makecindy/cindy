@@ -1439,7 +1439,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const boundaries = new Set<number>();
   const prefixes: MarkdownBlocks["prefixes"] = new Map();
   const code: MarkdownBlocks["code"] = [];
-  let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
+  let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
   const startsBlock = (content: string) => {
     const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
@@ -1449,29 +1449,54 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
   };
   let previous: { content: string; quoteDepth: number; indentedCode: boolean } | undefined;
-  let lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number }> = [];
+  const lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number; quoteColumn: number }> = [];
   let lastListPrefix: { tail: (typeof lists)[number]; quoteDepth: number; heading: string; value: string } | undefined;
-  const listIndentForLine = (indent: number, quoteLength: number, quoteDepth: number): number => {
+  let quoteColumns = [0];
+  let physicalListLimit = 0;
+  const listColumn = (frame: (typeof lists)[number], marker = false): number =>
+    (marker ? frame.markerColumn : frame.indent) - frame.quoteColumn +
+    (quoteColumns[frame.quoteDepth] ?? frame.quoteColumn);
+  const matchedListCount = (indent: number, quoteDepth: number): number => {
     let low = 0;
-    let high = lists.length;
+    let high = Math.min(lists.length, physicalListLimit);
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (lists[middle].indent <= indent && lists[middle].quoteDepth <= quoteDepth) low = middle + 1;
+      if (lists[middle].quoteDepth <= quoteDepth && listColumn(lists[middle]) <= indent) low = middle + 1;
       else high = middle;
     }
+    return low;
+  };
+  const enterQuote = (start: number, end: number, depth: number): void => {
+    let low = 0;
+    let high = Math.min(lists.length, physicalListLimit);
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const frame = lists[middle];
+      if (frame.quoteDepth < depth || (frame.quoteDepth === depth && listColumn(frame) <= start)) low = middle + 1;
+      else high = middle;
+    }
+    // A deeper quote cannot stand in for an intervening list that was not
+    // physically continued. Exclude that entire old descendant chain.
+    if (lists[low]?.quoteDepth === depth) physicalListLimit = low;
+    quoteColumns[depth + 1] = end;
+  };
+  const listIndentForLine = (indent: number, quoteLength: number, quoteDepth: number): number => {
+    const count = matchedListCount(indent, quoteDepth);
     // Missing quote markers may still form a lazy paragraph, but cannot
     // supply structural list indentation that promotes its text to a fence.
     // Choose the deepest surviving ancestor, retaining the original padding
     // after it for block classification. List ancestry is ordered by depth.
-    return Math.max(quoteLength, lists[low - 1]?.indent ?? 0);
+    return Math.max(quoteLength, count ? listColumn(lists[count - 1]) : 0);
   };
   const quotedListBase = (line: string, start: number, depth: number): { base: number; depth: number } => {
     let base = start;
     for (;;) {
       const quote = line.slice(base).match(/^(?: {0,3}>[ \t]?)+/)?.[0];
       if (!quote) return { base, depth };
+      for (const marker of quote.matchAll(/>[ \t]?/g)) {
+        enterQuote(base + marker.index, base + marker.index + marker[0].length, depth++);
+      }
       base += quote.length;
-      depth += quote.replace(/[^>]/g, "").length;
       // A matched quote can expose another list, then another quote beyond
       // that list's padding (including wide ordered markers).
       base = listIndentForLine(base + (line.slice(base).match(/^[ \t]*/)?.[0].length ?? 0), base, depth);
@@ -1481,19 +1506,24 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     if (!line[0]) continue;
     const lineText = expandMarkdownTabs(line[0]);
     const quote = lineText.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-    let quoteDepth = quote.replace(/[^>]/g, "").length;
+    quoteColumns = [0];
+    physicalListLimit = lists.length;
+    let quoteDepth = 0;
+    for (const marker of quote.matchAll(/>[ \t]?/g)) {
+      enterQuote(marker.index, marker.index + marker[0].length, quoteDepth++);
+    }
     let content = lineText.slice(quote.length).replace(/\r?\n$/, "");
     const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
     const base = listIndentForLine(indent, quote.length, quoteDepth);
     const physical = quotedListBase(lineText, base, quoteDepth);
     const contentColumn = physical.base + (lineText.slice(physical.base).match(/^[ \t]*/)?.[0].length ?? 0);
     if (fence) {
-      if (physical.depth < fence.quoteDepth || (fence.listIndent > 0 && content.trim() && contentColumn < fence.listIndent)) {
+      if (physical.depth < fence.quoteDepth || (content.trim() && matchedListCount(contentColumn, physical.depth) < fence.listDepth)) {
         code.push({ start: fence.start, end: line.index, block: true });
         fence = undefined;
         previous = undefined;
         boundaries.add(line.index - 1);
-        while (lists.length && lists[lists.length - 1].indent > contentColumn) lists.pop();
+        lists.length = matchedListCount(contentColumn, physical.depth);
       } else {
         // Fence bodies do not introduce any new list containers.
         const closer = lineText.slice(physical.base).replace(/\r?\n$/, "")
@@ -1510,7 +1540,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     }
     if (previous && content.trim() && (!previous.content.trim() ||
       startsBlock(previous.content) || startsBlock(content))) {
-      while (lists.length && lists[lists.length - 1].indent > contentColumn) lists.pop();
+      lists.length = matchedListCount(contentColumn, physical.depth);
     }
     // List continuation indentation is a container, not an indented code
     // block. Keep all nesting levels so a four-space nested heading is seen.
@@ -1532,14 +1562,14 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       const kind = /^\d/.test(marker) ? `ordered:${marker.at(-1)}` : `bullet:${marker}`;
       const markerColumn = containerIndent + item.indent;
       let markerLow = 0;
-      let markerHigh = lists.length;
+      let markerHigh = matchedListCount(Number.POSITIVE_INFINITY, quoteDepth);
       while (markerLow < markerHigh) {
         const middle = (markerLow + markerHigh) >>> 1;
-        if (lists[middle].markerColumn < markerColumn) markerLow = middle + 1;
+        if (listColumn(lists[middle], true) < markerColumn) markerLow = middle + 1;
         else markerHigh = middle;
       }
-      const activeList = lists[markerLow];
-      const continuesList = activeList?.markerColumn === markerColumn &&
+      const activeList = markerLow < physicalListLimit ? lists[markerLow] : undefined;
+      const continuesList = activeList && listColumn(activeList, true) === markerColumn &&
         activeList.kind === kind && activeList.quoteDepth === quoteDepth;
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
@@ -1547,9 +1577,10 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
         !startsBlock(previous.content) && !continuesList &&
         /^\d/.test(marker) && !/^1[.)]$/.test(marker)) break;
       containerIndent += item.length;
-      while (lists.length && (lists[lists.length - 1].markerColumn >= markerColumn ||
+      while (lists.length && (lists.length > physicalListLimit || listColumn(lists[lists.length - 1], true) >= markerColumn ||
         lists[lists.length - 1].quoteDepth > quoteDepth)) lists.pop();
-      lists.push({ indent: containerIndent, markerColumn, marker, kind, quoteDepth });
+      lists.push({ indent: containerIndent, markerColumn, marker, kind, quoteDepth, quoteColumn: quoteColumns[quoteDepth] ?? 0 });
+      physicalListLimit = lists.length;
       content = content.slice(item.length);
       startsList = true;
     }
@@ -1561,7 +1592,9 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       lazyQuote = "> ".repeat(previous.quoteDepth - quoteDepth);
       quoteDepth = previous.quoteDepth;
     }
-    if (previous && quoteDepth > previous.quoteDepth && !startsList) lists = [];
+    if (!lazyQuote && (startsBlock(content) || (previous && quoteDepth !== previous.quoteDepth && !startsList))) {
+      lists.length = matchedListCount(containerIndent + (content.match(/^[ \t]*/)?.[0].length ?? 0), quoteDepth);
+    }
     // Apply this after lazy depth is resolved, including when a fence exit
     // cleared the previous paragraph. Keep only still-matched quote parents.
     while (lists.length && lists[lists.length - 1].quoteDepth > quoteDepth) lists.pop();
@@ -1579,7 +1612,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       const opener = content.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
       if (opener && isMarkdownFenceOpener(opener[1], opener[2])) {
         fence = { start: line.index, marker: opener[1][0], length: opener[1].length,
-          quoteDepth, listIndent: lists.at(-1)?.indent ?? 0 };
+          quoteDepth, listDepth: lists.length };
       }
     }
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
