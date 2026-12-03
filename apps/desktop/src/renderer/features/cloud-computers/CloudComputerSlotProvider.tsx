@@ -216,6 +216,7 @@ export function mergeCloudSlots(
     },
     extras: (device) => primary.extras(device) ?? secondary.extras(device),
     headerActions: (device) => primary.headerActions?.(device) ?? secondary.headerActions?.(device) ?? null,
+    menuItems: (device) => primary.menuItems?.(device) ?? secondary.menuItems?.(device) ?? null,
     footer: (device) => primary.footer?.(device) ?? secondary.footer?.(device) ?? null,
     extraRows: [...primary.extraRows, ...secondary.extraRows],
     ...(primary.standaloneCards || secondary.standaloneCards
@@ -339,7 +340,9 @@ export function CloudComputerSlotProvider({
     [language, t],
   );
 
-  const renderMenu = useCallback(
+  // The instance's actions as menu rows: the device cards put them in their shared 「⋯」 menu
+  // (MyDevicesCloudSlot.menuItems); renderMenu below keeps its own trigger for the other surfaces.
+  const renderMenuItems = useCallback(
     (machine: CloudComputerMachine, displayName: string) => {
       const key = machineKey(machine);
       const pending = cloud.pendingPower[machine.computerId ?? machine.id];
@@ -352,85 +355,92 @@ export function CloudComputerSlotProvider({
       const expanded = expandedIds.has(key);
 
       return (
-        <DropdownMenu>
-          <Tip text={t('cloudComputer.menu.aria')}>
-            <DropdownMenuTrigger asChild>
-              <button
-                data-settings-search-action="Open Cloud Computer management menu"
-                type="button"
-                aria-label={t('cloudComputer.menu.aria')}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)]"
-              >
-                <MoreHorizontal size={16} aria-hidden />
-              </button>
-            </DropdownMenuTrigger>
-          </Tip>
-          <DropdownMenuContent align="end">
-            {isStopped && (
+        <>
+          {isStopped && (
+            <DropdownMenuItem
+              disabled={!canControlPower}
+              onSelect={() => void executePower(machine, 'start')}
+            >
+              <Play size={14} className="mr-2.5 shrink-0" aria-hidden />
+              {t('cloudComputer.menu.start')}
+            </DropdownMenuItem>
+          )}
+          {isRunning && (
+            <>
               <DropdownMenuItem
                 disabled={!canControlPower}
-                onSelect={() => void executePower(machine, 'start')}
+                onSelect={() => setConfirmState({ kind: 'power', machine, action: 'stop', displayName })}
               >
-                <Play size={14} className="mr-2.5 shrink-0" aria-hidden />
-                {t('cloudComputer.menu.start')}
+                <Power size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.stop')}
               </DropdownMenuItem>
-            )}
-            {isRunning && (
-              <>
-                <DropdownMenuItem
-                  disabled={!canControlPower}
-                  onSelect={() => setConfirmState({ kind: 'power', machine, action: 'stop', displayName })}
-                >
-                  <Power size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.stop')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={!canControlPower}
-                  onSelect={() => setConfirmState({ kind: 'power', machine, action: 'reboot', displayName })}
-                >
-                  <RotateCw size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.reboot')}
-                </DropdownMenuItem>
-              </>
-            )}
-            {canReconnectMachine && (
-              <DropdownMenuItem onSelect={() => setReconnectTargetId(machine.computerId ?? machine.id)}>
-                <Link2 size={14} className="mr-2.5 shrink-0" aria-hidden />
-                {t('cloudComputer.menu.reconnect')}
+              <DropdownMenuItem
+                disabled={!canControlPower}
+                onSelect={() => setConfirmState({ kind: 'power', machine, action: 'reboot', displayName })}
+              >
+                <RotateCw size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.reboot')}
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={() => toggleDetails(key)}>
-              <Info size={14} className="mr-2.5 shrink-0" aria-hidden />
-              {expanded ? t('cloudComputer.details.collapse') : t('cloudComputer.details.expand')}
+            </>
+          )}
+          {canReconnectMachine && (
+            <DropdownMenuItem onSelect={() => setReconnectTargetId(machine.computerId ?? machine.id)}>
+              <Link2 size={14} className="mr-2.5 shrink-0" aria-hidden />
+              {t('cloudComputer.menu.reconnect')}
             </DropdownMenuItem>
-            {entry && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={openConsole}>
-                  <ExternalLink size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.billing')}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={openConsole}>
-                  <ExternalLink size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.resize')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => setConfirmState({ kind: 'reinstall', machine, displayName })}
-                >
-                  <RotateCcw size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.reinstall')}
-                </DropdownMenuItem>
-                <DropdownMenuItem variant="danger" onSelect={openConsole}>
-                  <Trash2 size={14} className="mr-2.5 shrink-0" aria-hidden />
-                  {t('cloudComputer.menu.delete')}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          )}
+          <DropdownMenuItem onSelect={() => toggleDetails(key)}>
+            <Info size={14} className="mr-2.5 shrink-0" aria-hidden />
+            {expanded ? t('cloudComputer.details.collapse') : t('cloudComputer.details.expand')}
+          </DropdownMenuItem>
+          {entry && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={openConsole}>
+                <ExternalLink size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.billing')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={openConsole}>
+                <ExternalLink size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.resize')}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => setConfirmState({ kind: 'reinstall', machine, displayName })}
+              >
+                <RotateCcw size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.reinstall')}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="danger" onSelect={openConsole}>
+                <Trash2 size={14} className="mr-2.5 shrink-0" aria-hidden />
+                {t('cloudComputer.menu.delete')}
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
       );
     },
     [cloud.pendingPower, cloud.powerSubmittingId, entry, executePower, expandedIds, openConsole, t, toggleDetails],
+  );
+
+  const renderMenu = useCallback(
+    (machine: CloudComputerMachine, displayName: string) => (
+      <DropdownMenu>
+        <Tip text={t('cloudComputer.menu.aria')}>
+          <DropdownMenuTrigger asChild>
+            <button
+              data-settings-search-action="Open Cloud Computer management menu"
+              type="button"
+              aria-label={t('cloudComputer.menu.aria')}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-chip)]"
+            >
+              <MoreHorizontal size={16} aria-hidden />
+            </button>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="end">{renderMenuItems(machine, displayName)}</DropdownMenuContent>
+      </DropdownMenu>
+    ),
+    [renderMenuItems, t],
   );
 
   const renderInlineBanner = useCallback(
@@ -666,6 +676,7 @@ export function CloudComputerSlotProvider({
           </Badge>
         ),
         headerActions: renderMenu(machine, name),
+        menuItems: renderMenuItems(machine, name),
         extras: renderInlineBanner(machine, false),
         footer: renderFooter(machine),
       };
@@ -764,6 +775,11 @@ export function CloudComputerSlotProvider({
         if (!machine) return null;
         return renderMenu(machine, displayNameFor(machine, device.name));
       },
+      menuItems: (device) => {
+        const machine = byDeviceId.get(device.deviceId);
+        if (!machine) return null;
+        return renderMenuItems(machine, displayNameFor(machine, device.name));
+      },
       extras: (device) => {
         const machine = byDeviceId.get(device.deviceId);
         if (!machine) return null;
@@ -799,6 +815,7 @@ export function CloudComputerSlotProvider({
     renderFooter,
     renderInlineBanner,
     renderMenu,
+    renderMenuItems,
     t,
   ]);
 

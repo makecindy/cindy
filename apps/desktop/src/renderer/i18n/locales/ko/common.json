@@ -7726,7 +7726,9 @@
         "updateAria": "{{name}} 업데이트 확인 및 관리",
         "offlineReason": "기기가 오프라인입니다",
         "controlOffReason": "이 기기 제어가 꺼져 있습니다",
-        "notReadyReason": "현재 상태에서 사용할 수 없습니다"
+        "notReadyReason": "현재 상태에서 사용할 수 없습니다",
+        "menuAria": "{{name}} 추가 작업",
+        "deleteOnlineReason": "기기가 오프라인이 되면 삭제할 수 있습니다"
       },
       "updateDialog": {
         "title": "업데이트 · {{name}}",

@@ -7836,7 +7836,9 @@
         "updateAria": "Comprobar y gestionar actualizaciones de {{name}}",
         "offlineReason": "El dispositivo está sin conexión",
         "controlOffReason": "El control remoto de este dispositivo está desactivado",
-        "notReadyReason": "No disponible en el estado actual"
+        "notReadyReason": "No disponible en el estado actual",
+        "menuAria": "Más acciones de {{name}}",
+        "deleteOnlineReason": "Disponible cuando el dispositivo esté sin conexión"
       },
       "updateDialog": {
         "title": "Actualizaciones · {{name}}",

@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 /**
  * 依据：远程连接提示与设备管理双壳复用重设计（Modal + Settings 共用 DeviceManagementCards，
- * 新设备一次性提醒卡）。
- * 覆盖缺口：卡片网格在线/离线分组、点击卡片展开详情抽屉并即时切换授权胶囊、内联重命名，
- * 以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗。
- * 最小失败输入：1 台在线设备 + 1 台离线设备，点击卡片撤销入站访问权限。
+ * 新设备一次性提醒卡）；设备卡片「⋯」/右键操作菜单与设置页点卡片弹出单台设备详情（用户反馈：离线设备
+ * 要先选中才看得到删除，设置页详情接在整个列表下方，也不该弹出包含全部设备的管理弹窗）。
+ * 覆盖缺口：卡片网格在线/离线分组、点击卡片展开详情抽屉并即时切换授权胶囊、从菜单重命名、
+ * 右键菜单里删除只对离线设备可用、云电脑操作并入同一菜单且不给目录删除、设置页点卡片弹出只含
+ * 这台设备的详情弹窗（不在列表下方展开、不打开全部设备的管理弹窗），以及 NewDeviceArrivalNotice 点击「查看设备」后确认基线并打开定位弹窗。
+ * 最小失败输入：1 台在线设备 + 1 台离线设备，右键离线卡片选择删除；设置页点击任一卡片。
  * tier: unit
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -98,6 +99,7 @@ vi.mock('../deviceSeenRegistry', () => ({
 }));
 
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import type { MyDevicesCloudSlot } from '@/components/settings/MyDevicesPanel';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
@@ -106,7 +108,22 @@ import { DeviceStatusModal } from '../DeviceStatusModal';
 import {
   __resetDeviceStatusModalStoreForTests,
   openDeviceStatusModal,
+  useDeviceStatusModalState,
 } from '../deviceStatusModalStore';
+
+/** 读真实的弹窗状态仓：设置页点卡片不应唤起挂在 MainLayout、列出全部设备的管理弹窗。 */
+function ModalProbe() {
+  const modal = useDeviceStatusModalState();
+  return <output data-testid="modal-probe">{modal.open ? `open:${modal.focusDeviceId}` : 'closed'}</output>;
+}
+
+const cardOf = (deviceId: string) => {
+  const card = document.querySelector<HTMLElement>(`[data-device-id="${deviceId}"]`);
+  if (!card) throw new Error(`card ${deviceId} not rendered`);
+  return card;
+};
+const menuItem = (key: string) =>
+  screen.getByRole('menuitem', { name: (name) => name.startsWith(key) });
 
 function makeDevice(
   deviceId: string,
@@ -174,6 +191,7 @@ const PEER_LINKS: PeerLinksState = {
 
 describe('DeviceManagementCards (shared modal & settings body)', () => {
   beforeEach(() => {
+    __resetDeviceStatusModalStoreForTests();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
@@ -187,9 +205,9 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
 
   afterEach(cleanup);
 
-  it.each(['modal', 'settings'] as const)(
-    'groups online/offline devices, opens detail drawer, and wires access pills in %s presentation',
-    (presentation) => {
+  it(
+    'groups online/offline devices, opens detail drawer, and wires access pills in the modal',
+    () => {
       const s = makeSettings([
         makeDevice('self', 'This Mac', { isSelf: true }),
         makeDevice('mac-online', 'Studio Mac', { online: true, busy: true }),
@@ -202,7 +220,7 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
             s={s}
             peerLinks={PEER_LINKS}
             relayName="Official"
-            presentation={presentation}
+            presentation="modal"
           />
         </MemoryRouter>,
       );
@@ -231,19 +249,110 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     },
   );
 
-  it('lets Enter activate the rename control without opening the device drawer', async () => {
-    const user = userEvent.setup();
+  it('opens a dialog with only the clicked device from settings, not a panel below the list or the all-devices modal', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('iphone-offline', 'iPhone', { online: false, platform: 'ios' }),
+    ]);
+    render(
+      <MemoryRouter>
+        <ModalProbe />
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(cardOf('iphone-offline'));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('remoteDevice.statusModal.drawer.ariaLabel').textContent).toContain('iPhone');
+    // Focus starts on the dialog itself, not on the header 「⋯」 (whose tooltip would pop up on open).
+    expect(document.activeElement).toBe(dialog);
+    expect(within(dialog).queryByText('Studio Mac')).toBeNull();
+    expect(screen.getByTestId('modal-probe').textContent).toBe('closed');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'remoteDevice.statusModal.drawer.close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renames from the card menu without opening the device drawer', () => {
     const s = makeSettings([makeDevice('mac-online', 'Studio Mac')]);
     render(
       <MemoryRouter>
         <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" />
       </MemoryRouter>,
     );
-    screen.getByRole('button', { name: 'settings.devices.rename' }).focus();
-    await user.keyboard('{Enter}');
+    fireEvent.keyDown(within(cardOf('mac-online')).getByRole('button', { name: 'settings.devices.actions.menuAria' }), {
+      key: 'Enter',
+    });
+    fireEvent.click(menuItem('settings.devices.rename'));
     const input = screen.getByRole('textbox') as HTMLInputElement;
     expect(input.value).toBe('Studio Mac');
     expect(screen.queryByRole('button', { name: 'settings.devices.actions.settingsAria' })).toBeNull();
+  });
+
+  it('offers delete from the right-click menu only while the device is offline', () => {
+    const s = makeSettings([
+      makeDevice('mac-online', 'Studio Mac'),
+      makeDevice('mac-offline', 'Old Mac', { online: false }),
+    ]);
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="settings" />
+      </MemoryRouter>,
+    );
+
+    fireEvent.contextMenu(cardOf('mac-online'));
+    const blocked = menuItem('settings.devices.delete');
+    expect([blocked.getAttribute('aria-disabled'), blocked.textContent]).toEqual([
+      'true',
+      'settings.devices.deletesettings.devices.actions.deleteOnlineReason',
+    ]);
+    // An offline device has nothing to control remotely: the menu is rename + delete.
+    fireEvent.keyDown(blocked, { key: 'Escape' });
+    fireEvent.contextMenu(cardOf('mac-offline'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'settings.devices.rename',
+      'settings.devices.delete',
+    ]);
+    fireEvent.click(menuItem('settings.devices.delete'));
+    expect(screen.getByText('settings.devices.deleteTitle')).toBeTruthy();
+    // Choosing delete only asks for confirmation; nothing is removed yet.
+    expect(s.remove).not.toHaveBeenCalled();
+  });
+
+  it("puts a cloud computer's own actions in its card menu and never offers directory delete for it", () => {
+    const startCloud = vi.fn();
+    const s = makeSettings([
+      makeDevice('cloud-off', 'SG Cloud', { online: false, platform: 'linux', app: 'cindy-host' }),
+    ]);
+    const cloud: MyDevicesCloudSlot = {
+      isManaged: (id) => id === 'cloud-off',
+      remoteDesktopReady: () => false,
+      status: () => null,
+      extras: () => null,
+      headerActions: () => <button type="button">cloud-menu</button>,
+      menuItems: () => <DropdownMenuItem onSelect={startCloud}>cloud-start</DropdownMenuItem>,
+      extraRows: [],
+      notice: null,
+    };
+    render(
+      <MemoryRouter>
+        <DeviceManagementCards s={s} peerLinks={PEER_LINKS} relayName="Official" presentation="modal" cloud={cloud} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.contextMenu(cardOf('cloud-off'));
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'cloud-start',
+      'settings.devices.rename',
+    ]);
+    fireEvent.click(menuItem('cloud-start'));
+    expect(startCloud).toHaveBeenCalledOnce();
+
+    // In the drawer the same shared menu replaces the cloud computer's separate header button.
+    fireEvent.click(cardOf('cloud-off'));
+    expect(screen.getByLabelText('remoteDevice.statusModal.drawer.ariaLabel')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'cloud-menu' })).toBeNull();
   });
 
   it('renders official cloud hosts inside the same equal-size grid with CindyMark and gives regular computers uniform System/Specs detail rows', () => {
@@ -372,6 +481,10 @@ describe('DeviceManagementCards (shared modal & settings body)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Stopped Cloud/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Start Cloud' }));
     expect(startCloud).toHaveBeenCalledOnce();
+    // Settings shows those details in a dialog; closing it returns to the grid.
+    if (presentation === 'settings') {
+      fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.statusModal.drawer.close' }));
+    }
 
     rerender(cards({ ...s, devices: [cloudDevice], listError: null }));
     expect(screen.getByRole('button', { name: /Connected Cloud/ })).toBeTruthy();

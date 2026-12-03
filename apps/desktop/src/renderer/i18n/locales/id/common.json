@@ -7768,7 +7768,9 @@
         "updateAria": "Periksa dan kelola pembaruan untuk {{name}}",
         "offlineReason": "Perangkat sedang offline",
         "controlOffReason": "Kontrol jarak jauh untuk perangkat ini dimatikan",
-        "notReadyReason": "Tidak tersedia pada status saat ini"
+        "notReadyReason": "Tidak tersedia pada status saat ini",
+        "menuAria": "Tindakan lainnya untuk {{name}}",
+        "deleteOnlineReason": "Tersedia setelah perangkat offline"
       },
       "updateDialog": {
         "title": "Pembaruan · {{name}}",

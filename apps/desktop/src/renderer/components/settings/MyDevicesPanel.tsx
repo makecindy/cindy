@@ -150,6 +150,12 @@ export interface MyDevicesCloudSlot {
   extras(device: DeviceLinkDeviceView): ReactNode;
   /** Optional instance actions in the header row, before remote desktop; absent, the row is unchanged. */
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
+  /**
+   * Optional: the instance's own actions as menu rows (DropdownMenuItem / Separator), placed in the
+   * device's shared 「⋯」 menu (card button, right-click, detail header). When present, that menu
+   * replaces headerActions in the device cards; null for other devices.
+   */
+  menuItems?(device: DeviceLinkDeviceView): ReactNode;
   /** Optional footer below the access rows (e.g. Cloud Computer renewal strip and details). */
   footer?(device: DeviceLinkDeviceView): ReactNode;
   /** Cards after the directory's instances: unlinked/stopped cloud computers or CIS-only instances. */
@@ -174,6 +180,8 @@ export interface MyDevicesStandaloneCloudCard {
   systemLabel?: string | null;
   badge?: ReactNode;
   headerActions?: ReactNode;
+  /** Optional: the same actions as menu rows for the card's shared 「⋯」 menu (see MyDevicesCloudSlot.menuItems). */
+  menuItems?: ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
 }

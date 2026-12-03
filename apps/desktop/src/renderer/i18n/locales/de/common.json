@@ -7769,7 +7769,9 @@
         "updateAria": "Updates für {{name}} prüfen und verwalten",
         "offlineReason": "Gerät ist offline",
         "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
-        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar",
+        "menuAria": "Weitere Aktionen für {{name}}",
+        "deleteOnlineReason": "Erst möglich, wenn das Gerät offline ist"
       },
       "updateDialog": {
         "title": "Updates · {{name}}",

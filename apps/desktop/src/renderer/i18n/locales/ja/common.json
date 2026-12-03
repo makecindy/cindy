@@ -7726,7 +7726,9 @@
         "updateAria": "「{{name}}」の更新を確認・管理",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
-        "notReadyReason": "現在の状態では利用できません"
+        "notReadyReason": "現在の状態では利用できません",
+        "menuAria": "「{{name}}」のその他の操作",
+        "deleteOnlineReason": "デバイスがオフラインになると削除できます"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",

@@ -7726,7 +7726,9 @@
         "updateAria": "檢視並管理「{{name}}」的更新",
         "offlineReason": "裝置離線",
         "controlOffReason": "已關閉「控制它」",
-        "notReadyReason": "目前狀態不可用"
+        "notReadyReason": "目前狀態不可用",
+        "menuAria": "「{{name}}」的更多操作",
+        "deleteOnlineReason": "裝置離線後才能刪除"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",

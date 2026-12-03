@@ -7836,7 +7836,9 @@
         "updateAria": "Vérifier et gérer les mises à jour de {{name}}",
         "offlineReason": "Appareil hors ligne",
         "controlOffReason": "Le contrôle distant est désactivé pour cet appareil",
-        "notReadyReason": "Indisponible dans l'état actuel"
+        "notReadyReason": "Indisponible dans l'état actuel",
+        "menuAria": "Plus d'actions pour {{name}}",
+        "deleteOnlineReason": "Disponible une fois l'appareil hors ligne"
       },
       "updateDialog": {
         "title": "Mises à jour · {{name}}",
