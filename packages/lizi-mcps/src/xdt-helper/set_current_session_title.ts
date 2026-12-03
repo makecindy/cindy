@@ -2,7 +2,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
+import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
 export type SetCurrentSessionTitleResult = ControlResult<
@@ -14,11 +14,7 @@ export type SetCurrentSessionTitleResult = ControlResult<
 >;
 
 export interface SetCurrentSessionTitleDeps {
-  getSessionContext: () => {
-    sessionId?: string;
-    agentKind: 'claude-code' | 'codex' | 'pi';
-    workingDir: string;
-  };
+  getSessionContext: () => LiziMcpSessionContext;
   setCurrentSessionTitle(params: {
     sessionId: string;
     title: string;
@@ -50,6 +46,9 @@ export function registerSetCurrentSessionTitleTool(
     },
     handler: async ({ title }) => {
       const ctx = deps.getSessionContext();
+      if (!ctx.sessionId && ctx.hostCaller?.kind === 'plugin') {
+        return errorPayload('UNSUPPORTED_CAPABILITY', 'This tool only renames the calling task; plugins have none.');
+      }
       if (!ctx.sessionId) {
         return errorPayload(
           'NO_SESSION_CONTEXT',

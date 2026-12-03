@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   groups: {} as Record<string, unknown>,
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
+  receivedShares: [] as Array<Record<string, unknown>>,
   remotePluginCatalogues: new Map<string, readonly unknown[] | null>(),
   providers: [
     { id: 'openai', name: 'OpenAI', connected: true, agents: [], routing: {}, models: {} },
@@ -40,14 +41,17 @@ vi.mock('@/hooks/usePluginEngines', () => ({
 vi.mock('@/hooks/useControllableDevices', () => ({
   useSelectableDevices: () => ({ devices: [] }),
 }));
+vi.mock('@/features/provider-share/providerShareStore', () => ({
+  useProviderShareReceived: () => ({ received: h.receivedShares, loaded: true }),
+}));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
     devices: [],
     pluginEngineDevices: h.sharedPluginDevices,
     loaded: true,
-    nameFor: () => null,
-    isKnown: () => false,
-    isReceived: () => false,
+    nameFor: (id: string) => h.sharedPluginDevices.find((device) => device.deviceId === id)?.name ?? null,
+    isKnown: (id: string) => h.sharedPluginDevices.some((device) => device.deviceId === id),
+    isReceived: (id: string) => h.sharedPluginDevices.some((device) => device.deviceId === id),
   }),
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
@@ -419,5 +423,188 @@ it('lets the user choose which models a provider route shows, following the memb
   expect(changes[2]!.autoModelShown).toEqual({ 'auto:openai': { 'gpt-old': false, 'gpt-niche': true } });
   } finally {
     h.providers = prevProviders;
+  }
+});
+
+// 2026-12-01 回归：收到或更新分享列表、以及收到分享端 maker:provider:changed 推送时，
+// useModelGroups 应立即重读智能路由，卸载后解除监听。
+it('refreshes model groups when received provider shares or shared catalogs change', async () => {
+  const get = vi.fn(async () => ({ routes: [] }));
+  const shareListeners = new Set<() => void>();
+  const remotePushListeners = new Set<(event: { deviceId: string; channel: string }) => void>();
+  const previous = window.electronAPI;
+  Object.assign(window, {
+    electronAPI: {
+      modelGroups: { get },
+      maker: { onProvidersChanged: () => () => {}, onPluginEnginesChanged: () => () => {} },
+      providerShare: {
+        onReceivedChanged: (listener: () => void) => {
+          shareListeners.add(listener);
+          return () => { shareListeners.delete(listener); };
+        },
+      },
+      deviceLink: {
+        onRemotePush: (listener: (event: { deviceId: string; channel: string }) => void) => {
+          remotePushListeners.add(listener);
+          return () => { remotePushListeners.delete(listener); };
+        },
+      },
+    },
+  });
+  try {
+    const Probe = () => { useModelGroups(); return null; };
+    const view = render(<Probe />);
+    await act(async () => { await Promise.resolve(); });
+    const base = get.mock.calls.length;
+    expect(shareListeners.size).toBe(1);
+    expect(remotePushListeners.size).toBe(1);
+
+    await act(async () => { for (const listener of shareListeners) listener(); await Promise.resolve(); });
+    expect(get.mock.calls.length).toBe(base + 1);
+
+    // 非分享或无关频道不触发；分享端 maker:provider:changed 触发重读。
+    await act(async () => {
+      for (const listener of remotePushListeners) listener({ deviceId: 'peer-mac', channel: 'maker:provider:changed' });
+      for (const listener of remotePushListeners) listener({ deviceId: 'share:agy-1', channel: 'other:channel' });
+      await Promise.resolve();
+    });
+    expect(get.mock.calls.length).toBe(base + 1);
+
+    await act(async () => {
+      for (const listener of remotePushListeners) listener({ deviceId: 'share:agy-1', channel: 'maker:provider:changed' });
+      await Promise.resolve();
+    });
+    expect(get.mock.calls.length).toBe(base + 2);
+
+    view.unmount();
+    expect(shareListeners.size).toBe(0);
+    expect(remotePushListeners.size).toBe(0);
+  } finally {
+    Object.assign(window, { electronAPI: previous });
+  }
+});
+
+// 2026-12-01 回归：别人分享的插件引擎即使本机未安装该插件、未合成路由，也应以独立行出现在智能路由列表并可点开分享详情；
+// 整条并入未隐藏合并路由后不再重复显示，但仅 sameModelsOnly 或路由隐藏时保持独立显示；
+// 已加入手动路由的暂停/离线分享插件引擎在 useSourceOptions 中保留名字。
+it('shows standalone received shared plugin engines in ProviderAllocationRows and preserves paused share names in useSourceOptions', () => {
+  const prevGroups = h.groups;
+  const shareProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const shareDeviceId = 'share:share-agy-1';
+  const sharedAgy = {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: shareProviderId,
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+  };
+  h.groups = {};
+  h.localPluginEngines = [];
+  h.sharedPluginDevices = [{ deviceId: shareDeviceId, name: '来自朋友的分享' }];
+  h.remotePluginCatalogues = new Map([[shareDeviceId, [sharedAgy]]]);
+  h.receivedShares = [{
+    shareId: 'share-agy-1',
+    providerId: shareProviderId,
+    providerLabel: 'Antigravity',
+    ownerDisplayName: '朋友',
+    paused: false,
+  }];
+  try {
+    const opened: Array<{ providerId: string; agentDeviceId?: string }> = [];
+    const openCtx = (source: { providerId: string; agentDeviceId?: string }) => () => opened.push(source);
+
+    // 1) 未合入任何路由：显示独立行，点击打开该分享的供应商详情页。
+    const standalone = render(
+      <ProviderOpenerContext.Provider value={openCtx}>
+        <ProviderAllocationRows config={{ routes: [], sourceRoutes: [] } as never} />
+      </ProviderOpenerContext.Provider>,
+    );
+    const row = document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)!;
+    expect(row).toBeTruthy();
+    expect(row.textContent).toContain('Antigravity');
+    expect(row.textContent).toContain('来自朋友的分享');
+    fireEvent.click(row);
+    expect(opened).toEqual([{ providerId: shareProviderId, agentDeviceId: shareDeviceId }]);
+    standalone.unmount();
+
+    // 2) 仅以 sameModelsOnly 参与 Anthropic 路由：独立行仍保留。
+    const sameModels = render(
+      <ProviderAllocationRows config={{
+        routes: [],
+        sourceRoutes: [{
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring',
+          sources: [{ providerId: 'anthropic' }, { providerId: shareProviderId, agentDeviceId: shareDeviceId, sameModelsOnly: true }],
+        }],
+      } as never} />,
+    );
+    expect(document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)).toBeTruthy();
+    sameModels.unmount();
+
+    // 3) 整条并入未隐藏的合并路由：独立行收起；若该合并路由隐藏则重新显示。
+    const merged = render(
+      <ProviderAllocationRows config={{
+        routes: [],
+        sourceRoutes: [{
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring',
+          sources: [{ providerId: shareProviderId, agentDeviceId: shareDeviceId }],
+        }],
+      } as never} />,
+    );
+    expect(document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)).toBeNull();
+    merged.unmount();
+
+    const hiddenRoute = render(
+      <ProviderAllocationRows config={{
+        routes: [],
+        sourceRoutes: [{
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring',
+          hidden: true,
+          sources: [{ providerId: shareProviderId, agentDeviceId: shareDeviceId }],
+        }],
+      } as never} />,
+    );
+    expect(document.querySelector(`[data-auto-route="shared-engine:${shareDeviceId}"]`)).toBeTruthy();
+    hiddenRoute.unmount();
+
+    // 4) 分享被暂停、远端目录为空时，已在手动路由里的 rememberedDeviceIds 仍能从 receivedShares 保留名字。
+    h.sharedPluginDevices = [{ deviceId: shareDeviceId, name: '来自朋友的分享' }];
+    h.remotePluginCatalogues = new Map();
+    h.receivedShares = [{
+      shareId: 'share-agy-1',
+      providerId: shareProviderId,
+      providerLabel: 'Antigravity',
+      ownerDisplayName: '朋友',
+      paused: true,
+    }];
+    let capturedOptions: ReturnType<typeof useSourceOptions> = [];
+    function OptionsProbe() {
+      capturedOptions = useSourceOptions([shareDeviceId]);
+      return null;
+    }
+    const probe = render(<OptionsProbe />);
+    expect(capturedOptions).toContainEqual(expect.objectContaining({
+      providerId: shareProviderId,
+      agentDeviceId: shareDeviceId,
+      label: 'Antigravity · 来自朋友的分享',
+      usable: false,
+    }));
+    probe.unmount();
+  } finally {
+    h.groups = prevGroups;
+    h.localPluginEngines = [];
+    h.sharedPluginDevices = [];
+    h.remotePluginCatalogues = new Map();
+    h.receivedShares = [];
   }
 });

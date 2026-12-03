@@ -318,17 +318,15 @@ class CoreChannel implements PeerChannel {
     if (!this.events.closed && this.localCandidates.length) this.control.write(Buffer.from(`${JSON.stringify({ candidates: this.localCandidates })}\n`));
   }
 
-  pathMetrics(): PeerPathMetrics {
-    const base = this.router.pathMetrics();
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
+    const base = this.router.pathMetrics(mode);
     const address = this.connection.closed ? null : this.connection.peerAddress();
     const isLink = Boolean(address && isLinkAddress(address));
     if (isLink && this.webrtcDeviceId) {
       const rtcRoute = this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null;
-      const rtcRtt = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
-      const srtt = this.stats()?.srttUs;
-      const coreRtt = typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
-      if (rtcRoute === 'direct') return { ...base, directRttMs: rtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
-      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc' };
+      const webrtcRttMs = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
+      if (rtcRoute === 'direct') return { ...base, directRttMs: webrtcRttMs, directTransport: 'webrtc', webrtcRttMs };
+      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc', webrtcRttMs };
     }
     return base;
   }
@@ -724,7 +722,15 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
   // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
-  endpoint.on('connection', (connection: Connection) => options.onIncoming(channelFor(connection)));
+  endpoint.on('connection', (connection: Connection) => {
+    // accept() has authenticated the initiation, but the peer has not yet
+    // confirmed this handshake. Simultaneous opens can still merge into the
+    // opposite dial, leaving this inbound connection unconfirmed forever.
+    // Install stream readers now, but only offer the route once the core has
+    // received authenticated transport data, as NativeTransport already does.
+    const channel = channelFor(connection);
+    connection.once('established', () => options.onIncoming(channel));
+  });
   const dial: CoreDial = { ...(udp ? { udp: endpoint.address() } : {}), ...(relay ? { relayId: relay.deviceId } : {}) };
 
   const networkRebindCooldownMs = options.udpRebindCooldownMs ?? DEFAULT_NETWORK_REBIND_COOLDOWN_MS;

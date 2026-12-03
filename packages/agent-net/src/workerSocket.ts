@@ -152,6 +152,35 @@ function isUdpRebindReason(value: unknown): value is UdpRebindReason {
 /** The encrypted transport/parser runs off Main; privileged outbound sockets retain the host's proxy policy. */
 /** `terminate()` 后 worker 最多再跑这么久（毫秒），把关闭包发出去；端点自己最多等 250 毫秒（agent-net-core 的 CLOSE_DRAIN_MS）。 */
 const TERMINATE_DRAIN_MS = 500;
+const GRACEFUL_WS_CLOSE_TIMEOUT_MS = 1_500;
+
+function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_WS_CLOSE_TIMEOUT_MS): void {
+  if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.off?.('close', finish);
+      ws.off?.('error', finish);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      finish();
+      try { ws.terminate(); } catch { /* ignore */ }
+    }, timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    ws.once?.('close', finish);
+    ws.once?.('error', finish);
+    try {
+      ws.close(code, reason);
+      return;
+    } catch {
+      finish();
+    }
+  }
+  ws.terminate();
+}
 
 export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSocket {
   private worker!: Worker;
@@ -559,6 +588,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'engine') { this.noteEngine(message.engine, message.code); return; }
     if (message.type === 'ws-open') {
       this.relayAttemptAt = performance.now();
+      // Capture only diagnostic fields at creation, independent of whether a
+      // pending replacement later succeeds, times out or reconnects. Old workers
+      // may omit them; do not guess from this.client or a pending renewal.
+      const grant = typeof message.grant?.id === 'string' && message.grant.id.length > 0 && message.grant.id.length <= 128
+        && typeof message.grant.expiresAt === 'number' && Number.isFinite(message.grant.expiresAt)
+        ? { id: message.grant.id, expiresAt: message.grant.expiresAt } : undefined;
       const expected = this.client.base.replace(/^http/, 'ws') + this.client.path('/ws');
       if (message.url !== expected || this.network.size >= 4 || this.network.has(message.id)) { this.dispose(1006); return; }
       const factory = this.client.transport.createWebSocket ?? ((url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options));
@@ -586,17 +621,40 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
           relay('unexpected-response', response.statusCode);
         });
-        ws.on('close', (code) => {
-          this.network.delete(message.id);
+        ws.on('close', (code, reason) => {
+          const current = this.network.get(message.id) === ws;
+          if (current) this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
-          if (!this.closed) this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code}`);
+          if (!this.closed && current) {
+            // The server's reason was previously lost here. Only fixed categories
+            // leave this boundary: a relay may put arbitrary content in its reason.
+            const text = reason.toString();
+            const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
+              ? text : text ? 'other' : 'empty';
+            this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
+            this.options.onRelayClosed?.(code, category, undefined, grant);
+            this.emit('relay-closed', code, category);
+          }
           relay('close', code);
         });
       }).catch(() => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' }); });
       return;
     }
     const ws = this.network.get(message.id);
-    if (message.type === 'ws-close') { ws?.terminate(); this.network.delete(message.id); }
+    if (message.type === 'ws-close') {
+      this.network.delete(message.id);
+      if (ws) {
+        const validCode = typeof message.code === 'number' && Number.isInteger(message.code)
+          && (message.code === 1000 || (message.code >= 3000 && message.code <= 4999));
+        if (validCode) {
+          const reason = typeof message.reason === 'string' && Buffer.byteLength(message.reason, 'utf8') <= 123
+            ? message.reason : 'client_close';
+          closeWebSocketGracefully(ws, message.code, reason);
+        } else {
+          ws.terminate();
+        }
+      }
+    }
     else if (message.type === 'ws-send' && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < RELAY_SEND_BUFFER_CAP_BYTES) {
       this.sendToRelay(ws, message.data);
     }
@@ -716,7 +774,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (this.closeTimer) clearTimeout(this.closeTimer);
     this.stopRelayWatch();
     for (const request of this.http.values()) request.abort(); this.http.clear();
-    for (const ws of this.network.values()) ws.terminate(); this.network.clear();
+    for (const ws of this.network.values()) closeWebSocketGracefully(ws); this.network.clear();
     for (const request of this.renewals.values()) { clearTimeout(request.timer); request.reject(new Error('AGENT_NET_SOCKET_CLOSED')); }
     this.renewals.clear(); this.status.clear(); this.delegations = []; this.queued = 0; this.remoteQueued = 0;
     this.sessions.closeAll('DEVICE_OFFLINE');

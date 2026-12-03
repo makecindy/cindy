@@ -9,7 +9,6 @@ import {
   subscribeMobileAuthOwner,
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
-import { parseSharedTaskPeer } from "@cindy/device-link";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
   describeOutboxEnqueueRefusal,
@@ -30,14 +29,10 @@ import {
   cleanupOutboxResources,
 } from "./mobileDurableOutbox";
 import {
-  durableOutboxUploadUri,
   initializeComposerAttachmentStage,
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
-import {
-  uploadMobileAttachmentFromFile,
-  discardMobileUploadedAttachment,
-} from "./mobileAttachmentUpload";
+import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
 import {
   buildRemoteCreateSessionOptions,
   normalizeCreateSessionResult,
@@ -48,6 +43,7 @@ import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./ag
 import { revalidateNewSessionDraftAfterAuth } from "./newSessionRuntimeReconciliation";
 import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from "./inputProjection";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { settleMobileOutboxReplyDisposition } from "./inboxClearCelebration";
 import { outboxItemAttachments } from "./sessionOutbox";
 import {
   dismissRecoveredPrecreatedSession,
@@ -347,38 +343,8 @@ export function MobileOutboxBridge() {
           r.deviceId,
         );
       },
-      upload: async (r, upload) => {
-        const token = await latest.current.auth.getAccessToken();
-        guard();
-        if (!mobileDurableOutbox.getSnapshot().includes(r))
-          throw new Error("OUTBOX_STALE_WRITE");
-        const attachment = await uploadMobileAttachmentFromFile(
-          upload,
-          durableOutboxUploadUri(r, upload),
-          {
-            token,
-            deviceId: r.deviceId,
-            sharedTaskId: parseSharedTaskPeer(r.deviceId)?.sharedTaskId,
-            isActive: () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r),
-          },
-        );
-        if (!isCurrent() || !mobileDurableOutbox.getSnapshot().includes(r)) {
-          // Use the captured credential for this old owner's object, never a new account's token.
-          discardMobileUploadedAttachment(attachment, {
-            getToken: async () => token,
-          });
-          throw new Error("OUTBOX_OWNER_CHANGED");
-        }
-        return upload.annotated
-          ? {
-              ...attachment,
-              annotated: true,
-              ...(upload.annotationRegions?.length
-                ? { annotationRegions: upload.annotationRegions }
-                : {}),
-            }
-          : attachment;
-      },
+      upload: (r, upload) => uploadRetainedAttachment(r, upload, () => latest.current.auth.getAccessToken(),
+        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
       onHandedOff: endNewSessionBackgroundDelivery,
       validateResource: async (r, ref) => {
         await latest.current.link.openLink(r.deviceId);
@@ -387,7 +353,10 @@ export function MobileOutboxBridge() {
         guard();
       },
       // A later projection can confirm delivery even if the enqueue reply was lost.
-      accepted: async (record) => { endOutboxBackgroundSend(record); },
+      accepted: async (record) => {
+        endOutboxBackgroundSend(record);
+        settleMobileOutboxReplyDisposition(record.item.clientId, true);
+      },
       enqueue: async (r, preSend) => {
         const projection = await maker(r, preSend ? { preSend } : undefined).input.enqueue(
           r.item.sessionId,
@@ -400,6 +369,7 @@ export function MobileOutboxBridge() {
           },
         );
         endOutboxBackgroundSend(r);
+        settleMobileOutboxReplyDisposition(r.item.clientId, true);
         // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
         // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(
@@ -466,13 +436,15 @@ export function MobileOutboxBridge() {
       },
       cacheHistory: (r) => cacheOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId,
         () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
-      cleanup: (record, cancelled) =>
-        cleanupOutboxResources(
+      cleanup: (record, cancelled) => {
+        if (cancelled) settleMobileOutboxReplyDisposition(record.item.clientId, false);
+        return cleanupOutboxResources(
           record,
           owner,
           () => latest.current.auth.getAccessToken(),
           cancelled,
-        ),
+        );
+      },
       discardUploads: (record, attachments) =>
         discardOutboxUploads(
           record,
@@ -500,11 +472,14 @@ export function MobileOutboxBridge() {
         scheduled = false;
         if (!isCurrent()) return;
         messageLeases.refresh();
-        // User cancellation can settle a record outside the delivery runner.
+        // User cancellation or permanent failure can settle a record outside the delivery runner.
         for (const record of mobileDurableOutbox.getSnapshot()) {
           if (record.cleanupOutcome === "cancelled") {
             endNewSessionBackgroundDelivery(record);
             endOutboxBackgroundSend(record);
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
+          } else if (record.state === "failed") {
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
           }
         }
         void delivery.run().catch(() => undefined);

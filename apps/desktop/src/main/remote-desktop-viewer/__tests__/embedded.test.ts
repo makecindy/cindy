@@ -26,7 +26,7 @@ function fixture() {
     available: () => true,
     selfDeviceId: () => 'this-computer',
     request,
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
   });
   return { screens, sender: sender as never, events: sender, request, sent };
 }

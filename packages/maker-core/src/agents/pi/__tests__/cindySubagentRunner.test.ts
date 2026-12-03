@@ -272,6 +272,12 @@ async function makeFixture(options: {
   poisonResultPath?: boolean;
   /** Override the per-task profile prompt, e.g. to blow the spawn argv budget. */
   profilePrompt?: string;
+  /**
+   * Preload a referenced interval so the event loop never drains, the lifetime
+   * Desktop's Electron utilityProcess gives the runner. Without it a plain Node
+   * runner exits on drain and hides a runner that never exits by itself.
+   */
+  keepEventLoopAlive?: boolean;
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -577,7 +583,13 @@ process.stdin.on('end', () => {
   // Before the spawn, so the artifact is already unwritable on the run's very
   // first terminal write — no race with a fast child.
   if (options.poisonResultPath) await mkdir(path.join(runDir, 'result.json'), { recursive: true });
-  const child = spawn(process.execPath, [runnerFile, configPath], {
+  const preload: string[] = [];
+  if (options.keepEventLoopAlive) {
+    const keepAliveFile = path.join(root, 'keep-event-loop-alive.cjs');
+    await writeFile(keepAliveFile, 'setInterval(() => {}, 60_000);\n');
+    preload.push('--require', keepAliveFile);
+  }
+  const child = spawn(process.execPath, [...preload, runnerFile, configPath], {
     cwd: root,
     env: {
       ...process.env,
@@ -790,6 +802,25 @@ describe('Cindy durable PI Subagent runner', () => {
       return run?.state === 'completed' ? run : null;
     });
     expect(completed.tasks[0]?.status).toBe('completed');
+  });
+
+  // 2026-12 Mac mini: 631 finished runners stayed resident as Electron NodeService
+  // processes (~33 GB) because a utilityProcess never exits when its loop drains
+  // and the runner relied on draining. The runner must end itself once its terminal
+  // status is published, on the success path and on the mid-flight failure path.
+  it.each([
+    { state: 'completed', options: {}, exitCode: 0 },
+    { state: 'failed', options: { poisonSessionDirIndex: 0 }, exitCode: 1 },
+  ])('exits after a $state terminal even when its event loop never drains', async ({ state, options, exitCode }) => {
+    const fixture = await makeFixture({ ...options, keepEventLoopAlive: true });
+    await waitFor(
+      async () => (fixture.child.exitCode !== null || fixture.child.signalCode !== null ? true : null),
+      undefined,
+      'the runner to exit after publishing its terminal status',
+    );
+    expect({ exitCode: fixture.child.exitCode, signal: fixture.child.signalCode }).toEqual({ exitCode, signal: null });
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe(state);
   });
 
   it('uses unique exact child session ids and persists terminal output/usage', async () => {

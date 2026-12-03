@@ -47,7 +47,8 @@ vi.mock('electron', () => ({ safeStorage: {
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: state.warn, debug() {}, error() {} }) }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, getDataOwnerLifetime: () => 0,
+  isAppSessionBoundaryPending: () => false }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => state.selfDeviceId,
   getActiveAuthRealm: () => 'global', getAuthState: () => ({ isAuthenticated: true }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: (key: string) => key === 'agentNetApiBaseUrl' ? OFFICIAL : 'https://auth.example.test' }));

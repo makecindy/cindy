@@ -103,6 +103,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     cancelWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.cancelWorkerQueuedMessage(params)),
     mergeWorkerQueuedMessages: params => fromLead(params.callerLeadSessionId, () => team.mergeWorkerQueuedMessages(params)),
     steerWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.steerWorkerQueuedMessage(params)),
+    holdWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.holdWorkerQueuedMessage(params)),
+    releaseOwnQueueHold: params => fromLead(params.callerLeadSessionId, () => team.releaseOwnQueueHold(params)),
     moveWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.moveWorkerQueuedMessage(params)),
     idleWorker: params => fromLead(params.callerLeadSessionId, async () => {
       const result = await team.idleWorker(params);
@@ -217,7 +219,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             { type: 'route', id: requestedModelGroup },
             modelGroupCandidateKey(resolved.route),
             Date.now(),
-            patch.effort !== undefined ? { taskEffort: true } : {},
+            patch.effort !== undefined
+              ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+              : {},
           );
           return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
         }
