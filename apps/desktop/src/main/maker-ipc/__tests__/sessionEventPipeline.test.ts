@@ -21,6 +21,8 @@ import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
+import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -4701,6 +4703,68 @@ it.each([true, false])('settles only the claimed broadcast after duplicate termi
   expect(effects.fn('onTurnErrorEvent')).toHaveBeenCalledTimes(recovered ? 0 : 1);
   if (!recovered) expect(effects.fn('broadcast').mock.calls.some(call => call[1]?.event?.sessionInstanceId === 'old')).toBe(true);
   await h.dispose();
+});
+
+// Unit regression for aad7b9c1da: the real wire pipeline must not wait for
+// send completion to publish an accepted-hook report's early error and done.
+it('publishes a direct report terminal while the provider send is unresolved', async () => {
+  const events = createAsyncQueue<AgentEvent>();
+  const sendEntered = deferred();
+  const finishSend = deferred();
+  const h = harness({
+    id: 'native', agentKind: 'claude-code', model: 'fixture',
+    async send() { sendEntered.resolve(); await finishSend.promise; },
+    isTurnRunning: () => false, setInteractionResolver() {},
+    events: () => events, async close() { events.end(); },
+  } as unknown as AgentSessionHandle, 'claude-code');
+  const claim = vi.fn(() => true);
+  const recover = vi.fn();
+  const coordinator = new AgentInputCoordinator({
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+    emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+    getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
+    getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+    providerGroupSwitchCandidate: () => 'usage-limit', claimExternalAutomaticRecovery: claim, onUsageLimitedTurnError: recover,
+  });
+  const task = h.session.id;
+  const deps = { ...h.dependencies, redactEventForRenderer: (value: AgentEvent) => value, agentInputCoordinatorHolder: coordinator };
+  const wire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+  const rawTerminal = deferred();
+  const tap = h.session.onEvent(value => { if (value.type === 'done') rawTerminal.resolve(); });
+  const input: AgentInputQueuedMessage = {
+    clientId: 'report', text: 'worker report', persistedContent: 'worker report',
+    model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+    createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead' },
+    chatMessage: { clientId: 'report', role: 'user', content: 'worker report', createdAt: '2026-12-04T00:00:00Z' },
+  };
+  const message = "You've hit your weekly limit";
+  let confirm: (() => void) | undefined;
+  const send = h.session.send('worker report', { onAccepted() {
+    confirm = coordinator.rememberDirectLeadReport(h.session, h.session.getTurnGeneration(), input,
+      coordinator.getInputAbortSignal(task)).confirm;
+  } });
+  try {
+    await sendEntered.promise;
+    events.push(event('error', { message, sdkError: 'rate_limit', isTerminal: true }, { source: 'claude-code' }));
+    events.push(event('done', {}, { source: 'claude-code' }));
+    await rawTerminal.promise;
+    expect(h.deps.log.error).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+    expect(effects.fn('broadcast').mock.calls.filter(call => call[1]?.event?.type === 'error')).toHaveLength(1);
+    expect(claim).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    finishSend.resolve();
+    expect(await send).toEqual({ accepted: true });
+    confirm?.();
+    expect(claim).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+  } finally {
+    finishSend.resolve();
+    await send.catch(() => {});
+    tap(); wire();
+    coordinator.onSessionClosed(task);
+    await h.dispose();
+  }
 });
 
 describe('Codex generated images through the production event pipeline', () => {

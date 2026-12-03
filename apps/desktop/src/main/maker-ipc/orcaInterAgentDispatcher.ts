@@ -1,3 +1,4 @@
+import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
@@ -189,6 +190,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     /** Tags host-only routing metadata (e.g. smart-routing auto-switch mode) on a direct Worker's createOpts. */
     tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
     rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void;
+    rememberDirectLeadReport?(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): DirectInputRecoveryReceipt;
   };
   getSessionRowSnapshot: (sessionId: string) => Promise<OrcaInterAgentSessionRowSnapshot | null>;
   getLiveSession: (sessionId: string) => PersistedUserMessageSession | null | undefined;
@@ -445,11 +447,13 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ],
       };
     };
-    let revokeDirectReceipt: (() => void) | undefined;
+    let revokeDirectReceipt: DirectInputRecoveryReceipt | undefined;
     let acceptedDidRun = false;
-    const runAccepted = async (): Promise<void> => {
+    const runAccepted = async (liveDirect = false): Promise<void> => {
       acceptedDidRun = true;
-      const recovery = params.source === 'lead' ? deps.directWorkerRecovery : undefined;
+      const toWorker = params.source === 'lead';
+      const recovery = toWorker || (liveDirect && deps.directWorkerRecovery?.rememberDirectLeadReport)
+        ? deps.directWorkerRecovery : undefined;
       const runtime = recovery && deps.getLiveSession(params.targetSessionId);
       const generation = runtime?.getTurnGeneration?.();
       const signal = recovery?.getInputAbortSignal(params.targetSessionId);
@@ -459,7 +463,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         const [agentMessageText, origin] = await Promise.all([
           buildAgentMessageText(),
           resolveOrigin(),
-          recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}),
+          toWorker ? recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}) : undefined,
         ]);
         if (signal.aborted || deps.getLiveSession(params.targetSessionId) !== runtime
           || runtime.getTurnGeneration?.() !== generation) return;
@@ -467,7 +471,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           clientId, agentMessageText, persistedContent,
           origin, createOpts, files: imageFiles,
         });
-        revokeDirectReceipt = recovery.rememberDirectWorkerInput(runtime, generation, item, signal);
+        revokeDirectReceipt = toWorker
+          ? recovery.rememberDirectWorkerInput(runtime, generation, item, signal)
+          : recovery.rememberDirectLeadReport?.(runtime, generation, item, signal);
       }
     };
     const rollbackAcceptedForRequeue = async (): Promise<void> => {
@@ -782,7 +788,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           shouldDefer: params.source === 'worker'
             ? () => deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
           onSendAttempt: () => { deliveryAttempt.started = true; },
-          onAccepted: runAccepted,
+          onAccepted: () => runAccepted(true),
         });
         if (!result) return enqueueQueuedMessage('orca report queued before send');
         if (result.reportRejected) deliveryAttempt.started = false;
@@ -795,6 +801,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
               log,
             );
           }
+          if (params.source === 'worker') revokeDirectReceipt?.confirm?.();
           return { ok: true, mode: 'dispatched', clientId,
             ...(live.agentKind ? { agentKind: live.agentKind } : {}),
             dispatchOutcome: result.dispatchOutcome, ...dispatchReceipt };
