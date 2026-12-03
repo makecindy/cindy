@@ -27,9 +27,23 @@
 - **跨版本**：二维码里带电脑的 `region`。与手机安装的版本不同时，手机先询问是否切换，同意后直接向
   电脑所在区域 `claim` / `poll`，登录态区域随之切换；两区之间只传随机 id、摘要与区域标识，不传
   邮箱、手机号或令牌。用户同意切换前不向另一区域发请求。
-- **二维码内容**：`<官网下载页>?cindy_login=<base64url(JSON)>`（`v/k/r/i/t/n/p` 短字段，`k` 固定为
-  `"h"`，见 `qrLoginPayload.ts`）。系统相机扫码直接打开下载页；Cindy App 内扫码只认带该参数的链接。
-  新增字段只能追加且可选，解码端对未知字段忽略、对缺失必填字段或未知 `k` 返回 `null`。
+- **二维码内容与系统相机直连（分两阶段灰度上线，避免存量 CN iOS 404）**：
+  - 协议格式：`<官网规范域名>/<路径>?cindy_login=<base64url(JSON)>`（`v/k/r/i/t/n/p` 短字段，`k`
+    固定为 `"h"`，见 `qrLoginPayload.ts`；`resolveQrLoginBaseUrl` 将 `cindy.com.cn` 归一为
+    `cindy.cn`、`www.cindy.app` 归一为 `cindy.app`，保证 Universal Link 命中前不发生 302）。
+  - **阶段一（纯 JS OTA，不改原生 fingerprint）**：Mobile 先具备外部深链拦截与认领能力（同时接收
+    `/app/login?cindy_login=...`、旧版 `/download/?cindy_login=...` 与官网按钮自定义 scheme
+    `cindycn://qr-login` / `cindy://qr-login`），`scanToken` 仅留内存不进路由；桌面端暂保持
+    `/download/`，待阶段一 OTA 推送到存量中国版/国际版装机后再切 `/app/login`（避免已有
+    `applinks:cindy.cn` 的存量 CN iOS 旧包先劫持 `/app/login` 落入 404）。
+  - **阶段二（原生冷更 + 桌面切 `/app/login`）**：官网部署 `/app/login`、`/download/` 兼容横幅与
+    `.well-known` 校验文件，Mobile `app.config.js` 补齐国际版 iOS Universal Links 与双市场 Android
+    App Links，桌面切换出码路径至 `/app/login` 并更新提示文案。
+  - App 内扫码与外部深链共用 `decodeQrLoginUrl` 解析，继续兼容旧版 `/download/?cindy_login=...` 链接；
+    新增字段只能追加且可选，解码端对未知字段忽略、对缺失必填字段或未知 `k` 返回 `null`。
+    未登录时从外部深链进入登录页，复用服务条款／隐私协议确认弹窗，同意后才认领；不同意、通过其他方式登录或本机待处理链接到期时丢弃请求。码本身是否过期仍由服务端判定。
+    手机已登录时扫到二维码走添加账号模式，取消或过期不打断当前登录态，电脑允许后同账号无缝刷新、
+    不同账号添加并切换。
 - **发布顺序**：服务端（[xindong/cindy-server#1690](https://github.com/xindong/cindy-server/pull/1690)）
   先上线。服务端还不支持时客户端声明的 `capabilities` 被忽略，行为回到「验证即注册」，不报错；
   没有 `/api/auth/qr-login` 时「远程控制 Cindy」弹窗回落为普通下载二维码，其他登录方式不受影响。

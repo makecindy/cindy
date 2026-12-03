@@ -1,5 +1,6 @@
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { createHookQuestionPublisher } from './questionPublisher';
 /**
@@ -85,6 +86,7 @@ import {
   CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS,
 } from '@cindy/slack-hook-protocol';
 import {
+  appendTelegramGroupPlainSignature,
   createTelegramMessageLifecycle,
   type StreamingProcessRecord,
   type TelegramMessageLifecycle,
@@ -492,6 +494,13 @@ export interface HookDispatcherDeps {
    * 宣告该能力后经 provider.commands.set 下发。省略 = 不下发(服务端照旧用自己的)。
    */
   telegramCommandMenus?: () => TelegramCommandMenu[];
+  /**
+   * 可选: 解析官方共享 Bot 某条群 lane 当前已确认绑定的主人显示名(用于本端直发群聊消息署名)。
+   * 省略或未匹配到已确认绑定时返回 null，安全降级为不拼署名。
+   */
+  resolveOwnerDisplayName?: (connectionId: string, externalKey: string) => string | null;
+  /** 可选: 获取当前界面语言(用于群聊署名的中英文切换，省略按中文)。 */
+  getLocale?: () => string;
   log: { info(msg: string): void; warn(msg: string): void };
 }
 
@@ -627,6 +636,7 @@ function hookFailureReasonForLog(
   }
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
+  if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -692,6 +702,8 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
     author: entry.author.slice(0, SOURCE_THREAD_AUTHOR_MAX),
     text: entry.text.slice(0, SOURCE_THREAD_TEXT_MAX),
     ...(entry.isBot === true ? { isBot: true } : {}),
+    ...(entry.ownerPrincipalId !== undefined ? { ownerPrincipalId: entry.ownerPrincipalId.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
+    ...(entry.ownerName !== undefined ? { ownerName: entry.ownerName.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
   }));
 
   return {
@@ -843,6 +855,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     subscribeUiTurnUndispatched,
     accountInitiallyActive,
     telegramCommandMenus,
+    resolveOwnerDisplayName,
+    getLocale,
     log,
   } = deps;
 
@@ -1115,10 +1129,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       channel === 'feishu' ? HOOK_FEATURE_FEISHU_FINAL_OPS : HOOK_FEATURE_TELEGRAM_FINAL_OPS;
     const ensureCarrier = (): OfficialTelegramTurnCarrier => {
       if (!carrier) {
+        const directMessage = deriveLaneKind(externalKey) === 'dm';
+        const ownerName = directMessage ? null : (resolveOwnerDisplayName?.(connectionId, externalKey) ?? null);
+        const locale = getLocale?.();
         const common = {
           connectionId,
           requestId,
           externalKey,
+          directMessage,
+          ownerName,
+          ...(locale !== undefined ? { locale } : {}),
           getSend: () => sendForGeneration(connectionId, accountGeneration),
           router: telegramOpRouter,
           log,
@@ -1126,10 +1146,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         carrier =
           channel === 'feishu'
             ? createOfficialFeishuTurnCarrier(common)
-            : createOfficialTelegramTurnCarrier({
-                ...common,
-                directMessage: deriveLaneKind(externalKey) === 'dm',
-              });
+            : createOfficialTelegramTurnCarrier(common);
         activeTurnCarriers.add(carrier);
       }
       return carrier;
@@ -2064,10 +2081,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (cards ?? legacyCards).close(interactionId, reason);
     };
 
+    const isDirectMessage = deriveLaneKind(task.externalKey) === 'dm';
+    const groupOwnerName = isDirectMessage
+      ? null
+      : (resolveOwnerDisplayName?.(task.connectionId, task.externalKey) ?? null);
     const notices = task.run.source?.im === 'telegram'
       && telegramOpsNegotiated(task.connectionId, HOOK_FEATURE_TELEGRAM_QUESTION_OPS) === true
       ? createTelegramNoticePublisher({
           connectionId: task.connectionId, requestId: task.requestId, externalKey: task.externalKey,
+          directMessage: isDirectMessage,
+          ownerName: groupOwnerName,
+          ...(getLocale ? { locale: getLocale() } : {}),
           router: telegramOpRouter,
           register: (id, click) => {
             questionActions.set(id, { connectionId: task.connectionId,
@@ -2158,9 +2182,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
                 timer.unref?.();
                 recoveryDeliveries.set(opId, settle);
                 try {
+                  const outboundText = groupOwnerName
+                    ? appendTelegramGroupPlainSignature(text, groupOwnerName, getLocale?.())
+                    : text;
                   if (!send(makeMessageOp({ opId,
                     scope: { externalKey: task.run.origin.externalKey },
-                    action: { kind: 'send', text, tier: 'plain' },
+                    action: { kind: 'send', text: outboundText, tier: 'plain' },
                   }))) settle(false);
                 } catch { settle(false); }
               });
@@ -2202,9 +2229,27 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     // 取消收口: 无论 abort 后 runner 以 ok 还是 error 收口, 对上游统一
-    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)
+    // 报 cancelled(用户按下的是"停止", 中断导致的 error 不是真错误)。
+    // 另外, 若桌面端在排队/执行期间归档或删除了该会话导致 session_closed_mid_turn,
+    // 同样按取消收口, 避免往群里报英文内部错误「任务失败：Session closed...」。
     const wasCancelled = cancelRequested.delete(requestKey);
-    const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+    let closedByArchiveOrDelete = false;
+    if (
+      !wasCancelled &&
+      outcome.status === 'error' &&
+      outcome.errorMessage?.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)
+    ) {
+      try {
+        const info = await runner.inspect(sessionId);
+        if (!info || !info.usable) {
+          closedByArchiveOrDelete = true;
+        }
+      } catch {
+        // fail closed: 无法核实会话状态时保留原始 error
+      }
+    }
+    const status: 'ok' | 'error' | 'cancelled' =
+      wasCancelled || closedByArchiveOrDelete ? 'cancelled' : outcome.status;
     // 协议约束: error 必须带非空 errorMessage, ok / cancelled 必须为 null
     const isError = status === 'error';
     if (isError) {

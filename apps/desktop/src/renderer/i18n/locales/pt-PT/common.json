@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
@@ -7356,7 +7357,9 @@
             "title": "Regras de encaminhamento automático",
             "faster": "Escolhe a rota com menor latência, preferindo direta quando a diferença é mínima.",
             "thresholds": "Muda para relay quando é 25–50 ms+ mais rápido; regressa a direta quando fica a ≤ 15 ms do relay.",
-            "cooldown": "Intervalo de 30 s para evitar oscilações; muda de imediato em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "idle": "Compara as duas rotas pela latência em repouso; não muda por latência quando há muita atividade, como numa transferência de ficheiro grande.",
+            "cooldown": "Só muda quando duas verificações seguidas coincidem; mudanças normais têm intervalo mínimo de 30 s, menor em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "returnToRelay": "Se o relay é a rota escolhida, mas uma falha breve do relay passou a ligação para direta, regressa ao relay após cerca de 30 s; se as falhas se repetirem, a espera aumenta, até 10 minutos.",
             "peerOverride": "Se o outro dispositivo fixou direta/relay ou usa uma versão antiga, prevalece a definição ou capacidade dele."
           }
         },
@@ -13772,6 +13775,7 @@
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
           "chooseComputer": "Selecionar computador",
+          "thisComputer": "Este computador",
           "notifications": {
             "title": "Notificações de mensagens",
             "all": "Todas as mensagens",
@@ -25254,7 +25258,11 @@
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
       "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização",
       "paygReserve": "Reserva de pagamento por utilização; usada apenas quando as restantes fontes estiverem indisponíveis",
-      "standbyQuotaNeutral": "Restam {{left}}% da quota, reposta {{reset}}; não escolhida desta vez"
+      "standbyQuotaNeutral": "Restam {{left}}% da quota, reposta {{reset}}; não escolhida desta vez",
+      "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
+      "secondaryReserve": "Nível de reserva; guardado enquanto houver fontes principais disponíveis",
+      "tierFallback": "Fontes principais e de reserva indisponíveis; a usar fonte de contingência",
+      "tierReserve": "Nível de contingência; usado apenas quando os níveis superiores estiverem indisponíveis"
     },
     "settings": {
       "autoSwitch": {
@@ -25339,7 +25347,17 @@
         "needOtherRoute": "Crie outra rota para poder mudar para ela por horário."
       },
       "sourceEffortFollow": "Seguir a rota",
-      "sourceEffort": "Esforço de raciocínio desta fonte"
+      "sourceEffort": "Esforço de raciocínio desta fonte",
+      "tier": "Prioridade",
+      "tierAria": "Prioridade de «{{name}}»",
+      "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por quota e carga.",
+      "tierDefault": "Predefinição",
+      "tierFollowSource": "Seguir fonte",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Reserva",
+        "fallback": "Contingência"
+      }
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

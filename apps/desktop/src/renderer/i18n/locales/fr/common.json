@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
+    "DEVICE_LINK_NOT_CONNECTED": "La connexion à distance n’est pas prête. Vérifiez votre réseau et réessayez.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
@@ -7356,7 +7357,9 @@
             "title": "Règles de routage automatique",
             "faster": "Choisit le chemin le plus rapide, avec préférence pour le direct en cas d’écart minime.",
             "thresholds": "Bascule sur le relais s’il gagne 25–50 ms+ ; revient au direct dès que l’écart descend sous 15 ms.",
-            "cooldown": "Temporisation de 30 s anti-oscillation ; bascule immédiate en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "idle": "Compare les deux chemins selon leur latence au repos ; ne bascule pas pour la latence en cas de forte activité, comme un gros transfert de fichier.",
+            "cooldown": "Ne bascule que si deux vérifications de suite concordent ; au moins 30 s entre deux bascules normales, moins en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "returnToRelay": "Si le relais est le chemin choisi mais qu’une brève coupure du relais a fait passer la connexion en direct, elle revient au relais après environ 30 s ; en cas de coupures répétées, l’attente s’allonge, jusqu’à 10 minutes.",
             "peerOverride": "Si l’appareil distant a forcé direct/relais ou utilise une ancienne version, son réglage ou sa capacité prévaut."
           }
         },
@@ -13772,6 +13775,7 @@
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
           "chooseComputer": "Choisir un ordinateur",
+          "thisComputer": "Cet ordinateur",
           "notifications": {
             "title": "Notifications de messages",
             "all": "Tous les messages",
@@ -25254,7 +25258,11 @@
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
       "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
       "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
-      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois"
+      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois",
+      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "secondaryReserve": "Niveau de secours ; mis en réserve tant que les sources principales sont disponibles",
+      "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli",
+      "tierReserve": "Niveau de repli ; utilisé uniquement lorsque les niveaux supérieurs sont indisponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25339,7 +25347,17 @@
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
       },
       "sourceEffortFollow": "Suivre la route",
-      "sourceEffort": "Effort de raisonnement de cette source"
+      "sourceEffort": "Effort de raisonnement de cette source",
+      "tier": "Priorité",
+      "tierAria": "Priorité pour « {{name}} »",
+      "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
+      "tierDefault": "Par défaut",
+      "tierFollowSource": "Suivre la source",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Secours",
+        "fallback": "Repli"
+      }
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",

@@ -27,6 +27,7 @@ import type { Maker } from '@cindy/maker-core';
 import { hostedStartOptions } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
+import { getDeviceId } from '../../authManager.js';
 import { createLogger } from '../../logger.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -36,7 +37,7 @@ import {
 import { revokeProviderShareControllers, setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../../device-link/index.js';
 import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, ownedProviderShareGuestDenial, providerShareGuestAccess, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
-import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
+import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
 import { agentNetSharingRoute } from '../../device-link/agentNetSharing.js';
 import { hasHostedLinkedProviderShare } from '../../device-link/agentNetLinkedShares.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
@@ -790,6 +791,7 @@ export function installRemoteAgentHost(options: {
     if (!getProviderShareHostLoadedSnapshot() && settings.remoteControlEnabled) return;
     reconcilingJournal = true;
     try {
+      await usage.preload?.();
       type JournalRoute = ReturnType<typeof usage.listActiveDirectReceiptRoutes>[number];
       const rows = usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())
         .filter((route) => route.ownerDeviceId === self);
@@ -1271,6 +1273,10 @@ export function installRemoteAgentHost(options: {
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
+      async prepareDelegatedOpen(controller, sessionId) {
+        if (!delegatedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+        await prepareShareAvailability(controller, { opportunistic: true, sessionId });
+      },
       acceptDelegated: acceptShareAvailability,
       async beginDelegatedTurn(controller, sessionId, executionId, complete) {
         await beginShareAvailabilityTurn(controller, sessionId, executionId, complete);
@@ -1321,6 +1327,7 @@ export function installRemoteAgentHost(options: {
         }
       },
       async allocate(controller, request) {
+        await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
         // New tasks may select the legacy relay path. Pinned history must
@@ -1835,6 +1842,7 @@ export function installRemoteAgentHost(options: {
         route.lastStatusAt = Date.now();
       },
       async release(controller, request) {
+        await usage.preload?.();
         const peer = parseProviderSharePeer(controller);
         const ownerDeviceId = getSelfDeviceId();
         if (peer?.role !== 'guest' || !ownerDeviceId) return;
@@ -2052,6 +2060,7 @@ export function installRemoteAgentHost(options: {
         return work;
       },
       async switched(controller, sessionId, token) {
+        await usage.preload?.();
         const key = JSON.stringify([controller, sessionId]);
         while (allocations.has(key)) await allocations.get(key);
         let finish!: () => void;
@@ -2144,7 +2153,8 @@ export function installRemoteAgentHost(options: {
   });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
-    ownerScope: providerShareOwnerKey, ownerDeviceId: getSelfDeviceId,
+    ownerScope: providerShareOwnerKey,
+    ownerDeviceId: () => getSelfDeviceId() ?? (getDeviceId() || null),
     isCurrent: () => host === current, hasAccess: (controller) => ownedProviderShareGuestAccess(controller) !== null,
   });
   stopFastPolicySync = startGroupFastPolicySync();

@@ -426,6 +426,16 @@ describe('authenticated delegation API', () => {
       expect(opts).toMatchObject({ transientGatewayRetries: 1 });
     }
   });
+
+  // Production 2026-12-03, unit: a linkedShareAgentNet foreground check on an executor
+  // whose Agent-Net relay is offline must reject as AGENT_NET_EXECUTOR_OFFLINE (transient
+  // unavailable so O fails over) instead of returning { active: false } -> REMOTE_AGENT_INVALID.
+  it('rejects foreground linkedShareAgentNet checks as AGENT_NET_EXECUTOR_OFFLINE when Agent-Net is disconnected', async () => {
+    await expect(checkProviderShareDelegation(input, '11111111-1111-4111-8111-111111111111', {
+      linkedShareAgentNet: true,
+    })).rejects.toThrow('AGENT_NET_EXECUTOR_OFFLINE');
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('provider-share delegation checks', () => {

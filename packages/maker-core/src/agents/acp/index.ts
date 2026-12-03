@@ -82,6 +82,7 @@ export {
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
+  type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
 export {

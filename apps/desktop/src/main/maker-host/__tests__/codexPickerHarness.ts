@@ -27,6 +27,7 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../maker-ipc
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createSharedTaskSettingGuard } from '../../maker-ipc/sharedTaskSetting.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
 // Execute the full production closures, not copied branches or source assertions.
 // Electron ingress, owner, catalog metadata and UI broadcasts are fixture inputs;
@@ -72,6 +73,7 @@ export function createCodexPickerHarness(input: {
     maker, sessions, eq, log, agentSwitchPending: pending,
     // Active local fixture: no scheduled model override or pending window budget.
     scheduledModelScope: { restoreBeforeSend: asyncNoop },
+    parseScheduledModelBaseline,
     updateScheduledPreference: asyncNoop,
     isUserPendingAgentSwitchIntent, restoreArchivedSessionForSend: asyncNoop,
     replayPendingSessionContextWindowBudgetUnderLock: asyncNoop,

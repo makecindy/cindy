@@ -31,7 +31,7 @@ import { BotGroupThreadPreview, BotGroupThreadShareQuote, botGroupThreadShareLab
 import { toast } from '@/lib/toast';
 import { editBotGroupSend, retryBotGroupSend, type BotGroupOutboxEntry } from './botGroupOutbox';
 
-import { formatBotTimelineClock, formatBotTimelineDate } from '@cindy/maker-shared/botTimeline';
+import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
@@ -304,11 +304,11 @@ export function BotGroupNameTag({ children, title }: { children: ReactNode; titl
 }
 
 /** One quiet centered line per local day, in the flow like the private chat's time stamps. */
-export function BotGroupDateDivider({ timestamp, locale }: { timestamp: number; locale: string }) {
+export function BotGroupDateDivider({ timestamp, locale, timelineDay }: { timestamp: number; locale: string; timelineDay: number }) {
   return (
     <div data-testid="bot-group-date-divider" className="mt-6 flex select-none justify-center first:mt-0">
       <span className="text-11 leading-4 text-[var(--text-tertiary)]">
-        {formatBotTimelineDate(timestamp, locale)}
+        {formatBotTimelineDate(timestamp, locale, timelineDay)}
       </span>
     </div>
   );
@@ -343,6 +343,9 @@ export interface BotGroupTimelineItemProps {
   message: BotGroupTimelineMessage;
   /** Same author as the row above within five minutes: no avatar or name. */
   continued: boolean;
+  /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
+  inlineDate?: boolean;
+  timelineDay?: number;
   /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
@@ -623,6 +626,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
 
   const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
   const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
+  const headerTime = timed
+    ? (props.inlineDate ? formatBotTimelineInlineTime(message.createdAt, locale, props.timelineDay) : clock)
+    : '';
   const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
   const selfMember = self ? members.find(member => member.isSelf === true) : undefined;
   const resolvedAuthorName = authorName
@@ -656,6 +662,17 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   if (message.kind === 'message' && self) {
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
+        {props.inlineDate && timed ? (
+          <div className={cn('mb-1 flex justify-end', attribution && 'pr-10')}>
+            <time
+              dateTime={dateTime}
+              data-testid="bot-group-self-inline-time"
+              className="select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]"
+            >
+              {headerTime}
+            </time>
+          </div>
+        ) : null}
         <article
           {...shareAttrs}
           {...shareSpeakerAttr}
@@ -727,6 +744,11 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         <div className="chat-bubble-layout flex min-w-0 gap-2.5">
           <span aria-hidden className="w-7 shrink-0" />
           <div data-testid="bot-group-arrangement" className={cn('w-full min-w-0', CHAT_BUBBLE_COLUMN_CLASS)}>
+            {props.inlineDate && timed ? (
+              <time dateTime={dateTime} className="mb-1 block select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]">
+                {headerTime}
+              </time>
+            ) : null}
             <div className="w-full min-w-0 max-w-full">
               <BotGroupPlanCard
                 plan={props.plan}
@@ -766,8 +788,8 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       {props.stepNumber ? <BotGroupNameTag>{t('bots.groupChat.timeline.stepTag', { count: props.stepNumber })}</BotGroupNameTag> : null}
       {props.ownerOf ? <BotGroupNameTag>{t('bots.groupChat.ownerOf', { name: props.ownerOf })}</BotGroupNameTag> : null}
       {timed ? (
-        <time dateTime={dateTime} className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
-          {clock}
+        <time dateTime={dateTime} className="shrink-0 whitespace-nowrap text-11 tabular-nums text-[var(--text-tertiary)]">
+          {headerTime}
         </time>
       ) : null}
     </>
