@@ -95,7 +95,7 @@ export interface ChatMessage {
   content: Array<{ type: string; text?: string; fallback?: string; mediaId?: string; caption?: string;
     namespace?: string; schemaRevision?: number; data?: Record<string, unknown> }>;
 }
-export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
+export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
 export interface ChatExecutionFailure {
   id: string; conversation_id?: string; source_message_id: string; bot_id: string; epoch: number; status?: string;
   failure_code?: unknown; updated_at?: string; plan_id?: string | null;
@@ -762,7 +762,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
       : {}),
     ...(room.kind !== 'direct'
       ? (() => {
-          const sig = botGroupThreadMutationSignature(page.snapshot.historicalMutationCursor, page.snapshot.deletedRootIds);
+          const sig = botGroupThreadMutationSignature(page.snapshot.historicalMutationCursor, page.snapshot.deletedRootIds, page.snapshot.historicalTailCursor);
           return sig ? { threadMutationSignature: sig } : {};
         })()
       : {}),

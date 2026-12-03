@@ -476,11 +476,23 @@ export function botGroupThreadReadSignature(
 export function botGroupThreadMutationSignature(
   historicalMutationCursor?: string,
   deletedRootIds?: readonly string[],
+  historicalTailCursor?: string,
 ): string | undefined {
   const cursor = historicalMutationCursor ?? '';
+  const tail = historicalTailCursor ?? '';
+  const head = tail ? `${cursor}:${tail}` : cursor;
   const deleted = deletedRootIds?.length ? [...new Set(deletedRootIds)].sort().join(',') : '';
-  if (!cursor && !deleted) return undefined;
-  return deleted ? `${cursor}#${deleted}` : cursor;
+  if (!head && !deleted) return undefined;
+  return deleted ? `${head}#${deleted}` : head;
+}
+
+/** Cursor for reply deletions / out-of-window historical edits encoded in `threadMutationSignature`. */
+export function botGroupThreadTailMutationCursor(signature: string | undefined): string {
+  if (!signature) return '';
+  const hashIdx = signature.indexOf('#');
+  const head = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const colonIdx = head.indexOf(':');
+  return colonIdx >= 0 ? head.slice(colonIdx + 1) : '';
 }
 
 /** Lowercased deleted thread root IDs encoded in `threadMutationSignature`. */

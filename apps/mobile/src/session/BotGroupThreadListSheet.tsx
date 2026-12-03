@@ -7,6 +7,7 @@ import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupMentionReadSignature,
+  botGroupThreadTailMutationCursor,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupThreadSummary,
@@ -242,6 +243,7 @@ export function BotGroupThreadListSheet({
   );
   const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
   const syncedMentionReadSigRef = useRef(botGroupMentionReadSignature(threadReadSignature));
+  const syncedTailMutationCursorRef = useRef(botGroupThreadTailMutationCursor(threadMutationSignature));
 
   const clearScheduledLiveTimers = useCallback(() => {
     if (liveRefreshTimerRef.current) {
@@ -302,6 +304,8 @@ export function BotGroupThreadListSheet({
     }
     const mentionReadSigSnapshot = botGroupMentionReadSignature(threadReadSignature);
     const mentionReadChanged = mode === 'live' && mentionReadSigSnapshot !== syncedMentionReadSigRef.current;
+    const tailMutationCursorSnapshot = botGroupThreadTailMutationCursor(threadMutationSignatureRef.current);
+    const tailMutationChanged = mode === 'live' && tailMutationCursorSnapshot !== syncedTailMutationCursorRef.current;
     if (mode === 'query') {
       pendingQueryRef.current = false;
       rateLimitRetriesRef.current = 0;
@@ -310,6 +314,7 @@ export function BotGroupThreadListSheet({
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
       syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+      syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
       headControllerRef.current?.abort();
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
@@ -357,6 +362,7 @@ export function BotGroupThreadListSheet({
         }
         if (mode === 'live') {
           syncedMentionReadSigRef.current = mentionReadSigSnapshot;
+          syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
           if (newlyFollowedSnapshot) {
             for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
           }
@@ -365,7 +371,7 @@ export function BotGroupThreadListSheet({
             loadMoreControllerRef.current = null;
           }
           const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
-          const mergeOptions = debouncedQuery
+          const mergeOptions = (debouncedQuery || tailMutationChanged)
             ? { resetPagination: true, ...(deletedRootIds.size ? { deletedRootIds } : {}) }
             : (newlyFollowedSnapshot || mentionReadChanged || deletedRootIds.size)
               ? {
@@ -460,6 +466,7 @@ export function BotGroupThreadListSheet({
         ? botGroupFollowedRootIds(threadReadSignature)
         : null;
       syncedMentionReadSigRef.current = botGroupMentionReadSignature(threadReadSignature);
+      syncedTailMutationCursorRef.current = botGroupThreadTailMutationCursor(threadMutationSignature);
       return;
     }
     if (threadReadSignature !== undefined) {

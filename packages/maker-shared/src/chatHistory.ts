@@ -9,8 +9,10 @@ export interface ChatHistoryRead {
 export interface ChatHistorySnapshot {
   room: { id: string; kind?: string }; cursor: string; messages: ChatHistoryMessage[]; reads?: ChatHistoryRead[];
   members?: Array<{ id: string; state: string }>;
-  /** Cursor of the latest out-of-window message edit or any message deletion (for server-indexed thread invalidation). */
+  /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
   historicalMutationCursor?: string;
+  /** Cursor of the latest reply deletion or out-of-window historical edit (revalidates retained older pages). */
+  historicalTailCursor?: string;
   /** Recently deleted top-level message IDs (bounded) so paginated server thread lists immediately evict deleted roots. */
   deletedRootIds?: string[];
 }
@@ -28,8 +30,10 @@ export interface ChatHistoryState {
   /** Individually fetched roots outside covered pages; bodies live in messages, as usual. */
   lookups?: string[];
   staleLookups?: string[];
-  /** Cursor of the latest out-of-window message edit or any message deletion. */
+  /** Cursor of the latest thread-relevant mutation that may not survive in the 100-message snapshot window. */
   historicalMutationCursor?: string;
+  /** Cursor of the latest reply deletion or out-of-window historical edit (revalidates retained older pages). */
+  historicalTailCursor?: string;
   /** Recently deleted top-level message IDs (bounded). */
   deletedRootIds?: string[];
   metadataDirty: boolean;
@@ -228,10 +232,16 @@ export function createChatHistory(input: {
           merge(state, message);
           if (change.type === 'message.deleted' || message.deleted) {
             state.historicalMutationCursor = batch.cursor;
-            if (!message.threadRootId) {
+            if (message.threadRootId) {
+              state.historicalTailCursor = batch.cursor;
+            } else {
               state.deletedRootIds = [...(state.deletedRootIds ?? []).filter(id => id !== message.id), message.id].slice(-100);
             }
           } else if (change.type === 'message.updated' && !inSnapshotWindow) {
+            state.historicalMutationCursor = batch.cursor;
+            state.historicalTailCursor = batch.cursor;
+          } else if (change.type === 'message.created' && message.threadRootId) {
+            // Survives snapshot eviction when 100+ main-chat messages follow a thread reply during catch-up.
             state.historicalMutationCursor = batch.cursor;
           }
           if (change.type === 'message.created' && !inSnapshotWindow) {
@@ -440,6 +450,7 @@ export function createChatHistory(input: {
             cursor: state.cursor,
             cacheGeneration: state.generation,
             ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+            ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
             ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
           } as S & { cacheGeneration: string }
         : undefined;
@@ -494,6 +505,7 @@ export function createChatHistory(input: {
         cursor: state.cursor,
         cacheGeneration: state.generation,
         ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+        ...(state.historicalTailCursor ? { historicalTailCursor: state.historicalTailCursor } : {}),
         ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
       } as S & { cacheGeneration: string };
     }),

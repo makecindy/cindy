@@ -560,5 +560,27 @@ describe('durable chat history', () => {
       historicalMutationCursor: '13',
       deletedRootIds: ['hist-root'],
     });
+
+    // Reply deletion advances historicalTailCursor (revalidating retained older pages) without adding to deletedRootIds.
+    await cache.receive('room', { cursor: '14', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-reply', seq: '2', revision: 2, deleted: true, threadRootId: 'root-older' } } }] }, '13');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '14',
+      historicalTailCursor: '14',
+      deletedRootIds: ['hist-root'],
+    });
+
+    // A thread reply creation followed by 100 main-chat messages evicts the reply from snapshot, yet historicalMutationCursor survives.
+    const burst = [
+      { type: 'message.created', data: { message: { id: 'evicted-reply', seq: '15', threadRootId: 'root-older' } } },
+      ...Array.from({ length: 100 }, (_, i) => ({
+        type: 'message.created',
+        data: { message: { id: `main-${i}`, seq: String(16 + i), threadRootId: null } },
+      })),
+    ];
+    await cache.receive('room', { cursor: '115', changes: burst }, '14');
+    const afterBurst = cache.committedSnapshot('room');
+    expect(afterBurst?.messages.some(m => m.id === 'evicted-reply')).toBe(false);
+    expect(afterBurst?.historicalMutationCursor).toBe('115');
+    expect(afterBurst?.historicalTailCursor).toBe('14');
   });
 });

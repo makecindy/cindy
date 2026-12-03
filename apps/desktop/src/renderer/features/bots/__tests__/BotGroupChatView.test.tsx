@@ -8859,6 +8859,59 @@ describe('sidebar topic reply navigation', () => {
         await vi.advanceTimersByTimeAsync(250);
       });
       expect(within(panel).getByText('Release out-of-window match')).toBeTruthy();
+
+      // 3) Clear search, load page 2 with unread mention, then advance tail cursor (reply deletion) -> resets pagination so re-fetching page 2 gets fresh state.
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: '' } });
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      let replyMentionCleared = false;
+      const tailMentionRow = {
+        ...makeRow(idOutOfWindowMatch, 'Historical tail mention topic', '45'),
+        following: false,
+        mentionedMe: true,
+        unread: { count: 1, mentioned: true, latest: 45 },
+      };
+      listThreads.mockImplementation((input: Record<string, unknown>) => {
+        if (input.before === '100') {
+          return Promise.resolve({
+            ok: true,
+            threads: [replyMentionCleared ? { ...tailMentionRow, unread: { count: 0, mentioned: false } } : tailMentionRow],
+            hasMore: false,
+            nextBefore: null,
+          });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+      });
+      await act(async () => {
+        fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Historical tail mention topic')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeTruthy();
+      expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+
+      replyMentionCleared = true;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadMutationSignature: `105:105#${idTailDelete}`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      const reloadPage2 = within(panel).getByTestId('bot-group-thread-load-more');
+      await act(async () => {
+        fireEvent.click(reloadPage2);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Historical tail mention topic')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-index-unread="1"]')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
