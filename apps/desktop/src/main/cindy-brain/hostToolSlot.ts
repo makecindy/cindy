@@ -1,4 +1,6 @@
 import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
+import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { MODEL_PRICES_SERVER, resolvePluginModelPrices } from './modelPricesSlot.js';
 import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
 import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
@@ -20,6 +22,8 @@ export interface PluginHostToolPorts {
   retainedToolResults?(): ToolResultRetention;
   /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
   isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
+  /** Injection point for `model-prices` tests; defaults to the live pricing catalog. */
+  referenceModelPricing?(): ModelPricingCatalog;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -115,15 +119,17 @@ export function resolvePendingGhostCallSessionIds(
 export async function handlePluginHostToolRequest(id: string, payload: unknown, pageCurrent: () => boolean, ports: PluginHostToolPorts) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('INVALID_PARAMS');
   const raw = payload as Partial<GhostPipeHostToolRequest>;
-  // One shape only: host.call('lifecycle', 'original', { token, offset, limit }).
+  // Two built-in shapes: host.call('lifecycle', 'original', { token, offset, limit }) and
+  // host.call('model-prices', 'quote', { models }).
   const lifecycleCall = raw.server === LIFECYCLE_SERVER;
+  const modelPricesCall = raw.server === MODEL_PRICES_SERVER;
   if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string'
-    || (!lifecycleCall && !TOOL_NAME_PATTERN.test(raw.tool))
+    || ((!lifecycleCall && !modelPricesCall) && !TOOL_NAME_PATTERN.test(raw.tool))
     || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)
     || (raw.callId !== undefined && (typeof raw.callId !== 'string' || raw.callId.length === 0 || raw.callId.length > MAX_HOST_TOOL_CALL_ID_LEN))) return fail('INVALID_PARAMS');
   const callId = raw.callId;
   // Plugin management, owner input, app updates and feedback are outside this entry.
-  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
+  if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !modelPricesCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
   const server = raw.server, tool = raw.tool;
   let args: Record<string, unknown>;
   try { args = JSON.parse(JSON.stringify(raw.args)); } catch { return fail('INVALID_PARAMS'); }
@@ -141,6 +147,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const current = () => pageCurrent() && installationCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
   if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
+  if (server === MODEL_PRICES_SERVER) return resolvePluginModelPrices(tool, args, ports.referenceModelPricing?.bind(ports));
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };

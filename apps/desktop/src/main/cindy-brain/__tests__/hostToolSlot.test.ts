@@ -5,6 +5,7 @@ import path, { join } from 'node:path';
 import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
+import type { ModelPricingCatalog } from '../../../shared/regionalMoney.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
 // One registry for every temp directory this file creates, removed once at the end.
@@ -1119,5 +1120,78 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+});
+
+// `model-prices` exposes the Host's active pricing catalog (registry reference
+// prices, user connection prices, overrides) to approved plugins. Prices are
+// public reference data — no user content, no credentials, no system
+// capability — so the read is exempt from host-tool group approval, mirroring
+// `lifecycle`.
+describe('plugin model price quotes', () => {
+  const baseQuote = {
+    providerId: 'z-ai', modelId: 'glm-5.3-flash', currency: 'USD' as const,
+    source: 'provider-reference' as const, approximate: false,
+    inputPerMtok: 0.15, outputPerMtok: 0.5,
+  };
+  const catalog = () => ({
+    'z-ai': {
+      'glm-5.3-flash': { ...baseQuote },
+      'glm-5.3-flash\u0000codex': { ...baseQuote, inputPerMtok: 0.2 },
+    },
+    deepseek: {
+      'deepseek-v4.1-flash': { ...baseQuote, providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', inputPerMtok: 0.3, outputPerMtok: 1.2 },
+    },
+  });
+  const pricesCall = (
+    f: ReturnType<typeof fixture>,
+    models: unknown,
+    tool = 'quote',
+    catalogOverride?: unknown,
+  ) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'model-prices', tool, args: { models },
+  }, () => true, {
+    ...f.ports,
+    ...(catalogOverride === undefined ? {} : { referenceModelPricing: () => catalogOverride as ModelPricingCatalog }),
+  });
+  const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
+    JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
+
+  it('projects baseline quotes with provider-prefixed agents and fuzzy name matching', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['GLM-5.3-Flash', 'z-ai/glm-5.3-flash', 'deepseek-v4.1-flash', 'step-5'], 'quote', catalog()));
+    expect(answer.ok).toBe(true);
+    expect(answer.at).toEqual(expect.any(String));
+    expect(answer.source).toBe('model-registry');
+    // Baseline agent-only quotes first, provider-prefixed agents after; case-insensitive.
+    expect(answer.quotes['glm-5.3-flash']).toHaveLength(2);
+    expect(answer.quotes['glm-5.3-flash'][0].inputPerMtok).toBe(0.15);
+    expect(answer.quotes['z-ai/glm-5.3-flash']).toHaveLength(2);
+    expect(answer.quotes['deepseek-v4.1-flash'][0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
+    expect(answer.unmatched).toEqual(['step-5']);
+    // Not-priced fields are projected as explicit nulls, never fabricated zeros.
+    expect(answer.quotes['glm-5.3-flash'][0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
+    const f = fixture();
+    expect(code(await pricesCall(f, ['x'], 'list', catalog()))).toBe('UNKNOWN_TOOL');
+    const many = Array.from({ length: 80 }, (_, i) => `m${i}`);
+    const answer = body(await pricesCall(f, many, 'quote', catalog()));
+    expect(answer.unmatched).toHaveLength(64);
+    const messy = body(await pricesCall(f, ['ok-model', 42, null], 'quote', catalog()));
+    expect(messy.unmatched).toEqual(['ok-model']);
+    const none = body(await pricesCall(f, undefined, 'quote', catalog()));
+    expect(none.unmatched).toEqual([]);
+    expect(none.quotes).toEqual({});
+  });
+
+  it('still requires an approved, enabled plugin', async () => {
+    const f = fixture();
+    f.ghost.enabled = false;
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', catalog()))).toBe('PERMISSION_DENIED');
+    f.ghost.enabled = true;
+    f.ghost.approval = { state: 'invalid' };
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', catalog()))).toBe('PERMISSION_DENIED');
   });
 });
