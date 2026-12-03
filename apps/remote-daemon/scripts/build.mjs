@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const distDir = path.join(root, 'dist');
-fs.mkdirSync(distDir, { recursive: true });
+const outfile = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'dist', 'daemon.mjs');
+fs.mkdirSync(path.dirname(outfile), { recursive: true });
 
 await esbuild.build({
   entryPoints: [path.join(root, 'src', 'cli.ts')],
-  outfile: path.join(distDir, 'daemon.mjs'),
+  outfile,
   bundle: true,
   platform: 'node',
   target: 'node22',
@@ -22,12 +22,12 @@ await esbuild.build({
 });
 
 // Structural guard: ensure zero Electron references entered the standalone bundle.
-const bundleText = fs.readFileSync(path.join(distDir, 'daemon.mjs'), 'utf8');
+const bundleText = fs.readFileSync(outfile, 'utf8');
 if (/from\s+["']electron["']|require\(["']electron["']\)/.test(bundleText)) {
   throw new Error('ELECTRON_IMPORT_LEAKED_INTO_REMOTE_DAEMON_BUNDLE');
 }
 
 if (process.platform !== 'win32') {
-  fs.chmodSync(path.join(distDir, 'daemon.mjs'), 0o755);
+  fs.chmodSync(outfile, 0o755);
 }
-console.log(`[remote-daemon] bundled ${path.join(distDir, 'daemon.mjs')}`);
+console.log(`[remote-daemon] bundled ${outfile}`);

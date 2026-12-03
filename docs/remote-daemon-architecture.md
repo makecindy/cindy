@@ -11,9 +11,11 @@
 
 ## 当前验收边界
 
-已完成独立守护进程的**生产网络边缘接管（方案 B-精简）**与 **macOS / Windows / Linux 三端真实采集、光标叠加与原生输入映射**，以下为已落盘实现与剩余正式发版边界：
+生产 CLI 已能启动独立网络边缘，三端已接入原生采集和输入。独立模式仍默认关闭；以下区分已实现能力、接管验收与正式发版边界。
 
-- **生产连接与单所有者接管（方案 B-精简）**：守护进程生产 CLI `start` 已挂载 `RemoteDaemonEdgeManager`（`apps/remote-daemon/src/edge/edgeManager.ts`），绝不接收或存储账号 `refreshToken`；Agent-Net V2（Ed25519/X25519 `DeviceCertificate`）与自建中转（`CindyRelay` + 帧签名）使用可撤销设备凭据独立运行，旧官方 V1 中转通过仅存内存的短效访问令牌支持在途无断连刷新。Desktop 与 `cindy-host` 启用独立模式时自动停止各自内嵌的 Device Link 连接与 Electron 本地远桌处理，确保同一设备注册只有一个连接所有者；退出账号、关闭远控或收到中转 `4410`（设备已移除）时立即停连、停远桌并清凭据。
+- **生产网络边缘（方案 B-精简）**：CLI `start` 已挂载 `RemoteDaemonEdgeManager`，不接收账号 `refreshToken`。Agent-Net V2 与自建中转使用可撤销设备凭据；旧官方 V1 只用内存里的短效访问令牌。Desktop 与 `cindy-host` 已接入独占移交，测试覆盖主程序断开时守护进程继续响应远桌心跳。
+- **接管待验收**：同一设备只能有一个连接所有者；该所有者须同时支持主动控制和被控业务订阅。守护进程对接纳的链路负责，应用只在当前链路代次上处理业务和发送推送；取消、断链、撤销或所有者移交后，旧请求与推送不得越过边界。目前 Desktop 出站仍依赖被停掉的内嵌客户端，被控订阅也未接通守护进程的链路上下文。
+- **重启待验收**：常规桥接下发的 Agent-Net／自建中转凭据还未接入生产 CLI 的受保护存储；不能宣称主程序退出后，守护进程重启或自升级仍会自动上线。恢复只允许有效、未撤销的设备凭据；退出登录、关闭远控或设备撤销后不得从旧凭据恢复，V1 令牌永不落盘。
 - **三端真实桌面采集与输入**：
   - **macOS**：`cindy-macos-h264-capture`（ScreenCaptureKit + VideoToolbox 硬件 H.264、静止帧跳编、独立光标缓存、解锁延迟）+ `cindy-macos-desktop-input`（逻辑屏幕点坐标）。
   - **Windows**：`cindy-remote-media.exe` 内置 PerMonitorV2 `EnumDisplayMonitors` 物理显示器边界探测（支持负原点多屏）、GDI 实时抓帧 + 静止帧哈希跳过 + 光标合成 PNG 缓存 + OpenH264 WebRTC 推流与 `--snapshot` 快照，配合 `cindy-windows-desktop-input.exe`（物理虚拟屏坐标）。

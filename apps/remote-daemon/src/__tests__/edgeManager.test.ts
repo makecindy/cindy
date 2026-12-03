@@ -13,13 +13,14 @@
  * - tier：unit（本地 loopback 0 端口 WS relay + 内存凭据存储 + 真实生产 bundle 子进程，无固定 sleep，运行 < 3s）。
  */
 import crypto from 'node:crypto';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import {
   certificatePayload,
@@ -196,15 +197,6 @@ function createSignedAgentNetConfig(options: {
   };
 }
 
-async function waitForCondition(check: () => boolean, timeoutMs = 4_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (check()) return;
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  throw new Error('Timed out waiting for condition');
-}
-
 describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startup', () => {
   let tmpRoot = '';
   let relay: TestRelay | null = null;
@@ -284,7 +276,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       expiresAt: Date.now() + 60_000,
     });
     await hello1;
-    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     expect(credStore.writes).toBe(0);
     expect(credStore.stored).toBeNull();
     expect(relay.connections).toBe(1);
@@ -356,7 +348,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       expiresAt: Date.now() + 60_000,
     });
     await hello2;
-    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     const rd2 = await daemon.routeInboundInvoke('viewer-iphone', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: '1', control: true },
     ]);
@@ -364,7 +356,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const clearsBefore4410 = credStore.clears;
 
     relay.closeActive(4410, 'device-removed');
-    await waitForCondition(() => edgeManager!.authMode === null);
+    await vi.waitFor(() => expect(edgeManager!.authMode).toBeNull());
     expect(edgeManager.issue).toBe('device-removed');
     expect(daemon.remoteDesktop.hasActiveSession()).toBe(false);
     expect(credStore.clears).toBeGreaterThan(clearsBefore4410);
@@ -399,7 +391,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       signingSeed: seed,
     });
     await selfHostedHello;
-    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
     expect(relay.authHeaders.at(-1)).toBe('CindyRelay self-hosted-device-cred-1');
     expect(credStore.stored?.mode).toBe('self-hosted-relay');
 
@@ -411,7 +403,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const startedFromStore = await edgeManager.startFromEnvOrStore();
     expect(startedFromStore).toBe(true);
     await restoredHello;
-    await waitForCondition(() => daemon!.getStatus().deviceLinkConnected === true);
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
 
     // 2. Tampered or expired Agent-Net DeviceCertificate must fail closed.
     const tampered = createSignedAgentNetConfig({ relayUrl: relay.httpBase, tamperSignature: true });
@@ -441,8 +433,9 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
 
   it('starts RemoteDaemonEdgeManager from the production CLI bundle and keeps remote desktop alive after bridge disconnects', async () => {
     relay = await createTestRelay();
-    const here = path.dirname(fileURLToPath(import.meta.url));
-    const bundlePath = path.resolve(here, '../../dist/daemon.mjs');
+    const bundlePath = path.join(tmpRoot, 'daemon.mjs');
+    const buildScript = fileURLToPath(new URL('../../scripts/build.mjs', import.meta.url));
+    await promisify(execFile)(process.execPath, [buildScript, bundlePath]);
     const daemonRoot = path.join(tmpRoot, 'cli-daemon-root');
 
     spawnedCli = spawn(
@@ -451,17 +444,17 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );
 
+    let stderr = '';
+    spawnedCli.stderr!.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-4096); });
     const startedLine = await new Promise<string>((resolve, reject) => {
       const rl = readline.createInterface({ input: spawnedCli!.stdout! });
-      const timer = setTimeout(() => reject(new Error('CLI daemon did not emit started event')), 8_000);
       rl.once('line', (line) => {
-        clearTimeout(timer);
         rl.close();
         resolve(line);
       });
-      spawnedCli!.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`CLI daemon exited early with code ${code}`));
+      spawnedCli!.once('error', reject);
+      spawnedCli!.once('close', (code) => {
+        reject(new Error(`CLI daemon exited early with code ${code}: ${stderr}`));
       });
     });
     const startedEvent = JSON.parse(startedLine) as { event: string };
@@ -489,7 +482,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       expiresAt: Date.now() + 60_000,
     });
     await helloPromise;
-    await waitForCondition(() => bridge!.currentEdgeState?.connected === true);
+    await vi.waitFor(() => expect(bridge!.currentEdgeState?.connected).toBe(true));
     expect(edgeStates).toContain('delegated-relay:true');
 
     // Start remote desktop over relay, disconnect bridge (simulating Desktop upgrade), verify heartbeat succeeds!
@@ -509,9 +502,11 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(startPayload.ok).toBe(true);
 
     bridge.prepareForAppUpgrade('2.1.0');
-    await new Promise((r) => setTimeout(r, 30));
+    const cliBridge = bridge;
+    await vi.waitFor(async () => expect((await cliBridge.fetchStatus()).upstream.upgrading).toBe(true));
     bridge.disconnect();
     bridge = null;
+    await vi.waitFor(async () => expect((await cliBridge.fetchStatus()).upstream.attached).toBe(false));
 
     const hbPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-hb');
     relay.send({

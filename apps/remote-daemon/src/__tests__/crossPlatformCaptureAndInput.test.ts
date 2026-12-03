@@ -12,7 +12,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteDesktopCursor, RemoteDesktopLease } from '@cindy/device-link';
 import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
 import {
@@ -363,33 +363,52 @@ process.stdin.on('data', (chunk) => {
     const session = new LinuxCaptureSession({ captureBinaryPath: capScript });
     const pushedFrames: Array<{ jpeg: string; cursor?: RemoteDesktopCursor | null }> = [];
     const cursorUpdates: Array<RemoteDesktopCursor | null> = [];
+    const firstFrame = Promise.withResolvers<void>();
+    const cursorMoved = Promise.withResolvers<void>();
+    const secondFrame = Promise.withResolvers<void>();
+    const resumedFrame = Promise.withResolvers<void>();
 
-    session.startPump(
-      'lease-linux',
-      linuxDisplay,
-      {
-        pushH264Frame: () => {},
-        pushJpegFrame: (_lease, jpeg, _durationMs, cursor) => {
-          pushedFrames.push({ jpeg, cursor: cursor as RemoteDesktopCursor | null | undefined });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump(
+        'lease-linux',
+        linuxDisplay,
+        {
+          pushH264Frame: () => {},
+          pushJpegFrame: (_lease, jpeg, _durationMs, cursor) => {
+            pushedFrames.push({ jpeg, cursor: cursor as RemoteDesktopCursor | null | undefined });
+            [firstFrame, secondFrame, resumedFrame][pushedFrames.length - 1]?.resolve();
+          },
+          updateCursor: (_lease, cursor) => {
+            cursorUpdates.push(cursor as RemoteDesktopCursor | null);
+            cursorMoved.resolve();
+          },
         },
-        updateCursor: (_lease, cursor) => {
-          cursorUpdates.push(cursor as RemoteDesktopCursor | null);
-        },
-      },
-      { quality: 'auto', fps: 30, audio: false },
-      { cursorOverlay: true },
-    );
+        { quality: 'auto', fps: 30, audio: false },
+        { cursorOverlay: true },
+      );
+      await firstFrame.promise;
+      await vi.advanceTimersByTimeAsync(42);
+      await cursorMoved.promise;
+      await vi.advanceTimersByTimeAsync(42);
+      await secondFrame.promise;
 
-    const deadline = Date.now() + 4_000;
-    while (Date.now() < deadline && (pushedFrames.length < 2 || cursorUpdates.length < 1)) {
-      await new Promise((r) => setTimeout(r, 15));
+      session.setHidden('lease-linux', true);
+      const readFrame = vi.spyOn(session, 'readFrame');
+      try {
+        await vi.advanceTimersByTimeAsync(400);
+        expect(readFrame).not.toHaveBeenCalled();
+      } finally {
+        readFrame.mockRestore();
+      }
+      session.setHidden('lease-linux', false);
+      await vi.advanceTimersByTimeAsync(100);
+      await resumedFrame.promise;
+      expect(pushedFrames[2]?.jpeg).toBe(FAKE_JPEG_2);
+    } finally {
+      session.stop('lease-linux');
+      vi.useRealTimers();
     }
-    session.setHidden('lease-linux', true);
-    const countWhenHidden = pushedFrames.length;
-    await new Promise((r) => setTimeout(r, 80));
-    expect(pushedFrames.length).toBe(countWhenHidden);
-    session.setHidden('lease-linux', false);
-    session.stop('lease-linux');
 
     expect(pushedFrames[0]?.jpeg).toBe(FAKE_JPEG_1);
     expect(pushedFrames[1]?.jpeg).toBe(FAKE_JPEG_2);

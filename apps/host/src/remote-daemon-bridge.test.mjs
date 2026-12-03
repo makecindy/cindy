@@ -9,6 +9,7 @@
  * - tier：unit（本地 loopback 0 端口，无 sleep，运行 < 1s）。
  */
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -72,7 +73,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
   daemon.attachEdgeManager(edgeManager);
   let hostV1 = null;
   let hostV2 = null;
-  const edgeStates = [];
+    const edgeEvents = new EventEmitter();
   let disconnectCount = 0;
   try {
     await daemon.start();
@@ -81,7 +82,9 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
       rootDir: tmpRoot,
       hostVersion: '2.0.0',
       onInvoke: async (_src, channel) => ({ host: '2.0.0', channel }),
-      onEdgeStateChanged: (state) => edgeStates.push(state),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) edgeEvents.emit('connected', state);
+      },
       onDisconnected: () => {
         disconnectCount += 1;
       },
@@ -91,6 +94,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     assert.equal(daemon.getStatus().upstream.kind, 'host');
 
     // Sync delegated-relay edge config from Host -> Daemon connects to relay!
+    const edgeReady = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
     hostV1.syncEdgeConfig({
       mode: 'delegated-relay',
       deviceName: 'Cloud-Host',
@@ -98,12 +102,9 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
       accessToken: 'host-short-jwt',
       expiresAt: Date.now() + 60_000,
     });
-    const waitDeadline = Date.now() + 4_000;
-    while (Date.now() < waitDeadline && !daemon.getStatus().deviceLinkConnected) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    const [edge] = await edgeReady;
     assert.equal(daemon.getStatus().deviceLinkConnected, true);
-    assert.ok(edgeStates.some((s) => s.mode === 'delegated-relay' && s.connected));
+    assert.equal(edge.mode, 'delegated-relay');
 
     const started = await daemon.routeInboundInvoke('viewer-1', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: 'cloud-1', control: true },
