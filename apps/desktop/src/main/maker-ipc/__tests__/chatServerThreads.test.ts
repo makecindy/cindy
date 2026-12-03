@@ -599,6 +599,49 @@ describe('summaryReplies targeted invalidation and concurrency', () => {
     projection.dispose();
   });
 
+  // Unit, PR #15099 Codex P2 (bound legacy 429 cooldown wakeups when many roots stay rate-limited):
+  // Existing 429 test only checked the initial wave and immediate cooldown suppression, not repeated 60s wakeups.
+  // Minimal failing input: 12 roots all returning 429 (60s retryAt) with io.filled re-reading summaryReplies over 45m.
+  it('caps automatic 429 cooldown wakeups across multi-root hydration and resumes after invalidation', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const summaryThreadPage = vi.fn();
+      const io = { ...makeIo(), summaryThreadPage };
+      const projection = createThreadProjection(io);
+      summaryThreadPage.mockImplementation(() => Promise.reject(
+        Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + 60_000 }),
+      ));
+      const entries = Array.from({ length: 12 }, (_, i) => ({
+        rootId: `20000000-0000-4000-8000-000000002${String(i).padStart(3, '0')}`,
+        expectedReplyCount: 2,
+        knownReplies: [] as ThreadMessage[],
+      }));
+      io.filled.mockImplementation(() => {
+        projection.summaryReplies(room, entries, false);
+      });
+
+      projection.summaryReplies(room, entries, false);
+      await projection.settled();
+
+      // Advance 45 minutes with no pushes or user actions: must stop after initial wave + 3 bounded wakeups (16 reads total).
+      for (let m = 0; m < 45; m += 1) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await projection.settled();
+      }
+      expect(summaryThreadPage.mock.calls.length).toBe(16);
+
+      // Once a push invalidates the room and server recovers, hydration resumes cleanly.
+      summaryThreadPage.mockImplementation(async (_r: string, id: string) => [reply(`ok-${id}`, id)]);
+      projection.invalidate(room, 'push-recovery');
+      projection.summaryReplies(room, entries, false);
+      await projection.settled();
+      expect(projection.summaryReplies(room, entries, false).get(entries[0]!.rootId)?.[0]?.id).toBe(`ok-${entries[0]!.rootId}`);
+      projection.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Regression (0.1.157): previews must accept explicit raw snapshot completeness so a 100-message
   // server window shortened by hidden notices still fetches missing preview replies.
   it('fetches fallback previews when caller signals raw snapshot was not short despite filtered length < 100', async () => {

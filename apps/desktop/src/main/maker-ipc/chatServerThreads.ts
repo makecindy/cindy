@@ -36,6 +36,8 @@ const PROGRESS_FLUSH_COUNT = 4;
 /** A failed read backs off from this delay, doubling, and retries on its own a few times. */
 const RETRY_MS = 30_000;
 const RETRY_ATTEMPTS = 5;
+/** Maximum automatic post-429 cooldown wakeups per room without forward progress. */
+const RATE_LIMIT_WAKEUP_ATTEMPTS = 3;
 /** Deleted replies still occupy a page, so read a little more than the preview needs. */
 const FALLBACK_PAGE = 6;
 /** A thread whose newest replies are mostly deleted reads back at most this far. */
@@ -77,6 +79,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   const inFlight = new Set<string>();
   const settling = new Set<Promise<void>>();
   const failures = new Map<string, number>();
+  const roomRateLimitWakeups = new Map<string, number>();
   // One wake-up per room, aimed at the earliest pending retry; after firing it re-arms for
   // the next one, so a quiet room still recovers every read that failed.
   const pendingRetries = new Map<string, Map<string, number>>();
@@ -118,6 +121,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   function scheduleCooldownWakeup(roomId: string, cacheKey: string, until: number) {
     const prev = retryAt.get(cacheKey) ?? 0;
     if (until > prev) retryAt.set(cacheKey, until);
+    if ((roomRateLimitWakeups.get(roomId) ?? 0) > RATE_LIMIT_WAKEUP_ATTEMPTS) return;
     const pending = pendingRetries.get(roomId) ?? new Map<string, number>();
     if ((pending.get(cacheKey) ?? 0) < until) pending.set(cacheKey, until);
     pendingRetries.set(roomId, pending);
@@ -129,7 +133,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   }
   function cancelRetries() {
     for (const { timer } of retryTimers.values()) clearTimeout(timer);
-    retryTimers.clear(); pendingRetries.clear(); failures.clear();
+    retryTimers.clear(); pendingRetries.clear(); failures.clear(); roomRateLimitWakeups.clear();
   }
 
   // A read that was in flight across reset() may carry stale data for any item. A per-message
@@ -188,6 +192,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       let failed = false;
       let rateLimitDeadline = 0;
       let nextIndex = 0;
+      const rateLimitedKeys: string[] = [];
       const skippedDueToRateLimit: string[] = [];
       const workers = Math.min(READ_CONCURRENCY, items.length);
       await Promise.all(Array.from({ length: workers }, async () => {
@@ -208,7 +213,10 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
             const outcome = await read(item);
             settledRetry(roomId, cacheKey);
             if (outcome) {
-              if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) outcome.commit();
+              if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) {
+                outcome.commit();
+                roomRateLimitWakeups.delete(roomId);
+              }
               wroteSinceFlush = true;
               committed += 1;
               if (options?.progressiveFlush && !flushedProgress && items.length > PROGRESS_FLUSH_COUNT && committed >= PROGRESS_FLUSH_COUNT) {
@@ -222,9 +230,14 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
             if (rl !== null) {
               rateLimitDeadline = Math.max(rateLimitDeadline, rl);
               rateLimitedUntil = Math.max(rateLimitedUntil, rl);
-            }
-            if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
-              scheduleRetry(roomId, cacheKey, { minAt: rl ?? undefined, keepCooldownAfterGiveUp: options?.notifyOnFail });
+              if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
+                rateLimitedKeys.push(cacheKey);
+                failed = true;
+              } else {
+                wroteSinceFlush = true;
+              }
+            } else if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
+              scheduleRetry(roomId, cacheKey, { keepCooldownAfterGiveUp: options?.notifyOnFail });
               failed = true;
             } else {
               wroteSinceFlush = true;
@@ -236,12 +249,32 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         }
       }));
       while (nextIndex < items.length) skippedDueToRateLimit.push(items[nextIndex++]!.cacheKey);
-      if (skippedDueToRateLimit.length) {
+      if (rateLimitedKeys.length || skippedDueToRateLimit.length) {
         const until = Math.max(rateLimitDeadline, rateLimitedUntil, Date.now() + RETRY_MS);
+        const stillCurrent = generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch;
+        let allowWakeup = false;
+        if (stillCurrent) {
+          if (rateLimitedKeys.length) {
+            const attempts = (committed > 0 ? 0 : (roomRateLimitWakeups.get(roomId) ?? 0)) + 1;
+            roomRateLimitWakeups.set(roomId, attempts);
+            allowWakeup = attempts <= RATE_LIMIT_WAKEUP_ATTEMPTS;
+          } else {
+            allowWakeup = (roomRateLimitWakeups.get(roomId) ?? 0) <= RATE_LIMIT_WAKEUP_ATTEMPTS;
+          }
+        }
+        for (const cacheKey of rateLimitedKeys) {
+          if (stillCurrent) {
+            const prev = retryAt.get(cacheKey) ?? 0;
+            if (until > prev) retryAt.set(cacheKey, until);
+            if (allowWakeup) scheduleCooldownWakeup(roomId, cacheKey, until);
+          }
+        }
         for (const cacheKey of skippedDueToRateLimit) {
           inFlight.delete(cacheKey);
-          if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
-            scheduleCooldownWakeup(roomId, cacheKey, until);
+          if (stillCurrent) {
+            const prev = retryAt.get(cacheKey) ?? 0;
+            if (until > prev) retryAt.set(cacheKey, until);
+            if (allowWakeup) scheduleCooldownWakeup(roomId, cacheKey, until);
             failed = true;
           }
         }
@@ -419,6 +452,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       }
       sources.delete(key(roomId, messageId));
       summaryPages.delete(`${roomId}:summary:${messageId}`);
+      roomRateLimitWakeups.delete(roomId);
       // Failed preview pages have no cached replies to identify their root. Invalidate
       // their backoff with this room generation too; other rooms keep their deadlines.
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(`${roomId}:`)) settledRetry(roomId, cacheKey);
@@ -433,6 +467,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       roomEpochs.set(roomId, (roomEpochs.get(roomId) ?? 0) + 1);
       roomGenerations.set(roomId, (roomGenerations.get(roomId) ?? 0) + 1);
       invalidatedIds.delete(roomId);
+      roomRateLimitWakeups.delete(roomId);
       const armed = retryTimers.get(roomId);
       if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
       pendingRetries.delete(roomId);

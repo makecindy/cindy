@@ -739,6 +739,9 @@ export function mergeBotGroupLiveThreadOverlay(
     const unreadMentioned = reconciledUnread.mentioned || live.unread.mentioned;
     const unreadLatest = Math.max(reconciledUnread.latest ?? 0, live.unread.latest ?? 0) || undefined;
     const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
+    const mergedLastMention = live.lastMention && (!item.lastMention || live.lastMention.createdAt >= item.lastMention.createdAt)
+      ? live.lastMention
+      : item.lastMention;
     const effectiveFollowing = localFollow !== undefined
       ? localFollow
       : live.following !== undefined
@@ -752,6 +755,7 @@ export function mergeBotGroupLiveThreadOverlay(
       ...(effectiveFollowing !== undefined ? { following: effectiveFollowing } : {}),
       replyCount: Math.max(item.replyCount, live.replyCount),
       ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(mergedLastMention !== undefined ? { lastMention: mergedLastMention } : {}),
       ...(mergedRefs ? { refs: mergedRefs } : {}),
       ...(live.participated ? { participated: true } : {}),
       ...(live.mentionedMe ? { mentionedMe: true } : {}),

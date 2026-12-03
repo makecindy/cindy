@@ -5503,6 +5503,101 @@ it('preserves earlier unread mobile thread mentions and caps automatic 429 live 
   }
 });
 
+// Unit, PR #15099 Codex P2 (merge fresher live lastMention into server-indexed rows while head refresh is pending/429):
+// Existing live overlay tests checked unread/replyCount/refs updates, not lastMention.messageId focus navigation.
+// Minimal failing input: server row with older lastMention (seq 50) + live row with newer @me (seq 60) during 429 cooldown.
+it('navigates to fresher live lastMention while server thread-index refresh is rate-limited', async () => {
+  const now = Date.now();
+  const olderMentionServerRow = {
+    rootId: 'root-live-mention',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Topic with new live mention',
+    rootCreatedAt: now - 60_000,
+    replyCount: 2,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    lastMention: { messageId: 'm-50', authorName: 'Alice', text: '@Me older', createdAt: now - 20_000 },
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Alice', text: '@Me older', createdAt: now - 20_000 },
+  };
+  const firstMentionServerRow = {
+    rootId: 'root-first-mention',
+    rootAuthorName: 'Bob',
+    rootAuthorBotId: 'bob',
+    rootText: 'Topic getting first mention',
+    rootCreatedAt: now - 50_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    mentionedMe: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '40',
+    lastReply: { authorName: 'Bob', text: 'earlier reply', createdAt: now - 30_000 },
+  };
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({ threads: [olderMentionServerRow, firstMentionServerRow], hasMore: false, nextBefore: null })
+    .mockImplementation(() => Promise.reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 60_000 })));
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.appState = 'active';
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [olderMentionServerRow, firstMentionServerRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-live-mention')).not.toBeNull();
+
+  // Live snapshot delivers newer @me mentions while /threads refresh is rate-limited.
+  h.chat.state = {
+    kind: 'ready',
+    group: group({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [
+        {
+          ...olderMentionServerRow,
+          replyCount: 3,
+          unread: { count: 1, mentioned: true, latest: 60 },
+          lastMention: { messageId: 'm-60', authorName: 'Carol', text: '@Me newest', createdAt: now - 1_000 },
+          lastReplySeq: '60',
+          lastReply: { authorName: 'Carol', text: '@Me newest', createdAt: now - 1_000 },
+        },
+        {
+          ...firstMentionServerRow,
+          replyCount: 2,
+          mentionedMe: true,
+          unread: { count: 1, mentioned: true, latest: 61 },
+          lastMention: { messageId: 'm-61', authorName: 'Dave', text: '@Me first time', createdAt: now - 500 },
+          lastReplySeq: '61',
+          lastReply: { authorName: 'Dave', text: '@Me first time', createdAt: now - 500 },
+        },
+      ],
+    }),
+  };
+  await act(async () => {
+    root.render(el(testThemeContext.Provider, { value: h.themeMode },
+      el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+  });
+
+  await click('botGroup.threadIndex.row.root-live-mention');
+  expect(h.push).toHaveBeenLastCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'root-live-mention', messageId: 'm-60' },
+  });
+
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.row.root-first-mention');
+  expect(h.push).toHaveBeenLastCalledWith({
+    pathname: '/companions/groups/[groupId]',
+    params: { groupId: 'g1', threadRootId: 'root-first-mention', messageId: 'm-61' },
+  });
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();
