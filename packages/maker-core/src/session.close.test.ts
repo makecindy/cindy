@@ -142,6 +142,27 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
+  it('keeps a soft retirement pending while provider-native work is live (codex probe)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let providerBusy = true;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork =
+      async () => providerBusy;
+    await session.send('kick off work');
+    idle();
+    // 退役意图在回合收口前登记；探针异常也按忙处理。
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 回合已收口、清单为空，但 provider 原生工作在跑：收口 finish 与立即分支都让路。
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    providerBusy = false;
+    // 探针恢复空闲后，空闲回收通道完成退役。
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalled();
+  });
+
   it('defers an immediate retirement when only background work is running (no turn guard to rely on)', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     let backgroundTasks: unknown[] = [{ id: 'bg-cross-turn' }];

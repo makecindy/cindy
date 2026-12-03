@@ -1869,7 +1869,9 @@ export class Session {
       // 后台任务/待唤醒续延在跑时同样延后：立即关停分支不得绕过后台守卫，
       // 否则回合已收口但后台仍在跑的会话会被 close() 终止在跑工作。
       || this.listBackgroundTasks().length > 0
-      || this.countPendingWakeContinuations() > 0) {
+      || this.countPendingWakeContinuations() > 0
+      // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理。
+      || (await this.hasLiveBackgroundWork())) {
       return 'deferred';
     }
     await this.close();
@@ -1911,7 +1913,13 @@ export class Session {
     // 不在这里关闭 —— 跨回合的后台工作会被拦腰截断；退役意图保持登记，交给
     // 既有空闲回收通道（closeIfIdle 同样守后台）在真正闲置时完成。
     if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
-    void this.close().catch((error) => {
+    // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理，
+    // 与空闲回收通道同口径（回收器在调 closeIfIdle 前自行探针）。
+    void this.hasLiveBackgroundWork().then((providerBusy) => {
+      if (providerBusy || this.terminationStarted
+        || this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
+      return this.close();
+    }).catch((error) => {
       this.logger.warn('runtime retirement close failed', { error: String(error) });
     });
   }
