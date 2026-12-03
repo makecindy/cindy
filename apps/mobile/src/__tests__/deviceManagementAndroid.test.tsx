@@ -10,6 +10,7 @@ type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
   friendly: false,
   mode: "light" as ThemeMode,
+  header: null as Captured | null,
   icons: [] as { name: string; props: Captured }[],
   listItems: [] as Captured[],
   pressables: [] as Captured[],
@@ -125,7 +126,8 @@ vi.mock("@expo/ui/swift-ui", () => {
     "data-swiftui-circle": "",
     style: { color: modifiers.find(modifier => modifier.color)?.color },
   });
-  return { Button, Capsule: () => null, Circle, HStack: container, Image: () => null, List: container,
+  return { Button, Capsule: () => null, Circle, Host: container, HStack: container, Image: () => null,
+    LabeledContent: container, List: container,
     ProgressView: () => null,
     RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
     Section: container, Spacer: () => null, SwipeActions,
@@ -134,11 +136,12 @@ vi.mock("@expo/ui/swift-ui", () => {
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
-  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
+  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonBorderShape: modifier, buttonStyle: modifier,
     contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
-    foregroundStyle: (color: string) => ({ color }), frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier,
+    foregroundStyle: (color: string) => ({ color }), frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier, listSectionSpacing: modifier,
     listStyle: modifier, monospacedDigit: modifier, offset: modifier, padding: modifier, refreshable: modifier,
-    scrollContentBackground: modifier, shapes: { capsule: modifier, circle: modifier, rectangle: modifier, roundedRectangle: modifier }, tint: modifier };
+    scrollContentBackground: modifier, shapes: { capsule: modifier, circle: modifier, rectangle: modifier, roundedRectangle: modifier },
+    textSelection: modifier, tint: modifier, truncationMode: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -178,13 +181,21 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 }));
 vi.mock("@/components/ErrorNotice", () => ({ ErrorNotice: () => null }));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
-vi.mock("expo-router", () => ({
-  useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
-}));
+vi.mock("expo-router", () => {
+  const ToolbarButton = ({ children }: { children?: ReactNode }) => createElement("button", null, children);
+  const Toolbar = Object.assign(({ children }: { children?: ReactNode }) => createElement("div", null, children), {
+    Button: ToolbarButton,
+  });
+  return {
+    Stack: { Toolbar },
+    useIsFocused: () => true, useLocalSearchParams: () => ({ deviceId: 'target' }), useRouter: () => ({}),
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
 }));
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
+vi.mock("@/session/SessionImportSheet", () => ({ SessionImportSheet: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({ devices: captured.devices }),
 }));
@@ -197,7 +208,13 @@ vi.mock("@/session/useRemoteCompanionQuery", () => ({
 }));
 vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => vi.fn() }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
-vi.mock("@/platform/chrome", () => ({ SimpleStackHeader: () => null, simpleScreenSafeAreaEdges: () => [] }));
+vi.mock("@/platform/chrome", () => ({
+  SimpleStackHeader: (props: Captured) => {
+    captured.header = props;
+    return null;
+  },
+  simpleScreenSafeAreaEdges: () => [],
+}));
 vi.mock("@/session/SettingsGroupRows", () => ({
   ActionInfoRow: (props: Captured) => {
     captured.pressables.push(props);
@@ -208,6 +225,7 @@ vi.mock("@/session/SettingsGroupRows", () => ({
 }));
 
 import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
+import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@/device-link/DeviceInformationNativeList.ios";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
@@ -232,6 +250,7 @@ describe("Android device management follows iOS interactions", () => {
   beforeEach(() => {
     captured.friendly = false;
     captured.mode = "light";
+    captured.header = null;
     captured.icons = [];
     captured.listItems = [];
     captured.pressables = [];
@@ -640,4 +659,54 @@ describe("Android device management follows iOS interactions", () => {
       }
     },
   );
+
+  // Unit: DeviceInformationScreen (Android) and DeviceInformationNativeList (iOS) keep Hero pure
+  // identity, move remote desktop to the top header right slot, drop "show tasks", and place
+  // "import from other tools" quietly inside the manage section when the device can be opened.
+  it('places remote desktop in the header, moves session import to the manage section, and drops show-tasks on Android and iOS', () => {
+    renderToStaticMarkup(createElement(DeviceInformationScreen));
+    expect(captured.pressables.some((p) => p.testID === 'deviceInformation.tasks')).toBe(false);
+    expect(captured.pressables.some((p) => p.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    expect(captured.header?.action).toMatchObject({
+      label: 'remoteDesktop.title',
+      testID: 'deviceInformation.remoteDesktopRow',
+    });
+    const androidImport = captured.pressables.find((p) => p.testID === 'deviceInformation.sessionImport');
+    expect(androidImport).toMatchObject({
+      accessibilityLabel: 'devices.sessionImport.entry',
+      chevron: true,
+      label: 'devices.sessionImport.entry',
+    });
+
+    captured.listItems.length = 0;
+    const onImportSessions = vi.fn();
+    renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'My Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      onImportSessions,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onCheckAgain: vi.fn(),
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(captured.listItems.some((item) => item.testID === 'deviceInformation.tasks')).toBe(false);
+    expect(captured.listItems.some((item) => item.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    const iosImport = captured.listItems.find((item) => item.testID === 'deviceInformation.sessionImport');
+    expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
+    (iosImport?.onPress as () => void)();
+    expect(onImportSessions).toHaveBeenCalledTimes(1);
+  });
 });
