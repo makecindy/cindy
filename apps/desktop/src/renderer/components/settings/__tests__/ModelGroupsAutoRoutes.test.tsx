@@ -28,7 +28,12 @@ const h = vi.hoisted(() => ({
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
-  useTranslation: () => ({ t: (key: string, args?: { count?: number }) => (args?.count !== undefined ? `${key}:${args.count}` : key), i18n: { language: 'zh-CN' } }),
+  useTranslation: () => ({
+    t: (key: string, args?: { count?: number; time?: string }) => {
+      return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
+    },
+    i18n: { language: 'zh-CN' },
+  }),
 }));
 vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: h.providers }),
@@ -78,9 +83,9 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
   };
 });
 
-import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
+import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow, type SourceOption } from '../ModelGroupsAutoRoutes';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
@@ -844,4 +849,79 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
   } finally {
     h.providers = previousProviders;
   }
+});
+
+// Tier: unit. Whole-provider details must distinguish a confirmed billing hold from a missing remote catalog.
+// A switch stays on in both cases. An unread catalog is insufficient to mark a source unavailable.
+it('shows a billing hold and preserves its weight while waiting for an unknown source', () => {
+  const source = { providerId: 'openai', accountId: 'key', weight: 2 };
+  const unknown = { providerId: 'other', agentDeviceId: 'unread-device' };
+  const ready = { providerId: 'ready' };
+  const route = { id: 'auto:test', auto: true as const, name: 'Demo', strategy: 'weighted' as const, sources: [source, unknown, ready] };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'Pool', usable: true,
+      pool: { providerId: 'openai', configured: true, strategy: 'order' as const, accounts: [
+        { id: 'key', paused: false, status: 'unavailable' as const, running: 0, limit: 1, weight: 1, directory: '',
+          apiKey: { connectionId: 'key-connection', checks: [{ agent: 'codex' as const, blocked: true as const,
+            result: { ok: false, code: 'QUOTA_EXCEEDED' as const } }] } },
+      ] } },
+    { key: modelGroupSourceKey(source), ...source, label: 'Demo key', usable: false },
+    { key: modelGroupSourceKey(ready), ...ready, label: 'Demo subscription', usable: true },
+  ];
+  const props = { config: { routes: [], sourceRoutes: [route] }, options, save: async () => true, onBack: () => {} };
+  const view = render(<SourceRouteDetail {...props} route={route} />);
+  expect(screen.getByText('modelGroups.settings.billingRecovery')).toBeTruthy();
+  const unread = view.container.querySelector('[data-source-route-member="1"]')!;
+  expect(unread.textContent).not.toContain('modelGroups.settings.temporarilyUnavailable');
+  expect(unread.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  const keyRow = view.container.querySelector('[data-source-route-member="0"]')!;
+  expect(keyRow.querySelector('input')?.value).toBe('2');
+  expect(keyRow.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  view.rerender(<SourceRouteDetail {...props} route={{ ...route, sources: [{ ...source, off: true }, unknown, ready] }} />);
+  expect(keyRow.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+  expect(keyRow.textContent).not.toContain('modelGroups.why.off');
+  expect(keyRow.textContent).not.toContain('modelGroups.settings.billingRecovery');
+  const pool = options[0]!.pool!;
+  const account = pool.accounts[0]!;
+  const limitedPool = { ...pool, accounts: [{ ...account, apiKey: { ...account.apiKey!,
+    checks: [{ agent: 'codex' as const, result: { ok: false, code: 'RATE_LIMITED' as const } }] } }] };
+  view.rerender(<SourceRouteDetail {...props} route={route} options={[{ ...options[0]!, pool: limitedPool }, ...options.slice(1)]} />);
+  expect(screen.getByText('modelGroups.settings.rateLimited')).toBeTruthy();
+});
+
+// Tier: unit. The combined-provider detail must show a spent subscription’s reset time and
+// restore it on a pool update, including OpenAI accounts with credits and a separate, unspent model bucket.
+it('shows the quota reset until the subscription recovers', () => {
+  const source = { providerId: 'pool', accountId: 'sub' };
+  const ready = { providerId: 'other' };
+  const route = { id: 'auto:pool', name: 'Pool', strategy: 'rotate' as const, sources: [source, ready] };
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const time = new Date(reset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset) => {
+    const bucket = (id: string, usedPercent: number) => ({
+      limitId: id, limitName: id, updatedAt: Date.now(), secondary: null, primary: { windowMinutes: 300, usedPercent, resetsAt },
+    });
+    const options: SourceOption[] = [
+      { key: modelGroupSourceKey({ providerId: 'pool' }), providerId: 'pool', label: 'Pool', usable: true,
+        pool: { providerId: 'pool', kind: credits ? 'openai' : 'anthropic', configured: true, strategy: 'order', accounts: [
+          { id: 'sub', status, weight: 1, limit: 1, paused: false, running: 0, directory: '',
+            usage: credits ? { codex: { buckets: { codex: bucket('codex', status === 'limited' ? 100 : 20), spark: bucket('gpt-spark', 10) }, credits: credits === 'available' ? { hasCredits: true, unlimited: false, balance: '10' } : null } }
+              : { claude: { fiveHour: { utilization: 100, resetsAt } } } },
+        ] } },
+      { key: modelGroupSourceKey(source), ...source, label: 'Subscription', usable: true },
+      { key: modelGroupSourceKey(ready), ...ready, label: 'Other', usable: true },
+    ];
+    return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
+  };
+  const view = render(renderDetail('limited'));
+  expect(screen.getByText(time)).toBeTruthy();
+  view.rerender(renderDetail('ready'));
+  expect(screen.queryByText(time)).toBeNull();
+  view.rerender(renderDetail('limited', 'available'));
+  expect(screen.getByText(time)).toBeTruthy();
+  view.rerender(renderDetail('limited', 'unknown'));
+  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
+  view.rerender(renderDetail('limited', null, null));
+  expect(screen.getByText('modelGroups.settings.temporarilyUnavailable')).toBeTruthy();
 });

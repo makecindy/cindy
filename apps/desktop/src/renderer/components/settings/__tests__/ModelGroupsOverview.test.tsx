@@ -7,6 +7,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
@@ -52,7 +54,7 @@ import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 
 const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
-const config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
+let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
 const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
 
 describe('ModelGroupsOverview source quota', () => {
@@ -201,6 +203,23 @@ describe('ModelGroupsOverview providers split by account', () => {
     view.unmount();
   });
 
+  // Tier: unit. A configured source without an expanded model belongs in the editor only.
+  it('draws only expanded members of a combined provider in Settings', async () => {
+    const previous = config;
+    const merged = mapConfig(['a']);
+    const [route] = merged.sourceRoutes!;
+    config = { ...merged, sourceRoutes: [{ ...route!, sources: [...route!.sources, { providerId: 'offline-key', off: true }] }] };
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: async () => null, decisions: async () => [] } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    try {
+      render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      await waitFor(() => expect(providerCells().length).toBeGreaterThan(0));
+      expect(providerCells().some(cell => cell.getAttribute('data-model-group-node')?.includes('offline-key'))).toBe(false);
+    } finally {
+      config = previous;
+    }
+  });
+
   // 两条路由点名同一组账号，但开关不同：共用供应商格会把各自可用的账号合成并集，错画连线和余额。
   // 真实入口为关系图；最小输入是 A、B 两个账号，一条路由关 A，另一条全开。Tier: unit。
   it('separates provider cells when the same accounts have different route switches', async () => {
@@ -287,6 +306,71 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
   });
 });
 
+// Tier: unit. A picked row can still be quota-limited (all exhausted fallback).
+// Exercise the Settings parent: the same observations label both views and survive navigation.
+it('distinguishes quota fallback from a tight standby without repeating the settings probe', async () => {
+  const resolve = vi.fn().mockResolvedValue({ trace: [
+    { ...SOL, why: 'soonest', state: 'picked', limitedUntilMs: Date.now() + 3600000 },
+    { ...TERRA, why: 'tight', state: 'skipped' },
+  ] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+  await screen.findByRole('button', { name: /modelGroups.settings.quotaResetTime/ });
+  expect(document.querySelector('[data-model-group-node*="terra"]')?.getAttribute('aria-label')).not.toContain('modelGroups.settings.quotaResetTime');
+  fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+  const detail = await screen.findByTestId('model-group-route-detail');
+  const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+  expect(row.textContent).toContain('modelGroups.settings.quotaResetTime');
+  expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
+  await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  view.unmount();
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
+
+// Tier: unit. Opening an off model used to keep its disabled trace until Settings reopened.
+// Save through the row switch, then deliver the updated config to the still-mounted detail.
+it('updates the source reason on switch changes without a new probe', async () => {
+  const original = config;
+  config = { routes: [{ ...config.routes[0]!, strategy: 'rotate', candidates: [{ ...SOL, off: true }, TERRA] }] };
+  const setConnection = (connected: boolean) => {
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected, models: {} } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+  };
+  setConnection(true);
+  const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, why: 'off' }, { ...TERRA, why: 'order' }] });
+  Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve } } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  saveSpy.mockReset().mockImplementation(async change => { config = change(config); });
+  const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+  try {
+    const view = render(page());
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    const toggle = async () => {
+      resolve.mockClear();
+      await act(async () => { fireEvent.click(within(row as HTMLElement).getByRole('switch')); });
+      view.rerender(page());
+      expect(resolve).not.toHaveBeenCalled();
+    };
+    act(() => setConnection(false));
+    await toggle();
+    const reason = within(row as HTMLElement).getByText('modelGroups.settings.notConnected');
+    expect(reason.parentElement?.textContent).toBe('openai · Codex · modelGroups.settings.notConnected');
+    await toggle();
+    expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+  } finally {
+    act(() => invalidateProvidersSnapshot());
+    config = original;
+    saveSpy.mockReset();
+  }
+});
+
 describe('ModelGroupsSection route edits', () => {
   const openDetail = async () => {
     Object.assign(window, { electronAPI: { modelGroups: {
@@ -298,6 +382,28 @@ describe('ModelGroupsSection route edits', () => {
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
     return screen.findByTestId('model-group-route-detail');
   };
+
+  // Tier: unit. Old configs can keep an expanded model after its owning provider route disappears.
+  it('shows only the missing merged provider warning when its expanded model still exists', async () => {
+    const previous = config;
+    const merged = { id: 'auto:openai', model: 'src:sol' };
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected: false, models: {} } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+    config = { routes: [
+      { ...previous.routes[0]!, candidates: [{ ...SOL, merged }] },
+      { id: merged.model, name: 'Sol', strategy: 'order', candidates: [SOL], parent: { id: merged.id, name: 'OpenAI' } },
+    ] };
+    try {
+      const detail = await openDetail();
+      const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+      expect(row.textContent).toContain('modelGroups.settings.mergedUnavailable');
+      expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+    } finally {
+      config = previous;
+      act(() => invalidateProvidersSnapshot());
+    }
+  });
 
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;
