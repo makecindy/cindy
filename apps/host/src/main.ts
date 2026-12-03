@@ -700,38 +700,63 @@ let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 let remoteDaemonBridge: AttachedHostRemoteDaemonBridge | null = null;
 
 async function syncHostRemoteDaemonEdgeConfig(): Promise<void> {
-  if (!remoteDaemonBridge || !deviceLink || !account.authenticated || !remoteIdentityReady) return;
-  const config = await deviceLink.buildRemoteDaemonEdgeConfig().catch(() => null);
-  if (config && remoteDaemonBridge) {
-    remoteDaemonBridge.syncEdgeConfig(config);
+  const bridge = remoteDaemonBridge;
+  const link = deviceLink;
+  const owner = activeOwner;
+  const deviceId = currentDeviceId;
+  const isCurrent = () => bridge?.client.isConnected === true && bridge === remoteDaemonBridge &&
+    link === deviceLink && owner === activeOwner && deviceId === currentDeviceId &&
+    !shuttingDown && !isAppSessionBoundaryPending() && account.authenticated && remoteIdentityReady;
+  if (!link || !isCurrent()) return;
+  const config = await link.buildRemoteDaemonEdgeConfig().catch(() => null);
+  if (config && isCurrent()) {
+    bridge?.syncEdgeConfig(config);
   }
 }
 
-async function maybeAttachHostRemoteDaemon(): Promise<void> {
-  if (!isHostRemoteDaemonOptIn() || !deviceLink || remoteDaemonBridge) return;
+async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteDaemonBridge | null = null): Promise<void> {
+  if (!isHostRemoteDaemonOptIn() || !deviceLink) return;
   const activeDeviceLink = deviceLink;
-  const attached = await attachHostToRemoteDaemon({
+  const isCurrent = () => !shuttingDown && !isAppSessionBoundaryPending() &&
+    deviceLink === activeDeviceLink && remoteDaemonBridge === restartingBridge;
+  if (!isCurrent()) return;
+  let attached: AttachedHostRemoteDaemonBridge | null = null;
+  attached = await attachHostToRemoteDaemon({
     hostVersion: layout.version,
+    ...(restartingBridge ? { restart: { previousInstanceId: restartingBridge.instanceId, isCurrent } } : {}),
     onInvoke: (src, channel, args) => activeDeviceLink.dispatchDaemonBusinessInvoke(src, channel, args),
     onEdgeStateChanged: (edge) => {
-      activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+      if (attached && remoteDaemonBridge === attached && deviceLink === activeDeviceLink) {
+        activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+      }
     },
     onDisconnected: (reason) => {
-      if (remoteDaemonBridge === attached) {
+      if (!attached || remoteDaemonBridge !== attached || deviceLink !== activeDeviceLink) return;
+      activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+      if (reason === 'daemon-shutdown') {
+        void maybeAttachHostRemoteDaemon(attached);
+      } else {
         remoteDaemonBridge = null;
-        const superseded = reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED;
-        if (superseded) activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
-        activeDeviceLink.setDelegatedToDaemon(superseded, null);
+        activeDeviceLink.setDelegatedToDaemon(reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED, null);
       }
     },
   });
-  if (!attached) return;
-  if (shuttingDown || deviceLink !== activeDeviceLink) {
-    attached.dispose();
+  if (!isCurrent()) {
+    attached?.dispose();
+    return;
+  }
+  if (!attached) {
+    if (restartingBridge) {
+      remoteDaemonBridge = null;
+      activeDeviceLink.setDelegatedToDaemon(false, null);
+    }
     return;
   }
   remoteDaemonBridge = attached;
-  activeDeviceLink.setDelegatedToDaemon(true, (patch) => attached.syncSettings(patch));
+  const currentBridge = attached;
+  const edge = attached.client.currentEdgeState;
+  if (edge) activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
+  activeDeviceLink.setDelegatedToDaemon(true, (patch) => currentBridge.syncSettings(patch));
   await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;

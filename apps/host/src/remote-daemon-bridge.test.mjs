@@ -73,7 +73,9 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
   daemon.attachEdgeManager(edgeManager);
   let hostV1 = null;
   let hostV2 = null;
-    const edgeEvents = new EventEmitter();
+  let replacement = null;
+  let reattached = null;
+  const edgeEvents = new EventEmitter();
   let disconnectCount = 0;
   try {
     await daemon.start();
@@ -131,6 +133,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
       rootDir: tmpRoot,
       hostVersion: '2.1.0',
       onInvoke: async (_src, channel) => ({ host: '2.1.0', channel }),
+      onDisconnected: (reason) => edgeEvents.emit('detached', reason),
     });
     assert.ok(hostV2, 'host v2 must reattach to same running daemon');
     const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
@@ -141,7 +144,46 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
     assert.equal(daemon.getStatus().deviceLinkConnected, false);
     assert.equal(daemon.remoteDesktop.hasActiveSession(), false);
     assert.equal(disconnectCount, 0);
+
+    const detached = once(edgeEvents, 'detached', { signal: AbortSignal.timeout(4_000) });
+    await daemon.close();
+    assert.deepEqual(await detached, ['daemon-shutdown']);
+
+    const attaching = attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.1.0',
+      restart: { previousInstanceId: hostV2.instanceId, isCurrent: () => true },
+      onInvoke: async (_src, channel) => ({ host: '2.1.0', channel }),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) edgeEvents.emit('connected', state);
+      },
+    });
+    replacement = new RemoteDaemonServer({
+      rootDir: tmpRoot,
+      version: '0.2.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+    });
+    replacement.attachEdgeManager(new RemoteDaemonEdgeManager({ daemon: replacement }));
+    await replacement.start();
+    reattached = await attaching;
+    assert.ok(reattached);
+    assert.notEqual(reattached.instanceId, hostV2.instanceId);
+    assert.equal(reattached.daemonVersion, '0.2.0');
+    assert.equal(replacement.hasAuthorizationSettings(), false);
+    const reconnected = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
+    reattached.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['revoked-while-away'] });
+    reattached.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: 'ws://127.0.0.1:' + addr.port,
+      accessToken: 'host-restarted-short-jwt',
+    });
+    await reconnected;
+    assert.deepEqual(replacement.getSettings().revokedControllers, ['revoked-while-away']);
+    assert.equal(replacement.getStatus().deviceLinkConnected, true);
   } finally {
+    reattached?.dispose();
+    await replacement?.close();
     hostV1?.dispose();
     hostV2?.dispose();
     edgeManager.dispose();

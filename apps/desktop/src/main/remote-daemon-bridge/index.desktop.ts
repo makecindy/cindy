@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { RemoteDaemonBridgeClient } from '../../../../remote-daemon/src/bridgeClient.js';
+import { RemoteDaemonBridgeClient, waitForBridgeConnect } from '../../../../remote-daemon/src/bridgeClient.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
@@ -210,23 +210,6 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');
     const release = await readDaemonRelease(dir, manifest, target).catch(() => null);
     if (release?.version === path.basename(dir)) return release;
-  }
-  return null;
-}
-
-async function waitForBridgeConnect(
-  connect: () => Promise<RemoteDaemonBridgeClient | null>,
-  attempts = 15,
-  delayMs = 150,
-): Promise<RemoteDaemonBridgeClient | null> {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    try {
-      return await connect();
-    } catch {
-      if (attempt + 1 < attempts) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
   }
   return null;
 }

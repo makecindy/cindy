@@ -1,4 +1,4 @@
-import { RemoteDaemonBridgeClient } from '../../remote-daemon/src/bridgeClient.js';
+import { RemoteDaemonBridgeClient, waitForBridgeConnect } from '../../remote-daemon/src/bridgeClient.js';
 import { resolveRemoteDaemonRoot } from '../../remote-daemon/src/paths.js';
 import type {
   ActiveRemoteDesktopSummary,
@@ -24,11 +24,13 @@ export interface HostRemoteDaemonBridgeOptions {
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
   onDisconnected?: (reason: string) => void;
+  restart?: { previousInstanceId: string; isCurrent: () => boolean };
 }
 
 export interface AttachedHostRemoteDaemonBridge {
   client: RemoteDaemonBridgeClient;
   daemonVersion: string;
+  instanceId: string;
   syncSettings(patch: Partial<RemoteDaemonSettings>): void;
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void;
   configureEdge(config: RemoteDaemonEdgeConfig): Promise<RemoteDaemonEdgeState>;
@@ -51,6 +53,12 @@ export interface AttachedHostRemoteDaemonBridge {
 export async function attachHostToRemoteDaemon(
   options: HostRemoteDaemonBridgeOptions,
 ): Promise<AttachedHostRemoteDaemonBridge | null> {
+  if (options.restart) return waitForBridgeConnect(() => connectHostBridge(options));
+  return connectHostBridge(options).catch(() => null);
+}
+
+async function connectHostBridge(options: HostRemoteDaemonBridgeOptions): Promise<AttachedHostRemoteDaemonBridge | null> {
+  if (options.restart && !options.restart.isCurrent()) return null;
   const rootDir = resolveRemoteDaemonRoot({
     overrideRoot: options.rootDir ?? process.env.CINDY_REMOTE_DAEMON_ROOT,
   });
@@ -64,23 +72,24 @@ export async function attachHostToRemoteDaemon(
     onEdgeStateChanged: options.onEdgeStateChanged,
     onDisconnected: options.onDisconnected,
   });
-  try {
-    const info = await client.connect();
-    return {
-      client,
-      daemonVersion: info.daemonVersion,
-      syncSettings: (patch) => client.syncSettings(patch),
-      syncEdgeConfig: (config) => client.syncEdgeConfig(config),
-      configureEdge: (config) => client.configureEdge(config),
-      revokeEdge: (reason) => client.revokeEdge(reason),
-      revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
-      sendPush: (targetDeviceId, channel, payload) =>
-        client.sendPush(targetDeviceId, channel, payload),
-      notifyNetworkChanged: () => client.notifyNetworkChanged(),
-      prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
-      dispose: () => client.disconnect(),
-    };
-  } catch {
+  const info = await client.connect(options.restart?.previousInstanceId);
+  if (options.restart && !options.restart.isCurrent()) {
+    client.disconnect();
     return null;
   }
+  return {
+    client,
+    daemonVersion: info.daemonVersion,
+    instanceId: info.instanceId,
+    syncSettings: (patch) => client.syncSettings(patch),
+    syncEdgeConfig: (config) => client.syncEdgeConfig(config),
+    configureEdge: (config) => client.configureEdge(config),
+    revokeEdge: (reason) => client.revokeEdge(reason),
+    revokeEdgeAndWait: (reason) => client.revokeEdgeAndWait(reason),
+    sendPush: (targetDeviceId, channel, payload) =>
+      client.sendPush(targetDeviceId, channel, payload),
+    notifyNetworkChanged: () => client.notifyNetworkChanged(),
+    prepareForHostUpgrade: (targetVersion) => client.prepareForAppUpgrade(targetVersion),
+    dispose: () => client.disconnect(),
+  };
 }

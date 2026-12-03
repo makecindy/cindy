@@ -59,6 +59,20 @@ export async function discoverRemoteDaemon(rootDir: string): Promise<{
   }
 }
 
+export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge | null>): Promise<Bridge | null> {
+  const attempts = 15;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await connect();
+    } catch {
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Pure-Node upstream bridge client shared by Cindy Desktop and cindy-host.
  *
@@ -103,7 +117,7 @@ export class RemoteDaemonBridgeClient {
     return this.edgeState;
   }
 
-  async connect(): Promise<{
+  async connect(previousInstanceId?: string): Promise<{
     daemonVersion: string;
     instanceId: string;
     activeRemoteDesktop: ActiveRemoteDesktopSummary | null;
@@ -112,6 +126,9 @@ export class RemoteDaemonBridgeClient {
     const discovered = await discoverRemoteDaemon(this.options.rootDir);
     if (!discovered) {
       throw new Error('REMOTE_DAEMON_NOT_FOUND');
+    }
+    if (discovered.endpoint.instanceId === previousInstanceId) {
+      throw new Error('REMOTE_DAEMON_AWAITING_RESTART');
     }
     this.endpoint = discovered.endpoint;
     this.token = discovered.token;
