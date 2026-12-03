@@ -32,7 +32,10 @@ vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
 }));
 // This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
-vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
+vi.mock('../remote-desktop/iceConfig', () => ({
+  loadDesktopIceServers: vi.fn(async () => []),
+  loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
+}));
 // media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
