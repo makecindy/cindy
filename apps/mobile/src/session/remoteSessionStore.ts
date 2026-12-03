@@ -1881,7 +1881,7 @@ function isDetailOnlySession(session: RemoteSession): boolean {
 }
 
 function reconcileVisibleSessions(): void {
-  const next = mergedSessions.filter((session) => !isDetailOnlySession(session)
+  const next = mergedSessions.filter((session) => !session.creationPreviewOnly && !isDetailOnlySession(session)
     && sessionListRemovalPreviews.pendingFields(session.id).length === 0
     && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)));
   if (!sameElementRefs(visibleSessions, next)) visibleSessions = next;

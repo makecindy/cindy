@@ -703,6 +703,17 @@ async function saveDraftFixture() {
   }))!;
 }
 
+// Unit regression: a pre-upgrade unsent failure had no editor entry without opening its synthetic task.
+it('reopens an unconfirmed creation from the blank editor with its original message and attachment', async () => {
+  const saved = await saveDraftFixture();
+  await mobileDurableOutbox.update(saved, { state: 'failed', creation: { ...saved.creation!, originalWorkingDir: undefined } });
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  const selected = findNewSessionEditDraft('pc', '/repo')!;
+  const draft = await mergeNewSessionEditFollowUps(selected.item.sessionId, 'pc');
+  expect(draft).toMatchObject({ suspended: true, creation: { editReady: true }, item: saved.item, uploads: saved.uploads });
+});
+
 // Unit regression for manual edits after recovery (2026-10-17): the old form
 // changed only React state, so reopening restored deleted text and attachments.
 // Real store + production edit entry cover persistence and ordered writes here;
@@ -821,6 +832,19 @@ it.each(['deleted', 'archived'])('retires saved recovery on %s, including editor
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
+// Unit regression: a restart before the create reply leaves a queued first
+// input. The failed-state cases below missed its resurrection after archive.
+it('retires a cold queued creation after its host confirms archive', async () => {
+  const original = await saveDraftFixture();
+  await mobileDurableOutbox.update(original, { creation: { ...original.creation!, originalWorkingDir: undefined } });
+  const remote = vi.fn(async () => ({ id: original.item.sessionId, status: 'archived' }));
+  await withNewSessionCreationRemoval(original.item.sessionId, original.deviceId, 'archived', remote);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+  expect(remote).toHaveBeenCalledOnce();
+  expect(getCurrentMobileOutboxRecords()).toEqual([]);
+});
+
 it('keeps a saved draft if durable deletion fails', async () => {
   const original = await saveDraftFixture();
   const saved = await mobileDurableOutbox.update(original, cancelledCreationDraft(original));
@@ -910,7 +934,7 @@ it.each(['copy-fails', 'missing-source', 'deleted', 'account-change'] as const)(
     }
   });
 
-it.each(['success', 'not-found', 'network-error', 'superseded', 'account-change'] as const)(
+it.each(['success', 'not-found', 'hidden', 'network-error', 'superseded', 'account-change'] as const)(
   'retires outbox recovery only after authoritative removal: %s', async outcome => {
     await saveDraftFixture();
     const saved = await mobileDurableOutbox.update(getCurrentMobileOutboxRecords()[0], { state: 'failed' });
@@ -918,12 +942,13 @@ it.each(['success', 'not-found', 'network-error', 'superseded', 'account-change'
     const remove = vi.fn(async () => {
       if (outcome === 'superseded') current = false;
       if (outcome === 'account-change') setMobileAuthOwner('bob', 'global');
-      if (outcome === 'not-found') throw new Error('[NOT_FOUND] missing');
+      if (outcome === 'not-found') throw new Error('[NOT_FOUND] Session 不存在');
+      if (outcome === 'hidden') throw new Error('[NOT_FOUND] hidden');
       if (outcome === 'network-error') throw new Error('offline');
       return { id: saved.item.sessionId };
     });
     const result = withNewSessionCreationRemoval(saved.item.sessionId, 'pc', 'deleted', remove, () => current);
-    if (outcome === 'not-found') await expect(result).rejects.toThrow('NOT_FOUND');
+    if (outcome === 'hidden' || outcome === 'not-found') await expect(result).rejects.toThrow('NOT_FOUND');
     else if (outcome === 'network-error') await expect(result).rejects.toThrow('offline');
     else if (outcome === 'account-change') await expect(result).rejects.toThrow('STALE_AUTH_OWNER');
     else await result;

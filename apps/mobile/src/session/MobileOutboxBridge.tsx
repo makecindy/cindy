@@ -59,7 +59,7 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
 } from "./sessionReferences";
-import { remoteSessionStore } from "./remoteSessionStore";
+import { remoteSessionStore, sessionPendingWrites } from "./remoteSessionStore";
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, hasObservedOutboxHistory } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
@@ -164,7 +164,9 @@ export function MobileOutboxBridge() {
       isForeground: () => AppState.currentState !== "background" && AppState.currentState !== "inactive",
       canContinueInBackground: (record) => canDeliverNewSessionInBackground(record) || hasOutboxBackgroundSend(record),
       canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId),
-      isCreationHeld: isDurableOutboxCreationHeld,
+      // The list owns an in-flight archive/delete. Avoid delivering the first
+      // input (which would unarchive its task) while that write is settling.
+      isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
     });
@@ -217,12 +219,17 @@ export function MobileOutboxBridge() {
           .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
         remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
           pendingLocalCreation: false,
+          creationPreviewOnly: false,
           ...(row && row.source === undefined ? { source: null } : {}),
           ...(result.workDir ? { workingDir: result.workDir } : {}),
         });
         return true;
       },
       onHostSessionReady: (record, session) => {
+        if (session.status === 'archived') {
+          remoteSessionStore.applySessionPatch(record.deviceId, session.id, { status: 'archived' });
+          return;
+        }
         if ('workingDir' in session) {
           const full = session as RemoteSession;
           remoteSessionStore.upsertDeviceSession(record.deviceId, record.creation?.deviceName ?? '', {
@@ -235,6 +242,7 @@ export function MobileOutboxBridge() {
             .find((item) => item.id === record.item.sessionId && item.deviceLinkDeviceId === record.deviceId);
           remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
             pendingLocalCreation: false,
+            creationPreviewOnly: false,
             ...(row && row.source === undefined ? { source: null } : {}),
           });
         }

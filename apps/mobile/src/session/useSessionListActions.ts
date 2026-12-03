@@ -19,7 +19,7 @@ import {
   queueMobileOfflineInboxSnooze,
   removeMobileOfflineInboxIntent,
 } from '@/session/offlineInboxIntents';
-import { isExplicitRemoteNotFoundError, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
@@ -222,13 +222,13 @@ export function useSessionListActions(options?: {
           // patch-meta's missing database row is distinct from a hidden resource
           // or an unconfirmed write. Only the row's own Host can settle its mirror.
           if (removing && rpcDeviceId === (session.canonicalDeviceId || shardId)
-              && error instanceof Error && error.message === '[NOT_FOUND] Session 不存在') {
+              && isMissingRemoteSessionRow(error)) {
             missingTargetError = error;
           }
           throw error;
         })),
         patch.status === 'deleted' ? 1 : undefined,
-      )), () => write.isLatest() && deletionCurrent());
+      )), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }

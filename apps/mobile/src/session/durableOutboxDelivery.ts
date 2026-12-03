@@ -1,11 +1,12 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { isExplicitRemoteNotFoundError } from "./newSessionWorktree";
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
   createDurableOutbox,
   isDurableOutboxHandedOff,
   isDurableOutboxSettled,
   isDurableOutboxUnsent,
+  isInterruptedCreationDraft,
   needsHostCreation,
   type DurableOutboxRecord,
   type DurableUpload,
@@ -249,18 +250,27 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
     };
     try {
-      if (needsHostCreation(record)) {
+      const recreateDialogue = needsHostCreation(record);
+      if (recreateDialogue || isInterruptedCreationDraft(record)) {
         // Only a submitted, unclaimed first send can create a missing host task.
         // Probe first: a previous create may have committed before the process died.
         let found;
         try {
           found = await deps.session(record);
+          // Only the row-specific IPC error proves absence for editor recovery.
+          if (!recreateDialogue && !found) return;
         } catch (error) {
           if (!isExplicitRemoteNotFoundError(error)) throw error;
+          // Other NOT_FOUND replies may hide a resource or an unavailable handler.
+          if (!recreateDialogue && !isMissingRemoteSessionRow(error)) throw error;
           found = null;
         }
         if (!current(record) || !deps.canRun(record)) return;
         if (found === null) {
+          if (!recreateDialogue) {
+            await update({ suspended: true, state: 'failed', error: undefined, creation: { ...record.creation!, editReady: true } });
+            return;
+          }
           if (!await deps.createMissingDialogue?.(record)) return;
         } else if (found?.id !== record.item.sessionId) {
           return;
@@ -270,7 +280,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           deps.onHostSessionReady?.(record, found);
         }
         if (!current(record)) return;
-        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true } });
+        const archived = found?.status === 'archived';
+        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+          ...(archived ? { state: 'failed', error: undefined } : {}) });
+        // Preserve the unsent input for explicit retry in its archived task.
+        if (archived) return;
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
