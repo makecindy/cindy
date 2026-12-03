@@ -25278,7 +25278,7 @@
     "sourceShort_blank": "Blank",
     "sourceShort_existing": "Folder",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Primary · Automatic",
+    "automaticMain": "Expected location. If the folder already exists, Cindy adds -2, -3, and so on.",
     "source_local": "Local folder",
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",

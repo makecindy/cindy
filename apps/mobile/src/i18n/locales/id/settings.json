@@ -582,7 +582,7 @@
     "sourceShort_blank": "Proyek kosong",
     "sourceShort_existing": "Folder yang ada",
     "sourceShort_repository": "Impor repositori",
-    "automaticMain": "Direktori utama · dibuat otomatis",
+    "automaticMain": "Perkiraan lokasi. Jika folder sudah ada, Cindy menambahkan -2, -3, dan seterusnya pada namanya.",
     "source_local": "Folder lokal",
     "sourceShort_local": "Folder lokal",
     "sourceHint_local": "Isi nama untuk membuat otomatis, atau pilih folder yang sudah ada.",

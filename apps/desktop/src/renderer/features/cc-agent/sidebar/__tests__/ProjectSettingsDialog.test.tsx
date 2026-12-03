@@ -63,7 +63,7 @@ function makeSnapshot(
   };
 }
 
-describe('ProjectSettingsDialog rename save payload', () => {
+describe('ProjectSettingsDialog', () => {
   const invoke = vi.fn();
   const deleteLocalAlias = vi.fn();
   const updateLocalInfo = vi.fn();
@@ -119,6 +119,36 @@ describe('ProjectSettingsDialog rename save payload', () => {
     });
     return view;
   }
+
+  // #15174, unit: a Windows host may allocate a numbered folder after the preview renders.
+  it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
+    const snap = { ...makeSnapshot(), platform: 'win32', creationRoot: 'D:\\Projects\\' };
+    const actual = 'D:\\Projects\\Demo-2';
+    invoke.mockImplementation(async (_deviceId: string, channel: string) =>
+      channel === PROJECT_ALIASES_GET_CHANNEL ? snap : { createdProjectKey: `local:${actual}` },
+    );
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    const onCreated = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: 'Demo' } });
+    expect(view.getByText('D:\\Projects\\Demo')).toBeTruthy();
+    expect(view.getByText('projectSettings.automaticMain')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'projectSettings.chooseExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(actual));
+    expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      expect.objectContaining({ projectKey: 'local:', create: true }),
+    ]);
+  });
 
   it('saves explicit basename alias when renaming a disambiguated project back to its folder name', async () => {
     await seedRemoteSnapshot([]);

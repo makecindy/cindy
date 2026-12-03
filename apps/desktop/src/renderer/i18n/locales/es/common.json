@@ -25531,7 +25531,7 @@
     "sourceShort_blank": "Nuevo",
     "sourceShort_existing": "Carpeta",
     "sourceShort_repository": "Repositorio",
-    "automaticMain": "Principal · Automático",
+    "automaticMain": "Ubicación prevista. Si la carpeta ya existe, Cindy añade -2, -3, etc. al nombre.",
     "source_local": "Carpeta local",
     "sourceShort_local": "Carpeta local",
     "sourceHint_local": "Escribe un nombre para crear una carpeta o elige una existente.",

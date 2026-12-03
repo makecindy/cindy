@@ -1,7 +1,7 @@
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
 } from "@cindy/maker-shared/project-alias-sync";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { useOrcaWorkerDirectoryPicker } from "./useOrcaWorkerDirectoryPicker";
@@ -134,7 +134,11 @@ export function ProjectSettingsSheet({
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const automaticDirectory = repositoryCreation && !directory;
   const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ""}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || "Project")}`
+    ? projectCreationDirectoryPreview(
+        snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || "Project",
+      )
     : directory;
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);

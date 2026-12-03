@@ -582,7 +582,7 @@
     "sourceShort_blank": "Neu",
     "sourceShort_existing": "Ordner",
     "sourceShort_repository": "Repository",
-    "automaticMain": "Hauptordner · Automatisch",
+    "automaticMain": "Voraussichtlicher Speicherort. Gibt es den Ordner bereits, hängt Cindy -2, -3 usw. an.",
     "source_local": "Lokaler Ordner",
     "sourceShort_local": "Lokaler Ordner",
     "sourceHint_local": "Einen Namen zum Erstellen eingeben oder einen vorhandenen Ordner wählen.",

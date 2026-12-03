@@ -3,7 +3,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
-  projectCreationFolderName,
+  projectCreationDirectoryPreview,
 } from '@cindy/maker-shared/project-alias-sync';
 import { deviceLinkProjectKey } from '../../../../shared/projectKeys';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
@@ -129,7 +129,11 @@ export function ProjectSettingsDialog({
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
   const automaticDirectory = repositoryCreation && !directory;
   const directoryPreview = automaticDirectory
-    ? `${snapshot?.creationRoot ?? ''}/${projectCreationFolderName(name || parseProjectRepository(repositoryUrl)?.name || 'Project')}`
+    ? projectCreationDirectoryPreview(
+        snapshot?.creationRoot,
+        snapshot?.platform,
+        name || parseProjectRepository(repositoryUrl)?.name || 'Project',
+      )
     : directory;
   const changeRepository = (value: string) => {
     const previous = parseProjectRepository(repositoryUrl);

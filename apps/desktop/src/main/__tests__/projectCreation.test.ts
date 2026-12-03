@@ -76,6 +76,17 @@ it('allocates non-conflicting directories atomically without replacing existing 
   );
   expect(await readFile(path.join(root, 'Demo', 'keep'), 'utf8')).toBe('mine');
 });
+// #15174: choosing the occupied folder itself must reuse it and preserve its files.
+it('uses the explicitly selected non-empty folder even when its name matches the project', async () => {
+  const folder = path.join(root, 'Demo');
+  await mkdir(folder);
+  await writeFile(path.join(folder, 'notes.txt'), 'existing project');
+  const prepared = await prepareNewProject({ name: 'Demo', directory: folder }, () => {}, deps());
+  expect(prepared.directory).toBe(folder);
+  await prepared.cleanup();
+  expect(await readdir(root)).toEqual(['Demo']);
+  expect(await readFile(path.join(folder, 'notes.txt'), 'utf8')).toBe('existing project');
+});
 it('clones with argument boundaries and keeps SSH ports', async () => {
   const d = deps();
   const prepared = await prepareNewProject(

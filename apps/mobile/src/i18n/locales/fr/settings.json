@@ -582,7 +582,7 @@
     "sourceShort_blank": "Nouveau",
     "sourceShort_existing": "Dossier",
     "sourceShort_repository": "Dépôt",
-    "automaticMain": "Principal · Automatique",
+    "automaticMain": "Emplacement prévu. Si le dossier existe déjà, Cindy ajoute -2, -3, etc. à son nom.",
     "source_local": "Dossier local",
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",
