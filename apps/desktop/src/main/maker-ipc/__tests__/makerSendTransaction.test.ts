@@ -138,7 +138,10 @@ describe('local application task takeover', () => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const observed = vi.fn(() => { finish(); });
-    if (point === 'turn') deps.prepareRuntimeTurn = () => pending.then(() => ({ options: {} }));
+    if (point === 'turn') deps.prepareRuntimeTurn = (_id, _message, _signal, _allowCompanion, onPreparation) => {
+      onPreparation?.();
+      return pending.then(() => ({ options: {} }));
+    };
     if (point === 'prompt') deps.prepareRuntimePrompt = () => pending;
     if (point === 'context') deps.composeRuntimeContext = () => pending.then(() => 'Reference only');
     await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
@@ -146,6 +149,28 @@ describe('local application task takeover', () => {
     expect(observed).toHaveBeenCalledOnce();
     expect(session.send).toHaveBeenCalledOnce();
     expect(vi.mocked(session.send).mock.calls[0][1]).not.toHaveProperty('onRuntimePreparation');
+  });
+
+  // Unit: an asynchronous ownership probe for another companion is not plugin
+  // preparation and must leave the welcome retry receipt eligible.
+  it('keeps an unrelated welcome eligible for recovery after a companion grant probe', async () => {
+    const { deps, session } = createDeps();
+    const screen = vi.fn();
+    const observed = vi.fn();
+    const readCompanionPayloadTargets = vi.fn(async () => []);
+    const service = createTaskRuntimePlugins({
+      control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
+      readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
+      readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
+    });
+    deps.prepareRuntimeTurn = (id, message, signal, allowed, onPreparation) =>
+      service.prepare(id, message, signal, allowed, onPreparation)?.then(options => ({ options }));
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Welcome', undefined,
+      { toolsDisabled: true, onRuntimePreparation: observed });
+    expect(readCompanionPayloadTargets).toHaveBeenCalledOnce();
+    expect(observed).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+    expect(session.send).toHaveBeenCalledOnce();
   });
 
   // Runtime context, unit: reference material reaches the normal message body,

@@ -5,6 +5,8 @@
     "refresh": "QR 코드 새로고침"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "기본 대화 플러그인",
+    "companionPayloadDescription": "이 컴퓨터에서 Pi를 사용할 때 선택한 플러그인이 이 팀원의 기본 대화에서 모델 요청 본문을 읽고 수정하도록 허용합니다.",
     "save": "저장",
     "promptUnsupported": "이 Pi 실행 위치는 시스템 지시 추가를 지원하지 않습니다.",
     "nativeHooksUnsupported": "도구 훅은 로컬 Claude Code와 Pi만 지원합니다.",

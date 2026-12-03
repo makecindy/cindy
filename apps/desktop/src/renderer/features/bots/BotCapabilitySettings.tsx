@@ -1,3 +1,4 @@
+import type { GhostControlPointCandidate } from '../../../shared/ghost';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Collapse } from '@/components/ui/collapse';
@@ -39,12 +40,14 @@ export function BotCapabilitySettings({
   skills,
   onChange,
   onInputHandoffChange,
+  showCompanionPayloadPlugins,
   expanded,
   onConfigure,
   backRef,
   leaveRef,
 }: {
   expanded?: boolean;
+  showCompanionPayloadPlugins?: boolean;
   onConfigure?: (kind: Kind, id?: string) => void;
   bot: BotProfile;
   capabilities: BotCapabilities;
@@ -320,6 +323,11 @@ export function BotCapabilitySettings({
     );
   }
 
+  if (open && showCompanionPayloadPlugins
+    && matches(t('runtimePlugins.companionPayloadTitle'), t('runtimePlugins.companionPayloadDescription'))) {
+    groups.push(<CompanionPayloadPlugins key={bot.id} botId={bot.id} />);
+  }
+
   return (
     <details
       data-testid="bot-capability-editor"
@@ -369,6 +377,64 @@ const linkClass =
   'rounded-[4px] text-12 font-medium text-[var(--text-secondary)] outline-none hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
 /** One group: a quiet heading with its count, and the rows on one card (as on the Memory page). */
+function CompanionPayloadPlugins({ botId }: { botId: string }) {
+  const { t } = useBotTranslation();
+  const [candidates, setCandidates] = useState<GhostControlPointCandidate[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const api = window.electronAPI.ghosts;
+  useEffect(() => {
+    let mounted = true;
+    const owner = getDataOwnerGeneration();
+    const current = () => mounted && isDataOwnerGenerationCurrent(owner);
+    void Promise.all([api.listControlPointCandidates('will-model-request'), api.companionPayloadPlugins(botId)])
+      .then(([plugins, granted]) => {
+        if (!current()) return;
+        setCandidates(plugins);
+        setSelected(granted);
+      }, () => { if (current()) setFailed(true); });
+    return () => { mounted = false; };
+  }, [api, botId]);
+
+  const rows = folded([
+    ...candidates.map(plugin => ({
+      id: plugin.pluginId, name: plugin.name, checked: selected.includes(plugin.pluginId), available: true, disabled: false,
+    })),
+    ...selected.filter(id => !candidates.some(plugin => plugin.pluginId === id))
+      .map(id => ({ id, name: id, checked: true, available: false, disabled: false })),
+  ], open, false);
+  if (!rows.shown.length && !failed) return null;
+  const update = async (id: string, enabled: boolean) => {
+    const owner = getDataOwnerGeneration();
+    setBusy(true);
+    setFailed(false);
+    try {
+      const granted = await api.companionPayloadPlugins(botId, id, enabled);
+      if (isDataOwnerGenerationCurrent(owner)) setSelected(granted);
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) setFailed(true);
+    } finally {
+      if (isDataOwnerGenerationCurrent(owner)) setBusy(false);
+    }
+  };
+  const row = (plugin: Row) => (
+    <ListRow key={plugin.id} title={plugin.name} control={
+      <Switch aria-label={plugin.name} checked={plugin.checked} disabled={busy}
+        onCheckedChange={enabled => void update(plugin.id, enabled)} />
+    } />
+  );
+  return (
+    <Group title={t('runtimePlugins.companionPayloadTitle')}>
+      <p className="px-4 py-3 text-12 leading-5 text-[var(--text-secondary)]">{t('runtimePlugins.companionPayloadDescription')}</p>
+      {rows.shown.map(row)}
+      <Fold hidden={rows.hidden.map(row)} count={rows.hidden.length} open={open} onToggle={() => setOpen(value => !value)} />
+      {failed && <p role="alert" className="px-4 py-3 text-12 text-[var(--text-secondary)]">{t('runtimePlugins.failed')}</p>}
+    </Group>
+  );
+}
+
 function Group({ title, meta, action, children }: {
   title: string;
   meta?: string;

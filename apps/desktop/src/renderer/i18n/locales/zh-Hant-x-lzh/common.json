@@ -5,6 +5,8 @@
     "refresh": "更新驗證碼"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "主對話法器",
+    "companionPayloadDescription": "使用本機 Pi 時，允許所選法器讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",

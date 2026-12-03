@@ -1,13 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { parseRuntimePluginSettings, withRuntimePluginDefaults, type RuntimePluginDefaultTarget, type RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 
-interface RuntimePluginPreferences { tasks: Record<string, RuntimePluginSettings> }
+interface RuntimePluginPreferences {
+  tasks: Record<string, RuntimePluginSettings>;
+  companionPayloadPlugins: Record<string, Record<string, string>>;
+}
 
 const store = createOverrideSettingsFile<RuntimePluginPreferences>({
   filePath: () => ownerScopedPath('runtime-plugin-prefs.json'),
-  defaults: { tasks: {} },
+  defaults: { tasks: {}, companionPayloadPlugins: {} },
   normalize: raw => {
     const tasks: Record<string, RuntimePluginSettings> = {};
     const source = raw && typeof raw === 'object' ? (raw as { tasks?: unknown }).tasks : undefined;
@@ -17,7 +21,21 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
         if (id && settings && Object.keys(settings).length) tasks[id] = settings;
       }
     }
-    return { tasks };
+    const companionPayloadPlugins: RuntimePluginPreferences['companionPayloadPlugins'] = Object.create(null);
+    const companionSource = raw && typeof raw === 'object'
+      ? (raw as { companionPayloadPlugins?: unknown }).companionPayloadPlugins : undefined;
+    if (companionSource && typeof companionSource === 'object' && !Array.isArray(companionSource)) {
+      for (const [botId, grants] of Object.entries(companionSource)) {
+        if (!botId || !grants || typeof grants !== 'object' || Array.isArray(grants)) continue;
+        const valid = Object.entries(grants).filter((entry): entry is [string, string] => {
+          const [pluginId, grant] = entry;
+          return pluginId.length > 0 && pluginId.length <= 256
+            && typeof grant === 'string' && /^[a-f0-9-]{36}$/.test(grant);
+        });
+        if (valid.length) companionPayloadPlugins[botId] = Object.fromEntries(valid);
+      }
+    }
+    return { tasks, companionPayloadPlugins };
   },
   log: desktopMakerLogger.child('runtime-plugins'),
   label: 'runtime-plugins',
@@ -69,5 +87,33 @@ export async function writeRuntimePluginSettings(
     if (Object.keys(settings).length) tasks[sessionId] = settings;
     else delete tasks[sessionId];
     return { tasks };
+  });
+}
+
+export function hasCompanionPayloadPlugins(): boolean {
+  return Object.keys(store.read().companionPayloadPlugins).length > 0;
+}
+
+export function readCompanionPayloadGrants(botId: string): Readonly<Record<string, string>> {
+  const plugins = store.read().companionPayloadPlugins;
+  return Object.hasOwn(plugins, botId) ? plugins[botId]! : {};
+}
+
+export async function setCompanionPayloadPlugin(
+  botId: string,
+  pluginId: string,
+  enabled: boolean,
+  assertCanWrite: () => void,
+): Promise<void> {
+  await store.updateAtomic(current => {
+    assertCanWrite();
+    const existing = current.value.companionPayloadPlugins;
+    const grants = Object.hasOwn(existing, botId) ? existing[botId]! : {};
+    if (Object.hasOwn(grants, pluginId) === enabled) return null;
+    const next = enabled ? { ...grants, [pluginId]: randomUUID() } : { ...grants };
+    if (!enabled) delete next[pluginId];
+    const companionPayloadPlugins = { ...existing, [botId]: next };
+    if (!Object.keys(next).length) delete companionPayloadPlugins[botId];
+    return { companionPayloadPlugins };
   });
 }

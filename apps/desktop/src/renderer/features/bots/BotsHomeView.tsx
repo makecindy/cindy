@@ -700,6 +700,7 @@ export function BotSettings({
                 });
               }}
               expanded={page === 'capabilities'}
+              showCompanionPayloadPlugins={!isRemote}
               backRef={capabilityBackRef}
               leaveRef={capabilityLeaveRef}
               onInputHandoffChange={(allowed) => updateCapability('inputHandoff', allowed)}

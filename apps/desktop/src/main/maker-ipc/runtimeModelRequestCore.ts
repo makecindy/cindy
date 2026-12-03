@@ -10,6 +10,7 @@ import {
 } from '@cindy/maker-core/tool-lifecycle';
 import {
   GHOST_MODEL_REQUEST_MAX_CHARS,
+  type GhostControlPointData,
   type GhostModelRoute,
   type GhostRuntimePointData,
 } from '../../shared/ghost.js';
@@ -18,7 +19,7 @@ import {
   type RuntimePluginSettings,
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
-import { RuntimePluginControlError, type createRuntimePluginControl } from '../cindy-brain/runtimeControl.js';
+import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -47,6 +48,8 @@ export interface ModelRequestPayloadRunInput {
   request?: Record<string, unknown>;
   preRetained?: readonly PreRetainedModelRequestItem[];
   failure?: 'request-too-large';
+  companionPayloadTargets?: readonly CompanionPayloadTarget[];
+  onCompanionDispatch?(): void;
   signal?: AbortSignal;
   requestBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['requestBudget']>;
 }
@@ -86,8 +89,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
-    if (!targets?.length) return { kind: 'unchanged' };
-    const skipOptimization = targets.some((target) => target.onFailure === 'skip-optimization');
+    if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
+    const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
     let pluginRequest = input.request;
     let retainedForPlugin: ModelRequestRetainedItem[] | undefined;
@@ -215,22 +218,55 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       }
     }
 
-    let transformed = false;
     const budget = input.requestBudget ?? deps.control().requestBudget();
+    const companionPayloadTargets = input.companionPayloadTargets?.map(target => {
+      const scope = target.payloadScope;
+      return { ...target, payloadScope: {
+        ...scope,
+        prepareDelivery(data: GhostControlPointData, installationCurrent: () => boolean) {
+          input.onCompanionDispatch?.();
+          if (!('phase' in data) || data.phase !== 'payload' || !data.retained?.length) return;
+          const aliasesByToken = new Map<string, string>();
+          const tokensByAlias = new Map<string, string>();
+          const retained = data.retained.map(item => {
+            const entry = retention.meta(item.token);
+            const alias = (entry?.sessionId === input.sessionId && entry.ownerId === readOwnerId()
+              ? retention.bindCompanionReader(item.token, {
+                grant: scope.grant,
+                pluginId: target.pluginId,
+                isCurrent: async () => await scope.isConversationCurrent()
+                  && scope.isGrantCurrent() && installationCurrent(),
+              }) : undefined) ?? randomBytes(8).toString('hex');
+            aliasesByToken.set(item.token, alias);
+            tokensByAlias.set(alias, item.token);
+            return { ...item, token: alias };
+          });
+          const remap = (request: Record<string, unknown>, tokens: ReadonlyMap<string, string>) =>
+            rehydrateModelRequestPayload(request, token => {
+              const replacement = tokens.get(token);
+              return replacement ? `__cindy_retained__:${replacement}` : undefined;
+            }) as Record<string, unknown>;
+          return {
+            data: { ...data, retained, request: data.request && remap(data.request, aliasesByToken) },
+            restoreRequest: (request: Record<string, unknown>) => remap(request, tokensByAlias),
+          };
+        },
+      } };
+    });
+    const initialData: GhostRuntimePointData = {
+      sessionId: input.sessionId,
+      route: input.route,
+      phase: 'payload',
+      request: pluginRequest,
+      ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
+    };
     const pending = deps.control().run<GhostRuntimePointData>(
       'will-model-request',
       input.sessionId,
-      async () => ({
-        sessionId: input.sessionId,
-        route: input.route,
-        phase: 'payload',
-        request: pluginRequest,
-        ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
-      }),
+      async () => initialData,
       async (verdict, data) => {
         if (verdict.action === 'transform') {
           assertRuntimeRequestShape(data.request!, verdict.request);
-          transformed = true;
           deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
           return { ...data, request: verdict.request };
         }
@@ -238,6 +274,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       input.signal,
       inputError,
       budget,
+      { companionPayloadTargets },
     );
 
     if (!pending) return { kind: 'unchanged' };
@@ -256,7 +293,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       throw error;
     }
 
-    if (!transformed || !finalData.request) return { kind: 'unchanged' };
+    if (finalData === initialData || !finalData.request) return { kind: 'unchanged' };
 
     // For in-process callers (Claude Code / Codex proxies), restore surviving placeholders
     // strictly from THIS request's own `localKeptTexts` map before forwarding upstream.
