@@ -2206,6 +2206,49 @@ it('retains shared windows alongside scoped models and keeps stale age when all 
   expect(expiredItem?.resetLabel).toMatch(/^Updated /);
 });
 
+it('falls back to weekly reset when 5-hour window has not started, and keeps unlabeled shared windows / case-sensitive model scopes', () => {
+  const unstartedShort = codex('codex-unstarted-5h', 50, {
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 0, resetsAtMs: null },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 50, resetsAtMs: NOW + 3 * DAY },
+    ],
+  });
+  const bothUnstarted = codex('codex-both-unstarted', 0, {
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 0, resetsAtMs: null },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 0, resetsAtMs: null },
+    ],
+  });
+  const sharedUnlabeledShort = codex('plugin-shared-5h', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 12, resetsAtMs: NOW + HOUR },
+      { kind: 'week', label: 'Gemini · weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+      { kind: 'week', label: 'Claude · weekly', windowMinutes: 10_080, usedPercent: 20, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const caseSensitiveModels = codex('plugin-case-models', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 85, resetsAtMs: NOW + HOUR, models: ['Foo'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 30, resetsAtMs: NOW + DAY, models: ['foo'] },
+    ],
+  });
+  const data = input([unstartedShort, bothUnstarted, sharedUnlabeledShort, caseSensitiveModels]);
+  const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+
+  // Unstarted 5h window (resetsAtMs: null) falls back to the weekly window's real reset date.
+  expect(items.find(({ id }) => id === 'codex-unstarted-5h')?.resetLabel).toMatch(/^Weekly resets · \d/);
+  // When neither window has started, show localized "Starts on use" instead of a dash.
+  expect(items.find(({ id }) => id === 'codex-both-unstarted')?.resetLabel).toBe('5-hour resets · Starts on use');
+  // Unlabeled shared 5h window stays paired with the selected named weekly pool (Gemini 60%).
+  expect(items.find(({ id }) => id === 'plugin-shared-5h')?.text).toBe('88/60%');
+  // Case-distinct model IDs ("Foo" vs "foo") are kept separate and never paired across scopes.
+  expect(items.find(({ id }) => id === 'plugin-case-models')?.text).toBe('–/70%');
+});
+
 it.each([
   [51, 'white'], [50.4, 'white'], [50, 'normal'], [31, 'normal'], [30.4, 'normal'], [30, 'warn'], [11, 'warn'], [10.4, 'warn'], [10, 'error'],
 ] as const)('uses the four island colors at %s%% remaining', (remaining, level) => {
