@@ -2225,6 +2225,18 @@
         "trust": "Trust New Key and Reconnect",
         "updateFailed": "Could not update host trust. The connection details or saved key may have changed, or the trust file could not be written. Reconnect to refresh the fingerprints and check the file permissions."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Authentication failed for {{target}}: none of the configured identities{{identitySet}} is currently loaded in ssh-agent, so no key was offered. Load it with `ssh-add`, or re-add this host with the identity that is loaded.",
+        "agentSignFailed": "Authentication failed for {{target}}: ssh-agent could not sign with the configured identity{{identitySet}} (agent locked, hardware-key confirmation refused, or signer error). Unlock the agent or retry the key confirmation, then try again.",
+        "agentSignedNotAccepted": "Authentication failed for {{target}}: the remote was willing to accept a key from the configured identity set{{identitySet}} and ssh-agent signed with it, but authentication still did not complete. The server may require an additional authentication method or may have rejected the signature; check the server’s sshd log.",
+        "agentPinned": "Authentication failed for {{target}} with the configured identity set{{identitySet}}. Verify that identity’s public key is installed on the remote, re-add this host with the right identity, or load the matching key with `ssh-add` if it is not in the agent.",
+        "agentUnpinned": "SSH agent has no key the remote accepts. Run `{{command}}` from your terminal to install your pubkey, or re-add this host with “Identity file” auth.",
+        "keyRejected": "The configured identity file{{identitySet}} was rejected by the remote. Verify it is the right key for {{target}}, or run `{{command}}` with its matching public key.",
+        "generic": "Authentication failed connecting as {{target}}."
+      },
       "fromMyDevice": "From my devices",
       "fromMyDeviceKeyPinned": "From my devices · Fingerprint verified",
       "deviceUnavailable": "Unavailable"
@@ -2486,6 +2498,10 @@
         "label": "Tray hover card",
         "hint": "Hover over the Cindy tray icon to see remaining quota and unread tasks."
       },
+      "linuxTrayCard": {
+        "label": "Tray quota card",
+        "hint": "Click the Cindy tray icon to see remaining quota and unread tasks."
+      },
       "menubar": {
         "label": "Show remaining usage in the menu bar",
         "hint": "Adds a Cindy icon to the macOS menu bar. Click it to see what's left on your subscriptions, your Cindy balance and today's usage."
@@ -2516,6 +2532,7 @@
         "linuxDetail": "Tasks keep running with the window out of the way. Open Cindy again to bring the window back, or change this choice later in Settings."
       },
       "trayMenu": {
+        "quota": "Quota & tasks",
         "show": "Open Cindy",
         "quit": "Quit Cindy"
       },
@@ -3281,7 +3298,7 @@
       "shortcut": {
         "label": "Shortcut",
         "hint": "Use a key combo, a standalone F1-F24 key, or hold Left/Right Command, Option, Control, or Fn.",
-        "linuxUnsupported": "The first Linux release doesn’t support the global voice input shortcut yet. Use the in-app voice input button instead.",
+        "linuxUnsupported": "Global voice input shortcuts aren’t supported in Wayland sessions yet. Choose an X11 (Xorg) session at login, or use the in-app voice input button instead.",
         "ariaLabel": "Set shortcut",
         "recording": "Press a new shortcut",
         "none": "Not set",
@@ -6132,6 +6149,8 @@
         "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your tasks and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
+        "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
+        "switchToSidebarBrowser": "Use sidebar browser",
         "notDetected": "No local browser detected. Install Chrome to use browser automation.",
         "download": "Download Chrome",
         "toast": {
@@ -13884,7 +13903,7 @@
     "import": {
       "title": "Import a buddy",
       "entry": "Import an Agent",
-      "description": "Choose what to bring from Hermes or OpenClaw.",
+      "description": "Choose what to bring from Hermes, OpenClaw, or Grok Bot.",
       "empty": "No installed Agent was found on this computer.",
       "personality": "Personality and habits",
       "memory": "Memories",
@@ -13952,6 +13971,21 @@
       "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
       "sourceDisabled": "Already off",
       "botOwner": "Owner ID {{id}}",
+      "grokBotTitle": "Import from Grok Bot",
+      "grokBotHint": "Grok Bot keeps memories and skills in the cloud. Copy the export prompt to your Bot—files saved to Downloads appear here automatically, or paste the reply or choose an export file.",
+      "grokBotCopyPrompt": "Copy export prompt",
+      "grokBotPromptCopied": "Prompt copied",
+      "grokBotOpenApp": "Open Grok Bot",
+      "grokBotImportClipboard": "Import from clipboard",
+      "grokBotPasteToggle": "Paste reply",
+      "grokBotPastePlaceholder": "Paste the JSON reply from Grok Bot…",
+      "grokBotPasteSubmit": "Parse and continue",
+      "grokBotChooseFile": "Choose export file",
+      "grokBotExportInvalid": "Could not read a valid Grok Bot export. Copy the Bot’s full JSON reply or choose an export file (.json / .zip).",
+      "grokBotExportSecrets": "This export appears to contain secrets or tokens and was blocked. Remove sensitive values and export again.",
+      "grokBotReviewNote": "Unchecked memories and automations won’t be written blindly—your new buddy will help you review and adapt their context in chat.",
+      "grokBotPausedNote": "Directly imported automations start paused. Turn off the originals in Grok Bot before enabling them here.",
+      "chatGrokBotReview": "Your buddy is ready with its imported personality and selected skills. To avoid stale facts or broken automations, the remaining {{memories}} memories and {{automations}} automations (plus original connectors) were saved in {{file}} in this workspace instead of being written blindly.\n\nReply “start review” and I’ll walk through what to keep in memory and adapt each automation with the right Cindy tools, workspace, and delivery.",
       "loading": "Checking installed Agents…"
     },
     "learning": {
@@ -17299,7 +17333,7 @@
       "piManagerUnavailable": "Remote Pi manager is not ready. Retry shortly; if it keeps failing, reinstall Pi under Settings → Remote Machines.",
       "piBundledNodeMissing": "The remote host is missing its runtime (Node.js). Expand the host under Settings → Remote Machines and click Install on Claude Code or Codex first (they bundle Node.js), then start a Pi task.",
       "remoteCompactEncryptedContent": "Context compaction failed because the model could not read encrypted history. Automatic continuation did not complete. Retry to attempt recovery.",
-      "contextOverflow": "This message itself exceeds the model's context window, so Cindy cannot continue it in a fresh agent session. Shorten the input or remove a large attachment, then try again.",
+      "contextOverflow": "This request exceeds the model’s context limit. Start a new task with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request and try sending again.",
@@ -17808,7 +17842,9 @@
         "label": "Reconnecting",
         "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnecting {{attempt}}/{{total}}",
-        "groupSwitch": "Switching to another computer"
+        "groupSwitch": "Switching to another computer",
+        "providerRestarting": "Provider is restarting — waiting to reconnect…",
+        "providerRestartingWithProgress": "Provider is restarting — waiting to reconnect ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Switched from {{from}} to {{to}}",
@@ -22034,6 +22070,7 @@
       "dingtalkBotDisconnectFailed": "Failed to unbind DingTalk bot"
     },
     "errors": {
+      "malformedToolMarkup": "The model returned a malformed tool call, so no tools ran in this turn. Resend your message to retry.",
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",

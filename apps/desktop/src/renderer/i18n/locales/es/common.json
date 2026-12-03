@@ -2263,6 +2263,18 @@
         "trust": "Confiar en la nueva clave y reconectar",
         "updateFailed": "No se pudo actualizar la confianza del host. Es posible que los detalles de conexión o la clave guardada hayan cambiado o que no se haya podido escribir el archivo de confianza. Vuelve a conectarte para actualizar las huellas digitales y revisa los permisos del archivo."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Error de autenticación en {{target}}: ninguna de las identidades configuradas{{identitySet}} está cargada en ssh-agent, así que no se ofreció ninguna clave. Cárgala con `ssh-add` o vuelve a añadir este host con la identidad que está cargada.",
+        "agentSignFailed": "Error de autenticación en {{target}}: ssh-agent no pudo firmar con la identidad configurada{{identitySet}} (agente bloqueado, confirmación de la llave de hardware rechazada o error del firmante). Desbloquea el agente o vuelve a confirmar la clave y prueba de nuevo.",
+        "agentSignedNotAccepted": "Error de autenticación en {{target}}: el servidor remoto estaba dispuesto a aceptar una clave del conjunto de identidades configurado{{identitySet}} y ssh-agent firmó con ella, pero la autenticación no llegó a completarse. Puede que el servidor exija otro método de autenticación o que haya rechazado la firma; revisa el registro de sshd del servidor.",
+        "agentPinned": "Error de autenticación en {{target}} con el conjunto de identidades configurado{{identitySet}}. Comprueba que la clave pública de esa identidad esté instalada en el servidor remoto, vuelve a añadir este host con la identidad correcta o carga la clave correspondiente con `ssh-add` si no está en el agente.",
+        "agentUnpinned": "ssh-agent no tiene ninguna clave que acepte el servidor remoto. Ejecuta `{{command}}` en la terminal para instalar tu clave pública, o vuelve a añadir este host con la autenticación «Archivo de identidad».",
+        "keyRejected": "El servidor remoto rechazó el archivo de identidad configurado{{identitySet}}. Comprueba que sea la clave correcta para {{target}}, o ejecuta `{{command}}` con su clave pública correspondiente.",
+        "generic": "Error de autenticación al conectar como {{target}}."
+      },
       "fromMyDevice": "De mis dispositivos",
       "fromMyDeviceKeyPinned": "De mis dispositivos · Huella digital del host verificada",
       "deviceUnavailable": "No disponible"
@@ -2524,6 +2536,10 @@
         "label": "Tarjeta de la bandeja del sistema",
         "hint": "Sitúa el puntero sobre el icono de Cindy en la bandeja para ver la cuota restante y las tareas sin leer."
       },
+      "linuxTrayCard": {
+        "label": "Tarjeta de cuota en la bandeja",
+        "hint": "Haz clic en el icono de Cindy en la bandeja para ver la cuota restante y las tareas sin leer."
+      },
       "menubar": {
         "label": "Mostrar el uso restante en la barra de menú",
         "hint": "Agrega un icono de Cindy a la barra de menús de macOS. Haz clic en él para ver lo que te queda de tus suscripciones, tu saldo de Cindy y el uso de hoy."
@@ -2554,6 +2570,7 @@
         "linuxDetail": "Las tareas siguen ejecutándose con la ventana apartada. Vuelve a abrir Cindy para recuperar la ventana o cambia esta opción más adelante en Configuración."
       },
       "trayMenu": {
+        "quota": "Cuota y tareas",
         "show": "Abrir Cindy",
         "quit": "Salir de Cindy"
       },
@@ -3319,7 +3336,7 @@
       "shortcut": {
         "label": "Atajo",
         "hint": "Usa una combinación de teclas, una tecla F1-F24 independiente o mantén pulsada la tecla Comando, Opción, Control o Fn izquierda/derecha.",
-        "linuxUnsupported": "La primera versión para Linux aún no admite el atajo global de entrada de voz. Usa el botón de entrada de voz de la aplicación.",
+        "linuxUnsupported": "Las sesiones de Wayland aún no admiten el atajo global de entrada de voz. Elige una sesión X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
         "ariaLabel": "Establecer atajo",
         "recording": "Pulsa un nuevo atajo",
         "none": "No establecido",
@@ -6191,6 +6208,8 @@
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus sesiones y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador al iniciar o reiniciar sus sesiones.",
         "noProjectHint": "Abre Configuración desde una sesión de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
+        "snapDetected": "Se detectó {{browser}} en formato Snap. El aislamiento de Snap impide que el navegador independiente acceda al directorio de perfil de Cindy; cambia al navegador de barra lateral o instala un paquete nativo (como Google Chrome .deb).",
+        "switchToSidebarBrowser": "Usar navegador de barra lateral",
         "notDetected": "No se detectó ningún navegador local. Instala Chrome para usar la automatización del navegador.",
         "download": "Descargar Chrome",
         "toast": {
@@ -13995,7 +14014,7 @@
     "import": {
       "title": "Importar un amigo",
       "entry": "Importar un Agent",
-      "description": "Elige qué traer de Hermes o OpenClaw.",
+      "description": "Elige qué traer de Hermes, OpenClaw o Grok Bot.",
       "empty": "No se encontró ningún Agent instalado en esta computadora.",
       "personality": "Personalidad y hábitos",
       "memory": "Recuerdos",
@@ -14063,6 +14082,21 @@
       "botsNote": "Después de la importación, estos bots se detienen en {{source}} y el amigo se hace cargo de ellos.",
       "sourceDisabled": "Ya apagado",
       "botOwner": "ID del propietario {{id}}",
+      "grokBotTitle": "Importar desde Grok Bot",
+      "grokBotHint": "Grok Bot guarda memorias y habilidades en la nube. Copia el prompt de exportación a tu Bot: los archivos guardados en Descargas aparecerán aquí automáticamente, o pega la respuesta o elige un archivo.",
+      "grokBotCopyPrompt": "Copiar prompt de exportación",
+      "grokBotPromptCopied": "Prompt copiado",
+      "grokBotOpenApp": "Abrir Grok Bot",
+      "grokBotImportClipboard": "Importar del portapapeles",
+      "grokBotPasteToggle": "Pegar respuesta",
+      "grokBotPastePlaceholder": "Pega la respuesta JSON de Grok Bot…",
+      "grokBotPasteSubmit": "Analizar y continuar",
+      "grokBotChooseFile": "Elegir archivo de exportación",
+      "grokBotExportInvalid": "No se pudo leer una exportación válida de Grok Bot. Copia la respuesta JSON completa del Bot o elige un archivo (.json / .zip).",
+      "grokBotExportSecrets": "Esta exportación parece contener claves o tokens y fue bloqueada. Elimina los datos sensibles y vuelve a exportar.",
+      "grokBotReviewNote": "Las memorias y automatizaciones sin marcar no se guardan a ciegas: tu nuevo amigo te ayudará a revisarlas y adaptar su contexto en el chat.",
+      "grokBotPausedNote": "Las automatizaciones importadas directamente comienzan en pausa. Desactiva las originales en Grok Bot antes de activarlas aquí.",
+      "chatGrokBotReview": "Tu amigo está listo con su personalidad y las habilidades seleccionadas. Para evitar recuerdos obsoletos o automatizaciones rotas, las {{memories}} memorias y {{automations}} automatizaciones restantes (y los conectores originales) se guardaron en {{file}} en este espacio de trabajo.\n\nResponde “empezar revisión” y revisaremos qué conservar en memoria y cómo adaptar cada automatización a las herramientas y entorno de Cindy.",
       "loading": "Buscando Agents instalados…"
     },
     "learning": {
@@ -17413,7 +17447,7 @@
       "piManagerUnavailable": "El administrador de Pi remoto no está listo. Reintenta en un momento; si sigue fallando, reinstala Pi en Configuración → Equipos remotos.",
       "piBundledNodeMissing": "Falta el entorno de ejecución (Node.js) en el equipo remoto. Expande el equipo en Configuración → Equipos remotos y primero haz clic en Instalar en Claude Code o Codex (incluyen Node.js); luego inicia una tarea de Pi.",
       "remoteCompactEncryptedContent": "No se pudo compactar el contexto porque el modelo no pudo leer el historial cifrado. La continuación automática no se completó. Vuelve a intentarlo para tratar de recuperar la sesión.",
-      "contextOverflow": "Este mensaje por sí solo supera la ventana de contexto del modelo, por lo que Cindy no puede continuarlo en una sesión nueva de Agent. Acorta el texto de entrada o quita un archivo adjunto grande y vuelve a intentarlo.",
+      "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud y vuelve a enviarla.",
@@ -17936,7 +17970,9 @@
         "label": "Reconectando",
         "continuingWithProgress": "Continuando automáticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconectando {{attempt}}/{{total}}",
-        "groupSwitch": "Cambiando a otra computadora"
+        "groupSwitch": "Cambiando a otra computadora",
+        "providerRestarting": "El proveedor se está reiniciando — esperando para reconectar…",
+        "providerRestartingWithProgress": "El proveedor se está reiniciando — esperando para reconectar ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Cambiado de {{from}} a {{to}}",
@@ -22275,6 +22311,7 @@
       "registrationFailed": "No se pudo crear, inténtalo de nuevo más tarde",
       "silentStopExhausted": "Se ha detectado una respuesta vacía. La continuación automática está en pausa.",
       "executionResultUnavailable": "No se puede recuperar el resultado de la ejecución. La continuación automática se ha detenido. Pídele al asistente que verifique el resultado de la ejecución existente.",
+      "malformedToolMarkup": "El modelo devolvió una llamada a herramienta con formato incorrecto, así que en este turno no se ejecutó ninguna herramienta. Vuelve a enviar tu mensaje para reintentarlo.",
       "unexecutedToolMarkup": "El modelo escribió una llamada a una herramienta como texto. No se pudo confirmar la ejecución, por lo que este turno no se completó.",
       "outputLimit": "El modelo alcanzó su límite de salida, por lo que esta respuesta puede estar incompleta. Envía un nuevo mensaje para continuar. Si se repite, reduce la intensidad de razonamiento o compacta primero el historial de la conversación.",
       "outputLimitReasoning": "El razonamiento consumió la mayor parte del presupuesto de salida de esta solicitud, por lo que la respuesta puede estar incompleta. Reduce la intensidad de razonamiento o compacta el historial de la conversación antes de continuar.",

@@ -37,6 +37,36 @@ waiting link-open after its connection closes and the peer dials again」经真�
 `presenceRecovery.test.ts`「defers cleanup while the connection is being redialed …」验证镜像清理推迟与 30 秒上限。
 只改客户端本地行为，不改 wire 格式，中继与自建中转无需改动。
 
+## 远端供应商重启静默等待与自动恢复（2026-12-02）
+
+远端供应商电脑（含分享供应商、同账号未编组远端电脑，以及内置引擎与插件引擎 `acp`）重启时，控制端此前忽略宿主机发出的
+`link-close('shutdown')`；未入组远端任务跳过发送前等待、插件引擎探测只查内置 `maker:provider:list` 立即报不可用、
+快速重启后的直连分享 `ACCESS_REVOKED` 在未先观测到 `DEVICE_OFFLINE` 时直接终结任务，导致用户频繁遭遇阻塞式
+“无法在原电脑上恢复任务”切机弹窗。现在拆成四段有界闭环：
+
+- **有通知快速路径**：宿主退出只向活跃控制端（上限 64）同步发送既有 `link-close('shutdown')`；控制端
+  `peerRestartNotice.ts` 记录 2 分钟窗口并订阅上线／建链即时唤醒。`RemoteAgentPoller` 在重启窗口内对直连
+  `ACCESS_REVOKED` 进入既有 2 分钟授权恢复窗口并由上线事件即时唤醒；`probeSharedTask` 仅在收到重启通知时对
+  `offline` 有界重试并支持即时唤醒；`provider-group/directory.ts` 对 `acp` 插件引擎改走 `PLUGIN_ENGINES_INVOKE.LIST`
+  探测；`provider-group/service.ts` 在发送前对未入组远端／分享任务仅在“收到重启通知或本地已知刚离线”时静默等待（健康在线发送零额外 RPC）。
+- **无通知兜底**：宿主机异常崩溃、老版本未发通知或空转链路早已关闭导致首次 `LAZY_CREATE_FAILED` 时，
+  `remoteStartupRestartRecovery.ts` 仅对尚未被远端受理的队首输入（`queue-head`）做有界退避重试（无通知最多 5 次、
+  有通知最多 6 次）并在对端上线时即时唤醒，期间展示低调重连／重启状态条而不弹窗；遇到拒绝、分享暂停／移除、额度、
+  模型或历史错误，或用户 Stop／新输入／切会话时立即失败放行，不重复发消息。协议兼容见
+  [远程 Agent 协议记录](protocol-compatibility/remote-agent.md)。
+
+故障半径三问：① 证据分两层：有通知路径基于对端显式点对点 `link-close('shutdown')`（按 `peerId` 与对应 `share:<shareId>` 隔离，
+2 分钟到期、上线或终态关闭立即清除）；无通知路径基于单条远程会话队首启动时的明确临时传输／离线错误码
+（`isRemoteStartupRestartRecoverableError` 白名单，显式排除 `ACCESS_REVOKED`、`REMOTE_DISABLED`、分享暂停／移除、
+`denied`/`history`/`budget`/`capacity` 等终态），均不扩大到其他设备或无关会话；② 宿主退出仅对当前活跃控制端发点对点关闭帧（上限 64，空闲时 0 帧，不拉慢关闭），
+控制端在线健康发送零额外探测，重试与等待均带确定上限、即时唤醒与 Stop／新输入／关闭取消护栏，不修改服务端、中继协议、
+其他电脑连接或插件引擎的内置供应商组隔离边界；③ 回归测试驱动真实生产入口：
+`peerRestartNotice.test.ts`（别名与唤醒）、`providerShareDispatch.test.ts`（活跃控制端优先级、64 上限与空闲零发包）、
+`poll.test.ts`（快速重启 `ACCESS_REVOKED` 授权恢复与即时唤醒）、`sharedTaskRecovery.test.ts`（有通知重试与无通知仍快速失败）、
+`provider-group/directory.test.ts`（`acp` 插件引擎探测）、`provider-group/service.test.ts`（未入组远端发送前静默等待与 `acp` 进程重启恢复）、
+`remoteStartupRestartRecovery.test.ts`（无通知 5 次／有通知 6 次、上线即时唤醒与终态快速失败），
+以及 `autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
 
 被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
