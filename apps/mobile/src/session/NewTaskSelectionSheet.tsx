@@ -6,6 +6,11 @@ export interface NewTaskSelectionSheetProps {
   directoryInput?: ReactElement;
   /** Host capability loading for workspace choices; directory reads use loading. */
   workspaceLoading?: boolean;
+  /**
+   * The host project catalog is still being read. The candidate list is incomplete
+   * until then, so an empty search result is not a conclusion the user should see.
+   */
+  workspaceCatalogPending?: boolean;
   busy: boolean;
   devices: readonly { deviceId: string; name?: string }[];
   selectedDeviceId: string;

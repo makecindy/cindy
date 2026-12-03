@@ -713,6 +713,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
     [recentWorkspaces, workspaceQuery],
   );
+  // 登记目录还没落定时候选清单是不完整的(只从会话推导的项目覆盖不到「任务全
+  // 归档」的项目)。这时的空结果不是结论,不能先告诉用户「没有匹配的项目」。
+  const workspaceCatalogPending = !registeredProjects.settled;
   useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
@@ -6884,6 +6887,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     );
                   })}
                 </View>
+              ) : workspaceCatalogPending ? (
+                <ActivityIndicator color={colors.textSecondary} size="small" />
               ) : (
                 <Text style={styles.workspaceEmptyText}>
                   {workspaceQuery.trim()
@@ -7114,6 +7119,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         selectedDeviceId={selectedDeviceId}
         workspaces={visibleWorkspaces}
         workspaceQuery={workspaceQuery}
+        workspaceCatalogPending={workspaceCatalogPending}
         workspaceSearchPlaceholder={t('files.browser.searchPlaceholder')}
         onWorkspaceSearchChange={setWorkspaceQuery}
         workspaceKind={draft.workspaceKind}
