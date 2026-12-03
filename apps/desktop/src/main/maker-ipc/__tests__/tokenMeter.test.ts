@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { measureRetained } from '../tokenMeter/attach.js';
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
 import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -17,6 +18,7 @@ import {
   type FeatureCounts,
 } from '../tokenMeter/features.js';
 import { RESIDUAL_GATE, TokenMeterLedger, type TokenMeterRouteKey } from '../tokenMeter/ledger.js';
+import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
 import { FEATURE_PRIOR, MIN_FIT_SAMPLES } from '../tokenMeter/priors.js';
 
 const ROUTE: TokenMeterRouteKey = {
@@ -72,7 +74,8 @@ describe('token meter features', () => {
     const actual = featureCountsOfRequestBody(body, (value) => {
       if (!value.startsWith('__cindy_retained__:')) return undefined;
       const text = retention.get(value.slice('__cindy_retained__:'.length));
-      if (text === undefined) return undefined;
+      // 还原不全返回 null：占位符不还原成 35 字符错计，样本稍后按 unfilled 丢弃。
+      if (text === undefined) return null;
       const counts = emptyFeatureCounts();
       countFeatureChars(counts, text);
       return counts;
@@ -80,6 +83,43 @@ describe('token meter features', () => {
     expect(actual).toEqual(expected);
     expect(actual.han).toBe(8);
     expect(actual.latin).toBeGreaterThan(20);
+  });
+
+  it('counts only failed placeholder lookups as unfilled', () => {
+    const hit = '__cindy_retained__:0123456789abcdef';
+    const miss = '__cindy_retained__:ffffffffffffffff';
+    const plain = '普通文本不计入还原失败 plain ascii 12345';
+    const body = {
+      messages: [
+        { role: 'user', content: hit },
+        { role: 'assistant', content: plain },
+        { role: 'tool', content: miss },
+      ],
+    };
+    const retention = {
+      meta: (token: string) =>
+        token === '0123456789abcdef'
+          ? ({ token, ownerId: 'owner-1', sessionId: 'session-1' } as never)
+          : undefined,
+      readFull: (token: string) =>
+        token === '0123456789abcdef'
+          ? ' detained tool output, ascii words plus 12345 digits! '
+          : undefined,
+    } as unknown as ToolResultRetention;
+    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    // 只有还原失败的占位符算 unfilled；普通 role/文本串不算。
+    expect(result.unfilled).toBe(1);
+    // 等价性对照只用可还原的体（不可还原的样本整体丢弃，计数无意义）。
+    const resolvable = {
+      messages: [body.messages[0], body.messages[1]],
+    };
+    const expected = featureCountsOfRequestBody(
+      rehydrateModelRequestPayload(resolvable, (token) =>
+        retention.readFull(token, 'owner-1'),
+      ) as Record<string, unknown>,
+    );
+    const actual = measureRetained(resolvable as Record<string, unknown>, retention, undefined);
+    expect(actual.counts).toEqual(expected);
   });
 
   it('puts DEL and astral pairs in "other" instead of punctuation or latin', () => {

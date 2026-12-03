@@ -3593,6 +3593,12 @@ export function createGhostSessionTap(sessionId: string): {
       origin.noteEvent(ev);
       const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user';
       const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
+      if (!isUserTurn) {
+        // 自动化/PR 轮次不进计量账本（用量消费只在用户回合），但请求侧照样记录——
+        // 记录点不知道轮次来源。回合边界当场清空，防 pending 混进下一个用户回合
+        // 的配对导致整轮弃样。
+        if (ev.type === 'done' || ev.type === 'error') tokenMeter().discardTurn(sessionId);
+      }
       if (!isUserTurn && !isPrTurn) return;
       if (state === 'ineligible') return;
       if (state === 'eligible') {

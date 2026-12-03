@@ -66,20 +66,25 @@ function retainedCountsOfValue(
   value: string,
   retention: ToolResultRetention,
   ownerId: string | undefined,
-): FeatureCounts | undefined {
+): FeatureCounts | null | undefined {
   if (
     value.length === RETAINED_PREFIX.length + 16 &&
     value.startsWith(RETAINED_PREFIX) &&
     RETAINED_TOKEN_PATTERN.test(value.slice(RETAINED_PREFIX.length))
   ) {
     const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length), retention, ownerId);
-    // 还原不全时返回 undefined：该样本稍后按 unfilled 丢弃，35 字符的错计不会外流。
-    return resolved.counts;
+    // 还原不全返回 null（区分于普通字符串的 undefined）：该样本稍后按 unfilled 丢弃，
+    // 35 字符的错计不会外流。
+    return resolved.counts ?? null;
   }
   return undefined;
 }
 
-function measureRetained(
+/**
+ * 带占位符还原的特征统计。导出仅供测试：验证 unfilled 只数「识别出的占位符但还原失败」，
+ * 普通字符串不算失败。
+ */
+export function measureRetained(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
   ownerId: string | undefined,
@@ -87,9 +92,8 @@ function measureRetained(
   let unfilled = 0;
   const counts = featureCountsOfRequestBody(body, (value) => {
     const resolved = retainedCountsOfValue(value, retention, ownerId);
-    if (resolved) return resolved;
-    unfilled += 1;
-    return undefined;
+    if (resolved === null) unfilled += 1;
+    return resolved;
   });
   return { counts, unfilled };
 }

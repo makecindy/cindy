@@ -127,7 +127,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
 
 /** 整串占位符（`__cindy_retained__:<token>`）的特征由调用方解析，避免持有原文。 */
-export type FeatureCountsResolver = (value: string) => FeatureCounts | undefined;
+/**
+ * 字符串值的占位符还原回调，三态：
+ * - `undefined`：不是占位符（或无需还原），调用方照常统计该字符串；
+ * - `null`：是占位符但还原不全（样本将被丢弃，不再统计该串）；
+ * - `FeatureCounts`：占位符已还原，以缓存的计数替换原串统计。
+ */
+export type FeatureCountsResolver = (value: string) => FeatureCounts | null | undefined;
 
 function countText(
   counts: FeatureCounts,
@@ -136,6 +142,7 @@ function countText(
 ): void {
   if (resolve) {
     const resolved = resolve(text);
+    if (resolved === null) return;
     if (resolved) {
       addFeatureCounts(counts, resolved);
       return;
