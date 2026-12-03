@@ -20,7 +20,7 @@ export function deviceOffersModel(
 ): boolean {
   return views.some(
     (view) =>
-      (providerId === null || view.id === providerId) &&
+      !view.removed && (providerId === null || view.id === providerId) &&
       findCatalogModel(view, modelId, agent) !== undefined,
   );
 }

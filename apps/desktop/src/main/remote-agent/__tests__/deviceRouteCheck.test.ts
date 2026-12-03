@@ -55,6 +55,8 @@ describe('checkDeviceRoute', () => {
     subscription.connected = false;
     await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBe('provider-disconnected');
     await expect(checkDeviceRoute(readViews, 'codex', null, model)).resolves.toBeNull();
+    subscription.removed = true;
+    await expect(checkDeviceRoute(readViews, 'codex', subscription.id, model)).resolves.toBe('not-offered');
   });
 
   it('分享来的供应商不可用时保留分享原因', async () => {
