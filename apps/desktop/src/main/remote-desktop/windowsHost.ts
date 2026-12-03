@@ -308,5 +308,7 @@ export async function openWindowsDesktopConnection(
   const native = requireNative(addon) as {
     DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
   };
-  return native.DesktopConnection.open(binary, JSON.stringify(init));
+  const options =
+    init.mode === 'capture' && init.cursorOverlay ? { ...init, cursorPng: true } : init;
+  return native.DesktopConnection.open(binary, JSON.stringify(options));
 }

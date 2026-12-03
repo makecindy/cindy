@@ -2401,12 +2401,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
     // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
     // server's list, or from this one, so the choice never becomes a dead end.
+    let selfName: string | undefined;
+    const localDeviceName = () => selfName ??= deps.deviceName?.().trim() || hostname();
     const listed = s.assistantComputers ?? ((assistantActorId || s.members.some(isAssistant)) ? [] : undefined);
     const assistantComputers = listed?.map(device =>
-      device.id === selfDeviceId && device.name === device.id ? { ...device, name: hostname() || device.name } : device);
+      device.id === selfDeviceId && device.name === device.id ? { ...device, name: localDeviceName() } : device);
     if (assistantComputers && selfDeviceId && !assistantComputers.some(device => device.id === selfDeviceId))
-      assistantComputers.unshift({ id: selfDeviceId, name: hostname() || selfDeviceId });
-    return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}), // Another member's private wait is not this account's to answer; its own still asks for attention.
+      assistantComputers.unshift({ id: selfDeviceId, name: localDeviceName() });
+    return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}), // Another member's private wait is not this account's to answer; its own still asks for attention.
       teammateActivity: teammateChatActivity({ executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)), plans: serverPlans, planning: !!deciding,
         archived: s.room.archived, lastMessageAt: projected.lastMessage?.createdAt ?? 0 }),
       projectDir: folder.dir, ...(folder.dir && folder.auto ? { projectDirAuto: true } : {}),
@@ -2520,7 +2522,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     longIdle: () => workNotifications && connected,
     probe: async ids => {
       try {
-        const response = availabilityResponse.safeParse(await workApi('/executions/availability', 'POST', { botIds: ids, ...(boundAssistantDevice && hostname() ? { deviceName: hostname().slice(0, 160) } : {}) }));
+        const reportedDeviceName = deps.deviceName?.().trim() || hostname();
+        const response = availabilityResponse.safeParse(await workApi('/executions/availability', 'POST', { botIds: ids, ...(boundAssistantDevice && reportedDeviceName ? { deviceName: reportedDeviceName.slice(0, 160) } : {}) }));
         if (!response.success || response.data.items.length !== ids.length
           || new Set(response.data.items.map(item => item.botId)).size !== ids.length
           || response.data.items.some(item => !ids.includes(item.botId))) throw new ChatResponseError('INVALID_WORK_AVAILABILITY', 502);
