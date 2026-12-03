@@ -1469,7 +1469,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
         activeList.kind === kind && activeList.quoteDepth === quoteDepth;
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
-      if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
+      if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth >= quoteDepth &&
         !startsBlock(previous.content) && !continuesList &&
         /^\d/.test(marker) && !/^1[.)]$/.test(marker)) break;
       containerIndent += item.length;
@@ -1483,7 +1483,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       !previous.content.trim() || startsBlock(previous.content) || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
       previous.indentedCode || indentedCode ||
-      (quoteDepth > 0 && quoteDepth !== previous.quoteDepth) ||
+      quoteDepth > previous.quoteDepth ||
       startsBlock(previous.content) || startsBlock(content))) {
       boundaries.add(line.index - 1);
     }
