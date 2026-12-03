@@ -51,9 +51,60 @@ import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GR
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
   const directory = [{ deviceId: 'b', name: 'Studio' }, { deviceId: 'other', name: 'Laptop' }];
-  const expected = [{ id: 'c', name: 'Computer (2)' }, { id: 'a', name: 'Computer (1)' }, { id: 'b', name: 'Studio' }];
+  const expected = [
+    { id: 'c', name: 'Computer (2)', isSelf: false, online: null },
+    { id: 'a', name: 'Computer (1)', isSelf: false, online: null },
+    { id: 'b', name: 'Studio', isSelf: false, online: null },
+  ];
   expect(groupAssistantComputerOptions(computers, directory, 'Computer')).toEqual(expected);
   expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
+});
+
+// Unit: filter retired devices only once an authoritative directory is loaded, disambiguate names
+// after filtering, retain the bound selection, never empty a non-empty list, and order self/online first.
+it('filters retired computers, keeps selected/self fallback, disambiguates remaining names, and sorts self and online first', () => {
+  const computers = [
+    { id: 'old-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'offline-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'online-mbp', name: 'Dashs-MacBook-Pro.local' },
+    { id: 'self-studio', name: 'DashdeMac-Studio.local' },
+    { id: 'retired-selected', name: 'Old VM' },
+  ];
+  const directory = [
+    { deviceId: 'offline-mbp', name: 'Work MBP', online: false, isSelf: false },
+    { deviceId: 'online-mbp', name: 'Work MBP', online: true, isSelf: false },
+    { deviceId: 'self-studio', name: 'Dash Studio', online: true, isSelf: true },
+  ];
+  const registeredIds = new Set(directory.map(device => device.deviceId));
+
+  // Authoritative directory drops retired devices (keeping selectedId) before numbering duplicates.
+  expect(groupAssistantComputerOptions(computers, directory, 'Computer', {
+    registeredIds,
+    selectedId: 'retired-selected',
+  })).toEqual([
+    { id: 'self-studio', name: 'Dash Studio', isSelf: true, online: true },
+    { id: 'online-mbp', name: 'Work MBP (2)', isSelf: false, online: true },
+    { id: 'retired-selected', name: 'Old VM', isSelf: false, online: null },
+    { id: 'offline-mbp', name: 'Work MBP (1)', isSelf: false, online: false },
+  ]);
+
+  // Partial/unloaded directory (registeredIds: null) keeps all rows while still honoring selfDeviceId.
+  const whileLoading = groupAssistantComputerOptions(computers, null, 'Computer', {
+    registeredIds: null,
+    selfDeviceId: 'self-studio',
+  });
+  expect(whileLoading?.map(item => [item.id, item.isSelf])).toEqual([
+    ['self-studio', true],
+    ['old-studio', false],
+    ['offline-mbp', false],
+    ['online-mbp', false],
+    ['retired-selected', false],
+  ]);
+
+  // Never empty a non-empty server list into a dead end when no ID matches registeredIds.
+  expect(groupAssistantComputerOptions([{ id: 'legacy', name: 'Legacy' }], [], 'Computer', {
+    registeredIds: new Set(['unrelated']),
+  })).toEqual([{ id: 'legacy', name: 'Legacy', isSelf: false, online: null }]);
 });
 
 // Unit: a public export shares a person's group name, not directory or ownership metadata.

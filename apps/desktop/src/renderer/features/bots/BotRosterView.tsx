@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
@@ -36,6 +36,9 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const deepLinkImport = searchParams.get('import') === '1';
+  const deepLinkSourceId = searchParams.get('source') ?? undefined;
   const bots = useBotProfiles();
   useProviders();
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
@@ -44,7 +47,10 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
     && isDataOwnerGenerationCurrent(providerSetupDraft.owner) ? providerSetupDraft : null);
   useEffect(() => { providerSetupDraft = null; }, []);
   const [modelOverride, setModelOverride] = useState<BotModelRoute[] | null>(restoredDraft?.modelOverride ?? null);
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState(deepLinkImport);
+  useEffect(() => {
+    if (deepLinkImport) setImporting(true);
+  }, [deepLinkImport, deepLinkSourceId]);
   const [name, setName] = useState(restoredDraft?.name ?? '');
   const [portrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
   const [initialPortrait] = useState(() => restoredDraft?.initialPortrait ?? Math.floor(Math.random() * BOT_PORTRAIT_COUNT));
@@ -105,7 +111,7 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
           </Button>
         )}
     </div>
-    {importing ? <BotImportForm key={dataOwnerId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
+    {importing ? <BotImportForm key={dataOwnerId} initialSourceId={deepLinkSourceId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="flex items-center gap-5">
         <BotPortraitPicker value={portrait} disabled={creating} onChange={setPortrait} />
         <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">

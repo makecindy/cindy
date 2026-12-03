@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
+import { Spinner } from '@/components/ui/spinner';
+import { notifyFirstRunGuideCompanionImported } from '@/features/first-run-guide/firstRunGuideStore';
 import { companionImportReasonKey, companionImportErrorCode, compactCompanionImportSelection, areCompanionImportEntriesSelected, toggleCompanionImportEntries, companionImportCategories, type CompanionImportCategory, type CompanionImportEntry, type CompanionImportApi, type CompanionImportPreview, type CompanionImportResult, type CompanionImportSelection, type CompanionImportSource } from '@cindy/maker-shared/companion-import';
 import { normalizeBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
@@ -10,8 +12,8 @@ import { extractIpcError } from '../../utils/ipcError';
 import { Checkbox } from '@/components/ui/checkbox';
 
 /** Import only adds a selection step. Identity and all later settings use the normal teammate UI. */
-export function BotImportForm({ api = window.electronAPI.companionImport, onBack, onCreated, onBusy }: {
-  api?: CompanionImportApi; onBack(): void; onCreated(botId: string): void; onBusy(busy: boolean): void;
+export function BotImportForm({ api = window.electronAPI.companionImport, initialSourceId, onBack, onCreated, onBusy }: {
+  api?: CompanionImportApi; initialSourceId?: string; onBack(): void; onCreated(botId: string): void; onBusy(busy: boolean): void;
 }) {
   const { t } = useTranslation();
   const tr = (key: string) => t(`bots.import.${key}`);
@@ -29,6 +31,7 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const [page, setPage] = useState(0);
   const [takeover, setTakeover] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadingSourceId, setLoadingSourceId] = useState<string>();
   const [error, setError] = useState<string>();
   const [details, setDetails] = useState(false);
   const [detailPage, setDetailPage] = useState(0);
@@ -37,6 +40,8 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const intent = useRef<CompanionImportSelection | undefined>(undefined);
   const alive = useRef(true);
   const lock = useRef(false);
+  const autoChosenRef = useRef<string | undefined>(undefined);
+  const guideRecordedRef = useRef<string | undefined>(undefined);
   const duplicate = bots.some(bot => bot.id !== result?.botId && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
   useEffect(() => { alive.current = true; void api.sources().then(value => { if (alive.current) setSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); }); return () => { alive.current = false; }; }, [api]);
   const act = async (fn: () => Promise<void>) => {
@@ -61,11 +66,23 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
     finally { lock.current = false; if (alive.current) { setBusy(false); onBusy(false); } }
   };
   const choose = (source: CompanionImportSource) => act(async () => {
-    const next = await api.preview(source.id);
-    const avatar = next.avatarImageBase64 ? `data:image/png;base64,${next.avatarImageBase64}` : await galleryPortrait(initialPortrait);
-    if (!alive.current) return;
-    setPreview(next); setSelected(next.entries.filter(item => item.selected).map(item => item.id)); setName(next.name); setPortrait(avatar);
+    setLoadingSourceId(source.id);
+    try {
+      const next = await api.preview(source.id);
+      const avatar = next.avatarImageBase64 ? `data:image/png;base64,${next.avatarImageBase64}` : await galleryPortrait(initialPortrait);
+      if (!alive.current) return;
+      setPreview(next); setSelected(next.entries.filter(item => item.selected).map(item => item.id)); setName(next.name); setPortrait(avatar);
+    } finally {
+      if (alive.current) setLoadingSourceId(undefined);
+    }
   });
+  useEffect(() => {
+    if (!initialSourceId || !sources || preview || busy || autoChosenRef.current === initialSourceId) return;
+    const matched = sources.find(source => source.id === initialSourceId);
+    if (!matched) return;
+    autoChosenRef.current = initialSourceId;
+    void choose(matched);
+  }, [initialSourceId, sources, preview, busy]);
   const submit = () => act(async () => {
     if (!preview || !portrait) return;
     intent.current ??= { requestId: crypto.randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: portrait.split(',')[1], ...compactCompanionImportSelection(preview, selected), takeover, deferSetup: true };
@@ -90,6 +107,11 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
   const finished = result && result.status !== 'running';
   const openedRequest = useRef<string | undefined>(undefined);
   const enterChat = !!finished && saved && !incomplete && !!result?.canonicalSessionId;
+  useEffect(() => {
+    if (!saved || !result || guideRecordedRef.current === result.requestId) return;
+    guideRecordedRef.current = result.requestId;
+    notifyFirstRunGuideCompanionImported(name.trim() || preview?.name || '');
+  }, [saved, result, name, preview?.name]);
   useEffect(() => {
     if (!enterChat || !result || openedRequest.current === result.requestId) return;
     openedRequest.current = result.requestId;
@@ -129,7 +151,8 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
       <p className="text-16 font-medium">{tr('running')}</p>
       <p className="text-13 text-[var(--text-secondary)]">{result.checks.length} / {selected.length}</p>
     </div> : !preview ? <div className="space-y-2">
-      {sources?.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}</span></Button>)}
+      {sources === undefined && !error ? <div role="status" className="flex items-center gap-2 py-4 text-13 text-[var(--text-secondary)]"><Spinner size={14} /><span>{tr('loading')}</span></div> : null}
+      {sources?.map(source => <Button key={source.id} variant="secondary" size="lg" className="w-full justify-between" loading={loadingSourceId === source.id} disabled={busy} onClick={() => void choose(source)}>{source.name}<span>{source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'}</span></Button>)}
       {error && !sources ? <Button variant="secondary" disabled={busy} onClick={() => void act(async () => { const value = await api.sources(); if (alive.current) setSources(value); })}>{tr('retry')}</Button> : null}
       {sources?.length === 0 ? <p className="text-13 text-[var(--text-secondary)]">{tr('empty')}</p> : null}
     </div> : category ? <section className="space-y-3">
@@ -173,7 +196,14 @@ export function BotImportForm({ api = window.electronAPI.companionImport, onBack
     {(error || duplicate) ? <p role="alert" className="text-13 text-[var(--text-danger)]">{duplicate ? t('bots.guided.duplicateName') : tr(companionImportReasonKey(error))}</p> : null}
     </div>
     <div className="flex shrink-0 flex-wrap justify-between gap-3 py-3">
-      {!saved ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => category ? setCategory(undefined) : onBack()}>{tr('back')}</Button> : null}
+      {!saved ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => {
+        if (category) setCategory(undefined);
+        else if (preview && !intent.current && (sources?.length ?? 0) > 1) {
+          setPreview(undefined);
+          setSelected([]);
+          setError(undefined);
+        } else onBack();
+      }}>{tr('back')}</Button> : null}
       {finished ? <>{!saved || incomplete ? <Button variant="secondary" size="lg" disabled={busy} onClick={() => void submit()}>{tr('retry')}</Button> : null}<Button variant="cta" size="lg" className={saved ? 'ml-auto' : undefined} disabled={!result.canonicalSessionId} onClick={() => onCreated(result.botId)}>{tr('open')}</Button></> : preview && !category ? <Button variant="cta" size="lg" loading={busy} disabled={busy || !name.trim() || !portrait || duplicate} onClick={() => void submit()}>{tr('submit')}</Button> : null}
     </div>
   </div>;

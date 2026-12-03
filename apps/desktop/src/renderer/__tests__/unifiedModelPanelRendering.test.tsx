@@ -1742,7 +1742,6 @@ describe('统一面板 · 会话内形态', () => {
       sessionEngineFilter,
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
-      quickConfig: {},
     });
     fireEvent.click(screen.getByRole('button', { name: 'Cindy AI' }));
     const sizer = container.querySelector('[data-width-sizer]');

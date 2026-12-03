@@ -1000,4 +1000,135 @@ describe('WebSocket keepalive and instant job wakeup', () => {
     expect((await c.request('/result', { id: polled.job.id, result: { ok: true, tabs: [] } })).status).toBe(200);
     expect(await pendingAct).toMatchObject({ ok: true, tabs: [] });
   });
+
+  // Production entry: /health capability, /poll job envelope taskId, and POST /open-task auth/scoping.
+  // Protects browser-extension-bridge-in-host.md open-task-v1 contract: taskId stays off job.payload,
+  // only recently dispatched tasks for that browser client may be opened, and browser restart/expiry
+  // revokes authorization. Unit tier (in-process loopback bridge).
+  it('delivers taskId on the job envelope and scopes POST /open-task to that browser client', async () => {
+    let now = Date.now();
+    let windowAvailable = true;
+    const opened: string[] = [];
+    const f = await fixture({
+      now: () => now,
+      onOpenTask: (taskId) => {
+        if (!windowAvailable) return false;
+        opened.push(taskId);
+        return true;
+      },
+    });
+    const c1 = await f.client({ paired: true });
+    const c2 = await f.client({ paired: true });
+    const health = await c1.health();
+    await c2.health();
+    expect(health.capabilities).toContain('open-task-v1');
+
+    // Opening a task that was never dispatched to this client is forbidden; malformed ids are 400.
+    expect(await c1.request('/open-task', { taskId: 'never-sent' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+    expect(await c1.request('/open-task', { taskId: 'bad\nid' })).toMatchObject({
+      status: 400,
+      ok: false,
+      error: 'INVALID_TASK',
+    });
+
+    // Dispatch a page job with taskId: it travels on the job envelope, never inside job.payload.
+    const pendingAct = f.bridge.act('open', { url: 'https://example.test/page', browser: c1.id }, { taskId: 'session-42' });
+    const polled = await c1.request('/poll?nowait=1');
+    expect(polled.job).toMatchObject({
+      action: 'open',
+      taskId: 'session-42',
+    });
+    expect('taskId' in polled.job.payload).toBe(false);
+    expect((await c1.request('/ack', { id: polled.job.id })).ok).toBe(true);
+    expect((await c1.request('/result', { id: polled.job.id, result: { ok: true, tabId: 9, url: 'https://example.test/page' } })).ok).toBe(true);
+    expect(await pendingAct).toMatchObject({ ok: true, tabId: 9 });
+
+    // The owning client can focus the task; another paired client cannot.
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
+    expect(opened).toEqual(['session-42']);
+    expect(await c2.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+
+    // When the main window is unavailable, the bridge reports 503 WINDOW_UNAVAILABLE.
+    windowAvailable = false;
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 503,
+      ok: false,
+      error: 'WINDOW_UNAVAILABLE',
+    });
+    windowAvailable = true;
+
+    const expiresAt = now + 10 * 60_000;
+    while (now < expiresAt - 1) {
+      now = Math.min(now + 120_000, expiresAt - 1);
+      expect((await c1.health()).session).toBe(health.session);
+    }
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({ status: 200, ok: true });
+    now = expiresAt;
+    expect(await c1.request('/open-task', { taskId: 'session-42' })).toMatchObject({
+      status: 403,
+      ok: false,
+      error: 'FORBIDDEN',
+    });
+  });
+
+  it('omits open-task-v1 and returns 501 UNSUPPORTED when onOpenTask is not wired (Node Host)', async () => {
+    const f = await fixture();
+    const c = await f.client({ paired: true });
+    const health = await c.health();
+    expect(health.capabilities).not.toContain('open-task-v1');
+    expect(await c.request('/open-task', { taskId: 'session-1' })).toMatchObject({
+      status: 501,
+      ok: false,
+      error: 'UNSUPPORTED',
+    });
+  });
+
+  it('revokes open-task authorization on browser restart (boot change) and does not authorize via unmark', async () => {
+    const opened: string[] = [];
+    const f = await fixture({
+      onOpenTask: (taskId) => {
+        opened.push(taskId);
+        return true;
+      },
+    });
+    const c = await f.client({ paired: true });
+    const bootA = crypto.randomUUID();
+    const bootB = crypto.randomUUID();
+    await c.health();
+    await c.request('/health', undefined, { 'X-My-Browser-Boot': bootA });
+
+    // unmark alone must not authorize POST /open-task for a task id.
+    const pendingUnmark = f.bridge.act('unmark', { browser: c.id, tabId: 5 }, { taskId: 'unmark-only' });
+    const polledUnmark = await c.request('/poll?nowait=1');
+    expect(polledUnmark.job).toMatchObject({ action: 'unmark', taskId: 'unmark-only' });
+    await c.request('/ack', { id: polledUnmark.job.id });
+    await c.request('/result', { id: polledUnmark.job.id, result: { ok: true, tabId: 5 } });
+    await pendingUnmark;
+    expect(await c.request('/open-task', { taskId: 'unmark-only' })).toMatchObject({
+      status: 403,
+      error: 'FORBIDDEN',
+    });
+
+    // Normal page job authorizes the task, then a browser restart clears it.
+    const pendingOpen = f.bridge.act('open', { url: 'https://example.test/a', browser: c.id }, { taskId: 'session-boot' });
+    const polledOpen = await c.request('/poll?nowait=1');
+    await c.request('/ack', { id: polledOpen.job.id });
+    await c.request('/result', { id: polledOpen.job.id, result: { ok: true, tabId: 5, url: 'https://example.test/a' } });
+    await pendingOpen;
+    expect(await c.request('/open-task', { taskId: 'session-boot' })).toMatchObject({ status: 200, ok: true });
+    await c.request('/health', undefined, { 'X-My-Browser-Boot': bootB });
+    expect(await c.request('/open-task', { taskId: 'session-boot' })).toMatchObject({
+      status: 403,
+      error: 'FORBIDDEN',
+    });
+    expect(opened).toEqual(['session-boot']);
+  });
 });

@@ -54,6 +54,36 @@
       "lastSeen": "Última vez online",
       "deviceId": "ID do dispositivo"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Computador em nuvem",
+      "unknown": "Computador"
+    },
+    "connection": {
+      "direct": "E2EE direto",
+      "relay": "E2EE via retransmissor",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Rota desconhecida"
+    },
+    "signal": {
+      "excellent": "Excelente",
+      "good": "Boa",
+      "fair": "Regular",
+      "slow": "Lenta",
+      "unavailable": "Latência indisponível",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Remoto · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Ações rápidas",
     "infoSection": "Informações do dispositivo",
     "manageSection": "Gerenciar",
@@ -1069,7 +1099,8 @@
     "bots": "Bots de mensagens",
     "botsNote": "Após a importação, estes bots são parados em {{source}} e o amigo assume o controle deles.",
     "sourceDisabled": "Já desativado",
-    "botOwner": "ID do proprietário {{id}}"
+    "botOwner": "ID do proprietário {{id}}",
+    "loading": "Verificando Agents instalados…"
   },
   "glance": {
     "open": "Visão geral de {{name}}",

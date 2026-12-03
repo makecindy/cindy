@@ -78,14 +78,15 @@ it('does not turn certificate or membership denial into a legacy fallback', asyn
   await expect(request()).rejects.toMatchObject({ status: 403, code: 'CERTIFICATE_INVALID' });
 });
 
-it('keeps a live V2 directory during a transient legacy outage', async () => {
+// A live result from one leg can confirm presence, but cannot prove that an omitted device left.
+it('marks the live V2 directory as partial during a transient legacy outage', async () => {
   fake.legacy.mockRejectedValue(Object.assign(new Error('offline'), { status: 0, code: 'NETWORK_ERROR' }));
-  expect(await request()).toMatchObject({ handled: true, value: { devices: [{ deviceId: 'new' }, { deviceId: 'shared' }] } });
+  expect(await request()).toMatchObject({ handled: true, value: { partial: true, devices: [{ deviceId: 'new' }, { deviceId: 'shared' }] } });
 });
 
 it.each(['AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT'])('keeps live legacy devices during a V2 %s', async code => {
   fake.directory.mockRejectedValue(Object.assign(new Error(code), { status: 0, code }));
-  expect(await request()).toMatchObject({ handled: true, value: { devices: [{ deviceId: 'old' }, { deviceId: 'shared' }] } });
+  expect(await request()).toMatchObject({ handled: true, value: { partial: true, devices: [{ deviceId: 'old' }, { deviceId: 'shared' }] } });
   fake.encryptedOnly = true;
   await expect(request()).rejects.toMatchObject({ status: 0, code });
 });
