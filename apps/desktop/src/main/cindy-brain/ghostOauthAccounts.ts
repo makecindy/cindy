@@ -33,9 +33,12 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { GhostOauthAccountReference, GhostReusableOauthAccount } from '../../shared/pluginAccountReuse.js';
 
 import {
   fetchGhostOauthAvatar,
+  type GhostOauthAvatarHop,
   fetchGhostOauthIdentity,
   refreshGhostOauthToken,
   startGhostOauthFlow,
@@ -43,11 +46,12 @@ import {
   type GhostOauthClientConfig,
   type GhostOauthFlowError,
   type GhostOauthLogger,
+  type StartGhostOauthFlowOptions,
 } from './ghostOauthFlow.js';
+import { tokenBrokerIssuesClientId } from './ghostOauthBroker.js';
 import {
   changedBuiltinOauthClientSecretKeys,
-  isBrokerEligibleGhostId,
-  isFirstPartyHostPrivilegeGhostId,
+  ghostNetworkHostPatternWithinCap,
   type GhostManifest,
   type GhostSecretOauthDecl,
 } from '../../shared/ghost.js';
@@ -97,24 +101,37 @@ export interface GhostOauthAccountView {
    * 时未申请的 scope。没有证据时，老账号与主动降面账号仍不猜。
    */
   scopeStale: boolean;
+  /** The Host uses a reference to an existing account; no token was copied. */
+  reused?: true;
 }
 
 /** 保险库最小面(providerSecretStore 在接线处适配;测试喂内存假体)。 */
 export interface GhostOauthVault {
-  read(ghostId: string, storageKey: string): string | null;
+  read(instanceKey: string, storageKey: string): string | null;
   /** Optional strict read used only by durable reconciliation. */
-  readStrict?(ghostId: string, storageKey: string): string | null;
+  readStrict?(instanceKey: string, storageKey: string): string | null;
+  /** Under the consumer lock, a platform can retire an unreadable manifest. */
+  readForUninstall?(instanceKey: string, storageKey: string): string | null;
   /** 返回 false = 写失败(safeStorage 不可用等),调用方折叠结构化错误。 */
-  store(ghostId: string, storageKey: string, value: string): boolean;
-  remove(ghostId: string, storageKey: string): void;
+  store(instanceKey: string, storageKey: string, value: string): boolean;
+  remove(instanceKey: string, storageKey: string): void;
 }
 
 export interface GhostOauthAccountManagerDeps {
+  /** Only approved, enabled installations of the currently committed owner. */
+  connectionSources?(): readonly { instanceKey: string; name: string; manifest: GhostManifest }[];
+  /** Same live checks for one exact instance; token/stream guards never enumerate the catalogue. */
+  connectionSource?(instanceKey: string): { instanceKey: string; name: string; manifest: GhostManifest } | null;
   vault: GhostOauthVault;
   fetchImpl: typeof fetch;
   /** 拉起系统浏览器(仅 connect 用;生产注入 shell.openExternal)。 */
   openExternal(url: string): void | Promise<void>;
-  /** XDT server token broker 调用器(tokenBroker 声明的意识用;接线处注入并做第一方门控)。 */
+  /**
+   * 设备码登录需要用户手输验证码时的本机展示(如复制到剪贴板);返回本单结束时的
+   * 清理函数。未注入时只拉起确认页。远程单由控制端展示,不经这里。
+   */
+  presentDeviceUserCode?: StartGhostOauthFlowOptions['presentDeviceUserCode'];
+  /** XDT server token broker 调用器(tokenBroker 声明的意识用;接线处注入并核验企业绑定)。 */
   broker?: GhostOauthBrokerClient;
   /**
    * brokerBounce 声明的公网弹跳地址解析器:入参是声明的站内路径(如
@@ -126,7 +143,7 @@ export interface GhostOauthAccountManagerDeps {
   brandName?: string;
   logger?: GhostOauthLogger;
   /** 钉死端口被外部进程占用时的自动回收器(生产注入 portReclaim.reclaimLoopbackPort)。 */
-  reclaimPort?: (port: number) => Promise<boolean>;
+  reclaimPort?: (port: number, instanceKey: string, isCurrent: () => boolean) => Promise<boolean>;
   /**
    * 授权成功钩子(2026-07-14):新连与同身份重连两个成功出口都触发,调用方
    * 拿它广播"授权成功"的主机代言 tips(label = 账号展示标签,声明 identity
@@ -148,20 +165,30 @@ export interface GhostOauthAccountManagerDeps {
    * verifies that the plugin and the exact OAuth declaration still exist
    * before any callback result is persisted.
    */
-  isConnectTargetCurrent?: (ghostId: string, secretKey: string, decl: GhostOauthDecl) => boolean;
+  captureConnectTarget?: (instanceKey: string) => unknown;
+  isConnectTargetCurrent?: (instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    expectedConnectTarget?: unknown,
+  ) => boolean;
   /**
    * Serialize the final declaration check and every related vault mutation
    * with plugin update migration. Browser authorization and identity requests
    * intentionally remain outside this lock.
    */
-  withMutationLock?: <T>(ghostId: string, task: () => Promise<T> | T) => Promise<T>;
+  withMutationLock?: <T>(instanceKey: string, task: () => Promise<T> | T) => Promise<T>;
   /** 延时器(仅 invalid_grant 轮换探测用;测试注入即时假体,生产缺省 setTimeout)。 */
   sleep?: (ms: number) => Promise<void>;
   /**
-   * tokenBroker 资格复核。官方前缀命中照今天放行；否则问 first-party 判据。
-   * 缺省只认静态官方前缀，存量单测零行为变化。
+   * tokenBroker 资格复核。按可信安装事实判定，名称前缀不放行。
+   * 缺省拒绝。
    */
-  isTokenBrokerAuthorized?: (ghostId: string) => boolean;
+  isTokenBrokerAuthorized?: (instanceKey: string) => boolean;
+  /**
+   * 头像下载的受防护单跳请求(生产注入 guardedOutboundFetch)。头像地址来自身份
+   * 响应、对所有插件开放,只能经这条通道请求,缺省不下载头像。
+   */
+  fetchAvatarHop?: GhostOauthAvatarHop;
 }
 
 /**
@@ -188,7 +215,7 @@ export type GhostOauthConnectResult =
     };
 
 export type GhostOauthAccessTokenResult =
-  | { ok: true; accessToken: string; accountId: string }
+  | { ok: true; accessToken: string; accountId: string; reused?: true; assertCurrent?(): void }
   | {
       ok: false;
       /**
@@ -230,6 +257,7 @@ interface AccountRow {
   authFace?: 'full' | 'subset';
   /** 插件从真实 API 权限错误中上报、且已由宿主按当前声明校验的缺失 scope。 */
   insufficientScopes?: string[];
+  reused?: GhostOauthAccountReference;
 }
 
 interface AccountsManifest {
@@ -267,12 +295,16 @@ function parseManifest(raw: string | null): AccountsManifest {
       if (typeof row !== 'object' || row === null) continue;
       const r = row as Partial<AccountRow>;
       if (typeof r.id !== 'string' || r.id.length === 0) continue;
+      if (r.reused !== undefined && (!r.reused || typeof r.reused !== 'object' ||
+          !['instanceKey', 'secretKey', 'accountId'].every(key => typeof r.reused![key as keyof GhostOauthAccountReference] === 'string' &&
+            r.reused![key as keyof GhostOauthAccountReference].length > 0 && r.reused![key as keyof GhostOauthAccountReference].length <= 512))) continue;
       accounts.push({
         id: r.id,
         label: typeof r.label === 'string' && r.label.length > 0 ? r.label : null,
         displayLabel:
           typeof r.displayLabel === 'string' && r.displayLabel.length > 0 ? r.displayLabel : null,
         status: r.status === 'expired' ? 'expired' : 'connected',
+        ...(r.reused ? { reused: { instanceKey: r.reused.instanceKey, secretKey: r.reused.secretKey, accountId: r.reused.accountId } } : {}),
         ...(r.expiredReason === 'oauth_client_changed' ? { expiredReason: r.expiredReason } : {}),
         ...(typeof r.expiredFromClientId === 'string' && r.expiredFromClientId.length > 0
           ? { expiredFromClientId: r.expiredFromClientId }
@@ -322,6 +354,7 @@ function toView(
     createdAt: row.createdAt,
     avatarDataUrl,
     scopeStale: accountMissingScopes(declScopes, row).length > 0,
+    ...(row.reused ? { reused: true as const } : {}),
   };
 }
 
@@ -366,15 +399,16 @@ interface CachedAccessToken {
 /* ------------------------------------------------------------------------ */
 
 /**
- * 一个进程级单例管所有意识的所有 oauth 凭证槽(缓存键含 ghostId + secretKey +
+ * 一个进程级单例管所有意识的所有 oauth 凭证槽(缓存键含 instanceKey + secretKey +
  * accountId,互不串)。接线处(cindy-brain/index.ts)构造一次注入各消费方。
  */
 export class GhostOauthAccountManager {
   private readonly deps: GhostOauthAccountManagerDeps;
-  /** access token 内存缓存:`${ghostId} ${secretKey} ${accountId}`。 */
+  /** access token 内存缓存:`${instanceKey} ${secretKey} ${accountId}`。 */
   private readonly tokenCache = new Map<string, CachedAccessToken>();
   /** 刷新单飞:同键并发只跑一单,其余等结果。 */
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
+  private readonly ghostGenerations = new Map<string, number>();
 
   constructor(deps: GhostOauthAccountManagerDeps) {
     this.deps = deps;
@@ -383,16 +417,22 @@ export class GhostOauthAccountManager {
   /* ---------------------------- client 凭证 ----------------------------- */
 
   /** client 凭证是否可用(用户自填或清单内置任一即可;设置页状态展示,不回明文)。 */
-  clientConfigured(ghostId: string, secretKey: string, decl?: GhostOauthDecl): boolean {
-    // broker 模式:secret 在服务端,声明了内置 clientId 即视为可连(用户零配置)。
-    if (decl?.tokenBroker) return typeof decl.clientId === 'string' && decl.clientId.length > 0;
-    if (this.clientCustomized(ghostId, secretKey)) return true;
+  clientConfigured(instanceKey: string, secretKey: string, decl?: GhostOauthDecl): boolean {
+    if (decl && parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.some(row =>
+      row.reused && this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused) !== null)) return true;
+    // broker 模式:secret 在服务端,声明了内置 clientId 即视为可连(用户零配置);
+    // 由服务端签发应用身份的 broker 连 clientId 也不需要。
+    if (decl?.tokenBroker) {
+      return tokenBrokerIssuesClientId(decl.tokenBroker)
+        || (typeof decl.clientId === 'string' && decl.clientId.length > 0);
+    }
+    if (this.clientCustomized(instanceKey, secretKey)) return true;
     return typeof decl?.clientId === 'string' && decl.clientId.length > 0;
   }
 
   /** 用户是否自填过 client 凭证(区分"内置应用身份"与"已自定义"的 UI 态)。 */
-  clientCustomized(ghostId: string, secretKey: string): boolean {
-    const clientId = this.deps.vault.read(ghostId, clientIdKey(secretKey));
+  clientCustomized(instanceKey: string, secretKey: string): boolean {
+    const clientId = this.deps.vault.read(instanceKey, clientIdKey(secretKey));
     return typeof clientId === 'string' && clientId.length > 0;
   }
 
@@ -401,30 +441,29 @@ export class GhostOauthAccountManager {
    * 可省略——纯 PKCE 公共客户端)。改 client 后既有 access token 缓存作废
    * (旧 client 换的令牌不该再续命)。
    */
-  setClientConfig(
-    ghostId: string,
+  setClientConfig(instanceKey: string,
     secretKey: string,
     clientId: string,
     clientSecret?: string,
   ): boolean {
-    if (!this.deps.vault.store(ghostId, clientIdKey(secretKey), clientId)) return false;
+    if (!this.deps.vault.store(instanceKey, clientIdKey(secretKey), clientId)) return false;
     if (clientSecret !== undefined && clientSecret.length > 0) {
-      if (!this.deps.vault.store(ghostId, clientSecretKey(secretKey), clientSecret)) return false;
+      if (!this.deps.vault.store(instanceKey, clientSecretKey(secretKey), clientSecret)) return false;
     } else {
-      this.deps.vault.remove(ghostId, clientSecretKey(secretKey));
+      this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
     }
     for (const key of this.tokenCache.keys()) {
-      if (key.startsWith(`${ghostId} ${secretKey} `)) this.tokenCache.delete(key);
+      if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
     }
     return true;
   }
 
   /** 清除 client 凭证(幂等;已连账号保留但刷新会 NO_CLIENT_CONFIG,重填即恢复)。 */
-  clearClientConfig(ghostId: string, secretKey: string): void {
-    this.deps.vault.remove(ghostId, clientIdKey(secretKey));
-    this.deps.vault.remove(ghostId, clientSecretKey(secretKey));
+  clearClientConfig(instanceKey: string, secretKey: string): void {
+    this.deps.vault.remove(instanceKey, clientIdKey(secretKey));
+    this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
     for (const key of this.tokenCache.keys()) {
-      if (key.startsWith(`${ghostId} ${secretKey} `)) this.tokenCache.delete(key);
+      if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
     }
   }
 
@@ -437,8 +476,13 @@ export class GhostOauthAccountManager {
   expireAccountsForChangedClients(
     previousManifest: GhostManifest,
     currentManifest: GhostManifest,
+    vaultId: string,
   ): number {
-    const migration = this.prepareAccountsForChangedClients(previousManifest, currentManifest);
+    const migration = this.prepareAccountsForChangedClients(
+      previousManifest,
+      currentManifest,
+      vaultId,
+    );
     migration.commit();
     return migration.expiredCount;
   }
@@ -453,8 +497,9 @@ export class GhostOauthAccountManager {
   prepareAccountsForChangedClients(
     previousManifest: GhostManifest,
     currentManifest: GhostManifest,
+    vaultId: string,
   ): GhostOauthClientMigration {
-    const ghostId = currentManifest.id;
+    const instanceKey = vaultId;
     const applied: Array<{
       secretKey: string;
       beforeRaw: string;
@@ -474,7 +519,7 @@ export class GhostOauthAccountManager {
         )
         .map((secret) => secret.key);
       for (const secretKey of new Set([...changedKeys, ...currentDirectOauthKeys])) {
-        if (this.clientCustomized(ghostId, secretKey)) continue;
+        if (this.clientCustomized(instanceKey, secretKey)) continue;
         const previousClientId = previousManifest.network?.secrets
           ?.find((secret) => secret.key === secretKey && secret.source === 'oauth')
           ?.oauth?.clientId?.trim();
@@ -484,15 +529,16 @@ export class GhostOauthAccountManager {
             ?.oauth?.clientId?.trim() || null;
         const clientChanged =
           previousClientId !== undefined && previousClientId !== currentClientId;
-        const beforeRaw = this.deps.vault.read(ghostId, accountsKey(secretKey));
+        const beforeRaw = this.deps.vault.read(instanceKey, accountsKey(secretKey));
         const manifest = parseManifest(beforeRaw);
         if (beforeRaw === null) {
-          this.clearCachedTokens(ghostId, secretKey);
+          this.clearCachedTokens(instanceKey, secretKey);
           continue;
         }
         let expiredCount = 0;
         const restoreOnCommitAccountIds: string[] = [];
         for (const account of manifest.accounts) {
+          if (account.reused) continue;
           if (
             currentClientId !== null &&
             account.status === 'expired' &&
@@ -515,11 +561,11 @@ export class GhostOauthAccountManager {
         const afterRaw = JSON.stringify(manifest);
         if (
           afterRaw !== beforeRaw &&
-          !this.deps.vault.store(ghostId, accountsKey(secretKey), afterRaw)
+          !this.deps.vault.store(instanceKey, accountsKey(secretKey), afterRaw)
         ) {
           throw new Error('Unable to persist OAuth client migration state');
         }
-        this.clearCachedTokens(ghostId, secretKey);
+        this.clearCachedTokens(instanceKey, secretKey);
         applied.push({
           secretKey,
           beforeRaw,
@@ -531,9 +577,9 @@ export class GhostOauthAccountManager {
     } catch (error) {
       let rollbackFailed = false;
       for (const change of [...applied].reverse()) {
-        const current = this.deps.vault.read(ghostId, accountsKey(change.secretKey));
+        const current = this.deps.vault.read(instanceKey, accountsKey(change.secretKey));
         if (current !== change.afterRaw) continue;
-        if (!this.deps.vault.store(ghostId, accountsKey(change.secretKey), change.beforeRaw)) {
+        if (!this.deps.vault.store(instanceKey, accountsKey(change.secretKey), change.beforeRaw)) {
           rollbackFailed = true;
         }
       }
@@ -556,7 +602,7 @@ export class GhostOauthAccountManager {
           let restoredForSecret = 0;
           if (change.restoreOnCommitAccountIds.length > 0) {
             const fresh = parseManifest(
-              this.deps.vault.read(ghostId, accountsKey(change.secretKey)),
+              this.deps.vault.read(instanceKey, accountsKey(change.secretKey)),
             );
             const restoreIds = new Set(change.restoreOnCommitAccountIds);
             for (const account of fresh.accounts) {
@@ -574,12 +620,11 @@ export class GhostOauthAccountManager {
             }
             if (
               restoredForSecret > 0 &&
-              !this.deps.vault.store(ghostId, accountsKey(change.secretKey), JSON.stringify(fresh))
+              !this.deps.vault.store(instanceKey, accountsKey(change.secretKey), JSON.stringify(fresh))
             ) {
               this.deps.logger?.warn?.(
                 'ghost oauth client migration post-commit recovery write failed',
-                {
-                  ghostId,
+                { ghostId: instanceKey,
                   secretKey: change.secretKey,
                 },
               );
@@ -588,13 +633,12 @@ export class GhostOauthAccountManager {
           }
           restoredCount += restoredForSecret;
           if (change.expiredCount > 0) {
-            this.notifyStatusChanged(ghostId, change.secretKey, 'expired');
+            this.notifyStatusChanged(instanceKey, change.secretKey, 'expired');
           }
           if (restoredForSecret > 0) {
-            this.notifyStatusChanged(ghostId, change.secretKey, 'connected');
+            this.notifyStatusChanged(instanceKey, change.secretKey, 'connected');
           }
-          this.deps.logger?.info?.('ghost oauth accounts reconciled for client change', {
-            ghostId,
+          this.deps.logger?.info?.('ghost oauth accounts reconciled for client change', { ghostId: instanceKey,
             secretKey: change.secretKey,
             expiredCount: change.expiredCount,
             restoredCount: restoredForSecret,
@@ -605,9 +649,9 @@ export class GhostOauthAccountManager {
       rollback: () => {
         if (settled) return;
         for (const change of [...applied].reverse()) {
-          const current = this.deps.vault.read(ghostId, accountsKey(change.secretKey));
+          const current = this.deps.vault.read(instanceKey, accountsKey(change.secretKey));
           if (current !== change.afterRaw) continue;
-          if (!this.deps.vault.store(ghostId, accountsKey(change.secretKey), change.beforeRaw)) {
+          if (!this.deps.vault.store(instanceKey, accountsKey(change.secretKey), change.beforeRaw)) {
             throw new Error('Unable to roll back OAuth client migration state');
           }
         }
@@ -626,28 +670,30 @@ export class GhostOauthAccountManager {
    * the update-crash half state and incorrectly reusing that token for a third
    * client introduced by a later update.
    */
-  reconcileAccountsForInstalledManifestWithResult(currentManifest: GhostManifest): {
+  reconcileAccountsForInstalledManifestWithResult(
+    currentManifest: GhostManifest,
+    vaultId: string,
+  ): {
     restored: number;
     retryPending: boolean;
   } {
-    const ghostId = currentManifest.id;
+    const instanceKey = vaultId;
     let restoredCount = 0;
     let retryPending = false;
     for (const secret of currentManifest.network?.secrets ?? []) {
       if (secret.source !== 'oauth' || secret.oauth?.tokenBroker) continue;
-      if (this.clientCustomized(ghostId, secret.key)) continue;
+      if (this.clientCustomized(instanceKey, secret.key)) continue;
       const currentClientId = secret.oauth?.clientId?.trim();
       if (!currentClientId) continue;
       let beforeRaw: string | null;
       try {
         beforeRaw = (this.deps.vault.readStrict ?? this.deps.vault.read)(
-          ghostId,
+          instanceKey,
           accountsKey(secret.key),
         );
       } catch (error) {
         retryPending = true;
-        this.deps.logger?.warn?.('ghost oauth client migration recovery read failed', {
-          ghostId,
+        this.deps.logger?.warn?.('ghost oauth client migration recovery read failed', { ghostId: instanceKey,
           secretKey: secret.key,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -657,6 +703,7 @@ export class GhostOauthAccountManager {
       const manifest = parseManifest(beforeRaw);
       let changed = 0;
       for (const account of manifest.accounts) {
+        if (account.reused) continue;
         if (
           account.status !== 'expired' ||
           account.expiredReason !== 'oauth_client_changed' ||
@@ -672,29 +719,31 @@ export class GhostOauthAccountManager {
         changed += 1;
       }
       if (changed === 0) continue;
-      if (!this.deps.vault.store(ghostId, accountsKey(secret.key), JSON.stringify(manifest))) {
+      if (!this.deps.vault.store(instanceKey, accountsKey(secret.key), JSON.stringify(manifest))) {
         retryPending = true;
-        this.deps.logger?.warn?.('ghost oauth client migration recovery write failed', {
-          ghostId,
+        this.deps.logger?.warn?.('ghost oauth client migration recovery write failed', { ghostId: instanceKey,
           secretKey: secret.key,
         });
         continue;
       }
       restoredCount += changed;
-      this.clearCachedTokens(ghostId, secret.key);
-      this.notifyStatusChanged(ghostId, secret.key, 'connected');
+      this.clearCachedTokens(instanceKey, secret.key);
+      this.notifyStatusChanged(instanceKey, secret.key, 'connected');
     }
     return { restored: restoredCount, retryPending };
   }
 
   /** Compatibility wrapper for callers that only need the restored count. */
-  reconcileAccountsForInstalledManifest(currentManifest: GhostManifest): number {
-    return this.reconcileAccountsForInstalledManifestWithResult(currentManifest).restored;
+  reconcileAccountsForInstalledManifest(
+    currentManifest: GhostManifest,
+    vaultId: string,
+  ): number {
+    return this.reconcileAccountsForInstalledManifestWithResult(currentManifest, vaultId).restored;
   }
 
   /** 返回仍未完成重新授权的 clientId 迁移账号数；普通撤销授权不计入。 */
-  clientMigrationExpiredAccountCount(ghostId: string, secretKey: string): number {
-    return parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey))).accounts.filter(
+  clientMigrationExpiredAccountCount(instanceKey: string, secretKey: string): number {
+    return parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.filter(
       (account) => account.status === 'expired' && account.expiredReason === 'oauth_client_changed',
     ).length;
   }
@@ -706,8 +755,7 @@ export class GhostOauthAccountManager {
    * id/secret 只会换来 invalid_client。清除自填即回落内置(配置设计原则
    * 的"恢复默认 = 清除 override")。
    */
-  private readClientConfig(
-    ghostId: string,
+  private readClientConfig(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     clientIdOverride?: string,
@@ -718,7 +766,7 @@ export class GhostOauthAccountManager {
     // 复验的备用 clientId,供同一意识按 region 选择不同 OAuth App。
     const customId = decl.tokenBroker
       ? null
-      : this.deps.vault.read(ghostId, clientIdKey(secretKey));
+      : this.deps.vault.read(instanceKey, clientIdKey(secretKey));
     let clientId: string | null;
     let clientSecret: string | null | undefined;
     if (clientIdOverride !== undefined) {
@@ -726,12 +774,12 @@ export class GhostOauthAccountManager {
       clientSecret = decl.clientSecret;
     } else if (customId) {
       clientId = customId;
-      clientSecret = this.deps.vault.read(ghostId, clientSecretKey(secretKey));
+      clientSecret = this.deps.vault.read(instanceKey, clientSecretKey(secretKey));
     } else {
       clientId = decl.clientId ?? null;
       clientSecret = decl.clientSecret;
     }
-    if (!clientId) return null;
+    if (!clientId && !tokenBrokerIssuesClientId(decl.tokenBroker)) return null;
     // brokerBounce → 双地址模型:公网弹跳地址由接线处解析器现拼(broker 基
     // 地址来自端点清单;当前 region 提供该服务时应为非空)。null 仅剩一种
     // 来源:宿主未接线
@@ -747,10 +795,13 @@ export class GhostOauthAccountManager {
       ...(decl.scopeDelimiter !== undefined ? { scopeDelimiter: decl.scopeDelimiter } : {}),
       pkce: decl.pkce,
       extraAuthorizeParams: decl.extraAuthorizeParams,
-      clientId,
+      ...(clientId ? { clientId } : {}),
       ...(clientSecret ? { clientSecret } : {}),
       ...(decl.redirectPort !== undefined ? { redirectPort: decl.redirectPort } : {}),
       ...(decl.tokenBroker !== undefined ? { tokenBroker: decl.tokenBroker } : {}),
+      ...(decl.deviceAuthorizationUrl !== undefined
+        ? { deviceAuthorizationUrl: decl.deviceAuthorizationUrl }
+        : {}),
       ...(publicRedirectUri !== null ? { publicRedirectUri } : {}),
       ...(decl.brokerBounce !== undefined ? { callbackPath: decl.brokerBounce.callbackPath } : {}),
     };
@@ -758,16 +809,125 @@ export class GhostOauthAccountManager {
 
   /* ------------------------------ 账号清单 ------------------------------ */
 
-  listAccounts(ghostId: string, secretKey: string, decl?: GhostOauthDecl): GhostOauthAccountView[] {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
-    return manifest.accounts.map((a) =>
-      toView(a, manifest.defaultAccountId, this.readAvatar(ghostId, secretKey, a.id), decl?.scopes),
-    );
+  listAccounts(instanceKey: string, secretKey: string, decl?: GhostOauthDecl): GhostOauthAccountView[] {
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+    return manifest.accounts.map(a => {
+      if (!a.reused) return toView(a, manifest.defaultAccountId, this.readAvatar(instanceKey, secretKey, a.id), decl?.scopes);
+      const currentDecl = decl ?? this.connectionSecret(instanceKey, secretKey)?.secret.oauth;
+      const source = currentDecl ? this.resolveReusableAccount(instanceKey, secretKey, currentDecl, a.reused) : null;
+      return { ...toView(a, manifest.defaultAccountId, source ? this.readAvatar(a.reused.instanceKey, a.reused.secretKey, a.reused.accountId) : null, decl?.scopes),
+        status: source ? 'connected' as const : 'expired' as const };
+    });
+  }
+
+  private connectionSecret(instanceKey: string, secretKey: string) {
+    const source = this.deps.connectionSource?.(instanceKey);
+    const secret = source?.manifest.network?.secrets?.find(item => item.key === secretKey && item.source === 'oauth' && item.oauth);
+    return source && secret?.oauth ? { source, secret: { ...secret, oauth: secret.oauth } } : null;
+  }
+
+  private reuseTargetCurrent(instanceKey: string, secretKey: string, decl: GhostOauthDecl, target: unknown): boolean {
+    return this.deps.captureConnectTarget
+      ? target !== null && target !== undefined && this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl, target) === true
+      : this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) !== false;
+  }
+
+  private resolveReusableAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference) {
+    if (instanceKey === ref.instanceKey && secretKey === ref.secretKey) return null;
+    const target = this.connectionSecret(instanceKey, secretKey);
+    const source = this.connectionSecret(ref.instanceKey, ref.secretKey);
+    if (!target || !source || !isDeepStrictEqual(target.secret.oauth, decl) ||
+        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl ||
+        target.secret.inject.header.toLowerCase() !== source.secret.inject.header.toLowerCase() || target.secret.inject.format !== source.secret.inject.format) return null;
+    if ((decl.tokenBroker && !this.isTokenBrokerAuthorized(instanceKey)) ||
+        (source.secret.oauth.tokenBroker && !this.isTokenBrokerAuthorized(ref.instanceKey))) return null;
+    const targetHosts = target.secret.inject.hosts ?? target.source.manifest.network!.hosts.filter(host => !host.includes('://'));
+    const sourceHosts = source.secret.inject.hosts ?? source.source.manifest.network!.hosts.filter(host => !host.includes('://'));
+    if (!targetHosts.length || !targetHosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
+    const row = parseManifest(this.deps.vault.read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
+    if (!row || row.reused || row.status !== 'connected') return null;
+    const scopes = row.authScopes ?? source.secret.oauth.scopes ?? [];
+    if ((decl.scopes ?? []).some(scope => !scopes.includes(scope)) || accountMissingScopes(decl.scopes ?? [], row).length) return null;
+    if (!this.readClientConfig(ref.instanceKey, ref.secretKey, source.secret.oauth)) return null;
+    return { ...source, row, scopes, targetHosts };
+  }
+
+  /** Trusted Cindy UI only. This catalogue is never exposed to plugin pages. */
+  listReusableAccounts(instanceKey: string, secretKey: string, decl: GhostOauthDecl): GhostReusableOauthAccount[] {
+    const accounts: GhostReusableOauthAccount[] = [];
+    for (const source of this.deps.connectionSources?.() ?? []) {
+      for (const secret of source.manifest.network?.secrets ?? []) {
+        if (secret.source !== 'oauth' || !secret.oauth) continue;
+        for (const row of parseManifest(this.deps.vault.read(source.instanceKey, accountsKey(secret.key))).accounts) {
+          const ref = { instanceKey: source.instanceKey, secretKey: secret.key, accountId: row.id };
+          const resolved = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
+          if (resolved) accounts.push({ ...ref, pluginName: source.name, label: row.displayLabel ?? row.label, scopes: [...resolved.scopes] });
+        }
+      }
+    }
+    return accounts;
+  }
+
+  /** Reuse the ordinary OAuth account store: only a reference is persisted. */
+  async reuseAccount(instanceKey: string, secretKey: string, decl: GhostOauthDecl, ref: GhostOauthAccountReference): Promise<GhostOauthConnectResult> {
+    const source = this.resolveReusableAccount(instanceKey, secretKey, decl, ref);
+    if (!source) return { ok: false, error: 'INVALID_CONFIG' };
+    const target = this.captureConnectTarget(instanceKey);
+    const sourceTarget = this.captureConnectTarget(ref.instanceKey);
+    const generation = this.ghostGeneration(instanceKey);
+    const sourceGeneration = this.ghostGeneration(ref.instanceKey);
+    const current = () => this.ghostGeneration(instanceKey) === generation && this.ghostGeneration(ref.instanceKey) === sourceGeneration &&
+      this.reuseTargetCurrent(instanceKey, secretKey, decl, target) &&
+      this.reuseTargetCurrent(ref.instanceKey, ref.secretKey, source.secret.oauth, sourceTarget) &&
+      this.resolveReusableAccount(instanceKey, secretKey, decl, ref) !== null;
+    return this.withMutationLock(instanceKey, () => {
+      if (!current()) return { ok: false as const, error: 'INVALID_CONFIG' as const };
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+      const existing = manifest.accounts.find(row => isDeepStrictEqual(row.reused, ref));
+      if (!existing && manifest.accounts.length >= GHOST_OAUTH_MAX_ACCOUNTS) return { ok: false as const, error: 'ACCOUNT_LIMIT' as const };
+      const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
+        status: 'connected', createdAt: Date.now(), authScopes: [...source.scopes], authFace: 'subset', reused: { ...ref } };
+      const next = { ...manifest, accounts: existing ? manifest.accounts : [...manifest.accounts, row], defaultAccountId: row.id };
+      if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(next))) return { ok: false as const, error: 'VAULT_WRITE_FAILED' as const };
+      this.notifyConnected(instanceKey, secretKey, row.displayLabel ?? row.label);
+      return { ok: true as const, account: toView(row, row.id, this.readAvatar(ref.instanceKey, ref.secretKey, ref.accountId), decl.scopes) };
+    });
+  }
+
+  /** Follow the existing source archive (including inverse recovery), or remove
+   * incoming reuse rows after uninstall. Ordinary accounts are untouched. */
+  async relocateSourceReferences(
+    from: string,
+    to: string | null,
+    targets: readonly { instanceKey: string; keys: readonly string[] }[],
+  ): Promise<void> {
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    const readForUninstall = to === null ? this.deps.vault.readForUninstall : undefined;
+    for (const target of targets) {
+      for (const key of target.keys) {
+        if (!key.endsWith(accountsKey(''))) continue;
+        try {
+          if (!parseManifest(read(target.instanceKey, key)).accounts.some(row => row.reused?.instanceKey === from)) continue;
+        } catch (error) {
+          if (!readForUninstall) throw error;
+          // Retry under the consumer lock before retiring an unreadable record.
+        }
+        await this.withMutationLock(target.instanceKey, () => {
+          const manifest = parseManifest((readForUninstall ?? read)(target.instanceKey, key));
+          if (!manifest.accounts.some(row => row.reused?.instanceKey === from)) return;
+          const accounts = manifest.accounts.flatMap(row => row.reused?.instanceKey !== from ? [row]
+            : to === null ? [] : [{ ...row, reused: { ...row.reused, instanceKey: to } }]);
+          const next = { ...manifest, accounts,
+            defaultAccountId: accounts.some(row => row.id === manifest.defaultAccountId) ? manifest.defaultAccountId : accounts[0]?.id ?? null };
+          if (!this.deps.vault.store(target.instanceKey, key, JSON.stringify(next))) throw new Error('VAULT_WRITE_FAILED');
+        });
+      }
+    }
   }
 
   /** 默认账号相对当前声明缺失的 scope；空数组 = 无需重连或判不准。 */
-  defaultMissingScopes(ghostId: string, secretKey: string, decl: GhostOauthDecl): string[] {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+  defaultMissingScopes(instanceKey: string, secretKey: string, decl: GhostOauthDecl): string[] {
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const row = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
     return row ? accountMissingScopes(decl.scopes ?? [], row) : [];
   }
@@ -778,13 +938,12 @@ export class GhostOauthAccountManager {
    * 'unchanged' = 证据已在库未重写(调用方据此跳过广播);false = 无默认账号
    * 或写失败。
    */
-  reportInsufficientScopes(
-    ghostId: string,
+  reportInsufficientScopes(instanceKey: string,
     secretKey: string,
     scopes: readonly string[],
     declScopes: readonly string[],
   ): 'stored' | 'unchanged' | false {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const row = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
     if (!row) return false;
     const declared = new Set(declScopes);
@@ -795,36 +954,36 @@ export class GhostOauthAccountManager {
       return 'unchanged';
     }
     row.insufficientScopes = merged;
-    return this.deps.vault.store(ghostId, accountsKey(secretKey), JSON.stringify(manifest))
+    return this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(manifest))
       ? 'stored'
       : false;
   }
 
   /** 头像 data URL 读取(形状校验兜底:库里的坏值当无头像,不喂给 <img>)。 */
-  private readAvatar(ghostId: string, secretKey: string, accountId: string): string | null {
-    const raw = this.deps.vault.read(ghostId, avatarKey(secretKey, accountId));
+  private readAvatar(instanceKey: string, secretKey: string, accountId: string): string | null {
+    const raw = this.deps.vault.read(instanceKey, avatarKey(secretKey, accountId));
     return typeof raw === 'string' && raw.startsWith('data:image/') ? raw : null;
   }
 
-  setDefaultAccount(ghostId: string, secretKey: string, accountId: string): boolean {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+  setDefaultAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     if (!manifest.accounts.some((a) => a.id === accountId)) return false;
     return this.deps.vault.store(
-      ghostId,
+      instanceKey,
       accountsKey(secretKey),
       JSON.stringify({ ...manifest, defaultAccountId: accountId }),
     );
   }
 
   /** 断开账号:清 refresh token、清头像、清缓存、从清单摘除(幂等)。 */
-  disconnectAccount(ghostId: string, secretKey: string, accountId: string): void {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+  disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
-    this.deps.vault.remove(ghostId, refreshTokenKey(secretKey, accountId));
-    this.deps.vault.remove(ghostId, avatarKey(secretKey, accountId));
-    this.tokenCache.delete(this.cacheKey(ghostId, secretKey, accountId));
-    this.deps.vault.store(
-      ghostId,
+    this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
+    this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
+    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    return this.deps.vault.store(
+      instanceKey,
       accountsKey(secretKey),
       JSON.stringify({
         defaultAccountId:
@@ -845,12 +1004,30 @@ export class GhostOauthAccountManager {
    * 多行)。标签为 null(未声明 identity / 拉取失败)时无从判定,保持追加。
    * client 凭证未填直接拒;授权流程失败原样透传结构化错误(设置页据此提示)。
    */
-  private isTokenBrokerAuthorized(ghostId: string): boolean {
-    return this.deps.isTokenBrokerAuthorized?.(ghostId) ?? isBrokerEligibleGhostId(ghostId);
+  private isTokenBrokerAuthorized(instanceKey: string): boolean {
+    return this.deps.isTokenBrokerAuthorized?.(instanceKey) === true;
   }
 
-  async connectAccount(
-    ghostId: string,
+  captureConnectTarget(instanceKey: string): unknown {
+    return this.deps.captureConnectTarget?.(instanceKey);
+  }
+
+  invalidateGhost(instanceKey: string): void {
+    this.ghostGenerations.set(instanceKey, this.ghostGeneration(instanceKey) + 1);
+    const prefix = instanceKey + ' ';
+    for (const key of this.tokenCache.keys()) {
+      if (key.startsWith(prefix)) this.tokenCache.delete(key);
+    }
+    for (const key of this.refreshInflight.keys()) {
+      if (key.startsWith(prefix)) this.refreshInflight.delete(key);
+    }
+  }
+
+  private ghostGeneration(instanceKey: string): number {
+    return this.ghostGenerations.get(instanceKey) ?? 0;
+  }
+
+  async connectAccount(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     opts?: {
@@ -871,9 +1048,33 @@ export class GhostOauthAccountManager {
        * GhostOauthClientConfig.corsDeliveryHosts。
        */
       deliveryHosts?: readonly string[];
+      /** Main-only handoff for reopening the current authorization page. */
+      onAuthorizationUrl?: (url: string) => void;
+      remote?: import('../plugin-oauth/context.js').RemoteOauthContext;
+      /** Main-only caller boundary, checked inside the credential mutation lock. */
+      assertCurrent?: () => void;
+      beforeCommit?: () => Promise<void>;
+      expectedConnectTarget?: unknown;
     },
   ): Promise<GhostOauthConnectResult> {
-    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(ghostId)) {
+    const generation = this.ghostGeneration(instanceKey);
+    const targetProvided = Object.prototype.hasOwnProperty.call(opts ?? {}, 'expectedConnectTarget');
+    const expectedConnectTarget = targetProvided
+      ? opts?.expectedConnectTarget
+      : this.captureConnectTarget(instanceKey);
+    const targetCaptured = targetProvided || this.deps.captureConnectTarget !== undefined;
+    const isConnectTargetCurrent = (): boolean => this.ghostGeneration(instanceKey) === generation &&
+      (targetCaptured
+        ? expectedConnectTarget !== null && expectedConnectTarget !== undefined &&
+          this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl, expectedConnectTarget) === true
+        : this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) !== false);
+    const targetChanged: GhostOauthConnectResult = {
+      ok: false,
+      error: 'INVALID_CONFIG',
+      detail: '插件或授权声明已变更',
+    };
+    if (targetCaptured && !isConnectTargetCurrent()) return targetChanged;
+    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey)) {
       return {
         ok: false,
         error: 'BROKER_FORBIDDEN',
@@ -890,7 +1091,7 @@ export class GhostOauthAccountManager {
         };
       }
     }
-    const config = this.readClientConfig(ghostId, secretKey, decl, opts?.clientId);
+    const config = this.readClientConfig(instanceKey, secretKey, decl, opts?.clientId);
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
     if (opts?.deliveryHosts?.length) config.corsDeliveryHosts = opts.deliveryHosts;
     if (decl.brokerBounce && !config.publicRedirectUri) {
@@ -918,25 +1119,20 @@ export class GhostOauthAccountManager {
 
     const flow = await startGhostOauthFlow({
       config,
-      openExternal: this.deps.openExternal,
+      remote: opts?.remote,
+      openExternal: (url) => { opts?.onAuthorizationUrl?.(url); return this.deps.openExternal(url); },
+      ...(this.deps.presentDeviceUserCode ? { presentDeviceUserCode: this.deps.presentDeviceUserCode } : {}),
       fetchImpl: this.deps.fetchImpl,
       broker: this.deps.broker,
       brandName: this.deps.brandName,
       logger: this.deps.logger,
-      // 端口回收器只对第一方官方意识放行:
-      // 回收 = 强杀占用进程,而"杀谁"由 redirectPort 决定——第三方 manifest
-      // 可声明任意端口(如 5432),放开等于让任意意识借「连接账号」之手
-      // 强杀用户本地服务(Postgres 等),故第三方一律回落"占用即报错"。
-      reclaimPort: isFirstPartyHostPrivilegeGhostId(ghostId) ? this.deps.reclaimPort : undefined,
+      // Every plugin uses the same host confirmation, bound to this connection target.
+      reclaimPort: this.deps.reclaimPort ? port => isConnectTargetCurrent()
+        ? this.deps.reclaimPort!(port, instanceKey, isConnectTargetCurrent) : Promise.resolve(false) : undefined,
     });
     if (!flow.ok) return { ok: false, error: flow.error, detail: flow.detail };
-    if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) {
-      return {
-        ok: false,
-        error: 'INVALID_CONFIG',
-        detail: '插件或授权声明已变更',
-      };
-    }
+    opts?.remote?.assertCurrent();
+    if (!isConnectTargetCurrent()) return targetChanged;
 
     // 身份标签:声明了 identity 才拉,失败降级 null(不阻断授权)。label 是
     // 同身份合并的判定键;display 是展示名(declaration 有 displayTemplate 才有);
@@ -957,44 +1153,40 @@ export class GhostOauthAccountManager {
       });
       label = identity.label;
       display = identity.display;
-      // 头像下载只对第一方官方意识放行:
-      // 头像地址是身份端点响应里的任意 https,不受 hosts 白名单约束——放开
-      // 等于给第三方意识一个"主机代发 GET + 小图字节回沙箱"的 SSRF 读原语。
+      // 头像地址是身份端点响应里的任意 https,不受 hosts 白名单约束,只走受防护
+      // 通道(拦截内网/回环、逐跳复核、限时限量),不能用普通 fetchImpl 代发。
       // 下载本身不带任何凭证(CDN 域名不在注入白名单);失败降级无头像。
-      if (identity.avatarUrl !== null && isFirstPartyHostPrivilegeGhostId(ghostId)) {
+      if (identity.avatarUrl !== null && this.deps.fetchAvatarHop) {
         avatar = await fetchGhostOauthAvatar({
           url: identity.avatarUrl,
-          fetchImpl: this.deps.fetchImpl,
+          fetchHop: this.deps.fetchAvatarHop,
         });
       }
     }
 
-    return this.withMutationLock(ghostId, async () => {
+    return this.withMutationLock(instanceKey, async () => {
+      await opts?.beforeCommit?.();
+      opts?.assertCurrent?.();
+      opts?.remote?.assertCurrent();
       // Identity/avatar fetches are asynchronous as well. Recheck inside the
       // same strict mutation lock as the first vault read/write so a package
       // update cannot replace the declaration between validation and commit.
-      if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) {
-        return {
-          ok: false,
-          error: 'INVALID_CONFIG',
-          detail: '插件或授权声明已变更',
-        };
-      }
+      if (!isConnectTargetCurrent()) return targetChanged;
 
       // 清单在授权**之后**才读:授权流可长达数分钟,期间清单可能被并发写
       // (断开其它账号 / 刷新 invalidGrant 标过期),以新鲜清单为准收窄
       // 陈旧写回窗口。
-      const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
 
       // 同身份合并:复用既有账号 id(默认位 / 意识侧记住的 account id 全部
       // 保持有效),只换令牌与状态。
       const existing =
-        label !== null ? manifest.accounts.find((a) => a.label === label) : undefined;
+        label !== null ? manifest.accounts.find((a) => !a.reused && a.label === label) : undefined;
       if (existing) {
         if (flow.bundle.refreshToken !== null) {
           if (
             !this.deps.vault.store(
-              ghostId,
+              instanceKey,
               refreshTokenKey(secretKey, existing.id),
               flow.bundle.refreshToken,
             )
@@ -1004,7 +1196,7 @@ export class GhostOauthAccountManager {
         } else if (existing.expiredReason === 'oauth_client_changed') {
           // 新 client 的授权响应没有 refresh token 时，不能继续保留旧 client
           // 签发的 token；当前 access token 过期后按无 refresh token 正常引导重连。
-          this.deps.vault.remove(ghostId, refreshTokenKey(secretKey, existing.id));
+          this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, existing.id));
         }
         // 重连顺带刷新展示名:老账号(displayTemplate 上线前连的)或用户改过
         // 显示名/workspace 名的,这里追上最新值。
@@ -1043,30 +1235,30 @@ export class GhostOauthAccountManager {
         }
         if (
           manifestDirty &&
-          !this.deps.vault.store(ghostId, accountsKey(secretKey), JSON.stringify(manifest))
+          !this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(manifest))
         ) {
           return { ok: false, error: 'VAULT_WRITE_FAILED' };
         }
         // 重连顺带刷新头像(用户可能换过头像;写失败不影响连接结果)。
         if (avatar !== null) {
-          this.deps.vault.store(ghostId, avatarKey(secretKey, existing.id), avatar);
+          this.deps.vault.store(instanceKey, avatarKey(secretKey, existing.id), avatar);
         }
-        this.tokenCache.set(this.cacheKey(ghostId, secretKey, existing.id), {
+        this.tokenCache.set(this.cacheKey(instanceKey, secretKey, existing.id), {
           accessToken: flow.bundle.accessToken,
           expiresAt: flow.bundle.expiresAt,
         });
-        this.deps.logger?.info('ghost oauth 账号已重连(同身份合并)', {
-          ghostId,
+        this.deps.logger?.info('ghost oauth 账号已重连(同身份合并)', { ghostId: instanceKey,
           secretKey,
           accountId: existing.id,
         });
-        this.notifyConnected(ghostId, secretKey, existing.displayLabel ?? existing.label);
+        opts?.remote?.finish(true);
+        this.notifyConnected(instanceKey, secretKey, existing.displayLabel ?? existing.label);
         return {
           ok: true,
           account: toView(
             existing,
             manifest.defaultAccountId,
-            avatar ?? this.readAvatar(ghostId, secretKey, existing.id),
+            avatar ?? this.readAvatar(instanceKey, secretKey, existing.id),
             decl.scopes,
           ),
         };
@@ -1094,7 +1286,7 @@ export class GhostOauthAccountManager {
       if (flow.bundle.refreshToken !== null) {
         if (
           !this.deps.vault.store(
-            ghostId,
+            instanceKey,
             refreshTokenKey(secretKey, account.id),
             flow.bundle.refreshToken,
           )
@@ -1106,25 +1298,25 @@ export class GhostOauthAccountManager {
         defaultAccountId: manifest.defaultAccountId ?? account.id,
         accounts: [...manifest.accounts, account],
       };
-      if (!this.deps.vault.store(ghostId, accountsKey(secretKey), JSON.stringify(nextManifest))) {
-        this.deps.vault.remove(ghostId, refreshTokenKey(secretKey, account.id));
+      if (!this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(nextManifest))) {
+        this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, account.id));
         return { ok: false, error: 'VAULT_WRITE_FAILED' };
       }
       // 头像最后落(清单已是事实源;写失败只是没头像,不回滚账号)。
       if (avatar !== null) {
-        this.deps.vault.store(ghostId, avatarKey(secretKey, account.id), avatar);
+        this.deps.vault.store(instanceKey, avatarKey(secretKey, account.id), avatar);
       }
 
-      this.tokenCache.set(this.cacheKey(ghostId, secretKey, account.id), {
+      this.tokenCache.set(this.cacheKey(instanceKey, secretKey, account.id), {
         accessToken: flow.bundle.accessToken,
         expiresAt: flow.bundle.expiresAt,
       });
-      this.deps.logger?.info('ghost oauth 账号已连接', {
-        ghostId,
+      this.deps.logger?.info('ghost oauth 账号已连接', { ghostId: instanceKey,
         secretKey,
         accountId: account.id,
       });
-      this.notifyConnected(ghostId, secretKey, account.displayLabel ?? account.label);
+      opts?.remote?.finish(true);
+      this.notifyConnected(instanceKey, secretKey, account.displayLabel ?? account.label);
       return {
         ok: true,
         account: toView(account, nextManifest.defaultAccountId, avatar, decl.scopes),
@@ -1132,17 +1324,16 @@ export class GhostOauthAccountManager {
     });
   }
 
-  private withMutationLock<T>(ghostId: string, task: () => Promise<T> | T): Promise<T> {
-    return this.deps.withMutationLock?.(ghostId, task) ?? Promise.resolve(task());
+  private withMutationLock<T>(instanceKey: string, task: () => Promise<T> | T): Promise<T> {
+    return this.deps.withMutationLock?.(instanceKey, task) ?? Promise.resolve(task());
   }
 
   /** 授权成功通知(自兜异常:提示挂了不影响连接结果)。 */
-  private notifyConnected(ghostId: string, secretKey: string, label: string | null): void {
+  private notifyConnected(instanceKey: string, secretKey: string, label: string | null): void {
     try {
-      this.deps.onAccountConnected?.({ ghostId, secretKey, label });
+      this.deps.onAccountConnected?.({ ghostId: instanceKey, secretKey, label });
     } catch (err) {
-      this.deps.logger?.warn?.('ghost oauth onAccountConnected 通知失败(不影响连接结果)', {
-        ghostId,
+      this.deps.logger?.warn?.('ghost oauth onAccountConnected 通知失败(不影响连接结果)', { ghostId: instanceKey,
         secretKey,
         err: String(err),
       });
@@ -1156,65 +1347,102 @@ export class GhostOauthAccountManager {
    * 缓存未过期直接回;否则单飞刷新。invalid_grant 标账号 expired 并回
    * AUTH_EXPIRED(networkSlot 折叠给意识的错误里不含任何令牌字节)。
    */
-  async getFreshAccessToken(
-    ghostId: string,
+  async getFreshAccessToken(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     accountId?: string,
   ): Promise<GhostOauthAccessTokenResult> {
-    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(ghostId)) {
+    if (decl.tokenBroker !== undefined && !this.isTokenBrokerAuthorized(instanceKey)) {
       return { ok: false, error: 'BROKER_FORBIDDEN' };
     }
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const resolvedId = accountId ?? manifest.defaultAccountId;
     if (!resolvedId) return { ok: false, error: 'NO_ACCOUNT' };
     const row = manifest.accounts.find((a) => a.id === resolvedId);
     if (!row) return { ok: false, error: 'NO_ACCOUNT' };
+    if (row.reused) {
+      const source = this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused);
+      if (!source) return { ok: false, error: 'AUTH_EXPIRED' };
+      const target = this.captureConnectTarget(instanceKey);
+      const sourceTarget = this.captureConnectTarget(row.reused.instanceKey);
+      const generation = this.ghostGeneration(instanceKey);
+      const sourceGeneration = this.ghostGeneration(row.reused.instanceKey);
+      if (!this.reuseTargetCurrent(instanceKey, secretKey, decl, target) ||
+          !this.reuseTargetCurrent(row.reused.instanceKey, row.reused.secretKey, source.secret.oauth, sourceTarget)) return { ok: false, error: 'AUTH_EXPIRED' };
+      const result = await this.getFreshAccessToken(row.reused.instanceKey, row.reused.secretKey, source.secret.oauth, row.reused.accountId);
+      const ref = row.reused;
+      const assertCurrent = () => {
+        const currentRow = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.find(account => account.id === resolvedId);
+        if (this.ghostGeneration(instanceKey) !== generation || this.ghostGeneration(ref.instanceKey) !== sourceGeneration ||
+            !this.reuseTargetCurrent(instanceKey, secretKey, decl, target) ||
+            !this.reuseTargetCurrent(ref.instanceKey, ref.secretKey, source.secret.oauth, sourceTarget) ||
+            !isDeepStrictEqual(currentRow?.reused, ref) || !this.resolveReusableAccount(instanceKey, secretKey, decl, ref)) throw new Error('OAUTH_REFERENCE_CHANGED');
+      };
+      try { assertCurrent(); } catch { return { ok: false, error: 'AUTH_EXPIRED' }; }
+      return result.ok ? { ...result, accountId: resolvedId, reused: true, assertCurrent } : result;
+    }
     // 旧 refresh token 与新的内置 clientId 不成对；必须重新走浏览器授权，
     // 不能先拿新 client 尝试刷新再把仍需保留的旧 token 当 invalid_grant 删除。
     if (row.status === 'expired' && row.expiredReason === 'oauth_client_changed') {
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
 
-    const key = this.cacheKey(ghostId, secretKey, resolvedId);
+    const key = this.cacheKey(instanceKey, secretKey, resolvedId);
+    const generation = this.ghostGeneration(instanceKey);
+    const assertCurrent = () => {
+      const current = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.find(account => account.id === resolvedId);
+      if (this.ghostGeneration(instanceKey) !== generation || current?.status !== 'connected' || current.reused) {
+        throw new Error('OAUTH_ACCOUNT_CHANGED');
+      }
+    };
     const cached = this.tokenCache.get(key);
     if (cached && (cached.expiresAt === null || cached.expiresAt > Date.now())) {
-      return { ok: true, accessToken: cached.accessToken, accountId: resolvedId };
+      return { ok: true, accessToken: cached.accessToken, accountId: resolvedId, assertCurrent };
     }
 
-    const inflight = this.refreshInflight.get(key);
-    if (inflight) return inflight;
-
-    const task = this.refreshAccount(ghostId, secretKey, decl, resolvedId, key).finally(() => {
-      this.refreshInflight.delete(key);
-    });
-    this.refreshInflight.set(key, task);
-    return task;
+    let task = this.refreshInflight.get(key);
+    if (!task) {
+      task = this.refreshAccount(instanceKey, secretKey, decl, resolvedId, key, generation)
+        .finally(() => {
+          if (this.refreshInflight.get(key) === task) this.refreshInflight.delete(key);
+        });
+      this.refreshInflight.set(key, task);
+    }
+    const result = await task;
+    return result.ok ? { ...result, assertCurrent } : result;
   }
 
-  /**
-   * 401 作废通道(networkSlot 上游 401 时调用):丢缓存,下一单强制刷新。
-   * 与 exchange 引擎的"作废重换整链重试一次"同一套路。
-   */
-  invalidateAccessToken(ghostId: string, secretKey: string, accountId: string): void {
-    this.tokenCache.delete(this.cacheKey(ghostId, secretKey, accountId));
+  /** Only an explicitly bound, directly owned account may enter Node plaintext. */
+  async getNodeAccessToken(instanceKey: string, secretKey: string, decl: GhostOauthDecl, accountId?: string): Promise<
+    GhostOauthAccessTokenResult | { ok: false; error: 'HOST_INJECTION_REQUIRED' }
+  > {
+    const result = await this.getFreshAccessToken(instanceKey, secretKey, decl, accountId);
+    return result.ok && result.reused ? { ok: false, error: 'HOST_INJECTION_REQUIRED' } : result;
   }
 
-  private async refreshAccount(
-    ghostId: string,
+  /** 401 invalidates the original source's cache so the next request refreshes once. */
+  invalidateAccessToken(instanceKey: string, secretKey: string, accountId: string): void {
+    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    const ref = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.find(row => row.id === accountId)?.reused;
+    if (ref) this.tokenCache.delete(this.cacheKey(ref.instanceKey, ref.secretKey, ref.accountId));
+  }
+
+  private async refreshAccount(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     accountId: string,
     cacheKey: string,
+    generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
-    const config = this.readClientConfig(ghostId, secretKey, decl);
+    const config = this.readClientConfig(instanceKey, secretKey, decl);
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
-    let refreshToken = this.deps.vault.read(ghostId, refreshTokenKey(secretKey, accountId));
+    let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
     if (!refreshToken) {
       // 无 rt 且缓存已失效:只能重新授权。
-      await this.withMutationLock(ghostId, () => {
-        if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) return;
-        this.markExpired(ghostId, secretKey, accountId);
+      await this.withMutationLock(instanceKey, () => {
+        if (this.ghostGeneration(instanceKey) !== generation) return;
+        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
+        this.markExpired(instanceKey, secretKey, accountId);
       });
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
@@ -1223,6 +1451,7 @@ export class GhostOauthAccountManager {
     // 多实例共库纪律),探测到新 RT 就换它重试一轮;第二轮仍 invalid_grant
     // 才判真失效。
     for (let attempt = 0; ; attempt += 1) {
+      if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
       const result = await refreshGhostOauthToken({
         config,
         refreshToken,
@@ -1230,11 +1459,13 @@ export class GhostOauthAccountManager {
         broker: this.deps.broker,
         logger: this.deps.logger,
       });
+      if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
       if (result.ok) {
-        const committed = await this.withMutationLock(ghostId, () => {
-          if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) return false;
+        const committed = await this.withMutationLock(instanceKey, () => {
+          if (this.ghostGeneration(instanceKey) !== generation) return false;
+          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return false;
           const currentRefreshToken = this.deps.vault.read(
-            ghostId,
+            instanceKey,
             refreshTokenKey(secretKey, accountId),
           );
           if (currentRefreshToken !== refreshToken) return false;
@@ -1242,14 +1473,14 @@ export class GhostOauthAccountManager {
           if (result.bundle.refreshToken !== null && result.bundle.refreshToken !== refreshToken) {
             if (
               !this.deps.vault.store(
-                ghostId,
+                instanceKey,
                 refreshTokenKey(secretKey, accountId),
                 result.bundle.refreshToken,
               )
             ) {
               this.deps.logger?.warn(
                 'ghost oauth 轮换后的新 refresh token 落库失败——新令牌仅存内存,重启后需要重新授权',
-                { ghostId, secretKey, accountId },
+                { ghostId: instanceKey, secretKey, accountId },
               );
             }
           }
@@ -1258,18 +1489,19 @@ export class GhostOauthAccountManager {
             expiresAt: result.bundle.expiresAt,
           });
           // 曾标 expired 的账号刷新成功即复活(用户在别处重授权后 rt 又有效的边角)。
-          this.markConnected(ghostId, secretKey, accountId);
+          this.markConnected(instanceKey, secretKey, accountId);
           return true;
         });
-        if (!committed) return { ok: false, error: 'AUTH_EXPIRED' };
+        if (!committed || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
         // 展示名/头像回填(fire-and-forget,不拖累令牌热路径):displayTemplate /
         // avatarPath 上线前连的老账号缺这些,借下一次令牌刷新顺路补上,无需重连。
         void this.backfillIdentityExtras(
-          ghostId,
+          instanceKey,
           secretKey,
           decl,
           accountId,
           result.bundle.accessToken,
+          generation,
         );
         return { ok: true, accessToken: result.bundle.accessToken, accountId };
       }
@@ -1283,15 +1515,16 @@ export class GhostOauthAccountManager {
 
       if (attempt === 0) {
         const rotated = await this.readRotatedRefreshToken(
-          ghostId,
+          instanceKey,
           secretKey,
           accountId,
           refreshToken,
+          generation,
         );
         if (rotated !== null) {
           this.deps.logger?.info(
             'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
-            { ghostId, secretKey, accountId },
+            { ghostId: instanceKey, secretKey, accountId },
           );
           refreshToken = rotated;
           continue;
@@ -1300,14 +1533,15 @@ export class GhostOauthAccountManager {
 
       // 真失效:标 expired 引导重新授权。删除走 compare-and-delete——只删
       // 仍等于自己最后用过的这枚;若期间有并发实例写入了更新的 RT,留给它。
-      await this.withMutationLock(ghostId, () => {
+      await this.withMutationLock(instanceKey, () => {
+        if (this.ghostGeneration(instanceKey) !== generation) return;
         // 插件可能在 provider 请求期间换版。旧声明的 invalid_grant 不得
         // 删除为包事务保留的旧 client token。
-        if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) return;
-        this.markExpired(ghostId, secretKey, accountId);
-        const current = this.deps.vault.read(ghostId, refreshTokenKey(secretKey, accountId));
+        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
+        this.markExpired(instanceKey, secretKey, accountId);
+        const current = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
         if (current === refreshToken) {
-          this.deps.vault.remove(ghostId, refreshTokenKey(secretKey, accountId));
+          this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
         }
         this.tokenCache.delete(cacheKey);
       });
@@ -1320,19 +1554,21 @@ export class GhostOauthAccountManager {
    * (并发赢家的成功响应可能还在落库路上)再读一次。返回已轮换的新 RT,或
    * null(确认未轮换,invalid_grant 是真失效)。
    */
-  private async readRotatedRefreshToken(
-    ghostId: string,
+  private async readRotatedRefreshToken(instanceKey: string,
     secretKey: string,
     accountId: string,
     usedRefreshToken: string,
+    generation: number,
   ): Promise<string | null> {
+    if (this.ghostGeneration(instanceKey) !== generation) return null;
     const key = refreshTokenKey(secretKey, accountId);
-    const immediate = this.deps.vault.read(ghostId, key);
+    const immediate = this.deps.vault.read(instanceKey, key);
     if (immediate !== null && immediate !== usedRefreshToken) return immediate;
     const sleep =
       this.deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     await sleep(GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS);
-    const delayed = this.deps.vault.read(ghostId, key);
+    if (this.ghostGeneration(instanceKey) !== generation) return null;
+    const delayed = this.deps.vault.read(instanceKey, key);
     if (delayed !== null && delayed !== usedRefreshToken) return delayed;
     return null;
   }
@@ -1343,25 +1579,27 @@ export class GhostOauthAccountManager {
    * 拉一次身份端点补上。best-effort——任何失败静默放弃(下次刷新再试),
    * 绝不影响令牌获取结果。
    */
-  private async backfillIdentityExtras(
-    ghostId: string,
+  private async backfillIdentityExtras(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     accountId: string,
     accessToken: string,
+    generation: number,
   ): Promise<void> {
     try {
+      if (this.ghostGeneration(instanceKey) !== generation) return;
       if (decl.identity === undefined) return;
       const template = decl.identity.displayTemplate;
-      const before = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+      const before = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
       const row = before.accounts.find((a) => a.id === accountId);
       if (!row) return;
       const needDisplay = template !== undefined && row.displayLabel === null;
-      // 头像回填同样只对第一方官方意识放行(connectAccount 处的 SSRF 口径)。
+      // 头像回填同样只走受防护通道(connectAccount 处的 SSRF 口径)。
+      const fetchAvatarHop = this.deps.fetchAvatarHop;
       const needAvatar =
         decl.identity.avatarPath !== undefined &&
-        isFirstPartyHostPrivilegeGhostId(ghostId) &&
-        this.readAvatar(ghostId, secretKey, accountId) === null;
+        fetchAvatarHop !== undefined &&
+        this.readAvatar(instanceKey, secretKey, accountId) === null;
       if (!needDisplay && !needAvatar) return;
       const identity = await fetchGhostOauthIdentity({
         url: decl.identity.url,
@@ -1371,34 +1609,37 @@ export class GhostOauthAccountManager {
         accessToken,
         fetchImpl: this.deps.fetchImpl,
       });
+      if (this.ghostGeneration(instanceKey) !== generation) return;
       if (needDisplay && identity.display !== null) {
         // 拉取期间清单可能被并发写(断开/设默认/新连接):用 patchAccount 做
         // 定向字段写入——只改目标行的 displayLabel/label,不覆盖清单其它状态。
-        await this.withMutationLock(ghostId, () => {
-          if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) return;
-          this.patchAccount(ghostId, secretKey, accountId, (fresh) => {
+        await this.withMutationLock(instanceKey, () => {
+          if (this.ghostGeneration(instanceKey) !== generation) return;
+          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
+          this.patchAccount(instanceKey, secretKey, accountId, (fresh) => {
             if (fresh.displayLabel !== null) return false;
             fresh.displayLabel = identity.display;
             if (fresh.label === null && identity.label !== null) fresh.label = identity.label;
             return true;
           });
         });
-        this.deps.logger?.info('ghost oauth 账号展示名已回填', { ghostId, secretKey, accountId });
+        this.deps.logger?.info('ghost oauth 账号展示名已回填', { ghostId: instanceKey, secretKey, accountId });
       }
-      if (needAvatar && identity.avatarUrl !== null) {
+      if (needAvatar && fetchAvatarHop && identity.avatarUrl !== null) {
+        if (this.ghostGeneration(instanceKey) !== generation) return;
         const avatar = await fetchGhostOauthAvatar({
           url: identity.avatarUrl,
-          fetchImpl: this.deps.fetchImpl,
+          fetchHop: fetchAvatarHop,
         });
         // 存前重验账号仍在清单(拉取期间可能被断开;断开后不再写孤儿头像键)。
         if (avatar !== null) {
-          await this.withMutationLock(ghostId, () => {
-            if (this.deps.isConnectTargetCurrent?.(ghostId, secretKey, decl) === false) return;
-            const fresh = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+          await this.withMutationLock(instanceKey, () => {
+            if (this.ghostGeneration(instanceKey) !== generation) return;
+            if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
+            const fresh = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
             if (fresh.accounts.some((a) => a.id === accountId)) {
-              this.deps.vault.store(ghostId, avatarKey(secretKey, accountId), avatar);
-              this.deps.logger?.info('ghost oauth 账号头像已回填', {
-                ghostId,
+              this.deps.vault.store(instanceKey, avatarKey(secretKey, accountId), avatar);
+              this.deps.logger?.info('ghost oauth 账号头像已回填', { ghostId: instanceKey,
                 secretKey,
                 accountId,
               });
@@ -1407,8 +1648,7 @@ export class GhostOauthAccountManager {
         }
       }
     } catch (err) {
-      this.deps.logger?.warn('ghost oauth 展示名/头像回填失败(不影响令牌获取)', {
-        ghostId,
+      this.deps.logger?.warn('ghost oauth 展示名/头像回填失败(不影响令牌获取)', { ghostId: instanceKey,
         secretKey,
         accountId,
         err: String(err),
@@ -1421,35 +1661,34 @@ export class GhostOauthAccountManager {
    * mutator 返回 true 表示有改动需落盘,false/undefined = 无需写回。
    * 读→改→写之间无 yield(同步),单线程 JS 保证无并发插入。
    */
-  private patchAccount(
-    ghostId: string,
+  private patchAccount(instanceKey: string,
     secretKey: string,
     accountId: string,
     mutator: (row: AccountRow) => boolean | undefined,
   ): boolean {
-    const manifest = parseManifest(this.deps.vault.read(ghostId, accountsKey(secretKey)));
+    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const row = manifest.accounts.find((a) => a.id === accountId);
     if (!row || !mutator(row)) return false;
-    return this.deps.vault.store(ghostId, accountsKey(secretKey), JSON.stringify(manifest));
+    return this.deps.vault.store(instanceKey, accountsKey(secretKey), JSON.stringify(manifest));
   }
 
-  private markExpired(ghostId: string, secretKey: string, accountId: string): void {
-    const changed = this.patchAccount(ghostId, secretKey, accountId, (row) => {
+  private markExpired(instanceKey: string, secretKey: string, accountId: string): void {
+    const changed = this.patchAccount(instanceKey, secretKey, accountId, (row) => {
       if (row.status === 'expired') return false;
       row.status = 'expired';
       return true;
     });
-    if (changed) this.notifyStatusChanged(ghostId, secretKey, 'expired');
+    if (changed) this.notifyStatusChanged(instanceKey, secretKey, 'expired');
   }
 
-  private clearCachedTokens(ghostId: string, secretKey: string): void {
+  private clearCachedTokens(instanceKey: string, secretKey: string): void {
     for (const key of this.tokenCache.keys()) {
-      if (key.startsWith(`${ghostId} ${secretKey} `)) this.tokenCache.delete(key);
+      if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
     }
   }
 
-  private markConnected(ghostId: string, secretKey: string, accountId: string): void {
-    const changed = this.patchAccount(ghostId, secretKey, accountId, (row) => {
+  private markConnected(instanceKey: string, secretKey: string, accountId: string): void {
+    const changed = this.patchAccount(instanceKey, secretKey, accountId, (row) => {
       if (row.status === 'connected' && row.expiredReason === undefined) return false;
       row.status = 'connected';
       delete row.expiredReason;
@@ -1457,19 +1696,17 @@ export class GhostOauthAccountManager {
       delete row.expiredForClientId;
       return true;
     });
-    if (changed) this.notifyStatusChanged(ghostId, secretKey, 'connected');
+    if (changed) this.notifyStatusChanged(instanceKey, secretKey, 'connected');
   }
 
-  private notifyStatusChanged(
-    ghostId: string,
+  private notifyStatusChanged(instanceKey: string,
     secretKey: string,
     status: GhostOauthAccountStatus,
   ): void {
     try {
-      this.deps.onAccountStatusChanged?.({ ghostId, secretKey, status });
+      this.deps.onAccountStatusChanged?.({ ghostId: instanceKey, secretKey, status });
     } catch (err) {
-      this.deps.logger?.warn?.('ghost oauth onAccountStatusChanged 通知失败(不影响状态写入)', {
-        ghostId,
+      this.deps.logger?.warn?.('ghost oauth onAccountStatusChanged 通知失败(不影响状态写入)', { ghostId: instanceKey,
         secretKey,
         status,
         err: String(err),
@@ -1477,7 +1714,7 @@ export class GhostOauthAccountManager {
     }
   }
 
-  private cacheKey(ghostId: string, secretKey: string, accountId: string): string {
-    return `${ghostId} ${secretKey} ${accountId}`;
+  private cacheKey(instanceKey: string, secretKey: string, accountId: string): string {
+    return `${instanceKey} ${secretKey} ${accountId}`;
   }
 }

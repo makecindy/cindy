@@ -3,9 +3,11 @@ import { useTranslation } from 'react-i18next';
 import type { AccountDeletionAvailability } from '@cindy/auth-client';
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import type { DesktopAccountDeletionChallenge } from '@/lib/authService';
 import { cn } from '@/lib/utils';
+import { Checkbox } from '@/components/ui/checkbox';
 
 /**
  * Server-gated personal-account deletion entry and OTP confirmation dialog.
@@ -117,22 +119,20 @@ export function AccountDeletionSection() {
 
   return (
     <>
-      <button
+      <Button
+        variant="secondary"
+        size="md"
         type="button"
         onClick={() => {
           resetDraft();
           setOpen(true);
         }}
         aria-label={t('accountDeletion.entryAria')}
-        className={cn(
-          'flex h-8 self-center items-center justify-center rounded-full px-3',
-          'text-12 font-normal text-[var(--text-tertiary)]',
-          'transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-        )}
+        tone="quiet"
+        className="self-center"
       >
         {t('accountDeletion.entryButton')}
-      </button>
+      </Button>
 
       <ConfirmDialog
         open={open}
@@ -183,27 +183,26 @@ export function AccountDeletionSection() {
                 )}
               />
               <label className="flex cursor-pointer items-start gap-2 text-13 leading-5 text-[var(--confirm-desc)]">
-                <input
-                  type="checkbox"
+                <Checkbox
+                  data-settings-search-action="Acknowledges the account deletion consequences inside the deletion dialog"
                   checked={acknowledged}
                   disabled={busy}
                   onChange={(event) => setAcknowledged(event.target.checked)}
-                  className="mt-1 size-3.5 shrink-0 cursor-pointer accent-[hsl(var(--destructive))]"
+                  className="mt-0.5"
                 />
                 <span>{t('accountDeletion.acknowledgement')}</span>
               </label>
-              <button
+              <Button
+                variant="secondary"
+                size="md"
                 type="button"
                 disabled={busy}
                 onClick={() => void requestChallenge()}
-                className={cn(
-                  'self-start rounded-full px-2 py-1 text-12 text-[var(--text-secondary)]',
-                  'transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                  'disabled:cursor-not-allowed disabled:opacity-60',
-                )}
+                tone="quiet"
+                className="self-start"
               >
                 {t('accountDeletion.resendCodeButton')}
-              </button>
+              </Button>
               {errorMessage && (
                 <p role="alert" className="text-12 leading-5 text-[var(--error-fg)]">
                   {errorMessage}

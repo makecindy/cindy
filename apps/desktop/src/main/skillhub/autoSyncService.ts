@@ -5,6 +5,7 @@
  * product-owned whitelist against SkillHub, reusing the existing installer so
  * zip verification, registry writes, and global skill links stay centralized.
  */
+import { fetchOrganizationAutoInstallSkills } from './organizationAutoInstall';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -16,6 +17,7 @@ import * as installService from './installService';
 import { SkillhubMarketService } from './marketService';
 import { listIgnoredAutoSyncSkills, recordAutoSyncCandidateSkills } from './autoSyncPreferences';
 import { registryService } from './registry';
+import { withSkillMutation } from './sharedMutationLease';
 import type { StoredInstall } from './registry/types';
 import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 
@@ -129,7 +131,7 @@ export class SkillhubAutoSyncService {
     if (!userId) return Promise.resolve();
     if (this.completedUserId === userId) return Promise.resolve();
     if (this.inFlight) {
-      if (this.inFlightUserId === userId) return this.inFlight;
+      if (this.inFlightUserId === userId && !this.externalCancelRequested) return this.inFlight;
       return this.inFlight.finally(() => this.runOnceAfterLogin());
     }
 
@@ -137,6 +139,7 @@ export class SkillhubAutoSyncService {
     this.inFlightUserId = userId;
     this.inFlight = this.run()
       .then(() => {
+        this.assertAuthUnchanged();
         this.completedUserId = userId;
       })
       .catch((err) => {
@@ -152,6 +155,7 @@ export class SkillhubAutoSyncService {
   }
 
   cancelInFlight(): void {
+    this.completedUserId = null;
     this.externalCancelRequested = true;
     if (this.activeInstallSlug) {
       this.deps.cancelInstall(this.activeInstallSlug);
@@ -171,6 +175,7 @@ export class SkillhubAutoSyncService {
       });
       return { skills: defaultAutoSyncSkills(), usingFallbackConfig: true };
     });
+    this.assertAuthUnchanged();
     const { skills, usingFallbackConfig } = config;
     if (skills.length === 0) {
       await this.recordCandidateSkills(userId, [], { replace: !usingFallbackConfig });
@@ -481,7 +486,7 @@ export class SkillhubAutoSyncService {
 
   private assertAuthUnchanged(): void {
     const currentUserId = this.deps.getCurrentUserId();
-    if (!currentUserId || currentUserId !== this.inFlightUserId) {
+    if (this.externalCancelRequested || !currentUserId || currentUserId !== this.inFlightUserId) {
       throw new Error('auth user changed during auto sync');
     }
   }
@@ -503,6 +508,23 @@ async function pathExists(p: string): Promise<boolean> {
 }
 
 async function fetchRemoteAutoSyncConfig(): Promise<AutoSyncConfigResult> {
+  const [product, organization] = await Promise.allSettled([
+    fetchProductAutoSyncConfig(), fetchOrganizationAutoInstallSkills(),
+  ]);
+  const productConfig = product.status === 'fulfilled' ? product.value
+    : { skills: defaultAutoSyncSkills(), usingFallbackConfig: true };
+  const skills = new Map(productConfig.skills.map((skill) => [skill.name, skill]));
+  if (organization.status === 'fulfilled') {
+    for (const skill of organization.value) skills.set(skill.name, skill);
+  } else {
+    // Old servers and transient errors must not erase persisted ignore preferences.
+    log.warn('organization skill distribution unavailable');
+  }
+  return { skills: [...skills.values()], usingFallbackConfig:
+    productConfig.usingFallbackConfig || organization.status === 'rejected' };
+}
+
+async function fetchProductAutoSyncConfig(): Promise<AutoSyncConfigResult> {
   const url = process.env.XDT_SKILLHUB_AUTO_SYNC_CONFIG_URL
     ?? `${(await ensureBaseUrl()).replace(/\/+$/, '')}/${SKILLHUB_AUTO_SYNC_CONFIG_PATH}`;
   const response = await fetchJsonWithTimeout(url, CONFIG_FETCH_TIMEOUT_MS);
@@ -785,7 +807,19 @@ function normalizeForCompare(value: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-async function cleanupAutoSyncedGlobalInstall({
+async function cleanupAutoSyncedGlobalInstall(params: CancelledInstallCleanup): Promise<void> {
+  const names = [params.slug, path.basename(params.absolutePath)];
+  if (params.previousInstall) names.push(params.previousInstall.skillName, path.basename(params.previousInstall.installPath));
+  const completed = await withSkillMutation(names, async () => {
+    await cleanupAutoSyncedGlobalInstallUnderLease(params);
+    return true;
+  });
+  // The existing cancellation journal retries this cleanup; a busy lease must
+  // not be reported as success and silently discard that pending work.
+  if (!completed) throw new Error('another client is changing this skill');
+}
+
+async function cleanupAutoSyncedGlobalInstallUnderLease({
   slug,
   absolutePath,
   previousInstall,

@@ -1,21 +1,46 @@
+import { matchPath } from 'react-router-dom';
+
+/** Read HashRouter's current URL at navigation time, even if the initiating view unmounted. */
+export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
+  const pathname = window.location.hash.slice(1).split(/[?#]/, 1)[0];
+  return [
+    '/cc-agent/:sessionId',
+    '/cc-agent/files/:sessionId',
+    '/cc-agent/orca/:sessionId',
+    '/bots/:botId/session/:sessionId',
+    '/bots/:botId/history/:sessionId',
+  ].some((path) => matchPath(path, pathname)?.params.sessionId === sessionId);
+}
+
+const SESSION_ROW = '[data-sidebar-session-row="true"][data-session-id]';
+
+function visibleSidebarRows(root: Document | Element, selector: string): HTMLElement[] {
+  // Shared ancestors are checked once per scan. Visibility can change between scans.
+  const styleVisibility = new Map<HTMLElement, boolean>();
+  const coveringAncestors = findSearchOverlayCoveringAncestors(root);
+  return Array.from(root.querySelectorAll<HTMLElement>(selector))
+    .filter(node => isRenderedVisible(node, coveringAncestors, styleVisibility));
+}
+
 export function getVisibleSidebarSessionIds(root?: Document | Element | null): string[] {
   if (root == null && typeof document === 'undefined') return [];
-  const queryRoot = root ?? document;
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  const coveringAncestors = findSearchOverlayCoveringAncestors(queryRoot);
-  Array.from(
-    queryRoot.querySelectorAll<HTMLElement>('[data-sidebar-session-row="true"][data-session-id]'),
-  )
-    .filter((node) => isRenderedVisible(node, coveringAncestors))
-    .sort(compareSidebarRowOrder)
-    .forEach((node) => {
-      const id = node.dataset.sessionId;
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      ids.push(id);
-    });
-  return ids;
+  const ids = new Set<string>();
+  for (const row of visibleSidebarRows(root ?? document, SESSION_ROW).sort(compareSidebarRowOrder)) {
+    if (row.dataset.sessionId) ids.add(row.dataset.sessionId);
+  }
+  return [...ids];
+}
+
+type InboxTarget = { sessionId: string };
+
+/** Collect pending task rows in display order, including during a hover freeze. */
+export function getVisibleInboxTargets(section: Element): Map<string, InboxTarget> {
+  const targets = new Map<string, InboxTarget>();
+  for (const row of visibleSidebarRows(section, SESSION_ROW)) {
+    const { sessionId } = row.dataset;
+    if (sessionId) targets.set(`session:${sessionId}`, { sessionId });
+  }
+  return targets;
 }
 
 function compareSidebarRowOrder(a: HTMLElement, b: HTMLElement): number {
@@ -51,7 +76,11 @@ function findSearchOverlayCoveringAncestors(queryRoot: Document | Element): Elem
   return ancestors;
 }
 
-function isRenderedVisible(node: HTMLElement, coveringAncestors: readonly Element[]): boolean {
+function isRenderedVisible(
+  node: HTMLElement,
+  coveringAncestors: readonly Element[],
+  styleVisibility: Map<HTMLElement, boolean>,
+): boolean {
   if (isCoveredBySearchOverlay(node, coveringAncestors)) return false;
   if (
     typeof node.closest === 'function' &&
@@ -59,22 +88,23 @@ function isRenderedVisible(node: HTMLElement, coveringAncestors: readonly Elemen
   ) {
     return false;
   }
-  const view = node.ownerDocument?.defaultView;
-  for (let current: HTMLElement | null = node; current != null; current = current.parentElement) {
-    if (current.hasAttribute?.('hidden')) return false;
+  return hasVisibleStyleChain(node, styleVisibility);
+}
 
-    const style = view?.getComputedStyle?.(current);
-    if (!style) continue;
-    if (
-      style.display === 'none' ||
-      style.visibility === 'hidden' ||
-      style.visibility === 'collapse'
-    ) {
-      return false;
-    }
-    if (style.opacity !== '' && Number(style.opacity) === 0) return false;
-  }
-  return true;
+function hasVisibleStyleChain(node: HTMLElement, cache: Map<HTMLElement, boolean>): boolean {
+  const cached = cache.get(node);
+  if (cached !== undefined) return cached;
+  const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
+  const visible =
+    !node.hasAttribute?.('hidden') &&
+    (!style ||
+      (style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        style.visibility !== 'collapse' &&
+        (style.opacity === '' || Number(style.opacity) !== 0))) &&
+    (!node.parentElement || hasVisibleStyleChain(node.parentElement, cache));
+  cache.set(node, visible);
+  return visible;
 }
 
 /** Sidebar search sits on top of the real list without hiding it. */

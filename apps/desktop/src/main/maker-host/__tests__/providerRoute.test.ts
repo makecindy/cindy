@@ -1,3 +1,12 @@
+import { createServer } from 'node:http';
+import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
+import { loadCatalogWithSource, type ModelRegistry } from '@cindy/model-providers';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setLocalCatalogOverrides } from '../active-catalog.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
+import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../session-model-interface.js';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
 const { mockGetAppCapabilities } = vi.hoisted(() => ({
@@ -22,10 +31,14 @@ import {
   buildRouteDecision,
   getProviderRouteCredentialRevision,
   getSessionRoutingDescriptor,
+  needsClaudeMidConversationSystemFallback,
   resolveSessionRoute,
+  resolveCodexLocalAuthPolicy,
+  captureCodexLocalAuthPolicy,
   resolveSessionRouteDecision,
   resolveFrozenProviderRouteDecision,
   resolveImplicitLocalBridgeRoute,
+  resolveConnectedDefaultProviderIdForModel,
   inferProviderIdForModel,
   isUserProviderSession,
   setCustomProviderKeyReader,
@@ -36,25 +49,67 @@ import {
   setProviderViewsReader,
   resolveImplicitProviderOAuthRouteDecision,
   providerRoutingForModel,
-  resolveVisionBackendRoute,
+  sessionProviderRoutingForModel,
   rewriteImplicitModelIdForRoute,
   rewriteSessionModelIdForRoute,
-  setVisionGatewayKeyReader,
 } from '../provider-route.js';
 import {
   getActiveCatalog,
   setAnthropicDiscoveredModels,
   setCustomProviders,
   setDiscoveredCodexModels,
+  setManagedProviders,
   setXdGatewayModels,
 } from '../active-catalog.js';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store.js';
 import { migrateManagedOllamaProvider } from '../../local-model-runtime/managedOllamaProvider.js';
 import { ANTHROPIC_DIRECT_UPSTREAM } from '../claude-gateway-config.js';
+import { buildByokProvider } from '../../model-access/byokProvider.js';
 
 // CODEX_OAUTH_UPSTREAM 不直接 import —— codex-proxy-host.ts 在 import 期触电(app.getPath),
 // 会让本测试在 vitest 无 electron 环境炸。其值稳定(codex-gateway-config.ts),这里以字面量锁定。
 const CODEX_OAUTH_UPSTREAM = 'https://chatgpt.com/backend-api/codex';
+
+// Unit: missing app attribution made Cindy traffic anonymous or credited the
+// underlying harness. Existing auth-route cases did not cover provider identity.
+describe('provider application attribution', () => {
+  it.each([
+    ['https://openrouter.ai/api/v1', 'X-OpenRouter-Title'],
+    ['https://ai-gateway.vercel.sh/v1', 'X-Title'],
+    ['https://router.requesty.ai/v1', 'X-Title'],
+    ['https://router.eu.requesty.ai/v1', 'X-Title'],
+  ])('attributes all harness routes to Cindy at %s', (upstream, title) => {
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const routing: RoutingDescriptor = { upstream, authStrategy: 'api-key-header' };
+      expect(buildRouteDecision(routing, null, agent, 'fixture-key')?.headerOverride).toMatchObject({
+        'HTTP-Referer': 'https://cindy.app', [title]: 'Cindy',
+        authorization: 'Bearer fixture-key',
+      });
+      expect(routing.headerOverride).toBeUndefined();
+      expect(buildLocalHandlerHeaders({ providerId: 'fixture', providerSource: 'user', routing,
+        apiKey: 'fixture-key', oauthToken: null }, agent).headers).toMatchObject({ 'HTTP-Referer': 'https://cindy.app', [title]: 'Cindy' });
+    }
+  });
+
+  it('preserves explicit mixed-case and legacy attribution, and header deletion', () => {
+    const headers = { 'http-referer': 'https://custom.example', 'x-TITLE': '', 'x-extra': 'value' };
+    const routing: RoutingDescriptor = { upstream: 'https://openrouter.ai/api/v1', authStrategy: 'oauth-token', headerOverride: headers };
+    const sent = buildRouteDecision(routing, null, 'pi', null, 'fixture-token')!.headerOverride!;
+    expect(sent).toMatchObject(headers);
+    expect(sent['X-OpenRouter-Title']).toBeUndefined();
+    expect(sent['HTTP-Referer']).toBeUndefined();
+    const deleted = buildRouteDecision({ ...routing, headerOverride: {}, headerDelete: ['http-referer', 'x-title'] }, null, 'pi')!;
+    expect(deleted.headerOverride).not.toHaveProperty('HTTP-Referer');
+    expect(deleted.headerOverride).not.toHaveProperty('X-OpenRouter-Title');
+  });
+
+  it.each(['https://openrouter.ai.example/api/v1', 'http://openrouter.ai/api/v1',
+    'https://openrouter.ai:8443/api/v1', 'https://api.anthropic.com', 'http://127.0.0.1:1234/v1'])
+  ('leaves unrelated or custom endpoint %s unchanged', upstream => {
+    expect(buildRouteDecision({ upstream, authStrategy: 'api-key-header' }, null, 'codex', 'fixture-key')?.headerOverride)
+      .toEqual({ authorization: 'Bearer fixture-key' });
+  });
+});
 
 /**
  * no-break 锁定:catalog 描述符经 buildRouteDecision 出来的路由,必须与退役前 decideXxxRoute
@@ -90,6 +145,87 @@ afterEach(() => {
   setAnthropicDiscoveredModels([]);
   setProviderViewsReader(async () => []);
   setCustomProviderHeaderReader(() => null);
+});
+
+describe('Codex local auth policy', () => {
+  it('uses the actual custom route even without image generation capabilities', async () => {
+    setCustomProviders([buildUserProvider({
+      id: 'plain-key', name: 'Plain API',
+      runtimes: { codex: { baseUrl: 'https://example.invalid/v1', wireProtocol: 'openai-responses', models: [{ id: 'plain-model', name: 'Plain' }] } },
+    })]);
+    try {
+      expect(await resolveCodexLocalAuthPolicy('plain-key', 'plain-model')).toBe('isolated');
+      expect(await resolveCodexLocalAuthPolicy(undefined, 'plain-model')).toBe('isolated');
+      expect(await resolveCodexLocalAuthPolicy('missing-provider', 'plain-model')).toBe('legacy-shared');
+    } finally {
+      setCustomProviders([]);
+    }
+  });
+
+  it('waits through nested route mutations before selecting an API key policy', async () => {
+    setCustomProviders([buildUserProvider({
+      id: 'pending-key', name: 'Pending API',
+      runtimes: { codex: { baseUrl: 'https://example.invalid/v1', wireProtocol: 'openai-responses', models: [{ id: 'pending-model', name: 'Pending' }] } },
+    })]);
+    const finish = beginProviderRouteMutation('pending-key');
+    const nested = beginProviderRouteMutation('pending-key');
+    let settled = false;
+    const policy = resolveCodexLocalAuthPolicy('pending-key', 'pending-model').then((value) => { settled = true; return value; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish.commit();
+    finish();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    nested();
+    await expect(policy).resolves.toBe('isolated');
+  });
+
+  it('invalidates a captured selection when a Desktop mutation starts, even without a core guard', async () => {
+    const before = await captureCodexLocalAuthPolicy('pending-key', 'pending-model');
+    expect(before.isCurrent()).toBe(true);
+    const finish = beginProviderRouteMutation('pending-key');
+    try {
+      expect(before.isCurrent()).toBe(false);
+      const abort = new AbortController();
+      const pending = captureCodexLocalAuthPolicy('pending-key', 'pending-model', abort.signal);
+      abort.abort(new Error('fixture cancelled'));
+      await expect(pending).rejects.toThrow('fixture cancelled');
+    } finally { finish(); }
+    expect(before.isCurrent()).toBe(false);
+    expect((await captureCodexLocalAuthPolicy('pending-key', 'pending-model')).isCurrent()).toBe(true);
+  });
+
+  it('isolates gateway routes while retaining official and third-party OAuth compatibility', async () => {
+    expect(await resolveCodexLocalAuthPolicy('openai', 'gpt-5.4')).toBe('legacy-shared');
+    expect(await resolveCodexLocalAuthPolicy('xd', 'gpt-5.4')).toBe('isolated');
+    expect(await resolveCodexLocalAuthPolicy('xai', 'xai/grok-4.3')).toBe('legacy-shared');
+  });
+});
+
+// Unit: per-model Responses selection used to skip exec adaptation on Chat
+// connections. Explicit capabilities and native subscription routes must survive.
+describe('Codex per-model custom-tool capability', () => {
+  it.each([
+    { capability: undefined, authStrategy: 'oauth-token', source: 'user', expected: false },
+    { capability: true, authStrategy: 'api-key-header', source: 'user', expected: true },
+    { capability: false, authStrategy: 'api-key-header', source: 'user', expected: false },
+    { capability: undefined, authStrategy: 'oauth-passthrough', source: 'user', expected: undefined },
+    { capability: undefined, authStrategy: 'api-key-header', source: 'builtin', expected: undefined },
+  ] as const)('keeps $source / $authStrategy / $capability scoped to the effective protocol', ({ capability, authStrategy, source, expected }) => {
+    const provider = buildUserProvider({ id: 'protocol-override', name: 'Protocol override', runtimes: { codex: {
+      baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-chat', models: [
+        { id: 'responses', name: 'Responses', route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses' } },
+        { id: 'chat', name: 'Chat' },
+      ],
+    } } });
+    provider.source = source;
+    provider.routing.codex!.authStrategy = authStrategy;
+    provider.routing.codex!.supportsResponsesCustomTools = capability;
+    expect(providerRoutingForModel(provider, 'codex', 'responses')?.supportsResponsesCustomTools).toBe(expected);
+    expect(providerRoutingForModel(provider, 'codex', 'chat')?.supportsResponsesCustomTools).toBe(capability);
+    expect(provider.routing.codex!.supportsResponsesCustomTools).toBe(capability);
+  });
 });
 
 describe('Pi per-model protocol routing', () => {
@@ -175,7 +311,23 @@ describe('Pi per-model protocol routing', () => {
 });
 
 describe('implicit local bridge resume routing', () => {
-  it('keeps the connected source when a running session model becomes retired', async () => {
+  // PR #9998 review, unit: catalog uniqueness is not the connected default.
+  // Two connected custom sources sharing one model used to be mistaken for OpenAI.
+  it('uses the same connected default for account selection and an implicit Codex bridge', async () => {
+    setCustomProviders(['account-a', 'account-b'].map(id => buildUserProvider({
+      id, name: id, auth: { method: 'apiKey' }, runtimes: { codex: {
+        baseUrl: `https://${id}.example.test/v1`, wireProtocol: 'openai-chat',
+        models: [{ id: 'shared-custom-model', name: 'Shared Custom Model' }],
+      } },
+    })));
+    setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { 'account-a': true, 'account-b': true }, {}));
+    try {
+      expect(inferProviderIdForModel('shared-custom-model', 'codex')).toBeNull();
+      await expect(resolveConnectedDefaultProviderIdForModel('shared-custom-model', 'codex')).resolves.toBe('account-a');
+      expect((await resolveImplicitLocalBridgeRoute('shared-custom-model', 'codex'))?.providerId).toBe('account-a');
+    } finally { setCustomProviders([]); }
+  });
+  it('never resolves a Codex session to the Claude subscription, even for a retired Claude model', async () => {
     setAnthropicDiscoveredModels([
       {
         id: 'claude-retired-live',
@@ -190,10 +342,51 @@ describe('implicit local bridge resume routing', () => {
 
     await expect(
       resolveImplicitLocalBridgeRoute('claude-retired-live', 'codex'),
-    ).resolves.toMatchObject({
-      providerId: 'anthropic',
-      routing: { wireProtocol: 'anthropic-messages' },
+    ).resolves.toBeNull();
+  });
+});
+
+// Unit, #14219: exercise the spawn policy against active routing metadata.
+// Connection tests used only a ping and did not distinguish a renamed native
+// Messages connection from a connection with the same model on another transport.
+describe('Claude mid-conversation system fallback routing', () => {
+  const model = 'deepseek/deepseek-v4.1-flash';
+
+  it.each([
+    ['https://api.commandcode.ai/provider/v1', 'anthropic-messages', undefined, true],
+    ['https://api.commandcode.ai/provider', 'anthropic-messages', '/v1/other', false],
+    ['https://api.commandcode.ai/provider', 'openai-chat', undefined, false],
+    ['https://api.commandcode.ai.example.test/provider', 'anthropic-messages', undefined, false],
+  ] as const)('matches only the native Messages route at %s (%s, %s)', async (baseUrl, wireProtocol, requestPath, expected) => {
+    const provider = buildUserProvider({
+      id: 'renamed-connection', name: 'Renamed connection', auth: { method: 'apiKey' },
+      runtimes: { 'claude-code': { baseUrl, wireProtocol, requestPath, models: [{ id: model, name: model }] } },
     });
+    setCustomProviders([provider]);
+    try {
+      expect(await needsClaudeMidConversationSystemFallback({ providerId: provider.id, wireModel: model })).toBe(expected);
+    } finally {
+      setCustomProviders([]);
+    }
+  });
+
+  it('uses the connected implicit Messages route, but not an ambiguous source', async () => {
+    const providers = [
+      ['command-fixture', 'https://api.commandcode.ai/provider'],
+      ['other-fixture', 'https://other.example.test'],
+    ].map(([id, baseUrl]) => buildUserProvider({
+      id, name: id, auth: { method: 'apiKey' },
+      runtimes: { 'claude-code': { baseUrl, models: [{ id: model, name: model }] } },
+    }));
+    setCustomProviders(providers);
+    try {
+      setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { 'command-fixture': true }, {}));
+      expect(await needsClaudeMidConversationSystemFallback({ wireModel: model })).toBe(true);
+      setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { 'command-fixture': true, 'other-fixture': true }, {}));
+      expect(await needsClaudeMidConversationSystemFallback({ wireModel: model })).toBe(false);
+    } finally {
+      setCustomProviders([]);
+    }
   });
 });
 
@@ -274,23 +467,10 @@ describe('codex: buildRouteDecision no-break 基线', () => {
     );
   });
 
-  it('Anthropic subscription → Claude.ai bearer + OAuth beta,不透传 Codex 账号头', () => {
-    const fromCatalog = buildRouteDecision(
-      descriptor('anthropic', 'codex'),
-      KEY,
-      'codex',
-      null,
-      'claude-subscription-token',
-    );
-    expect(fromCatalog).toEqual({
-      upstreamOverride: 'https://api.anthropic.com',
-      headerOverride: {
-        'anthropic-version': '2023-06-01',
-        'anthropic-beta': 'claude-code-20250219,oauth-2025-04-20',
-        authorization: 'Bearer claude-subscription-token',
-      },
-      headerDelete: CODEX_ACCOUNT_HEADER_DELETE,
-    });
+  it('Claude 订阅没有 Codex 路由(订阅只归内置 Claude Code CLI)', () => {
+    const anthropic = getActiveCatalog().providers.find((provider) => provider.id === 'anthropic');
+    expect(anthropic?.routing.codex).toBeUndefined();
+    expect(anthropic?.routing.pi).toBeUndefined();
   });
 });
 
@@ -306,21 +486,31 @@ describe('pi: provider-aware Anthropic wire routing', () => {
     });
   });
 
-  it('Anthropic injects the host OAuth token and required OAuth beta headers', async () => {
+  it.each(['anthropic-messages', 'openai-chat', 'openai-responses'] as const)(
+    'removes the Pi placeholder API key when injecting generic OAuth over %s',
+    (wireProtocol) => {
+      const decision = buildRouteDecision({
+        upstream: 'https://api.kimi.com/coding',
+        authStrategy: 'oauth-token',
+        wireProtocol,
+        headerDelete: ['x-test-private'],
+      }, null, 'pi', null, 'test-kimi-oauth-token');
+      expect(decision).toMatchObject({
+        upstreamOverride: 'https://api.kimi.com/coding',
+        headerOverride: { authorization: 'Bearer test-kimi-oauth-token' },
+        headerDelete: ['x-test-private', 'x-api-key'],
+      });
+    },
+  );
+
+  it('Pi 会话选 Claude 订阅 → 无路由(不注入 host OAuth,调用方本地拒绝)', async () => {
     setSessionProvider('s-pi', 'anthropic');
-    setProviderOAuthTokenReader((providerId, agent) =>
-      providerId === 'anthropic' && agent === 'pi' ? Promise.resolve('claude-live-token') : null,
-    );
+    const tokenReader = vi.fn(() => Promise.resolve('claude-live-token'));
+    setProviderOAuthTokenReader(tokenReader);
     await expect(
       Promise.resolve(resolveSessionRouteDecision('s-pi', 'pi', KEY, 'claude-opus-5')),
-    ).resolves.toEqual({
-      upstreamOverride: ANTHROPIC_DIRECT_UPSTREAM,
-      headerOverride: {
-        'anthropic-version': '2023-06-01',
-        authorization: 'Bearer claude-live-token',
-      },
-      headerDelete: ['x-api-key'],
-    });
+    ).resolves.toBeNull();
+    expect(tokenReader).not.toHaveBeenCalled();
   });
 });
 
@@ -382,42 +572,6 @@ describe('resolveSessionRouteDecision (per-session 选择 → 路由;no-break fa
         authStrategy: 'gateway-key',
       },
     });
-    // 视觉后端复用统一路由器：XD 投影给 Codex 的模型（只声明 claude-code）必须走
-    // Claude Messages 面，且 model 必须剥到裸 id（`codex/` 是路由前缀不是后端模型名），
-    // 无论带 `codex/` 前缀还是 `[1m]` 后缀（修复 P1 路由 bug）。
-    setVisionGatewayKeyReader(() => KEY);
-    const bridgeBare = resolveVisionBackendRoute(
-      'xd',
-      'claude-bridge[1m]',
-      'https://tenant.gateway.xd',
-    );
-    expect(bridgeBare).toMatchObject({
-      wireProtocol: 'anthropic-messages',
-      requestPath: '/v1/messages',
-      authorization: `Bearer ${KEY}`,
-      model: 'claude-bridge',
-    });
-    const bridgeCodexPrefixed = resolveVisionBackendRoute(
-      'xd',
-      'codex/claude-bridge',
-      'https://tenant.gateway.xd',
-    );
-    expect(bridgeCodexPrefixed).toMatchObject({
-      wireProtocol: 'anthropic-messages',
-      requestPath: '/v1/messages',
-      authorization: `Bearer ${KEY}`,
-      model: 'claude-bridge',
-    });
-    const bridgeCodexSuffix = resolveVisionBackendRoute(
-      'xd',
-      'codex/claude-bridge[1m]',
-      'https://tenant.gateway.xd',
-    );
-    expect(bridgeCodexSuffix).toMatchObject({
-      wireProtocol: 'anthropic-messages',
-      requestPath: '/v1/messages',
-      model: 'claude-bridge',
-    });
   });
 
   it('codex 会话选 xAI → 异步读取 xAI OAuth token 并路由到 api.x.ai', async () => {
@@ -459,37 +613,13 @@ describe('resolveSessionRouteDecision (per-session 选择 → 路由;no-break fa
     setProviderOAuthTokenReader(() => null);
   });
 
-  it('codex 会话选 Anthropic → 本地桥读取 Claude.ai OAuth，缺失时也 fail closed', async () => {
+  it('codex 会话选 Claude 订阅 → 无本地桥路由,也不读 Claude.ai token', async () => {
     setSessionProvider('s-anthropic-codex', 'anthropic');
-    setProviderOAuthTokenReader((providerId, agent) =>
-      providerId === 'anthropic' && agent === 'codex'
-        ? Promise.resolve('claude-subscription-token')
-        : null,
-    );
-    const route = await resolveSessionRoute('s-anthropic-codex', 'codex', 'claude-opus-5');
-    expect(route).toMatchObject({
-      providerId: 'anthropic',
-      providerSource: 'builtin',
-      oauthToken: 'claude-subscription-token',
-      routing: {
-        wireProtocol: 'anthropic-messages',
-        authStrategy: 'provider-oauth-header',
-      },
-    });
-    expect(buildLocalHandlerHeaders(route!, 'codex')).toEqual({
-      headers: {
-        'anthropic-version': '2023-06-01',
-        'anthropic-beta': 'claude-code-20250219,oauth-2025-04-20',
-        authorization: 'Bearer claude-subscription-token',
-      },
-      headerDelete: CODEX_ACCOUNT_HEADER_DELETE,
-    });
-
+    const tokenReader = vi.fn(() => Promise.resolve('claude-subscription-token'));
+    setProviderOAuthTokenReader(tokenReader);
+    await expect(resolveSessionRoute('s-anthropic-codex', 'codex', 'claude-opus-5')).resolves.toBeNull();
+    expect(tokenReader).not.toHaveBeenCalled();
     setProviderOAuthTokenReader(() => null);
-    const missing = await resolveSessionRoute('s-anthropic-codex', 'codex', 'claude-opus-5');
-    expect(buildLocalHandlerHeaders(missing!, 'codex').headers.authorization).toBe(
-      'Bearer xdt-missing-provider-oauth-token',
-    );
   });
 
   it('按 catalog modelIdRewrite 剥 xAI 内部前缀', () => {
@@ -855,6 +985,47 @@ describe('none (无鉴权自定义代理 buildRouteDecision)', () => {
 });
 
 describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 key)', () => {
+  it('routes independent Claude accounts with their own bearer and removes the CLI API key', async () => {
+    setCustomProviders(['anthropic-a', 'anthropic-b'].map(id => buildUserProvider({
+      id, name: 'Claude subscription', auth: { method: 'oauth', native: 'claude' },
+      runtimes: { 'claude-code': { baseUrl: ANTHROPIC_DIRECT_UPSTREAM, models: [] } },
+    })));
+    const readToken = vi.fn(async (id: string) => `test-token-${id}`);
+    setProviderOAuthTokenReader(readToken);
+    for (const id of ['anthropic-a', 'anthropic-b', 'anthropic-a']) {
+      setSessionProvider('s-user', id);
+      expect(await resolveSessionRouteDecision('s-user', 'claude-code', KEY, 'claude-opus-4-6')).toEqual({
+        upstreamOverride: ANTHROPIC_DIRECT_UPSTREAM,
+        headerOverride: { authorization: `Bearer test-token-${id}` },
+        headerDelete: ['x-api-key'],
+      });
+      expect(readToken).toHaveBeenLastCalledWith(id, 'claude-code');
+    }
+    setProviderOAuthTokenReader(() => null);
+    expect(await resolveSessionRouteDecision('s-user', 'claude-code', KEY, 'claude-opus-4-6')).toMatchObject({
+      upstreamOverride: ANTHROPIC_DIRECT_UPSTREAM,
+      headerOverride: { authorization: 'Bearer xdt-missing-provider-oauth-token' },
+      headerDelete: ['x-api-key'],
+    });
+  });
+
+  it('routes A → B → A by connection id despite identical provider and model names', () => {
+    setCustomProviders(['account-a', 'account-b'].map(id => buildUserProvider({
+      id, name: 'Same provider', runtimes: { codex: {
+        baseUrl: `https://${id}.example/v1`,
+        models: [{ id: 'same-model', name: 'Same model' }],
+      } },
+    })));
+    setCustomProviderKeyReader(id => `test-key-${id}`);
+    for (const id of ['account-a', 'account-b', 'account-a']) {
+      setSessionProvider('s-user', id);
+      expect(resolveSessionRouteDecision('s-user', 'codex', KEY, 'same-model')).toEqual({
+        upstreamOverride: `https://${id}.example/v1`,
+        headerOverride: { authorization: `Bearer test-key-${id}` },
+        headerDelete: CODEX_ACCOUNT_HEADER_DELETE,
+      });
+    }
+  });
   afterEach(() => {
     setCustomProviders([]);
     setCustomProviderKeyReader(() => null);
@@ -882,7 +1053,9 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
 
     expect(isUserProviderSession('s-user')).toBe(true);
     expect(resolveSessionRouteDecision('s-user', 'codex', KEY)).toEqual({
-      headerOverride: { authorization: 'Bearer sk-or-123' },
+      headerOverride: { authorization: 'Bearer sk-or-123',
+        'HTTP-Referer': 'https://cindy.app', 'X-OpenRouter-Title': 'Cindy',
+      },
       upstreamOverride: 'https://openrouter.ai/api/v1',
       headerDelete: CODEX_ACCOUNT_HEADER_DELETE,
     });
@@ -1388,6 +1561,84 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
     expect(newDecision?.routing).not.toHaveProperty('headerOverride');
   });
 
+  // Unit regression: Codex API-key requests include originator, which BYOK gateways use
+  // to admit Cindy, but resumed threads can carry another client's originator.
+  // A generated BYOK/personal route is the minimal input; buildRouteDecision must
+  // force Cindy's identity only for BYOK forwarding while still stripping account metadata.
+  it.each(['organization', 'personal'] as const)(
+    'forces Cindy Codex originator only for BYOK: %s',
+    (source) => {
+      const providerId = 'originator-test';
+      const endpoint = 'https://gateway.example.invalid/v1';
+      const provider = source === 'organization'
+        ? buildByokProvider({
+            provider: {
+              id: providerId, name: 'Enterprise', connectionRevision: 1,
+              models: [{
+                id: 'custom-model', agents: ['codex'], currency: 'CNY',
+                perAgent: { codex: { wireProtocol: 'openai-responses' } },
+              }],
+            },
+            credential: {
+              providerId, connectionRevision: 1, status: 'ready', endpoint,
+              apiKey: KEY,
+            },
+          })
+        : buildUserProvider({
+            id: providerId, name: 'Personal', auth: { method: 'apiKey' },
+            runtimes: { codex: {
+              baseUrl: endpoint, wireProtocol: 'openai-responses',
+              models: [{ id: 'custom-model', name: 'Custom Model' }],
+            } },
+          });
+      const routing = provider.routing.codex!;
+      const decision = buildRouteDecision(routing, null, 'codex', KEY)!;
+      expect(decision.headerOverride?.originator).toBe(source === 'organization' ? 'cindy' : undefined);
+      expect(decision.headerDelete).toEqual(expect.arrayContaining([
+        'chatgpt-account-id', 'openai-beta', 'session_id',
+      ]));
+      expect(decision.headerDelete?.includes('originator')).toBe(source === 'personal');
+    },
+  );
+
+  it('does not inject stale personal headers into organization-managed routes', async () => {
+    const providerId = 'byok-header-isolation';
+    const routing: RoutingDescriptor = {
+      upstream: 'https://gateway.example.invalid/v1',
+      authStrategy: 'api-key-header',
+      wireProtocol: 'openai-responses',
+    };
+    setManagedProviders([{
+      id: providerId, name: 'Enterprise', source: 'organization',
+      auth: { method: 'managed' }, access: { kind: 'managed' }, agents: ['codex'],
+      models: { codex: [] }, routing: { codex: routing },
+    }]);
+    setCustomProviderKeyReader(() => 'managed-member-key');
+    setCustomProviderHeaderReader(() => ({
+      Authorization: 'Bearer stale-personal-key',
+      'x-personal-tenant': 'must-not-leak',
+    }));
+
+    try {
+      const resolved = await resolveFrozenProviderRouteDecision(
+        providerId,
+        routing,
+        getProviderRouteCredentialRevision(providerId),
+        'codex',
+        KEY,
+      );
+      expect(resolved?.decision).toMatchObject({
+        upstreamOverride: 'https://gateway.example.invalid/v1',
+        headerOverride: { authorization: 'Bearer managed-member-key' },
+      });
+      expect(resolved?.decision?.headerOverride).not.toHaveProperty('x-personal-tenant');
+    } finally {
+      setManagedProviders([]);
+      setCustomProviderKeyReader(() => null);
+      setCustomProviderHeaderReader(() => null);
+    }
+  });
+
   it('精确请求路径只覆盖带 model 的推理请求，不改写无 body 的控制面请求', () => {
     setCustomProviders([
       buildUserProvider({
@@ -1538,317 +1789,104 @@ describe('resolveSessionRouteDecision — 自定义供应商(resolve 时注入 k
   });
 });
 
-describe('resolveVisionBackendRoute（视觉桥复用统一路由器）', () => {
-  it('xd gateway-key + 动态端点：返回网关端点 + Bearer 网关 key', () => {
-    setVisionGatewayKeyReader(() => KEY);
-    // xd 的 codex 面模型由服务端目录决定；这里用真实 BUNDLED_CATALOG 里 xd 的 codex 模型。
-    const xd = BUNDLED_CATALOG.providers.find((p) => p.id === 'xd')!;
-    const codexModel = xd.models.codex?.[0];
-    if (!codexModel) {
-      // 目录可能为空（运行时填充），回退到 codex/ 前缀显式模型 id。
-      const routed = resolveVisionBackendRoute(
-        'xd',
-        'codex/gpt-5.6-luna',
-        'https://tenant.gateway.xd',
-      );
-      expect(routed).not.toBeNull();
-      if (routed) {
-        // codex 面网关上游含 /v1（对齐 buildCodexGatewayBaseUrl：拼 /responses 得 /v1/responses）。
-        expect(routed.upstream).toBe('https://tenant.gateway.xd/v1');
-        expect(routed.authorization).toBe(`Bearer ${KEY}`);
+describe('task interface snapshot', () => {
+  it('pins across restart and refuses retired profiles without falling back', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'cindy-interface-'));
+    const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    const config = { id: 'snapshot-kimi', name: 'Kimi', runtimes: { codex: {
+      catalogPresetId: 'moonshot-kimi-code', baseUrl: 'https://api.kimi.com/coding/v1',
+      wireProtocol: 'openai-chat' as const, models: [{ id: 'k3.1-pro', name: 'Kimi' }],
+    } } };
+    try {
+      configureSessionModelInterfaceStorage(() => directory);
+      const initial = buildUserProvider(config, { modelRegistry: registry }).models.codex![0];
+      const first = sessionModelInterface('task', config.id, 'codex', initial, registry)!;
+      expect(first.api).toBe('openai-responses');
+      // The connection defaults to Chat, but this selected model dispatches
+      // Responses: exec must still reach the existing function adapter.
+      expect(providerRoutingForModel(buildUserProvider(config, { modelRegistry: registry }), 'codex', 'k3.1-pro'))
+        .toMatchObject({ wireProtocol: 'openai-responses', supportsResponsesCustomTools: false });
+      expect(first.defaults).toMatchObject({ contextWindow: 262144, maxOutputTokens: 262144 });
+      registry.models.flatMap(e => e.routes).find(r => r.providerId === 'moonshot-kimi-code' && r.modelId === 'k3.1-pro')!.preferredInterfaces!.codex = ['moonshot-kimi-code-openai-completions'];
+      const next = buildUserProvider(config, { modelRegistry: registry }).models.codex![0];
+      configureSessionModelInterfaceStorage(() => directory); // real disk restore
+      expect(sessionModelInterface('task', config.id, 'codex', next, registry)).toEqual(first);
+      const refreshed = buildUserProvider(config, { modelRegistry: registry });
+      expect(sessionProviderRoutingForModel('task', refreshed, 'codex', 'k3.1-pro'))
+        .toMatchObject({ wireProtocol: 'openai-responses', supportsResponsesCustomTools: false });
+      expect(sessionProviderRoutingForModel('new-task', refreshed, 'codex', 'k3.1-pro'))
+        .toMatchObject({ wireProtocol: 'openai-chat' });
+      expect(sessionModelInterface('new-task', config.id, 'codex', next, registry)?.api).toBe('openai-completions');
+      // Explicit image edits override pinned metadata, never the saved interface.
+      // Reset removes the override rather than permanently rewriting the snapshot.
+      for (const value of [false, true]) {
+        setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
+          'snapshot-kimi:k3.1-pro': { perAgent: { codex: { supportsImageInput: value } } },
+        } });
+        configureSessionModelInterfaceStorage(() => directory);
+        const edited = sessionModelInterface('task', config.id, 'codex', next, registry)!;
+        expect(edited.defaults.supportsImageInput).toBe(value);
+        expect(edited.route).toEqual(first.route);
+        expect(edited.api).toBe(first.api);
       }
-      return;
-    }
-    const routed = resolveVisionBackendRoute('xd', codexModel.id, 'https://tenant.gateway.xd');
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.upstream).toBe('https://tenant.gateway.xd/v1');
-      expect(routed.authorization).toBe(`Bearer ${KEY}`);
-      expect(routed.wireProtocol).toBeDefined();
-    }
-  });
-
-  it('xd gateway-key + claude-code 面（Anthropic Messages）：headers 补 x-api-key', () => {
-    setVisionGatewayKeyReader(() => KEY);
-    // claude-code 面视觉路由走 Anthropic Messages，代理层 buildRouteDecision 对 XD
-    // 路由同时发 x-api-key + authorization——直连视觉请求必须镜像，否则 /v1/messages
-    // 按 x-api-key 鉴权会 401（codex P1）。
-    const xd = BUNDLED_CATALOG.providers.find((p) => p.id === 'xd')!;
-    const ccModel = xd.models['claude-code']?.[0];
-    if (!ccModel) {
-      const routed = resolveVisionBackendRoute(
-        'xd',
-        'claude-3-7-sonnet',
-        'https://tenant.gateway.xd',
-      );
-      expect(routed).not.toBeNull();
-      if (routed) {
-        expect(routed.authorization).toBe(`Bearer ${KEY}`);
-        expect(routed.headers['x-api-key']).toBe(KEY);
-      }
-      return;
-    }
-    const routed = resolveVisionBackendRoute('xd', ccModel.id, 'https://tenant.gateway.xd');
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.authorization).toBe(`Bearer ${KEY}`);
-      expect(routed.headers['x-api-key']).toBe(KEY);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(sessionModelInterface('task', config.id, 'codex', next, registry)).toEqual(first);
+      registry.interfaceProfiles!.find(p => p.id === first.profileId)!.retired = true;
+      expect(() => sessionModelInterface('task', config.id, 'codex', next, registry)).toThrow('MODEL_INTERFACE_RETIRED');
+    } finally {
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      configureSessionModelInterfaceStorage(() => null);
+      rmSync(directory, { recursive: true, force: true });
     }
   });
+});
 
-  it('api-key provider：返回 routing.upstream + custom key，缺 key 返回 null', () => {
-    setCustomProviders([
-      buildUserProvider({
-        id: 'openrouter',
-        name: 'OpenRouter',
-        runtimes: {
-          codex: {
-            baseUrl: 'https://openrouter.ai/api/v1',
-            models: [{ id: 'qwen/qwen-vl-max', name: 'Qwen VL Max' }],
-          },
-        },
-      }),
-    ]);
-    setCustomProviderKeyReader((id, agent) =>
-      id === 'openrouter' && agent === 'codex' ? 'sk-or-123' : null,
-    );
-    const routed = resolveVisionBackendRoute('openrouter', 'qwen/qwen-vl-max', null);
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.authorization).toBe('Bearer sk-or-123');
-      expect(routed.upstream).toBe('https://openrouter.ai/api/v1');
-      expect(routed.wireProtocol).toBe('openai-responses');
+// Tier: integration. Fixed production loader + resolver + proxy, real HTTP on
+// both sides. Only the served registry changes between calls; no client rebuild.
+it('dispatches a newly delivered model through all three existing HTTP interfaces', async () => {
+  let delivered: unknown;
+  const received: Array<{ url: string; body: Record<string, unknown>; auth?: string }> = [];
+  const upstream = createServer(async (req, res) => {
+    if (req.url?.startsWith('/api/model-catalog/catalog')) {
+      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(delivered)); return;
     }
-    // 缺 key → null（后端不可用）。
-    setCustomProviderKeyReader(() => null);
-    expect(resolveVisionBackendRoute('openrouter', 'qwen/qwen-vl-max', null)).toBeNull();
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    received.push({ url: req.url!, body: JSON.parse(Buffer.concat(chunks).toString()), auth: req.headers.authorization });
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true }));
   });
-
-  it('gateway-key 无动态端点 → null（网关不可用）', () => {
-    setVisionGatewayKeyReader(() => KEY);
-    expect(resolveVisionBackendRoute('xd', 'codex/gpt-5.6-luna', null)).toBeNull();
-  });
-
-  it('未知 provider → null', () => {
-    expect(resolveVisionBackendRoute('nope', 'whatever', null)).toBeNull();
-  });
-
-  it('Pi 视觉路由缺显式协议时返回 null，不猜 Chat', () => {
-    const custom = {
-      id: 'pi-missing-wire',
-      name: 'Pi Missing Wire',
-      source: 'user',
-      agents: ['pi'],
-      auth: { method: 'apiKey' },
-      routing: {
-        pi: {
-          upstream: 'https://pi.example/v1',
-          authStrategy: 'api-key-header',
-        },
-      },
-      models: { pi: [{ id: 'vision-model', name: 'Vision Model' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => 'sk-pi');
-
-    expect(resolveVisionBackendRoute('pi-missing-wire', 'vision-model', null)).toBeNull();
-  });
-
-  it('XD 仅 Pi 的视觉模型保留服务端协议并可路由', () => {
-    setXdGatewayModels([
-      {
-        id: 'pi-only-vision',
-        agents: ['pi'],
-        perAgent: { pi: { wireProtocol: 'openai-responses' } },
-        modalities: { input: ['text', 'image'], output: ['text'] },
-      },
-    ]);
-    setVisionGatewayKeyReader(() => KEY);
-
-    const routed = resolveVisionBackendRoute(
-      'xd',
-      'pi-only-vision',
-      'https://tenant.gateway.xd/',
-    );
-    expect(routed).toMatchObject({
-      upstream: 'https://tenant.gateway.xd/v1',
-      requestPath: '/responses',
-      wireProtocol: 'openai-responses',
-      model: 'pi-only-vision',
-      authorization: `Bearer ${KEY}`,
-    });
-    expect(`${routed?.upstream}${routed?.requestPath}`).toBe(
-      'https://tenant.gateway.xd/v1/responses',
-    );
-  });
-
-  it('XD Pi Messages 视觉模型仍使用裸网关 base 拼 /v1/messages', () => {
-    setXdGatewayModels([
-      {
-        id: 'pi-only-messages-vision',
-        agents: ['pi'],
-        perAgent: { pi: { wireProtocol: 'anthropic-messages' } },
-        modalities: { input: ['text', 'image'], output: ['text'] },
-      },
-    ]);
-    setVisionGatewayKeyReader(() => KEY);
-
-    const routed = resolveVisionBackendRoute(
-      'xd',
-      'pi-only-messages-vision',
-      'https://tenant.gateway.xd/',
-    );
-    expect(routed).toMatchObject({
-      upstream: 'https://tenant.gateway.xd',
-      requestPath: '/v1/messages',
-      wireProtocol: 'anthropic-messages',
-      model: 'pi-only-messages-vision',
-      authorization: `Bearer ${KEY}`,
-    });
-    expect(`${routed?.upstream}${routed?.requestPath}`).toBe(
-      'https://tenant.gateway.xd/v1/messages',
-    );
-  });
-
-  it('modelIdRewrite.stripPrefix：视觉后端返回已剥前缀的 model', () => {
-    const custom = {
-      id: 'rewrite-provider',
-      name: 'Rewrite Provider',
-      source: 'user',
-      agents: ['codex'],
-      auth: { method: 'apiKey' },
-      routing: {
-        codex: {
-          wireProtocol: 'openai-chat',
-          upstream: 'https://rewrite.example/v1',
-          authStrategy: 'api-key-header',
-          modelIdRewrite: { stripPrefix: 'custom/' },
-        },
-      },
-      models: { codex: [{ id: 'custom/vision-model', name: 'Vision Model' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => 'sk-rewrite');
-    const routed = resolveVisionBackendRoute('rewrite-provider', 'custom/vision-model', null);
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.model).toBe('vision-model');
-      expect(routed.authorization).toBe('Bearer sk-rewrite');
-      expect(routed.upstream).toBe('https://rewrite.example/v1');
-      expect(routed.wireProtocol).toBe('openai-chat');
-      // codex 面（OpenAI 式）按 Bearer 鉴权，不补 x-api-key。
-      expect(routed.headers['x-api-key']).toBeUndefined();
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}`;
+  let decision: ReturnType<typeof buildRouteDecision>;
+  const proxy = await createAnthropicCompatProxy({ upstream: base, routingTransform: () => decision });
+  try {
+    for (const [index, api] of ['anthropic-messages', 'openai-responses', 'openai-completions'].entries()) {
+      const wire = api === 'openai-completions' ? 'openai-chat' : api;
+      const requestPath = ['/v1/messages', '/responses', '/chat/completions'][index];
+      const modelId = `future-model-${index}`;
+      const registry: ModelRegistry = { schemaVersion: 6, updatedAt: `2099-01-0${index + 1}T00:00:00.000Z`,
+        interfaceProfiles: ['anthropic-messages', 'openai-responses', 'openai-completions'].map((api, i) => ({ id: `fixture-api-${i}`, providerId: 'fixture', api, baseUrl: base, inputBaseUrls: [base], requestPath: ['/v1/messages', '/responses', '/chat/completions'][i] })),
+        models: [{ id: modelId, name: 'Future', routes: [{ providerId: 'fixture', modelId, agents: ['codex'],
+          defaults: { contextWindow: 32768, maxOutputTokens: 1024 }, interfaces: [{ profileId: `fixture-api-${index}`, wireModelId: `wire-${index}` }], preferredInterfaces: { codex: [`fixture-api-${index}`] } }] }],
+      };
+      delivered = { version: '2', providers: BUNDLED_CATALOG.providers, modelRegistry: registry };
+      const loaded = await loadCatalogWithSource({ baseUrl: base }, { fetchText: async url => (await fetch(url)).text() });
+      expect(loaded.source).toBe('remote');
+      const provider = buildUserProvider({ id: 'http-account', name: 'HTTP', runtimes: { codex: {
+        catalogPresetId: 'fixture', baseUrl: base, wireProtocol: 'openai-chat', models: [{ id: modelId, name: 'Future' }],
+      } } }, { modelRegistry: loaded.catalog.modelRegistry });
+      const routing = providerRoutingForModel(provider, 'codex', modelId)!;
+      expect(routing.wireProtocol).toBe(wire);
+      decision = buildRouteDecision(routing, null, 'codex', 'fixture-key');
+      decision = { ...decision!, pathOverride: routing.requestPath };
+      const response = await fetch(`${proxy.url}/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: modelId, stream: false }) });
+      expect(await response.json()).toEqual({ ok: true });
+      expect(received.at(-1)).toMatchObject({ url: requestPath, body: { model: `wire-${index}` }, auth: 'Bearer fixture-key' });
     }
-  });
-
-  it('api-key-header + claude-code 面：视觉请求补 x-api-key（Anthropic 风格后端按 x-api-key 鉴权）', () => {
-    const custom = {
-      id: 'anthropic-style-provider',
-      name: 'Anthropic Style',
-      source: 'user',
-      agents: ['claude-code'],
-      auth: { method: 'apiKey' },
-      routing: {
-        'claude-code': {
-          wireProtocol: 'anthropic-messages',
-          upstream: 'https://anthropic.example',
-          authStrategy: 'api-key-header',
-          headerOverride: { 'anthropic-version': '2023-06-01' },
-        },
-      },
-      models: { 'claude-code': [{ id: 'claude-bridge', name: 'Bridge' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => 'sk-anthropic');
-    const routed = resolveVisionBackendRoute('anthropic-style-provider', 'claude-bridge', null);
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.authorization).toBe('Bearer sk-anthropic');
-      // Anthropic Messages 端点按 x-api-key 鉴权：只带 Bearer 会被拒，必须补 x-api-key。
-      expect(routed.headers['x-api-key']).toBe('sk-anthropic');
-      // 非凭证路由头仍保留（anthropic-version 是请求必需头，不是客户端凭证）。
-      expect(routed.headers['anthropic-version']).toBe('2023-06-01');
-    }
-  });
-
-  it('api-key-header 无 safeStorage key 但 headerOverride 有 legacy 凭证：视觉路由保留 legacy 头可用', () => {
-    // 升级前的自定义供应商把凭证存在 headerOverride（authorization/x-api-key），safeStorage
-    // 无 key。普通路由保留 legacy 头继续工作，视觉路由也应如此——否则该后端「不可用」
-    // 但普通请求明明成功（codex P1）。
-    const custom = {
-      id: 'legacy-provider',
-      name: 'Legacy Provider',
-      source: 'user',
-      agents: ['claude-code'],
-      auth: { method: 'apiKey' },
-      routing: {
-        'claude-code': {
-          wireProtocol: 'anthropic-messages',
-          upstream: 'https://legacy.example',
-          authStrategy: 'api-key-header',
-          headerOverride: { 'x-api-key': 'legacy-key', authorization: 'Bearer legacy-key' },
-        },
-      },
-      models: { 'claude-code': [{ id: 'legacy-model', name: 'Legacy' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => null); // safeStorage 无 key
-    const routed = resolveVisionBackendRoute('legacy-provider', 'legacy-model', null);
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.authorization).toBeNull(); // legacy 凭证经 headers 下发，不单设 Bearer
-      expect(routed.headers['x-api-key']).toBe('legacy-key');
-      expect(routed.headers['authorization']).toBe('Bearer legacy-key');
-    }
-  });
-
-  it('codex 面 api-key-header 无 safeStorage key 但有 legacy Authorization：视觉路由保留 legacy 头', () => {
-    // 升级的 Codex/OpenAI 兼容自定义供应商：凭证只在 headerOverride（legacy），普通路由
-    // 保留 legacy 头正常工作；视觉路由也必须如此，否则普通请求正常但视觉后端 401（codex P1）。
-    const custom = {
-      id: 'codex-legacy-provider',
-      name: 'Codex Legacy',
-      source: 'user',
-      agents: ['codex'],
-      auth: { method: 'apiKey' },
-      routing: {
-        codex: {
-          wireProtocol: 'openai-responses',
-          upstream: 'https://codex-legacy.example/v1',
-          authStrategy: 'api-key-header',
-          headerOverride: { authorization: 'Bearer legacy-codex-key' },
-        },
-      },
-      models: { codex: [{ id: 'codex-legacy-model', name: 'Codex Legacy' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => null); // safeStorage 无 key
-    const routed = resolveVisionBackendRoute('codex-legacy-provider', 'codex-legacy-model', null);
-    expect(routed).not.toBeNull();
-    if (routed) {
-      expect(routed.authorization).toBeNull(); // legacy 凭证经 headers 下发
-      expect(routed.headers['authorization']).toBe('Bearer legacy-codex-key');
-    }
-  });
-
-  it('api-key-header 无 safeStorage key 且 headerOverride 无 legacy 凭证：视觉路由 null', () => {
-    const custom = {
-      id: 'nokey-provider',
-      name: 'No Key Provider',
-      source: 'user',
-      agents: ['claude-code'],
-      auth: { method: 'apiKey' },
-      routing: {
-        'claude-code': {
-          wireProtocol: 'anthropic-messages',
-          upstream: 'https://nokey.example',
-          authStrategy: 'api-key-header',
-        },
-      },
-      models: { 'claude-code': [{ id: 'nokey-model', name: 'No Key' }] },
-    } as never;
-    setCustomProviders([custom]);
-    setCustomProviderKeyReader(() => null);
-    expect(resolveVisionBackendRoute('nokey-provider', 'nokey-model', null)).toBeNull();
-  });
+  } finally {
+    await proxy.dispose();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+  }
 });

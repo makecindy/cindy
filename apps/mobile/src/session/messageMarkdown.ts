@@ -1,4 +1,6 @@
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
+import { isCarouselFenceLanguage, splitCarouselSlides } from '@cindy/maker-shared/markdown-carousel';
 import {
   BARE_HTTP_URL_RE_SOURCE,
   clipBareHttpAutolinkText,
@@ -8,18 +10,28 @@ import {
   classifyChatPathLinkTarget,
   findBareFilePathMatch,
   resolveChatAbsPath,
+  toWorkdirRel,
 } from '@/session/chatPathCandidate';
-import { DEEP_LINK_SCHEME_GROUP } from '@/session/sessionLinks';
-import { i18n } from '@/i18n';
+import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session/sessionLinks';
+// App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
+import i18n from 'i18next';
+import { createMarkdownRegexSearch } from './markdownRegexSearch';
 
-export type MobileMarkdownInline =
+// 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
+// 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
+// 其余 token(链接、路径、代码、公式;图片除外,见 parseMarkedInlines)带 marks 标出外层
+// 强调,由渲染层叠加样式。拍平而不是做成树,分段、图集收集、长度估算等按单层列表遍历的
+// 逻辑都不用改。
+export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
+
+export type MobileMarkdownInline = (
   | { type: 'text'; text: string }
   // bare:这条 link 是从正文纯文本里切出来的裸路径(matchBareFilePathLink),不是作者
   // 手写的 `[label](url)`。渲染层据此决定点亮后是否套等宽 chip —— 裸路径的未点亮态是
   // 普通正文,套等宽会让同一句里点亮/未点亮的路径在字体、底色、下划线三处齐变;作者
   // 手写且 label 像文件名的仍保留 chip(那是作者的排版意图)。见 DESIGN.md §14.5。
   // 与桌面 remarkLocalPathLinks 打的 data-bare-path 标记是同一件事的两端实现。
-  | { type: 'link'; text: string; url: string; bare?: true }
+  | { type: 'link'; text: string; url: string; bare?: true; managedMediaKind?: 'video' }
   | { type: 'strong'; text: string }
   | { type: 'emphasis'; text: string }
   | { type: 'code'; text: string }
@@ -28,7 +40,8 @@ export type MobileMarkdownInline =
   // 原生 Text 流渲染时经 latexToUnicodeApproximation 近似;WebView 面(文件
   // 阅读器)可用 KaTeX 精确渲染。
   | { type: 'math'; text: string }
-  | MobileMarkdownImageInline;
+  | MobileMarkdownImageInline
+) & { marks?: MobileMarkdownInlineMark[] };
 
 // 正文图片:来自 ![alt](url) 或模型常用的 raw HTML <img src="..." width="150">(见桌面端 remarkHtmlImages)。
 // Markdown 图片还可保留桌面本地/相对路径;会话渲染时再结合被控端 workdir
@@ -50,13 +63,37 @@ export type MobileMarkdownBlock =
   | { type: 'paragraph'; key: string; srcLine?: number; inlines: MobileMarkdownInline[] }
   | { type: 'heading'; key: string; srcLine?: number; level: number; inlines: MobileMarkdownInline[] }
   | { type: 'blockquote'; key: string; srcLine?: number; inlines: MobileMarkdownInline[] }
-  | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; checked?: boolean; inlines: MobileMarkdownInline[] }
+  | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; depth?: number; checked?: boolean; inlines: MobileMarkdownInline[] }
   | { type: 'table'; key: string; srcLine?: number; header: MobileMarkdownInline[][]; rows: MobileMarkdownTableRow[] }
   | { type: 'mermaid'; key: string; srcLine?: number; text: string }
   // display LaTeX 公式块($$ 围栏,text 为 LaTeX 源码)。渲染走 WebView KaTeX
   // (仿 mermaid 块的形态),失败/离线降级显示源码。
   | { type: 'math'; key: string; srcLine?: number; text: string }
+  // ````carousel 围栏块:每页由 <!-- slide --> 分隔,可放图片或任意 markdown。
+  | { type: 'carousel'; key: string; srcLine?: number; slides: MobileMarkdownBlock[][]; raw: string }
   | { type: 'code'; key: string; srcLine?: number; language?: string; text: string };
+
+/** Preserve the rendered grid when pasting a complete table into a spreadsheet. */
+export function mobileMarkdownTableToTsv(table: Extract<MobileMarkdownBlock, { type: 'table' }>): string {
+  const rows = [table.header, ...table.rows.map(row => row.cells)];
+  const columns = Math.max(...rows.map(row => row.length));
+  return rows.map(row => Array.from({ length: columns }, (_, index) =>
+    (row[index] ?? []).map(inline => inline.type === 'image' ? inline.alt : inline.text)
+      .join('').replace(/[\t\r\n]+/g, ' '),
+  ).join('\t')).join('\n');
+}
+
+/** Plain summaries share the message parser, keeping labels and omitting link destinations. */
+export function mobileMarkdownPreviewText(markdown: string): string {
+  const inlineText = (inlines: MobileMarkdownInline[]) => inlines.map(inline => inline.type === 'image' ? inline.alt : inline.text).join('');
+  const blockText = (block: MobileMarkdownBlock): string => {
+    if ('inlines' in block) return inlineText(block.inlines);
+    if (block.type === 'table') return [...block.header, ...block.rows.flatMap(row => row.cells)].map(inlineText).join(' ');
+    if (block.type === 'carousel') return block.slides.flatMap(slide => slide.map(blockText)).join(' ');
+    return block.text;
+  };
+  return parseMobileMarkdown(richAnswerText(markdown)).map(blockText).join(' ').replace(/\s+/gu, ' ').trim();
+}
 
 export interface ParseMobileMarkdownOptions {
   /**
@@ -70,6 +107,18 @@ export interface ParseMobileMarkdownOptions {
   blockIndexOffset?: number;
   charOffset?: number;
   sourceIsNormalized?: boolean;
+  /** List indentation context when parsing an append-only suffix. */
+  listIndents?: readonly number[];
+  /** Previous committed parse, used only for immutable paragraph inline prefixes. */
+  previous?: MobileMarkdownParseResult;
+  /** Internal recursion guard: carousel slides render nested carousels as code. */
+  insideCarousel?: boolean;
+  /**
+   * Allow safe relative/local paths in raw HTML `<img>` tags (e.g. README
+   * `<img src="./docs/a.png">`). Enabled for Markdown document previews; off by
+   * default for chat inline parsing where bare HTML attributes stay literal.
+   */
+  allowLocalHtmlImages?: boolean;
 }
 
 export interface MobileMarkdownBlockRange {
@@ -84,6 +133,7 @@ export interface MobileMarkdownParseCheckpoint {
   lineIndex: number;
   /** Number of blocks already emitted at this boundary. */
   blockCount: number;
+  listIndents?: readonly number[];
 }
 
 export interface MobileMarkdownParseResult {
@@ -94,6 +144,42 @@ export interface MobileMarkdownParseResult {
   incremental: boolean;
   reusedBlockCount: number;
   parsedSourceUtf16Length: number;
+  reusedInlineUtf16Length?: number;
+}
+
+interface ParagraphInlineSnapshot {
+  source: string;
+  safeOffset: number;
+  stable: MobileMarkdownInline[];
+}
+
+// Owned by the caller's block lifetime, not a process-wide text cache.
+const paragraphInlineSnapshots = new WeakMap<MobileMarkdownBlock, ParagraphInlineSnapshot>();
+
+// Deliberately narrow: these atoms have no unresolved opener or context-sensitive
+// URL/path boundary. Only commit through whitespace after complete atoms. Other
+// syntax remains in the reparsed tail; do not split arbitrary Markdown by length.
+function safeParagraphInlineEnd(input: string, from: number): number {
+  const atom = /(?:[\p{L}\p{N},，。;；、=+\-]+|\s+|\*\*[\p{L}\p{N} ,，。;；、=+\-]+\*\*|`[\p{L}\p{N} ,，。;；、=+\-]+`)/uy;
+  let cursor = from;
+  let safe = from;
+  while (cursor < input.length) {
+    atom.lastIndex = cursor;
+    const match = atom.exec(input);
+    if (!match) break;
+    cursor = atom.lastIndex;
+    if (/\s$/.test(match[0])) safe = cursor;
+  }
+  return safe;
+}
+
+function joinParagraphInlines(left: MobileMarkdownInline[], right: MobileMarkdownInline[]): MobileMarkdownInline[] {
+  const end = left.at(-1);
+  const start = right[0];
+  if (end?.type === 'text' && !end.marks && start?.type === 'text' && !start.marks) {
+    return [...left.slice(0, -1), { type: 'text', text: end.text + start.text }, ...right.slice(1)];
+  }
+  return [...left, ...right];
 }
 
 interface ParsedTableBlock {
@@ -116,6 +202,16 @@ interface ParsedOpeningCodeFence {
   marker: '`' | '~';
   markerLength: number;
   indent: string;
+}
+
+function leadingIndentColumns(line: string): number {
+  let columns = 0;
+  for (const character of line) {
+    if (character === '\t') columns += 4 - columns % 4;
+    else if (character === ' ') columns += 1;
+    else break;
+  }
+  return columns;
 }
 
 export function parseMobileMarkdown(
@@ -152,10 +248,18 @@ export function parseMobileMarkdownDocument(
   const lines = normalized.split('\n');
   const blocks: MobileMarkdownBlock[] = [];
   const ranges: MobileMarkdownBlockRange[] = [];
+  const previousParagraphs = new Map<number, ParagraphInlineSnapshot>();
+  options?.previous?.blocks.forEach((block, index) => {
+    const snapshot = paragraphInlineSnapshots.get(block);
+    if (snapshot) previousParagraphs.set(options!.previous!.ranges[index].startLine, snapshot);
+  });
+  let reusedInlineUtf16Length = 0;
+  const listIndents = [...(options?.listIndents ?? [])];
   const checkpoints: MobileMarkdownParseCheckpoint[] = [{
     charOffset,
     lineIndex: lineOffset,
     blockCount: blockIndexOffset,
+    ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
   }];
   const lineNumber = (index: number) => lineOffset + index;
   const blockNumber = () => blockIndexOffset + blocks.length;
@@ -174,6 +278,19 @@ export function parseMobileMarkdownDocument(
     startLine: number,
     endLineExclusive: number,
   ): void => {
+    if (block.type !== 'list_item' && listIndents.length) {
+      // Child paragraphs, quotes and fences do not end their enclosing list.
+      // Keep only ancestors whose marker starts left of the block's content.
+      // A fence's body is literal text: its indentation cannot exit the list.
+      const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel'
+        ? startLine + 1
+        : endLineExclusive;
+      let indent = Infinity;
+      for (let line = startLine; line < contextEnd; line++) {
+        if (lines[line]?.trim()) indent = Math.min(indent, leadingIndentColumns(lines[line]));
+      }
+      while (listIndents.length && listIndents[listIndents.length - 1] >= indent) listIndents.pop();
+    }
     blocks.push(block);
     ranges.push({
       startLine: lineNumber(startLine),
@@ -183,7 +300,7 @@ export function parseMobileMarkdownDocument(
   let paragraph: string[] = [];
   let code: CodeFenceState | null = null;
   // display math 围栏状态($$ 与 $$ 之间;与 code fence 一样跨行收集)。
-  let math: { lines: string[]; start: number } | null = null;
+  let math: { lines: string[]; start: number; openingLine?: string } | null = null;
   // 跨块 HTML 注释状态:<!-- 与 --> 之间隔空行时会被拆成多个块,后续块自身没有注释标记,
   // 必须把"仍在注释内"的状态带给 inline 解析,否则注释里的图片标记会被当正常图渲染(review 实捉)。
   // 代码围栏内是字面代码,不参与注释状态推进。
@@ -191,16 +308,41 @@ export function parseMobileMarkdownDocument(
   let paragraphStartsInComment = false;
   let paragraphStart = 0;
 
+  const allowLocalHtmlImages = options?.allowLocalHtmlImages === true;
+
   const flushParagraph = (lineIndex: number) => {
     const text = paragraph.join('\n').trim();
     paragraph = [];
     if (!text) return;
-    pushBlock({
+    let snapshot: ParagraphInlineSnapshot | undefined;
+    let inlines: MobileMarkdownInline[];
+    const imageOnlyParagraph = !paragraphStartsInComment
+      ? parseImageOnlyHtmlParagraph(text, allowLocalHtmlImages)
+      : null;
+    if (imageOnlyParagraph) {
+      inlines = imageOnlyParagraph;
+    } else if (!paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
+      const previous = previousParagraphs.get(lineNumber(paragraphStart));
+      const retained = previous && text.startsWith(previous.source) ? previous : undefined;
+      const from = retained?.safeOffset ?? 0;
+      const safeOffset = safeParagraphInlineEnd(text, from);
+      const stable = joinParagraphInlines(retained?.stable ?? [],
+        safeOffset > from ? parseMobileMarkdownInlines(text.slice(from, safeOffset)) : []);
+      inlines = joinParagraphInlines(stable,
+        safeOffset < text.length ? parseMobileMarkdownInlines(text.slice(safeOffset)) : []);
+      snapshot = { source: text, safeOffset, stable };
+      reusedInlineUtf16Length += from;
+    } else {
+      inlines = parseMobileMarkdownInlines(text, paragraphStartsInComment, allowLocalHtmlImages);
+    }
+    const block: MobileMarkdownBlock = {
       type: 'paragraph',
       key: `p:${lineNumber(lineIndex)}:${blockNumber()}`,
       ...(withSrc ? { srcLine: lineNumber(paragraphStart) } : {}),
-      inlines: parseMobileMarkdownInlines(text, paragraphStartsInComment),
-    }, paragraphStart, lineIndex);
+      inlines,
+    };
+    if (snapshot) paragraphInlineSnapshots.set(block, snapshot);
+    pushBlock(block, paragraphStart, lineIndex);
   };
 
   for (let index = 0; index < lines.length; index++) {
@@ -208,7 +350,7 @@ export function parseMobileMarkdownDocument(
     if (code) {
       if (isClosingCodeFence(line, code)) {
         pushBlock(
-          buildCodeBlock(code, blockNumber(), withSrc, lineOffset),
+          buildCodeBlock(code, blockNumber(), withSrc, lineOffset, true, options?.insideCarousel === true, allowLocalHtmlImages),
           code.start,
           index + 1,
         );
@@ -217,6 +359,7 @@ export function parseMobileMarkdownDocument(
           charOffset: lineEndOffset(index),
           lineIndex: lineNumber(index + 1),
           blockCount: blockNumber(),
+          ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
         });
       } else {
         code.lines.push(stripCodeFenceIndent(line, code.indent));
@@ -225,8 +368,21 @@ export function parseMobileMarkdownDocument(
     }
 
     if (math) {
-      if (line.trim() === '$$') {
-        const mathText = math.lines.join('\n').trim();
+      const mathClosingTrimmed = line.trimEnd();
+      const closesMathFence = mathClosingTrimmed.trim() === '$$'
+        || (
+          mathClosingTrimmed.endsWith('$$')
+          && !mathClosingTrimmed.endsWith('\\$$')
+          && !mathClosingTrimmed.slice(0, -2).includes('$$')
+        );
+      if (closesMathFence) {
+        const trailingContent = mathClosingTrimmed.trim() === '$$'
+          ? ''
+          : mathClosingTrimmed.slice(0, -2);
+        const collectedLines = trailingContent.trim()
+          ? [...math.lines, trailingContent]
+          : math.lines;
+        const mathText = collectedLines.join('\n').trim();
         if (mathText) {
           pushBlock(
             buildMathBlock(mathText, math.start, blockNumber(), withSrc, lineOffset),
@@ -237,6 +393,7 @@ export function parseMobileMarkdownDocument(
             charOffset: lineEndOffset(index),
             lineIndex: lineNumber(index + 1),
             blockCount: blockNumber(),
+            ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
           });
         } else {
           // 空围栏($$ 与 $$ 之间无内容):没有可渲染的公式,保持原文段落。
@@ -244,7 +401,7 @@ export function parseMobileMarkdownDocument(
           // 硬编码 UI 文案的 i18n 问题(规则 18,review 实捉)。
           paragraphStart = math.start;
           paragraphStartsInComment = false;
-          paragraph = ['$$', ...math.lines, '$$'];
+          paragraph = [math.openingLine ?? '$$', ...math.lines, line];
           flushParagraph(index + 1);
         }
         math = null;
@@ -269,9 +426,10 @@ export function parseMobileMarkdownDocument(
     }
 
     // display math 块:$$ 围栏(normalizeMathDelimiters 已把 \[...\] 归一成此
-    // 形态;模型也会原生输出)。单行 $$x$$ 直接成块;裸 $$ 行开围栏跨行收集。
+    // 形态;模型也会原生输出)。单行 $$x$$ 直接成块(不含内嵌 $$);
+    // 裸 $$ 或以 $$ 开头但未在同行闭合的行开围栏跨行收集。
     const mathTrimmed = line.trim();
-    const singleLineMath = mathTrimmed.match(/^\$\$(.+)\$\$$/);
+    const singleLineMath = mathTrimmed.match(/^\$\$((?:(?!\$\$).)+)\$\$$/);
     if (singleLineMath && singleLineMath[1].trim()) {
       flushParagraph(index);
       pushBlock(
@@ -281,9 +439,14 @@ export function parseMobileMarkdownDocument(
       );
       continue;
     }
-    if (mathTrimmed === '$$') {
+    if (mathTrimmed === '$$' || (mathTrimmed.startsWith('$$') && !mathTrimmed.slice(2).includes('$$'))) {
       flushParagraph(index);
-      math = { lines: [], start: index };
+      const firstBody = mathTrimmed.slice(2).trimStart();
+      math = {
+        lines: firstBody ? [firstBody] : [],
+        start: index,
+        openingLine: mathTrimmed === '$$' ? undefined : line,
+      };
       continue;
     }
 
@@ -297,6 +460,7 @@ export function parseMobileMarkdownDocument(
           charOffset: lineEndOffset(index),
           lineIndex: lineNumber(index + 1),
           blockCount: blockNumber(),
+          ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
         });
       }
       continue;
@@ -313,7 +477,7 @@ export function parseMobileMarkdownDocument(
         key: `h:${lineNumber(index)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(index) } : {}),
         level: heading[1].length,
-        inlines: parseMobileMarkdownInlines(heading[2].trim(), lineStartsInComment),
+        inlines: parseMobileMarkdownInlines(heading[2].trim(), lineStartsInComment, allowLocalHtmlImages),
       }, index, index + 1);
       continue;
     }
@@ -332,7 +496,7 @@ export function parseMobileMarkdownDocument(
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(quoteStart) } : {}),
-        inlines: parseMobileMarkdownInlines(quoteLines.join('\n').trim(), lineStartsInComment),
+        inlines: parseMobileMarkdownInlines(quoteLines.join('\n').trim(), lineStartsInComment, allowLocalHtmlImages),
       }, quoteStart, index + 1);
       continue;
     }
@@ -348,7 +512,7 @@ export function parseMobileMarkdownDocument(
       const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean) => {
         let cellState = rowState;
         return cells.map((cell) => {
-          const parsed = parseMobileMarkdownInlines(cell, cellState);
+          const parsed = parseMobileMarkdownInlines(cell, cellState, allowLocalHtmlImages);
           cellState = advanceHtmlCommentState(cell, cellState);
           return parsed;
         });
@@ -377,6 +541,12 @@ export function parseMobileMarkdownDocument(
     const list = line.match(/^(\s*)([-*]|\d+[.)])\s+(.+)$/);
     if (list) {
       flushParagraph(index);
+      // Use observed indentation levels rather than assuming two/four spaces:
+      // both conventions (and tab stops) must yield the same parent/sibling tree.
+      const indent = leadingIndentColumns(list[1]);
+      while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
+      if (listIndents.at(-1) !== indent) listIndents.push(indent);
+      const depth = listIndents.length - 1;
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       pushBlock({
@@ -385,8 +555,9 @@ export function parseMobileMarkdownDocument(
         ...(withSrc ? { srcLine: lineNumber(index) } : {}),
         ordered: /^\d/.test(marker),
         marker,
+        ...(depth ? { depth } : {}),
         checked: task ? task[1].toLowerCase() === 'x' : undefined,
-        inlines: parseMobileMarkdownInlines(task ? task[2] : list[3], lineStartsInComment),
+        inlines: parseMobileMarkdownInlines(task ? task[2] : list[3], lineStartsInComment, allowLocalHtmlImages),
       }, index, index + 1);
       continue;
     }
@@ -400,7 +571,7 @@ export function parseMobileMarkdownDocument(
 
   if (code) {
     pushBlock(
-      buildCodeBlock(code, blockNumber(), withSrc, lineOffset),
+      buildCodeBlock(code, blockNumber(), withSrc, lineOffset, false, options?.insideCarousel === true, allowLocalHtmlImages),
       code.start,
       lines.length,
     );
@@ -413,7 +584,9 @@ export function parseMobileMarkdownDocument(
     // 的口径一致。
     paragraphStart = math.start;
     paragraphStartsInComment = false;
-    paragraph = ['$$', ...math.lines];
+    paragraph = math.openingLine !== undefined
+      ? [math.openingLine, ...math.lines.slice(math.lines.length > 0 && math.openingLine.trim().slice(2).trimStart() === math.lines[0] ? 1 : 0)]
+      : ['$$', ...math.lines];
   }
   flushParagraph(lines.length);
   return {
@@ -424,7 +597,54 @@ export function parseMobileMarkdownDocument(
     incremental: false,
     reusedBlockCount: 0,
     parsedSourceUtf16Length: normalized.length,
+    reusedInlineUtf16Length,
   };
+}
+
+// Message rows remount whenever a task reopens or a row scrolls back into the draw window
+// (production lists do not recycle rows). Settled bodies keep their text, so reuse their
+// parsed blocks process-wide instead of parsing the same Markdown on every mount. Parse
+// results are never mutated after creation; bounded by entries and source length.
+const PARSED_DOCUMENT_CACHE_MAX_ENTRIES = 400;
+const PARSED_DOCUMENT_CACHE_MAX_UTF16 = 600_000;
+const PARSED_DOCUMENT_MAX_ENTRY_UTF16 = 120_000;
+const parsedDocumentCache = new Map<string, MobileMarkdownParseResult>();
+let parsedDocumentCacheUtf16 = 0;
+
+/** A settled body's earlier parse result, or undefined. Refreshes its recency. */
+export function cachedMobileMarkdownDocument(input: string): MobileMarkdownParseResult | undefined {
+  const cached = parsedDocumentCache.get(input);
+  if (!cached) return undefined;
+  parsedDocumentCache.delete(input);
+  parsedDocumentCache.set(input, cached);
+  return cached;
+}
+
+/** Keep a settled body's parse result for later mounts. Streaming text should not be stored. */
+export function rememberMobileMarkdownDocument(input: string, result: MobileMarkdownParseResult): void {
+  if (input.length === 0 || input.length > PARSED_DOCUMENT_MAX_ENTRY_UTF16) return;
+  const existing = parsedDocumentCache.get(input);
+  if (existing) {
+    parsedDocumentCache.delete(input);
+  } else {
+    parsedDocumentCacheUtf16 += input.length;
+  }
+  parsedDocumentCache.set(input, result);
+  while (
+    parsedDocumentCache.size > PARSED_DOCUMENT_CACHE_MAX_ENTRIES
+    || parsedDocumentCacheUtf16 > PARSED_DOCUMENT_CACHE_MAX_UTF16
+  ) {
+    const oldest = parsedDocumentCache.keys().next().value;
+    if (oldest === undefined) break;
+    parsedDocumentCache.delete(oldest);
+    parsedDocumentCacheUtf16 -= oldest.length;
+  }
+}
+
+/** Account switch / sign-out and tests: drop every cached body. */
+export function clearMobileMarkdownDocumentCache(): void {
+  parsedDocumentCache.clear();
+  parsedDocumentCacheUtf16 = 0;
 }
 
 /**
@@ -469,7 +689,7 @@ export function parseMobileMarkdownIncremental(
       )
     ));
 
-  if (!checkpoint) return parseMobileMarkdownDocument(input);
+  if (!checkpoint) return parseMobileMarkdownDocument(input, { previous });
 
   let suffixCharOffset = checkpoint.charOffset;
   let suffix = normalizedInput.slice(suffixCharOffset);
@@ -489,9 +709,11 @@ export function parseMobileMarkdownIncremental(
     suffix,
     {
       sourceIsNormalized: true,
+      listIndents: checkpoint.listIndents,
       lineOffset: checkpoint.lineIndex,
       blockIndexOffset: checkpoint.blockCount,
       charOffset: suffixCharOffset,
+      previous,
     },
   );
 
@@ -514,6 +736,7 @@ export function parseMobileMarkdownIncremental(
     incremental: true,
     reusedBlockCount: checkpoint.blockCount,
     parsedSourceUtf16Length: suffixResult.parsedSourceUtf16Length,
+    reusedInlineUtf16Length: suffixResult.reusedInlineUtf16Length,
   };
 }
 
@@ -545,7 +768,10 @@ function buildMathBlock(
 // 先用廉价正则短路:绝大多数消息不含图片,不为它们付整段 Markdown 解析的开销(gallery 收集跑在列表 useMemo 热路径)。
 const MARKDOWN_IMAGE_HINT_RE = /!\[|<img/i;
 
-export function collectMobileMarkdownImages(input: string): MobileMarkdownImageInline[] {
+export function collectMobileMarkdownImages(
+  input: string,
+  options?: { allowLocalHtmlImages?: boolean },
+): MobileMarkdownImageInline[] {
   if (!MARKDOWN_IMAGE_HINT_RE.test(input)) return [];
   const images: MobileMarkdownImageInline[] = [];
   const visitInlines = (inlines: readonly MobileMarkdownInline[]) => {
@@ -553,23 +779,30 @@ export function collectMobileMarkdownImages(input: string): MobileMarkdownImageI
       if (inline.type === 'image') images.push(inline);
     }
   };
-  for (const block of parseMobileMarkdown(input)) {
-    switch (block.type) {
-      case 'paragraph':
-      case 'heading':
-      case 'blockquote':
-      case 'list_item':
-        visitInlines(block.inlines);
-        break;
-      case 'table':
-        block.header.forEach(visitInlines);
-        block.rows.forEach((row) => row.cells.forEach(visitInlines));
-        break;
-      case 'mermaid':
-      case 'code':
-        break;
+  const visitBlocks = (blocks: readonly MobileMarkdownBlock[]) => {
+    for (const block of blocks) {
+      switch (block.type) {
+        case 'paragraph':
+        case 'heading':
+        case 'blockquote':
+        case 'list_item':
+          visitInlines(block.inlines);
+          break;
+        case 'table':
+          block.header.forEach(visitInlines);
+          block.rows.forEach((row) => row.cells.forEach(visitInlines));
+          break;
+        case 'carousel':
+          block.slides.forEach(visitBlocks);
+          break;
+        case 'mermaid':
+        case 'math':
+        case 'code':
+          break;
+      }
     }
-  }
+  };
+  visitBlocks(parseMobileMarkdown(input, options?.allowLocalHtmlImages ? { allowLocalHtmlImages: true } : undefined));
   return images;
 }
 
@@ -628,6 +861,24 @@ export function mobileMarkdownImageUrlForWorkdir(
   return `${base}${sshContext}${version}`;
 }
 
+/** Automatic previews must not upload arbitrary model-named files. Explicit
+ * clicks keep the existing viewer path; the Host enforces baseDir after realpath. */
+export function mobileMarkdownManagedImagePreviewUrl(
+  url: string, workdir?: string, cacheKey?: string, remoteHostId?: string, sessionId?: string,
+): string | null {
+  const resolved = mobileMarkdownImageUrlForWorkdir(url, workdir, cacheKey, remoteHostId, sessionId);
+  if (!resolved || isMobileMarkdownImageDirectUrl(resolved)) return null;
+  if (!resolved.startsWith('xdt-file://')) return resolved;
+  if (!workdir) return null;
+  const parsed = new URL(resolved);
+  const file = parsed.searchParams.get('path');
+  if (!file || toWorkdirRel(workdir, file) === null) return null;
+  // Do not trust baseDir supplied in Markdown (including duplicate parameters).
+  parsed.searchParams.delete('baseDir');
+  parsed.searchParams.set('baseDir', workdir);
+  return parsed.toString();
+}
+
 // 流式(native)路径下正文图片的缩略图尺寸:默认宽 150,宽高都封顶 220。有声明宽高时按比例
 // 换算,但换算结果同样封顶——width/height 只过了「1-4 位纯数字」白名单,height="9999" 这类
 // 极端比例若不封顶会在流式阶段渲染出近万像素高的图,撑爆气泡(review P2)。
@@ -646,6 +897,8 @@ export type MobileMarkdownBlockGroup =
   | { type: 'single'; key: string; block: MobileMarkdownBlock };
 
 export interface MobileMarkdownTextRunGroupingOptions {
+  /** Only actual native image previews break text selection; text chips do not. */
+  imageRendersPreview?: (image: MobileMarkdownImageInline) => boolean;
   /**
    * Upper bound for one selectable native text view. Undefined keeps the
    * historical "merge until a non-text block" behavior.
@@ -684,7 +937,7 @@ export function groupMobileMarkdownSelectableBlocks(
     runInlineFragmentCount = 0;
   };
   for (const block of blocks) {
-    if (isTextRunBlock(block)) {
+    if (isTextRunBlock(block, options?.imageRendersPreview)) {
       for (const chunk of splitOversizedTextRunBlock(
         block,
         maxTextRunUtf16Length,
@@ -721,13 +974,16 @@ export function groupMobileMarkdownSelectableBlocks(
   return groups;
 }
 
-function isTextRunBlock(block: MobileMarkdownBlock): block is MobileMarkdownTextRunBlock {
+function isTextRunBlock(
+  block: MobileMarkdownBlock,
+  imageRendersPreview: (image: MobileMarkdownImageInline) => boolean = (image) => isMobileMarkdownImageDirectUrl(image.url),
+): block is MobileMarkdownTextRunBlock {
   if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') {
     return false;
   }
-  // 直连内联图渲染为 Text 内嵌 View,不能进合并文本树(Android selectable+内嵌 View 行为未定义)。
+  // Only image previews embed Views; fallback text chips remain selectable.
   return !block.inlines.some(
-    (inline) => inline.type === 'image' && isMobileMarkdownImageDirectUrl(inline.url),
+    (inline) => inline.type === 'image' && imageRendersPreview(inline),
   );
 }
 
@@ -851,9 +1107,12 @@ function mobileMarkdownTextRunBlockPrefixLength(block: MobileMarkdownTextRunBloc
   return mobileMarkdownListMarkerText(block).length;
 }
 
-function mobileMarkdownListMarkerText(block: Extract<MobileMarkdownTextRunBlock, { type: 'list_item' }>): string {
-  if (typeof block.checked === 'boolean') return block.checked ? '☑ ' : '☐ ';
-  return block.ordered ? `${block.marker} ` : '• ';
+/** Exact visible prefix shared by native rendering and UTF-16 run budgets. */
+export function mobileMarkdownListMarkerText(block: Extract<MobileMarkdownBlock, { type: 'list_item' }>): string {
+  const depth = block.depth ?? 0;
+  const marker = typeof block.checked === 'boolean' ? (block.checked ? '☑' : '☐')
+    : block.ordered ? block.marker : ['•', '◦', '▪'][depth % 3];
+  return `${'\u2003'.repeat(depth)}${marker} `;
 }
 
 function cloneTextRunBlockChunk(
@@ -873,7 +1132,7 @@ function cloneTextRunBlockChunk(
   };
 }
 
-function safeUtf16SliceEnd(text: string, start: number, maxLength: number): number {
+export function safeUtf16SliceEnd(text: string, start: number, maxLength: number): number {
   const length = Math.max(1, maxLength);
   if (length === 1 && startsWithSurrogatePair(text, start)) {
     return start + 2;
@@ -938,6 +1197,9 @@ function buildCodeBlock(
   blockIndex: number,
   withSrc = false,
   lineOffset = 0,
+  closed = true,
+  insideCarousel = false,
+  allowLocalHtmlImages = false,
 ): MobileMarkdownBlock {
   const normalized = normalizeCodeFencePayload(code);
   const text = normalized.lines.join('\n');
@@ -948,6 +1210,25 @@ function buildCodeBlock(
       ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
       text,
     };
+  }
+  if (closed && !insideCarousel && isCarouselFenceLanguage(normalized.language)) {
+    const slideSources = splitCarouselSlides(text);
+    if (slideSources.length > 0) {
+      return {
+        type: 'carousel',
+        key: `carousel:${code.start + lineOffset}:${blockIndex}`,
+        ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
+        slides: slideSources.map((slide, slideIndex) =>
+          parseMobileMarkdown(slide, {
+            srcLines: false,
+            lineOffset: code.start + lineOffset + slideIndex,
+            insideCarousel: true,
+            ...(allowLocalHtmlImages ? { allowLocalHtmlImages: true } : {}),
+          }),
+        ),
+        raw: text,
+      };
+    }
   }
   return {
     type: 'code',
@@ -1046,20 +1327,67 @@ function stripCodeFenceIndent(line: string, indent: string): string {
 export function parseMobileMarkdownInlines(
   input: string,
   startsInsideHtmlComment = false,
+  allowLocalHtmlImages = false,
+): MobileMarkdownInline[] {
+  return parseInlines(input, startsInsideHtmlComment, false, allowLocalHtmlImages);
+}
+
+function parseInlines(
+  input: string,
+  startsInsideHtmlComment: boolean,
+  imagesAsText: boolean,
+  allowLocalHtmlImages = false,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
+  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages);
   let cursor = 0;
   while (cursor < input.length) {
-    const token = findNextInlineToken(input, cursor, startsInsideHtmlComment);
+    const token = findNextInlineToken(input, cursor, context);
     if (!token) {
       pushText(out, input.slice(cursor));
       break;
     }
     if (token.index > cursor) pushText(out, input.slice(cursor, token.index));
-    out.push(token.inline);
+    if (isMarkedInline(token.inline)) {
+      out.push(...parseMarkedInlines(token.inline.type, token.inline.text, token.index, context));
+    } else if (imagesAsText && token.inline.type === 'image') {
+      pushText(out, input.slice(token.index, token.end));
+    } else {
+      out.push(token.inline);
+    }
     cursor = token.end;
   }
   return out.length > 0 ? out : [{ type: 'text', text: input }];
+}
+
+/** 该 inline 是否呈现为某种强调:自身就是该类型,或被外层同类强调包裹(marks)。样式消费方统一用它判断。 */
+export function mobileMarkdownInlineHasMark(inline: MobileMarkdownInline, mark: MobileMarkdownInlineMark): boolean {
+  return inline.type === mark || inline.marks?.includes(mark) === true;
+}
+
+function isMarkedInline(
+  inline: MobileMarkdownInline,
+): inline is Extract<MobileMarkdownInline, { type: MobileMarkdownInlineMark }> {
+  return inline.type === 'strong' || inline.type === 'emphasis' || inline.type === 'strikethrough';
+}
+
+// 强调内容再解析一遍并拍平(见 MobileMarkdownInlineMark 的说明)。内层文本严格短于外层,
+// 递归必然收敛;强调起点在 HTML 注释里时内层也按注释内处理,注释里的裸路径不会被点亮。
+// 强调里的图片保持原文:GitHub review 常见 `**<sub>![P2 Badge](…)</sub> 标题**`,渲染成
+// 图片预览会把小徽章撑成大图并打断可选中的正文;原文仍整段占位,`[alt](url)` 不会被当成链接。
+function parseMarkedInlines(
+  mark: MobileMarkdownInlineMark,
+  text: string,
+  index: number,
+  context: InlineParseContext,
+): MobileMarkdownInline[] {
+  const innerStartsInsideHtmlComment = context.needsCommentCheck
+    && isInsideHtmlComment(context.commentProbe(), index, context.startsInsideHtmlComment);
+  return parseInlines(text, innerStartsInsideHtmlComment, true).map((inline) => (
+    inline.type === 'text'
+      ? { type: mark, text: inline.text }
+      : { ...inline, marks: [mark, ...(inline.marks ?? [])] }
+  ));
 }
 
 /** Mobile 只把 `~~` 当删除线，单个 `~` 是普通字符，不能当 URL 包裹标记。 */
@@ -1068,44 +1396,89 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
   return marker === '~' ? null : marker;
 }
 
+// A context lives only for this immutable paragraph/recursive emphasis body.
+// Image guards inspect the whole paragraph, not the remaining suffix: a later
+// disallowed HTML tag must still suppress an earlier image. Prepare those masks
+// lazily once rather than copying/scanning the paragraph for every inline token.
+function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false) {
+  let probe: string | undefined;
+  let imagesAllowed: boolean | undefined;
+  let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
+  let markdownLink: ReturnType<typeof matchMarkdownLink> | undefined;
+  let localPathLink: ReturnType<typeof matchLocalPathLink> | undefined;
+  let linkLabelStarts: Map<number, number> | undefined;
+  const commentProbe = () => (probe ??= blankEscapedAngles(blankCodeSpans(input)));
+  const getLinkLabelStarts = () => (linkLabelStarts ??= buildMarkdownLinkLabelStarts(input));
+  return {
+    startsInsideHtmlComment,
+    allowLocalHtmlImages,
+    search: createMarkdownRegexSearch<{ index: number; end: number; inline: MobileMarkdownInline } | null>(input),
+    needsCommentCheck: startsInsideHtmlComment || input.includes('<!--'),
+    hasMarkdownImage: input.includes('!['),
+    hasHtmlImage: HTML_IMG_HINT_RE.test(input),
+    commentProbe,
+    nextLink: (from: number) => {
+      if (markdownLink === undefined || (markdownLink !== null && markdownLink.index < from)) {
+        markdownLink = matchMarkdownLink(input, from, getLinkLabelStarts);
+      }
+      return markdownLink;
+    },
+    nextLocalPathLink: (from: number) => {
+      if (localPathLink === undefined || (localPathLink !== null && localPathLink.index < from)) {
+        localPathLink = matchLocalPathLink(input, from, getLinkLabelStarts);
+      }
+      return localPathLink;
+    },
+    nextBareUrl: (from: number) => {
+      // parseInlines advances monotonically. Reuse only this paragraph's pending
+      // candidate (including a miss), never a token whose start was consumed.
+      if (bareUrl === undefined || (bareUrl !== null && bareUrl.index < from)) {
+        bareUrl = matchBareUrl(input, from);
+      }
+      return bareUrl;
+    },
+    allowsImages: () => {
+      if (imagesAllowed === undefined) {
+        const guarded = blankBenignInlineTags(blankHtmlComments(commentProbe(), startsInsideHtmlComment));
+        imagesAllowed = !NON_IMG_HTML_TAG_RE.test(guarded) && !NON_COMMENT_MARKUP_RE.test(guarded);
+      }
+      return imagesAllowed;
+    },
+  };
+}
+type InlineParseContext = ReturnType<typeof createInlineParseContext>;
+
 function findNextInlineToken(
   input: string,
   from: number,
-  startsInsideHtmlComment: boolean,
+  context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  context.search.begin();
   const candidates = [
     // 图片要放在 link / 裸 URL 之前:![alt](url) 的 "[alt](url)" 子串会被 link 规则命中,
     // 靠 image 的起点(`!`)更靠前在排序里胜出,这里的顺序只是可读性上的强调。
-    matchMarkdownImage(input, from, startsInsideHtmlComment),
-    matchHtmlImage(input, from, startsInsideHtmlComment),
+    context.search.next('MarkdownImage', from, () => matchMarkdownImage(input, from, context)),
+    context.search.next('HtmlImage', from, () => matchHtmlImage(input, from, context)),
     // 链接语法:http(s) 之外放行 Cindy 深链(双 scheme:cindy 主 + xdt-maker
     // 兼容存量消息)session|project/(session 渲染成会话 chip;project 在
     // renderInline 里显示 label 纯文本,不落 Linking.openURL——桌面端粘贴
     // chip 化后会按 [标题](深链) 发送,不 tokenize 会把整段渲染成原始
-    // markdown 源码,review P1)。
-    matchRegex(
-      input,
-      from,
-      new RegExp(
-        `\\[([^\\]]+)\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+)\\)`,
-        'g',
-      ),
-      (match) => ({
-        type: 'link' as const,
-        text: match[1],
-        url: trimUrlPunctuation(match[2]),
-      }),
-    ),
+    // markdown 源码,review P1)。cindy-media 只收字节仓严格地址中的视频
+    // 后缀;由 managedMediaKind 让渲染层走既有媒体查看器/远端取件,绝不把
+    // 私有 scheme 交给 Linking.openURL。
+    // label 采用 CommonMark 方括号平衡回扫(支持 `[\[Schedule\] 标题](url)` /
+    // `[[WIP] 标题](url)` 等转义或嵌套方括号,并在展示前反转义 `\[` / `\]`)。
+    context.nextLink(from),
     // 本地路径链接:[README.md](/abs/path/README.md:17) 这类模型高频输出形态。
     // URL 经 classifyChatPathLinkTarget 判形状(http/session 之外的路径形态才收),
     // 渲染层再经被控端 stat 决定点亮 chip 还是保持纯文本标签。
-    matchLocalPathLink(input, from),
+    context.nextLocalPathLink(from),
     // 正文纯文本里裸写的本地路径(`见 src/App.tsx 第 20 行`、`改的是 C:\proj\a.ts`):
     // 模型高频形态,桌面端由 remarkLocalPathLinks 切成 link 节点,这里补齐同一入口。
     // 产出 link inline 后与 `[label](path)` 形态共用 LinkPathChipSpan → 远端 stat →
     // 点亮 chip / 保持纯文本。
-    matchBareFilePathLink(input, from, startsInsideHtmlComment),
-    matchRegex(input, from, /`([^`]+)`/g, (match) => ({ type: 'code' as const, text: match[1] })),
+    context.search.next('BareFilePathLink', from, () => matchBareFilePathLink(input, from, context)),
+    matchRegex(input, from, /`([^`]+)`/g, (match) => ({ type: 'code' as const, text: match[1] }), undefined, context.search.exec),
     // inline math:$$x$$(双 dollar 行内形态)与 $x$。候选按起点排序,公式起点
     // 的 $ 早于公式体内的 * / _,强调规则不会拆走公式内容。单 dollar 采用
     // Pandoc 风格紧贴规则:内容首尾必须非空白、闭合 $ 后不能紧跟数字——
@@ -1116,22 +1489,22 @@ function findNextInlineToken(
     matchRegex(input, from, /\$\$([^$`\n]+?)\$\$/g, (match) => ({
       type: 'math' as const,
       text: match[1].trim(),
-    })),
+    }), undefined, context.search.exec),
     matchRegex(input, from, /(^|[^\\$])\$([^$`\n\s](?:[^$`\n]*[^$`\n\s])?)\$(?!\d)/g, (match) => ({
       type: 'math' as const,
       text: match[2],
-    }), 1),
-    matchRegex(input, from, /\*\*([^*\n]+)\*\*/g, (match) => ({ type: 'strong' as const, text: match[1] })),
-    matchRegex(input, from, /__([^_\n]+)__/g, (match) => ({ type: 'strong' as const, text: match[1] })),
-    matchRegex(input, from, /~~([^~\n]+)~~/g, (match) => ({ type: 'strikethrough' as const, text: match[1] })),
+    }), 1, context.search.exec),
+    matchRegex(input, from, /\*\*([^*\n]+)\*\*/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
+    matchRegex(input, from, /__([^_\n]+)__/g, (match) => ({ type: 'strong' as const, text: match[1] }), undefined, context.search.exec),
+    matchRegex(input, from, /~~([^~\n]+)~~/g, (match) => ({ type: 'strikethrough' as const, text: match[1] }), undefined, context.search.exec),
     matchRegex(input, from, /(^|[^\w*])\*([^*\n]+)\*/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
-    }), 1),
+    }), 1, context.search.exec),
     matchRegex(input, from, /(^|[^\w_])_([^_\n]+)_/g, (match) => ({
       type: 'emphasis' as const,
       text: match[2],
-    }), 1),
+    }), 1, context.search.exec),
     // 裸链接:http(s) 走共享 BARE_HTTP_URL_RE_SOURCE + clipBareHttpAutolink
     // （CJK/全角标点/包裹括号/尾部句读同一套）；会话/项目深链仍是。project
     // 白名单与桌面 PROJECT_DEEP_LINK_RE_SOURCE 同口径,含尾部负向前瞻
@@ -1139,40 +1512,162 @@ function findNextInlineToken(
     // 会得到指错项目的前缀匹配——匹配终止处紧跟 `'` / `(` 时整段拒绝;
     // 前瞻并入白名单字符本身,回溯出的短前缀必败,等效原子组(与桌面注释
     // 同一推导,review P2)。
-    (() => {
-      const raw = matchRegex(
-        input,
-        from,
-        new RegExp(
-          `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
-          'g',
-        ),
-        (match) => {
-          const rawHref = match[0];
-          const href = /^https?:\/\//i.test(rawHref)
-            ? clipBareHttpAutolinkText(rawHref, {
-                prefix: input.slice(0, match.index),
-                markdownWrapMarker: mobileMarkdownWrapMarker(
-                  input.slice(0, match.index),
-                ),
-                cutPathBrackets: false,
-              })
-            : trimUrlPunctuation(rawHref);
-          return { type: 'link' as const, text: href, url: href };
-        },
-      );
-      // 剥掉的尾部句读要留在正文里:matchRegex 的 end 按未剥原文推进,而
-      // project 白名单含 `.`(`!` 同理),`…%2Frepo.` 的句号会被吞掉不再
-      // 渲染(review P2;session / http 形态靠正则末字符排除句读,此处
-      // 天然 no-op)。end 收缩到剥后长度,句读作为 text 回流。
-      if (raw && raw.inline.type === 'link') {
-        return { ...raw, end: raw.index + raw.inline.url.length };
-      }
-      return raw;
-    })(),
+    context.nextBareUrl(from),
   ].filter((item): item is { index: number; end: number; inline: MobileMarkdownInline } => !!item);
   if (candidates.length === 0) return null;
   return candidates.sort((a, b) => a.index - b.index || a.end - b.end)[0];
+}
+
+// This regex has no consumed prefix group: starting anywhere before its next
+// match yields the same URL and normalization against the immutable full input.
+function matchBareUrl(input: string, from: number) {
+  const raw = matchRegex(
+    input,
+    from,
+    new RegExp(
+      `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
+      'g',
+    ),
+    (match) => {
+      const rawHref = match[0];
+      const href = /^https?:\/\//i.test(rawHref)
+        ? clipBareHttpAutolinkText(rawHref, {
+            prefix: input.slice(0, match.index),
+            markdownWrapMarker: mobileMarkdownWrapMarker(
+              input.slice(0, match.index),
+            ),
+            cutPathBrackets: false,
+          })
+        : trimUrlPunctuation(rawHref);
+      return { type: 'link' as const, text: href, url: href };
+    },
+  );
+  // 剥掉的尾部句读要留在正文里:matchRegex 的 end 按未剥原文推进,而
+  // project 白名单含 `.`(`!` 同理),`…%2Frepo.` 的句号会被吞掉不再
+  // 渲染(review P2;session / http 形态靠正则末字符排除句读,此处
+  // 天然 no-op)。end 收缩到剥后长度,句读作为 text 回流。
+  if (raw && raw.inline.type === 'link') {
+    return { ...raw, end: raw.index + raw.inline.url.length };
+  }
+  return raw;
+}
+
+/**
+ * 一次性前向 O(n) 计算段落内每个未转义 `]` 对应的配对 `[` 下标(不跨行,
+ * 跳过反斜杠转义 `\[` / `\]` 与 inline code span `` `...` `` 内的括号)。
+ * 供 `matchMarkdownLink` 与 `matchLocalPathLink` 共用:
+ * - 查找任意 `](` 的标签起点均为 O(1),杜绝重复回扫导致平方级耗时;
+ * - 行内代码内的方括号(如 ``[`arr[0`](https://example.com)``)不污染括号栈,
+ *   避免外层链接被拆开。
+ */
+function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
+  const map = new Map<number, number>();
+  const codeEnds = new Map<number, number>();
+  if (input.includes('`')) {
+    const runs: Array<{ start: number; end: number; len: number }> = [];
+    const byLen = new Map<number, number[]>();
+    let pos = 0;
+    while (pos < input.length) {
+      const tick = input.indexOf('`', pos);
+      if (tick === -1) break;
+      let end = tick + 1;
+      while (end < input.length && input[end] === '`') end += 1;
+      const len = end - tick;
+      const idx = runs.length;
+      runs.push({ start: tick, end, len });
+      let list = byLen.get(len);
+      if (!list) {
+        list = [];
+        byLen.set(len, list);
+      }
+      list.push(idx);
+      pos = end;
+    }
+    const headByLen = new Map<number, number>();
+    let r = 0;
+    while (r < runs.length) {
+      const run = runs[r];
+      const list = byLen.get(run.len)!;
+      let head = headByLen.get(run.len) ?? 0;
+      while (head < list.length && list[head] <= r) head += 1;
+      headByLen.set(run.len, head);
+      if (head >= list.length) {
+        r += 1;
+        continue;
+      }
+      const closeIdx = list[head];
+      headByLen.set(run.len, head + 1);
+      codeEnds.set(run.start, runs[closeIdx].end);
+      r = closeIdx + 1;
+    }
+  }
+
+  const stack: number[] = [];
+  let i = 0;
+  while (i < input.length) {
+    const codeEnd = codeEnds.get(i);
+    if (codeEnd !== undefined) {
+      i = codeEnd;
+      continue;
+    }
+    const ch = input.charCodeAt(i);
+    if (ch === 92 /* \\ */) {
+      i += 2;
+      continue;
+    }
+    if (ch === 10 /* \n */) {
+      stack.length = 0;
+      i += 1;
+      continue;
+    }
+    if (ch === 91 /* [ */) {
+      stack.push(i);
+      i += 1;
+      continue;
+    }
+    if (ch === 93 /* ] */) {
+      const openIdx = stack.pop();
+      if (openIdx !== undefined) {
+        map.set(i, openIdx);
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return map;
+}
+
+const MARKDOWN_LINK_CLOSE_RE_SOURCE =
+  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov))\\)`;
+
+function matchMarkdownLink(
+  input: string,
+  from: number,
+  getLabelStarts: () => Map<number, number>,
+): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  if (input.indexOf('](', from) === -1 || input.indexOf('[', from) === -1) return null;
+  const labelStarts = getLabelStarts();
+  const closeRe = new RegExp(MARKDOWN_LINK_CLOSE_RE_SOURCE, 'g');
+  closeRe.lastIndex = from;
+  let match: RegExpExecArray | null;
+  while ((match = closeRe.exec(input)) !== null) {
+    const closeIdx = match.index;
+    const labelStart = labelStarts.get(closeIdx);
+    if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
+    const url = trimUrlPunctuation(match[1]);
+    return {
+      index: labelStart,
+      end: closeIdx + match[0].length,
+      inline: {
+        type: 'link',
+        text: unescapeMarkdownLabelBrackets(input.slice(labelStart + 1, closeIdx)),
+        url,
+        ...(url.startsWith('cindy-media://') ? { managedMediaKind: 'video' as const } : {}),
+      },
+    };
+  }
+  return null;
 }
 
 // 本地路径链接 matcher:通用 [text](url) 形态逐个 exec,URL 过
@@ -1189,21 +1684,31 @@ function findNextInlineToken(
 function matchLocalPathLink(
   input: string,
   from: number,
+  getLabelStarts: () => Map<number, number>,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
-  if (!input.includes('](')) return null;
+  if (input.indexOf('](', from) === -1 || input.indexOf('[', from) === -1) return null;
   // 正则每次调用新建:g 标志的 lastIndex 是可变状态,模块级共享在提前 return /
   // 未过重置路径时会漏匹配(bot review 实捉);同文件其它 matcher 也是每调用新建字面量。
-  const re = /\[([^\]]+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
-  re.lastIndex = from;
+  const closeRe = /\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g;
+  closeRe.lastIndex = from;
+  let labelStarts: Map<number, number> | null = null;
   let match: RegExpExecArray | null;
-  while ((match = re.exec(input)) !== null) {
-    if (match.index > 0 && input[match.index - 1] === '!') continue;
-    const url = parseLocalMarkdownDestination(match[2]);
+  while ((match = closeRe.exec(input)) !== null) {
+    // 先判目标是否为本地路径,排除 http(s)/深链等不支持的目标,再 O(1) 查预计算的括号表
+    const url = parseLocalMarkdownDestination(match[1]);
     if (!url || !classifyChatPathLinkTarget(url)) continue;
+    const closeIdx = match.index;
+    const labelStart = (labelStarts ??= getLabelStarts()).get(closeIdx);
+    if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
+    if (labelStart > 0 && input[labelStart - 1] === '!') continue;
     return {
-      index: match.index,
-      end: match.index + match[0].length,
-      inline: { type: 'link', text: match[1], url },
+      index: labelStart,
+      end: closeIdx + match[0].length,
+      inline: {
+        type: 'link',
+        text: unescapeMarkdownLabelBrackets(input.slice(labelStart + 1, closeIdx)),
+        url,
+      },
     };
   }
   return null;
@@ -1221,24 +1726,22 @@ function matchLocalPathLink(
 function matchBareFilePathLink(
   input: string,
   from: number,
-  startsInsideHtmlComment = false,
+  context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   // 廉价短路:绝大多数消息段既不含 `<!--`、也不在跨块注释里,不为它们付
   // blankCodeSpans + blankEscapedAngles 两趟整串拷贝的开销(本函数在渲染热路径上
   // 逐 token 调用;同 HTML_IMG_HINT_RE / MARKDOWN_IMAGE_HINT_RE 的套路)。
-  const needsCommentCheck = startsInsideHtmlComment || input.includes('<!--');
+  const { needsCommentCheck, startsInsideHtmlComment } = context;
   let cursor = from;
   // 注释 span 定位与 matchHtmlImage / matchMarkdownImage 同口径:在 code-span 与转义
   // `<` 空白填充(偏移保持)的副本上判定,行内代码里的字面 `<!--` 不把后文毒化成
   // 「注释内」。命中在注释里的跳过(桌面侧注释是 html 节点、插件根本看不到,压制
   // 才是同口径),注释外的照常识别。
-  let commentProbe: string | null = null;
   for (;;) {
-    const match = findBareFilePathMatch(input, cursor);
+    const match = findBareFilePathMatch(input, cursor, context.search.exec);
     if (!match) return null;
     if (needsCommentCheck) {
-      if (commentProbe === null) commentProbe = blankEscapedAngles(blankCodeSpans(input));
-      if (isInsideHtmlComment(commentProbe, match.index, startsInsideHtmlComment)) {
+      if (isInsideHtmlComment(context.commentProbe(), match.index, startsInsideHtmlComment)) {
         cursor = match.end;
         continue;
       }
@@ -1265,9 +1768,10 @@ function matchRegex(
   regex: RegExp,
   build: (match: RegExpExecArray) => MobileMarkdownInline,
   prefixGroupIndex?: number,
+  search?: ReturnType<typeof createMarkdownRegexSearch>['exec'],
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
   regex.lastIndex = from;
-  const match = regex.exec(input);
+  const match = search ? search(regex) : regex.exec(input);
   if (!match || match.index < from) return null;
   const prefixLength = prefixGroupIndex === undefined ? 0 : (match[prefixGroupIndex]?.length ?? 0);
   return {
@@ -1282,7 +1786,7 @@ function matchRegex(
 // 其它任意 HTML(嵌套标签、事件属性、非 http src)不转换,保持现状按纯文本展示。
 // img 标签名必须"恰好是 img":后面紧跟空白、"/" 或 ">"。\b 会把 -/./: 当边界,
 // <img-wrapper src=...> 这类自定义元素会被误当 img 解析出 src(review 实捉)。
-const HTML_IMG_TAG_RE = /<img(?=[\s/>])[^<>]*\/?>/gi;
+const HTML_IMG_TAG_RE = /<img(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*\/?>/gi;
 const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
 // 安全图片协议:http(s) + xdt-image/xdt-file(MCP Jira/Confluence 等合同会在 Markdown 里内嵌
@@ -1401,23 +1905,22 @@ const NON_COMMENT_MARKUP_RE = /<!(?!--)|<\?/;
 function matchHtmlImage(
   input: string,
   from: number,
-  startsInsideHtmlComment = false,
+  context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
-  if (!HTML_IMG_HINT_RE.test(input)) return null;
+  if (!context.hasHtmlImage || !context.allowsImages()) return null;
   // codeBlanked 保留注释原文供 span 定位;guarded 再把注释也填充掉,拒转判定只看注释外的标记。
   // startsInsideHtmlComment: 段起点仍在上一块开启的注释里(<!-- 与 --> 之间隔空行被拆块),
   // 开头到首个 --> 同样按注释处理。
-  const codeBlanked = blankEscapedAngles(blankCodeSpans(input));
-  const guarded = blankBenignInlineTags(blankHtmlComments(codeBlanked, startsInsideHtmlComment));
-  if (NON_IMG_HTML_TAG_RE.test(guarded) || NON_COMMENT_MARKUP_RE.test(guarded)) return null;
+  const codeBlanked = context.commentProbe();
+  const { startsInsideHtmlComment } = context;
   HTML_IMG_TAG_RE.lastIndex = from;
   let match: RegExpExecArray | null;
-  while ((match = HTML_IMG_TAG_RE.exec(input)) !== null) {
+  while ((match = context.search.exec(HTML_IMG_TAG_RE)) !== null) {
     // 注释里的 <img> 是被注释掉的内容,跳过;注释外的照常转换。
     if (isInsideHtmlComment(codeBlanked, match.index, startsInsideHtmlComment)) continue;
     // \<img ...> 转义的 < 使标签保持字面(与 Markdown 图片路径同口径,review 实捉)。
     if (isBackslashEscaped(input, match.index)) continue;
-    const inline = parseHtmlImgTag(match[0]);
+    const inline = parseHtmlImgTag(match[0], context.allowLocalHtmlImages);
     if (inline) {
       return { index: match.index, end: match.index + match[0].length, inline };
     }
@@ -1425,7 +1928,39 @@ function matchHtmlImage(
   return null;
 }
 
-function parseHtmlImgTag(tag: string): MobileMarkdownImageInline | null {
+const LOCAL_HTML_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)(?:[?#].*)?$/i;
+const IMAGE_ONLY_P_WRAPPER_RE = /^<p(?:\s[^<>]*)?>([\s\S]*?)<\/p>$/i;
+
+function isSafeHtmlImgSrc(src: string, allowLocalHtmlImages: boolean): boolean {
+  if (SAFE_IMAGE_SRC_RE.test(src)) return true;
+  if (!allowLocalHtmlImages) return false;
+  if (!LOCAL_HTML_IMAGE_EXT_RE.test(src)) return false;
+  if (src.startsWith('//') || src.startsWith('\\\\')) return false;
+  return classifyChatPathLinkTarget(src) !== null;
+}
+
+function parseImageOnlyHtmlParagraph(text: string, allowLocalHtmlImages: boolean): MobileMarkdownImageInline[] | null {
+  const match = IMAGE_ONLY_P_WRAPPER_RE.exec(text);
+  if (!match) return null;
+  const inner = match[1];
+  const images: MobileMarkdownImageInline[] = [];
+  HTML_IMG_TAG_RE.lastIndex = 0;
+  let lastIndex = 0;
+  let imgMatch: RegExpExecArray | null;
+  while ((imgMatch = HTML_IMG_TAG_RE.exec(inner)) !== null) {
+    const between = inner.slice(lastIndex, imgMatch.index);
+    if (!/^(?:\s|<br\s*\/?>)*$/i.test(between)) return null;
+    const parsed = parseHtmlImgTag(imgMatch[0], allowLocalHtmlImages);
+    if (!parsed) return null;
+    images.push(parsed);
+    lastIndex = imgMatch.index + imgMatch[0].length;
+  }
+  const trailing = inner.slice(lastIndex);
+  if (images.length === 0 || !/^(?:\s|<br\s*\/?>)*$/i.test(trailing)) return null;
+  return images;
+}
+
+function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkdownImageInline | null {
   const inner = tag.replace(/^<img/i, '').replace(/\/?>$/, '');
   const attrs = new Map<string, string>();
   HTML_IMG_ATTR_RE.lastIndex = 0;
@@ -1434,11 +1969,11 @@ function parseHtmlImgTag(tag: string): MobileMarkdownImageInline | null {
     attrs.set(match[1].toLowerCase(), decodeHtmlAttribute(match[2] ?? match[3] ?? match[4] ?? ''));
   }
   const src = attrs.get('src')?.trim();
-  if (!src || !SAFE_IMAGE_SRC_RE.test(src)) return null;
+  if (!src || !isSafeHtmlImgSrc(src, allowLocalHtmlImages)) return null;
   const inline: MobileMarkdownImageInline = {
     type: 'image',
     alt: attrs.get('alt') ?? '',
-    url: normalizeImageUrlScheme(src),
+    url: SAFE_IMAGE_SRC_RE.test(src) ? normalizeImageUrlScheme(src) : src,
   };
   const width = attrs.get('width');
   if (width && SAFE_IMAGE_DIMENSION_RE.test(width)) inline.width = Number(width);
@@ -1544,18 +2079,17 @@ function isInsideHtmlComment(input: string, index: number, startsInsideHtmlComme
 function matchMarkdownImage(
   input: string,
   from: number,
-  startsInsideHtmlComment = false,
+  context: InlineParseContext,
 ): { index: number; end: number; inline: MobileMarkdownInline } | null {
-  if (!input.includes('![')) return null;
+  if (!context.hasMarkdownImage || !context.allowsImages()) return null;
   // 拒转判定统一在 code-span 空白填充(偏移保持)的副本上做,行内代码里的字面 <div> / <!--
   // 不参与判定(review 实捉:字面 <!-- 会把段尾全部毒化成"注释内"、误杀合法图片)。
-  const guarded = blankEscapedAngles(blankCodeSpans(input));
+  const guarded = context.commentProbe();
+  const { startsInsideHtmlComment } = context;
   // 与 raw <img> 同口径:段内出现任何非 img HTML 标签(<div>...![图]...</div> 的块级包裹)
   // 或 doctype / 处理指令,Markdown 图片同样整段拒转——桌面端 skipHtml 会把这类 raw HTML
   // 块整体丢弃,其中的图片不该在移动端被渲染出来。注释按 span 压制(其内容先空白填充再喂给
   // 标签守卫,注释里的 <div> 不触发整段拒转),注释外合法图不受影响。
-  const guardedNoComments = blankBenignInlineTags(blankHtmlComments(guarded, startsInsideHtmlComment));
-  if (NON_IMG_HTML_TAG_RE.test(guardedNoComments) || NON_COMMENT_MARKUP_RE.test(guardedNoComments)) return null;
   const matchers: Array<{ re: RegExp; local: boolean }> = [
     { re: MARKDOWN_IMAGE_RE, local: false },
     { re: LOCAL_MARKDOWN_IMAGE_RE, local: true },
@@ -1564,9 +2098,12 @@ function matchMarkdownImage(
   for (const matcher of matchers) {
     matcher.re.lastIndex = from;
     let candidate: RegExpExecArray | null;
-    while ((candidate = matcher.re.exec(input)) !== null) {
+    while ((candidate = context.search.exec(matcher.re)) !== null) {
       const rawUrl = matcher.local ? parseLocalMarkdownDestination(candidate[2]) : candidate[2];
-      if (matcher.local && !classifyChatPathLinkTarget(rawUrl)) continue;
+      // The destination parser also handles standard titles and angle brackets
+      // for remote images, just as it does for local image paths.
+      if (matcher.local && !classifyChatPathLinkTarget(rawUrl)
+        && !(SAFE_IMAGE_SRC_RE.test(rawUrl) && !/\s/.test(rawUrl))) continue;
       // 当前 matcher 的第一个正则命中可能只是注释/转义里的示例;必须继续 exec,
       // 否则同段后面的合法图片会被丢掉(review P2)。
       if (isInsideHtmlComment(guarded, candidate.index, startsInsideHtmlComment)) continue;

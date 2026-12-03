@@ -1,3 +1,15 @@
+import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
+import { BotStartedTasksFooter, type BotStartedTask } from './BotStartedTasks';
+import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
+import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
+import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
+import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
+import { stripStarterOptionList } from '../../../shared/botStarterOptions';
+import { BotSessionTaskResultCard } from '@/features/bots/BotSessionTaskResultCard';
+import { BotDmThreadPreview } from '@/features/bots/BotDmThreadPreview';
+import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
+import { botTaskResultKey, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 /**
  * AssistantMessage
  * ---------------------------------------------------------------------------
@@ -16,7 +28,7 @@
  *   Stream 期间把 content 切成两段:
  *     - committedText  = 累积到最后一个 '\n' 为止的部分 (含换行)
  *     - pendingLine    = 最后一个 '\n' 之后的不完整行
- *   committedText 走完整 MarkdownRenderer (享受 100ms throttle),
+ *   committedText 走完整 MarkdownRenderer (由 useStreamingReveal 控制发布节奏),
  *   pendingLine 走 plain-text <span>。这样收效:
  *     - 已经完整的行实时格式化, 屏幕上 95% 的内容用户看到的是渲染后样式,
  *       不会看到一堆 raw `**` `##` 标记
@@ -36,18 +48,22 @@
  *   直到 finally — 那个体验更差, 没有借鉴。
  */
 
+import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, TriangleAlert } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { formatModelShortLabel } from '@/lib/modelShortLabel';
-import { stripGoalVerdictBlock } from '@/lib/goalVerdict';
+import { FailedSamplingNotice } from './FailedSamplingNotice';
+import { ModelMismatchNotice } from './ModelMismatchNotice';
+import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { getGhostCardEntry, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
 import { GhostToolCard } from './GhostToolCard';
 import type { KnownLocalFileRef } from '@/lib/localPathResolver';
 import type { AgentKind as RendererAgentKind } from '@/lib/ccAgent.types';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
+import { isPluginEngineKind } from '../../../shared/pluginEngines';
 import { useAgentCapabilities, type AgentKind as MakerAgentKind } from '@/hooks/useAgentCapabilities';
 import { useSessionFileOrigin } from './ChatSessionFileContext';
 import { originDeviceId } from '@/lib/sessionFileOrigin';
@@ -55,7 +71,9 @@ import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { insertSessionLinkIntoComposer } from '@/lib/composerActionsBus';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
+import { PluginUiSlot, renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { shareSelectionStore } from './shareSelectionStore';
 import { useForkAtMessage } from './useForkAtMessage';
 import { useDeleteMessage } from './useDeleteMessage';
@@ -66,8 +84,9 @@ import {
 
 /**
  * Streaming 渲染策略开关 (代码级 / 编译期):
- *   - false (默认) = 原方案: 全程把累积 content 喂给 MarkdownRenderer,靠它内部
- *                    的 100ms throttle 节流。视觉零取舍, streaming 中所有 markdown
+ *   - false (默认) = 原方案: 全程把累积 content 喂给 MarkdownRenderer,由它内部
+ *                    的 useStreamingReveal 匀速放出并按渲染耗时退避(chat-surfaces.md
+ *                    「Stream pacing」)。视觉零取舍, streaming 中所有 markdown
  *                    即时格式化, 但主线程负载最高 (大答复 + 大 doc 共存时易卡)。
  *   - true         = 行级提交方案 (codex 风格): 切成 committedText + pendingLine,
  *                    committedText 走 MarkdownRenderer + memo 跳过, pendingLine
@@ -104,8 +123,8 @@ function splitAtLastNewline(text: string): { committedText: string; pendingLine:
  *     被 memo 包过, 拿到相同 string 引用就跳过整次 react-markdown 解析。结果就是
  *     "每次新 token 但还没换行" 时, markdown 子树完全不重渲染, 只有底下那个
  *     pending <span> 的 textContent 变, 浏览器开销几乎为 0。
- *   - MarkdownRenderer 仍然带 isStreaming=true → 100ms throttle 还在, 当多个
- *     新行短时间内连续到达时合并成一次 parse。
+ *   - MarkdownRenderer 仍然带 isStreaming=true → useStreamingReveal 按帧合并
+ *     发布, 多个新行短时间内连续到达时合并成一次 parse。
  *   - pendingLine 用 <span> 而不是 <div>, 接在 markdown 输出尾部不会换行 — 视觉
  *     上接续上一段最后那个块级元素的末尾, 和 codex 行级提交后那行 "正在打字"
  *     的观感一致。如果 markdown 最后一个块是 <p>, 浏览器会把 <span> 渲在该 <p>
@@ -136,6 +155,7 @@ const StreamingBody = memo(function StreamingBody({
     <>
       {committedText && (
         <MarkdownRenderer
+            renderRichAnswers
           workingDir={workingDir}
           content={committedText}
           isStreaming
@@ -153,7 +173,16 @@ const StreamingBody = memo(function StreamingBody({
   );
 });
 
+/**
+ * Text a completed reply shows. /goal 裁决 JSON 块与伙伴开场选项只在显示层剥离(原文仍保留在
+ * DB / transcript)。The task image gallery collects reply images from this same text.
+ */
+export function assistantDisplayContent(content: string, botStarterOptions?: readonly string[]): string {
+  return stripStarterOptionList(stripGoalVerdictBlock(content), botStarterOptions ?? []);
+}
+
 interface AssistantMessageProps {
+  pluginUi: PluginUiMessageCandidates;
   /** F1 transit: pass through to MarkdownRenderer for local-path resolution
    *  in markdown links. Stable per-session; doesn't trigger extra renders. */
   workingDir: string;
@@ -176,9 +205,11 @@ interface AssistantMessageProps {
    *  IPC takes (sessionId, clientId) to locate the fork point. When omitted,
    *  the Fork button is not rendered. */
   messageClientId?: string;
+  /** The owner message this reply answers; shown above the bubble when the setting is on. */
+  replyToClientId?: string;
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
-  agentKind?: RendererAgentKind;
+  agentKind?: RendererAgentKind | 'acp';
   /** Owning session's remote SSH host id (null for local). Remote cc daemon
    *  sessions don't support the query-rebuild that Fork needs yet (MVP). */
   remoteHostId?: string | null;
@@ -192,6 +223,14 @@ interface AssistantMessageProps {
   showActionBar?: boolean;
   /** 伙伴对话使用常显、无费用、无 Fork 的轻量消息操作栏。 */
   simplifiedBotConversation?: boolean;
+  failedSamplingAttempt?: boolean;
+  botLearning?: unknown;
+  /** Market opening: starter choices rendered as buttons; hidden once the user has written in this task. */
+  botStarterOptions?: string[];
+  starterOptionsLocked?: boolean;
+  botTaskResults?: BotCollaborationMeta[];
+  /** Teammate chat: tasks this reply started, shown at the foot of its bubble. */
+  botStartedTasks?: readonly BotStartedTask[];
   /** Per-turn 费用 (USD) — 仅该轮最后一条 assistant 有值, action bar 时间旁显示。 */
   turnMoney?: RegionalMoney;
   turnCostUsd?: number;
@@ -204,30 +243,38 @@ interface AssistantMessageProps {
   turnUsageDetails?: TurnUsageDetails;
   /** 同一用户轮跨多个 SDK segment 聚合后的 token/cache/model 明细。 */
   userTurnUsageDetails?: TurnUsageDetails;
-  /** 本轮模型降级标记(main turn 结束检测命中时挂到收尾 assistant 上),
-   *  正文下方渲染一条常显的降级提示行。 */
-  modelMismatch?: { selected: string; actual: string };
+  /** 本轮模型改派标记(main turn 结束检测命中时挂到收尾 assistant 上),
+   *  正文下方渲染一条常显提示行及成因说明入口。 */
+  modelMismatch?: ModelMismatchInfo;
   /** 出口钩子(will-assistant-message)后台处理中:回复已显示、意识还在跑那段
    *  (润色/自绘,最长 5 分钟)挂一条"意识处理中"轻指示;完成/超时由 main 清。 */
   ghostReplyPending?: boolean;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  pluginUi,
   workingDir,
   allowPrivilegedLinks = true,
   localFileRefs,
   currentSessionId,
   currentSessionTitle,
   content,
+  failedSamplingAttempt,
   isStreaming,
   createdAt,
   messageClientId,
+  replyToClientId,
   agentKind,
   remoteHostId,
   forkBlocked,
   sessionRunning,
   showActionBar = false,
   simplifiedBotConversation = false,
+  botTaskResults,
+  botStartedTasks,
+  botLearning,
+  botStarterOptions,
+  starterOptionsLocked,
   turnMoney,
   turnCostUsd,
   turnCostIsEstimate,
@@ -254,15 +301,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 到新会话（语义在 main 侧 forkSessionAtMessage 按 role 分支）。capability /
   // remote gate 与 UserMessage 同款；assistant 分叉无可预填文本 → 不传 draftText。
   const makerKind: MakerAgentKind = agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
+  // 插件引擎任务(agent_kind = 'acp')不读内置 Harness 的能力；它的分叉由主进程从 Cindy 的记录交接
+  // (docs/plans/acp-plugin-bridge.md)，与引擎能否复制原生历史无关。
+  const pluginEngineTask = isPluginEngineKind(agentKind);
   // device-link 远程会话:fork 能力按被控端读(本机会话 deviceId undefined,行为不变)。
   // deviceId 取自 ChatSessionFileContext(MessageStream 顶层订阅式构造,见该文件注释)。
   const sessionFileOrigin = useSessionFileOrigin();
   const { capabilities } = useAgentCapabilities(
-    makerKind,
+    pluginEngineTask ? null : makerKind,
     currentSessionId ? originDeviceId(sessionFileOrigin) : undefined,
   );
   const isRemote = Boolean(remoteHostId);
-  const forkSupported = !isRemote && (!agentKind || (capabilities?.fork?.supported ?? true));
+  const sharedGuest = isSharedTaskPeer(originDeviceId(sessionFileOrigin) ?? '');
+  const forkSupported =
+    !isRemote && (pluginEngineTask || !agentKind || (capabilities?.fork?.supported ?? true));
   const handleFork = useForkAtMessage({
     sessionId: currentSessionId,
     messageClientId,
@@ -293,76 +345,133 @@ export const AssistantMessage = memo(function AssistantMessage({
         : undefined,
     [currentSessionId, messageClientId],
   );
+  // 伙伴私聊里「回复」是引用回复:引用块等在输入框上方(cindy-bots-runtime.md「私聊引用回复」)。
+  const botQuote = useBotChatQuote(simplifiedBotConversation ? currentSessionId : undefined);
   const handleAddToChat = useCallback(() => {
+    if (botQuote && messageClientId) {
+      const quote = botReplyQuoteFor({ clientId: messageClientId, role: 'assistant', content });
+      if (quote) botQuote.quote(quote);
+      return;
+    }
     if (!currentSessionId || !messageDeepLink) return;
     insertSessionLinkIntoComposer({
       targetSessionId: currentSessionId,
       href: messageDeepLink,
     });
-  }, [currentSessionId, messageDeepLink]);
+  }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
 
-  // /goal:隐藏助手输出末尾由 goal 协议要求模型吐出的裁决 JSON 块(仅显示层剥离,
-  // 原文仍保留在 DB / transcript)。pattern:末尾的 ```json {...goal_status...} ``` 围栏块。
-  const displayContent = stripGoalVerdictBlock(content);
+  const displayContent = assistantDisplayContent(content, botStarterOptions);
   const streamFadeKey = messageClientId
     ? `${currentSessionId ?? ''}\u0000${messageClientId}`
     : undefined;
 
+  // Empty streaming starts stay chrome-free until there is something to read.
+  const botBubble = simplifiedBotConversation
+    && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
+  // 私聊话题：只有本机伙伴主对话里的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
+  const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
+
+  const actionBar = !isStreaming && showActionBar ? (
+    <MessageActionBar
+      pluginUi={pluginUi}
+      sessionId={currentSessionId}
+      clientId={messageClientId}
+      createdAt={createdAt}
+      copyText={richAnswerText(content)}
+      copyLinkText={messageDeepLink}
+      align="left"
+      hovered={hovered}
+      simplifiedBotConversation={simplifiedBotConversation}
+      readAloudMessage={simplifiedBotConversation && !ghostReplyPending && currentSessionId && messageClientId
+        ? { sessionId: currentSessionId, messageId: messageClientId }
+        : undefined}
+      companionFooter={botBubble}
+      replyAction={dmThread && botBubble ? {
+        onClick: dmThread.open,
+        label: dmThread.thread
+          ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })
+          : t('bots.groupChat.server.startTopic'),
+      } : undefined}
+      onFork={!sharedGuest && canFork ? handleFork : undefined}
+      onAddToChat={messageDeepLink ? handleAddToChat : undefined}
+      onShareAsImage={handleShareAsImage}
+      onDelete={!sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
+      turnMoney={turnMoney}
+      turnCostUsd={turnCostUsd}
+      turnCostIsEstimate={turnCostIsEstimate}
+      userTurnMoney={userTurnMoney}
+      userTurnCostUsd={userTurnCostUsd}
+      userTurnCostIsEstimate={userTurnCostIsEstimate}
+      turnUsageDetails={userTurnUsageDetails ?? turnUsageDetails}
+    />
+  ) : null;
+
   return (
     <div
-      className="flex w-full flex-col items-start gap-1.5"
+      data-selection-quote-scope=""
+      className={cn('flex w-full flex-col items-start gap-1.5', botBubble && 'group/message chat-bubble-layout')}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onCopy={handleAssistantCopy}
     >
-      <div
-        className={cn(
-          // min-w-0: flex item 默认 min-width: auto 会被 <pre> 的固有宽度撑爆，
-          // 导致代码块溢出消息流右边界。加上 min-w-0 让 w-full 真正生效，
-          // <pre> 的 overflow-x-auto 才能正常接管横向滚动。
-          'w-full min-w-0',
-          'text-15 font-normal leading-[1.6]',
-          'text-[var(--msg-assistant-text)]',
-        )}
+      <ChatBubble
+        data-plugin-appearance-region
+        data-plugin-appearance-speaker="assistant"
+        bare={!botBubble}
+        {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
+        className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, hasRichAnswer(content) ? 'w-full' : 'w-fit') : undefined}
       >
-        {ghostRenderCard && messageClientId && !showOriginal ? (
-          // 出口钩子自绘:意识卡片替换气泡(净化后的静态 HTML,沙箱 iframe)。
-          // 复用 GhostToolCard(自带主机身份头 + 主题注入 + 沙箱),turn 级无
-          // 工具名/参数,running 恒 false(turn 已结束)。
-          <GhostToolCard
-            callId={messageClientId}
-            ghostId={ghostRenderCard.ghostId}
-            toolName=""
-            toolInput={undefined}
-            html={ghostRenderCard.html}
-            height={ghostRenderCard.height}
-            running={false}
-            sessionId={currentSessionId}
-          />
-        ) : isStreaming && USE_LINE_COMMIT_STREAMING ? (
-          <StreamingBody
-            workingDir={workingDir}
-            content={displayContent}
-            localFileRefs={localFileRefs}
-            currentSessionId={currentSessionId}
-            currentSessionTitle={currentSessionTitle}
-            streamFadeKey={streamFadeKey}
-            allowPrivilegedLinks={allowPrivilegedLinks}
-          />
-        ) : (
-          // 默认分支 (USE_LINE_COMMIT_STREAMING=false) + 非 streaming 都走完整
-          // MarkdownRenderer。isStreaming 透传 — true 时 MarkdownRenderer 内部启用
-          // 100ms throttle, false 时无节流, 行为和该文件性能优化前完全一致。
-          <MarkdownRenderer
-            workingDir={workingDir}
-            content={displayContent}
-            isStreaming={isStreaming}
-            streamFadeKey={streamFadeKey}
-            localFileRefs={localFileRefs}
-            currentSessionId={currentSessionId}
-            currentSessionTitle={currentSessionTitle}
-            allowPrivilegedLinks={allowPrivilegedLinks}
-          />
-        )}
+        {botBubble && botQuote && messageClientId ? (
+          <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
+        ) : null}
+        {failedSamplingAttempt && <FailedSamplingNotice />}
+        <div data-selection-quote-body="" className="contents">
+          {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
+            disabled: !!ghostRenderCard || !!remoteHostId,
+            context: () => ({ message: { clientId: messageClientId, role: 'assistant', content, isStreaming } }) } : undefined,
+          ghostRenderCard && messageClientId && !showOriginal ? (
+            // 出口钩子自绘:意识卡片替换气泡(净化后的静态 HTML,沙箱 iframe)。
+            // 复用 GhostToolCard(自带主机身份头 + 主题注入 + 沙箱),turn 级无
+            // 工具名/参数,running 恒 false(turn 已结束)。
+            <GhostToolCard
+              callId={messageClientId}
+              ghostId={ghostRenderCard.ghostId}
+              toolName=""
+              toolInput={undefined}
+              html={ghostRenderCard.html}
+              height={ghostRenderCard.height}
+              running={false}
+              sessionId={currentSessionId}
+            />
+          ) : isStreaming && USE_LINE_COMMIT_STREAMING && !hasRichAnswer(content) ? (
+            <StreamingBody
+              workingDir={workingDir}
+              content={displayContent}
+              localFileRefs={localFileRefs}
+              currentSessionId={currentSessionId}
+              currentSessionTitle={currentSessionTitle}
+              streamFadeKey={streamFadeKey}
+              allowPrivilegedLinks={allowPrivilegedLinks}
+            />
+          ) : (
+            // 默认分支 (USE_LINE_COMMIT_STREAMING=false) + 非 streaming 都走完整
+            // MarkdownRenderer。isStreaming 透传 — true 时 MarkdownRenderer 内部匀速
+            // 放出(useStreamingReveal), false 时直接渲染全文(积压在 ≤150ms 内收尾)。
+            <MarkdownRenderer
+              renderRichAnswers
+              workingDir={workingDir}
+              content={displayContent}
+              isStreaming={isStreaming}
+              streamFadeKey={streamFadeKey}
+              galleryMessageKey={messageClientId}
+              localFileRefs={localFileRefs}
+              currentSessionId={currentSessionId}
+              currentSessionTitle={currentSessionTitle}
+              allowPrivilegedLinks={allowPrivilegedLinks}
+            />
+          ))}
+        </div>
+        {pluginUi.turnFooter && !isStreaming && showActionBar && <PluginUiSlot position="turn.footer" sessionId={currentSessionId} clientId={messageClientId} role="assistant" />}
         {/* 自绘卡在场:提供原文 ↔ 意识卡片切换(信任边界,主机绘制,始终可切回原文)。 */}
         {ghostRenderCard && (
           <button
@@ -384,43 +493,31 @@ export const AssistantMessage = memo(function AssistantMessage({
             {t('chat.ghostHook.processing')}
           </div>
         )}
-        {/* 模型降级提示:所选模型本轮被上游静默替换(main turn 结束检测,详见
-            shared/modelMismatch.ts)。常显不随 hover —— 用户需要在不悬停的情况
-            下知道这轮不是自己选的模型回答的;icon 用 warning 语义色(token 豁免
-            簇),文字保持 tertiary 灰阶,不喧宾夺主。 */}
-        {modelMismatch && (
-          <div className="mt-1 flex items-center gap-1.5 text-11" style={{ color: 'var(--text-tertiary)' }}>
-            <TriangleAlert size={11} style={{ color: 'var(--warning-fg)' }} aria-hidden />
-            {t('chat.modelMismatch.notice', {
-              actual: formatModelShortLabel(modelMismatch.actual) || modelMismatch.actual,
-              selected: formatModelShortLabel(modelMismatch.selected) || modelMismatch.selected,
-            })}
-          </div>
-        )}
-      </div>
+        {/* 模型改派提示:所选模型本轮被模型供应商改派(main turn 结束检测,详见
+            shared/modelMismatch.ts)。常显不随 hover,并附带「了解原因」浮层。 */}
+        {botBubble && botStartedTasks?.length ? (
+          <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
+        ) : null}
+        {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
+      </ChatBubble>
+      {botBubble && actionBar}
+      {dmThread?.thread && !isStreaming ? (
+        <BotDmThreadPreview thread={dmThread.thread} bot={dmThread.bot} unread={dmThread.unread} onOpen={dmThread.open} />
+      ) : null}
+      {simplifiedBotConversation && !isStreaming && content.trim() && botStarterOptions?.length
+        ? <BotStarterOptions options={botStarterOptions} locked={starterOptionsLocked === true} /> : null}
+      {simplifiedBotConversation && !isStreaming && content.trim() && <BotLearningFooter receipts={botLearning} />}
+      {simplifiedBotConversation && !isStreaming && botTaskResults?.length ? (
+        <div className="w-full max-w-[560px] min-w-0" data-bot-task-results>
+          {botTaskResults.map(card => <BotSessionTaskResultCard key={botTaskResultKey(card)}
+            data={{ ...card }} sessionId={currentSessionId} attached />)}
+        </div>
+      ) : null}
       {/* Streaming → bar not mounted at all (V1.2 验收 "流式期间不挂载");
-          非 turn 收尾正文(showActionBar=false)同样不挂,消息流保持紧凑 */}
-      {!isStreaming && showActionBar && (
-        <MessageActionBar
-          createdAt={createdAt}
-          copyText={content}
-          copyLinkText={messageDeepLink}
-          align="left"
-          hovered={hovered}
-          simplifiedBotConversation={simplifiedBotConversation}
-          onFork={canFork ? handleFork : undefined}
-          onAddToChat={messageDeepLink ? handleAddToChat : undefined}
-          onShareAsImage={handleShareAsImage}
-          onDelete={currentSessionId && messageClientId ? handleDelete : undefined}
-          turnMoney={turnMoney}
-          turnCostUsd={turnCostUsd}
-          turnCostIsEstimate={turnCostIsEstimate}
-          userTurnMoney={userTurnMoney}
-          userTurnCostUsd={userTurnCostUsd}
-          userTurnCostIsEstimate={userTurnCostIsEstimate}
-          turnUsageDetails={userTurnUsageDetails ?? turnUsageDetails}
-        />
-      )}
+          非 turn 收尾正文(showActionBar=false)同样不挂,消息流保持紧凑。
+          伙伴私聊的操作栏已紧跟气泡显示；普通任务保持原位置。 */}
+      {!botBubble && actionBar}
     </div>
   );
 });
+import { isSharedTaskPeer } from '@cindy/device-link';

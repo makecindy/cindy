@@ -45,6 +45,8 @@ const MAX_SETTLED_JOBS_PER_GHOST = 16;
 export type GhostErrandOrigin = 'user-action' | 'background';
 
 export interface GhostErrandRunRequest {
+  /** Host-resolved model context; never accepted from plugin payload. */
+  sourceSessionId?: string;
   ghostId: string;
   ghostVersion: string;
   /** 主机归因的来源；切任务只认 user-action。 */
@@ -94,6 +96,7 @@ export type GhostErrandRunner = (
 ) => Promise<GhostErrandRunOutcome>;
 
 export interface GhostErrandSlotDeps {
+  resolveSourceSessionId?(ghostId: string, callId: string): string | undefined;
   getGhost(id: string): InstalledGhost | null;
   runner?: GhostErrandRunner | null;
   /** 管子续命挂钩(同 cindySlot 契约;wait 模式的署名单在途期间续命)。 */
@@ -186,6 +189,12 @@ export class GhostErrandSlot {
   noteUserGesture(ghostId: string): void {
     this.sweepUserGestures();
     this.userGestures.set(ghostId, this.now() + USER_GESTURE_TTL_MS);
+  }
+
+  /** 只读检查该插件实例是否处于宿主确认的面板/界面点击窗口内（不消费手势）。 */
+  hasActiveUserGesture(ghostId: string): boolean {
+    const expiresAt = this.userGestures.get(ghostId);
+    return expiresAt !== undefined && expiresAt > this.now();
   }
 
   /** 插件停用/卸载时清除节流状态与任务记录,防止权限/信息残留。 */
@@ -320,6 +329,7 @@ export class GhostErrandSlot {
           {
             ghostId,
             ghostVersion: ghost.manifest.version,
+            sourceSessionId: this.deps.resolveSourceSessionId?.(ghostId, callId),
             origin,
             message,
             ...(typeof payload.title === 'string' ? { title: payload.title.trim() } : {}),
@@ -455,7 +465,8 @@ export class GhostErrandSlot {
     return 'background';
   }
 
-  private consumeUserGesture(ghostId: string): boolean {
+  /** Host 槽共用一次性手势；消费后不能再用于派活或任务页跳转。 */
+  consumeUserGesture(ghostId: string): boolean {
     const expiresAt = this.userGestures.get(ghostId);
     if (expiresAt === undefined) return false;
     this.userGestures.delete(ghostId);

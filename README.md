@@ -9,76 +9,184 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
   <a href="https://github.com/makecindy/cindy/actions/workflows/ci.yml"><img src="https://github.com/makecindy/cindy/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-22.x-brightgreen.svg" alt="Node.js 22.x" /></a>
-  <a href="https://pnpm.io"><img src="https://img.shields.io/badge/pnpm-10-orange.svg" alt="pnpm" /></a>
 </p>
 
 <p align="center">
-  🌐 <a href="https://cindy.app">cindy.app</a> &nbsp;·&nbsp; ⬇️ <a href="https://cindy.app/download/">Download</a>
+  <strong><a href="https://cindy.app/download">Download Cindy</a></strong> &nbsp;·&nbsp; <a href="https://cindy.app">Website</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.en.md">Build with us</a> &nbsp;·&nbsp; <a href="SUPPORT.en.md">Get help</a>
 </p>
 
+<p align="center">
+  <a href=".github/assets/star-history/trending-2026-10-26.png">★ GitHub Trending #1 · 2026.10.26</a>
+</p>
 
-Cindy is an open-source AI agent that works out of the box. She brings multiple
-harnesses, models and tools into one agent that finishes real work in your
-projects and apps. Ready from day one, yours to shape over time.
+Cindy is a **free, open-source (Apache-2.0) AI agent for your computers and phone**.
 
-Cindy runs locally on your own machine, using your real files and logged-in
-apps. The first supported harnesses are **Claude Code** and **Codex** — more are
-being added, and a native harness is in the works. Models and harnesses mix
-freely and can switch mid-task while your workspace, memory, skills and tools
-stay continuous; one task can even be planned, executed in parallel, and
-reviewed by agents on different harness × model combos. She can drive your
-browser, computer and phone, and take work from IM and schedules.
+- **Start on your computer, keep going from your phone.** Continue the conversation,
+  open the task's files, or take over the whole screen with built-in remote desktop.
+- **Switch from Claude Code to Codex or Pi halfway through a task.** The next harness
+  picks up from a handoff of the work so far — on the subscriptions you already
+  have, your own API keys, local models or Cindy's model service.
+- **Set a model up once, use it from every device.** A provider configured on one
+  of your computers can serve the others.
 
-This repository is the open-source **client** for Cindy — the desktop and mobile
-apps plus their shared packages, organized as a pnpm monorepo.
+When the work grows, she leads a team of agents that can work in separate Git
+worktrees, follows pull requests, takes tasks from chat apps and runs automations.
 
-The client is free to use, and its source code is open under Apache-2.0. Bring
-models your way: sign in to the official Cindy service (usage deducted
-transparently), authorize the **Claude Code / Codex Coding Plan** you already
-pay for and keep using it inside Cindy — no duplicate bill — connect your own
-API keys, or use local models.
-See [cindy.app](https://cindy.app) for service details,
-[pricing](https://cindy.app/#pricing), and [downloads](https://cindy.app/download/).
+## At a glance
 
-## Yours to shape
+| | What Cindy does |
+| --- | --- |
+| **Phone & remote** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. Your computers are the server — nothing to rent or self-host. |
+| **Switch harness mid-task** | Claude Code, Codex and Pi are installed for you. Start with one, hand the task to another halfway through, and keep going: the new harness receives a handoff of the work so far. More engines through ACP plugins. |
+| **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Set a provider up on one computer and use it from your others.** |
+| **Parallel coding** | A lead agent splits the work across Workers, with **optional separate Git worktrees for local Workers**, mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
+| **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |
+| **Developer tools** | Diff review, terminal and file editor in the app; optional per-task worktrees cleaned up when the task is archived. |
+| **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
+| **Reach it from chat** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. |
+| **Automations** | Cron, interval and webhook schedules; long-running goals that keep working toward an outcome. |
+| **Memory & extensions** | Persistent memory, reusable Skills, SkillHub, sandboxed plugins, MCP and [MCP Apps](docs/mcp-apps.md). Companions with their own role, skills and routines. |
+| **Answers** | Charts, tables and interactive controls rendered in the conversation, on desktop and mobile. |
+| **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with Global and China editions. |
 
-Open source means more than visible — it means changeable:
+Questions, including how Cindy compares with other tools: [FAQ](docs/faq.md).
 
-- **Memory** — correct her once and she does it right from then on, shared across harnesses.
-- **Skills** — teach a way of working once and reuse it everywhere; handing them to your team is in the making.
-- **Automation** — recurring work schedules itself, runs itself, reports back.
-- **MCP** — wire your internal tools and business systems into her reach.
-- **Plugins** — reshape features, UI and interactions, shared through an open marketplace *(in the making)*.
-- **Source** — audit, fork, extend, and contribute improvements back under Apache-2.0.
+## All your devices. One Cindy.
 
-Ready out of the box, never boxed in — start with
-[`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) and build Cindy with us.
+Your work computer, home desktop, laptop and phone belong together.
 
-## What's in this repo
+- **Pick up the same work.** Open a session from another device, continue the
+  conversation, and access its files without copying everything into a new chat.
+- **Share more than a screen.** Use model providers configured on another
+  computer — including supported subscriptions, API providers and local models.
+- **Reach your whole desktop.** Built-in remote desktop on your phone lets you
+  open apps, type and operate a connected computer when a chat isn't enough.
+
+Your computer becomes your server: **no server rental or self-hosting setup**.
+
+<details>
+<summary>How connections and data work</summary>
+
+For remote access to your computers, keep them online, sign in with the same
+account and enable the relevant permissions. Model sharing requires allowing
+remote access to that provider; remote desktop also needs its own permissions.
+Project files stay on their computer — remote access is not whole-disk sync.
+Cloud companions sync their conversations, memory, skills and shared attachments
+through Cindy's services; model providers process the requests sent to them.
+Provider and service billing still apply.
+
+</details>
+
+## Keep your favorite agents. Get a better way to work.
+
+Already using Claude Code or Codex? Cindy brings them together with **Pi**,
+then adds a shared interface, multi-device access, tools and a companion of
+your own.
+
+| Harness | What it brings |
+| --- | --- |
+| **Claude Code** | Claude Code's agent workflow, with Cindy's interface and connected tools. |
+| **Codex** | Codex's coding workflow, available alongside your other agents. |
+| **Pi** | A lean, open-source, extensible agent with support for multiple model providers. |
+
+Choose a supported harness and model combination, and change it as the work
+evolves. Your session stays in Cindy; switching harnesses hands off or rebuilds
+the engine context rather than making their internal states identical.
+
+**One agent not enough? Let her lead a team.** A lead agent plans the work and
+hands parts to Workers that build **in parallel**, then sends the result to an
+independent reviewer. To keep changes separate, ask Cindy to create a Git worktree
+for each local Worker. The team works toward a shared goal and clear acceptance
+criteria. Mix Claude Code, Codex and Pi in the same team. When the work becomes a
+pull request, Cindy keeps following it: fixing failing CI, answering review
+comments and resolving merge conflicts until it's ready.
+
+## Real work, in your actual tools
+
+Work with your files, browser and apps. Ask for a change, inspect what happened,
+and keep working from the result. Answers can include **charts, interactive
+controls and rich HTML**, not just a wall of text.
+
+Build a recurring routine with **automations**, or hand over work through
+connected chat channels such as Slack and Telegram. Connect more tools through
+**Skills, plugins and [MCP](docs/mcp-apps.md#接入)**.
+
+## Ready from day one. Yours to shape over time.
+
+- **Create your own companions.** Give them a role, instructions, skills and
+  recurring work — a reviewer, researcher, project partner, or something of your own.
+- **Make experience reusable.** Keep useful preferences and knowledge in memory;
+  turn a good way of working into a Skill you can reuse and share.
+- **Extend the product.** Discover Skills and plugins in SkillHub, connect your
+  own tools, or build on the [official plugins](https://github.com/makecindy/cindy-official-plugins).
+- **Help shape Cindy.** Audit the code, fork it, improve an interaction, fix a bug,
+  or contribute a useful integration. The client is Apache-2.0 licensed.
+
+Open source means more than visible — it means changeable.
+[Build Cindy with us →](CONTRIBUTING.en.md)
+
+## Start with what you already have
+
+The **client is free**. Authorize a supported subscription you already pay for,
+including Claude Code or Codex plans, connect your own API keys, or use a local
+model. You can also use Cindy's managed model service. Provider limits and
+billing still apply; the free client does not mean unlimited model usage.
+
+**macOS · Windows · Linux · iOS · Android**
+
+[Download Cindy](https://cindy.app/download) · [Service pricing](https://cindy.app/pricing)
+
+Linux users: see the [Ubuntu, Arch Linux and Omarchy installation guide](docs/linux.md)
+for installation, updates, keyring setup and migration from a manual install.
+
+Setting up offline? See [offline buddy setup](docs/offline-buddy-setup.md).
+
+<h3 align="center">A few people noticed.</h3>
+
+<p align="center">
+  <a href="https://github.com/makecindy/cindy/stargazers">
+    <picture>
+      <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="https://raw.githubusercontent.com/makecindy/cindy/readme-star-history/stars-dark-mobile.svg">
+      <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/makecindy/cindy/readme-star-history/stars-light-mobile.svg">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/makecindy/cindy/readme-star-history/stars-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/makecindy/cindy/readme-star-history/stars-light.svg">
+      <img src=".github/assets/star-history/stars-light.svg" width="100%" alt="Cindy GitHub star history">
+    </picture>
+  </a>
+</p>
+<p align="center"><sub>Every star means something.</sub></p>
+
+---
+
+## For developers
+
+This repository contains Cindy's open-source **desktop and mobile clients** and
+their shared packages, organized as a pnpm monorepo.
+
+### What's in this repo
 
 | Path | Description |
 | --- | --- |
 | `apps/desktop` | Electron desktop client |
 | `apps/mobile` | Expo / React Native mobile client |
 | `packages/*` | Shared client capabilities (auth, device-link, agent orchestration, model providers, …) |
-| `apps/*-bin` | Tool binaries shipped with the desktop app; none are committed — claude-code, codex, and ripgrep are downloaded per platform by `pnpm install`, and the Android platform-tools binaries are fetched (pinned version, sha256-verified) before Windows packaging |
+| `apps/*-bin` | Tool binaries shipped with the desktop app; none are committed — claude-code, codex, ripgrep, and pi are downloaded per platform by `pnpm install`, and the Android platform-tools binaries are fetched (pinned version, sha256-verified) before Windows packaging |
 
 **Not in this repo:** the backend service lives in a separate
 repository and is not part of this monorepo.
 
 | Mode | Account requirement | Availability |
 | --- | --- | --- |
-| Hosted service | Cindy cloud account | Use Cindy's full hosted service. See [pricing](https://cindy.app/#pricing). |
+| Hosted service | Cindy cloud account | Use Cindy's full hosted service. See [pricing](https://cindy.app/pricing). |
 | Skip Sign-In | No Cindy sign-in required | Choose “Skip Sign-In” on the login screen to use local agents; the app then shows the account state as “Not signed in”. Server-backed capabilities are unavailable in this state. |
 
-## Prerequisites
+### Prerequisites
 
-- **Node.js** 22.x
-- **pnpm** 10.x (v11 is not yet supported)
+- **Node.js** >= 22.13 (see `engines.node` in `package.json`)
+- **pnpm** 11.x (`>=11.25 <12`, see `engines.pnpm` and `packageManager` in `package.json`)
 - **Git LFS**
 
-## Getting started
+### Getting started
 
 Contributor setup, Git LFS, dependency updates, and access requirements are maintained in
 [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md).
@@ -93,10 +201,10 @@ git lfs pull
 pnpm install
 ```
 
-## Development entry points
+### Development entry points
 
 ```bash
-# Mainland China Cindy account
+# China edition Cindy account
 pnpm restart:desktop:remote --region=cn
 
 # Global Cindy account
@@ -105,7 +213,7 @@ pnpm restart:desktop:remote --region=global
 
 Remote development uses your own Cindy cloud account and existing login state, so
 you can continue existing sessions and work while developing the client. Use `cn`
-for Mainland China accounts and `global` for everyone else; do not rely
+for China edition accounts and `global` for Global edition accounts; do not rely
 on the internal default. Full desktop, mobile, data-isolation, and validation
 workflows are in [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md).
 
@@ -127,16 +235,18 @@ using `skillhubApiBaseUrl` (the deprecated XD proxy), while current clients use
 `cindySkillHubApiBaseUrl`. The current client deliberately does not fall back to
 the legacy field when the new endpoint is absent.
 
-## Architecture
+### Architecture
 
 - [`DESIGN.md`](DESIGN.md) — visual design system, color tokens, and UI conventions
 - [`docs/README.md`](docs/README.md) — complete documentation and rules index
 - [`docs/auth-realm-routing.md`](docs/auth-realm-routing.md) — organization SSO region discovery and session endpoint routing
 - [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) — contributor setup, validation, and submission workflow
 - [`AGENTS.md`](AGENTS.md) — engineering rules, launch/runtime contracts, and module boundaries
-- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. Orca multi-agent orchestration)
+- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. multi-agent team orchestration, code-named Orca internally)
 
 ## Contributing
+
+The [contributor wall](CONTRIBUTORS.md) credits people whose bug reports and suggestions helped shape a release.
 
 Contributions go through pull requests into `main`. Read
 [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) first, then use
@@ -156,22 +266,21 @@ privately rather than opening a public issue.
 
 ## Privacy & telemetry
 
-**Official distribution builds** include [TapDB](https://www.taptap.io/tapdb)
-usage analytics for product-level aggregate statistics (device / OS / app-version
-metadata; associated with your account ID after sign-in). It does **not** collect
-chat content, file content, or working-directory data. In addition, while signed
-in to a cloud account the client sends an online heartbeat to Cindy services
-(account ID, platform, and version only). Crash dumps stay on the local machine
-and are never uploaded automatically.
+- **Official builds** include [TapDB](https://www.taptap.io/tapdb) usage analytics
+  (launches, return visits, device identifier, OS and app version; after sign-in, a
+  regional account alias with daily model choices and token totals). They **exclude
+  chats, prompts, files and working-directory data**.
+- **Turn it off without editing code:** Settings → About → Usage statistics on
+  Desktop, or Usage statistics in Settings on Mobile. Local mode (Skip sign-in)
+  does not report to TapDB, and Desktop development builds don't initialize it by default.
+- Online heartbeats and diagnostic logs are separate. Native crash dumps stay
+  local; log upload is manual unless you turn on the default-off automatic option.
+- **Known Mobile exception:** when an enterprise SSO sign-in is restored after a
+  restart, analytics can start without explicit policy acceptance. Turning off
+  Usage statistics prevents this.
 
-**Building from source?** You are not required to keep analytics:
-
-- Mobile is off by default — without TapDB credentials (`clientId` /
-  `clientToken`) injected at build time, `apps/mobile/src/analytics/mobileTapdb.ts`
-  is a no-op;
-- Desktop can be fully stripped by removing the `initTapdb()` call in
-  `apps/desktop/src/renderer/index.tsx` (implementation lives in
-  `apps/desktop/src/renderer/analytics/`).
+Full details, the known exception, source-build behavior and implementation links:
+[Privacy & telemetry](docs/privacy-and-telemetry.md).
 
 ## License / 许可证
 

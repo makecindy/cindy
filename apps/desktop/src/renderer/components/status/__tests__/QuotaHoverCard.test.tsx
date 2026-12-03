@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, isInaccessible, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
@@ -19,6 +19,11 @@ vi.mock('react-i18next', () => ({
       if (key === 'quotaCard.usageWarning') return '用量偏高';
       if (key === 'quotaCard.limitRejected') return '已触发套餐限额，请求可能被拒绝';
       if (key === 'quotaCard.limitWarning') return '接近套餐限额';
+      if (key === 'quotaCard.resetIn') return `${options.duration}后重置`;
+      if (key === 'quotaCard.resetPending') return '等待重置数据更新';
+      if (key === 'todaySpend.unit.day') return '天';
+      if (key === 'todaySpend.unit.hour') return '小时';
+      if (key === 'todaySpend.unit.minute') return '分钟';
       if (key === 'quotaCard.resetAt') return `${options.at} 重置`;
       if (key === 'quotaCard.paceTrendFast') return '按当前平均速度偏快（粗略趋势）';
       if (key === 'quotaCard.paceTrendNormal') return '按当前平均速度正常（粗略趋势）';
@@ -32,6 +37,7 @@ vi.mock('react-i18next', () => ({
       if (key === 'quotaCard.timeAndRateValue')
         return `${options.duration} 速度：${options.rate} token/秒`;
       if (key === 'todaySpend.sessionCostLabel') return `本任务 ${options.cost}`;
+      if (key === 'todaySpend.codex.sessionTokensLine') return `本任务 Token ${options.tokens}`;
       if (key === 'todaySpend.tooltip.sessionUsed') return `本任务已用 ${options.cost}`;
       if (key === 'todaySpend.codex.sessionValueLabel') return `本任务价值 ${options.cost}`;
       if (key === 'quotaCard.costLine') return `本轮消耗：${options.cost}`;
@@ -50,7 +56,7 @@ vi.mock('react-i18next', () => ({
 
 import { useTranslation } from 'react-i18next';
 import { QuotaHoverCard as UsageCard, type QuotaHoverCardProps } from '../QuotaHoverCard';
-import { buildClaudeUsageCard } from '../usageCardModel';
+import { buildClaudeUsageCard, buildKimiUsageCard } from '../usageCardModel';
 
 // Exercise the Claude adapter and the shared card together, retaining all existing edge cases.
 function QuotaHoverCard({
@@ -86,6 +92,140 @@ function weeklyAtProgress(utilization: number, progress: number) {
 }
 
 describe('QuotaHoverCard', () => {
+  // F13 unit: a failed quota read must replace the waiting copy, retain usable
+  // counters, and expose a working retry action (not covered by quota warnings).
+  it('shows a retryable read failure without clearing the other usage sections', () => {
+    const retry = vi.fn();
+    const account = {
+      windows: [],
+      emptyText: 'Waiting for quota',
+      refreshFailure: { retry, retrying: false },
+    };
+    const props = {
+      account,
+      sessionUsage: { tokensText: '5,678' },
+      turnUsage: { totalTokensText: '1,234' },
+    };
+    const view = render(<UsageCard {...props} />);
+    expect(screen.queryByText('Waiting for quota')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('quotaCard.codexRefreshFailed');
+    expect(screen.getByTestId('quota-session-usage').textContent).toContain('5,678');
+    expect(screen.getByTestId('quota-turn-usage').textContent).toContain('1,234');
+    fireEvent.click(screen.getByRole('button', { name: 'quotaCard.retryQuota' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    view.rerender(<UsageCard {...props} account={{ ...account, refreshFailure: { retry, retrying: true } }} />);
+    const busyButton = screen.getByRole('button', { name: 'quotaCard.retryingQuota' }) as HTMLButtonElement;
+    expect(busyButton.disabled).toBe(true);
+    fireEvent.click(busyButton);
+    expect(retry).toHaveBeenCalledTimes(1);
+    view.rerender(<UsageCard {...props} account={{ windows: [] }} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'quotaCard.retryQuota' })).toBeNull();
+  });
+
+  it.each([undefined, null, 0, NaN, Infinity, 1e20])(
+    'renders embedded windows without a reset time (reset=%s)',
+    (resetsAt) => {
+      render(<UsageCard variant="embedded" nowMs={NOW_MS} account={{
+        windows: [{ key: 'weekly', title: 'Weekly', window: { utilization: 20, resetsAt }, breakdown: [] }],
+        details: ['Balance available'],
+      }} />);
+      expect(screen.getByRole('progressbar')).toBeTruthy();
+      expect(screen.getByText('Balance available')).toBeTruthy();
+      expect(screen.queryByRole('button')).toBeNull();
+    },
+  );
+
+  it.each(['detail', 'breakdown'] as const)('shows %s only in the popover, not the embedded card', (kind) => {
+    const account = { windows: [
+      { key: 'plain', title: 'Plain', window: { utilization: 10 } },
+      { key: 'detailed', title: 'Detailed', window: { utilization: 20 },
+        ...(kind === 'detail' ? { detail: 'Extra usage' } : { breakdown: [{ label: 'Extra usage', value: '10' }] }),
+      },
+    ] };
+    const { rerender } = render(<UsageCard variant="embedded" account={account} />);
+    expect(screen.queryByText('Extra usage')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    rerender(<UsageCard account={account} />);
+    expect(screen.getByText('Extra usage')).toBeTruthy();
+  });
+
+  it('lays embedded windows out as aligned grid rows', () => {
+    render(<UsageCard variant="embedded" account={{ windows: [
+      { key: 'a', title: '5 小时', window: { utilization: 10 } },
+      { key: 'b', title: 'Fable 周限', window: { utilization: 0 } },
+    ] }} />);
+    const grid = screen.getByTestId('quota-window-grid');
+    const rows = screen.getAllByTestId('quota-window');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.parentElement).toBe(grid);
+      expect(row.classList.contains('grid-cols-subgrid')).toBe(true);
+    }
+    // 窄宽度:标题与倒计时列都可收缩截断,只有百分比保持完整,不把余量挤出容器。
+    expect(grid.className).toContain(
+      'grid-cols-[minmax(0,max-content)_minmax(48px,1fr)_max-content_minmax(0,max-content)]',
+    );
+  });
+
+  it('keeps full title and reset countdown available when embedded columns truncate', () => {
+    const longTitle = 'Claude Very Long Model Display Name 周限';
+    render(<UsageCard variant="embedded" nowMs={NOW_MS} account={{ windows: [
+      { key: 'a', title: longTitle, window: { utilization: 10, resetsAt: (NOW_MS + 65 * 60_000) / 1000 } },
+    ] }} />);
+    const title = screen.getByText(longTitle);
+    expect(title.classList.contains('truncate')).toBe(true);
+    expect(title.getAttribute('title')).toBe(longTitle);
+    const countdown = screen.getByTitle('1小时 5分钟后重置');
+    expect(countdown.classList.contains('truncate')).toBe(true);
+    expect(countdown.getAttribute('title')).toBe('1小时 5分钟后重置');
+  });
+
+  it('keeps full embedded quota and reset wording available to screen readers', () => {
+    render(
+      <UsageCard
+        variant="embedded"
+        nowMs={NOW_MS}
+        account={{
+          windows: [
+            {
+              key: 'a',
+              title: '5 小时',
+              window: { utilization: 4, resetsAt: (NOW_MS + 65 * 60_000) / 1000 },
+            },
+            {
+              key: 'b',
+              title: '周限',
+              window: { utilization: 10, resetsAt: (NOW_MS - 60_000) / 1000 },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText('96%').getAttribute('title')).toBe('剩余 96%');
+    expect(screen.getByRole('progressbar', { name: '5 小时' }).getAttribute('aria-valuetext')).toBe(
+      '剩余 96%',
+    );
+    expect(screen.queryByText('剩余 96%')).toBeNull();
+    expect(isInaccessible(screen.getByText('1小时 5分钟'))).toBe(true);
+    expect(isInaccessible(screen.getByText('1小时 5分钟后重置'))).toBe(false);
+    // An elapsed window has no duration to show, so it keeps the pending notice.
+    expect(screen.getByText('等待重置数据更新')).toBeTruthy();
+  });
+
+  it('hides duplicate identity without windows and only makes the popover region focusable', () => {
+    const account = { title: 'ChatGPT', planLabel: 'Pro', windows: [], emptyText: 'Waiting for usage' };
+    const { rerender } = render(<UsageCard variant="embedded" hideIdentity account={account} />);
+    expect(screen.queryByText('ChatGPT')).toBeNull();
+    expect(screen.queryByText('Pro')).toBeNull();
+    expect(screen.getByText('Waiting for usage')).toBeTruthy();
+    expect(screen.getByRole('region').hasAttribute('tabindex')).toBe(false);
+    rerender(<UsageCard hideIdentity account={account} />);
+    expect(screen.getByText('ChatGPT')).toBeTruthy();
+    expect(screen.getByText('Pro')).toBeTruthy();
+    expect(screen.getByRole('region').tabIndex).toBe(0);
+  });
+
   it('keeps the provider header while waiting for quota data', () => {
     render(<QuotaHoverCard snapshot={null} nowMs={NOW_MS} />);
 
@@ -104,6 +244,7 @@ describe('QuotaHoverCard', () => {
   it('renders five-hour, weekly, and every scoped window with percentages and reset labels', () => {
     render(
       <QuotaHoverCard
+        variant="embedded"
         nowMs={NOW_MS}
         snapshot={makeSnapshot({
           fiveHour: {
@@ -139,14 +280,57 @@ describe('QuotaHoverCard', () => {
     expect(screen.getByText('周限')).toBeTruthy();
     expect(screen.getByText('Fable 周限')).toBeTruthy();
     expect(screen.getByText('Opus 周限')).toBeTruthy();
-    expect(screen.getByText('已用 1%')).toBeTruthy();
-    expect(screen.getByText('剩余 96%')).toBeTruthy();
-    expect(screen.getByText('剩余 100%')).toBeTruthy();
-    expect(screen.getByText('剩余 24%')).toBeTruthy();
-    expect(screen.getByText('17:05 重置')).toBeTruthy();
-    expect(screen.getByText('8月7日 00:00 重置')).toBeTruthy();
-    expect(screen.getByText('8月6日 23:59 重置')).toBeTruthy();
-    expect(screen.getByText('18:30 重置')).toBeTruthy();
+    expect(screen.getByText('99%')).toBeTruthy();
+    expect(screen.getByText('96%')).toBeTruthy();
+    expect(screen.getByText('100%')).toBeTruthy();
+    expect(screen.getByText('24%')).toBeTruthy();
+    expect(screen.getByText('7小时 5分钟')).toBeTruthy();
+    expect(screen.queryByText('17:05 重置')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps balances, alerts and stale data visible in the embedded card without pace details', () => {
+    render(
+      <UsageCard
+        variant="embedded"
+        hideIdentity
+        nowMs={NOW_MS}
+        account={{
+          title: 'ChatGPT',
+          planLabel: 'Pro',
+          updatedAt: NOW_MS - 10 * 60_000,
+          windows: [
+            {
+              key: 'weekly',
+              title: 'Weekly',
+              window: weeklyAtProgress(92, 0.5),
+              paceWindowMinutes: 10_080,
+            },
+          ],
+          details: ['0.00 credits', 'Balance depleted'],
+          notices: [{ text: 'Limit reached', tone: 'crit' }],
+        }}
+      />,
+    );
+    expect(screen.queryByText('ChatGPT')).toBeNull();
+    expect(screen.getByText('0.00 credits')).toBeTruthy();
+    expect(screen.getByText('Balance depleted')).toBeTruthy();
+    expect(screen.getByText('Limit reached')).toBeTruthy();
+    expect(screen.getByText('quotaCard.staleData:10')).toBeTruthy();
+    expect(screen.queryByTestId('quota-pace')).toBeNull();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('8');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('prioritizes countdown in compact cards and updates to pending after reset', () => {
+    const snapshot = makeSnapshot({
+      sevenDay: { utilization: 30, resetsAt: (NOW_MS + 65 * 60_000) / 1000 },
+    });
+    const { rerender } = render(<QuotaHoverCard nowMs={NOW_MS} snapshot={snapshot} />);
+    expect(screen.getByText('1小时 5分钟后重置')).toBeTruthy();
+    expect(screen.queryByText('11:05 重置')).toBeNull();
+    rerender(<QuotaHoverCard nowMs={NOW_MS + 65 * 60_000} snapshot={snapshot} />);
+    expect(screen.getByText('等待重置数据更新')).toBeTruthy();
   });
 
   it('accepts the unified-headers shape without scoped windows or severity', () => {
@@ -234,15 +418,15 @@ describe('QuotaHoverCard', () => {
     expect(screen.queryByText(/重置$/)).toBeNull();
   });
 
-  it('clamps dirty utilization for both the bar and used-percent text', () => {
+  it('clamps dirty utilization for both the bar and remaining-percent text', () => {
     render(
       <QuotaHoverCard nowMs={NOW_MS} snapshot={makeSnapshot({ fiveHour: { utilization: 250 } })} />,
     );
 
     const bar = screen.getByRole('progressbar');
-    expect(bar.getAttribute('aria-valuenow')).toBe('100');
-    expect((bar.firstElementChild as HTMLElement | null)?.style.width).toBe('100%');
-    expect(screen.getByText('已用 100%')).toBeTruthy();
+    expect(bar.getAttribute('aria-valuenow')).toBe('0');
+    expect((bar.firstElementChild as HTMLElement | null)?.style.width).toBe('0%');
+    expect(screen.getByText('剩余 0%')).toBeTruthy();
   });
 
   it.each([
@@ -884,4 +1068,18 @@ describe('QuotaHoverCard', () => {
     );
     expect(screen.queryByTestId('quota-pace')).toBeNull();
   });
+});
+
+// Unit/jsdom: the Kimi adapter and real card must agree on remaining direction
+// and avoid rendering a contradictory empty-state message below a valid quota.
+it('renders returned Kimi windows without a fabricated empty state or token total', () => {
+  function KimiCard() {
+    const { t } = useTranslation();
+    return <UsageCard account={buildKimiUsageCard({ kind: 'kimi-coding-quota', fetchedAt: NOW_MS, windows: [{ id: 'limit_5h', usedPercent: 23, resetsAt: null }, { id: 'limit_month_code', usedPercent: 0, resetsAt: null }] }, t)} nowMs={NOW_MS} />;
+  }
+  render(<KimiCard />);
+  expect(screen.getByText('剩余 77%')).toBeTruthy();
+  expect(screen.getByText('剩余 100%')).toBeTruthy();
+  expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(2);
 });

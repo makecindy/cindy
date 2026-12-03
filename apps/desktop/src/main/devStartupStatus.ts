@@ -3,8 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import type { DevProfileKind } from './devCliFlags.js';
+import type { DesktopRuntimeKind } from './hostDelegationEnv.js';
 import { withLocalProfileMigrationStartupBarrier } from './localProfileDataMigration.js';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
+import {
+  readDesktopProcessIdentity,
+  type DesktopProcessIdentity,
+} from './desktopProcessIdentity.js';
 
 export type DesktopDevMode = 'remote' | 'local' | 'unknown';
 export type DesktopDevInstanceState = 'starting' | 'ready' | 'failed';
@@ -21,9 +26,16 @@ export type DesktopDevInstanceState = 'starting' | 'ready' | 'failed';
  */
 export interface DesktopDevInstanceRecord {
   schemaVersion: 1;
+  worktreeLeaseProtocol?: 1;
+  /** Local developer restart handshake; absent on packaged and older instances. */
+  quitRequestProtocol?: 1;
   instanceId: string;
   pid: number;
+  /** Main reports the actual window renderer; Linux zygote children may retain argv. */
+  rendererPid?: number;
   startedAtMs: number;
+  /** Optional for legacy readers/writers; absence never claims that a PID is stale. */
+  processIdentity?: DesktopProcessIdentity;
   updatedAtMs: number;
   rootDir: string;
   commit: string | null;
@@ -37,6 +49,11 @@ export interface DesktopDevInstanceRecord {
   isolationIntent?: boolean;
   /** 解析后的实际 profile 归属。 */
   profileKind?: DevProfileKind;
+  /**
+   * `client`: a client of the Node Host (CINDY_HOST_API), which never opens this profile's database;
+   * `embedded`: runs its own runtime. Absent on older instances, which readers treat as `embedded`.
+   */
+  runtime?: DesktopRuntimeKind;
   userDataDir: string;
   state: DesktopDevInstanceState;
   failure?: {
@@ -57,6 +74,7 @@ export interface BeginDesktopDevInstanceOptions {
   isolated: boolean;
   isolationIntent?: boolean;
   profileKind?: DevProfileKind;
+  runtime?: DesktopRuntimeKind;
   pid?: number;
   startedAtMs?: number;
   instanceId?: string;
@@ -66,6 +84,25 @@ let trackedInstance: { filePath: string; record: DesktopDevInstanceRecord } | nu
 let mainWindowReady = false;
 let applicationReady = false;
 let startupSettled = false;
+let startupResult: boolean | undefined;
+const startupResultListeners = new Set<(ready: boolean) => void>();
+/** Local version handoff consumes the existing auth + database + window readiness contract. */
+export function observeDesktopStartupResult(listener: (ready: boolean) => void): () => void {
+  if (startupResult !== undefined) listener(startupResult);
+  else startupResultListeners.add(listener);
+  return () => startupResultListeners.delete(listener);
+}
+function publishDesktopStartupResult(ready: boolean): void {
+  startupResult = ready;
+  for (const listener of startupResultListeners) {
+    try {
+      listener(ready);
+    } catch {
+      // A diagnostic observer must never affect startup.
+    }
+  }
+  startupResultListeners.clear();
+}
 
 function atomicWriteJson(filePath: string, value: unknown): void {
   atomicWriteFileSync(filePath, `${JSON.stringify(value)}\n`);
@@ -74,7 +111,7 @@ function atomicWriteJson(filePath: string, value: unknown): void {
 function readJson(filePath: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
-    return value !== null && typeof value === 'object' ? value as Record<string, unknown> : null;
+    return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -89,9 +126,10 @@ function updateExternalStartupStatus(
 
   try {
     const currentState = readJson(statusPath)?.state;
-    const canTransition = state === 'window-ready'
-      ? currentState === 'pending'
-      : currentState === 'pending' || currentState === 'window-ready';
+    const canTransition =
+      state === 'window-ready'
+        ? currentState === 'pending'
+        : currentState === 'pending' || currentState === 'window-ready';
     if (!canTransition) return;
     atomicWriteJson(statusPath, { state, pid: process.pid, at: Date.now(), ...detail });
   } catch {
@@ -128,10 +166,12 @@ export async function beginDesktopDevInstance(
   mainWindowReady = false;
   applicationReady = false;
   startupSettled = false;
+  startupResult = undefined;
   const pid = options.pid ?? process.pid;
   const startedAtMs = options.startedAtMs ?? Date.now();
   const record: DesktopDevInstanceRecord = {
     schemaVersion: 1,
+    worktreeLeaseProtocol: 1,
     instanceId: options.instanceId ?? randomUUID(),
     pid,
     startedAtMs,
@@ -144,6 +184,7 @@ export async function beginDesktopDevInstance(
     isolated: options.isolated,
     ...(options.isolationIntent !== undefined ? { isolationIntent: options.isolationIntent } : {}),
     ...(options.profileKind !== undefined ? { profileKind: options.profileKind } : {}),
+    ...(options.runtime !== undefined ? { runtime: options.runtime } : {}),
     userDataDir: path.resolve(options.userDataDir),
     state: 'starting',
   };
@@ -165,6 +206,23 @@ export async function beginDesktopDevInstance(
     throw error;
   }
 
+  // bootstrap-electron is loaded after registration and must install privileged
+  // schemes before Electron's ready event. Never await an OS subprocess here.
+  // Identity is optional evidence: enrich only the instance we still own, using
+  // its latest readiness state, and never resurrect a record removed on exit.
+  void readDesktopProcessIdentity(pid)
+    .then((identity) => {
+      const current = trackedInstance;
+      if (!identity || current?.record.instanceId !== record.instanceId) return;
+      if (readJson(filePath)?.instanceId !== record.instanceId) return;
+      const updated = { ...current.record, processIdentity: identity };
+      atomicWriteJson(filePath, updated);
+      trackedInstance = { filePath, record: updated };
+    })
+    .catch(() => {
+      // Failure to enrich must not affect startup or weaken legacy PID checks.
+    });
+
   return () => {
     if (trackedInstance?.record.instanceId === record.instanceId) trackedInstance = null;
     try {
@@ -184,11 +242,42 @@ function settleDesktopDevReadyIfPossible(): void {
   updateExternalStartupStatus('ready', {
     instance: trackedInstance?.record ?? null,
   });
+  publishDesktopStartupResult(true);
+}
+
+/** Installed only by Windows dev after lifecycle handlers exist. Requests live beside
+ * provenance, never in the checkout, and are bound to this random instance generation. */
+export function enableDesktopDevQuitRequests(quit: () => void): () => void {
+  const instance = trackedInstance;
+  if (!instance) return () => {};
+  const { record, filePath } = instance;
+  const requestPath = path.join(path.dirname(filePath), `${record.pid}-${record.instanceId}.quit`);
+  let consumed = false;
+  const check = () => {
+    if (consumed || trackedInstance?.record.instanceId !== record.instanceId) return;
+    const request = readJson(requestPath);
+    if (request?.action !== 'quit' || request.instanceId !== record.instanceId || request.pid !== record.pid
+      || typeof request.expiresAt !== 'number' || request.expiresAt < Date.now()
+      || request.expiresAt > Date.now() + 30_000) return;
+    consumed = true;
+    quit();
+  };
+  fs.watchFile(requestPath, { persistent: false, interval: 250 }, check);
+  instance.record = { ...instance.record, quitRequestProtocol: 1 };
+  updateTrackedInstance(instance.record.state);
+  return () => {
+    consumed = true;
+    fs.unwatchFile(requestPath, check);
+    try { fs.rmSync(requestPath, { force: true }); } catch { /* Best-effort dev cleanup. */ }
+  };
 }
 
 /** Record that the main BrowserWindow can render, without claiming the database is ready. */
-export function markDesktopDevWindowReady(): void {
+export function markDesktopDevWindowReady(rendererPid?: number): void {
   if (startupSettled) return;
+  if (trackedInstance && Number.isSafeInteger(rendererPid) && rendererPid! > 0) {
+    trackedInstance.record = { ...trackedInstance.record, rendererPid };
+  }
   mainWindowReady = true;
   updateExternalStartupStatus('window-ready', {
     instance: trackedInstance?.record ?? null,
@@ -267,4 +356,5 @@ export function markDesktopDevStartupFailed(
   const failure = { code, message, ...(detail ? { detail } : {}) };
   updateTrackedInstance('failed', failure);
   updateExternalStartupStatus('failed', { code, message, ...(detail ? { detail } : {}) });
+  publishDesktopStartupResult(false);
 }

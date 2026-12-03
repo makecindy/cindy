@@ -136,16 +136,40 @@ function agentMessageText(item: JsonObject, itemIndex: number): string {
       : `[collab message from ${author}; empty content]`;
 }
 
+function isStrictBase64Chars(value: string): boolean {
+  const pad = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const end = value.length - pad;
+  for (let index = 0; index < end; index += 1) {
+    const code = value.charCodeAt(index);
+    if (
+      (code >= 0x41 && code <= 0x5a)
+      || (code >= 0x61 && code <= 0x7a)
+      || (code >= 0x30 && code <= 0x39)
+      || code === 0x2b
+      || code === 0x2f
+    ) continue;
+    return false;
+  }
+  return true;
+}
+
 function parseDataUrl(value: string): { mediaType: string; data: string } | null {
-  const match = /^data:([^;,]+)(?:;[^,]*)*;base64,([\s\S]+)$/i.exec(value);
-  if (!match) return null;
-  const data = match[2].replace(/\s/g, '');
+  if (value.length < 13 || value.slice(0, 5).toLowerCase() !== 'data:') return null;
+  const comma = value.indexOf(',');
+  if (comma < 12) return null;
+  const header = value.slice(5, comma);
+  if (header.length < 8 || header.slice(-7).toLowerCase() !== ';base64') return null;
+  const beforeBase64 = header.slice(0, -7);
+  const firstSemi = beforeBase64.indexOf(';');
+  const mediaType = (firstSemi >= 0 ? beforeBase64.slice(0, firstSemi) : beforeBase64).toLowerCase();
+  if (!mediaType) return null;
+  const data = value.slice(comma + 1).replace(/\s/g, '');
   if (
     data.length === 0
     || data.length % 4 === 1
-    || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)
+    || !isStrictBase64Chars(data)
   ) return null;
-  return { mediaType: match[1].toLowerCase(), data };
+  return { mediaType, data };
 }
 
 function validatedHttpUrl(value: string): string | null {
@@ -901,13 +925,13 @@ function effortBudget(effort: string | undefined): number | null {
   }
 }
 
-function normalizedEffort(effort: string | undefined): string | null {
+function normalizedEffort(effort: string | undefined, model: string): string | null {
   switch ((effort ?? '').trim().toLowerCase()) {
     case 'minimal':
     case 'low': return 'low';
     case 'medium': return 'medium';
     case 'high': return 'high';
-    case 'xhigh':
+    case 'xhigh': return isOpus55(model) ? 'xhigh' : 'max';
     case 'max':
     case 'ultra': return 'max';
     default: return null;
@@ -916,7 +940,7 @@ function normalizedEffort(effort: string | undefined): string | null {
 
 function supportsAdaptiveThinkingByModel(model: string): boolean {
   const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
-  return ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
+  return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle))
     || /claude-opus-4-(?:7|8)(?:-|$)/.test(normalized)
     || /claude-sonnet-5(?:-|$)/.test(normalized);
@@ -924,13 +948,18 @@ function supportsAdaptiveThinkingByModel(model: string): boolean {
 
 function adaptiveThinkingByDefault(model: string): boolean {
   const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
-  return ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
+  return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle));
 }
 
 function thinkingCannotBeDisabled(model: string): boolean {
   const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
-  return normalized.includes('fable-5') || normalized.includes('mythos-5');
+  return normalized.includes('fable-5') || normalized.includes('mythos-5')
+    || isOpus55(model);
+}
+
+function isOpus55(model: string): boolean {
+  return /claude-opus-5-5(?:-|$)/.test(model.trim().toLowerCase().replace(/[._]/g, '-'));
 }
 
 function mapToolChoice(value: unknown, context: ToolContext, oauth: boolean): unknown {
@@ -1109,6 +1138,22 @@ export interface TranslatedResponsesRequest {
   toolContext: ToolContext;
 }
 
+function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean {
+  if (item.role !== 'assistant' || item.content !== null) return false;
+  if (item.type !== undefined && item.type !== 'message') return false;
+  if (['id', 'status', 'phase'].some((fieldName) => (
+    item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
+  ))) return false;
+  return Object.keys(item).every((fieldName) => (
+    fieldName === 'type'
+    || fieldName === 'id'
+    || fieldName === 'role'
+    || fieldName === 'content'
+    || fieldName === 'status'
+    || fieldName === 'phase'
+  ));
+}
+
 export function translateResponsesRequest(
   raw: ResponsesRequest,
   options: TranslateResponsesRequestOptions = {},
@@ -1262,6 +1307,7 @@ export function translateResponsesRequest(
         continue;
       }
       if (role !== 'user' && role !== 'assistant') throw new UnsupportedResponsesFeatureError(`input role '${role}'`);
+      if (isEmptyAssistantMessageWithSupportedMetadata(rawItem)) continue;
       const parts = inputContentToAnthropic(rawItem.content, role);
       if (role === 'assistant') {
         assistant ??= { role: 'assistant', content: [] };
@@ -1324,7 +1370,7 @@ export function translateResponsesRequest(
       anth.thinking = { type: 'disabled' };
     } else if (adaptive) {
       anth.thinking = { type: 'adaptive' };
-      const normalized = normalizedEffort(effort);
+      const normalized = normalizedEffort(effort, model);
       if (normalized) anth.output_config = { effort: normalized };
       if (numberValue(raw.max_output_tokens) === undefined) {
         anth.max_tokens = Math.max(anth.max_tokens, (budget ?? 8192) + OUTPUT_HEADROOM);

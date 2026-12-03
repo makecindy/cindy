@@ -1,17 +1,18 @@
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 /**
  * 添加插件市场对话框：添加表单（来源 / Git 引用 / 稀疏路径）+ 已添加市场的
  * 管理入口（新开 MarketplaceSourcesDialog，避免本对话框被列表撑长）。
  *
- * 视觉规格遵循 DESIGN.md §4 Dialog & Modal：overlay 用 --overlay-modal token，
- * 容器 12px radius + --confirm-bg + --confirm-shadow，表单对话框放宽到 460px；
+ * 视觉规格遵循 DESIGN.md §4 Dialog & Modal：遮罩与面板用共享的 modal-scrim / modal-panel，
+ * 表单对话框放宽到 460px；
  * 单行输入 pill、多行输入 8px 内层 radius，按钮全部 pill。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { extractIpcError } from '@/utils/ipcError';
@@ -55,6 +56,7 @@ export function AddMarketplaceDialog({
   const [sources, setSources] = useState<MarketSourceSummary[] | null>(null);
   const [gitReady, setGitReady] = useState<boolean | null>(null);
   const [sourceInput, setSourceInput] = useState('');
+  const sourceInputRef = useRef<HTMLInputElement>(null);
   const [refInput, setRefInput] = useState('');
   const [sparseInput, setSparseInput] = useState('');
   const [adding, setAdding] = useState(false);
@@ -176,43 +178,34 @@ export function AddMarketplaceDialog({
       <Dialog.Portal>
         <Dialog.Overlay
           className={cn(
-            'fixed inset-0 z-[10000] bg-[var(--overlay-modal)]',
-            'data-[state=open]:animate-confirm-overlay-in',
-            'data-[state=closed]:animate-confirm-overlay-out',
+            'modal-scrim fixed inset-0 z-modal',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         />
         <Dialog.Content
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            sourceInputRef.current?.focus({ preventScroll: true });
+          }}
+          onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'fixed left-1/2 top-1/2 z-[10000] -translate-x-1/2 -translate-y-1/2',
-            'flex max-h-[85vh] w-full select-none flex-col rounded-xl p-4',
-            'bg-[var(--confirm-bg)] shadow-[var(--confirm-shadow)]',
-            'data-[state=open]:animate-confirm-content-in',
-            'data-[state=closed]:animate-confirm-content-out',
+            'modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[70vh] w-[calc(100%-2rem)] max-w-[440px] select-none flex-col overflow-hidden p-6',
           )}
           style={
             {
               WebkitAppRegion: 'no-drag',
-              maxWidth: 'min(460px, 100vw - 32px)',
             } as React.CSSProperties
           }
         >
-          <Dialog.Title className="shrink-0 text-lg font-medium text-[var(--confirm-title)]">
+          <Dialog.Title className="shrink-0 text-18 font-medium text-[var(--confirm-title)]">
             {t('settings.ghosts.market.sources.dialogTitle')}
           </Dialog.Title>
-          <Dialog.Description className="mt-2 shrink-0 text-12 text-[var(--confirm-desc)]">
-            {t('settings.ghosts.market.sources.dialogDescription')}{' '}
-            <button
-              type="button"
-              onClick={() => setGuideOpen(true)}
-              className="cursor-pointer bg-transparent p-0 text-12 text-[var(--settings-source-link)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              {t('settings.ghosts.market.sources.learnMore')}
-            </button>
-          </Dialog.Description>
-
           {/* 负 margin + 内边距补偿：滚动容器不裁掉输入框向外渲染的 focus ring。 */}
-          <div className="-mx-1 mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
+          <div className="-mx-1 mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1">
+            <Dialog.Description className="mb-4 text-pretty text-13 leading-[1.54] text-[var(--confirm-desc)]">
+              {t('settings.ghosts.market.sources.dialogDescription')}
+            </Dialog.Description>
+
             {gitReady === false ? (
               <p className="mb-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 text-[var(--text-secondary)]">
                 {t('settings.ghosts.market.sources.gitUnavailable')}
@@ -225,6 +218,7 @@ export function AddMarketplaceDialog({
                   {t('settings.ghosts.market.sources.sourceLabel')}
                 </span>
                 <input
+                  ref={sourceInputRef}
                   value={sourceInput}
                   onChange={(event) => setSourceInput(event.target.value)}
                   placeholder={t('settings.ghosts.market.sources.sourcePlaceholder')}
@@ -275,20 +269,21 @@ export function AddMarketplaceDialog({
               </label>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="mt-3 cursor-pointer bg-transparent p-0 text-12 text-[var(--settings-source-link)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              {t('settings.ghosts.market.sources.learnMore')}
+            </button>
+
             {operationError ? (
-              <div
+              <ErrorNotice
                 role="alert"
-                className="mt-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
-              >
-                <p className="text-12 leading-5 text-[hsl(var(--destructive))]">
-                  {t(operationError.key)}
-                </p>
-                {operationError.detail ? (
-                  <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap break-all font-mono text-11 leading-4 text-[var(--text-tertiary)]">
-                    {operationError.detail}
-                  </pre>
-                ) : null}
-              </div>
+                className="mt-3"
+                message={t(operationError.key)}
+                details={operationError.detail ?? undefined}
+              />
             ) : null}
 
             {addedSummary ? (
@@ -302,7 +297,7 @@ export function AddMarketplaceDialog({
                 type="button"
                 onClick={() => setSourcesOpen(true)}
                 className={cn(
-                  'mt-5 flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3',
+                  'mt-4 flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--border-default)] px-3 py-3',
                   'transition-colors hover:bg-[var(--surface-hover-soft)]',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                 )}
@@ -318,35 +313,30 @@ export function AddMarketplaceDialog({
             ) : null}
           </div>
 
-          <div className="mt-6 flex shrink-0 justify-end gap-2.5">
-            <button
+          <div className="mt-4 flex shrink-0 flex-wrap justify-end gap-2">
+            <Button
+              variant="secondary"
+              palette="confirmation"
+              size="lg"
               type="button"
               disabled={adding}
               onClick={() => onOpenChange(false)}
-              className={cn(
-                'inline-flex min-w-[96px] items-center justify-center rounded-full border px-6 py-2.5 text-13 font-medium',
-                'border-[var(--confirm-btn-secondary-border)] bg-transparent text-[var(--confirm-btn-secondary-text)]',
-                'transition-colors hover:bg-[var(--confirm-btn-secondary-hover)]',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--confirm-btn-secondary-border)]',
-                'active:scale-[0.98] disabled:opacity-50',
-              )}
+              className="min-w-[96px]"
             >
               {t('settings.ghosts.market.sources.close')}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="primary"
+              palette="confirmation"
+              size="lg"
+              loading={adding}
               type="button"
               disabled={addDisabled}
               onClick={() => void handleAdd()}
-              className={cn(
-                'inline-flex min-w-[96px] items-center justify-center rounded-full px-6 py-2.5 text-13 font-medium',
-                'bg-[var(--confirm-btn-primary-bg)] text-[var(--confirm-btn-primary-text)]',
-                'transition-colors hover:bg-[var(--confirm-btn-primary-hover)]',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--confirm-btn-primary-bg)]',
-                'active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100',
-              )}
+              className="min-w-[96px]"
             >
-              {adding ? <Spinner size={14} /> : t('settings.ghosts.market.sources.add')}
-            </button>
+              { t('settings.ghosts.market.sources.add')}
+            </Button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -33,6 +33,29 @@ function input(overrides: Partial<BotSystemPromptInput> = {}): BotSystemPromptIn
 }
 
 describe('稳定层:能力必须写进提示词', () => {
+  it('只给本机伙伴主任务讲它能管主人的任务,自动化另需挂载', () => {
+    const main = input();
+    main.capabilities.botModeEnabled = true;
+    main.capabilities.sessionControlEnabled = true;
+    const stable = buildBotStableTier(main);
+    expect(stable).toContain('你能看、能管用户的任务');
+    // No teammate-only principal or risk rule (2026-11-08); ordinary permissions apply.
+    expect(stable).not.toContain('同意后继续本次调用');
+    expect(stable).not.toContain('NEEDS_OWNER_REQUEST');
+    expect(stable).toContain('照常走当前任务的权限档');
+    expect(stable).not.toContain('OWNER_TURN_REQUIRED');
+    expect(stable).not.toContain('TASK_OUT_OF_SCOPE');
+    expect(stable).not.toContain('set_workbench_task_responsibility');
+    expect(stable).not.toContain('你能建普通自动化');
+    main.capabilities.automationEnabled = true;
+    expect(buildBotStableTier(main)).toContain('schedule_create');
+
+    expect(buildBotStableTier(input())).not.toContain('你能看、能管用户的任务');
+    main.capabilities.botModeEnabled = false;
+    expect(buildBotStableTier(main)).not.toContain('你能看、能管用户的任务');
+    expect(buildBotStableTier(main)).not.toContain('schedule_create');
+  });
+
   it('挂了 docs 就点名文档工具,并写清 PDF 要自检', () => {
     const stable = buildBotStableTier(
       input({
@@ -89,16 +112,21 @@ describe('稳定层:能力必须写进提示词', () => {
     );
     expect(all).toContain('你记得住事');
     expect(all).toContain('第一次明确说出一条稳定偏好');
-    expect(all).toContain('save_bot_skill');
-    expect(all).toContain('第一次验证完就');
-    expect(all).toContain('开后台任务，也可以给伙伴发消息');
-    expect(all).toContain('start_session_task');
-    expect(all).toContain('check_session_task');
-    expect(all).toContain('message_session_task');
-    expect(all).toContain('stop_session_task');
-    expect(all).toContain('send_to_agent');
+    expect(all).toContain('save_teammate_skill');
+    // 2026-10-23 主人裁决：对话中只在主人明确要求时新建技能，其余交给夜间学习。
+    expect(all).toContain('用户明确要你把一套做法记成技能时');
+    expect(all).not.toContain('第一次验证完就');
+    expect(all).toContain('你可以开任务，也可以给伙伴发消息');
+    expect(all).not.toContain('session_task');
+    expect(all).not.toContain('notify_when_done');
+    expect(all).toContain('cindy_helper 的 `call_tool`');
+    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}');
+    expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');
-    expect(all).toContain('编码实施和中大型工作必须用 `start_session_task`');
+    expect(all).toContain('优先在当前对话完成能清楚收口的工作');
+    expect(all).toContain('用户明确要求独立任务');
+    expect(all).toContain('隔离工作区或并行交付');
+    expect(all).not.toContain('编码实施和中大型工作');
     expect(all).toContain('不要只为“收到”“好的”互相确认');
     expect(all).not.toContain('collaborate_with_bot');
     expect(all).not.toContain('action=notify');
@@ -107,9 +135,10 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).not.toContain('list_tools');
 
     const none = buildBotStableTier(input());
-    expect(none).not.toContain('save_bot_skill');
+    expect(none).not.toContain('save_teammate_skill');
     expect(none).not.toContain('create_teammate');
     expect(none).not.toContain('make_pptx');
+    expect(none).not.toContain('你可以开任务');
   });
 
   it('交付纪律恒在:要真做出来,被挡住说实话,不许编', () => {
@@ -261,13 +290,11 @@ describe('Bot Mode 的角色边界', () => {
         botModeEnabled: false,
       },
     });
-    expect(canonical).toContain('你可以开后台任务，也可以给伙伴发消息');
-    expect(canonical).toContain('send_to_agent');
-    expect(canonical).toContain('start_session_task');
+    expect(canonical).toContain('你可以开任务，也可以给伙伴发消息');
+    expect(canonical).toContain('send_to_session');
     expect(canonical).not.toContain('list_tools');
-    expect(worker).not.toContain('你可以开后台任务，也可以给伙伴发消息');
-    expect(worker).not.toContain('send_to_agent');
-    expect(worker).not.toContain('start_session_task');
+    expect(worker).not.toContain('你可以开任务，也可以给伙伴发消息');
+    expect(worker).not.toContain('list_agents');
   });
 });
 
@@ -327,8 +354,8 @@ describe('buildBotTeammateRoster', () => {
   it('明确告诉伙伴不确定就别猜', () => {
     const roster = buildBotTeammateRoster([{ id: 'bot-a', name: 'A' }]);
     expect(roster).toContain('别猜');
-    expect(roster).toContain('send_to_agent');
-    expect(roster).toContain('start_session_task');
+    expect(roster).toContain('send_to_session');
+    expect(roster).not.toContain('start_session_task');
     expect(roster).not.toContain('list_tools');
     expect(roster).toContain('明确要联系');
     expect(roster).not.toContain('把任务交给某个伙伴');

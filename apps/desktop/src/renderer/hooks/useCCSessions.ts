@@ -24,12 +24,19 @@
  *     变化时自动切到对应桶，已加载桶立即出列表，未加载桶走一次 ensure。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentKind, Session, WorkspaceKind } from '@/lib/ccAgent.types';
+import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import * as sessionService from '@/lib/sessionService';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { getDraft, getDraftPermissionPreference } from '@/state/newMakerDraft';
 
 interface UseCCSessionsOptions {
   /** Session status filter — F-PJ-10 V0.5.1。默认 'active'。 */
@@ -51,19 +58,24 @@ interface UseCCSessionsReturn {
     model?: string;
     effort?: string;
     workingDir?: string;
+    localPluginWorktree?: NonNullable<Parameters<typeof sessionService.create>[0]>['localPluginWorktree'];
     workspaceKind?: WorkspaceKind;
     permissionMode?: string;
-    fastMode?: boolean;
+    fastMode?: boolean | 'ultrafast';
     /** 计划模式一级开关(与 permissionMode 正交); 草稿开着时随建会话落库。 */
     planModeEnabled?: boolean;
-    agentKind?: AgentKind;
+    /** 'acp' = 插件引擎任务(只在本机新任务草稿创建，见 sessionService.create)。 */
+    agentKind?: AgentKind | typeof PLUGIN_ENGINE_AGENT_KIND;
     extraDirs?: string[];
     writableDirs?: string[];
     remoteHostId?: string;
+    /** Agent 在同账号另一台电脑上运行(任务与文件在本机)。 */
+    agentDeviceId?: string;
     /** per-session 来源(供应商)显式选择; null/undefined = 跟随默认路由。透传到 sessionService.create。 */
     providerId?: string | null;
-    source?: 'bot';
-  }) => Promise<Session | null>;
+    /** Only the Cindy Make purpose may be requested from the renderer; Main validates it. */
+    source?: 'cindy-make';
+  }, onCreateError?: (error: unknown) => void) => Promise<Session | null>;
   refreshSessions: () => Promise<Session[]>;
   patchLocal: (id: string, patch: Partial<Session>) => void;
 }
@@ -77,6 +89,9 @@ interface SnapshotState {
 
 export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsReturn {
   const filter: ListStatusFilter = options?.includeArchived ?? 'active';
+  // patchLocal 可能被异步写入失败回调持有；让该回调只属于创建它的 data owner，
+  // 避免旧账号的 remote/local pin 回滚在账号切换后的同 sessionId 上落入新缓存。
+  const patchOwner = getDataOwnerGeneration();
 
   // 关键：初始 snapshot 来自 store —— remount 命中 cache 即非 null，无 skeleton 闪烁。
   const [snapshotState, setSnapshotState] = useState<SnapshotState>(() => ({
@@ -96,7 +111,10 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     // 命中 cache: 立刻 swap, 关 loading。
     const cached = sessionsStore.getByFilter(filter);
     if (cached !== null) {
-      setSnapshotState({ data: cached, filter });
+      // Re-read after render, but do not publish the same warm snapshot twice.
+      setSnapshotState((previous) =>
+        previous.data === cached && previous.filter === filter ? previous : { data: cached, filter },
+      );
       setIsLoading(false);
       setError(null);
     } else if (!hasAnySnapshotRef.current) {
@@ -124,8 +142,11 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
       }
       // 只在新桶有确切数据时才覆盖, 否则其它桶的变化不应擦掉当前视图。
       if (next !== null) {
-        setSnapshotState({ data: next, filter });
+        setSnapshotState((previous) =>
+          previous.data === next && previous.filter === filter ? previous : { data: next, filter },
+        );
         setIsLoading(false);
+        setError(null);
       }
     });
 
@@ -148,49 +169,58 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
       model?: string;
       effort?: string;
       workingDir?: string;
+      localPluginWorktree?: NonNullable<Parameters<typeof sessionService.create>[0]>['localPluginWorktree'];
       workspaceKind?: WorkspaceKind;
       permissionMode?: string;
-      fastMode?: boolean;
+      fastMode?: boolean | 'ultrafast';
       planModeEnabled?: boolean;
-      agentKind?: AgentKind;
+      agentKind?: AgentKind | typeof PLUGIN_ENGINE_AGENT_KIND;
       /** 附加只读引用目录列表 (绝对路径); 透传到 sessionService.create → mapper 写库。 */
       extraDirs?: string[];
       writableDirs?: string[];
       /** 远端 host alias (Codex P2)。设置后 session.workingDir 必须是远端绝对路径,
        *  agent 跑在远端 SSH 机器上, 本地不 spawn codex 子进程。 */
       remoteHostId?: string;
+      /** Agent 在同账号另一台电脑上运行(任务与文件在本机)。 */
+      agentDeviceId?: string;
       /** per-session 来源(供应商)显式选择; null/undefined = 跟随默认路由。透传到 sessionService.create → mapper 落盘。 */
       providerId?: string | null;
-      source?: 'bot';
-    }): Promise<Session | null> => {
+      source?: 'cindy-make';
+      /** 新建页的未发送任务(见 sessionService.create)。 */
+      provisional?: boolean;
+    }, onCreateError?: (error: unknown) => void): Promise<Session | null> => {
+      const worktreeOwner = opts?.localPluginWorktree ? getDataOwnerGeneration() : null;
       try {
         const newSession = await sessionService.create({
-          permissionMode: 'auto',
+          permissionMode: getDraftPermissionPreference(getDraft()),
           fastMode: false,
           ...opts,
         });
+        if (worktreeOwner && !isDataOwnerGenerationCurrent(worktreeOwner)) return null;
         // 本地 prepend：新建必然是 active 且 _count.messages=0，
         // projectGrouping 自动把它落到"未分类区"。省掉一次全量 IPC。
         sessionsStore.prependCreated(newSession);
         return newSession;
       } catch (err) {
         setError(err instanceof Error ? err : new Error(String(err)));
+        // The caller needs this invocation's error before React commits setError.
+        onCreateError?.(err);
         return null;
       }
     },
     [],
   );
 
-  const refreshSessions = useCallback(
-    () => sessionsStore.forceRefresh(filter),
-    [filter],
-  );
+  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
 
   /** Update a session's fields without re-fetching. Preserves list order — useful
    *  for renames that shouldn't re-sort. 实际转发给 store 让所有 subscriber 同步。 */
   const patchLocal = useCallback(
-    (id: string, patch: Partial<Session>) => sessionsStore.patchLocal(id, patch),
-    [],
+    (id: string, patch: Partial<Session>) => {
+      if (!isDataOwnerGenerationCurrent(patchOwner) || getStickySessionDeviceId(id)) return;
+      sessionsStore.patchLocal(id, patch);
+    },
+    [patchOwner],
   );
 
   return {
@@ -202,4 +232,25 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     refreshSessions,
     patchLocal,
   };
+}
+
+function sessionUpdatedAtSortKey(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
+  return '';
+}
+
+/**
+ * A bounded `all` query lets recent archived history displace active tasks. Keep
+ * each status's existing allowance and let sessionsStore own updates / migration.
+ * Concurrent subscribers share the same two bucket requests and subscriptions.
+ */
+export function useCCSessionsAllStatuses(): Session[] {
+  const active = useCCSessions({ includeArchived: 'active' });
+  const archived = useCCSessions({ includeArchived: 'archived' });
+  return useMemo(() => [...new Map(
+    [...archived.sessions, ...active.sessions].map(session => [session.id, session]),
+  ).values()].sort((a, b) =>
+    sessionUpdatedAtSortKey(b.updatedAt).localeCompare(sessionUpdatedAtSortKey(a.updatedAt)),
+  ), [active.sessions, archived.sessions]);
 }

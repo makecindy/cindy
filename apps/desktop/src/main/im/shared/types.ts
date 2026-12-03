@@ -1,3 +1,7 @@
+import type { ImContextSnapshot } from '../../../shared/imMessageSource';
+import type { ImDefaultAgentKind, ImDefaultEffort } from '../../../shared/imDefaultSettings';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ResolvedImSessionDefaults } from '../defaultSessionSettings';
 /**
  * main/im/shared/types.ts
  * ---------------------------------------------------------------------------
@@ -26,6 +30,8 @@ import type {
   TurnPermissionPolicy,
 } from '@cindy/maker-core';
 import type { GroupHistoryAccessScope } from './groupHistoryAccess';
+import type { ChannelToolScope, TelegramReplyMediaScope } from './channelToolScope';
+import type { ImChannelNoteSource } from './channelNote';
 import type { ImOutputDriver, IMAttachment, IMMessageEvent, IMUnsupportedEntry, TextChannelIM } from '@cindy/im';
 
 /** 渠道名 — 同时是 sessions.source 列值与 IdentityKey.channel 的值域。 */
@@ -36,7 +42,31 @@ export type ImChannelName =
   | 'wechat'
   | 'telegram'
   | 'dingtalk'
-  | 'wecom';
+  | 'wecom'
+  | 'imessage';
+
+/**
+ * 路由键所在项目的默认设置(个人飞书 bot: 群绑定了项目 →「项目与模型」里那个项目的一行,
+ * 与插件、官方机器人同一份、同一个解析)。见 ImSessionNamespace.laneProjectDefaultsFor。
+ */
+export interface ImLaneProjectDefaults {
+  /** 这一行此刻的设置指纹(与 resolve 结果的 fingerprint 同一口径); 跟随记录据此判断要不要换。 */
+  fingerprint: string;
+  /** 项目设置的权限档; 路由键自己没单独设置权限时用它。null = 项目的档位不可用, 回到渠道设置。 */
+  permissionMode: PermissionMode | null;
+  /** 按这一行解析新任务的路由; 模型不可用时抛错(同插件与官方机器人)。 */
+  resolve(providerSnapshot?: ProviderView[] | null, options?: { dryRun?: boolean }): Promise<ResolvedImSessionDefaults>;
+}
+
+/** 按路由键覆写的新任务模型路由(见 ImSessionNamespace.routeOverrideFor)。 */
+export interface ImLaneRouteOverride {
+  agentKind: ImDefaultAgentKind;
+  model: string;
+  providerId: string | null;
+  agentDeviceId: string | null;
+  effort: ImDefaultEffort | '';
+  modelGroup?: string | null;
+}
 
 /**
  * IM 编排层的产品默认配置(由 main/im/index.ts 产品接线层注入)。
@@ -85,8 +115,11 @@ export interface ImSessionNamespace {
    * workingDir 是 app 托管目录(im-working-dir),不该以它聚成假项目组。
    */
   workspaceKind?: 'project' | 'dialogue';
-  /** 该渠道 session 的工作目录(必须已创建好)。 */
-  ensureWorkingDir(botContextId: string): string;
+  /**
+   * 该渠道 session 的工作目录(必须已创建好)。`userId` 只给「一个路由键一个独立目录」的会话
+   * 用(Discord 服务器频道 / thread lane); 其余渠道忽略它, 私聊目录保持 botContextId 一个。
+   */
+  ensureWorkingDir(botContextId: string, userId?: string): string;
   /** 渠道专属列(feishu: feishuBotAppId/feishuOpenId;slack: imBotContextId/imUserId)。 */
   extraInsertColumns(botContextId: string, userId: string): Record<string, unknown>;
   /**
@@ -96,8 +129,33 @@ export interface ImSessionNamespace {
    *     那是用户对群的显式选择)。
    * 返回 null/缺省 = 用渠道默认。只影响**新建**行(含 `/new` 重开上下文);
    * 已存在行的权限归 owner 管(`/permission`)。
+   * `projectPermissionMode`: 新任务落在路由键绑定的项目里时, 那个项目设置的权限档
+   * (laneProjectDefaultsFor); 渠道按自己的优先级决定是否采用。
+   * `botContextId`: 这一行所属的机器人(按群设置按机器人分组)。
    */
-  permissionModeFor?(userId: string): PermissionMode | null;
+  permissionModeFor?(
+    userId: string,
+    projectPermissionMode?: PermissionMode | null,
+    botContextId?: string,
+  ): PermissionMode | null;
+  /**
+   * 按路由键覆写新任务的模型路由(个人飞书 bot 的按群设置: 群 / 话题 lane → 该群固定的
+   * Agent、模型、来源、执行位置与推理强度)。返回 null/缺省 = 用渠道「新对话配置」。
+   * 建任务、`/new` 与「跟随默认」的切换都按它解析, 跟随记录的指纹随之变化。
+   */
+  routeOverrideFor?(botContextId: string, userId: string): ImLaneRouteOverride | null;
+  /**
+   * 按路由键给新任务指定项目目录(个人飞书 bot 的按群项目)。null 表示选用渠道对话目录，
+   * undefined 表示不为该路由键指定目录。只在建任务与 `/new` 时生效。
+   * 返回的目录必须仍是侧栏里的本机项目且确实存在。
+   */
+  laneWorkingDirFor?(botContextId: string, userId: string): Promise<string | null | undefined>;
+  /**
+   * 任务落在路由键绑定的项目目录 `workingDir` 里、且没有 routeOverrideFor 时, 模型路由与权限
+   * 跟随这个项目的设置(个人飞书 bot: 群绑定的项目 →「项目与模型」)。返回 null/缺省 = 用渠道
+   * 「新对话配置」。建任务、`/new` 与「跟随默认」都按它; 还留在别的目录里的任务不受影响。
+   */
+  laneProjectDefaultsFor?(botContextId: string, userId: string, workingDir: string): ImLaneProjectDefaults | null;
   /**
    * 建行/复活行后异步解析正式标题(飞书群 lane → 拉群名拼 `[飞书·群] {群名}`)。
    * 返回 null/缺省 = 保持 defaultTitle。幂等(值稳定), 失败不阻塞建行。
@@ -133,22 +191,63 @@ export interface ImSessionNamespace {
 }
 
 /**
+ * 连接交给伙伴后, 一个入站 userId 落在伙伴的哪条任务上:
+ *   - owner-dm: 已验证的主人私聊 → 伙伴主任务(canonical);
+ *   - group: 群 / 话题 → 伙伴的 `channel` 专线(按 chat + topic 一条);
+ *   - guest-dm: 获准的非主人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
+ */
+export type ImCompanionLane =
+  | { kind: 'owner-dm' }
+  | { kind: 'group'; chatId: string; threadId: string }
+  | { kind: 'guest-dm'; userId: string };
+
+/**
  * 渠道适配器 — 编排层所有渠道差异的唯一注入点。
  */
 export interface ImChannelAdapter {
+  /**
+   * 连接交给伙伴时的落点解析(见 ImCompanionLane)。只有支持「交给伙伴」的渠道
+   * 实现; 缺省 = 这个渠道的连接不能交给伙伴, 保持原有路由。
+   */
+  companionLane?: (userId: string) => ImCompanionLane;
+  steerWhileBusy?(botId: string, chatId: string): boolean;
+  /** An explicitly delegated chat stays on its recipient even when the recipient is unavailable. */
+  requiresCompanionLane?(userId: string): boolean;
+  /**
+   * 公共对话(服务器频道 / thread)不接入本机桌面任务与项目: /ctr /exctr /session /project 及其卡片
+   * 按钮对这个 userId 一律不执行。接管会把主人私人桌面任务挂到公共场合, 与频道隔离的承诺冲突。
+   */
+  blocksLocalTaskAccess?: (userId: string) => boolean;
+  /** Resolve an authenticated private notification topic before any default-session or command routing. */
+  resolveNotificationReply?: (event: IMMessageEvent) => Promise<string | null>;
+  notificationReplyText?: { unavailable: string; commands: string };
+
   channel: ImChannelName;
+  /** Selected display service; defaults to channel without changing routing identity. */
+  messageSourceIm?(): string;
   /** 所有渠道共有的文本收发能力；富卡片能力由 output.kind 显式收窄。 */
   im: TextChannelIM;
+  /** Stable inbound contextId when connected status.appId is only a display label. */
+  getBotContextId?(): string;
+  /** 已连接 bot 的展示名，用于失败时定位当前入口。 */
+  getBotDisplayName?(): string;
   /** Terminal output strategy; existing channels use rich-card. */
   output: ImOutputDriver;
+  /** Resolve a persisted dedicated lane against this connection's current chat allowlist. */
+  connectedChatForLane?(botId: string, routeKey: string): string | undefined;
+  /** Legacy scheduler envelope on text transports. Undefined keeps normal formatting, null suppresses the publication. */
+  scheduledNotificationText?(text: string): string | null | undefined;
   config: ImOrchestratorConfig;
   ui: ImUiTextPack;
   sessions: ImSessionNamespace;
-  /** "已收到" ack 的 emoji(feishu: emoji_type 枚举名;slack: emoji 名)。 */
+  /** 处理中表情的基础款（Feishu 使用原生 emoji_type 名）。 */
   processingEmoji: string;
+  /** 用原消息表情表示排队，不另发排队提示；缺省保留文字提示。 */
+  queuedEmoji?: string;
+  /** 没有可撤销状态反馈的渠道静默排队，避免永久残留提示。 */
+  silentQueue?: boolean;
   /**
-   * turn 终态时把 ack 表情替换成结果表情(官方 Telegram bot 习惯:
-   * 成功 👍 / 失败 👎)。返回 null = 该终态不放表情(按默认撤掉 ack);
+   * turn 终态时可将状态替换为错误表情。返回 null = 该终态不放表情(撤掉 ack);
    * 缺省 = 全部按默认撤掉。仅真正跑过的 turn 生效, pre-dispatch 失败不放。
    */
   terminalReactionEmoji?(kind: 'done' | 'aborted' | 'error'): string | null;
@@ -158,8 +257,8 @@ export interface ImChannelAdapter {
    */
   interactionExpiredNotice?: string;
   /**
-   * `/project` 项目切换开关(个人 Telegram: true)。开启后 slash 层放行
-   * /project 命令: 列出 desktop 端项目工作区, 选中后把当前 (bot, user/lane)
+   * `/project` 项目切换开关(个人 Telegram、个人飞书: true)。开启后 slash 层放行
+   * /project 命令: 列出侧栏的本机项目, 选中后把当前 (bot, user/lane)
    * 会话行切到该项目目录并重开上下文(bot 原生会话, 非接管)。开启时
    * ui.cards.project 必须提供(orchestrator 接线期断言)。
    */
@@ -185,7 +284,7 @@ export interface ImChannelAdapter {
   handleTextInteraction?(
     userId: string,
     request: InteractionRequest,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; sharedPermission?: import('../../maker-ipc/sharedPermission').SharedPermission },
   ): Promise<InteractionDecision>;
   /**
    * Cancel a channel-owned text interaction when the central route times out,
@@ -210,29 +309,46 @@ export interface ImChannelAdapter {
    * 游标推进的时机锚点; 受理前失败不调用, 这批上下文下次仍会进入 prompt。
    * 返回 null = 不改写。钩子抛错按"不改写"降级, 不阻断消息。
    *
+   * contextSnapshot: 从本次实际使用的、过滤后的前缀提取的可展示文本。
+   * 共享 runner 保存到用户消息元数据；不要传入 persona、渠道指令或过滤前原文。
+   * 不提供就表示没有附带上下文，不从用户正文或实时历史反推。
+   *
    * contextAttachments: 上下文附带的附件(群历史里的图片/文件) —— 只拼进
    * 模型消息(buildImUserMessage 的 image/file block), **不落库、不进
    * transcript**(它们不是触发用户发的)。与用户自己 attachments 的语义边界
    * 正在于此: 触发消息附件照常走 attachments 落库。
    */
+  /**
+   * 全响应·自主判断(event.ambient)消息的前置判定: 返回 'skip' 则本条既不落库也不起
+   * 轮次(群窗口游标也不推进, 消息留在窗口里当下次的背景)。在 ack / 提前落库之前
+   * 调用。钩子抛错或判不出来按 'proceed' 走原路径(主模型仍可用 NO_REPLY 沉默)。
+   * 只对 ambient 消息调用; 被召唤的消息从不经过这里。
+   */
+  ambientTurnGate?(event: IMMessageEvent): Promise<'proceed' | 'skip'>;
   prepareAgentTurnText?(event: IMMessageEvent): Promise<{
     agentText: string;
+    contextSnapshot?: ImContextSnapshot;
+    /**
+     * agentText 里实际交给模型的被回复消息投影(过滤后的占位也算)。Auto 审阅只用它,
+     * 不读 event.replyContext 原值 —— 审阅器看到的引用不得多于模型看到的。
+     */
+    replyContext?: IMMessageEvent['replyContext'];
     contextAttachments?: IMAttachment[];
     commit?: () => void | Promise<void>;
   } | null>;
   /**
    * 按入站事件给该轮挂 per-turn 权限策略(telegram 群成员触发 → 破坏性调用
    * 强制确认卡, 卡片只认 owner 点击)。返回 undefined = 本轮不挂策略。
-   * 会话权限档不支持 turn 策略(acceptEdits/bypassPermissions)时 maker 拒跑
-   * 该轮(fail-closed), 不会静默放开。
+   * 保留的策略在完全访问下由 runner 临时切到 Auto 执行；不支持临时切档或
+   * 其他不兼容模式仍由 maker 拒跑(fail-closed)，不会静默放开。
    */
   turnPermissionPolicyFor?(event: IMMessageEvent): TurnPermissionPolicy | undefined;
   /**
    * 群轮次强确认策略对指定权限档「可选」的渠道判定 — 同时传入本轮 policy，
    * 让渠道能把会话档位授权限定到具体触发者。返回 true 时 dispatch 不挂
    * turnPermissionPolicy(maker 不再 fail-closed, 按用户显式选择直接执行)。
-   * 群上下文的防注入过滤/包裹独立于权限档, 照常生效。其它渠道不实现即保持
-   * fail-closed。
+   * 群上下文的防注入过滤/包裹独立于权限档, 照常生效。不实现本钩子则保留策略，
+   * 完全访问下先尝试临时 Auto，不能兑现策略时 fail-closed。
    */
   turnPolicyOptionalForMode?(
     permissionMode: PermissionMode,
@@ -240,6 +356,21 @@ export interface ImChannelAdapter {
   ): boolean;
   /** Telegram 每轮的群历史检索授权；其它渠道不实现即 fail closed。 */
   groupHistoryAccessFor?(event: IMMessageEvent): GroupHistoryAccessScope | undefined;
+  /**
+   * 本轮渠道工具(`cindy_telegram_bot`)的作用域：当前 chat、触发者身份与出站 transport。
+   * provider 开始前登记、终态释放(channelToolScope.ts)；不实现即本轮没有渠道工具。
+   */
+  channelToolScopeFor?(event: IMMessageEvent): ChannelToolScope | undefined;
+  /** Only for an already admitted background reply to this exact lane. */
+  replyMediaScopeFor?(userId: string): TelegramReplyMediaScope;
+  /**
+   * 本条消息的 `[渠道说明]` 来源事实（只进模型正文, 见 channelNote.ts）。
+   * 缺省按入站事件通用推断（imChannelNoteSourceFromEvent）; 渠道有更准确的
+   * 群 id / 群名, 或已在正文别处写了发言人时覆盖。返回 null = 本条不写说明。
+   */
+  channelNoteSourceFor?(
+    event: IMMessageEvent,
+  ): ImChannelNoteSource | null | Promise<ImChannelNoteSource | null>;
 }
 
 // ── UI 文案包 ─────────────────────────────────────────────────────────────────
@@ -274,9 +405,28 @@ export interface ImUiTextPack {
       effort: string;
       permission: string;
     }) => string;
+    /**
+     * 连接已交给伙伴时的 /settings: 同样五项, 但读的是伙伴那条任务(主任务 / 本群专线)
+     * 实际在用的配置, 尾注指向伙伴设置而不是 /model /permission。缺省回落 `settings`。
+     */
+    settingsCompanion?: (info: {
+      workspace: string;
+      agent: string;
+      model: string;
+      effort: string;
+      permission: string;
+    }) => string;
+    /** blocksLocalTaskAccess 的会话里收到接管 / 项目类命令时的提示。缺省回 unknownCommand。 */
+    localTaskAccessUnavailable?: (cmd: string) => string;
     detachedBySlash: string;
     detachedByRevoke: string;
     notAttached: string;
+    /** 连接已交给伙伴时, 主人私聊里 `/new` 的提示(伙伴主任务不轮换)。缺省回 `new`。 */
+    companionDmNew?: string;
+    /** 连接已交给伙伴时, 群 / 话题里 `/new` 换了一条新专线后的提示。缺省回 `new`。 */
+    companionLaneNew?: string;
+    /** 连接已交给伙伴时, 改模型 / 权限 / 项目这类命令的提示(这些归伙伴设置管)。 */
+    companionManagedCommand?: string;
   };
   agent: {
     completedNoText: string;
@@ -304,6 +454,8 @@ export interface ImUiTextPack {
     scheduledTaskHeader: (name: string | null) => string;
     unsupportedOnly: (entries: IMUnsupportedEntry[]) => string;
     unsupportedNotice: (entries: IMUnsupportedEntry[]) => string;
+    /** 伙伴当前不能接消息(暂停 / 归档等)时的渠道提示。缺省用 runtimeError 包一层。 */
+    companionUnavailable?: (reason: string) => string;
   };
   /**
    * 派发前失败文案。agentUnsupported 用于「所选 Agent 无法提供渠道所需的

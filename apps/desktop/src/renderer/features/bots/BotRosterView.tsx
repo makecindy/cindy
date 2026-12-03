@@ -1,286 +1,167 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useAuth } from '@/contexts/AuthContext';
+import { BotImportForm } from './BotImportForm';
+import { Button } from '@/components/ui/button';
 import * as Dialog from '@radix-ui/react-dialog';
-import { useEffect, useRef, useState, type FormEvent, type ChangeEvent } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { normalizeBotName } from '../../../shared/botCreation';
+import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
+import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
+import { useProviders } from '@/hooks/useProviders';
+import { BotModelChainEditor } from './BotModelChainEditor';
+import type { BotModelRoute } from '../../../shared/botModelChain';
 
-import { BotInvitationWelcome } from './BotInvitationWelcome';
-import { Spinner } from '@/components/ui/spinner';
-import { BOT_AVATAR_MAX_BYTES } from '../../../shared/botAvatarValue';
-import {
-  addBotProfileAndWait,
-  refreshBotProfiles,
-  useBotProfiles,
-  type BotProfile,
-} from './botStore';
-import { BotBasicProfileFields, type BotBasicProfileValue } from './BotBasicProfileFields';
-import {
-  BOT_TEMPLATE_CHOICES,
-  CUSTOM_BOT_TEMPLATE_ID,
-  getBotTemplate,
-  getBotTemplateChoice,
-  type BotTemplateChoiceId,
-} from './botTemplates';
+// Only the provider-setup detour retains a draft; ordinary close/unmount discards it.
+let providerSetupDraft: {
+  owner: DataOwnerGeneration;
+  dataOwnerId: string | null;
+  name: string;
+  portrait?: string;
+  initialPortrait: number;
+  modelOverride: BotModelRoute[] | null;
+} | null = null;
 
 interface BotRosterViewProps {
-  /** 创建成功后的落点。默认直接进 TA 的对话。 */
   onCreated?: (bot: BotProfile) => void;
   onClose?: () => void;
   restoreFocus?: () => void;
+  inline?: boolean;
 }
 
-/**
- * The only teammate creation surface. Templates fill this same basic profile
- * draft; they never branch into a second editor or expose runtime internals.
- */
-export function BotRosterView({ onCreated, onClose, restoreFocus }: BotRosterViewProps = {}) {
+/** A name creates a usable profile; identity and working habits develop in its own chat. */
+export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false }: BotRosterViewProps = {}) {
   const { t } = useTranslation();
+  const { dataOwnerId } = useAuth();
   const navigate = useNavigate();
   const bots = useBotProfiles();
-  const [invited, setInvited] = useState<BotProfile | null>(null);
-  useEffect(() => {
-    if (!invited) return;
-    const unsubscribe = window.electronAPI?.maker?.onBotProfileChanged?.(() =>
-      refreshBotProfiles(),
-    );
-    refreshBotProfiles();
-    return unsubscribe;
-  }, [invited?.id]);
-  const invitedBot = bots.find((bot) => bot.id === invited?.id) ?? invited;
-  useEffect(() => {
-    if (invitedBot?.invitation?.stage === 'ready') {
-      if (onCreated) onCreated(invitedBot);
-      else navigate(`/bots/${invitedBot.id}`);
-      onClose?.();
-    }
-  }, [invitedBot, navigate, onCreated, onClose]);
-  const [templateId, setTemplateId] = useState<BotTemplateChoiceId>('cindy');
-  const initialTemplate = getBotTemplate('cindy');
-  const [profile, setProfile] = useState<BotBasicProfileValue & { avatarData?: string }>(() => ({
-    name: t('bots.createWizard.templates.cindy.defaultName'),
-    description: t('bots.createWizard.templates.cindy.defaultDescription'),
-    avatar: initialTemplate.avatar,
-    avatarColor: initialTemplate.avatarColor,
-  }));
-  const fileInput = useRef<HTMLInputElement>(null);
-  const reader = useRef<FileReader | null>(null);
-  const drafts = useRef<Partial<Record<BotTemplateChoiceId, typeof profile>>>({});
-  const [avatarBusy, setAvatarBusy] = useState(false);
-  const [avatarError, setAvatarError] = useState(false);
-  useEffect(() => () => reader.current?.abort(), []);
-  const chooseAvatar = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    setAvatarError(false);
-    if (
-      !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ||
-      !file.size ||
-      file.size > BOT_AVATAR_MAX_BYTES
-    ) {
-      setAvatarError(true);
-      return;
-    }
-    setAvatarBusy(true);
-    const pending = new FileReader();
-    reader.current = pending;
-    pending.onload = () => {
-      setProfile((current) => ({ ...current, avatarData: String(pending.result) }));
-      setAvatarBusy(false);
-    };
-    pending.onerror = () => {
-      setAvatarError(true);
-      setAvatarBusy(false);
-    };
-    pending.readAsDataURL(file);
-  };
+  useProviders();
+  useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
+  const [restoredDraft] = useState(() => providerSetupDraft
+    && providerSetupDraft.dataOwnerId === dataOwnerId
+    && isDataOwnerGenerationCurrent(providerSetupDraft.owner) ? providerSetupDraft : null);
+  useEffect(() => { providerSetupDraft = null; }, []);
+  const [modelOverride, setModelOverride] = useState<BotModelRoute[] | null>(restoredDraft?.modelOverride ?? null);
+  const [importing, setImporting] = useState(false);
+  const [name, setName] = useState(restoredDraft?.name ?? '');
+  const [portrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
+  const [initialPortrait] = useState(() => restoredDraft?.initialPortrait ?? Math.floor(Math.random() * BOT_PORTRAIT_COUNT));
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const applyTemplate = (id: BotTemplateChoiceId) => {
-    if (id === templateId) return;
-    drafts.current[templateId] = profile;
-    const template = getBotTemplateChoice(id);
-    setTemplateId(id);
-    setProfile(
-      drafts.current[id] ?? {
-        name:
-          id === CUSTOM_BOT_TEMPLATE_ID
-            ? ''
-            : t(`bots.createWizard.templates.${template.translationKey}.defaultName`),
-        description:
-          id === CUSTOM_BOT_TEMPLATE_ID
-            ? ''
-            : t(`bots.createWizard.templates.${template.translationKey}.defaultDescription`),
-        avatar: template.avatar,
-        avatarColor: template.avatarColor,
-      },
-    );
-    setError(null);
-    setAvatarError(false);
-  };
-
-  const handleCreated = (bot: BotProfile) => {
-    if (onCreated) onCreated(bot);
-    else navigate(`/bots/${bot.id}`);
-    onClose?.();
-  };
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    const name = profile.name.trim();
-    if (!name || creating || avatarBusy) return;
+  const submitting = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    let cancelled = false;
+    void galleryPortrait(initialPortrait).then(value => {
+      if (!cancelled) setPortrait(current => current ?? value);
+    }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
+    return () => { cancelled = true; alive.current = false; };
+  }, [initialPortrait]);
+  // Creation publishes its own optimistic profile before the request settles.
+  const duplicate = !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const close = () => { if (onClose) onClose(); else navigate('/bots'); };
+  const create = async () => {
+    if (!name.trim() || duplicate || submitting.current || !portrait) return;
+    submitting.current = true;
     setCreating(true);
     setError(null);
     try {
-      const template = getBotTemplateChoice(templateId);
-      const bot = await addBotProfileAndWait({
-        name,
-        prepareInvitation: true,
-        description: profile.description.trim(),
-        identitySource: template.identitySource,
-        userContextSource: '',
-        avatar: profile.avatar,
-        ...(profile.avatarData ? { avatarImageBase64: profile.avatarData.split(',')[1] } : {}),
-        avatarColor: profile.avatarColor,
-        skills: [],
-        capabilities:
-          template.toolsets.length > 0
-            ? { toolsetMode: 'allowlist', toolsets: [...template.toolsets] }
-            : undefined,
-        ...(template.id !== CUSTOM_BOT_TEMPLATE_ID &&
-        profile.description.trim() ===
-          t(`bots.createWizard.templates.${template.translationKey}.defaultDescription`).trim()
-          ? { templateId: template.id }
-          : {}),
-      });
-      if (bot.invitation && bot.invitation.stage !== 'ready') setInvited(bot);
-      else handleCreated(bot);
+      const bot = await addBotProfileAndWait({ name: name.trim(), description: '',
+        ...(modelOverride ? { capabilities: { ...modelOverride[0], modelChain: modelOverride, modelChainOverride: modelOverride } } : {}),
+        avatarImageBase64: portrait.split(',')[1], prepareInvitation: true });
+      if (!alive.current) return;
+      if (onCreated) onCreated(bot); else navigate(`/bots/${bot.id}`);
+      onClose?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('bots.createWizard.createFailed'));
+      if (alive.current) setError(t(cause instanceof BotModelSelectionRequiredError
+        ? 'bots.guided.modelRequired' : 'bots.createWizard.createFailed'));
     } finally {
-      setCreating(false);
+      submitting.current = false;
+      if (alive.current) setCreating(false);
     }
   };
-
-  const close = () => {
-    if (creating) return;
-    if (onClose) onClose();
-    else navigate('/bots');
-  };
+  const title = t(importing ? 'bots.import.title' : 'bots.guided.title');
+  const content = (
+    <>
+      <div className="mb-8 flex shrink-0 items-center justify-between gap-4">
+        {inline ? (
+          <h1 className="text-20 font-medium">{title}</h1>
+        ) : (
+          <Dialog.Title className="text-20 font-medium">{title}</Dialog.Title>
+        )}
+        {!inline && (
+          <Button
+            variant="secondary"
+            size="lg"
+            tone="quiet"
+            type="button"
+            onClick={close}
+            disabled={creating}
+          >
+            {t('commonUi.confirmDialog.cancel')}
+          </Button>
+        )}
+    </div>
+    {importing ? <BotImportForm key={dataOwnerId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
+      <div className="flex items-center gap-5">
+        <BotPortraitPicker value={portrait} disabled={creating} onChange={setPortrait} />
+        <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">
+          {t('bots.creationName')}
+          <input autoFocus value={name} maxLength={200} disabled={creating} onChange={event => setName(event.target.value)}
+            className="mt-2 h-11 w-full rounded-full border border-[var(--border-default)] bg-[var(--confirm-bg)] px-3 text-16 text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]" />
+        </label>
+      </div>
+        <div className="mt-5">
+          <BotModelChainEditor
+            label={t('bots.settingsTabs.model')}
+            value={(modelOverride ?? getEffectiveBotModelChain()).slice(0, 1)}
+            disabled={creating}
+            onChange={(routes) => { setModelOverride(routes.slice(0, 1)); setError(null); }}
+            onNavigateToProviders={() => {
+              providerSetupDraft = { owner: getDataOwnerGeneration(), dataOwnerId, name, portrait, initialPortrait, modelOverride };
+              navigate('/settings?tab=providers');
+            }}
+          />
+          <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
+            {t(modelOverride ? 'bots.guided.modelForThisBot' : 'bots.guided.modelFollowsDefault')}
+          </p>
+        </div>
+        {(error || duplicate) && (
+          <p role="alert" className="mt-4 text-13 text-[var(--text-danger)]">{duplicate ? t('bots.guided.duplicateName') : error}</p>
+        )}
+        <div className="mt-8 flex justify-between gap-3">
+          <Button variant="secondary" size="lg" type="button" disabled={creating} onClick={() => setImporting(true)}>{t('bots.import.entry')}</Button>
+          <Button
+            variant="cta"
+            size="lg"
+            loading={creating}
+            type="submit"
+            disabled={creating || !name.trim() || duplicate || !portrait}
+          >
+            {t('bots.guided.generate')}
+            <ArrowRight size={16} />
+          </Button>
+      </div>
+    </form>}
+    </>
+  );
+  if (inline)
+    return (
+      <main className="flex h-full items-center justify-center bg-[var(--surface)] px-6 text-[var(--text-primary)]"><div className={importing ? "flex max-h-[90vh] w-full max-w-lg flex-col" : "w-full max-w-lg"}>{content}</div></main>
+    );
   return (
-    <Dialog.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-    >
+    <Dialog.Root open onOpenChange={open => { if (!open && !creating) close(); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-[var(--overlay-modal)]" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            if (restoreFocus) {
-              event.preventDefault();
-              restoreFocus();
-            }
-          }}
-          className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[calc(100vw-32px)] max-w-[440px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--confirm-bg)] p-5 outline-none"
-        >
-          {invitedBot ? (
-            <>
-              <Dialog.Title className="sr-only">{t('bots.invitation.title')}</Dialog.Title>
-              <BotInvitationWelcome bot={invitedBot} />
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={close}
-                  className="h-9 rounded-full px-4 text-13 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-                >
-                  {t('bots.invitation.leave')}
-                </button>
-              </div>
-            </>
-          ) : (
-            <form className="min-w-0" onSubmit={(event) => void submit(event)}>
-              <Dialog.Title className="text-20 font-medium text-[var(--text-primary)]">
-                {t('bots.roster.customTitle')}
-              </Dialog.Title>
-              <fieldset
-                disabled={creating || avatarBusy}
-                className="mt-6 min-w-0 space-y-6 disabled:opacity-70"
-              >
-                <label className="block text-12 text-[var(--text-secondary)]">
-                  {t('bots.createWizard.chooseTemplate')}
-                  <span className="relative mt-1.5 block">
-                    <select
-                      value={templateId}
-                      onChange={(event) => applyTemplate(event.target.value as BotTemplateChoiceId)}
-                      className="h-10 w-full appearance-none rounded-full border border-[var(--border-default)] bg-[var(--surface)] pl-4 pr-10 text-14 text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                    >
-                      {BOT_TEMPLATE_CHOICES.map((template) => (
-                        <option key={template.id} value={template.id}>
-                          {t(`bots.createWizard.templates.${template.translationKey}.title`)}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      size={14}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute right-4 top-3 text-[var(--text-secondary)]"
-                    />
-                  </span>
-                </label>
-                <BotBasicProfileFields
-                  autoFocusName
-                  value={profile}
-                  onChange={(next) => setProfile((current) => ({ ...current, ...next }))}
-                  onChooseAvatar={() => fileInput.current?.click()}
-                  avatarBusy={avatarBusy}
-                  avatarPreview={profile.avatarData}
-                />
-                <input
-                  ref={fileInput}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  aria-label={t('bots.profile.changeAvatar')}
-                  onChange={chooseAvatar}
-                />
-              </fieldset>
-              {avatarError ? (
-                <p className="mt-3 text-12 text-[var(--text-danger)]" role="alert">
-                  {t('bots.profile.avatarSelectionFailed')}
-                </p>
-              ) : null}
-
-              {error ? (
-                <p className="mt-3 text-12 text-[var(--text-danger)]" role="alert">
-                  {error}
-                </p>
-              ) : null}
-
-              <div className="mt-6 flex justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={creating}
-                  onClick={close}
-                  className="h-9 rounded-full border border-[var(--border-default)] px-5 text-12 text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
-                >
-                  {t('commonUi.confirmDialog.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating || avatarBusy || profile.name.trim().length === 0}
-                  className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[var(--accent-cta-bg)] px-6 text-12 font-medium text-[var(--accent-pure-cta-fg)] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
-                >
-                  {creating ? <Spinner size={14} /> : null}
-                  {t('bots.roster.create')}
-                </button>
-              </div>
-            </form>
-          )}
-        </Dialog.Content>
+        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
+          <Dialog.Content aria-describedby={undefined} onPointerDownOutside={(event) => event.preventDefault()} onCloseAutoFocus={event => { if (restoreFocus) { event.preventDefault(); restoreFocus(); } }}
+            className={`modal-panel fixed left-1/2 top-1/2 z-modal-raised max-h-[90vh] w-[calc(100vw-32px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 ${importing ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'} p-6 text-[var(--text-primary)] outline-none sm:p-8`}>
+            {content}
+          </Dialog.Content>
+        </Dialog.Overlay>
       </Dialog.Portal>
     </Dialog.Root>
   );

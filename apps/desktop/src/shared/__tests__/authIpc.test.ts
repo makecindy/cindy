@@ -6,10 +6,31 @@ import {
   parseDesktopAccountDeletionConfirmInput,
   parseDesktopAccountKey,
   parseDesktopLoginAction,
+  parseDesktopQrHandoffId,
   settleDesktopLoginResult,
 } from '../authIpc';
 
 describe('desktop auth IPC validation', () => {
+  it('retains the rate-limit deadline when settling an error with or without state', () => {
+    for (const state of [
+      null,
+      { step: 'error' as const, code: 'RATE_LIMITED', recoverTo: 'identifier' as const },
+    ]) {
+      expect(
+        settleDesktopLoginResult({
+          success: false,
+          code: 'RATE_LIMITED',
+          retryAt: 1_800_000_000_000,
+          state,
+        }),
+      ).toMatchObject({
+        success: false,
+        code: 'RATE_LIMITED',
+        retryAt: 1_800_000_000_000,
+        state: { step: 'error' },
+      });
+    }
+  });
   it('accepts bounded opaque account keys and rejects malformed values', () => {
     expect(parseDesktopAccountKey('["global","membership-1"]')).toBe('["global","membership-1"]');
     expect(parseDesktopAccountKey('')).toBeNull();
@@ -99,6 +120,7 @@ describe('desktop auth IPC validation', () => {
 
   it('accepts each non-browser action shape', () => {
     expect(parseDesktopLoginAction({ type: 'reset' })).toEqual({ type: 'reset' });
+    expect(parseDesktopLoginAction({ type: 'back', token: 'ignored' })).toEqual({ type: 'back' });
     expect(parseDesktopLoginAction({ type: 'cancel-browser' })).toEqual({
       type: 'cancel-browser',
     });
@@ -160,6 +182,19 @@ describe('desktop auth IPC validation', () => {
         code: '123456',
       }),
     ).not.toBeNull();
+    // 注册确认:无参动作,只放行 type,不让 renderer 夹带票据。
+    expect(parseDesktopLoginAction({ type: 'confirm-signup', signupTicket: 'smuggled' })).toEqual({
+      type: 'confirm-signup',
+    });
+    // 电脑登录页不出码:旧的扫码动作不再放行。
+    expect(parseDesktopLoginAction({ type: 'start-qr-login' })).toBeNull();
+  });
+
+  it('only forwards server-shaped QR handoff ids to main', () => {
+    expect(parseDesktopQrHandoffId('AbCdEfGh_ijklmn-0123')).toBe('AbCdEfGh_ijklmn-0123');
+    expect(parseDesktopQrHandoffId('short')).toBeNull();
+    expect(parseDesktopQrHandoffId('../../etc/passwd/aaaaaaaa')).toBeNull();
+    expect(parseDesktopQrHandoffId({ id: 'AbCdEfGh_ijklmn-0123' })).toBeNull();
   });
 });
 

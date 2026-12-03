@@ -4,12 +4,12 @@ import path from 'node:path';
 import { createLogger } from '../logger.js';
 import {
   canonicalOllamaModelRef,
+  findCuratedOllamaModel,
   isCuratedQwen38Tag,
   isOllamaModelName,
   normalizeOllamaPullName,
   ollamaModelRefsEqual,
   recommendForHost,
-  recommendQwen38,
   resolveManagedOllamaAgents,
   resolveOllamaModelLists,
   type CuratedOllamaModel,
@@ -40,6 +40,7 @@ import {
 import {
   applyOllamaPullEvent,
   createPullSpeedTracker,
+  createPullDownloadTracker,
   createThrottledEmitter,
 } from './pullProgress.js';
 import { detectLocalConnectPresets } from './localConnectDetect.js';
@@ -49,7 +50,7 @@ import { probeOllamaStatus, startOfficialOllamaApp } from './ollamaRuntime.js';
 import {
   ensureManagedOllamaProvider,
   managedOllamaRemovalGeneration,
-  syncManagedOllamaAgentProjections,
+  migrateManagedOllamaOnCatalogLoad,
   readManagedOllamaProvider,
   removeManagedOllamaModel,
   toPlainRuntimeModel,
@@ -138,6 +139,7 @@ export interface LocalModelService {
 }
 
 export interface LocalModelServiceDeps {
+  getLocalCatalog?: () => unknown;
   platform?: NodeJS.Platform;
   arch?: string;
   totalmem?: () => number;
@@ -216,10 +218,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   const pausedPullStore =
     deps.pausedPullStore ??
     createPausedPullStore(
-      path.join(
-        deps.userDataDir ?? os.tmpdir(),
-        'local-model-paused-pull.json',
-      ),
+      path.join(deps.userDataDir ?? os.tmpdir(), 'local-model-paused-pull.json'),
     );
   const actives = new Map<string, ActivePull>();
   const pausedByName = new Map<string, LocalModelPullProgress>();
@@ -249,10 +248,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     }
   }
 
-  function tagsIncludeModel(
-    tags: readonly { name: string }[],
-    name: string,
-  ): boolean {
+  function tagsIncludeModel(tags: readonly { name: string }[], name: string): boolean {
     return tags.some((tag) => ollamaModelRefsEqual(tag.name, name));
   }
 
@@ -355,13 +351,28 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return [...pausedByName.values()];
   }
 
-  async function rememberPaused(progress: LocalModelPullProgress, digests: readonly string[]): Promise<void> {
+  async function rememberPaused(
+    progress: LocalModelPullProgress,
+    digests: readonly string[],
+  ): Promise<void> {
     const next: LocalModelPullProgress = {
       ...progress,
       phase: 'paused',
       status: 'paused',
       done: true,
       bytesPerSecond: undefined,
+      // The inner meter state must agree with the paused checkpoint, not the last live frame.
+      ...(progress.download
+        ? {
+            download: {
+              ...progress.download,
+              phase: 'paused' as const,
+              speedBps: 0,
+              etaSeconds: null,
+              retryReason: undefined,
+            },
+          }
+        : {}),
     };
     pausedByName.set(next.name, next);
     await pausedPullStore.write(next, digests);
@@ -387,10 +398,13 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     return record;
   }
 
-  function visiblePulls(extraPaused: readonly LocalModelPullProgress[] = []): LocalModelPullProgress[] {
+  function visiblePulls(
+    extraPaused: readonly LocalModelPullProgress[] = [],
+  ): LocalModelPullProgress[] {
     const byName = new Map<string, LocalModelPullProgress>();
     for (const item of extraPaused) byName.set(canonicalOllamaModelRef(item.name), item);
-    for (const op of actives.values()) byName.set(canonicalOllamaModelRef(op.name), op.lastProgress);
+    for (const op of actives.values())
+      byName.set(canonicalOllamaModelRef(op.name), op.lastProgress);
     return [...byName.values()];
   }
 
@@ -433,20 +447,8 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       arch: deps.arch ?? process.arch,
       totalmemBytes: (deps.totalmem ?? os.totalmem)(),
     };
-    return (
-      recommendQwen38(input) ??
-      (() => {
-        const primary = recommendForHost(input).primary;
-        return {
-          id: primary.libraryName,
-          name: primary.name,
-          libraryName: primary.libraryName,
-          sizeBytes: primary.sizeBytes,
-          minUnifiedMemoryGb: primary.minUnifiedMemoryGb,
-          appleSiliconOnly: primary.appleSiliconOnly,
-        };
-      })()
-    );
+    const primary = recommendForHost(input, deps.getLocalCatalog?.()).primary;
+    return primary ? { ...primary, id: primary.libraryName } : null;
   }
 
   async function cindyModelIds(): Promise<Set<string>> {
@@ -457,11 +459,14 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
   }
 
   function listsForHost() {
-    return resolveOllamaModelLists({
-      platform,
-      arch: deps.arch ?? process.arch,
-      totalmemBytes: (deps.totalmem ?? os.totalmem)(),
-    });
+    return resolveOllamaModelLists(
+      {
+        platform,
+        arch: deps.arch ?? process.arch,
+        totalmemBytes: (deps.totalmem ?? os.totalmem)(),
+      },
+      deps.getLocalCatalog?.(),
+    );
   }
 
   async function list(opts?: {
@@ -475,10 +480,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     const pulls = visiblePulls(await rememberedPaused());
     const pull = pulls[0] ?? null;
     const pausedPull = pulls.find((item) => item.phase === 'paused') ?? null;
-    const catalogDirty = await syncManagedOllamaAgentProjections(
-      resolveManagedOllamaAgents({ version: current.version }),
-      { stillActive: opts?.ownerStillActive },
-    ).catch(() => false);
+    // Preserve existing agent membership until per-model capabilities are probed.
+    // Version alone has no tools evidence and would remove then re-add coding models.
+    const catalogDirty = await migrateManagedOllamaOnCatalogLoad(opts?.ownerStillActive).catch(
+      () => false,
+    );
     const detectedLocalPresetIds = await detectedLocalPresetIdsPromise;
     if (current.kind !== 'ready' && current.kind !== 'pulling') {
       return {
@@ -611,9 +617,13 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       deps.onStatus?.({ runtime: 'ollama', kind: 'pulling', appInstalled: true });
       const layers = new Map<string, { completed: number; total: number }>();
       const speed = createPullSpeedTracker();
+      const withDownload = createPullDownloadTracker();
+      const publish = (progress: LocalModelPullProgress) => {
+        op.lastProgress = withDownload(progress);
+        deps.onPullProgress?.(op.lastProgress);
+      };
       const emitter = createThrottledEmitter((progress) => {
-        op.lastProgress = progress;
-        deps.onPullProgress?.(progress);
+        publish(progress);
         checkpoint();
       });
       emitter.push(op.lastProgress, true);
@@ -662,8 +672,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
           percent: 100,
           done: true,
         };
-        op.lastProgress = done;
-        deps.onPullProgress?.(done);
+        publish(done);
       } catch (error) {
         disarmCheckpoint();
         const aborted = op.stopReason ?? (isAbortError(error) ? 'cancel' : null);
@@ -677,10 +686,9 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
             done: true,
             bytesPerSecond: undefined,
           };
-          op.lastProgress = stopped;
-          deps.onPullProgress?.(stopped);
+          publish(stopped);
           if (aborted === 'pause') {
-            await rememberPaused(stopped, [...op.digests]);
+            await rememberPaused(op.lastProgress, [...op.digests]);
           } else {
             await forgetPaused(name);
           }
@@ -695,8 +703,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
           done: true,
           error: message,
         };
-        op.lastProgress = failed;
-        deps.onPullProgress?.(failed);
+        publish(failed);
         throw error;
       }
     })().finally(() => {
@@ -863,7 +870,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     if (result.ok) {
       for (const tag of named) clearUnclaimed(tag.name);
     }
-    return result.ok;
+    return result.ok && result.changed === true;
   }
 
   function keepPullNames(): string[] {
@@ -886,9 +893,11 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
     } catch {
       /* show is best-effort */
     }
+    const curated = findCuratedOllamaModel(name, deps.getLocalCatalog?.());
     const model = isCuratedQwen38Tag(name)
       ? toQwenRuntimeModel(name, contextLength)
       : toPlainRuntimeModel(name, contextLength);
+    if (curated) model.name = curated.name;
     return {
       model,
       agents: resolveManagedOllamaAgents({

@@ -1,13 +1,16 @@
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { net } from 'electron';
 import { getCurrentUserId } from '../../authManager';
 import type { StoredInstall } from '../registry/types';
 import { registryService } from '../registry';
 import { parseAutoSyncConfig, SkillhubAutoSyncService } from '../autoSyncService';
 import type { install as installFn } from '../installService';
+import { acquireSharedSkillMutationLease } from '../sharedMutationLease';
 
 type InstallResult = Awaited<ReturnType<typeof installFn>>;
 type SuccessfulInstallResult = Extract<InstallResult, { success: true }>;
@@ -24,13 +27,15 @@ const loggerMocks = vi.hoisted(() => ({
   warn: vi.fn(),
 }));
 const originalAutoSyncConfigUrl = process.env.XDT_SKILLHUB_AUTO_SYNC_CONFIG_URL;
-const TEST_ROOT = path.join('/tmp', 'xdt-auto-sync-test');
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-auto-sync-test-'));
 const TEST_HOME = path.join(TEST_ROOT, 'home');
 const TEST_USER_DATA = path.join(TEST_ROOT, 'userData');
+configureAppDataDir(TEST_USER_DATA);
+configureUserDataDir(TEST_USER_DATA);
 
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn(() => path.join('/tmp', 'xdt-auto-sync-test', 'userData')),
+    getPath: vi.fn(() => TEST_USER_DATA),
   },
   net: {
     fetch: vi.fn(),
@@ -54,7 +59,7 @@ vi.mock('../../clientEndpointsService', () => ({
   getClientEndpoint: vi.fn(() => 'https://skillhub.test.invalid'),
 }));
 
-vi.mock('../../serverApiClient', () => ({
+vi.mock('../../serverApiClient.desktop', () => ({
   serverApiFetch: vi.fn(),
 }));
 
@@ -71,6 +76,7 @@ vi.mock('../../maker-host/shared-global-skills.js', () => ({
   prepareSharedGlobalSkillLinks: vi.fn(async () => ({ warnings: [] })),
   prepareSharedProjectSkillLinks: vi.fn(async () => ({ warnings: [] })),
   projectWorkingDirFromSkillPath: vi.fn(() => null),
+  shouldProjectToClaudeSkills: vi.fn(async () => true),
 }));
 
 function installEntry(version: string, overrides: Partial<StoredInstall> = {}): StoredInstall {
@@ -151,6 +157,70 @@ function makeService(options: {
 }
 
 describe('SkillhubAutoSyncService', () => {
+  it('refreshes department policies after signing out and back into the same identity', async () => {
+    const setup = makeService({ configSkills: [] });
+    await setup.service.runOnceAfterLogin();
+    await setup.service.runOnceAfterLogin();
+    expect(setup.fetchConfig).toHaveBeenCalledTimes(1);
+    setup.service.cancelInFlight();
+    await setup.service.runOnceAfterLogin();
+    expect(setup.fetchConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not restore completion when cancellation precedes auth cleanup', async () => {
+    let release!: (value: []) => void;
+    const setup = makeService({ fetchConfigImpl: () => new Promise<[]>((resolve) => { release = resolve; }) });
+    const first = setup.service.runOnceAfterLogin();
+    await vi.waitFor(() => expect(setup.fetchConfig).toHaveBeenCalledTimes(1));
+    setup.service.cancelInFlight();
+    release([]);
+    await first;
+    expect(setup.recordCandidateSkills).not.toHaveBeenCalled();
+    setup.fetchConfig.mockResolvedValue([]);
+    await setup.service.runOnceAfterLogin();
+    expect(setup.fetchConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it('queues same-account login behind a cancelled pending run', async () => {
+    let release!: (value: []) => void;
+    const setup = makeService({ fetchConfigImpl: () => new Promise<[]>((resolve) => { release = resolve; }) });
+    const first = setup.service.runOnceAfterLogin();
+    await vi.waitFor(() => expect(setup.fetchConfig).toHaveBeenCalledTimes(1));
+    setup.service.cancelInFlight();
+    setup.fetchConfig.mockResolvedValue([]);
+    const relogin = setup.service.runOnceAfterLogin();
+    release([]);
+    await Promise.all([first, relogin]);
+    expect(setup.fetchConfig).toHaveBeenCalledTimes(2);
+  });
+
+  afterAll(() => fs.rmSync(TEST_ROOT, { recursive: true, force: true }));
+
+  it('defers automatic cancellation cleanup behind a pending uninstall and retries after release', async () => {
+    vi.mocked(registryService.removeInstall).mockResolvedValue(undefined);
+    const installPath = path.join(TEST_HOME, '.agents', 'skills', 'alpha');
+    fs.mkdirSync(installPath, { recursive: true });
+    fs.writeFileSync(path.join(installPath, 'SKILL.md'), 'fixture');
+    const token = randomUUID();
+    const lease = (await acquireSharedSkillMutationLease(['alpha']))!;
+    lease.retainUntilComplete(token);
+    await lease();
+    const store = path.join(TEST_USER_DATA, 'skillhub', 'auto-sync-pending-cleanups.json');
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    fs.writeFileSync(store, JSON.stringify({ schemaVersion: 1, cleanups: [{ slug: 'alpha', absolutePath: installPath }] }));
+    const setup = makeService({ useDefaultCleanupInstall: true, configSkills: [] });
+    await setup.service.runOnceAfterLogin();
+    expect(fs.existsSync(installPath)).toBe(true);
+    expect(fs.existsSync(store)).toBe(true);
+    expect(registryService.removeInstall).not.toHaveBeenCalled();
+    const resumed = (await acquireSharedSkillMutationLease(['alpha'], token))!;
+    resumed.complete(token);
+    await resumed();
+    await setup.service.runOnceAfterLogin();
+    expect(fs.existsSync(installPath)).toBe(false);
+    expect(fs.existsSync(store)).toBe(false);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     fs.rmSync(TEST_ROOT, { recursive: true, force: true });

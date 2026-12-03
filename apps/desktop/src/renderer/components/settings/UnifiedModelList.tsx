@@ -1,3 +1,6 @@
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 import { localizedModelName, localizedBrandName, matchesModelName } from '@/lib/modelDisplayNames';
 import { modelManagementState } from './modelManagementState';
 /**
@@ -6,8 +9,8 @@ import { modelManagementState } from './modelManagementState';
  * 设计(2026-07 模型供应商重构定稿 + 2026-07-28 启用/显示双轴交互定稿):
  *   - 列表 = 该供应商**所有 agent 的模型并集**(按 model id 合并),不再按 CLI 分 Tab。
  *   - 三个概念钉死到三种互不借用的表达上(用户裁决):
- *       · **开关 = 显示轴**(仅对话模型行):是否出现在模型选择面板 —— 纯陈列,全页
- *         唯一一种开关语义。隐藏的模型被显式点名 / 自动兜底时仍可用。存储 =
+ *       · **开关 = 显示轴**:是否出现在对应模型选择面板 —— 纯陈列,全页
+ *         唯一一种开关语义。隐藏的对话模型被显式点名 / 自动兜底时仍可用。存储 =
  *         renderer modelVisibilityPrefs(不变)。
  *       · **高级设置 = 停用动作**(所有行):停用 = 准入关,不可被任何
  *         新路由选中。存储 = main 侧 model-disable-store,经 PROVIDER_LIST 的
@@ -17,22 +20,25 @@ import { modelManagementState } from './modelManagementState';
  *         折叠区(复用分组折叠交互,默认展开),行内「启用此模型」即飞回原分组。
  *         "下沉"是停用在整个设置页的统一隐喻(左栏停用的供应商同样沉底)。
  *   - **能力模型组**(图像/音频/视频/向量/其它端点):不能当 agent 用,永远不进对话模型
- *     选择面板(modelList.ts 硬排除),没有显示轴 ⇒ 行内**没有开关**,只有「⋯」停用;
- *     其启用状态控制媒体生成等专属链路能否使用它。
+ *     选择面板(modelList.ts 硬排除)。图像/视频走同一套显示开关,控制作图/视频功能
+ *     是否列出该型号;语音合成复用显示开关控制伙伴朗读候选，其余音频/向量只有停用。
  *   - 普通列表只有一个显示开关;开启时只选一个推荐引擎，逐引擎控制进入高级详情。
  *   - 用途筛选与厂商分组独立;同一家族按型号数字倒序,不冒充上线时间。
  *
  * 同一模式下同一轴的控件形态唯一 —— 这是本组件的硬约束(v4 交互稿定稿延续)。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Info, Lock, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tip } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
+import { providersSettings } from './ProvidersSection.settings-search';
 import { Spinner } from '@/components/ui/spinner';
 import {
   DropdownMenu,
@@ -41,10 +47,10 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
+import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
 import { ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import {
   litWholeMarks,
@@ -54,7 +60,7 @@ import {
 } from '@/components/new-chat/priceTierMarks';
 import { priceTierOf } from '@/components/new-chat/unifiedModelSelection';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
-import { modelPriceDiscountLabelValues } from '@/lib/modelPriceFormat';
+import { formatModelPriceAmount, modelPriceDiscountLabelValues } from '@/lib/modelPriceFormat';
 import { resolveModelPricePresentation } from '@/lib/modelPricePresentation';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import {
@@ -69,12 +75,15 @@ import {
   useModelVisibilityVersion,
 } from '@/state/modelVisibilityPrefs';
 import { LocalPackagingTag } from './LocalPackagingTag';
+import { getModelEngineOverride, useModelEnginePrefsVersion } from '@/state/modelEnginePrefs';
+import { getProviderModelEffort, getProviderModelFast, getProviderModelThinking, useProviderModelMemoryVersion } from '@/state/providerModelMemory';
 import { ModelAdvancedDrawer } from './ModelAdvancedDrawer';
+import { useModelSettingsSource } from './modelSettingsSource';
 import {
-  compareModelNames,
   groupModelsForManagement,
   MANAGEMENT_KIND_ORDER,
   modelBrand,
+  sortModelsForManagement,
   type ManagementKind,
   type ManagementView,
 } from './modelManagementPresentation';
@@ -82,9 +91,16 @@ import {
 import {
   isAgentSelectableModel,
   pickRecommendedAgent,
+  nativeModelAgents,
   resolveModelIconKind,
+  markedSelectionAliasGroups, type SelectionAliasPreferences,
 } from '@cindy/model-providers';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import { modelCompactionTarget } from '../../../shared/modelContextLimit';
+
+/** 模型行右侧事实列的共同样式：默认隐藏，由各列自己的容器宽度条件显示；数字等宽、右对齐。 */
+const MODEL_FACT_CLASS = 'hidden shrink-0 text-right text-12 tabular-nums text-[var(--text-secondary)]';
+const MODEL_FACT_HEAD_CLASS = 'whitespace-nowrap text-11 font-medium text-[var(--text-tertiary)]';
 
 const AGENT_LABEL: Record<AgentKind, string> = {
   'claude-code': 'Claude Code',
@@ -109,10 +125,13 @@ const HIDDEN_GROUP_KEY = '__hidden';
 const CAPABILITY_CATEGORIES = new Set<ModelCategory>([
   'image',
   'video',
+  'audio',
   'tts',
   'stt',
   'realtime',
   'embedding',
+  'decision',
+  'rerank',
   'compression',
   'other',
 ]);
@@ -155,6 +174,8 @@ export function loadCollapsedMap(): Record<string, boolean> {
 
 /** 并集行:同一模型跨 agent 合并;byAgent 保留各 agent 的目录条目(id / 元数据可能不同)。 */
 export interface UnionModelRow {
+  /** Real member rows for management and precise advanced edits. Never discard their raw IDs. */
+  aliasRows?: readonly UnionModelRow[];
   /** 规范化 id(剥掉桥接命名空间前缀后的 canonical key;仅用于合并与搜索,写开关用 byAgent 的真实 id)。 */
   id: string;
   name: string;
@@ -170,15 +191,13 @@ export interface UnionModelRow {
  * 否则并集出现两行、各自被误标单端。
  */
 function canonicalModelKey(provider: ProviderView, agent: AgentKind, id: string): string {
-  for (const prefix of provider.routing[agent]?.modelPrefixes ?? []) {
-    if (id.startsWith(prefix)) return id.slice(prefix.length);
-  }
-  return id;
+  return modelCompactionTarget(provider, agent, id).modelId;
 }
 
 /** 构建并集(导出供单测):行序 = 第一个 agent 的目录序,后续 agent 独占模型追加其后;
  *  专属媒体清单(imageModels/videoModels,不挂 agent)以合成能力行追加在最后。 */
-export function buildUnionRows(provider: ProviderView): UnionModelRow[] {
+export function buildUnionRows(provider: ProviderView,
+  aliasPreferences?: (agent: AgentKind, modelId: string) => SelectionAliasPreferences): UnionModelRow[] {
   const rows: UnionModelRow[] = [];
   const byKey = new Map<string, UnionModelRow>();
   for (const agent of provider.agents) {
@@ -222,16 +241,33 @@ export function buildUnionRows(provider: ProviderView): UnionModelRow[] {
     name: string;
     disabled?: boolean;
     availability?: CatalogModel['availability'];
-    group: 'image' | 'video' | 'embedding';
+    group: 'image' | 'video' | 'embedding' | 'audio' | 'tts' | 'stt' | 'realtime' | 'decision' | 'rerank';
+    displayPricing?: CatalogModel['displayPricing'];
+    currency?: CatalogModel['currency'];
+    costDiscount?: number;
+    mode?: string;
     modalities?: CatalogModel['modalities'];
+    defaultEnabled?: boolean;
   }> = [
+    ...(provider.evaluationModels ?? []).map(m => ({ ...m, group: m.mode === 'rerank' ? 'rerank' as const : 'decision' as const })),
     ...(provider.imageModels ?? []).map((m) => ({ ...m, group: 'image' as const })),
     ...(provider.videoModels ?? []).map((m) => ({ ...m, group: 'video' as const })),
+    ...(provider.audioModels ?? []).map((m) => ({
+      ...m,
+      group: (m.mode === 'audio_generation'
+        ? 'audio'
+        : m.mode === 'audio_transcription'
+          ? 'stt'
+          : m.mode === 'realtime'
+            ? 'realtime'
+            : 'tts') as 'audio' | 'stt' | 'realtime' | 'tts',
+    })),
     ...(provider.embeddingModels ?? []).map((m) => ({ ...m, group: 'embedding' as const })),
   ];
   for (const m of media) {
     if (realIds.has(m.id) || byKey.has(m.id)) continue;
     const entry: CatalogModel = {
+      ...(m.displayPricing && m.currency ? { displayPricing: m.displayPricing, currency: m.currency, costDiscount: m.costDiscount } : {}),
       id: m.id,
       name: m.name,
       contextWindow: 0,
@@ -239,14 +275,16 @@ export function buildUnionRows(provider: ProviderView): UnionModelRow[] {
       defaultEffort: null,
       group: m.group,
       mode:
-        m.group === 'image'
+        m.mode ??
+        (m.group === 'image'
           ? 'image_generation'
           : m.group === 'video'
             ? 'video_generation'
-            : 'embedding',
+            : 'embedding'),
       ...(m.modalities ? { modalities: m.modalities } : {}),
       ...(m.disabled === true ? { disabled: true } : {}),
       ...(m.availability !== undefined ? { availability: m.availability } : {}),
+      ...(m.defaultEnabled !== undefined ? { defaultEnabled: m.defaultEnabled } : {}),
     };
     const row: UnionModelRow = {
       id: m.id,
@@ -257,13 +295,57 @@ export function buildUnionRows(provider: ProviderView): UnionModelRow[] {
     byKey.set(m.id, row);
     rows.push(row);
   }
-  return rows;
+  if (!aliasPreferences) return rows;
+  const groups = markedSelectionAliasGroups(provider, aliasPreferences);
+  const emitted = new Set<string>();
+  return rows.flatMap((row) => {
+    const group = groups.find((g) => Object.values(g.members).some((models) => models?.some((m) => m.id === row.id)));
+    if (!group) return [row];
+    if (emitted.has(group.keyModelId)) return [];
+    emitted.add(group.keyModelId);
+    const aliasRows = rows.filter((candidate) => Object.values(group.members).some((models) => models?.some((m) => m.id === candidate.id)));
+    if (aliasRows.length < 2) return aliasRows;
+    const preferred = aliasRows.find((r) => r.id === group.keyModelId) ?? aliasRows[0];
+    const byAgent: UnionModelRow['byAgent'] = {};
+    for (const agent of provider.agents) byAgent[agent] = preferred.byAgent[agent] ?? aliasRows.find((r) => r.byAgent[agent])?.byAgent[agent];
+    return [{ ...preferred, id: group.keyModelId, aliasRows, byAgent,
+      avail: provider.agents.filter((agent) => byAgent[agent]) }];
+  });
+}
+
+function rowHasVisibilitySwitch(row: UnionModelRow, userProvider: boolean): boolean {
+  if (!isCapabilityRow(row, userProvider)) return true;
+  return managementKindsOfRow(row, userProvider).some(
+    (kind) => kind === 'image' || kind === 'video' || kind === 'tts' || kind === 'decision' || kind === 'rerank',
+  );
+}
+
+/** Media switches follow their own channel readiness, not the chat OAuth connection. */
+export function canWriteModelVisibility(options: {
+  connected: boolean;
+  suspended?: boolean;
+  mediaRow: boolean;
+  mediaReady: boolean;
+}): boolean {
+  if (options.suspended) return false;
+  if (options.mediaRow) return options.mediaReady;
+  return options.connected;
 }
 
 /** 该行在指定 agent 下的可见性(不可用 → null)。 */
-function rowEnabled(providerId: string, row: UnionModelRow, agent: AgentKind): boolean | null {
+function rowEnabled(
+  providerId: string,
+  row: UnionModelRow,
+  agent: AgentKind,
+  userProvider: boolean,
+  enabled: typeof isModelEnabled = isModelEnabled,
+): boolean | null {
   const m = row.byAgent[agent];
-  return m ? isModelEnabled(agent, providerId, m) : null;
+  if (!m) return null;
+  if (isAgentSelectableModel(m, { userProvider }) || rowHasVisibilitySwitch(row, userProvider)) {
+    return enabled(agent, providerId, m);
+  }
+  return null;
 }
 
 /** 该行是否被停用(准入轴;单一写入口把全部 avail 一起写,任一端带标志即视为停用)。 */
@@ -275,6 +357,14 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
   return row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
+/** 锁定行里由组织供应商上游要求本人申请的那一类(BYOK v3)：同样锁定，只是文案不谈付费。 */
+function isRowUpstreamApplicationRequired(row: UnionModelRow): boolean {
+  return row.avail.some((agent) => {
+    const model = row.byAgent[agent];
+    return model?.availability === 'requires_payment' && !!model.upstreamAccess;
+  });
+}
+
 /** 付费锁定优先于本地停用偏好：命中时任何批量恢复都不得改写该行的历史 override。 */
 export function hasPaymentRequiredDisabledRow(
   rows: readonly UnionModelRow[],
@@ -283,36 +373,55 @@ export function hasPaymentRequiredDisabledRow(
   return rows.some((row) => isDisabled(row) && isRowPaymentRequired(row));
 }
 
-/** 该行是否是「能力模型」(图像/音频/视频/向量等,没有显示轴;见头注)。
+/** 该行是否是「能力模型」(图像/音频/视频/向量等,不进对话选择器;见头注)。
  *  `userProvider` = 行来自用户自定义供应商 —— 自定义对话模型的未知 group 不吃 id
  *  启发式(`gpt-4o-audio-preview` 是合法对话模型,见 isAgentSelectableModel 注释)。 */
 export function isCapabilityRow(row: UnionModelRow, userProvider: boolean): boolean {
-  const rep = row.byAgent[row.avail[0]];
-  return !!rep && !isAgentSelectableModel(rep, { userProvider });
+  return (
+    row.avail.length > 0 &&
+    row.avail.every((agent) => {
+      const model = row.byAgent[agent];
+      return !model || !isAgentSelectableModel(model, { userProvider });
+    })
+  );
 }
 
-/** A normal list toggle enables recommended engines; compatibility engines remain opt-in. */
+/** A normal list toggle enables native engines; compatibility engines remain opt-in. */
 export function modelVisibilityTargets(
   provider: ProviderView,
   row: UnionModelRow,
   enabled: boolean,
 ) {
-  if (!enabled)
+  if (row.aliasRows) return row.aliasRows.flatMap((member) => member.avail.flatMap((agent) =>
+    member.byAgent[agent] ? [{ agent, modelId: member.byAgent[agent]!.id }] : []));
+  const userProvider = provider.source === 'user';
+  if (rowHasVisibilitySwitch(row, userProvider) && isCapabilityRow(row, userProvider)) {
     return row.avail.flatMap((agent) => {
       const model = row.byAgent[agent];
       return model ? [{ agent, modelId: model.id }] : [];
     });
-  // Choosing a model is not consent to enable every harness. Advanced per-engine choices
-  // stay where the user made them; an ordinary enable only needs one usable recommended route.
+  }
+  if (!enabled)
+    return row.avail.flatMap((agent) => {
+      const model = row.byAgent[agent];
+      return model && isAgentSelectableModel(model, { userProvider })
+        ? [{ agent, modelId: model.id }]
+        : [];
+    });
+  // A model-level enable activates every native engine, not only the recommended one.
+  // Compatibility engines are untouched; an explicit enable may fall back if none are native.
   const usable = row.avail.filter((agent) => {
     const model = row.byAgent[agent];
     return (
       model &&
+      isAgentSelectableModel(model, { userProvider: provider.source === 'user' }) &&
       !model.disabled &&
       model.status !== 'retired' &&
       model.availability !== 'requires_payment'
     );
   });
+  const native = nativeModelAgents(provider, row.byAgent).filter((agent) => usable.includes(agent));
+  if (native.length) return native.map((agent) => ({ agent, modelId: row.byAgent[agent]!.id }));
   const defaults = usable.filter((agent) => row.byAgent[agent]?.defaultEnabled !== false);
   const agent = pickRecommendedAgent(provider, row.id, defaults.length ? defaults : usable);
   const model = agent ? row.byAgent[agent] : undefined;
@@ -320,12 +429,18 @@ export function modelVisibilityTargets(
 }
 
 /** 普通模式的单开关显示值:任一可用 agent 开启即视为开(拨动才归一)。 */
-function rowAnyEnabled(providerId: string, row: UnionModelRow): boolean {
-  return row.avail.some((a) => rowEnabled(providerId, row, a) === true);
+function rowAnyEnabled(
+  providerId: string,
+  row: UnionModelRow,
+  userProvider: boolean,
+  enabled: typeof isModelEnabled = isModelEnabled,
+): boolean {
+  return row.avail.some((a) => rowEnabled(providerId, row, a, userProvider, enabled) === true);
 }
 
 /** 该行全部 avail agent 的真实目录 id(桥接投影两端 id 不同,写停用要两端一起写)。 */
 function rowModelIds(row: UnionModelRow): string[] {
+  if (row.aliasRows) return [...new Set(row.aliasRows.flatMap(rowModelIds))];
   const ids = new Set<string>();
   for (const a of row.avail) {
     const m = row.byAgent[a];
@@ -340,9 +455,44 @@ function rowCategory(row: UnionModelRow): ModelCategory {
   return rep ? classifyModel(rep) : 'ungrouped';
 }
 
+/** 沉底分区与分组同口径排序:sortOrder 取自每行代表条目。 */
+function sortRowsForManagement(rows: readonly UnionModelRow[]): UnionModelRow[] {
+  return sortModelsForManagement(
+    rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      sortOrder: row.byAgent[row.avail[0]]?.sortOrder,
+      row,
+    })),
+  ).map(({ row }) => row);
+}
+
+export function managementKindsOfRow(row: UnionModelRow, userProvider: boolean): ManagementKind[] {
+  const kinds = new Set<ManagementKind>();
+  for (const agent of row.avail) {
+    const model = row.byAgent[agent];
+    if (!model) continue;
+    const category = classifyModel(model);
+    kinds.add(
+      isAgentSelectableModel(model, { userProvider })
+        ? 'chat'
+        : CAPABILITY_CATEGORIES.has(category)
+          ? (category as ManagementKind)
+          : 'other',
+    );
+  }
+  return MANAGEMENT_KIND_ORDER.filter((kind) => kinds.has(kind));
+}
+
+export function managementKindOfRow(row: UnionModelRow, userProvider: boolean): ManagementKind {
+  return managementKindsOfRow(row, userProvider)[0] ?? 'other';
+}
+
 export function UnifiedModelList({
   provider,
   onRefresh,
+  onAddSpeechModels,
+  onAddRealtimeModels,
   refreshing,
   refreshDisabled,
   refreshIdleLabel,
@@ -351,10 +501,13 @@ export function UnifiedModelList({
   compact,
   focusModelId,
   focusAgent,
+  visibilityControls = true,
 }: {
   provider: ProviderView;
   /** 「刷新模型」；内置供应商走各自真源，自定义供应商走 additions-only 发现。 */
   onRefresh?: () => void;
+  onAddSpeechModels?: () => void;
+  onAddRealtimeModels?: () => void;
   refreshing?: boolean;
   /** 其它供应商正在刷新时禁用，避免并发刷新造成反馈归属不清。 */
   refreshDisabled?: boolean;
@@ -369,8 +522,12 @@ export function UnifiedModelList({
   /** Settings deep link target: reveal, focus, and scroll this model row into view. */
   focusModelId?: string;
   focusAgent?: AgentKind;
+  /** Which models are offered is left to the caller: no count, hint, bulk menu or row switches. */
+  visibilityControls?: boolean;
 }) {
   const { t } = useTranslation();
+  /** Another device's model settings (cloud instance page); null for this device. */
+  const source = useModelSettingsSource();
   const { confirm } = useConfirmDialog();
   const [query, setQuery] = useState('');
   const [managementView, setManagementView] = useState<ManagementView>('brand');
@@ -388,14 +545,14 @@ export function UnifiedModelList({
   };
   /** 类型筛选(全部 / 对话 / 图像 / 视频…):只有该来源真存在多类时才渲染整条。 */
   const [kindFilter, setKindFilter] = useState<ModelCategory | 'chat' | 'all'>('all');
+  // The detail is keyed by provider. Reconnecting effects after sharing keeps its
+  // filters and drawer; only a new catalog snapshot supersedes optimistic changes.
+  const previousProvider = useRef(provider);
   useEffect(() => {
-    setPendingDisabled({});
-    setAdvancedRow(null);
-    setAdvancedOpen(false);
-    setKindFilter('all');
-  }, [provider.id]);
-  useEffect(() => {
-    setPendingDisabled({});
+    if (previousProvider.current !== provider) {
+      previousProvider.current = provider;
+      setPendingDisabled({});
+    }
   }, [provider]);
 
   // 报价快照:与模型选择器同两份来源(XD 实付价 / 非 XD 参考价),派生逻辑共用
@@ -485,28 +642,58 @@ export function UnifiedModelList({
   }, []);
   // 订阅可见性 version:开关变更后 counts memo 必须重算(否则「全部开启/关闭」
   // 按钮方向与计数陈旧)。行内开关读取不 memo,天然新鲜;只有 counts 依赖它。
-  const visibilityVersion = useModelVisibilityVersion();
+  const localVisibilityVersion = useModelVisibilityVersion();
+  const visibilityVersion = source ? source.visibilityVersion : localVisibilityVersion;
+  const aliasEngineVersion = useModelEnginePrefsVersion(!source);
+  const aliasMemoryVersion = useProviderModelMemoryVersion(!source);
+  const isEnabled = source?.isModelEnabled ?? isModelEnabled;
+  const writeModelDisable = useCallback(
+    (input: Parameters<Window['electronAPI']['maker']['setModelDisable']>[0]) =>
+      source ? source.setModelDisable(input) : window.electronAPI.maker.setModelDisable(input),
+    [source],
+  );
+  const localModels = provider.id === MANAGED_OLLAMA_PROVIDER_ID && !source;
 
   const selectionAvailable = provider.connected && !provider.suspended;
   const multiAgent = provider.agents.length > 1;
-  const unionRows = useMemo(() => buildUnionRows(provider), [provider]);
-  const currentAdvancedRow = unionRows.find((row) => row.id === advancedRow?.id) ?? advancedRow;
+  const unionRows = useMemo(() => buildUnionRows(provider, (agent, modelId) => source ? {
+    // The instance reports visibility and effort; engine, thinking and Fast stay with its own panel.
+    customPrice: (() => { const model = provider.models[agent]!.find((m) => m.id === modelId)!;
+      const p = pricePresentationOf(agent, model); return p?.kind === 'priced' && p.current.source === 'user-override'; })(),
+    effort: source.getEffort(agent, provider.id, modelId),
+    visible: isEnabled(agent, provider.id, provider.models[agent]!.find((m) => m.id === modelId)!),
+  } : ({
+    engine: getModelEngineOverride(provider.id, modelId),
+    customThinking: getProviderModelThinking(agent, provider.id, modelId) !== undefined,
+    customPrice: (() => { const model = provider.models[agent]!.find((m) => m.id === modelId)!;
+      const p = pricePresentationOf(agent, model); return p?.kind === 'priced' && p.current.source === 'user-override'; })(),
+    effort: getProviderModelEffort(agent, provider.id, modelId),
+    fast: getProviderModelFast(agent, provider.id, modelId),
+    visible: isEnabled(agent, provider.id, provider.models[agent]!.find((m) => m.id === modelId)!),
+  })), [provider, visibilityVersion, aliasEngineVersion, aliasMemoryVersion, pricePresentationOf, source, isEnabled]);
+  const currentAdvancedRow = unionRows.find((row) => row.id === advancedRow?.id ||
+    row.aliasRows?.some((member) => member.id === advancedRow?.id)) ?? advancedRow;
 
   const rowDisabledEffective = useCallback(
     (row: UnionModelRow) => pendingDisabled[row.id] ?? isRowDisabled(row),
     [pendingDisabled],
   );
-  const rowState = useCallback((row: UnionModelRow) => modelManagementState(provider, {
-    ids: rowModelIds(row),
-    capability: isCapabilityRow(row, provider.source === 'user'),
-    savedSelected: rowAnyEnabled(provider.id, row),
-    disabled: rowDisabledEffective(row),
-    paymentRequired: isRowPaymentRequired(row),
-  }), [provider, rowDisabledEffective, visibilityVersion]);
+  const rowState = useCallback(
+    (row: UnionModelRow) =>
+      modelManagementState(provider, {
+        ids: rowModelIds(row),
+        capability: isCapabilityRow(row, provider.source === 'user'),
+        savedSelected: rowAnyEnabled(provider.id, row, provider.source === 'user', isEnabled),
+        disabled: rowDisabledEffective(row),
+        paymentRequired: isRowPaymentRequired(row),
+      }),
+    [provider, rowDisabledEffective, visibilityVersion, isEnabled],
+  );
   const focusedRow = useMemo(() => {
     if (!focusModelId) return null;
     return (
       unionRows.find((row) => {
+        if (row.aliasRows?.some((m) => m.avail.some((a) => (!focusAgent || a === focusAgent) && m.byAgent[a]?.id === focusModelId))) return true;
         if (focusAgent) return row.byAgent[focusAgent]?.id === focusModelId;
         return row.avail.some((agent) => row.byAgent[agent]?.id === focusModelId);
       }) ?? null
@@ -529,18 +716,31 @@ export function UnifiedModelList({
     [unionRows, rowDisabledEffective],
   );
 
+  /**
+   * 一行能否从停用恢复。对话模型看聊天连接(未连接时启用没有意义,保持原规则)。
+   * 功能型模型走各自的媒体通道,与聊天登录无关:只配了图片 API 密钥、没登录聊天订阅时
+   * `provider.connected` 为假,但图片照常可用 —— 沿用聊天连接会让它关掉后再也打不开。
+   * 被停用的模型不在就绪清单里,读不到它自己的通道状态;恢复只是撤掉用户自己加的限制,
+   * 不授予任何调用,所以只要供应商没有被整体停用就允许。
+   */
+  const canReenableRow = useCallback(
+    (row: UnionModelRow) =>
+      isCapabilityRow(row, provider.source === 'user') ? !provider.suspended : selectionAvailable,
+    [provider.source, provider.suspended, selectionAvailable],
+  );
+
   /** 写停用轴:乐观覆盖 + IPC;失败回滚并提示(错误 = 发生了什么 + 下一步)。 */
   const setRowDisabled = useCallback(
     (row: UnionModelRow, disabled: boolean) => {
-      if (!disabled && !selectionAvailable) return;
+      if (!disabled && !canReenableRow(row)) return Promise.resolve(false);
       setPendingDisabled((prev) => ({ ...prev, [row.id]: disabled }));
-      void window.electronAPI.maker
-        .setModelDisable({
-          kind: 'model',
-          providerId: provider.id,
-          modelIds: rowModelIds(row),
-          disabled,
-        })
+      return writeModelDisable({
+        kind: 'model',
+        providerId: provider.id,
+        modelIds: rowModelIds(row),
+        disabled,
+      })
+        .then(() => true)
         .catch(() => {
           setPendingDisabled((prev) => {
             // 只回滚仍属于本次请求的乐观态:IPC 在途期间用户可能又点了反向操作
@@ -553,16 +753,21 @@ export function UnifiedModelList({
             return next;
           });
           toast.error(t('settings.providers.models.accessWriteFailed'));
+          return false;
         });
     },
-    [provider.id, selectionAvailable, t],
+    [provider.id, canReenableRow, t, writeModelDisable],
   );
 
   const deleteInstalledModel = useCallback(
     async (row: UnionModelRow) => {
       const ok = await confirm({
-        title: t('settings.providers.local.deleteModelConfirmTitle', { name: localizedModelName(row.name, t) }),
-        description: t('settings.providers.local.deleteModelConfirmBody', { name: localizedModelName(row.name, t) }),
+        title: t('settings.providers.local.deleteModelConfirmTitle', {
+          name: localizedModelName(row.name, t),
+        }),
+        description: t('settings.providers.local.deleteModelConfirmBody', {
+          name: localizedModelName(row.name, t),
+        }),
         confirmText: t('settings.providers.local.deleteModelConfirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         confirmVariant: 'destructive',
@@ -570,7 +775,9 @@ export function UnifiedModelList({
       if (!ok) return;
       try {
         await window.electronAPI.maker.localModelDelete(row.id);
-        toast.success(t('settings.providers.local.deleteModelDone', { name: localizedModelName(row.name, t) }));
+        toast.success(
+          t('settings.providers.local.deleteModelDone', { name: localizedModelName(row.name, t) }),
+        );
       } catch {
         toast.error(t('settings.providers.local.deleteModelFailed'));
       }
@@ -592,19 +799,25 @@ export function UnifiedModelList({
       for (const r of rows) next[r.id] = false;
       return next;
     });
-    void window.electronAPI.maker
-      .setModelDisable({ kind: 'reset', providerId: provider.id })
-      .catch(() => {
-        setPendingDisabled((prev) => {
-          const next = { ...prev };
-          for (const r of rows) {
-            if (next[r.id] === false) delete next[r.id];
-          }
-          return next;
-        });
-        toast.error(t('settings.providers.models.accessWriteFailed'));
+    void writeModelDisable({ kind: 'reset', providerId: provider.id }).catch(() => {
+      setPendingDisabled((prev) => {
+        const next = { ...prev };
+        for (const r of rows) {
+          if (next[r.id] === false) delete next[r.id];
+        }
+        return next;
       });
-  }, [hasLockedDisabledRow, unionRows, pendingDisabled, provider.id, selectionAvailable, t]);
+      toast.error(t('settings.providers.models.accessWriteFailed'));
+    });
+  }, [
+    hasLockedDisabledRow,
+    unionRows,
+    pendingDisabled,
+    provider.id,
+    selectionAvailable,
+    t,
+    writeModelDisable,
+  ]);
 
   /**
    * 该来源真实存在的**输出类型**:对话 + 各能力类型(图像 / 视频 / 语音…)。
@@ -620,9 +833,7 @@ export function UnifiedModelList({
    */
   const kindOf = useCallback(
     (row: UnionModelRow): ManagementKind => {
-      if (!isCapabilityRow(row, provider.source === 'user')) return 'chat';
-      const category = rowCategory(row);
-      return CAPABILITY_CATEGORIES.has(category) ? (category as ManagementKind) : 'other';
+      return managementKindOfRow(row, provider.source === 'user');
     },
     [provider.source],
   );
@@ -630,25 +841,31 @@ export function UnifiedModelList({
     const present = new Set<ModelCategory | 'chat'>();
     for (const row of unionRows) {
       const rep = row.byAgent[row.avail[0]];
-      if (rep) present.add(kindOf(row));
+      if (rep)
+        for (const kind of managementKindsOfRow(row, provider.source === 'user')) present.add(kind);
     }
     return MANAGEMENT_KIND_ORDER.filter((kind) => present.has(kind));
-  }, [kindOf, unionRows]);
+  }, [kindOf, unionRows, provider.source]);
   const showKindFilter = presentCategories.length > 1;
 
   // 分组(仅未停用的行)+「已停用」分区(停用的行,跨分组沉底)。搜索两边都过滤。
   // 分组沿用现有口径:用每行第一个可用 agent 的目录条目作代表参与分组。
   const { groups, hiddenRows, disabledRows } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const searched = q
-      ? unionRows.filter((r) => matchesModelName(r, q, t))
-      : unionRows;
+    const searched = q ? unionRows.filter((r) => matchesModelName(r, q, t) || r.aliasRows?.some((m) => matchesModelName(m, q, t))) : unionRows;
     const matched =
       showKindFilter && kindFilter !== 'all'
-        ? searched.filter((r) => kindOf(r) === kindFilter)
+        ? searched.filter((r) =>
+            managementKindsOfRow(r, provider.source === 'user').includes(
+              kindFilter as ManagementKind,
+            ),
+          )
         : searched;
-    const active = matched.filter((r) => !rowDisabledEffective(r));
-    const disabled = matched.filter((r) => rowDisabledEffective(r));
+    // 功能型模型(图片 / 视频 / 语音 / 向量…)不进模型选择器,所以没有「隐藏」可言:
+    // 它们只有一个「启用」开关(停用轴),关掉后留在原来的类型分组里,不沉到底部两区。
+    const capabilityRow = (r: UnionModelRow) => isCapabilityRow(r, provider.source === 'user');
+    const active = matched.filter((r) => capabilityRow(r) || !rowDisabledEffective(r));
+    const disabled = matched.filter((r) => !capabilityRow(r) && rowDisabledEffective(r));
     /**
      * 未启用(显示轴关闭)的对话行沉到列表底部,与「已停用」并列成区。
      *
@@ -656,11 +873,11 @@ export function UnifiedModelList({
      * 里会把开着的那几个冲淡 —— 用户来这一页最常做的两件事是「看我开了哪些」和
      * 「再开一个」,前者需要开着的集中在上面。
      *
-     * 三种行不沉:
-     *   - **能力模型行**没有显示轴(全页开关语义唯一 = 显示),不参与这个判定;
+     * 两种行不沉:
+     *   - **功能型模型**只有启用开关,不参与显示轴(见上);
      *   - **付费锁定行**的开关本就不可动,沉底只会让用户以为是自己关的;
      */
-    const sinkHidden = (r: UnionModelRow) => rowState(r).hidden;
+    const sinkHidden = (r: UnionModelRow) => !capabilityRow(r) && rowState(r).hidden;
     const hidden = active.filter(sinkHidden);
     const shown = active.filter((r) => !sinkHidden(r));
     const repByRow = new Map<string, UnionModelRow>();
@@ -673,15 +890,17 @@ export function UnifiedModelList({
     }
     return {
       groups: groupModelsForManagement(reps, managementView, (model) =>
-        kindOf(repByRow.get(model.id)!),
+        showKindFilter && kindFilter !== 'all'
+          ? (kindFilter as ManagementKind)
+          : kindOf(repByRow.get(model.id)!),
       ).map((g) => ({
         key: g.key,
         kind: g.kind,
         brand: g.brand,
         rows: g.models.map((m) => repByRow.get(m.id)).filter((r): r is UnionModelRow => !!r),
       })),
-      hiddenRows: [...hidden].sort(compareModelNames),
-      disabledRows: [...disabled].sort(compareModelNames),
+      hiddenRows: sortRowsForManagement(hidden),
+      disabledRows: sortRowsForManagement(disabled),
     };
     // visibilityVersion:沉底判定读 modelVisibilityPrefs,开关一拨行要立刻迁移。
   }, [
@@ -712,15 +931,42 @@ export function UnifiedModelList({
   }, [focusedRow, groups, hiddenRows, rowDisabledEffective]);
   const showGroupHeaders = groups.length > 1;
   const showSearch = unionRows.length > 8;
+  // 「已停用」区只列对话模型;功能型模型的停用就写在它自己的开关上。供应商视图给的
+  // override 总数含后者,扣掉后剩下的才是这个区(含指向已下架模型的陈旧条目)要负责的。
+  const disabledGroupOverrideCount = useMemo(() => {
+    const capabilityIds = new Set<string>();
+    const collect = (row: UnionModelRow) => {
+      if (row.aliasRows) return row.aliasRows.forEach(collect);
+      for (const agent of row.avail) {
+        const model = row.byAgent[agent];
+        if (model?.disabled === true) capabilityIds.add(model.id);
+      }
+    };
+    for (const row of unionRows) {
+      if (isCapabilityRow(row, provider.source === 'user')) collect(row);
+    }
+    return Math.max(0, (provider.disableOverrideCount ?? 0) - capabilityIds.size);
+  }, [unionRows, provider.disableOverrideCount, provider.source]);
 
+  // 批量「全部显示 / 全部隐藏」只作用于对话模型:功能型模型不在选择器里,它们的开关是启用。
   const selectableRows = unionRows.filter(
     (row) =>
       !isCapabilityRow(row, provider.source === 'user') &&
       !isRowPaymentRequired(row) &&
       !rowDisabledEffective(row),
   );
+  const userProvider = provider.source === 'user';
+  const writableRows = selectableRows.filter((row) =>
+    canWriteModelVisibility({
+      connected: provider.connected,
+      suspended: provider.suspended,
+      mediaRow: isCapabilityRow(row, userProvider) && rowHasVisibilitySwitch(row, userProvider),
+      mediaReady: rowState(row).canSelect,
+    }),
+  );
+  const visibilityWriteAvailable = writableRows.length > 0;
   // Saved preferences survive disconnection; the count and switches show effective selection.
-  const selectedCount = selectableRows.filter((row) => rowState(row).selected).length;
+  const selectedCount = writableRows.filter((row) => rowState(row).selected).length;
   const refreshLabel = refreshing
     ? t('settings.providers.models.refreshingAria')
     : (refreshIdleLabel ?? t('settings.providers.models.refreshAria'));
@@ -730,30 +976,81 @@ export function UnifiedModelList({
 
   /** 开启只选推荐引擎；关闭清掉该行所有引擎的显示。写入始终使用各引擎真实模型 ID。 */
   const toggleRow = useCallback(
-    (row: UnionModelRow) => {
-      if (!selectionAvailable) return;
-      const next = !rowAnyEnabled(provider.id, row);
+    async (row: UnionModelRow) => {
+      const userProvider = provider.source === 'user';
+      if (
+        !canWriteModelVisibility({
+          connected: provider.connected,
+          suspended: provider.suspended,
+          mediaRow: isCapabilityRow(row, userProvider) && rowHasVisibilitySwitch(row, userProvider),
+          mediaReady: rowState(row).canSelect,
+        })
+      ) {
+        return;
+      }
+      const next = !rowAnyEnabled(provider.id, row, userProvider, isEnabled);
       const targets = modelVisibilityTargets(provider, row, next);
-      if (setModelVisibilities(provider.id, targets, next) === false) {
+      const write = source?.setModelVisibilities ?? setModelVisibilities;
+      if ((await write(provider.id, targets, next)) === false) {
         showVisibilityWriteFailure();
       }
     },
-    [provider, selectionAvailable, showVisibilityWriteFailure],
+    [provider, rowState, showVisibilityWriteFailure, isEnabled, source],
+  );
+
+  /**
+   * 功能型模型的单一「启用」开关。
+   *
+   * 读:没被停用,且没有被旧版的显示开关关掉(图片 / 视频 / 语音合成等曾复用显示轴,
+   * 那时「未显示」的效果就是功能里用不了 —— 升级后它们照旧显示为关,不悄悄变成可用)。
+   * 写:关 = 停用(准入轴,main 侧所有功能清单都认);开 = 取消停用,并把旧的显示开关
+   * 一并拨回开。此后这类模型只剩停用轴一处真源。
+   */
+  const capabilityRowOn = useCallback(
+    (row: UnionModelRow): boolean => {
+      const userProvider = provider.source === 'user';
+      if (rowDisabledEffective(row)) return false;
+      return rowHasVisibilitySwitch(row, userProvider)
+        ? rowAnyEnabled(provider.id, row, userProvider, isEnabled)
+        : true;
+    },
+    // biome-ignore lint/correctness/useExhaustiveDependencies: visibilityVersion 是 modelVisibilityPrefs 的外部刷新信号。
+    [provider.id, provider.source, rowDisabledEffective, visibilityVersion, isEnabled],
+  );
+  const toggleCapabilityRow = useCallback(
+    async (row: UnionModelRow) => {
+      const userProvider = provider.source === 'user';
+      if (capabilityRowOn(row)) {
+        await setRowDisabled(row, true);
+        return;
+      }
+      if (rowDisabledEffective(row) && !(await setRowDisabled(row, false))) return;
+      if (rowHasVisibilitySwitch(row, userProvider) && !rowAnyEnabled(provider.id, row, userProvider, isEnabled)) {
+        const targets = modelVisibilityTargets(provider, row, true);
+        const write = source?.setModelVisibilities ?? setModelVisibilities;
+        if ((await write(provider.id, targets, true)) === false) {
+          showVisibilityWriteFailure();
+        }
+      }
+    },
+    [capabilityRowOn, provider, rowDisabledEffective, setRowDisabled, showVisibilityWriteFailure, isEnabled, source],
   );
 
   // Separate commands have stable meanings even when the selection is mixed. Adding all
   // models skips already selected rows, preserving every explicit advanced harness choice.
-  const handleBulk = (action: 'show' | 'hide' | 'reset') => {
-    if (!selectionAvailable) return;
+  const handleBulk = async (action: 'show' | 'hide' | 'reset') => {
+    if (!visibilityWriteAvailable) return;
     const next = action === 'show';
     const rows = next
-      ? selectableRows.filter((row) => !rowAnyEnabled(provider.id, row))
-      : selectableRows;
+      ? writableRows.filter(
+          (row) => !rowAnyEnabled(provider.id, row, provider.source === 'user', isEnabled),
+        )
+      : writableRows;
     const targets = rows.flatMap((row) => modelVisibilityTargets(provider, row, next));
     const success =
       action === 'reset'
-        ? resetModelVisibilities(provider.id, targets)
-        : setModelVisibilities(provider.id, targets, next);
+        ? await (source?.resetModelVisibilities ?? resetModelVisibilities)(provider.id, targets)
+        : await (source?.setModelVisibilities ?? setModelVisibilities)(provider.id, targets, next);
     if (!success) showVisibilityWriteFailure();
   };
 
@@ -766,27 +1063,78 @@ export function UnifiedModelList({
    */
   const rowAdvancedButton = (row: UnionModelRow) => (
     <Tip text={t('settings.providers.models.advanced.open')}>
-      <button
+      <Button
+        data-settings-search-action="Open advanced settings for this model"
         type="button"
-        aria-label={t('settings.providers.models.advanced.openAria', { name: localizedModelName(row.name, t) })}
+        variant="secondary"
+        tone="quiet"
+        size="xs"
+        aria-label={t('settings.providers.models.advanced.openAria', {
+          name: localizedModelName(row.name, t),
+        })}
         onClick={() => openAdvanced(row)}
-        className={cn(
-          'flex h-6 w-6 shrink-0 items-center justify-center rounded-full opacity-0 transition-opacity',
-          'hover:bg-[var(--surface-hover)] focus-visible:opacity-100 group-hover:opacity-100',
-          advancedOpen && advancedRow?.id === row.id && 'opacity-100',
-        )}
+        className="w-6 px-0"
         style={{ color: 'var(--text-tertiary)' }}
       >
         <SlidersHorizontal size={14} />
-      </button>
+      </Button>
     </Tip>
   );
+
+  const renderModelName = (row: UnionModelRow, color: string) => {
+    const rep = row.byAgent[row.avail[0]]!;
+    const absentFromAllRoutes = provider.source === 'user' && provider.auth.method === 'apiKey' &&
+      (row.aliasRows ?? [row]).every(member => member.avail.every(agent =>
+        member.byAgent[agent]?.userModelConfig?.missingUpstream === true,
+      ));
+    const name = (
+      <span className="min-w-0 truncate text-14 font-medium" style={{ color }}>
+        {localizedModelName(rep.name, t)}
+      </span>
+    );
+    if (!absentFromAllRoutes) return name;
+    return (
+      <span className="flex min-w-0 flex-col">
+        {name}
+        <span className="break-words text-12 text-[var(--text-secondary)]">
+          {t('settings.providers.models.withdrawn.rowStatus')}
+        </span>
+      </span>
+    );
+  };
 
   /**
    * 一行模型的渲染。抽成函数是因为它现在有**两个调用点**:厂商分组里,以及底部
    * 「未启用」沉底区。两边必须逐像素一致 —— 复制一份 150 行 JSX 的话,任何一次
    * 行内改动都会漏掉另一边。
    */
+  // 模型行右侧的几列事实（上下文、价格、默认推理强度）。订阅类供应商没有按量报价，不留价格列。
+  const facts = { priced: provider.access?.kind !== 'subscription' };
+  const factHeader = (
+    <div data-testid="model-facts-header" className="flex h-6 items-center gap-3 px-2 [container-type:inline-size]">
+      <span className="min-w-0 flex-1" />
+      <span className={cn(MODEL_FACT_CLASS, MODEL_FACT_HEAD_CLASS, 'w-[84px] [@container(min-width:520px)]:block')}>
+        {t('settings.providers.models.advanced.contextLimit')}
+      </span>
+      {facts.priced && (
+        <>
+          <span title={t('settings.providers.models.advanced.perMtok')} className={cn(MODEL_FACT_CLASS, MODEL_FACT_HEAD_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+            {t('settings.providers.models.advanced.price.input')}
+          </span>
+          <span title={t('settings.providers.models.advanced.perMtok')} className={cn(MODEL_FACT_CLASS, MODEL_FACT_HEAD_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+            {t('settings.providers.models.advanced.price.output')}
+          </span>
+        </>
+      )}
+      <span className={cn(MODEL_FACT_CLASS, MODEL_FACT_HEAD_CLASS, 'w-[104px]', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
+        {t('newChat.modelSelector.effortLabel')}
+      </span>
+      {/* 与行尾「高级设置」按钮和开关同宽的留位，让列标题对齐各行的列。 */}
+      <span aria-hidden className="w-6 shrink-0" />
+      <span aria-hidden className="w-9 shrink-0" />
+    </div>
+  );
+
   const renderModelRow = (row: UnionModelRow) => {
     const rep = row.byAgent[row.avail[0]]!;
     const capability = isCapabilityRow(row, provider.source === 'user');
@@ -795,14 +1143,16 @@ export function UnifiedModelList({
     const brand = modelBrand(rep);
     const explicitIcon = resolveModelIconKind(rep.icon);
     const logoKind =
-      explicitIcon === 'claude'
+      isProviderConnectionIcon(provider.logoKind) ? provider.logoKind : explicitIcon === 'claude'
         ? 'anthropic'
         : explicitIcon === 'codex'
           ? 'openai'
           : explicitIcon === 'cindy'
-            ? 'xd'
+            ? 'cindy'
             : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
+    const capabilityOn = capability && capabilityRowOn(row);
+    const capabilityOff = capability && !capabilityOn && !paymentRequired;
     // 能力注记:多 agent 供应商里缺少任一通道就标(单 agent 供应商头部已说明);
     // 能力模型行不标(它们本来就不参与 agent 维度)。
     const missingAgents = provider.agents.filter((agent) => !row.avail.includes(agent));
@@ -820,37 +1170,41 @@ export function UnifiedModelList({
         data-deep-link-target={focusedRow?.id === row.id ? 'true' : undefined}
         className={cn(
           focusedRow?.id === row.id && 'bg-[var(--surface-hover)] ring-2 ring-[var(--focus-ring)]',
-          'group flex items-center gap-3 rounded-lg px-2 py-[7px] transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
-          !state.ready && 'opacity-55',
+          'group flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--settings-menu-bg-hover)] [container-type:inline-size]',
+          // 被用户关掉的功能型模型不整行压暗:行名已用三级文字色表达「关」,开关要保持可点的观感。
+          !state.ready && !capabilityOff && 'opacity-55',
         )}
       >
         <span
           className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--text-secondary)]"
           aria-hidden="true"
         >
-          {logoKind || !brand ? (
-            <ProviderLogoMark
-              providerId={provider.id}
-              routing={provider.routing}
-              {...(logoKind ? { logoKind } : {})}
-              size={19}
-            />
-          ) : (
+          {isProviderConnectionImage(provider.customIcon) ? (
+            <CustomProviderIcon svg={provider.customIcon} size={19}>{null}</CustomProviderIcon>
+          ) : logoKind ? (
+            <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={logoKind} size={19} />
+          ) : brand ? (
             <span className="text-13 font-semibold">{brand.label.slice(0, 1)}</span>
+          ) : (
+            <CustomProviderIcon svg={provider.customIcon} size={19}>
+              <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={provider.logoKind} size={19} />
+            </CustomProviderIcon>
           )}
         </span>
-        <span
-          className="min-w-0 truncate text-14 font-medium"
-          style={{
-            color: state.ready && (capability || anyOn) ? 'var(--settings-section-title)' : 'var(--text-tertiary)',
-          }}
-        >
-          {localizedModelName(rep.name, t)}
-        </span>
+        {renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
+          ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
         {/* 价格档与折扣紧跟模型名(不单独成列):这一列不是用来纵向比价的,
                 是用来在读到某个模型名时顺手知道它贵不贵。拿不到报价就整个
                 不渲染 —— 不画假的「$」也不画「—」。 */}
         {(() => {
+          // 对话模型仍需保留 token 价格档与折扣表达。displayPricing 对媒体模型
+          // 可能使用张、秒等单位，不能把那类报价强行压成通用 token 档位。
+          if (
+            rep.displayPricing &&
+            rep.currency &&
+            !isAgentSelectableModel(rep, { userProvider: provider.source === 'user' })
+          )
+            return null;
           const display = rowPriceDisplay(row);
           if (!display) return null;
           if (display.kind === 'free') {
@@ -868,10 +1222,11 @@ export function UnifiedModelList({
             />
           );
         })()}
-        {provider.id === MANAGED_OLLAMA_PROVIDER_ID && <LocalPackagingTag libraryName={row.id} />}
+        {localModels && <LocalPackagingTag libraryName={row.id} />}
         {capNote && (
           <Tip text={capNote}>
             <button
+              data-settings-search-action="Open model capability information"
               type="button"
               aria-label={capNote}
               onClick={() => openAdvanced(row)}
@@ -882,7 +1237,8 @@ export function UnifiedModelList({
           </Tip>
         )}
         <span className="min-w-0 flex-1" />
-        {paymentRequired && (
+        {/* 上游申请没有设置页内的入口(申请链接在模型选择器的提示里)，不显示悬停解锁提示。 */}
+        {paymentRequired && !isRowUpstreamApplicationRequired(row) && (
           <span
             data-payment-required-unlock
             className="invisible shrink-0 select-none text-11 font-medium text-[var(--text-secondary)] group-hover:visible group-focus-within:visible"
@@ -891,25 +1247,61 @@ export function UnifiedModelList({
           </span>
         )}
         {paymentRequired && (
-          <span
-            data-payment-required-badge
-            className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
-          >
-            <Lock size={11} />
-            {t('settings.providers.models.paymentRequired')}
-          </span>
+          <Badge data-payment-required-badge icon={<Lock size={11} />}>
+            {t(
+              isRowUpstreamApplicationRequired(row)
+                ? 'settings.providers.models.upstreamApplicationRequired'
+                : 'settings.providers.models.paymentRequired',
+            )}
+          </Badge>
         )}
-        {/* 上下文窗口已移进高级设置抽屉的「规格」段:它是「查一次就够」
-            的属性,常驻列表只会让每行更碎,而真正要决策的是「这个模型贵不贵、
-            开没开」。抽屉里给的还是带千分位的准确 token 数 —— 列表这种紧凑
-            位置的 1M / 128K 缩写在真实数据里是歧义的(1,000,000 /
-            1,048,576 / 1,050,000 都印成 1M)。 */}
+        {/* 事实列排在「付费」标记之后、紧贴行尾的两个控件，各行才对得齐列标题。
+            宽度够时每行多出几列（2026-11-24 用户裁决，取代此前「上下文只放在高级设置抽屉里」的做法；抽屉里的规格仍保留）：上下文、输入价、输出价、默认推理强度；
+            窄了只剩名称和开关。上下文写完整 token 数，不用 1M / 128K 这类有歧义的缩写；拿不到的值留空，不画占位符。
+            订阅类供应商没有按量报价，不留价格两列。 */}
+        {!capability && (() => {
+          const price = facts.priced ? pricePresentationOf(row.avail[0], rep) : null;
+          const quote = price?.kind === 'priced' && price.current.source !== 'subscription-reference' ? price.current : null;
+          return (
+            <>
+              <span data-model-fact="context" className={cn(MODEL_FACT_CLASS, 'w-[84px] [@container(min-width:520px)]:block')}>
+                {typeof rep.contextWindow === 'number' && rep.contextWindow > 0 ? rep.contextWindow.toLocaleString('en-US') : ''}
+              </span>
+              {facts.priced && (
+                <>
+                  <span data-model-fact="input-price" className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+                    {quote ? formatModelPriceAmount(quote.inputPerMtok, quote.currency) : ''}
+                  </span>
+                  <span data-model-fact="output-price" className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+                    {quote ? formatModelPriceAmount(quote.outputPerMtok, quote.currency) : ''}
+                  </span>
+                </>
+              )}
+              <span data-model-fact="effort" className={cn(MODEL_FACT_CLASS, 'w-[104px]', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
+                {rep.defaultEffort ? t(`effortLevels.${rep.defaultEffort}`, { defaultValue: rep.defaultEffort }) : ''}
+              </span>
+            </>
+          );
+        })()}
         {rowAdvancedButton(row)}
-        {/* 能力模型行没有显示轴 ⇒ 没有开关(全页开关语义唯一 = 显示);
-            占同宽空位,保证开关/上下文列跨行对齐。 */}
-        {capability && <span className="w-9 shrink-0" />}
-        {!capability && (
+        {/* 功能型模型:单一「启用」开关(停用轴)。开着的随时能关;被停用的随时能恢复
+            (见 canReenableRow,不看聊天登录);被旧显示开关关掉的要等它的媒体通道就绪。 */}
+        {!visibilityControls ? null : capability ? (
           <Switch
+            data-capability-enable-switch
+            data-setting-id={providersSettings.providers.id}
+            disabled={
+              paymentRequired ||
+              (!capabilityOn &&
+                (!canReenableRow(row) || (!rowDisabledEffective(row) && !state.canSelect)))
+            }
+            checked={capabilityOn}
+            onCheckedChange={() => void toggleCapabilityRow(row)}
+            aria-label={localizedModelName(rep.name, t)}
+          />
+        ) : (
+          <Switch
+            data-setting-id={providersSettings.providers.id}
             disabled={!state.canSelect}
             checked={anyOn}
             onCheckedChange={() => toggleRow(row)}
@@ -926,31 +1318,41 @@ export function UnifiedModelList({
   const compactList = Boolean(compact) || compactEmpty;
 
   return (
-    <div className={cn('flex min-h-0 flex-col', compactList ? 'shrink-0' : 'flex-1')}>
+    <div className={'flex flex-col'}>
       {/* 第一行说明模型选择与管理，第二行仅筛选当前列表。排列和批量配置在菜单里
           明确分组，任何筛选或排列操作都不写入模型开关。 */}
+      {/* 壁纸 / 桌面透明时工具行未吸顶就透出卡片的半透明底，吸顶后才铺回卡片底色
+          （wallpaper-sticky-header，见 globals.css）。 */}
       {!compactEmpty && (
-        <div className="flex flex-col gap-2 px-5 pb-2 pt-2.5">
+        <div
+          data-testid="provider-model-toolbar"
+          className="wallpaper-sticky-header sticky top-0 z-raised flex flex-col gap-2 bg-[var(--settings-theme-card-bg)] px-5 pb-2 pt-2.5"
+        >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="text-13 font-medium text-[var(--text-primary)]">
                   {t('settings.providers.models.manage.title')}
                 </span>
-                <span className="text-11 text-[var(--text-tertiary)]">
-                  {t('settings.providers.models.manage.selected', { count: selectedCount })}
-                </span>
-              </div>
-              <p className="mt-0.5 text-11 text-[var(--text-tertiary)]">
-                {t(
-                  selectionAvailable
-                    ? 'settings.providers.models.manage.hint'
-                    : 'settings.providers.models.manage.connectionRequired',
+                {visibilityControls && (
+                  <span className="text-11 text-[var(--text-tertiary)]">
+                    {t('settings.providers.models.manage.selected', { count: selectedCount })}
+                  </span>
                 )}
-              </p>
+              </div>
+              {visibilityControls && (
+                <p className="mt-0.5 text-11 text-[var(--text-tertiary)]">
+                  {t(
+                    selectionAvailable
+                      ? 'settings.providers.models.manage.hint'
+                      : 'settings.providers.models.manage.connectionRequired',
+                  )}
+                </p>
+              )}
             </div>
             {onRefresh && (
               <button
+                data-settings-search-action="Refresh the provider model catalog"
                 type="button"
                 onClick={onRefresh}
                 disabled={refreshing || refreshDisabled}
@@ -966,56 +1368,65 @@ export function UnifiedModelList({
                 <Spinner icon={RefreshCw} size={14} spinning={refreshing} />
               </button>
             )}
+            {/* Arrangement is a view field, not a menu action (DESIGN.md §4). */}
             {unionRows.length > 0 && (
+              <Select data-settings-search-action="Choose how the provider model list is arranged"
+                label={t('settings.providers.models.manage.arrange')}
+                size="compact"
+                className="shrink-0"
+                value={managementView}
+                onValueChange={(value) => {
+                  if (value === 'brand' || value === 'model') setManagementView(value);
+                }}
+                options={[
+                  { value: 'brand', label: t('settings.providers.models.manage.byBrand') },
+                  { value: 'model', label: t('settings.providers.models.manage.byName') },
+                ]}
+              />
+            )}
+            {visibilityControls && (unionRows.length > 0 || onAddSpeechModels || onAddRealtimeModels) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-                  >
+                  <Button data-settings-search-action="Open the model management menu" variant="secondary" size="sm" compact type="button" className="shrink-0">
                     {t('settings.providers.models.manage.menu')}
                     <ChevronDown size={12} aria-hidden />
-                  </button>
+                  </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuLabel>
-                    {t('settings.providers.models.manage.arrange')}
-                  </DropdownMenuLabel>
-                  <DropdownMenuRadioGroup
-                    value={managementView}
-                    onValueChange={(value) => {
-                      if (value === 'brand' || value === 'model') setManagementView(value);
-                    }}
-                  >
-                    <DropdownMenuRadioItem value="brand">
-                      {t('settings.providers.models.manage.byBrand')}
-                    </DropdownMenuRadioItem>
-                    <DropdownMenuRadioItem value="model">
-                      {t('settings.providers.models.manage.byName')}
-                    </DropdownMenuRadioItem>
-                  </DropdownMenuRadioGroup>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuLabel>
-                    {t('settings.providers.models.manage.selection')}
-                  </DropdownMenuLabel>
-                  <DropdownMenuItem
-                    disabled={!selectionAvailable || selectedCount === selectableRows.length}
-                    onSelect={() => handleBulk('show')}
-                  >
-                    {t('settings.providers.models.manage.showAll')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!selectionAvailable || selectedCount === 0}
-                    onSelect={() => handleBulk('hide')}
-                  >
-                    {t('settings.providers.models.manage.hideAll')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={!selectionAvailable || selectableRows.length === 0}
-                    onSelect={() => handleBulk('reset')}
-                  >
-                    {t('settings.providers.models.manage.reset')}
-                  </DropdownMenuItem>
+                  {onAddRealtimeModels && <DropdownMenuItem onSelect={onAddRealtimeModels}>
+                    {t('bots.voiceMode.realtime.add')}
+                  </DropdownMenuItem>}
+                  {onAddSpeechModels && (
+                    <DropdownMenuItem onSelect={onAddSpeechModels}>
+                      {t('settings.providers.speechSetup.add')}
+                    </DropdownMenuItem>
+                  )}
+                  {unionRows.length > 0 && (
+                    <>
+                      {onAddSpeechModels && <DropdownMenuSeparator />}
+                      <DropdownMenuLabel>
+                        {t('settings.providers.models.manage.selection')}
+                      </DropdownMenuLabel>
+                      <DropdownMenuItem
+                        disabled={!visibilityWriteAvailable || selectedCount === writableRows.length}
+                        onSelect={() => handleBulk('show')}
+                      >
+                        {t('settings.providers.models.manage.showAll')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={!visibilityWriteAvailable || selectedCount === 0}
+                        onSelect={() => handleBulk('hide')}
+                      >
+                        {t('settings.providers.models.manage.hideAll')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={!visibilityWriteAvailable}
+                        onSelect={() => handleBulk('reset')}
+                      >
+                        {t('settings.providers.models.manage.reset')}
+                      </DropdownMenuItem>
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -1025,74 +1436,47 @@ export function UnifiedModelList({
           {(showKindFilter || showSearch) && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               {showKindFilter && (
-                <div
-                  className="flex flex-wrap items-center gap-0.5 rounded-full p-0.5"
-                  style={{ backgroundColor: 'var(--surface-elevated)' }}
-                  role="group"
+                <SegmentedControl
+                  data-settings-search-action="Filter the model list by capability"
                   aria-label={t('settings.providers.models.kindFilter.aria')}
-                >
-                  {(['all', ...presentCategories] as Array<ModelCategory | 'chat' | 'all'>).map(
-                    (kind) => (
-                      <button
-                        key={kind}
-                        type="button"
-                        onClick={() => setKindFilter(kind)}
-                        aria-pressed={kindFilter === kind}
-                        className={cn(
-                          'h-6 rounded-full px-2.5 text-12 transition-colors',
-                          kindFilter === kind
-                            ? 'bg-[var(--surface-hover)] font-medium text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-                        )}
-                      >
-                        {kind === 'all'
-                          ? t('settings.providers.models.kindFilter.all')
-                          : kind === 'chat'
-                            ? t('settings.providers.models.kindFilter.chat')
-                            : t(CATEGORY_LABEL_KEY[kind])}
-                      </button>
-                    ),
-                  )}
-                </div>
+                  value={kindFilter}
+                  onValueChange={setKindFilter}
+                  density="sm"
+                  optionClassName="px-2.5"
+                  options={(
+                    ['all', ...presentCategories] as Array<ModelCategory | 'chat' | 'all'>
+                  ).map((kind) => ({
+                    value: kind,
+                    label:
+                      kind === 'all'
+                        ? t('settings.providers.models.kindFilter.all')
+                        : kind === 'chat'
+                          ? t('settings.providers.models.kindFilter.chat')
+                          : t(CATEGORY_LABEL_KEY[kind]),
+                  }))}
+                />
               )}
               <span className="min-w-0 flex-1" />
               {showSearch && (
                 /* basis 200px 但允许收缩:窄窗口(右栏可被压到 ~270px)时先压缩搜索框,
              不让 chip 组被 overflow-hidden 裁掉(PR #1102 review)。 */
-                <div
-                  className="flex h-8 min-w-0 basis-[200px] items-center gap-2 rounded-full px-3"
-                  style={{
-                    backgroundColor: 'var(--surface-elevated)',
-                    border: '1px solid var(--border-default)',
-                  }}
-                >
-                  <Search
-                    size={14}
-                    className="shrink-0"
-                    style={{ color: 'var(--text-tertiary)' }}
-                  />
-                  <input
-                    type="text"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder={t('settings.providers.models.search')}
-                    aria-label={t('settings.providers.models.search')}
-                    className="min-w-0 flex-1 bg-transparent text-13 outline-none placeholder:text-[var(--text-placeholder)]"
-                    style={{ color: 'var(--settings-section-title)' }}
-                  />
-                </div>
+                <SearchInput
+                  className="min-w-0 basis-[200px]"
+                  data-settings-search-action="Search the provider model list"
+                  value={query}
+                  onChange={setQuery}
+                  placeholder={t('settings.providers.models.search')}
+                  aria-label={t('settings.providers.models.search')}
+                />
               )}
             </div>
           )}
         </div>
       )}
 
-      {/* 分组 + 模型行 + 底部「已停用」分区:唯一滚动区,与上方固定工具行以
+      {/* 分组 + 模型行 + 底部「已停用」分区随供应商详情滚动，与吸顶工具行以
           1px 细线分隔。视觉左右边距 20px = 容器 px-3 + 行 px-2(行悬停底色要包住内容)。 */}
-      <div
-        className={cn('min-h-0 overflow-y-auto border-t', compactList ? 'shrink-0' : 'flex-1')}
-        style={{ borderColor: 'var(--settings-theme-card-border)' }}
-      >
+      <div className={'border-t'} style={{ borderColor: 'var(--settings-theme-card-border)' }}>
         <div className={cn('flex flex-col gap-4 px-3 pt-1.5', compactList ? 'pb-2' : 'pb-4')}>
           {groups.length === 0 && hiddenRows.length === 0 && disabledRows.length === 0 ? (
             <div
@@ -1104,7 +1488,9 @@ export function UnifiedModelList({
                 : (emptyMessage ?? t('settings.providers.models.noResults'))}
             </div>
           ) : (
-            groups.map((g) => {
+            <>
+            {groups.length > 0 && <div className="-mb-3">{factHeader}</div>}
+            {groups.map((g) => {
               // 搜索时强制展开(否则匹配项藏在折叠组里看不到);仅多组时才有折叠头。
               const collapsed = showGroupHeaders && !query.trim() && isCollapsed(g.key);
               // 能力语义按**行**判(isCapabilityRow,含自定义供应商的未知 group 豁免),
@@ -1120,6 +1506,7 @@ export function UnifiedModelList({
                 <div key={g.key} className="flex flex-col">
                   {showGroupHeaders && (
                     <button
+                      data-settings-search-action="Expand or collapse the model category"
                       type="button"
                       onClick={() => toggleCollapsed(g.key)}
                       aria-expanded={!collapsed}
@@ -1152,11 +1539,10 @@ export function UnifiedModelList({
                       </span>
                     </button>
                   )}
-                  {/* 能力模型组的消歧说明:这组不参与对话模型选择、行内没有显示开关 ——
-                    语义与上面的对话模型组不同,必须就地讲清,不能指望用户猜。 */}
-                  {wholeGroupCapability && !collapsed && (
+                  {/* 能力模型组:不进对话选择器;图像/视频开关控制对应功能清单。 */}
+                  {visibilityControls && wholeGroupCapability && !collapsed && (
                     <span
-                      className={cn('pb-1 text-11 leading-snug', showGroupHeaders && 'pl-[24px]')}
+                      className={cn('pb-1 text-11 leading-snug', showGroupHeaders && 'pl-6')}
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       {t('settings.providers.models.capabilityGroupHint')}
@@ -1165,7 +1551,8 @@ export function UnifiedModelList({
                   {!collapsed && g.rows.map((row) => renderModelRow(row))}
                 </div>
               );
-            })
+            })}
+            </>
           )}
 
           {/* 未启用型号保持展开，旧折叠偏好不再隐藏这些行。 */}
@@ -1195,13 +1582,14 @@ export function UnifiedModelList({
               下架模型的陈旧条目 —— 逐行启用清不掉它们;configuration-and-overrides.md §4)。
               渲染条件独立于当前渲染行:只剩陈旧条目(disabledRows 为空)或搜索过滤后
               无匹配行时,恢复入口都不能消失(PR #744 review 第二十六轮)。 */}
-          {(disabledRows.length > 0 || (provider.disableOverrideCount ?? 0) > 0) &&
+          {(disabledRows.length > 0 || disabledGroupOverrideCount > 0) &&
             (() => {
               const collapsed = !query.trim() && isCollapsed(DISABLED_GROUP_KEY);
               return (
                 <div className="flex flex-col">
                   <div className="flex items-center gap-2 pb-0.5">
                     <button
+                      data-settings-search-action="Expand or collapse disabled models"
                       type="button"
                       onClick={() => toggleCollapsed(DISABLED_GROUP_KEY)}
                       aria-expanded={!collapsed}
@@ -1230,19 +1618,22 @@ export function UnifiedModelList({
                           让「还有 N 条停用配置」可感知。 */}
                         {disabledRows.length > 0
                           ? disabledRows.length
-                          : (provider.disableOverrideCount ?? 0)}
+                          : disabledGroupOverrideCount}
                       </span>
                     </button>
                     {!hasLockedDisabledRow && (
-                      <button
+                      <Button
+                        data-setting-id={providersSettings.providers.id}
+                        variant="secondary"
+                        size="xxs"
+                        compact
+                        tone="quiet"
                         type="button"
                         disabled={!selectionAvailable}
                         onClick={resetDisableOverrides}
-                        className="rounded-lg px-1.5 py-0.5 text-11 font-medium transition-colors hover:bg-[var(--surface-hover)]"
-                        style={{ color: 'var(--text-tertiary)' }}
                       >
                         {t('settings.providers.models.enableAllModels')}
-                      </button>
+                      </Button>
                     )}
                   </div>
                   {!collapsed &&
@@ -1258,57 +1649,58 @@ export function UnifiedModelList({
                           tabIndex={focusedRow?.id === row.id ? -1 : undefined}
                           data-deep-link-target={focusedRow?.id === row.id ? 'true' : undefined}
                           className={cn(
-                            'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-[7px]',
+                            'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5',
                             focusedRow?.id === row.id &&
                               'bg-[var(--surface-hover)] ring-2 ring-[var(--focus-ring)]',
                           )}
                         >
-                          <span
-                            className="min-w-0 truncate text-14 font-medium"
-                            style={{ color: 'var(--text-disabled)' }}
-                          >
-                            {localizedModelName(rep.name, t)}
-                          </span>
+                          {renderModelName(row, 'var(--text-disabled)')}
                           {/* 来源分组注记:启用后会回到哪个组,别让用户猜。 */}
                           <span
                             className="shrink-0 text-12"
                             style={{ color: 'var(--text-tertiary)' }}
                           >
-                            {modelBrand(rep) ? localizedBrandName(modelBrand(rep)!, t) : t(CATEGORY_LABEL_KEY[rowCategory(row)])}
+                            {modelBrand(rep)
+                              ? localizedBrandName(modelBrand(rep)!, t)
+                              : t(CATEGORY_LABEL_KEY[rowCategory(row)])}
                           </span>
                           <span className="min-w-0 flex-1" />
                           {paymentRequired && (
-                            <span
-                              data-payment-required-badge
-                              className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
-                            >
-                              <Lock size={11} />
-                              {t('settings.providers.models.paymentRequired')}
-                            </span>
+                            <Badge data-payment-required-badge icon={<Lock size={11} />}>
+                              {t(
+                                isRowUpstreamApplicationRequired(row)
+                                  ? 'settings.providers.models.upstreamApplicationRequired'
+                                  : 'settings.providers.models.paymentRequired',
+                              )}
+                            </Badge>
                           )}
                           {!paymentRequired && (
-                            <button
+                            <Button
+                              data-setting-id={providersSettings.providers.id}
+                              variant="secondary"
+                              size="xs"
+                              compact
                               type="button"
                               disabled={!selectionAvailable}
                               onClick={() => setRowDisabled(row, false)}
-                              className="ml-auto flex h-6 shrink-0 items-center rounded-full border px-2.5 text-12 font-medium transition-colors hover:bg-[var(--surface-hover)]"
-                              style={{
-                                borderColor: 'var(--settings-btn-secondary-border)',
-                                color: 'var(--settings-btn-secondary-text)',
-                              }}
+                              className="ml-auto shrink-0"
                             >
                               {t('settings.providers.models.enableModel')}
-                            </button>
+                            </Button>
                           )}
-                          {provider.id === MANAGED_OLLAMA_PROVIDER_ID && (
-                            <button
+                          {localModels && (
+                            <Button
+                              data-settings-search-action="Delete the installed local model"
+                              variant="secondary"
+                              size="xs"
+                              tone="danger"
+                              compact
                               type="button"
                               onClick={() => void deleteInstalledModel(row)}
-                              className="flex h-6 shrink-0 items-center rounded-full px-2.5 text-12 font-medium transition-colors hover:bg-[var(--surface-hover)]"
-                              style={{ color: 'var(--error-fg)' }}
+                              className="shrink-0"
                             >
                               {t('settings.providers.local.deleteModel')}
-                            </button>
+                            </Button>
                           )}
                         </div>
                       );
@@ -1321,19 +1713,21 @@ export function UnifiedModelList({
       <ModelAdvancedDrawer
         provider={provider}
         row={currentAdvancedRow}
+        selectedMemberId={advancedRow?.id}
+        onSelectMember={setAdvancedRow}
         open={advancedOpen && currentAdvancedRow !== null}
         onOpenChange={(next) => {
           setAdvancedOpen(next);
         }}
         pricePresentationOf={pricePresentationOf}
         disabled={currentAdvancedRow ? rowDisabledEffective(currentAdvancedRow) : false}
+        canEnable={currentAdvancedRow ? canReenableRow(currentAdvancedRow) : true}
         paymentRequired={currentAdvancedRow ? isRowPaymentRequired(currentAdvancedRow) : false}
-        onDisable={(row) => {
+        onDisable={async (row) => {
           // 抽屉里的停用/启用与列表行同一条写入路径(乐观覆盖 + IPC),不另开一套。
-          setRowDisabled(row, !rowDisabledEffective(row));
-          setAdvancedOpen(false);
+          if (await setRowDisabled(row, !rowDisabledEffective(row))) setAdvancedOpen(false);
         }}
-        {...(provider.id === MANAGED_OLLAMA_PROVIDER_ID
+        {...(localModels
           ? {
               onDeleteLocal: (row: UnionModelRow) => {
                 setAdvancedOpen(false);

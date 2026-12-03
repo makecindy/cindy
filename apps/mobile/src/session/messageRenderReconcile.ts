@@ -1,3 +1,4 @@
+import { botStartedTasksEqual } from '@/session/companionStartedTasks';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type {
   MobileMessageRenderItem,
@@ -5,8 +6,16 @@ import type {
 } from '@/session/messageRenderModel';
 import type { RemoteMessage } from '@/session/types';
 import { deepValueEqual } from '@/utils/valueEquality';
+import type { DeferredHistoryWork } from '@cindy/maker-shared/message-window';
 
 type ReconciledRenderItem = MobileMessageRenderItem | MobileWorkChildItem;
+
+function sameDeferred(a?: DeferredHistoryWork, b?: DeferredHistoryWork): boolean {
+  if (!a || !b) return a === b;
+  return a.owner === b.owner && a.key === b.key && a.revision === b.revision
+    && a.expanded === b.expanded && a.loading === b.loading && a.failed === b.failed
+    && a.previewComplete === b.previewComplete && a.awaitingDetails === b.awaitingDetails;
+}
 
 /**
  * Reuse semantically unchanged message-row view models between render-model rebuilds.
@@ -131,6 +140,7 @@ function reconcileRenderItem(
         && prior.durationMs === next.durationMs
         && prior.isStreaming === next.isStreaming
         && prior.startedAtMs === next.startedAtMs
+        && sameDeferred(prior.deferred, next.deferred)
       ) {
         return prior;
       }
@@ -146,6 +156,7 @@ function reconcileRenderItem(
         && prior.summary === next.summary
         && prior.status === next.status
         && prior.durationMs === next.durationMs
+        && sameDeferred(prior.deferred, next.deferred)
       ) {
         return prior;
       }
@@ -157,6 +168,10 @@ function reconcileRenderItem(
         && prior.forkedAtMessageId === next.forkedAtMessageId
         ? prior
         : next;
+    }
+    case 'bot_started_tasks': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
+      return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
     }
     default:
       // 防御未来新增 render item 类型:即使类型联合扩展后遗漏分支,也不能把
@@ -213,6 +228,7 @@ function normalizedMessageEqual(
     && previous.toolSettled === next.toolSettled
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
+    && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)
     && remoteMessageEqual(previous.source, next.source);
 }
 

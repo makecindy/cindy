@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
+import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
+import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
+
+const state = vi.hoisted(() => ({
+  account: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(),
+  subscribe: vi.fn(), unsubscribe: vi.fn(), setSessions: vi.fn(), removeDevice: vi.fn(),
+  disconnected: vi.fn(), bind: vi.fn(), reset: vi.fn(),
+  rawSessions: vi.fn(), status: undefined as undefined | ((state: { status: string }) => void),
+  peerReset: undefined as undefined | ((event: { deviceId: string; offline?: boolean }) => void),
+  peerReopened: undefined as undefined | ((event: { deviceId: string }) => void),
+}));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, dataOwnerId: 'guest', dataOwnerRecoveryEpoch: 0 }) }));
+vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: vi.fn() } }));
+vi.mock('@/lib/sessionService', () => ({ get: vi.fn() }));
+vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: {
+  getAllDeviceIds: () => [], getDeviceSessions: state.rawSessions, setDeviceSessions: state.setSessions,
+  removeDevice: state.removeDevice, markDeviceDisconnected: state.disconnected,
+} }));
+vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ bindSharedTaskPushOwner: state.bind, resetRemoteDataOwnerPushFence: state.reset }));
+
+const task = { sharedTaskId: 'share', sessionId: 'task', ownerAccountId: 'host', hostDeviceId: 'desktop', title: 'Shared task', revision: 1 };
+const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
+let root: Root;
+function Probe() { useSharedTaskTasks(); return null; }
+async function render() { await act(async () => root.render(createElement(Probe))); }
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.useFakeTimers(); vi.resetAllMocks(); setDataOwnerGeneration('guest');
+  clearRemoteSessionActivity();
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
+  state.openLink.mockResolvedValue(undefined); state.closeLink.mockResolvedValue(undefined);
+  state.subscribe.mockResolvedValue(undefined); state.unsubscribe.mockResolvedValue(undefined);
+  state.rawSessions.mockReturnValue([]);
+  Object.assign(window, { electronAPI: { sharedTask: { account: state.account }, deviceLink: {
+    openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke,
+    subscribe: state.subscribe, unsubscribe: state.unsubscribe,
+    onStatusChanged: (listener: typeof state.status) => { state.status = listener; return () => { state.status = undefined; }; },
+    onPeerLinkReset: (listener: typeof state.peerReset) => { state.peerReset = listener; return () => { state.peerReset = undefined; }; },
+    onPeerLinkReopened: (listener: typeof state.peerReopened) => { state.peerReopened = listener; return () => { state.peerReopened = undefined; }; },
+  } } });
+  root = createRoot(document.createElement('div'));
+});
+afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
+
+it.each(['cindy-make', 'cindy-make-merge'])('leaves a restored %s membership before publishing its session', async source => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source });
+  await render();
+  expect(state.account).toHaveBeenCalledWith({ action: 'leave', sharedTaskId: task.sharedTaskId });
+  expect(state.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.removeDevice).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.reset).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).not.toHaveBeenCalled();
+});
+
+it('keeps ordinary shared task restoration unchanged', async () => {
+  const session = { id: task.sessionId, source: 'desktop' };
+  state.invoke.mockResolvedValue(session);
+  await render();
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(peer, task.title, [session]);
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
+  expect(state.closeLink).not.toHaveBeenCalled();
+});
+
+// Unit regression for #11120: prior tests never replayed an indistinguishable
+// legacy completion after a real hook connection-reset callback. Exercise the
+// activity store, not a mocked cleanup call; unrelated peers and tokened turns survive.
+it.each(['offline', 'reset', 'reopened'])('forgets only legacy read completions on peer %s', async event => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  await render();
+  const other = sharedTaskHostPeer('other-share', 'other-host');
+  const legacy = { sessionId: task.sessionId, phase: 'completed', compactDetail: '', attention: true };
+  const tokened = { ...legacy, sessionId: 'tokened', completionToken: 'turn-1' };
+  const running = { ...legacy, sessionId: 'running', phase: 'running', attention: false };
+  for (const [device, activity] of [[peer, legacy], [other, legacy], [peer, tokened], [peer, running]] as const) {
+    applyRemoteSessionActivity(device, activity);
+    acknowledgeSharedTaskCompletion(activity.sessionId, device);
+  }
+  applyRemoteSessionActivity(peer, legacy);
+  expect(getRemoteSessionActivity(task.sessionId, peer)).toBeUndefined();
+  await act(async () => {
+    if (event === 'reopened') state.peerReopened?.({ deviceId: peer });
+    else state.peerReset?.({ deviceId: peer, offline: event === 'offline' });
+  });
+  applyRemoteSessionActivity(peer, legacy);
+  applyRemoteSessionActivity(other, legacy);
+  applyRemoteSessionActivity(peer, tokened);
+  expect(getRemoteSessionActivity(task.sessionId, peer)?.attention).toBe(true);
+  expect(getRemoteSessionActivity(task.sessionId, other)).toBeUndefined();
+  expect(getRemoteSessionActivity('tokened', peer)).toBeUndefined();
+  expect(getRemoteSessionActivity('running', peer)?.phase).toBe('running');
+  acknowledgeSharedTaskCompletion(task.sessionId, peer);
+  applyRemoteSessionActivity(peer, legacy);
+  expect(getRemoteSessionActivity(task.sessionId, peer)).toBeUndefined();
+});
+
+it('leaves a known hidden membership without waiting for its offline host', async () => {
+  state.rawSessions.mockReturnValue([{ id: task.sessionId, source: 'cindy-make' }]);
+  state.invoke.mockRejectedValue(new Error('offline'));
+  await render();
+  expect(state.account).toHaveBeenCalledWith({ action: 'leave', sharedTaskId: task.sharedTaskId });
+  expect(state.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.openLink).not.toHaveBeenCalled();
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it('does not revoke a membership using mismatched task metadata', async () => {
+  state.invoke.mockResolvedValue({ id: 'another-task', source: 'cindy-make' });
+  await render();
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
+  expect(state.setSessions).not.toHaveBeenCalled();
+  expect(state.disconnected).toHaveBeenCalledWith(peer);
+});
+
+it('keeps another shared task on the same host connected while leaving Make', async () => {
+  const ordinary = { ...task, sharedTaskId: 'ordinary-share', sessionId: 'ordinary-task' };
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, ordinary] : {});
+  state.invoke.mockImplementation(async (_peer, _channel, [sessionId]) => ({ id: sessionId, source: sessionId === task.sessionId ? 'cindy-make' : 'desktop' }));
+  await render();
+  expect(state.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.removeDevice).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).toHaveBeenCalledExactlyOnceWith(sharedTaskHostPeer(ordinary.sharedTaskId, ordinary.hostDeviceId), ordinary.title, [{ id: ordinary.sessionId, source: 'desktop' }]);
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'leave')).toEqual([[{ action: 'leave', sharedTaskId: task.sharedTaskId }]]);
+});
+
+it('retries a failed disabled membership leave on the next authority poll', async () => {
+  const account = state.account.getMockImplementation()!;
+  let failed = false;
+  state.account.mockImplementation(async command => {
+    if (command.action === 'leave' && !failed) { failed = true; throw new Error('offline'); }
+    return account(command);
+  });
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'cindy-make' });
+  await render();
+  expect(state.closeLink).not.toHaveBeenCalled();
+  expect(state.setSessions).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'leave')).toHaveLength(2);
+  expect(state.closeLink).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(state.setSessions).not.toHaveBeenCalled();
+});
+
+it('does not revoke a membership using an old account metadata response', async () => {
+  let finish!: (session: unknown) => void;
+  state.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await render();
+  await act(async () => { setDataOwnerGeneration('other'); finish({ id: task.sessionId, source: 'cindy-make' }); });
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'leave' }));
+  expect(state.closeLink).not.toHaveBeenCalled();
+  expect(state.setSessions).not.toHaveBeenCalled();
+});
+
+it('does not clean up a new account after a late disabled membership leave response', async () => {
+  const account = state.account.getMockImplementation()!;
+  let finish!: (value: unknown) => void;
+  state.account.mockImplementation(command => command.action === 'leave' ? new Promise(resolve => { finish = resolve; }) : account(command));
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'cindy-make' });
+  await render();
+  await act(async () => { setDataOwnerGeneration('other'); finish({}); });
+  expect(state.closeLink).not.toHaveBeenCalled();
+  expect(state.removeDevice).not.toHaveBeenCalled();
+  expect(state.setSessions).not.toHaveBeenCalled();
+});
+
+it('rereads the guest directory on join, reconnect and return instead of a fixed 5 s poll', async () => {
+  state.invoke.mockResolvedValue({ id: task.sessionId, source: 'desktop' });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(29_999));
+  expect(lists()).toBe(1);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(lists()).toBe(2);
+  await act(async () => { state.status?.({ status: 'online' }); });
+  expect(lists()).toBe(3);
+  // Event-driven reads ask Main to skip its short list reuse; timed reads do not.
+  expect(state.account.mock.calls.filter(([command]) => command.action === 'list').map(([command]) => command.fresh))
+    .toEqual([undefined, true, true]);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  await act(async () => vi.advanceTimersByTimeAsync(10 * 60_000));
+  expect(lists()).toBe(3);
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(lists()).toBe(4);
+});
+
+// Regression for B5: a joined shared-task peer returning DEVICE_LINK_REMOTE_DISABLED
+// cools down across 30s polls without affecting healthy peers, and recovers
+// immediately on explicit membership refresh or host presence re-enable.
+it('cools down REMOTE_DISABLED joined peers across 30s polls and recovers on presence re-enable', async () => {
+  let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: typeof presenceListener) => {
+      presenceListener = listener;
+      return () => { presenceListener = undefined; };
+    },
+  });
+  const healthy = { ...task, sharedTaskId: 'healthy-share', sessionId: 'healthy-task', hostDeviceId: 'healthy-host', title: 'Healthy shared task' };
+  const healthyPeer = sharedTaskHostPeer(healthy.sharedTaskId, healthy.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, healthy] : {});
+  let disabled = true;
+  state.invoke.mockImplementation(async (targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (targetPeer === peer && disabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  await render();
+  const disabledCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  const healthyCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === healthyPeer).length;
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBe(1);
+  expect(state.disconnected).toHaveBeenCalledWith(peer);
+  expect(state.setSessions).toHaveBeenCalledWith(healthyPeer, healthy.title, [{ id: healthy.sessionId, source: 'desktop' }]);
+
+  // 30s timed polls skip the cooled-down peer while continuing to poll the healthy peer.
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBeGreaterThan(1);
+
+  // Presence reporting remoteControlEnabled=true on the host device clears cooldown and recovers immediately.
+  disabled = false;
+  await act(async () => {
+    presenceListener?.({ deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true });
+    await Promise.resolve();
+  });
+  expect(disabledCalls()).toBe(2);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+// Regression for Greptile PR #14077 review issues #1 & #2 + A4 5.1 sessionSource fast-path:
+// 1. Recovering host A must NOT bypass cooldown for an unrelated still-disabled host B.
+// 2. Peer recovery broadcasts to all mounted subscribers (even if another consumer cleared first).
+// 3. Server-provided sessionSource='cindy-make' leaves without opening a link or invoking RPC.
+it('isolates per-host recovery without bypassing other disabled hosts and uses sessionSource fast-path', async () => {
+  let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: typeof presenceListener) => {
+      presenceListener = listener;
+      return () => { presenceListener = undefined; };
+    },
+  });
+  const taskB = { ...task, sharedTaskId: 'share-b', sessionId: 'task-b', hostDeviceId: 'desktop-b', title: 'Host B share' };
+  const hiddenByServer = { ...task, sharedTaskId: 'share-hidden', sessionId: 'task-hidden', hostDeviceId: 'desktop-c', title: 'Hidden', sessionSource: 'cindy-make' };
+  const peerB = sharedTaskHostPeer(taskB.sharedTaskId, taskB.hostDeviceId);
+  const peerHidden = sharedTaskHostPeer(hiddenByServer.sharedTaskId, hiddenByServer.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, taskB, hiddenByServer] : {});
+  let hostADisabled = true;
+  state.invoke.mockImplementation(async (targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (targetPeer === peer && hostADisabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled');
+    }
+    if (targetPeer === peerB) {
+      throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  await render();
+  const callsFor = (target: string) => state.invoke.mock.calls.filter(([p]) => p === target).length;
+  expect(callsFor(peer)).toBe(1);
+  expect(callsFor(peerB)).toBe(1);
+  // Server-tagged cindy-make share leaves immediately without openLink/invoke.
+  expect(state.account).toHaveBeenCalledWith({ action: 'leave', sharedTaskId: hiddenByServer.sharedTaskId });
+  expect(state.openLink).not.toHaveBeenCalledWith(peerHidden);
+  expect(callsFor(peerHidden)).toBe(0);
+
+  // Host A recovers via presence; Host B MUST stay cooled down (no collateral probe).
+  hostADisabled = false;
+  await act(async () => {
+    presenceListener?.({ deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true });
+    await Promise.resolve();
+  });
+  expect(callsFor(peer)).toBe(2);
+  expect(callsFor(peerB)).toBe(1);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+
+  // Greptile #1: even if another consumer (e.g. SharedTasksSection) clears the shared cooldown
+  // entry first, useSharedTaskTasks still receives the peer-recovery broadcast and refreshes Host B.
+  state.invoke.mockImplementation(async (_targetPeer: string, _channel: string, [sessionId]: [string]) => ({
+    id: sessionId,
+    source: 'desktop',
+  }));
+  await act(async () => {
+    expect(clearSharedTaskHostRemoteDisabled(taskB.hostDeviceId)).toBe(true);
+    await Promise.resolve();
+  });
+  expect(callsFor(peerB)).toBe(2);
+  expect(state.setSessions).toHaveBeenCalledWith(peerB, taskB.title, [{ id: taskB.sessionId, source: 'desktop' }]);
+});

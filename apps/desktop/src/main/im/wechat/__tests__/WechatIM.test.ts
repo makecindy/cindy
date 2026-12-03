@@ -1,11 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { IMHost } from '@cindy/im';
-import { encryptWechatContextToken } from '../contextCrypto';
 import type { ImSessionRow } from '../../../im/shared/sessionRepo';
 import {
   WechatIlinkError,
@@ -14,7 +13,15 @@ import {
 } from '@cindy/wechat-ilink';
 
 import type { DbClient } from '../../../localDb/client/DbClient';
-import { __testing, sessionIdFor, WechatIM, type WechatIMDeps } from '../WechatIM';
+import { PluginEngineUnsupportedError } from '../../../maker-host/engineKind';
+import {
+  beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction,
+} from '../../../maker-ipc/interactionRouter';
+import type { SharedPermission } from '../../../maker-ipc/sharedPermission';
+import { setMainLocale } from '../../../i18n.desktop';
+import { encryptWechatContextToken } from '../contextCrypto';
+import { deps, host, fakeDb, blockingLiveTransport } from './wechatFixtures';
+import { __testing, sessionIdFor, WechatIM } from '../WechatIM';
 
 const mediaMocks = vi.hoisted(() => ({
   removeReleasedWechatFiles: vi.fn(async () => undefined),
@@ -31,7 +38,280 @@ vi.mock('../mediaStaging', async (importOriginal) => {
   };
 });
 
+// 断言用的是中文控制文案：固定主进程语言，避免跟随测试机系统语言。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
+
 describe('WechatIM host boundary', () => {
+  // #9486: discovery must use the credential-verified owner and current inbox
+  // context, not the most recent peer or a source=wechat session. Unit tier,
+  // exercising the real host lifecycle/store with only DB and network fakes.
+  it.each([true, false])('discovers the owner only with known reply context: %s', async (known) => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    transport.sendMessage = vi.fn(async () => { throw new Error('Unexpected send during discovery'); });
+    const query = vi.mocked(db.queryOne);
+    const originalQuery = query.getMockImplementation()!;
+    const context = encryptWechatContextToken('private-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+    query.mockImplementation((async (sql: string, params: unknown[]) => {
+      if (!sql.includes('context_nonce AS contextNonce')) return originalQuery(sql, params);
+      expect(params).toEqual(['epoch', 'owner']);
+      return known ? { taskId: 'owner-message', sessionId: 'companion-canonical',
+        contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag } : undefined;
+    }) as DbClient['queryOne']);
+    expect(await im.getOwnerDeliveryTarget()).toBeNull();
+    await im.init();
+    try {
+      const target = await im.getOwnerDeliveryTarget();
+      if (known) {
+        expect(target).toMatchObject({ receiver: 'owner', bindingEpoch: 'epoch' });
+        expect(target!.isCurrent()).toBe(true);
+        expect(Object.keys(target!).sort()).toEqual(['bindingEpoch', 'isCurrent', 'receiver']);
+        await im.dispose();
+        expect(target!.isCurrent()).toBe(false);
+        expect(await im.getOwnerDeliveryTarget()).toBeNull();
+      } else {
+        expect(target).toBeNull();
+      }
+      expect(transport.sendMessage).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
+  it('discards owner discovery when the connection ends during the inbox read', async () => {
+    const { im, db } = restoredConnection(() => 0);
+    await im.init();
+    let complete!: (value: unknown) => void;
+    const query = vi.mocked(db.queryOne);
+    const originalQuery = query.getMockImplementation()!;
+    query.mockImplementation(((sql: string, params: unknown[]) => sql.includes('context_nonce AS contextNonce')
+      ? new Promise<unknown>(resolve => { complete = resolve; }) : originalQuery(sql, params)) as DbClient['queryOne']);
+    try {
+      const pending = im.getOwnerDeliveryTarget();
+      await im.dispose();
+      const context = encryptWechatContextToken('private-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+      complete({ taskId: 'owner-message', sessionId: 'companion-canonical',
+        contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag });
+      expect(await pending).toBeNull();
+    } finally { await im.dispose(); }
+  });
+
+  // #12845, unit: a single empty poll misses listeners retained across idle waits.
+  it('releases completed idle waits while the connection keeps polling', async () => {
+    vi.useFakeTimers();
+    const { im, transport, db } = restoredConnection(() => 0);
+    const poll = vi.mocked(transport.poll);
+    poll.mockResolvedValue({ cursor: '', messages: [] });
+    vi.mocked(db.tx).mockImplementation((async (name: string) =>
+      name === 'wechatCommitPollBatch' ? {
+        committed: true, insertedTaskIds: [], duplicateTaskIds: [], rejectedTaskIds: [],
+      } : null) as DbClient['tx']);
+    try {
+      await im.init();
+      await vi.advanceTimersByTimeAsync(0);
+      const signal = poll.mock.calls[0]![1];
+      const listeners = () => getEventListeners(signal, 'abort').length;
+      const initialListeners = listeners();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(poll).toHaveBeenCalledTimes(5);
+      expect(vi.mocked(db.tx).mock.calls.filter(([name]) => name === 'wechatLeaseNextTask')).toHaveLength(3);
+      expect(listeners()).toBe(initialListeners);
+      await im.dispose();
+      expect(signal.aborted).toBe(true);
+      expect(listeners()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(poll).toHaveBeenCalledTimes(5);
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears reconnecting after an empty successful poll', async () => {
+    vi.useFakeTimers();
+    const { im, transport, db } = restoredConnection(() => 0);
+    const poll = vi.spyOn(transport, 'poll');
+    poll.mockRejectedValueOnce(new WechatIlinkError('NETWORK_ERROR', 'offline', true));
+    poll.mockResolvedValueOnce({ cursor: 'recovered', messages: [] });
+    vi.mocked(db.tx).mockImplementation((async (name: string) =>
+      name === 'wechatCommitPollBatch' ? {
+        committed: true, insertedTaskIds: [], duplicateTaskIds: [], rejectedTaskIds: [],
+      } : null) as DbClient['tx']);
+    try {
+      await im.init();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(poll).toHaveBeenCalledTimes(3);
+      expect(im.getState().phase).toBe('connected');
+      expect(im.getState().errorCode).toBeUndefined();
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  // #12592, unit: exercise the pump through init, with a bounded queue and a simulated transport.
+  it('settles a plugin engine refusal and continues pumping the inbox', async () => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    const pending = ['unsupported', 'next'];
+    const lease = vi.fn(() => {
+      const id = pending.shift();
+      return id ? {
+        id, bindingEpoch: 'epoch', peerId: id, sessionId: id, conversationEpoch: 1,
+        payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', id),
+        attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60_000,
+      } : null;
+    });
+    vi.mocked(db.tx).mockImplementation((async (name: string) =>
+      name === 'wechatLeaseNextTask' ? lease() : null) as DbClient['tx']);
+    transport.getTypingTicket = vi.fn(async () => 'ticket');
+    transport.setTyping = vi.fn();
+    const dispatchAgentTurn = vi.fn()
+      .mockRejectedValueOnce(new PluginEngineUnsupportedError('IM channels'))
+      .mockResolvedValueOnce({ kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(lease.mock.results.some(result => result.value === null)).toBe(true));
+      expect(dispatchAgentTurn.mock.calls.map(([input]) => input.userMessageId)).toEqual(['unsupported', 'next']);
+      expect(vi.mocked(transport.setTyping).mock.calls.map(([peer, , typing]) => [peer, typing]))
+        .toEqual([['unsupported', true], ['unsupported', false], ['next', true], ['next', false]]);
+      expect(im.getActivePeerIdForSession('unsupported')).toBeNull();
+      expect(db.tx).toHaveBeenCalledWith('wechatCommitPreDispatchFailure', expect.objectContaining({
+        bindingEpoch: 'epoch', taskId: 'unsupported', errorCode: 'PLUGIN_ENGINE_UNSUPPORTED',
+        outbox: [expect.objectContaining({ kind: 'error', text: expect.any(String) })],
+      }));
+      expect(db.tx).not.toHaveBeenCalledWith('wechatReleaseDispatch', expect.anything());
+    } finally { await im.dispose(); }
+  });
+
+  // Exercise the durable inbox through the public host lifecycle. Only the
+  // credential-verified owner can request native permissions on a resolved companion route.
+  it.each([
+    { companion: true, peer: 'owner' },
+    { companion: true, peer: 'guest' },
+    { companion: true, peer: '' },
+    { companion: false, peer: 'owner' },
+  ])('preserves the permission boundary: %j', async ({ companion, peer }) => {
+    const { im, db } = restoredConnection(() => 0);
+    let leased = false;
+    vi.mocked(db.tx).mockImplementation((async (name: string) => {
+      if (name !== 'wechatLeaseNextTask' || leased) return null;
+      leased = true;
+      return {
+        id: 'permission-task', bindingEpoch: 'epoch', peerId: peer,
+        sessionId: 'permission-session', conversationEpoch: 1,
+        payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'permission-task'),
+        attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60_000,
+      };
+    }) as DbClient['tx']);
+    const dispatchAgentTurn = vi.fn(async (_input: {
+      turnPermissionPolicy?: { confirmationSurface: string }; requesterIsOwner?: boolean;
+      inheritCompanionOwnerPermissions?: boolean;
+      groupHistoryAccess?: { access: string; lane: { chatId: string; threadId: string } };
+    }) => {
+      void _input;
+      return { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+    });
+    im.attachTurnRuntime({ runner: {
+      companionBotIdFor: () => companion ? 'cindy' : undefined,
+      dispatchAgentTurn,
+    } } as never);
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
+      const input = dispatchAgentTurn.mock.calls[0]![0];
+      expect(input.inheritCompanionOwnerPermissions).toBe(true);
+      expect(input.requesterIsOwner).toBe(companion ? peer === 'owner' : undefined);
+      expect(input.turnPermissionPolicy?.confirmationSurface).toBe('channel');
+      expect(input.groupHistoryAccess).toMatchObject({ access: 'lane', lane: { chatId: peer, threadId: '' } });
+    } finally { await im.dispose(); }
+  });
+
+  // A paused / unavailable companion is rejected by the runner with a composed notice. WeChat
+  // used to discard it and send the generic "try again" text, hiding that the buddy is paused.
+  it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {
+    const { im, db } = restoredConnection(() => 0);
+    let leased = false;
+    vi.mocked(db.tx).mockImplementation((async (name: string) => {
+      if (name !== 'wechatLeaseNextTask' || leased) return null;
+      leased = true;
+      return {
+        id: 'paused-task', bindingEpoch: 'epoch', peerId: 'owner',
+        sessionId: 'companion-canonical', conversationEpoch: 1,
+        payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'paused-task'),
+        attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60_000,
+      };
+    }) as DbClient['tx']);
+    im.attachTurnRuntime({ runner: {
+      companionBotIdFor: () => 'cindy',
+      dispatchAgentTurn: vi.fn(async () => ({
+        kind: 'rejected', reason: 'companion_unavailable', notice: 'buddy paused notice',
+      })),
+    } } as never);
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(vi.mocked(db.tx).mock.calls.some(([name]) =>
+        name === 'wechatCommitPreDispatchFailure')).toBe(true));
+      const [, args] = vi.mocked(db.tx).mock.calls.find(([name]) => name === 'wechatCommitPreDispatchFailure')!;
+      expect(args).toMatchObject({ taskId: 'paused-task', errorCode: 'COMPANION_UNAVAILABLE',
+        outbox: [expect.objectContaining({ text: 'buddy paused notice' })] });
+    } finally { await im.dispose(); }
+  });
+
+  it.each([
+    { text: '解释这张图', delivered: true },
+    { text: '', delivered: true },
+    { text: '解释这张图', delivered: false },
+  ])('keeps quoted media records separate from delivery facts: %j', ({ text, delivered }) => {
+    const replyContext = __testing.formatWechatQuote({
+      messageId: 'reply-1', senderId: 'peer-1', contextToken: 'context', text, media: [],
+      quote: { text: '原图', media: [{ kind: 'image' }] },
+    });
+    const turn = __testing.prepareWechatTaskTurn(__testing.parseTaskPayload(JSON.stringify({
+      text, replyContext,
+      attachments: delivered ? [{
+        kind: 'image', storage: 'cindy-media', absPath: 'quoted-image.png',
+        originalName: 'quoted-image.png', mimeType: 'image/png',
+      }] : [],
+      unsupportedMedia: delivered ? [] : ['image:download-failed'],
+    })));
+    expect(turn.text).toBe(text);
+    expect(turn.agentText).toContain('原消息记录含 1 个附件');
+    expect(turn.agentText).not.toContain('见本轮消息说明');
+    expect(turn.contextSnapshot?.replyMessageCount).toBe(1);
+    if (text && delivered) {
+      expect(turn.agentText).not.toContain('[消息说明]');
+    } else if (delivered) {
+      expect(turn.agentText).toContain('本轮实际提供了 1 个附件');
+    } else {
+      expect(turn.agentText).toContain('image:download-failed');
+      expect(turn.agentText).not.toContain('本轮实际提供了');
+    }
+  });
+
+  it('keeps quote and unavailable-media facts out of the original user text', () => {
+    const payload = __testing.parseTaskPayload(JSON.stringify({
+      text: '', replyContext: '这张图是什么意思？', attachments: [],
+      unsupportedMedia: ['image:download-failed'],
+    }));
+    const turn = __testing.prepareWechatTaskTurn(payload);
+    expect(turn.text).toBe('');
+    expect(turn.agentText).toContain('这张图是什么意思？');
+    expect(turn.agentText).toContain('image:download-failed');
+    expect(turn.agentText).not.toMatch(/请检查|本轮仅处理文字|实际提供了/);
+    expect(turn.contextSnapshot?.replyMessageCount).toBe(1);
+  });
+
+  it('reads an old queued payload without changing its text or requiring migration', () => {
+    const payload = __testing.parseTaskPayload(JSON.stringify({
+      text: '[引用：旧消息] 原话', attachments: [], unsupportedMedia: [],
+    }));
+    expect(__testing.prepareWechatTaskTurn(payload)).toEqual({
+      text: '[引用：旧消息] 原话', agentText: '[引用：旧消息] 原话',
+    });
+  });
   beforeEach(() => {
     mediaMocks.removeReleasedWechatFiles.mockClear();
     mediaMocks.stage.mockReset();
@@ -58,6 +338,21 @@ describe('WechatIM host boundary', () => {
     expect(createTransport).not.toHaveBeenCalled();
   });
 
+  it('an old cloud cancellation never aborts a newer native authorization', async () => {
+    const signals: AbortSignal[] = [];
+    const transport = { beginAuthorization: vi.fn(async (signal: AbortSignal) => {
+      signals.push(signal); return {id:'challenge',qrCodeUrl:'https://example.invalid/qr',createdAt:1};
+    }), waitAuthorization: vi.fn((_challenge: unknown, signal: AbortSignal) => new Promise((_resolve,reject) => {
+      signal.addEventListener('abort',()=>reject(new WechatIlinkError('ABORTED','cancelled',false)),{once:true});
+    })) } as unknown as WechatTransport;
+    const im = new WechatIM(deps({createTransport:()=>transport}));
+    const old = new AbortController(); await im.authorize(old.signal);
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    await im.authorize(); await vi.waitFor(()=>expect(signals).toHaveLength(2));
+    expect(signals[0]!.aborted).toBe(true); old.abort(); expect(signals[1]!.aborted).toBe(false);
+    im.cancelAuthorization(); expect(signals[1]!.aborted).toBe(true);
+  });
+
   it('never emulates rich cards for the chunked-text WeChat channel', async () => {
     const im = new WechatIM(deps());
 
@@ -67,8 +362,9 @@ describe('WechatIM host boundary', () => {
     await expect(im.startStreamingText('peer')).rejects.toThrow('WECHAT_RICH_OUTPUT_UNSUPPORTED');
   });
 
-  it('uses the shared empty-output copy after filtering the final text', () => {
-    expect(__testing.normalizeFinalOutputText('')).toBe('✅ (本轮无文本输出)');
+  it('preserves empty output after filtering the final text', () => {
+    expect(__testing.normalizeFinalOutputText('')).toBe('');
+    expect(__testing.normalizeFinalOutputText(' \n ')).toBe('');
     expect(__testing.normalizeFinalOutputText('hello')).toBe('hello');
   });
 
@@ -121,13 +417,13 @@ describe('WechatIM host boundary', () => {
   });
 
   it('distinguishes agent-unsupported from permission-mode-unsupported pre-dispatch failures', () => {
-    // Agent 未声明 turnPermissionPolicy(如 Pi):换权限模式无效,文案引导换 Agent。
-    expect(
-      __testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask'),
-    ).toContain('换成 Claude Code 或 Codex');
-    expect(
-      __testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:auto'),
-    ).not.toContain('权限模式');
+    // 未声明 turnPermissionPolicy 的 Agent：换权限模式无效。
+    expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:ask')).toContain(
+      '换成 Claude Code 或 Codex',
+    );
+    expect(__testing.wechatPreDispatchFailureText('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:auto')).not.toContain(
+      '权限模式',
+    );
     // 当前权限模式若是换 Agent 后仍不兼容的档位(bypassPermissions / acceptEdits),
     // 换 Agent 指引应附带 /permission 提示,避免新 Agent 再次命中权限模式错误。
     expect(
@@ -158,6 +454,15 @@ describe('WechatIM host boundary', () => {
     );
     expect(__testing.wechatPreDispatchFailureText('missing_auth')).toContain('模型服务');
     expect(__testing.wechatPreDispatchFailureText('boom')).toContain('稍后重试');
+    // Linked companions inherit their runtime: the personal-channel settings and
+    // /permission advice cannot fix their configuration (PR #6492, unit).
+    const companionFailure = __testing.wechatPreDispatchFailureText(
+      'TURN_PERMISSION_POLICY_UNSUPPORTED:agent:bypassPermissions', true,
+    );
+    expect(companionFailure).toContain('伙伴设置');
+    expect(companionFailure).toContain('对话输入框下方');
+    expect(companionFailure).toContain('默认权限或自动审批');
+    expect(companionFailure).not.toContain('/permission');
   });
 
   it('dispatches attachment-only WeChat messages to the agent', () => {
@@ -271,6 +576,18 @@ describe('WechatIM host boundary', () => {
     });
   });
 
+  it('确认提示显示要执行的具体操作和审核原因', () => {
+    const prompt = __testing.formatWechatInteractionPrompt({
+      kind: 'permission',
+      requestId: 'request-2',
+      toolName: 'mcp:cindy_browser:call_tool',
+      input: { name: 'browser', args: { action: 'click', selector: '[data-testid="tweetButton"]' } },
+      metadata: { autoReviewReason: '这会公开发帖。' },
+    });
+    expect(prompt).toContain('操作：\nclick {"selector":"[data-testid=\\"tweetButton\\"]"}');
+    expect(prompt).toContain('自动审批需要你决定：这会公开发帖。');
+  });
+
   it('自动审批故障时在微信确认提示里写明原因', () => {
     const ordinary = __testing.formatWechatInteractionPrompt({
       kind: 'permission',
@@ -343,6 +660,67 @@ describe('WechatIM host boundary', () => {
     });
   });
 
+  // PR #6492 security regression (unit): existing text parser tests did not exercise
+  // a companion guest asking for a tool permission. Use the real router + adapter:
+  // no guest prompt/reply slot, owner decision wins, missing owner surface times out.
+  it.each([true, false])('keeps guest tool approval on the owner surface (available=%s)', async (hasDesktop) => {
+    const im = new WechatIM(deps());
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy' } } as never);
+    const send = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'prompt' });
+    const session = { id: 'guest-lane', setInteractionListener: vi.fn() };
+    const request = { kind: 'permission' as const, requestId: 'guest-write',
+      toolName: 'Write', input: { file_path: '/tmp/guest-write', content: 'guest input' } };
+    let ownerPermission: SharedPermission | undefined;
+    if (hasDesktop) installDesktopInteractionHandler(session, async (_request, shared) => {
+      ownerPermission = shared;
+      return shared!.result;
+    });
+    const lease = beginInteractionRoute(session, {
+      route: { sessionId: session.id, turnId: 'turn', origin: { kind: 'im', channel: 'wechat' },
+        interactionSurface: 'channel-card', requesterAuthority: 'guest', timeoutMs: 1_000 },
+      handle: (req, sharedPermission) => im.handleTextInteraction('guest', req, { sharedPermission }),
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = requestHostInteraction(session, request, new AbortController().signal);
+      expect(send).not.toHaveBeenCalled();
+      expect(im.cancelTextInteraction('guest', request.requestId,
+        { kind: 'permission', behavior: 'allow' })).toBe(false);
+      if (hasDesktop) {
+        ownerPermission!.decide({ kind: 'permission', behavior: 'allow' });
+        await expect(pending).resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(pending).resolves.toMatchObject({ kind: 'permission', behavior: 'deny', reason: 'interaction_timeout' });
+        await expect(im.handleTextInteraction('guest', request)).resolves.toMatchObject({
+          kind: 'permission', behavior: 'deny', reason: 'desktop_confirmation_not_installed',
+        });
+      }
+      expect(send).not.toHaveBeenCalled();
+    } finally { lease.release(); vi.useRealTimers(); await im.dispose(); }
+  });
+
+  it('retains companion owner WeChat approvals and guest ordinary questions', async () => {
+    const { im } = restoredConnection(() => 0);
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy' } } as never);
+    const send = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'prompt' });
+    await im.init();
+    try {
+      const permission = { kind: 'permission' as const, requestId: 'owner-write', toolName: 'Write', input: {} };
+      const ownerResult = im.handleTextInteraction('owner', permission);
+      expect(send).toHaveBeenCalledWith('owner', expect.stringContaining('允许'));
+      expect(im.cancelTextInteraction('owner', permission.requestId, { kind: 'permission', behavior: 'allow' })).toBe(true);
+      await expect(ownerResult).resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+      const question = { kind: 'ask_user_question' as const, requestId: 'guest-question',
+        questions: [{ question: '选择格式', options: [{ label: '文本' }] }] };
+      const guestResult = im.handleTextInteraction('guest', question);
+      expect(send).toHaveBeenCalledWith('guest', expect.stringContaining('选择格式'));
+      const answer = { kind: 'ask_user_question' as const, answers: { 选择格式: '文本' } };
+      expect(im.cancelTextInteraction('guest', question.requestId, answer)).toBe(true);
+      await expect(guestResult).resolves.toEqual(answer);
+    } finally { await im.dispose(); }
+  });
+
   it('fails closed before authorization when the signed compatibility policy disables it', async () => {
     const createTransport = vi.fn();
     const im = new WechatIM(
@@ -377,7 +755,10 @@ describe('WechatIM host boundary', () => {
     expect(im.getState()).toMatchObject({ phase: 'disconnected', bound: false });
   });
 
-  it('drops late authorization credentials after a compatibility revision changes', async () => {
+  // #6492 r4318608094, unit: existing policy-cancel coverage missed teammate
+  // deletion during QR confirmation. Public lifecycle must cancel, finish cleanup,
+  // and ignore a late authorization result without writing shared credentials.
+  it.each(['policy', 'companion-deletion'])('drops late authorization credentials after %s cancellation', async (reason) => {
     const testHost = host();
     let resolveCredentials!: (credentials: WechatCredentials) => void;
     const waitAuthorization = vi.fn(
@@ -399,7 +780,17 @@ describe('WechatIM host boundary', () => {
 
     await im.authorize();
     await vi.waitFor(() => expect(waitAuthorization).toHaveBeenCalledOnce());
-    await im.setCompatibilityDisabled(true);
+    if (reason === 'policy') await im.setCompatibilityDisabled(true);
+    else {
+      const update = vi.fn();
+      await expect(im.updateCompanionBinding(update)).rejects.toThrow('WECHAT_CONNECTION_BUSY');
+      await im.updateCompanionBinding(update, { cancelPendingIf: () => false });
+      expect(im.getState().phase).toBe('waiting_confirmation');
+      expect(update).not.toHaveBeenCalled();
+      await im.updateCompanionBinding(update, { cancelPendingIf: () => true });
+      expect(update).toHaveBeenCalledOnce();
+      expect(vi.mocked(authorizationTransport.waitAuthorization).mock.calls[0]![1].aborted).toBe(true);
+    }
     resolveCredentials({
       token: 'late-token',
       botId: 'late-bot',
@@ -410,7 +801,8 @@ describe('WechatIM host boundary', () => {
 
     expect(createTransport).toHaveBeenCalledOnce();
     expect(testHost.secrets.write).not.toHaveBeenCalled();
-    expect(im.getState()).toMatchObject({ phase: 'disabled_by_policy', bound: false });
+    expect(im.getState()).toMatchObject({ phase: reason === 'policy' ? 'disabled_by_policy' : 'disconnected', bound: false });
+    await im.dispose();
   });
 
   it('rolls back a newly activated binding when the account generation becomes stale', async () => {
@@ -472,6 +864,279 @@ describe('WechatIM host boundary', () => {
     expect(testHost.secrets.remove).toHaveBeenCalledWith(`wechat_credentials_${newBindingEpoch}`);
     expect(createTransport).toHaveBeenCalledOnce();
     await im.dispose();
+  });
+
+  // Regression: changing a teammate must retain credentials and cannot reroute queued messages.
+  // tier: unit; exercise the public lifecycle with a restored authorization and real task store.
+  it('switches an idle connection without reauthorizing and refuses queued work', async () => {
+    let queued = 0;
+    const { im, transport, testHost } = restoredConnection(() => queued);
+    let release!: () => void;
+    let entered!: () => void;
+    const disposing = new Promise<void>((resolve) => { entered = resolve; });
+    const disposed = new Promise<void>((resolve) => { release = resolve; });
+    const disposeAllSessions = vi.fn(() => { entered(); return disposed; });
+    im.attachTurnRuntime({ runner: { disposeAllSessions },
+      repo: {}, config: {}, resetSessionToDefaults: vi.fn() } as never);
+    await im.init();
+    try {
+      expect(im.isOwner('owner')).toBe(true);
+      expect(im.isOwner('guest')).toBe(false);
+      const update = vi.fn();
+      queued = 1;
+      await expect(im.updateCompanionBinding(update)).rejects.toThrow('WECHAT_CONNECTION_BUSY');
+      expect(update).not.toHaveBeenCalled();
+      expect(transport.notifyStop).not.toHaveBeenCalled();
+      expect(disposeAllSessions).not.toHaveBeenCalled();
+      queued = 0;
+      const changing = im.updateCompanionBinding(update);
+      // r4318350746: old background-output listeners must be gone before routing
+      // changes or polling restarts. Exercise the public lifecycle, tier: unit.
+      await Promise.race([disposing, changing]);
+      expect(disposeAllSessions).toHaveBeenCalledOnce();
+      expect(update).not.toHaveBeenCalled();
+      expect(transport.notifyStart).toHaveBeenCalledOnce();
+      release();
+      await changing;
+      expect(update).toHaveBeenCalledOnce();
+      expect(im.getState().phase).toBe('connected');
+      expect(transport.notifyStart).toHaveBeenCalledTimes(2);
+      expect(testHost.secrets.write).not.toHaveBeenCalled();
+      expect(testHost.secrets.remove).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
+  // #6492 unit regression: disabling polling must not allow persisted input to
+  // switch owners, including a cold start where no credential-backed store exists.
+  it.each([false, true])('protects the policy-disabled inbox (cold start=%s)', async (cold) => {
+    let queued = 1;
+    const { im, transport, testHost } = restoredConnection(() => queued, cold);
+    await im.init();
+    if (!cold) await im.setCompatibilityDisabled(true);
+    try {
+      const update = vi.fn();
+      await expect(im.updateCompanionBinding(update)).rejects.toThrow('WECHAT_CONNECTION_BUSY');
+      expect(update).not.toHaveBeenCalled();
+      queued = 0;
+      await im.updateCompanionBinding(update);
+      expect(update).toHaveBeenCalledOnce();
+      expect(im.getState().phase).toBe('disabled_by_policy');
+      expect(transport.notifyStart).toHaveBeenCalledTimes(cold ? 0 : 1);
+      expect(testHost.secrets.write).not.toHaveBeenCalled();
+      expect(testHost.secrets.remove).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
+  // PR #6492: idle-switch coverage missed a poll response arriving during abort.
+  // Unit: public binding switch + real task-store boundary must retain the owner
+  // task and original bot context, then reject switching once that task is queued.
+  it('retains the old owner identity while draining a late poll response', async () => {
+    let queued = 0;
+    const { im, transport, db } = restoredConnection(() => queued);
+    vi.mocked(transport.poll).mockImplementationOnce((_cursor, signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ cursor: 'next', messages: [{
+        senderId: 'owner', messageId: 'late-owner', text: 'hello', contextToken: 'context', media: [],
+      }] }), { once: true });
+    }));
+    const resolveRouteTarget = vi.fn(async (_bot: string, peer: string) => ({
+      row: { id: im.isOwner(peer) ? 'companion-owner' : 'companion-guest' },
+    }));
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy', resolveRouteTarget },
+      repo: {}, config: {}, resetSessionToDefaults: vi.fn() } as never);
+    vi.mocked(db.tx).mockImplementation(async (name, args) => {
+      if (name !== 'wechatCommitPollBatch') return null;
+      queued += 1;
+      const batch = args as { messages: Array<{ id: string }> };
+      return { committed: true, insertedTaskIds: batch.messages.map((message) => message.id),
+        duplicateTaskIds: [], rejectedTaskIds: [] };
+    });
+    await im.init();
+    try {
+      const update = vi.fn();
+      await expect(im.updateCompanionBinding(update)).rejects.toThrow('WECHAT_CONNECTION_BUSY');
+      expect(update).not.toHaveBeenCalled();
+      expect(resolveRouteTarget).toHaveBeenCalledWith('wechat-bot', 'owner');
+      expect(db.tx).toHaveBeenCalledWith('wechatCommitPollBatch', expect.objectContaining({
+        messages: [expect.objectContaining({ peerId: 'owner', sessionId: 'companion-owner' })],
+      }));
+      expect(im.isOwner('owner')).toBe(true);
+      expect(im.getState().phase).toBe('connected');
+    } finally { await im.dispose(); }
+  });
+
+  // #3299 x #6492 boundary: only authorization invalidation fences a poll commit.
+  // tier: unit; public binding switch + task-store commit boundary. The old #3299
+  // fence tied to the epoch abort would reject this batch (fence 1); an ordinary
+  // stop must leave it open so the owner's message lands and the switch is busy.
+  it('keeps the commit fence open when an ordinary stop races an in-flight poll commit', async () => {
+    let queued = 0;
+    const { im, transport, db } = restoredConnection(() => queued);
+    let epochSignal: AbortSignal | undefined;
+    vi.mocked(transport.poll).mockImplementationOnce(async (_cursor, signal) => {
+      epochSignal = signal;
+      return { cursor: 'next', messages: [{
+        senderId: 'owner', messageId: 'racing-owner', text: 'hello', contextToken: 'context', media: [],
+      }] };
+    });
+    im.attachTurnRuntime({ runner: {
+      companionBotIdFor: () => 'cindy',
+      resolveRouteTarget: vi.fn(async (_bot: string, peer: string) => ({ row: { id: `companion-${peer}` } })),
+    }, repo: {}, config: {}, resetSessionToDefaults: vi.fn() } as never);
+    let releaseCommit!: () => void;
+    let fence: Int32Array | undefined;
+    vi.mocked(db.tx).mockImplementation(async (name, args) => {
+      if (name !== 'wechatCommitPollBatch') return null;
+      fence = (args as { commitFence: Int32Array }).commitFence;
+      await new Promise<void>((resolve) => { releaseCommit = resolve; });
+      // Worker decision: commit only when no invalidation claimed the fence.
+      if (Atomics.compareExchange(fence, 0, 0, 2) !== 0) {
+        return { committed: false, reason: 'invalidated' };
+      }
+      queued += 1;
+      const batch = args as { messages: Array<{ id: string }> };
+      return { committed: true, insertedTaskIds: batch.messages.map((message) => message.id),
+        duplicateTaskIds: [], rejectedTaskIds: [] };
+    });
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(fence).toBeDefined());
+      const update = vi.fn();
+      const switching = im.updateCompanionBinding(update);
+      // Release the transaction only after the switch has stopped the epoch.
+      await vi.waitFor(() => expect(epochSignal?.aborted).toBe(true));
+      releaseCommit();
+      await expect(switching).rejects.toThrow('WECHAT_CONNECTION_BUSY');
+      expect(Atomics.load(fence!, 0)).toBe(2);
+      expect(update).not.toHaveBeenCalled();
+      expect(db.tx).toHaveBeenCalledWith('wechatCommitPollBatch', expect.objectContaining({
+        messages: [expect.objectContaining({ peerId: 'owner', sessionId: 'companion-owner' })],
+      }));
+    } finally { await im.dispose(); }
+  });
+
+  // Merge of #3299 with the companion owner guard: /stop cancellation moved into
+  // the poll-commit transaction, so the guard must filter controlCommands there.
+  // tier: unit; public poll ingress + task-store boundary. A half-fix that only
+  // skips the post-commit turn stop would still persist the guest's cancellation.
+  it('persists only the owner\'s /stop as a control command on a companion bot', async () => {
+    const { im, transport, db } = restoredConnection(() => 0);
+    vi.mocked(transport.poll).mockResolvedValueOnce({ cursor: 'next', messages: [
+      { senderId: 'guest', messageId: 'guest-stop', text: '/stop', contextToken: 'context', media: [] },
+      { senderId: 'owner', messageId: 'owner-stop', text: '/stop', contextToken: 'context', media: [] },
+    ] });
+    const stopActiveTurn = vi.fn(async () => ({ stopped: true }));
+    im.attachTurnRuntime({ runner: {
+      companionBotIdFor: () => 'cindy',
+      resolveRouteTarget: vi.fn(async (_bot: string, peer: string) => ({ row: { id: `companion-${peer}` } })),
+      stopActiveTurn,
+    }, repo: {}, config: {}, resetSessionToDefaults: vi.fn() } as never);
+    let commit: { messages: Array<{ id: string; peerId: string }>; controlCommands: unknown[] } | undefined;
+    vi.mocked(db.tx).mockImplementation(async (name, args) => {
+      if (name !== 'wechatCommitPollBatch') return null;
+      commit = args as typeof commit;
+      return { committed: true, insertedTaskIds: commit!.messages.map((message) => message.id),
+        duplicateTaskIds: [], rejectedTaskIds: [] };
+    });
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(stopActiveTurn).toHaveBeenCalledOnce());
+      const ownerTask = commit!.messages.find((message) => message.peerId === 'owner')!;
+      expect(commit!.controlCommands).toEqual([{ commandTaskId: ownerTask.id, peerId: 'owner' }]);
+      expect(stopActiveTurn).toHaveBeenCalledWith({ botContextId: 'wechat-bot', userId: 'owner' });
+    } finally { await im.dispose(); }
+  });
+
+  // #6492 unit regression: deletion must include the late poll batch in its
+  // cancellation, preserve authorization, and never restart after settlement failure.
+  // r4318071189: one released file must reach the bounded file cleanup before
+  // ownership changes; the previous regression only checked database settlement.
+  it.each([false, true])('settles deletion after poll drain (failure=%s)', async (fail) => {
+    const { im, transport, db, testHost } = restoredConnection(() => 1);
+    const order: string[] = [];
+    const released = '/isolated/im-attachments/wechat/sessions/companion-owner/queued.pdf';
+    vi.mocked(db.query).mockImplementation(async (sql, params) => {
+      if (!sql.includes('FROM wechat_file_attachments')) return [];
+      expect(order).toContain('cancel');
+      expect(sql).toContain("status = 'released'");
+      expect(params).toEqual(['epoch']);
+      return [{ absPath: released }];
+    });
+    if (!fail) mediaMocks.removeReleasedWechatFiles.mockImplementationOnce(async () => { order.push('files'); });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy',
+      resolveRouteTarget: async () => ({ row: { id: 'companion-owner' } }),
+      disposeAllSessions: async () => { order.push('dispose'); } },
+      repo: {}, config: {}, resetSessionToDefaults: vi.fn() } as never);
+    vi.mocked(transport.poll).mockImplementationOnce((_cursor, signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ cursor: 'next', messages: [{
+        senderId: 'owner', messageId: 'late-owner', text: 'hello', contextToken: 'context', media: [],
+      }] }), { once: true });
+    }));
+    vi.mocked(db.tx).mockImplementation(async (name, args) => {
+      if (name === 'wechatCommitPollBatch') {
+        order.push('batch');
+        return { committed: true, insertedTaskIds: [], duplicateTaskIds: [], rejectedTaskIds: [] };
+      }
+      if (name === 'wechatStopAll' && (args as { cancelPending?: boolean }).cancelPending) {
+        order.push('cancel');
+        if (fail) throw new Error('DRAIN_FAILED');
+      }
+      return null;
+    });
+    await im.init();
+    try {
+      const update = vi.fn(() => { order.push('update'); });
+      const changing = im.updateCompanionBinding(update, { cancelPendingIf: () => true });
+      if (fail) await expect(changing).rejects.toThrow('DRAIN_FAILED');
+      else await changing;
+      expect(order).toEqual(fail ? ['batch', 'cancel'] : ['batch', 'cancel', 'files', 'dispose', 'update']);
+      if (fail) expect(mediaMocks.removeReleasedWechatFiles).not.toHaveBeenCalled();
+      else expect(mediaMocks.removeReleasedWechatFiles).toHaveBeenCalledWith([released]);
+      expect(transport.notifyStart).toHaveBeenCalledTimes(fail ? 1 : 2);
+      expect(testHost.secrets.write).not.toHaveBeenCalled();
+      expect(testHost.secrets.remove).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
+  it('settles a stored inbox without starting an offline transport and skips a changed owner', async () => {
+    const { im, transport, db } = restoredConnection(() => 1);
+    const update = vi.fn();
+    await im.updateCompanionBinding(update, { cancelPendingIf: () => false });
+    expect(db.tx).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    await im.updateCompanionBinding(update, { cancelPendingIf: () => true });
+    expect(db.tx).toHaveBeenCalledWith('wechatStopAll', expect.objectContaining({
+      bindingEpoch: 'epoch', cancelPending: true, errorCode: 'COMPANION_DELETED',
+    }));
+    expect(update).toHaveBeenCalledOnce();
+    expect(transport.notifyStart).not.toHaveBeenCalled();
+  });
+
+  // Regression: the durable inbox used to claim a personal session even for companion messages.
+  // tier: unit; feed transport ingress and inspect the real task-store transaction boundary.
+  it('persists companion ingress against the resolved task before dispatch', async () => {
+    const { im, transport, db } = restoredConnection(() => 0);
+    let receive!: (result: Awaited<ReturnType<WechatTransport['poll']>>) => void;
+    vi.mocked(transport.poll).mockImplementationOnce(() => new Promise((resolve) => { receive = resolve; }));
+    const resolveRouteTarget = vi.fn(async (_bot: string, peer: string) => ({ row: { id: `companion-${peer}` } }));
+    const prepareNewSession = vi.fn();
+    im.attachTurnRuntime({
+      runner: { companionBotIdFor: () => 'cindy', resolveRouteTarget },
+      repo: { prepareNewSession }, config: {}, resetSessionToDefaults: vi.fn(),
+    } as never);
+    await im.init();
+    try {
+      receive({ cursor: 'next', messages: ['owner', 'guest'].map((senderId) => ({
+        senderId, messageId: senderId, text: 'hello', contextToken: 'context', media: [],
+      })) });
+      await vi.waitFor(() => expect(db.tx).toHaveBeenCalledWith('wechatCommitPollBatch', expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({ peerId: 'owner', sessionId: 'companion-owner' }),
+          expect.objectContaining({ peerId: 'guest', sessionId: 'companion-guest' }),
+        ]),
+      })));
+      expect(prepareNewSession).not.toHaveBeenCalled();
+      expect(resolveRouteTarget).toHaveBeenCalledTimes(2);
+    } finally { await im.dispose(); }
   });
 
   it('removes staged files returned while replacing the previous binding', async () => {
@@ -735,7 +1400,7 @@ describe('WechatIM host boundary', () => {
 
       for (let i = 0; i < 3; i += 1) {
         const result = await im.sendFile('peer-upload', filePath);
-        expect(result).toEqual({ ok: false, reason: 'SEND_FAIL' });
+        expect(result).toEqual({ ok: false, reason: 'SEND_REJECTED' });
       }
 
       expect(im.getState()).toMatchObject({
@@ -2053,63 +2718,6 @@ describe('WechatIM host boundary', () => {
 
 });
 
-function deps(overrides: Partial<WechatIMDeps> & { host?: IMHost } = {}): WechatIMDeps {
-  return {
-    host: overrides.host ?? host(),
-    getDbClient: overrides.getDbClient ?? (() => fakeDb()),
-    createTransport:
-      overrides.createTransport ??
-      (() => {
-        throw new Error('transport should not be created');
-      }),
-    openAuthorizationUrl: overrides.openAuthorizationUrl ?? vi.fn(),
-    captureAccountGeneration: overrides.captureAccountGeneration ?? (() => 1),
-    isAccountGenerationCurrent:
-      overrides.isAccountGenerationCurrent ?? ((generation) => generation === 1),
-    isCompatibilityDisabled: overrides.isCompatibilityDisabled ?? (() => false),
-    now: overrides.now ?? (() => 100),
-  };
-}
-
-function host(
-  options: {
-    secretAvailable?: boolean;
-    secretRead?: (name: string) => string | null;
-  } = {},
-): IMHost {
-  return {
-    secrets: {
-      isAvailable: () => options.secretAvailable ?? true,
-      read: vi.fn(options.secretRead ?? (() => null)),
-      write: vi.fn(() => true),
-      remove: vi.fn(),
-    },
-    ipc: {
-      throwIpcError: (code, message) => {
-        throw new Error(`[${code}] ${message}`);
-      },
-      handle: vi.fn(),
-      broadcast: vi.fn(),
-    },
-    paths: {
-      feishuMediaDir: 'unused',
-    },
-    httpPostForm: vi.fn(),
-  };
-}
-
-function fakeDb(overrides: Partial<DbClient> = {}): DbClient {
-  return {
-    tx: overrides.tx ?? vi.fn(),
-    query: overrides.query ?? vi.fn(async () => []),
-    queryOne: overrides.queryOne ?? vi.fn(),
-    exec: overrides.exec ?? vi.fn(),
-    drizzle: {} as DbClient['drizzle'],
-    vecAvailable: false,
-    dispose: overrides.dispose ?? vi.fn(),
-  };
-}
-
 function authorizationTransportReturning(credentials: WechatCredentials): WechatTransport {
   return {
     beginAuthorization: vi.fn(async () => ({
@@ -2121,19 +2729,20 @@ function authorizationTransportReturning(credentials: WechatCredentials): Wechat
   } as unknown as WechatTransport;
 }
 
-function blockingLiveTransport(): WechatTransport {
-  return {
-    notifyStart: vi.fn(async () => undefined),
-    notifyStop: vi.fn(async () => undefined),
-    poll: vi.fn(
-      (_cursor: string, signal: AbortSignal) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener(
-            'abort',
-            () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
-            { once: true },
-          );
-        }),
-    ),
-  } as unknown as WechatTransport;
+function restoredConnection(queued: () => number, policyDisabled = false) {
+  const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
+    userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
+  const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
+    ? Buffer.alloc(32, 3).toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null });
+  const db = fakeDb({
+    queryOne: vi.fn(async (sql: string) => sql.includes('FROM wechat_sync_state')
+      ? { bindingEpoch: 'epoch', cursor: '' } : sql.includes('COUNT(*)') ? { count: queued() } : undefined) as DbClient['queryOne'],
+    query: vi.fn(async () => []),
+    tx: vi.fn(async (name: string) => name === 'wechatCommitPollBatch'
+      ? { committed: false, reason: 'stale-cursor' } : null),
+  });
+  const transport = blockingLiveTransport();
+  const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport: () => transport,
+    isCompatibilityDisabled: () => policyDisabled }));
+  return { im, transport, db, testHost };
 }

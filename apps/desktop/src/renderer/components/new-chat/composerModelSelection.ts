@@ -5,10 +5,10 @@ type Profile = SessionRuntimeProfileProjection;
 /** Keep every displayed axis on one authoritative snapshot, including explicit null/false. */
 export function resolveComposerModelSelection(input: {
   current: Profile;
-  effective?: Profile;
+  effective?: Profile | null;
   pending?: SessionRuntimePendingProjection | null;
-  intent?: { target: Profile['agentKind']; model: string; providerId: string | null; effort?: Profile['effort']; fastMode?: boolean } | null;
-  optimistic?: { model: string; providerId: string | null; effort: Profile['effort']; fastMode: boolean } | null;
+  intent?: { target: Profile['agentKind']; model: string; providerId: string | null; effort?: Profile['effort']; fastMode?: boolean | 'ultrafast' } | null;
+  optimistic?: { model: string; providerId: string | null; effort: Profile['effort']; fastMode: boolean | 'ultrafast' } | null;
 }) {
   const current = input.effective ?? input.current;
   const next = input.intent

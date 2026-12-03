@@ -1,17 +1,19 @@
+import { colorRegistry } from '../themes/color-registry';
+import '../themes/colors';
 /**
  * markdownDiffBlock.test.ts
  * ---------------------------------------------------------------------------
  * Regression tests for: markdown ```diff fenced code blocks now render via
  * MarkdownDiffBlock (GitHub-standard red/green) instead of highlight.js.
  *
- * Static-source scan, matching project convention (see
- * imageLightboxCloseAnywhere.test.ts and userInfoSectionHover.test.ts) —
+ * Static-source scan for the small structural/token contract —
  * keeps tests in the node vitest env and avoids dragging in jsdom +
  * react-dom for what are essentially structural / token contracts.
  *
- * Plus a unit test of the parseDiffText logic by re-deriving it from the
- * source — same regex, same prefixes, so a behavioural drift in the parser
- * would surface here.
+ * Parser regressions invoke the production parseDiffText entry. PR #10019
+ * routes patch fences here; a hunk with +++counter; / ---counter; must retain
+ * real add/del rows (DESIGN §2). The former copied parser missed this behavior.
+ * Minimum input: one unified hunk with these prefixed changes. Tier: unit.
  *
  * Contracts asserted:
  *   F1  Theme color registry pins GitHub-standard diff foreground/background
@@ -30,6 +32,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseDiffText } from '../components/chat/MarkdownDiffBlock';
 
 const rendererPath = resolve(
   __dirname,
@@ -53,39 +56,37 @@ const diffBlockSrc = readFileSync(diffBlockPath, 'utf8');
 const colorsSrc = readFileSync(colorsPath, 'utf8');
 const globalsSrc = readFileSync(globalsPath, 'utf8');
 
-function registeredColorBlock(name: string): string {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = colorsSrc.match(new RegExp(`registerColor\\('${escaped}'[\\s\\S]*?\\n\\}, '[^']+'\\);`));
-  expect(match, `registerColor('${name}') not found`).toBeTruthy();
-  if (!match) throw new Error(`registerColor('${name}') not found`);
-  return match[0];
+function registeredColorBlock(name: string) {
+  const entry = colorRegistry.getColors().find(color => color.id === name);
+  expect(entry, `registerColor('${name}') not found`).toBeTruthy();
+  return entry!.defaults;
 }
 
 describe('F1 — theme tokens use GitHub-standard diff foregrounds', () => {
   it(':root light --diff-add-fg = #22863a', () => {
-    expect(registeredColorBlock('diff-add-fg')).toMatch(/light:\s*'#22863a'/);
+    expect(registeredColorBlock('diff-add-fg')).toMatchObject({ light: '#22863a' });
   });
 
   it(':root light --diff-del-fg = #b31d28', () => {
-    expect(registeredColorBlock('diff-del-fg')).toMatch(/light:\s*'#b31d28'/);
+    expect(registeredColorBlock('diff-del-fg')).toMatchObject({ light: '#b31d28' });
   });
 
   it('.dark --diff-add-fg = #7ee787', () => {
-    expect(registeredColorBlock('diff-add-fg')).toMatch(/dark:\s*'#7ee787'/);
+    expect(registeredColorBlock('diff-add-fg')).toMatchObject({ dark: '#7ee787' });
   });
 
   it('.dark --diff-del-fg = #ff7b72', () => {
-    expect(registeredColorBlock('diff-del-fg')).toMatch(/dark:\s*'#ff7b72'/);
+    expect(registeredColorBlock('diff-del-fg')).toMatchObject({ dark: '#ff7b72' });
   });
 
   it('backgrounds use GitHub-standard red/green for full-row fill', () => {
     // diff 颜色现在由主题 token 注册,组件只消费 var(--diff-*)。
-    expect(registeredColorBlock('diff-add-bg')).toMatch(/light:\s*'#f0fff4'/);
-    expect(registeredColorBlock('diff-del-bg')).toMatch(/light:\s*'#ffeef0'/);
-    expect(registeredColorBlock('diff-add-bg')).toMatch(/dark:\s*'#033a16'/);
-    expect(registeredColorBlock('diff-del-bg')).toMatch(/dark:\s*'#67060c'/);
-    expect(registeredColorBlock('diff-line-num')).toMatch(/light:\s*'var\(--text-tertiary-stone\)'/);
-    expect(registeredColorBlock('diff-line-num')).toMatch(/dark:\s*'var\(--text-tertiary-stone\)'/);
+    expect(registeredColorBlock('diff-add-bg')).toMatchObject({ light: '#f0fff4' });
+    expect(registeredColorBlock('diff-del-bg')).toMatchObject({ light: '#ffeef0' });
+    expect(registeredColorBlock('diff-add-bg')).toMatchObject({ dark: '#033a16' });
+    expect(registeredColorBlock('diff-del-bg')).toMatchObject({ dark: '#67060c' });
+    expect(registeredColorBlock('diff-line-num')).toMatchObject({ light: 'var(--text-tertiary-stone)' });
+    expect(registeredColorBlock('diff-line-num')).toMatchObject({ dark: 'var(--text-tertiary-stone)' });
   });
 
   it('hljs-addition / hljs-deletion are display:block so backgrounds reach the right edge', () => {
@@ -103,10 +104,10 @@ describe('F1 — theme tokens use GitHub-standard diff foregrounds', () => {
 
     // The old light-mode add was #262626 (Near Black) and dark-mode add was
     // #d4d4d4 (Soft Gray). Those must no longer be tied to --diff-add-fg.
-    expect(addFgBlock).not.toMatch(/#262626/);
-    expect(addFgBlock).not.toMatch(/#d4d4d4/);
+    expect(Object.values(addFgBlock)).not.toContain('#262626');
+    expect(Object.values(addFgBlock)).not.toContain('#d4d4d4');
     // Old del was Stone #737373 in both modes.
-    expect(delFgBlock).not.toMatch(/#737373/);
+    expect(Object.values(delFgBlock)).not.toContain('#737373');
   });
 });
 
@@ -191,33 +192,13 @@ describe('F4 — inline code 分派判据', () => {
 });
 
 describe('F5 — parseDiffText classification', () => {
-  /**
-   * Re-implement the parser using the SAME prefix rules the source uses.
-   * This is a behavioural mirror — if someone ships a regression in the
-   * source parser, they must also update this test (which is the point).
-   *
-   * Mirrors apps/desktop/src/renderer/components/chat/MarkdownDiffBlock.tsx
-   * `parseDiffText`.
-   */
-  type Line = { type: 'add' | 'del' | 'ctx'; text: string; lineNum: number };
-  function parseDiffText(raw: string): Line[] {
-    const lines = raw.replace(/^\n+|\n+$/g, '').split('\n');
-    let lineNum = 1;
-    return lines.map((line) => {
-      let type: Line['type'] = 'ctx';
-      let text = line;
-      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
-        type = 'ctx';
-      } else if (line.startsWith('+')) {
-        type = 'add';
-        text = line.slice(1).replace(/^ /, '');
-      } else if (line.startsWith('-')) {
-        type = 'del';
-        text = line.slice(1).replace(/^ /, '');
-      }
-      return { type, text, lineNum: lineNum++ };
-    });
-  }
+  it.each(['---counter;', '----'])('keeps %s and +++counter; as real hunk changes', removed => {
+    const out = parseDiffText(['--- a/file', '+++ b/file', '@@ -1 +1 @@', removed, '+++counter;'].join('\n'));
+    expect(out.slice(3)).toEqual([
+      { type: 'del', text: removed.slice(1), lineNum: 4 },
+      { type: 'add', text: '++counter;', lineNum: 5 },
+    ]);
+  });
 
   it('classifies + / - / context lines correctly', () => {
     const out = parseDiffText('+ added\n- removed\n  ctx');

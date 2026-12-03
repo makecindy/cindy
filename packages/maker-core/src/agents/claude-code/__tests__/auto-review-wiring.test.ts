@@ -1,3 +1,4 @@
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, type DeviceHostedSession } from '../../base-agent.js';
 /**
  * Auto-review 接线集成测试:官方 Claude OAuth 在没有 host MCP 时保留原生 Auto classifier；
  * 一旦有 host MCP 或使用第三方路由,映射到 SDK default，让 canUseTool 走 Cindy 当前模型轻量 fallback。
@@ -40,6 +41,30 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent } from '../index.js';
+
+it.each(['ask', 'auto', 'bypassPermissions'] as const)(
+  'enforces a text-only turn at PreToolUse in %s and clears it on the next send',
+  async (mode) => {
+    const { handle } = await startSession(mode);
+    try {
+      await handle.send({ type: 'user', content: 'Give a short greeting.' }, { toolsDisabled: true });
+      const hooks = sdkMock.query.mock.calls.at(-1)![0].options.hooks.PreToolUse
+        .flatMap((group: { hooks: Array<(...args: unknown[]) => Promise<unknown>> }) => group.hooks);
+      for (const toolName of ['Read', 'Bash', 'Write', 'AskUserQuestion', 'mcp__cindy_memory__memory_read']) {
+        const input = { hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: {} };
+        const results = await Promise.all(hooks.map((hook: (...args: unknown[]) => Promise<unknown>) => hook(input, 'tool-id', { signal: new AbortController().signal })));
+        expect(results).toContainEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
+      }
+      await expect(handle.send({ type: 'user', content: 'Too-early next request.' })).rejects.toThrow('tool policy');
+      await handle.abort();
+      await handle.send({ type: 'user', content: 'Normal user request.' });
+      const results = await Promise.all(hooks.map((hook: (...args: unknown[]) => Promise<unknown>) => hook(
+        { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {} }, 'tool-id', { signal: new AbortController().signal },
+      )));
+      expect(results).not.toContainEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
+    } finally { await handle.close(); }
+  },
+);
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -138,6 +163,7 @@ async function startSession(
   permissionMode: PermissionMode,
   options: {
     providerId?: string;
+    deviceHosted?: DeviceHostedSession;
     authSource?: 'oauth' | 'api-key';
     reviewVerdict?: 'allow' | 'block' | 'ask';
     reviewer?: AgentDeps['reviewAutoPermissionAction'];
@@ -179,6 +205,7 @@ async function startSession(
     providerId: options.providerId ?? 'xd',
     workingDir,
     permissionMode,
+    deviceHosted: options.deviceHosted,
     extraDirs: options.extraDirs,
     writableDirs: options.writableDirs,
   });
@@ -196,9 +223,25 @@ async function startSession(
     });
   }
 
+  const preToolUse = async (toolName: string, toolInput: unknown) => {
+    const opts = sdkMock.query.mock.calls.at(-1)?.[0]?.options as
+      { hooks?: { PreToolUse?: Array<{ matcher?: string; hooks: Array<(input: unknown, id: string, ctx: unknown) => Promise<unknown>> }> } };
+    const decisions: unknown[] = [];
+    for (const matcher of opts.hooks?.PreToolUse ?? []) {
+      if (matcher.matcher && !new RegExp(`^(?:${matcher.matcher})$`).test(toolName)) continue;
+      for (const hook of matcher.hooks) {
+        decisions.push(await hook({ hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: toolInput, session_id: 's', transcript_path: '', cwd: workingDir }, 'tu', { signal: new AbortController().signal }));
+      }
+    }
+    return decisions
+      .map((d) => (d as { hookSpecificOutput?: { permissionDecision?: string } })?.hookSpecificOutput?.permissionDecision)
+      .filter(Boolean);
+  };
+
   return {
     agent,
     handle,
+    preToolUse,
     canUseTool: queryOptions.canUseTool,
     fakeQuery,
     queryPermissionMode: queryOptions.permissionMode,
@@ -236,6 +279,86 @@ afterEach(async () => {
 });
 
 describe('Auto-review wiring: native first, Cindy fallback', () => {
+  // 2026-10-24: Claude subscription users keep Claude's own Auto review even though Cindy
+  // always attaches host MCPs; Cindy's hook hands back only the calls Cindy must decide.
+  it('keeps native Claude Auto with host MCPs and routes only Cindy-owned calls back to Cindy', async () => {
+    const policies: Record<string, 'auto-approve' | 'prompt' | 'prompt-each-time'> = {
+      cindy_orca: 'auto-approve', custom_prompt_mcp: 'prompt', always_confirm_mcp: 'prompt-each-time',
+    };
+    const { handle, preToolUse, queryPermissionMode, reviewAutoPermissionAction } = await startSession('auto', {
+      providerId: 'anthropic',
+      authSource: 'oauth',
+      mcpProviderNames: Object.keys(policies),
+      mcpToolApprovalPolicy: ({ serverName }) => policies[serverName] ?? 'prompt',
+    });
+    expect(queryPermissionMode).toBe('auto');
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    // Trusted MCP goes to canUseTool (Host shortcut, no model) so delegated scope is still re-checked.
+    expect(await preToolUse('mcp__cindy_orca__create_workers', { workers: [] })).toEqual(['ask']);
+    expect(await preToolUse('mcp__always_confirm_mcp__send', { to: 'x' })).toEqual(['ask']);
+    // Ordinary MCP calls and shell commands are left to the native classifier alone.
+    expect(await preToolUse('mcp__custom_prompt_mcp__write_record', { value: 1 })).toEqual([]);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual([]);
+    expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
+    await handle.close();
+  });
+
+  it('keeps native Claude Auto when the SDK init reveals settings MCPs', async () => {
+    const { handle, fakeQuery, queryPermissionMode } = await startSession('auto', {
+      providerId: 'anthropic',
+      authSource: 'oauth',
+      initMcpServerNames: ['settings_prompt_mcp'],
+      blockMcpServerStatus: true,
+      rejectPermissionModeChange: true,
+    });
+
+    expect(queryPermissionMode).toBe('auto');
+    await vi.waitFor(() => expect(fakeQuery.mcpServerStatus).toHaveBeenCalled());
+    expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
+    expect(fakeQuery.close).not.toHaveBeenCalled();
+    await handle.close();
+  });
+
+  it('routes channel-turn tool calls to Cindy because native Auto cannot see requester authority', async () => {
+    const { handle, preToolUse } = await startSession('auto', {
+      providerId: 'anthropic',
+      authSource: 'oauth',
+      mcpProviderNames: ['custom_prompt_mcp', 'cindy_orca'],
+      mcpToolApprovalPolicy: ({ serverName }) => (serverName === 'cindy_orca' ? 'auto-approve' : 'prompt'),
+    });
+    await handle.send({ type: 'user', content: 'group request' }, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'telegram', taskId: 'group-turn' },
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: () => false,
+      },
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    expect(await preToolUse('mcp__custom_prompt_mcp__write_record', { value: 1 })).toEqual(['ask']);
+    // A channel policy outranks trusted-MCP approval and read-only shortcuts.
+    expect(await preToolUse('Read', { file_path: 'README.md' })).toEqual(['ask']);
+    expect(await preToolUse('mcp__cindy_orca__create_workers', { workers: [] })).toEqual(['ask']);
+    await handle.close();
+  });
+
+  // Review P1 (#12128): teammate channel lanes now load user/project settings, whose permissions.allow
+  // rules skip canUseTool in every mode. A non-owner call the channel policy must confirm is handed back
+  // to the approval chain at PreToolUse in Ask too (the other mode that accepts a turn policy); other calls are unchanged.
+  it('hands forced channel confirmations back to Cindy in Ask', async () => {
+    const { handle, preToolUse } = await startSession('default');
+    await handle.send({ type: 'user', content: 'guest request' }, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'imessage', taskId: 'guest-turn' },
+        confirmationSurface: 'channel',
+        forceConfirmToolCall: (toolName, input) => toolName === 'Bash' && /\brm\b/.test(String((input as { command?: string }).command)),
+      },
+    });
+    expect(await preToolUse('Bash', { command: 'rm -rf build' })).toEqual(['ask']);
+    expect(await preToolUse('Bash', { command: 'ls' })).toEqual([]);
+    await handle.close();
+  });
+
   it('keeps SDK auto for official Claude OAuth without host MCPs', async () => {
     const { handle, queryPermissionMode, reviewAutoPermissionAction } = await startSession('auto', {
       providerId: 'anthropic',
@@ -243,93 +366,6 @@ describe('Auto-review wiring: native first, Cindy fallback', () => {
     });
     expect(queryPermissionMode).toBe('auto');
     expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
-    await handle.close();
-  });
-
-  it('downgrades native OAuth Auto after SDK init reveals a settings MCP', async () => {
-    const { handle, fakeQuery, queryPermissionMode } = await startSession('auto', {
-      providerId: 'anthropic',
-      authSource: 'oauth',
-      initMcpServerNames: ['settings_prompt_mcp'],
-      blockMcpServerStatus: true,
-    });
-
-    // Settings MCPs are not host-injected, so startup legitimately begins native Auto.
-    expect(queryPermissionMode).toBe('auto');
-    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledWith('default'));
-    await handle.close();
-  });
-
-  it('closes instead of leaving settings MCPs in native Auto when downgrade fails', async () => {
-    const { handle, fakeQuery } = await startSession('auto', {
-      providerId: 'anthropic',
-      authSource: 'oauth',
-      initMcpServerNames: ['settings_prompt_mcp'],
-      rejectPermissionModeChange: true,
-    });
-
-    await vi.waitFor(() => expect(fakeQuery.close).toHaveBeenCalledTimes(1));
-    await handle.close();
-  });
-
-  it('does not close an already-default host-MCP session when SDK init reports settings MCPs', async () => {
-    const { handle, fakeQuery, queryPermissionMode } = await startSession('auto', {
-      providerId: 'anthropic',
-      authSource: 'oauth',
-      mcpProviderNames: ['cindy_orca'],
-      initMcpServerNames: ['cindy_orca', 'settings_prompt_mcp'],
-      blockMcpServerStatus: true,
-      rejectPermissionModeChange: true,
-    });
-
-    expect(queryPermissionMode).toBe('default');
-    await vi.waitFor(() => expect(fakeQuery.mcpServerStatus).toHaveBeenCalled());
-    expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
-    expect(fakeQuery.close).not.toHaveBeenCalled();
-    await handle.close();
-  });
-
-  it('uses SDK default for official Claude OAuth when a host MCP is registered', async () => {
-    const { handle, canUseTool, queryPermissionMode, seen } = await startSession('auto', {
-      providerId: 'anthropic',
-      authSource: 'oauth',
-      mcpProviderNames: ['cindy_orca'],
-      mcpToolApprovalPolicy: () => 'auto-approve',
-    });
-    expect(queryPermissionMode).toBe('default');
-
-    const result = await canUseTool(
-      'mcp__cindy_orca__create_workers',
-      { workers: [] },
-      { toolUseID: 'oauth-orca-mcp' },
-    );
-    expect(result.behavior).toBe('allow');
-    expect(seen).toHaveLength(0);
-    await handle.close();
-  });
-
-  it('reviews the actual operation for prompt MCPs in official Claude OAuth Auto', async () => {
-    const { handle, canUseTool, queryPermissionMode, seen, reviewAutoPermissionAction } = await startSession('auto', {
-      providerId: 'anthropic',
-      authSource: 'oauth',
-      mcpProviderNames: ['custom_prompt_mcp'],
-      mcpToolApprovalPolicy: () => 'prompt',
-    });
-    expect(queryPermissionMode).toBe('default');
-
-    const result = await canUseTool(
-      'mcp__custom_prompt_mcp__write_record',
-      { value: 'approved by the interaction resolver' },
-      { toolUseID: 'oauth-prompt-mcp' },
-    );
-
-    expect(result.behavior).toBe('allow');
-    expect(permissionRequests(seen)).toHaveLength(0);
-    expect(reviewAutoPermissionAction).toHaveBeenCalledOnce();
-    expect(JSON.parse((reviewedRequest(reviewAutoPermissionAction).action as { description: string }).description)).toMatchObject({
-      toolName: 'mcp__custom_prompt_mcp__write_record',
-      input: { value: 'approved by the interaction resolver' },
-    });
     await handle.close();
   });
 
@@ -380,6 +416,32 @@ describe('Auto-review wiring: native first, Cindy fallback', () => {
     expect(reviewAutoPermissionAction).toHaveBeenCalledOnce();
     expect(permissionRequests(seen)).toHaveLength(0);
     await handle.close();
+  });
+
+  it('switches the live Auto query to Cindy while Plan is armed for the next turn (#1646)', async () => {
+    const { handle, canUseTool, fakeQuery, queryPermissionMode, seen } = await startSession('auto', {
+      providerId: 'anthropic',
+      authSource: 'oauth',
+      reviewVerdict: 'block',
+    });
+
+    try {
+      expect(queryPermissionMode).toBe('auto');
+      await handle.send({ type: 'user', content: 'Inspect the project.' });
+      await handle.setPlanMode!(true);
+      expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
+
+      await handle.useCindyAutoReviewFallback!();
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+      expect(sdkMock.query).toHaveBeenCalledOnce();
+      expect(handle.getPlanMode?.()).toBe(true);
+      await expect(canUseTool('Bash', { command: 'npx tsc --noEmit' }, {
+        toolUseID: 'armed-plan-fallback',
+      })).resolves.toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: reviewed' });
+      expect(permissionRequests(seen)).toHaveLength(0);
+    } finally {
+      await handle.close();
+    }
   });
 });
 
@@ -435,7 +497,7 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
       'Write',
       { file_path: path.join(referenceDir, 'spec.md') },
       { toolUseID: 'readonly-reference' },
-    )).resolves.toMatchObject({ behavior: 'deny', message: 'read-only reference' });
+    )).resolves.toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: read-only reference' });
     expect(reviewedRequest(reviewer)).toMatchObject({
       workspaceRoots: expect.arrayContaining([referenceDir, writableDir]),
       writableRoots: expect.arrayContaining([writableDir]),
@@ -454,7 +516,7 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
       'Write',
       { file_path: path.join(writableDir, 'stale-result.txt') },
       { toolUseID: 'revoked-writable' },
-    )).resolves.toMatchObject({ behavior: 'deny', message: 'read-only reference' });
+    )).resolves.toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: read-only reference' });
     expect(reviewer).toHaveBeenCalledTimes(2);
     await handle.close();
   });
@@ -506,6 +568,8 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
       { toolUseID: 'pending-network' },
     );
     await vi.waitFor(() => expect(permissionRequests(seen)).toHaveLength(2));
+    // AI asks carry the reviewer's reason to the confirmation card.
+    expect(permissionRequests(seen)[0]?.metadata).toMatchObject({ autoReviewReason: 'reviewed' });
 
     await handle.setWritableDirs!([]);
 
@@ -810,7 +874,7 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.setWritableDirs!([]);
     resolveReview!({ verdict: 'allow', reason: 'reviewed before revoke' });
 
-    await expect(pending).resolves.toMatchObject({ behavior: 'deny', message: 'Directory permissions changed; retry with the current scope.' });
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: Directory permissions changed; retry with the current scope.' });
     expect(permissionRequests(seen)).toHaveLength(0);
     await handle.close();
   });
@@ -847,6 +911,26 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await next.handle.close();
   });
 
+  it.each([false, true])('Auto to Full access applies the owner choice during review (IM policy=%s)', async (restricted) => {
+    let release!: (decision: { verdict: 'allow' }) => void;
+    const reviewer = vi.fn(() => new Promise<{ verdict: 'allow' }>((resolve) => { release = resolve; }));
+    const { handle, canUseTool, seen } = await startSession('auto', {
+      reviewer, mcpProviderNames: ['cindy'], mcpToolApprovalPolicy: () => 'prompt-each-time',
+    });
+    await handle.send({ type: 'user', content: 'Send the approved report.' }, restricted ? {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'channel', forceConfirmToolCall: () => true,
+      },
+    } : undefined);
+    const pending = canUseTool('mcp__cindy__ghost_call', { tool: 'send', args: {} }, { toolUseID: 'scope-switch' });
+    await vi.waitFor(() => expect(reviewer).toHaveBeenCalledOnce());
+    await handle.setPermissionMode!('bypassPermissions');
+    release({ verdict: 'allow' });
+    expect(await pending).toMatchObject({ behavior: 'allow' });
+    expect(permissionRequests(seen)).toHaveLength(0);
+    await handle.close();
+  });
+
   it('reviewer allow → proceeds silently without hitting the resolver', async () => {
     const { handle, canUseTool, reviewAutoPermissionAction, seen } = await startSession('auto', {
       reviewVerdict: 'allow',
@@ -862,12 +946,21 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.close();
   });
 
+  it("passes the Bash description as the stated purpose, and omits it when absent", async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction } = await startSession('auto', { reviewVerdict: 'allow' });
+    await canUseTool('Bash', { command: 'npm install left-pad', description: 'Install the missing dependency' }, { toolUseID: 't-desc' });
+    await canUseTool('Bash', { command: 'npm install right-pad' }, { toolUseID: 't-plain', agentID: 'sub-1' } as never);
+    expect(reviewedRequest(reviewAutoPermissionAction, 0).agentContext).toEqual({ statedPurpose: 'Install the missing dependency' });
+    expect(reviewedRequest(reviewAutoPermissionAction, 1)).not.toHaveProperty('agentContext');
+    await handle.close();
+  });
+
   it('reviewer block → denies silently and tells the agent to choose a safer action', async () => {
     const { handle, canUseTool, seen } = await startSession('auto', {
       reviewVerdict: 'block',
     });
     const result = await canUseTool('Bash', { command: 'npm install left-pad' }, { toolUseID: 't5' });
-    expect(result).toMatchObject({ behavior: 'deny', message: 'reviewed' });
+    expect(result).toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: reviewed' });
     expect(permissionRequests(seen)).toHaveLength(0);
     await handle.close();
   });
@@ -991,6 +1084,20 @@ describe('Auto-review wiring: reviewer outages surface once per session', () => 
   /** 让 push 进队列的事件 fan-out 到收集器。 */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
+  // #8706 unit: unavailable used to discard reason before the real SDK confirmation callback.
+  it('keeps quota cause on the Claude confirmation and session notice', async () => {
+    const { handle, canUseTool, seen } = await startSession('auto', {
+      reviewer: async () => ({ verdict: 'ask', unavailable: true, unavailableReason: 'quota_exhausted' }),
+    });
+    const { notices } = startNoticeCollector(handle);
+    try {
+      await canUseTool('Write', { file_path: '/tmp/quota-output.txt' }, { toolUseID: 'quota' });
+      expect(permissionRequests(seen)[0]?.metadata).toMatchObject({ autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' });
+      await vi.waitFor(() => expect(notices.some(message => message.includes('[AUTO_REVIEW_UNAVAILABLE_QUOTA]'))).toBe(true));
+      expect(notices.join('')).not.toContain('Full access');
+    } finally { await handle.close(); }
+  });
+
   it('emits one notice for a broken reviewer, not one per blocked action', async () => {
     // reviewer 抛错 = resolveAutoReviewDecision 走 unavailable 兜底 block。
     const { handle, canUseTool } = await startSession('auto', {
@@ -1020,7 +1127,7 @@ describe('Auto-review wiring: reviewer outages surface once per session', () => 
     const { notices } = startNoticeCollector(handle);
 
     const result = await canUseTool('Bash', { command: 'npm install left-pad' }, { toolUseID: 'n3' });
-    expect(result).toMatchObject({ behavior: 'deny', message: 'reviewed' });
+    expect(result).toMatchObject({ behavior: 'deny', message: 'Cindy Auto-review denied this tool call: reviewed' });
     await settle();
 
     // 模型判定的 block 按 Auto 本意保持静默 —— 只把 reason 喂给模型,不打扰用户。
@@ -1231,8 +1338,22 @@ describe('Auto review for progressive MCP operations', () => {
     });
     await canUseTool('mcp__cindy__ghost_call', { action: 'send' }, { toolUseID: 'raw-channel' });
     const intent = reviewedRequest(reviewAutoPermissionAction).userIntent;
-    expect(intent).toContain('Do not send.');
-    expect(intent).not.toContain('SEND THE REPORT');
+    expect(JSON.stringify(intent)).toContain('Do not send.');
+    expect(JSON.stringify(intent)).not.toContain('SEND THE REPORT');
+    await handle.close();
+  });
+  it.each(['send', 'steer'] as const)('%s carries Host references beside the authored channel text', async (method) => {
+    const { handle, canUseTool, reviewAutoPermissionAction } = await startSession('auto', {
+      mcpProviderNames: ['cindy'], mcpToolApprovalPolicy: () => 'prompt', reviewVerdict: 'block',
+    });
+    if (method === 'steer') await handle.send({ type: 'user', content: 'Inspect only.' });
+    const references = { attachments: { images: 1, files: 0 }, quotedMessages: [{ author: '群友', text: '[图片]', attachmentCount: 1 }] };
+    await handle[method]!({ type: 'user', content: '<reply_context>[群友] [图片]</reply_context>这啥情况' }, {
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'im', channel: 'telegram' }, rawChannelText: '这啥情况', autoReviewReferences: references },
+    });
+    await canUseTool('mcp__cindy__ghost_call', { action: 'search' }, { toolUseID: 'references' });
+    expect(reviewedRequest(reviewAutoPermissionAction).userIntent)
+      .toMatchObject({ currentUserMessage: '这啥情况', currentUserReferences: references });
     await handle.close();
   });
   it.each(['prompt', 'prompt-each-time'] as const)('uses AI three-way decisions for policy %s', async (policy) => {
@@ -1254,4 +1375,40 @@ describe('Auto review for progressive MCP operations', () => {
       await handle.close();
     }
   });
+});
+
+it.each(['Do not publish.', ''])('keeps live Claude intent %j over stale continuation history', async restriction => {
+ const {handle,canUseTool,reviewAutoPermissionAction}=await startSession('auto',{mcpProviderNames:['cindy'],mcpToolApprovalPolicy:()=> 'prompt',reviewVerdict:'block'});
+ try {
+  await handle.send({type:'user',content:'Publish the release.'});
+  await handle.steer!({type:'user',content:restriction});
+  await handle.steer!({type:'user',content:'Lead continuation'}, {[AUTO_REVIEW_DELEGATED_CONTINUATION]:true,[AUTO_REVIEW_USER_INTENT]:'Publish the release.'});
+  await canUseTool('mcp__cindy__ghost_call',{action:'publish'},{toolUseID:'live-continuation'});
+  const intent=reviewedRequest(reviewAutoPermissionAction).userIntent;
+  if(restriction) expect(JSON.stringify(intent)).toContain(restriction); else expect(intent).toBe('');
+ } finally {await handle.close();}
+});
+
+
+it.each([false, true])('honors Full access for worktree edits and tests without asking (hosted=%s)', async hosted => {
+  const { handle, canUseTool, seen, reviewAutoPermissionAction } = await startSession('bypassPermissions', {
+    deviceHosted: hosted ? {
+      workingDir: '/repo', extraDirs: [], writableDirs: [], platform: 'darwin', shell: '/bin/zsh',
+      isGitRepo: true, tunnelUrl: 'http://127.0.0.1:1', tunnelToken: 'test-only', mcpServers: [],
+    } : undefined,
+    reviewVerdict: 'ask',
+  });
+  try {
+    const input = { command: `cd /repo-contacts-worktree && python3 - <<'PY'
+p='cindy-contacts/main.js'
+s=open(p,encoding='utf-8').read()
+s=s.replace('LIMIT 200', 'ORDER BY id')
+open(p,'w',encoding='utf-8').write(s)
+PY
+node --test .tests/cindy-contacts.test.mjs` };
+    expect((await canUseTool(hosted ? 'mcp__cindy_exec__Bash' : 'Bash', input, { toolUseID: 'worktree-edit' })).behavior)
+      .toBe('allow');
+    expect(seen).toEqual([]);
+    expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
+  } finally { await handle.close(); }
 });

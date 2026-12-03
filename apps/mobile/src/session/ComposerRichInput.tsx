@@ -1,3 +1,4 @@
+import { ComposerNativeInput, nativeComposerAvailable } from './ComposerNativeInput';
 import { forwardRef, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform, StyleSheet } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
@@ -17,6 +18,7 @@ import {
 } from '@/session/composerDocument';
 import { composerNodesForBoundedPlainTextPaste } from '@/session/composerPaste';
 import { buildComposerRichInputHtml, type ComposerRichInputTheme } from '@/session/composerRichInputHtml';
+import type { ComposerTextScrollEdge } from '@/session/composerResize';
 import { COMPOSER_SINGLE_LINE_HEIGHT } from '@/session/composerTextMetrics';
 import {
   parseComposerWebMessage,
@@ -24,12 +26,18 @@ import {
 } from '@/session/composerRichInputProtocol';
 import { COMPOSER_PASTED_IMAGE_FILE_PREFIX } from '@/session/pastedImageAttachment';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
+import { useComposerWebViewRecovery } from '@/session/useComposerWebViewRecovery';
+import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 
 export interface ComposerRichInputHandle {
+  /** WebView read barrier; validates the caller's scope before acknowledging the draft. */
+  flushDocument?(isCurrent?: () => boolean): Promise<ComposerDocument>;
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument): void;
   applyDocumentAndFocusSelection(document: ComposerDocument, offset: number): void;
+  /** Apply a document and place the caret where possible without opening the keyboard. */
+  applyDocumentAndSetSelection(document: ComposerDocument, offset: number): void;
   blur(): void;
   focus(): void;
   insertNode(node: ComposerNode): void;
@@ -44,6 +52,8 @@ export interface ComposerRichInputProps {
   /** Resize follows the UI thread without an RN render or WebView reload. */
   animatedHeight?: SharedValue<number>;
   hidden?: boolean;
+  /** Hide the native insertion caret while dictation supplies visible text. */
+  caretHidden?: boolean;
   maxHeight: number;
   onBlur?: () => void;
   onChangeDocument(document: ComposerDocument): void;
@@ -52,6 +62,8 @@ export interface ComposerRichInputProps {
   onPasteImages?: (uris: string[]) => void;
   onPasteImagesLoadFailed?: () => void;
   onPasteImagesLoading?: (count: number) => void;
+  /** 文字滚到了哪一端；按在文字上上下拖动时据此决定滚动还是调高输入框。 */
+  onScrollEdgeChange?: (edge: ComposerTextScrollEdge) => void;
   opticalPadding?: boolean;
   placeholder: string;
   resolveSessionLinkLabel?: (href: string) => Promise<ResolvedSessionLinkSemantic | null>;
@@ -60,13 +72,16 @@ export interface ComposerRichInputProps {
 }
 
 interface PendingImagePaste {
+  // Acceptance belongs to this start event, not to props when FileReader finishes.
+  deliver: ComposerRichInputProps['onPasteImages'];
+  fail: ComposerRichInputProps['onPasteImagesLoadFailed'];
   expectedCount: number;
   settledIndexes: Set<number>;
   urisByIndex: Map<number, string>;
 }
 
 /** Editable WebView wrapper; the native side only accepts the semantic protocol above. */
-export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(
+const ComposerWebInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(
   function ComposerRichInput({
     accessibilityHint,
     accessibilityLabel,
@@ -83,6 +98,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
     onPasteImages,
     onPasteImagesLoadFailed,
     onPasteImagesLoading,
+    onScrollEdgeChange,
     opticalPadding = true,
     placeholder,
     resolveSessionLinkLabel,
@@ -93,6 +109,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
     useEffect(() => registerMobileMessageWebView('composer'), []);
     const readyRef = useRef(false);
     const webSignatureRef = useRef('');
+    const localDocumentsRef = useRef(new WeakSet<ComposerDocument>());
     const projectedDraft = useMemo(() => composerDocumentProjectedText(document), [document]);
     const webDocumentRef = useRef({ document, draft: projectedDraft, id: 0 });
     const selectionRef = useRef<(ComposerSelection & { draft: string }) | null>(null);
@@ -109,6 +126,23 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
     /** 尚未交接给附件上传 hook 的 WebView 粘贴缓存文件。 */
     const pendingPastedImageFilesRef = useRef(new Set<string>());
     const disposedRef = useRef(false);
+    const snapshotSequenceRef = useRef(0);
+    const pendingSnapshotRef = useRef<{
+      requestId: number;
+      startedAt: number;
+      documentId: number;
+      isCurrent?: () => boolean;
+      resolve(document: ComposerDocument): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+    } | null>(null);
+    const rejectSnapshot = useCallback(() => {
+      const pending = pendingSnapshotRef.current;
+      if (!pending) return;
+      pendingSnapshotRef.current = null;
+      clearTimeout(pending.timer);
+      pending.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
+    }, []);
     const initialConfigRef = useRef({
       accessibilityLabel,
       document,
@@ -148,14 +182,38 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
     const inject = useCallback((script: string) => {
       webViewRef.current?.injectJavaScript(`try { ${script} } catch (_) {} true;`);
     }, []);
+    const recovery = useComposerWebViewRecovery(inject, () => {
+      rejectSnapshot();
+      readyRef.current = false;
+      pendingFocusRef.current = false;
+      if (pendingDocumentRef.current) pendingDocumentRef.current.focusAfter = false;
+      const failedPastes = [...pendingImagePastesRef.current.values()];
+      pendingImagePastesRef.current.clear();
+      pendingImagePasteOrderRef.current = [];
+      const pendingUris = [...pendingPastedImageFilesRef.current];
+      pendingPastedImageFilesRef.current.clear();
+      if (pendingUris.length > 0) void deleteComposerPastedImageUris(pendingUris);
+      for (const batch of failedPastes) batch.fail?.();
+      onBlur?.();
+    }, () => readyRef.current);
+    const { generation, current: currentGeneration } = recovery;
     const focusEditor = useCallback(() => {
       if (!readyRef.current) {
+        recovery.onInteraction();
         pendingFocusRef.current = true;
         return;
       }
       inject('window.cindyComposer.focus();');
-    }, [inject]);
+      if (Platform.OS === 'android') webViewRef.current?.requestFocus();
+    }, [inject, recovery.onInteraction]);
+    const handleTouchStart = useCallback(() => {
+      if (hidden || !editable) return;
+      // Healthy touches keep WebKit's native caret/selection behavior. A dead
+      // page cannot consume the touch, so focus its replacement once ready.
+      if (recovery.onInteraction()) pendingFocusRef.current = true;
+    }, [editable, hidden, recovery.onInteraction]);
     const applyDocument = useCallback((value: ComposerDocument, focusAfter = false, caret?: { nodeIndex: number; offset: number }) => {
+      rejectSnapshot();
       if (value !== webDocumentRef.current.document && selectionRef.current?.atomRange) selectionRef.current = null;
       const documentId = webDocumentRef.current.id + 1;
       webDocumentRef.current = { document: value, draft: composerDocumentProjectedText(value), id: documentId };
@@ -164,9 +222,14 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         return;
       }
       inject(`window.cindyComposer.applyDocument(${JSON.stringify(value)}, ${focusAfter}, ${JSON.stringify(caret) ?? 'null'}, ${documentId});`);
-    }, [inject]);
+      if (focusAfter && Platform.OS === 'android') webViewRef.current?.requestFocus();
+    }, [inject, rejectSnapshot]);
 
     useEffect(() => {
+      // A native edit may advance again before React commits its previous
+      // snapshot. Echoes acknowledge that edit; they must not reset the DOM
+      // or caret to an older value. External replacements still apply below.
+      if (localDocumentsRef.current.delete(document)) return;
       const signature = JSON.stringify(document);
       if (signature === webSignatureRef.current) return;
       webSignatureRef.current = signature;
@@ -179,6 +242,16 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
     useEffect(() => {
       if (!forwardedRef) return undefined;
       const handle: ComposerRichInputHandle = {
+        flushDocument: (isCurrent) => {
+          if (!readyRef.current || disposedRef.current) return Promise.reject(new Error('COMPOSER_SNAPSHOT_UNAVAILABLE'));
+          rejectSnapshot();
+          return new Promise<ComposerDocument>((resolve, reject) => {
+            const requestId = ++snapshotSequenceRef.current;
+            pendingSnapshotRef.current = { requestId, startedAt: Date.now(), documentId: webDocumentRef.current.id, isCurrent,
+              resolve, reject, timer: setTimeout(rejectSnapshot, 3000) };
+            inject(`window.cindyComposer.snapshot(${requestId});`);
+          });
+        },
         getSelection: (draft) => {
           const saved = selectionRef.current;
           return saved?.draft === draft
@@ -196,6 +269,12 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         applyDocumentAndFocusSelection: (value, offset) => {
           webSignatureRef.current = JSON.stringify(value);
           applyDocument(value, true, composerCaretPosition(value, offset));
+        },
+        // Restores the caret only if the editor is already focused; otherwise
+        // getSelection keeps the remembered insertion point until the user taps it.
+        applyDocumentAndSetSelection: (value, offset) => {
+          webSignatureRef.current = JSON.stringify(value);
+          applyDocument(value, false, composerCaretPosition(value, offset));
         },
         blur: () => {
           pendingFocusRef.current = false;
@@ -227,7 +306,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         if (typeof forwardedRef === 'function') forwardedRef(null);
         else forwardedRef.current = null;
       };
-    }, [applyDocument, focusEditor, forwardedRef, inject]);
+    }, [applyDocument, focusEditor, forwardedRef, inject, rejectSnapshot]);
 
     const persistPastedImage = useCallback(async (
       message: Extract<ComposerWebMessage, { type: 'paste-image' }>,
@@ -245,7 +324,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         await FileSystem.writeAsStringAsync(file.uri, message.base64, {
           encoding: FileSystem.EncodingType.Base64,
         });
-        if (disposedRef.current) {
+        if (disposedRef.current || generation !== currentGeneration.current) {
           throw new Error('composer disposed during pasted image write');
         }
         return file.uri;
@@ -254,7 +333,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         pendingPastedImageFilesRef.current.delete(file.uri);
         throw error;
       }
-    }, []);
+    }, [generation, currentGeneration]);
 
     const drainCompletedImagePastes = useCallback(() => {
       while (pendingImagePasteOrderRef.current.length > 0) {
@@ -266,24 +345,25 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         const uris = [...batch.urisByIndex.entries()]
           .sort(([left], [right]) => left - right)
           .map(([, uri]) => uri);
-        if (uris.length > 0 && onPasteImages) {
+        if (uris.length > 0 && batch.deliver) {
           // 所有权在调用前转交上传 hook；后续成功 / 失败 / 取消由其负责清理。
           for (const uri of uris) pendingPastedImageFilesRef.current.delete(uri);
-          onPasteImages(uris);
+          batch.deliver(uris);
         } else {
           if (uris.length > 0) {
             for (const uri of uris) pendingPastedImageFilesRef.current.delete(uri);
             void deleteComposerPastedImageUris(uris);
           }
-          onPasteImagesLoadFailed?.();
+          batch.fail?.();
         }
       }
-    }, [onPasteImages, onPasteImagesLoadFailed]);
+    }, []);
 
     useEffect(() => {
       disposedRef.current = false;
       return () => {
         disposedRef.current = true;
+        rejectSnapshot();
         // sessionId 原地换代时 ComposerRichInput 会重挂载。旧实例的异步图片写盘即使
         // 随后落定，也不能再沿旧闭包调用新任务的 onPasteImages / load-failed；先摘掉
         // 批次登记，settlePastedImage 会把迟到结果视为已作废。
@@ -293,7 +373,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         pendingPastedImageFilesRef.current.clear();
         if (pendingUris.length > 0) void deleteComposerPastedImageUris(pendingUris);
       };
-    }, []);
+    }, [rejectSnapshot]);
 
     const settlePastedImage = useCallback((
       requestId: string,
@@ -318,6 +398,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
           text = '';
         }
       }
+      if (disposedRef.current || generation !== currentGeneration.current) return;
       const nodes = composerNodesForBoundedPlainTextPaste(text);
       if (!nodes) {
         inject(
@@ -335,7 +416,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
       hrefs.forEach((href) => {
         void resolveSessionLinkLabel(href)
           .then((semantic) => {
-            if (!semantic) return;
+            if (!semantic || disposedRef.current || generation !== currentGeneration.current) return;
             inject(
               `window.cindyComposer.resolveSessionLink(${JSON.stringify(href)}, ${JSON.stringify(semantic)});`,
             );
@@ -344,13 +425,17 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
             // Keep the stable short-id placeholder when the target is unavailable.
           });
       });
-    }, [inject, resolveSessionLinkLabel]);
+    }, [inject, resolveSessionLinkLabel, generation, currentGeneration]);
 
     const handleMessage = useCallback((event: WebViewMessageEvent) => {
       if (disposedRef.current) return;
+      if (generation !== currentGeneration.current) return;
       const message = parseComposerWebMessage(event.nativeEvent.data);
       if (!message) return;
+      if (message.type === 'pong') return recovery.onPong(message.id);
       if (message.type === 'ready') {
+        rejectSnapshot();
+        recovery.onReady();
         readyRef.current = true;
         inject(`window.cindyComposer.setConfig(${JSON.stringify(runtimeConfig)});`);
         const pending = pendingDocumentRef.current;
@@ -370,15 +455,32 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         }
         return;
       }
-      if (message.type === 'change') {
+      if (message.type === 'change' || message.type === 'snapshot' || message.type === 'hidden-snapshot') {
+        const pending = message.type === 'change' ? null : pendingSnapshotRef.current;
+        if (message.type !== 'change') {
+          if (!pending) return;
+          if (message.type === 'snapshot' && pending.requestId !== message.requestId) return;
+          if (message.type === 'hidden-snapshot' && (message.capturedAt < pending.startedAt
+            || message.documentId !== pending.documentId)) return;
+          // Cancellation can restore the caller's draft before its next render.
+          // Reject before touching editor state or invoking the persistence callback.
+          if (pending.isCurrent?.() === false) { rejectSnapshot(); return; }
+          if (message.pendingPaste || message.documentId !== pending.documentId) { rejectSnapshot(); return; }
+        }
         if ((message.documentId ?? 0) !== webDocumentRef.current.id) return;
         const next = parseStoredComposerDocument(message.document);
-        if (!next) return;
+        if (!next) { if (pending) rejectSnapshot(); return; }
         const normalized = normalizeComposerDocument(next);
+        if (pending) {
+          pendingSnapshotRef.current = null;
+          clearTimeout(pending.timer);
+        }
         if (selectionRef.current?.atomRange) selectionRef.current = null;
         webSignatureRef.current = JSON.stringify(normalized);
         webDocumentRef.current = { document: normalized, draft: composerDocumentProjectedText(normalized), id: webDocumentRef.current.id };
+        localDocumentsRef.current.add(normalized);
         onChangeDocument(normalized);
+        pending?.resolve(normalized);
         return;
       }
       if (message.type === 'selection') {
@@ -398,6 +500,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         }
         return;
       }
+      if (message.type === 'scroll-edge') return onScrollEdgeChange?.({ atTop: message.atTop, atBottom: message.atBottom });
       if (message.type === 'focus') return onFocus?.();
       if (message.type === 'blur') return onBlur?.();
       if (message.type === 'paste-text-request') {
@@ -406,12 +509,14 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
       }
       if (message.type === 'paste-images-start') {
         pendingImagePastesRef.current.set(message.requestId, {
+          deliver: onPasteImages,
+          fail: onPasteImages ? onPasteImagesLoadFailed : undefined,
           expectedCount: message.count,
           settledIndexes: new Set(),
           urisByIndex: new Map(),
         });
         pendingImagePasteOrderRef.current.push(message.requestId);
-        onPasteImagesLoading?.(Math.max(0, message.count));
+        if (onPasteImages) onPasteImagesLoading?.(Math.max(0, message.count));
         return;
       }
       if (message.type === 'paste-image-failed') {
@@ -420,18 +525,38 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
       }
       if (message.type === 'paste-image') {
         void persistPastedImage(message)
-          .then((uri) => settlePastedImage(message.requestId, message.index, uri))
-          .catch(() => settlePastedImage(message.requestId, message.index));
+          .then((uri) => {
+            if (generation === currentGeneration.current && !disposedRef.current) {
+              settlePastedImage(message.requestId, message.index, uri);
+            } else {
+              void deleteComposerPastedImageUris([uri]);
+            }
+          })
+          .catch(() => {
+            if (generation === currentGeneration.current && !disposedRef.current) {
+              settlePastedImage(message.requestId, message.index);
+            }
+          });
       }
-    }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImagesLoading, persistPastedImage, runtimeConfig, settlePastedImage]);
+    }, [applyDocument, commitPlainTextPaste, focusEditor, hidden, inject, maxHeight, onBlur, onChangeDocument, onFocus, onHeightChange, onPasteImages, onPasteImagesLoadFailed, onPasteImagesLoading, onScrollEdgeChange, persistPastedImage, runtimeConfig, settlePastedImage, generation, currentGeneration, recovery.onPong, recovery.onReady, rejectSnapshot]);
 
     const heightStyle = useAnimatedStyle(() => ({ height: animatedHeight?.value ?? height }));
+    // Android: a gesture that takes over (dragging the composer taller) only stops
+    // forwarding touches to native children; the WebView never sees ACTION_CANCEL and
+    // finishes the stale touch as a tap / scroll. Registering its frame as a native
+    // view lets RNGH send that cancel. UIKit already cancels touches on iOS.
+    const touchGesture = useMemo(() => Gesture.Native().enabled(Platform.OS === 'android'), []);
     return (
       // WebView's imperative ref is a command handle, not a Fabric host ref.
       // Animate its native View container and let the WebView fill that frame.
-      <Animated.View style={[styles.frame, heightStyle, { opacity: hidden ? 0 : 1 }]}>
+      <GestureDetector gesture={touchGesture}>
+      <Animated.View style={[styles.frame, heightStyle, { opacity: hidden ? 0 : 1 }]}
+        onTouchStart={handleTouchStart}>
       <WebView
+        key={generation}
         ref={webViewRef}
+        onContentProcessDidTerminate={recovery.onTerminated}
+        onRenderProcessGone={recovery.onTerminated}
         accessibilityHint={accessibilityHint}
         accessibilityLabel={accessibilityLabel}
         // hidden 期间(语音听写)把整棵子树从无障碍树里摘掉。opacity: 0 只影响视觉与
@@ -463,6 +588,7 @@ export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRic
         textInteractionEnabled
       />
       </Animated.View>
+      </GestureDetector>
     );
   },
 );
@@ -492,4 +618,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     flex: 1,
   },
+});
+
+/** Older installed native builds retain the existing editor until their next native update. */
+export const ComposerRichInput = forwardRef<ComposerRichInputHandle, ComposerRichInputProps>(function ComposerRichInput(props, ref) {
+  return nativeComposerAvailable ? <ComposerNativeInput {...props} ref={ref} /> : <ComposerWebInput {...props} ref={ref} />;
 });

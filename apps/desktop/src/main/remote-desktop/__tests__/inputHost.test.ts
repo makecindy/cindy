@@ -1,0 +1,884 @@
+import { EventEmitter } from 'node:events';
+import { powerMonitor, screen } from 'electron';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DesktopInputHost, readDesktopLockState } from '../inputHost';
+import { x11InputGeometry, isX11Desktop } from '../linuxInput';
+import { HUMAN_INPUT_QUIET_MS, withAgentDesktopInput } from '../inputOwnership';
+import { openWindowsDesktopConnection } from '../windowsHost';
+
+const platform = process.platform;
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  Object.defineProperty(process, 'platform', { value: platform });
+});
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+// The system cursor, which the local user can move between the viewer's batches.
+let cursor = { x: 0, y: 0 };
+const probe = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (original) => {
+  const child = await original<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  return { ...child, execFile: Object.assign(vi.fn(), { [promisify.custom]: probe }) };
+});
+vi.mock('electron', async () => ({
+  app: { isPackaged: true },
+  powerMonitor: new (await import('node:events')).EventEmitter(),
+  screen: {
+    getAllDisplays: () => [
+      { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } },
+    ],
+    dipToScreenPoint: (point: unknown) => point,
+    getCursorScreenPoint: () => cursor,
+  },
+}));
+
+// Unit: repeated status requests used to launch one process each. A later OS
+// event must win over a pending helper reply, including after sleep or user switch.
+it('shares a macOS lock probe and invalidates reads across screen and power events', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' }, resourcesPath: { value: '/test-resources' },
+  }));
+  let finish!: (value: { stdout: string }) => void;
+  probe.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  try {
+    const first = readDesktopLockState(), second = readDesktopLockState();
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('lock-screen');
+    finish({ stdout: 'unlocked' });
+    await expect(Promise.all([first, second])).resolves.toEqual(['locked', 'locked']);
+    await expect(readDesktopLockState()).resolves.toBe('locked');
+    expect(probe).toHaveBeenCalledTimes(1);
+    powerMonitor.emit('resume');
+    probe.mockResolvedValueOnce({ stdout: 'unlocked' });
+    await expect(readDesktopLockState()).resolves.toBe('unlocked');
+    await vi.advanceTimersByTimeAsync(30_001);
+    probe.mockResolvedValueOnce({ stdout: 'unavailable' });
+    await expect(readDesktopLockState()).resolves.toBe('unavailable');
+    expect(probe).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+vi.mock('../windowsHost', () => ({
+  openWindowsDesktopConnection: vi.fn(),
+  readWindowsDesktopSupport: async () => 'ready',
+}));
+function childProcess() {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1,
+    stdout: new EventEmitter(),
+    stderr: { resume() {} },
+    stdin: Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableLength: 0,
+      write: vi.fn(),
+      end: vi.fn(),
+    }),
+    exitCode: null as number | null,
+    signalCode: null,
+    kill: vi.fn(),
+  });
+  return {
+    child,
+    typed: child as unknown as ChildProcessWithoutNullStreams,
+    exit: () => {
+      child.exitCode = 0;
+      child.emit('exit', 0);
+      child.emit('close', 0);
+    },
+  };
+}
+describe('native input lifecycle', () => {
+  // Unit regression for #11506: start() must not send Windows input-desktop errors
+  // to the Mac permission hint. Existing tests only handshook with ready.
+  it.each([
+    ['win32', 'error input_desktop 5\n', 'DESKTOP_INPUT_UNAVAILABLE'],
+    ['darwin', 'permission\n', 'DESKTOP_ACCESSIBILITY_REQUIRED'],
+    ['win32', 'ready\n', null],
+    ['darwin', 'ready\n', null],
+  ] as const)('classifies %s helper startup %j', async (platform, line, error) => {
+    const c = childProcess();
+    const host = new DesktopInputHost(vi.fn(), {
+      platform,
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from(line)));
+        return c.typed;
+      },
+    });
+    try {
+      if (error) {
+        await expect(host.start('1')).rejects.toThrow(error);
+        expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+      } else await expect(host.start('1')).resolves.toBeUndefined();
+    } finally {
+      host.stop();
+      c.exit();
+      await host.release();
+    }
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+
+  it.each(['error', 'exit', 'timeout'] as const)(
+    'reports unavailable when Windows helper startup ends with %s',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const c = childProcess();
+      const host = new DesktopInputHost(vi.fn(), {
+        platform: 'win32',
+        resolveBinary: async () => '/test/helper',
+        spawn: () => c.typed,
+      });
+      try {
+        const rejected = expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+        await flush();
+        if (outcome === 'error') c.child.emit('error', new Error('spawn failed'));
+        else if (outcome === 'exit') c.exit();
+        else vi.advanceTimersByTime(8000);
+        await rejected;
+      } finally {
+        host.stop();
+        c.exit();
+        await host.release();
+      }
+      await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+    },
+  );
+
+  it('retains Windows ownership until queued text and native release are acknowledged', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const replies: ((value: string) => void)[] = [];
+    const connection = {
+      request: vi.fn(() => new Promise<string>((resolve) => replies.push(resolve))),
+      close: vi.fn(),
+    };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const host = new DesktopInputHost(vi.fn());
+    await host.start('1');
+    host.input([{ kind: 'text', text: 'hello' }]);
+    await flush();
+    host.stop();
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    replies.shift()!('ok\n');
+    await flush();
+    expect(connection.request).toHaveBeenLastCalledWith('[{"kind":"release"}]');
+    vi.advanceTimersByTime(2000);
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    replies.shift()!('ok\n');
+    await flush();
+    expect(connection.close).toHaveBeenCalled();
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+
+  it('retains Windows ownership through the service shutdown deadline when release fails', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn().mockRejectedValue(new Error('closed')), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const host = new DesktopInputHost(vi.fn());
+    await host.start('1');
+    host.stop();
+    await flush();
+    expect(connection.close).toHaveBeenCalled();
+    vi.advanceTimersByTime(6499);
+    await flush();
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    vi.advanceTimersByTime(1);
+    await flush();
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+  it('waits for native completion of text and key-up instead of unlocking on stdin write', async () => {
+    vi.useFakeTimers();
+    const c = childProcess();
+    let host: DesktopInputHost;
+    const failure = vi.fn(() => host.stop());
+    host = new DesktopInputHost(failure, {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    try {
+      await host.start('1');
+      host.input([{ kind: 'key', code: 'ShiftLeft', down: true }]);
+      await flush();
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+      await flush();
+      vi.advanceTimersByTime(301);
+      await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+      host.input([
+        { kind: 'key', code: 'ShiftLeft', down: false },
+        { kind: 'text', text: 'hello' },
+      ]);
+      await flush();
+      vi.advanceTimersByTime(301);
+      await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+      c.child.stdout.emit('data', Buffer.from('o'));
+      c.child.stdout.emit('data', Buffer.from('k\n'));
+      await flush();
+      vi.advanceTimersByTime(HUMAN_INPUT_QUIET_MS);
+      await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+      expect(failure).not.toHaveBeenCalled();
+    } finally {
+      host.stop();
+      c.exit();
+      await flush();
+    }
+  });
+
+  // Unit: the controller's editable-field check needs the actual native acknowledgement.
+  // Existing ownership tests did not observe when the caller's click finishes.
+  it('completes a queued click only after the Agent and native injection finish', async () => {
+    const c = childProcess();
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin', resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    let finish!: () => void;
+    try {
+      await host.start('1');
+      const action = withAgentDesktopInput(() => new Promise<void>(resolve => { finish = resolve; }));
+      let done = false;
+      const delivered = host.input([{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }]);
+      void Promise.resolve(delivered).then(() => { done = true; });
+      await flush();
+      expect(done).toBe(false);
+      expect(c.child.stdin.write).not.toHaveBeenCalled();
+      finish();
+      await action;
+      await flush();
+      expect(c.child.stdin.write).toHaveBeenCalledOnce();
+      expect(done).toBe(false);
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+      expect(await delivered).toBe(true);
+    } finally {
+      finish?.();
+      host.stop();
+      c.exit();
+      await flush();
+    }
+  });
+  it('keeps heartbeats alive while an Agent primitive finishes, and never replays queued input after stop', async () => {
+    vi.useFakeTimers();
+    const c = childProcess();
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    let finish!: () => void;
+    try {
+      await host.start('1');
+      const action = withAgentDesktopInput(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      host.input([{ kind: 'text', text: 'must not replay' }]);
+      vi.advanceTimersByTime(2000);
+      await flush();
+      expect(c.child.stdin.write).toHaveBeenCalledOnce();
+      expect(c.child.stdin.write.mock.calls[0][0]).toBe('[]\n');
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+      await flush();
+      host.stop();
+      c.exit();
+      finish();
+      await action;
+      await flush();
+      expect(c.child.stdin.write).toHaveBeenCalledOnce();
+    } finally {
+      finish?.();
+      host.stop();
+      c.exit();
+      await flush();
+    }
+  });
+
+  it('stops a stalled native batch without unlocking until native exit', async () => {
+    vi.useFakeTimers();
+    const c = childProcess();
+    let host: DesktopInputHost;
+    const failure = vi.fn(() => host.stop());
+    host = new DesktopInputHost(failure, {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    try {
+      await host.start('1');
+      host.input([{ kind: 'button', button: 0, down: true, x: 0, y: 0 }]);
+      await flush();
+      vi.advanceTimersByTime(10_000);
+      await flush();
+      expect(failure).toHaveBeenCalled();
+      await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+      c.exit();
+      await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+    } finally {
+      host.stop();
+      c.exit();
+      await flush();
+    }
+  });
+  it.each(['ready', 'failure', 'stop'] as const)(
+    'keeps resumed input paused through preparation and handshake: %s',
+    async (outcome) => {
+      const first = childProcess();
+      const replacement = childProcess();
+      const failure = vi.fn();
+      let prepared!: (binary: string) => void;
+      const resolveBinary = vi
+        .fn()
+        .mockResolvedValueOnce('/test/helper')
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              prepared = resolve;
+            }),
+        );
+      const spawn = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          queueMicrotask(() => first.child.stdout.emit('data', Buffer.from('ready\n')));
+          return first.typed;
+        })
+        .mockReturnValueOnce(replacement.typed);
+      const host = new DesktopInputHost(failure, { platform: 'darwin', resolveBinary, spawn });
+      const events = [{ kind: 'key' as const, code: 'Enter', down: true }];
+      await host.start('1');
+      const pausing = host.pauseForPrivacy();
+      first.exit();
+      const resume = await pausing;
+      const resuming = resume();
+      expect(() => host.input(events)).not.toThrow();
+      await Promise.resolve();
+      expect(() => host.input(events)).not.toThrow();
+      prepared('/test/helper');
+      await Promise.resolve();
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(() => host.input(events)).not.toThrow();
+      expect(replacement.child.stdin.write).not.toHaveBeenCalled();
+      if (outcome === 'stop') host.stop();
+      replacement.child.stdout.emit(
+        'data',
+        Buffer.from(outcome === 'failure' ? 'permission\n' : 'ready\n'),
+      );
+      await resuming;
+      if (outcome === 'ready') {
+        host.input(events);
+        await flush();
+        expect(replacement.child.stdin.write).toHaveBeenCalledOnce();
+      } else {
+        expect(() => host.input(events)).toThrow('DESKTOP_INPUT_UNAVAILABLE');
+        expect(replacement.child.stdin.write).not.toHaveBeenCalled();
+      }
+      expect(failure).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 0);
+      host.stop();
+      replacement.exit();
+      await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+    },
+  );
+  it.each([false, true])(
+    'pauses remote input while retaining ownership; disconnected=%s',
+    async (disconnected) => {
+      const children = [childProcess(), childProcess()];
+      let index = 0;
+      const spawn = vi.fn(() => {
+        const c = children[index++];
+        queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      });
+      const host = new DesktopInputHost(vi.fn(), {
+        platform: 'darwin',
+        resolveBinary: async () => '/test/helper',
+        spawn,
+      });
+      await host.start('1');
+      const pausing = host.pauseForPrivacy();
+      host.input([{ kind: 'key', code: 'Enter', down: true }]);
+      expect(children[0].child.stdin.write).not.toHaveBeenCalled();
+      children[0].exit();
+      const resume = await pausing;
+      await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+      if (disconnected) host.stop();
+      await resume();
+      expect(spawn).toHaveBeenCalledTimes(disconnected ? 1 : 2);
+      if (!disconnected) {
+        host.input([{ kind: 'key', code: 'Enter', down: true }]);
+        await flush();
+        expect(children[1].child.stdin.write).toHaveBeenCalled();
+      }
+      host.stop();
+      children[1].exit();
+      await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+    },
+  );
+  it('keeps Agent input excluded until the old helper has actually exited', async () => {
+    const c = childProcess();
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    await host.start('1');
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+    host.input([{ kind: 'button', button: 0, down: true, x: 0.2, y: 0.2 }]);
+    host.stop();
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+    c.exit();
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+  it('does not spawn a helper if the lease was stopped during compilation', async () => {
+    let resolve!: (value: string) => void;
+    const spawn = vi.fn();
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin',
+      resolveBinary: () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+      spawn,
+    });
+    const start = host.start('1');
+    await Promise.resolve();
+    host.stop();
+    resolve('/test/helper');
+    await expect(start).rejects.toThrow('EXPIRED');
+    expect(spawn).not.toHaveBeenCalled();
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  });
+  it('fails closed rather than writing an oversized native command', async () => {
+    const c = childProcess();
+    let host: DesktopInputHost;
+    const failure = vi.fn(() => host.stop());
+    host = new DesktopInputHost(failure, {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn: () => {
+        queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+        return c.typed;
+      },
+    });
+    await host.start('1');
+    host.input(Array(3).fill({ kind: 'text', text: '中'.repeat(4096) }));
+    expect(failure).toHaveBeenCalledOnce();
+    expect(c.child.stdin.write).not.toHaveBeenCalled();
+    c.exit();
+  });
+  // The controlled overlay passes the viewer's pointer through only while its batch is
+  // injected: a batch queued behind an unacknowledged one must not change it early.
+  it('reports a batch’s pointer positions when its injection starts, not when queued', async () => {
+    const c = childProcess();
+    const pointer = vi.fn();
+    const settled = vi.fn();
+    const host = new DesktopInputHost(
+      vi.fn(),
+      {
+        platform: 'darwin',
+        resolveBinary: async () => '/test/helper',
+        spawn: () => {
+          queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+          return c.typed;
+        },
+      },
+      (points) => {
+        pointer(points, c.child.stdin.write.mock.calls.length);
+        return () => settled(points);
+      },
+    );
+    await host.start('1');
+    host.input([
+      { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 },
+      { kind: 'key', code: 'KeyA', down: true },
+      { kind: 'move', x: 0.25, y: 0.75 },
+    ]);
+    host.input([{ kind: 'move', x: 0.1, y: 0.1 }]);
+    host.input([{ kind: 'key', code: 'KeyB', down: true }]);
+    await flush();
+    // Only the first batch has started; it reports every position at once, before its write.
+    expect(pointer.mock.calls).toEqual([
+      [
+        [
+          { x: 50, y: 50 },
+          { x: 25, y: 74 },
+        ],
+        0,
+      ],
+    ]);
+    // The first batch is not finished until the helper acknowledges it.
+    expect(settled).not.toHaveBeenCalled();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(pointer.mock.calls.at(-1)).toEqual([[{ x: 10, y: 10 }], 1]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    // A batch without pointer events never reports.
+    expect(pointer).toHaveBeenCalledTimes(2);
+    // A wheel has no position: it reports the live system cursor, which the local user
+    // may have moved since the viewer's last batch, ahead of any positions in its batch.
+    cursor = { x: 7, y: 8 };
+    host.input([
+      { kind: 'scroll', dx: 0, dy: 3 },
+      { kind: 'move', x: 0.9, y: 0.9 },
+    ]);
+    await flush();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(pointer.mock.calls.at(-1)![0]).toEqual([
+      { x: 7, y: 8 },
+      { x: 89, y: 89 },
+    ]);
+    cursor = { x: 30, y: 40 };
+    host.input([{ kind: 'scroll', dx: 0, dy: -3 }]);
+    await flush();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(pointer.mock.calls.at(-1)![0]).toEqual([{ x: 30, y: 40 }]);
+    expect(pointer).toHaveBeenCalledTimes(4);
+    host.stop();
+    c.exit();
+  });
+});
+
+it('keeps Linux whole-desktop coordinates normalized and releases input before returning ownership', async () => {
+  vi.useFakeTimers();
+  const c = childProcess();
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'linux',
+    resolveBinary: async () => '/test/linux-helper',
+    spawn: () => {
+      queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    },
+  });
+  try {
+    await expect(host.start('1')).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
+    await host.start('wayland-portal');
+    const events = [
+      { kind: 'move' as const, x: 0.25, y: 0.75 },
+      { kind: 'button' as const, button: 0 as const, down: true, x: 0.25, y: 0.75 },
+    ];
+    host.input(events);
+    await flush();
+    expect(c.child.stdin.write.mock.calls[0][0]).toBe(JSON.stringify(events) + '\n');
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    host.input([
+      { kind: 'text', text: '🙂'.repeat(257) },
+      { kind: 'key', code: 'KeyA', down: true },
+      { kind: 'key', code: 'KeyA', down: false },
+    ]);
+    await flush();
+    expect(JSON.parse(c.child.stdin.write.mock.calls.at(-1)![0])).toEqual([
+      { kind: 'text', text: '🙂'.repeat(256) },
+    ]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(JSON.parse(c.child.stdin.write.mock.calls.at(-1)![0])).toEqual([
+      { kind: 'text', text: '🙂' },
+    ]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(JSON.parse(c.child.stdin.write.mock.calls.at(-1)![0])).toEqual([
+      { kind: 'key', code: 'KeyA', down: true },
+      { kind: 'key', code: 'KeyA', down: false },
+    ]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    const released = host.release();
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    c.exit();
+    await released;
+    expect(() => host.input(events)).toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  } finally {
+    host.stop();
+    c.exit();
+  }
+});
+
+it('cloud X11 waits for agent input and holds ownership until native cleanup completes', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  let finishAgent!: () => void, finishInput!: () => void, finishStop!: () => void;
+  const connection = {
+    input: vi.fn(), settled: () => new Promise<void>(resolve => { finishInput = resolve; }),
+    stop: () => new Promise<void>(resolve => { finishStop = resolve; }),
+  };
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'linux', openLinuxInput: async () => connection as never,
+    resolveBinary: async () => { throw new Error('X11 must not resolve the Wayland helper'); },
+    spawn: () => { throw new Error('X11 must not spawn the Wayland helper'); },
+  });
+  try {
+    await host.start('1');
+    const agent = withAgentDesktopInput(() => new Promise<void>(resolve => { finishAgent = resolve; }));
+    await flush();
+    host.input([{ kind: 'text', text: 'fixture' }]);
+    await flush();
+    expect(connection.input).not.toHaveBeenCalled();
+    finishAgent(); await agent; await flush();
+    expect(connection.input).toHaveBeenCalledExactlyOnceWith([{ kind: 'text', text: 'fixture' }]);
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    host.stop(); await flush();
+    finishInput(); await flush();
+    await expect(withAgentDesktopInput(async () => {})).rejects.toThrow('input is active');
+    finishStop(); await flush();
+    await expect(withAgentDesktopInput(async () => {})).resolves.toBeUndefined();
+  } finally {
+    finishAgent?.(); finishInput?.(); host.stop(); finishStop?.(); await flush(); vi.unstubAllEnvs();
+  }
+});
+
+describe('代输入 window input', () => {
+  it('starts the helper confined to one window and passes fractions through untouched', async () => {
+    const c = childProcess();
+    const spawn = vi.fn((_binary: string, _args?: string[]) => {
+      void Promise.resolve().then(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    });
+    const host = new DesktopInputHost(vi.fn(), {
+      platform: 'darwin',
+      resolveBinary: async () => '/test/helper',
+      spawn,
+    });
+    try {
+      // A display the screen does not know is fine: the window, not a display, is the target.
+      await host.start('9', { windowId: 4242, pid: 77 });
+      expect(spawn).toHaveBeenCalledWith('/test/helper', ['--window', '4242', '77']);
+      host.input([{ kind: 'button', button: 0, down: true, x: 0.25, y: 0.75 }]);
+      await flush();
+      expect(c.child.stdin.write).toHaveBeenCalledWith(
+        '[{"kind":"button","button":0,"down":true,"x":0.25,"y":0.75}]\n',
+        expect.any(Function),
+      );
+    } finally {
+      host.stop();
+      c.exit();
+      await flush();
+    }
+  });
+
+  it('refuses a window it cannot confine', async () => {
+    const spawn = vi.fn();
+    for (const [platform, window] of [
+      ['win32', { windowId: 1, pid: 2 }],
+      ['darwin', { windowId: 0, pid: 2 }],
+      ['darwin', { windowId: 1, pid: -1 }],
+    ] as const) {
+      const host = new DesktopInputHost(vi.fn(), {
+        platform,
+        resolveBinary: async () => '/x',
+        spawn,
+      });
+      await expect(host.start('1', window)).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+    }
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+// GX102/X11: the existing helper lifecycle must also cover physical XTest input.
+it('starts an X11 helper with monitor geometry and releases held keys on teardown', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const c = childProcess();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'linux',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1');
+    expect(spawn).toHaveBeenCalledWith('/test/input', ['--x11', '0', '0', '100', '100']);
+    const events = [{ kind: 'button' as const, x: 1, y: 0, button: 0 as const, down: true }];
+    host.input(events);
+    await flush();
+    expect(c.child.stdin.write.mock.calls[0][0]).toBe(JSON.stringify(events) + '\n');
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    const releasing = host.release();
+    expect(c.child.stdin.end).toHaveBeenCalledWith('[{"kind":"release"}]\n');
+    c.exit();
+    await releasing;
+  } finally {
+    host.stop();
+    c.exit();
+  }
+});
+
+// GNOME Wayland (Ubuntu default): Mutter maps normalized points onto the selected
+// monitor's stream, so the helper must receive the connector and unmapped points.
+// A malformed connector must never reach the helper's arguments.
+it('starts the GNOME helper for one connector and forwards normalized points', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+  vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+  const c = childProcess();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'linux',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await expect(host.start('gnome:../DP-1')).rejects.toThrow('DESKTOP_DISPLAY_MISSING');
+    expect(spawn).not.toHaveBeenCalled();
+    await host.start('gnome:DP-1');
+    expect(spawn).toHaveBeenCalledWith('/test/input', ['--gnome', 'DP-1']);
+    const events = [{ kind: 'move' as const, x: 0.25, y: 0.75 }];
+    host.input(events);
+    await flush();
+    expect(c.child.stdin.write.mock.calls[0][0]).toBe(JSON.stringify(events) + '\n');
+  } finally {
+    host.stop();
+    c.exit();
+  }
+});
+
+it('maps an X11 display from scaled desktop coordinates and rejects ambiguous layouts', () => {
+  const left = { id: 1, scaleFactor: 2, bounds: { x: -100, y: 0, width: 100, height: 80 } };
+  const right = { id: 2, scaleFactor: 2, bounds: { x: 0, y: 0, width: 120, height: 100 } };
+  expect(x11InputGeometry([left, right], '2')).toEqual(['200', '0', '240', '200']);
+  expect(() => x11InputGeometry([left, right], '3')).toThrow('DESKTOP_DISPLAY_MISSING');
+  expect(() => x11InputGeometry([left, { ...right, scaleFactor: 1 }], '2')).toThrow(
+    'DESKTOP_INPUT_UNSUPPORTED',
+  );
+  vi.stubEnv('DISPLAY', ':1');
+  vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+  expect(isX11Desktop('linux')).toBe(false); // XWayland is not X11 desktop access.
+});
+
+// Native X11 has two bounded client fences per character. A legal maximum-size
+// paste must fit the framing budget and advance only after each native ACK.
+it('streams a full X11 paste with one code point per acknowledged command', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const c = childProcess();
+  const failure = vi.fn();
+  const host = new DesktopInputHost(failure, {
+    platform: 'linux', resolveBinary: async () => '/test/input',
+    spawn: () => {
+      queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    },
+  });
+  try {
+    await host.start('1');
+    const text = '中🙂'.repeat(2048);
+    host.input([{ kind: 'text', text }]);
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(c.child.stdin.write.mock.calls[0][0])).toEqual([{ kind: 'text-check', text }]);
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    for (const [i, char] of Array.from(text).entries()) {
+      await flush();
+      expect(c.child.stdin.write).toHaveBeenCalledTimes(i + 2);
+      expect(JSON.parse(c.child.stdin.write.mock.calls[i + 1][0])).toEqual([{ kind: 'text', text: char }]);
+      c.child.stdout.emit('data', Buffer.from('ok\n'));
+    }
+    await flush();
+    expect(failure).not.toHaveBeenCalled();
+  } finally {
+    host.stop(); c.exit();
+  }
+});
+
+it('does not send the supported prefix when whole X11 text preflight is refused', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const c = childProcess();
+  let host: DesktopInputHost;
+  const failure = vi.fn(() => host.stop());
+  host = new DesktopInputHost(failure, {
+    platform: 'linux', resolveBinary: async () => '/test/input',
+    spawn: () => {
+      queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    },
+  });
+  try {
+    await host.start('1');
+    host.input([{ kind: 'text', text: 'a中' }]);
+    await flush();
+    expect(JSON.parse(c.child.stdin.write.mock.calls[0][0])).toEqual([{ kind: 'text-check', text: 'a中' }]);
+    // The native helper exits without an ACK for unsupported text.
+    c.exit();
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalled();
+  } finally { host.stop(); c.exit(); }
+});
+
+it('drops queued X11 input if monitor geometry changes while an earlier batch is pending', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('DISPLAY', ':test');
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  vi.stubEnv('WAYLAND_DISPLAY', '');
+  const c = childProcess();
+  const failure = vi.fn();
+  const display = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } };
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue([display] as any);
+  const host = new DesktopInputHost(failure, {
+    platform: 'linux',
+    resolveBinary: async () => '/test/input',
+    spawn: () => {
+      queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+      return c.typed;
+    },
+  });
+  try {
+    await host.start('1');
+    host.input([{ kind: 'move', x: 0, y: 0 }]);
+    await flush();
+    host.input([{ kind: 'button', button: 0, down: true, x: 1, y: 1 }]);
+    display.bounds.width = 200;
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(1);
+    expect(failure).toHaveBeenCalledOnce();
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});

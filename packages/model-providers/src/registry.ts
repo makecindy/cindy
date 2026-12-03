@@ -18,9 +18,11 @@ import {
   isModelSelectableForNewRoute,
 } from './classification.js';
 import type { ProviderLogoKind } from './providerBranding.js';
+import { isCindyAutoModelId, isCindyDistributedProvider } from './provider-identity.js';
 import {
   isModelDisabled,
   isProviderDisabled,
+  isProviderHidden,
   type ModelDisableOverrides,
 } from './disableOverrides.js';
 
@@ -94,11 +96,49 @@ export type ModelDiscoveryFailureState = Partial<
 
 /** 供应商 + 连接状态。 */
 export interface ProviderView extends Provider {
+  /** Same-account devices only: complete, host-verified subscription identity set. Display equality, never authorization. */
+  subscriptionAccountKeys?: string[];
+  /** Host observed a transient native-account read failure. Optional on older hosts; no credential data. */
+  subscriptionReadUnavailable?: true;
+  /** With subscriptionReadUnavailable: the failed reads could not reach the provider's service (network, DNS, proxy). */
+  subscriptionReadUnreachable?: true;
+  /** Time of the last verified account model list retained during a failed refresh. */
+  subscriptionModelsConfirmedAt?: number;
+  /** Local UI only: display projection when a subscription account cannot be read. */
+  subscriptionDisplayModels?: Provider['models'];
+  /** Host-owned subscription speed policy; absence means an unrelated provider or older host. */
+  subscriptionFastPolicy?: { allowFast: boolean; groupAllowsFast: boolean };
+  /** 本机是否允许同账号另一台电脑调用该供应商；缺省等同关闭。 */
+  remoteInvocationEnabled?: boolean;
+  /** Exact model IDs offered to remote Agents. Absent preserves the legacy unrestricted scope. */
+  remoteModelIds?: string[];
+  /** Definition remains available for adding a removed local connection again. */
+  removed?: boolean;
+  /**
+   * A provider merged into another one (its own account belongs elsewhere and none is left): kept
+   * only so saved routes and old tasks resolve; its accounts are managed by that other provider.
+   */
+  subscriptionPoolAlias?: true;
+  /** Current owner-only destination of a merged provider. Older hosts imply only `openai`. */
+  subscriptionPoolTarget?: string;
+  /**
+   * 2026-11-13: this host manages the provider's subscription accounts in its account pool of this
+   * kind (built-in subscriptions with a pool, providers Cindy created, registered legacy Codex
+   * connections). Older hosts omit it; clients then keep their built-in-only behavior.
+   */
+  subscriptionAccountPool?: 'openai' | 'anthropic';
+  subscriptionAccount?: { source: 'local' | 'oauth' | 'unknown'; identity?: string; reconnectRequired?: boolean };
+  /** Public account identity and credential origin, never credential material. */
+  openAiAccount?: { source: 'local' | 'oauth' | 'unknown'; identity?: string; reconnectRequired?: boolean; accountKey?: string };
   connected: boolean;
   /** Ready media execution channels, independent of chat authorization. Absent on older hosts. */
   availableMediaModelIds?: string[];
+  /** Local Desktop settings only. On the Gemini image row, identifies the connection managing its key. */
+  geminiImageSettingsConnectionId?: string;
   /** Non-secret presentation metadata resolved before routing details cross device-link. */
   logoKind?: ProviderLogoKind;
+  /** Local/same-account presentation: the user explicitly renamed this built-in/created provider. */
+  customName?: true;
   /** 动态清单发现的最近一次失败（已剥掉 detail）；成功或从未失败时缺席。 */
   modelDiscoveryFailure?: ProviderModelDiscoveryFailureView;
   /**
@@ -108,6 +148,12 @@ export interface ProviderView extends Provider {
    * 选择器 / 路由 / IM / device-link 消费方,停用 ≙ 不可用。
    */
   suspended?: boolean;
+  /**
+   * 用户把该供应商从模型选择器里「隐藏」(见 disableOverrides.ts)。纯陈列:带可见性
+   * 过滤的清单派生(modelList.ts)把它的模型当作未显示,路由 / 来源解析 / 辅助模型链
+   * 一律不看这个标志。旧 host 不下发,等同未隐藏。
+   */
+  hidden?: boolean;
   /**
    * 该供应商名下的停用 override 总数(供应商级标志 + 全部逐模型条目)。与烘进模型
    * 条目的 `disabled` 标志不同,它**包含指向已下架模型的陈旧条目**。设置页据此在
@@ -156,7 +202,7 @@ export function buildRegistry(
     // 原引用透传零分配 —— PR #744 review)。前缀误命中(如 'a:' 命中 'a:b:model')只
     // 多做一次无害映射,不影响正确性。
     let models = p.models;
-    let mediaOverrides: Pick<Provider, 'imageModels' | 'videoModels' | 'embeddingModels'> = {};
+    let mediaOverrides: Pick<Provider, 'imageModels' | 'videoModels' | 'audioModels' | 'embeddingModels' | 'evaluationModels'> = {};
     if (disabledKeys.length > 0 && disabledKeys.some((k) => k.startsWith(`${p.id}:`))) {
       const mapped: Provider['models'] = {};
       for (const agent of Object.keys(p.models) as AgentKind[]) {
@@ -175,6 +221,8 @@ export function buildRegistry(
       mediaOverrides = {
         ...(p.imageModels ? { imageModels: mapMedia(p.imageModels) } : {}),
         ...(p.videoModels ? { videoModels: mapMedia(p.videoModels) } : {}),
+        ...(p.audioModels ? { audioModels: mapMedia(p.audioModels) } : {}),
+        ...(p.evaluationModels ? { evaluationModels: mapMedia(p.evaluationModels) } : {}),
         ...(p.embeddingModels ? { embeddingModels: mapMedia(p.embeddingModels) } : {}),
       };
     }
@@ -184,6 +232,7 @@ export function buildRegistry(
       ...mediaOverrides,
       connected: connected[p.id] ?? false,
       ...(suspended ? { suspended: true } : {}),
+      ...(isProviderHidden(access, p.id) ? { hidden: true } : {}),
       ...(disableOverrideCount > 0 ? { disableOverrideCount } : {}),
       ...(failureView ? { modelDiscoveryFailure: failureView } : {}),
     };
@@ -297,7 +346,7 @@ export function chatEligibleSourcesForModel(
  *   cc + 其余 → 优先 xd,兜底 rail 首项。
  * rail 为空(零已连接来源)→ null。
  */
-export function nativeDefaultSourceId(rail: ProviderView[], agent: AgentKind | null): string | null {
+export function nativeDefaultSourceId(rail: readonly Pick<ProviderView, 'id'>[], agent: AgentKind | null): string | null {
   if (rail.length === 0) return null;
   const has = (id: string) => rail.some((p) => p.id === id);
   if (agent === 'codex') return has('openai') ? 'openai' : has('xd') ? 'xd' : rail[0].id;
@@ -309,9 +358,10 @@ export function nativeDefaultSourceId(rail: ProviderView[], agent: AgentKind | n
  *
  * 来源选择必须先收窄到「已连接且确实提供当前模型」的集合，再应用显式选择 / 原生默认：
  * 否则当 XD key 被清除、但 OpenAI 仍连接时，Claude 会话会把 OpenAI 当成 agent 级兜底，
- * 拼出「OpenAI 图标 + Opus」这种不可能路由。显式来源失效时返回同模型的默认可用来源；
- * 当前模型没有任何已连接且可用于新路由的来源时返回 null。retired tombstone 与本地
- * disabled 都不参与本函数；运行中会话的真实来源展示必须改用 actualSourceIdForModel。
+ * 拼出「OpenAI 图标 + Opus」这种不可能路由。显式来源失效时返回 null，不替换账号；
+ * 唯一例外是 Auto（见 relocatedAutoSourceId）。当前模型没有任何已连接且可用于新路由的
+ * 来源时返回 null。retired tombstone 与本地 disabled 都不参与本函数；运行中会话的真实
+ * 来源展示必须改用 actualSourceIdForModel。
  */
 export function effectiveSourceIdForModel(
   views: ProviderView[],
@@ -326,8 +376,48 @@ export function effectiveSourceIdForModel(
       isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
     );
   });
-  if (providerId && sources.some((provider) => provider.id === providerId)) return providerId;
+  if (providerId) {
+    return sources.some((provider) => provider.id === providerId)
+      ? providerId
+      : relocatedAutoSourceId(views, providerId, modelId, agent, sources);
+  }
   return nativeDefaultSourceId(sources, agent);
+}
+
+/**
+ * Auto（isCindyAutoModelId）只按模型 ID 认：服务端可以把同一个 Auto 在 Cindy AI 与
+ * 企业号池供应商之间挪动（平台模型 ↔ 号池模型）。记住的来源是这两类之一、且已不再提供
+ * 该 Auto 时，改用当前提供它的那一家（同样限于这两类），不判失效。记住的来源仍列着该
+ * 模型（只是断连 / 停用）或是用户自己接的供应商时不改道，仍按显式来源失效处理。
+ */
+function relocatedAutoSourceId(
+  views: readonly ProviderView[],
+  providerId: string,
+  modelId: string,
+  agent: AgentKind,
+  sources: ProviderView[],
+): string | null {
+  if (!isCindyAutoModelId(modelId)) return null;
+  const remembered = views.find((provider) => provider.id === providerId);
+  if (!remembered || !isCindyDistributedProvider(remembered)) return null;
+  if (providerOffersModel(remembered, modelId, agent)) return null;
+  return nativeDefaultSourceId(sources.filter(isCindyDistributedProvider), agent);
+}
+
+/**
+ * 已保存或运行中的路由（任务、伙伴模型链、IM 默认）：服务端把其中的 Auto 挪到另一家
+ * Cindy 来源后，现在该走的来源；没挪动或不适用时返回 null。只在使用时解析，不改写保存的值。
+ * Pi 的 providerId=null 就是 Cindy AI 网关；其它引擎的 null 不一定落在 Cindy AI，不推断。
+ */
+export function movedCindyAutoSourceId(
+  views: readonly ProviderView[],
+  route: { agent: AgentKind; model: string; providerId: string | null },
+): string | null {
+  if (!isCindyAutoModelId(route.model)) return null;
+  const remembered = route.providerId ?? (route.agent === 'pi' ? 'xd' : null);
+  if (!remembered) return null;
+  const effective = effectiveSourceIdForModel([...views], remembered, route.model, route.agent);
+  return effective && effective !== remembered ? effective : null;
 }
 
 /**
@@ -348,7 +438,7 @@ export function actualSourceIdForModel(
   // a catalog correction that reclassifies an id as image/audio must not make a running agent
   // session dispatch into a non-chat endpoint.
   const sources = chatEligibleSourcesForModel(views, modelId, agent, { includeDisabled: true });
-  if (providerId && sources.some((provider) => provider.id === providerId)) return providerId;
+  if (providerId) return sources.some((provider) => provider.id === providerId) ? providerId : null;
   return nativeDefaultSourceId(sources, agent);
 }
 

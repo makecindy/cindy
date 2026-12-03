@@ -14,9 +14,10 @@ import path from 'node:path';
 
 import DatabaseCtor from 'better-sqlite3';
 import type Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MakerMemoryManager } from './manager.js';
+import { loadMemoryContext } from './context.js';
 import { buildBotMemoryScopeKey, memoryScopeDirName } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
 
@@ -28,6 +29,12 @@ const noopLogger: Logger = {
 const WORKDIR = 'D:/repo/workdir';
 const SCOPE_DIR = memoryScopeDirName(WORKDIR); // Windows: 'D--repo-workdir'
 const memoryDirFor = (root: string) => path.join(root, 'maker-memory', SCOPE_DIR);
+
+// This file opens real better-sqlite3 databases and rebuilds FTS indexes. On
+// Windows runners, Defender can make that synchronous file work exceed
+// Vitest's default 5s timeout; keep the migration assertions unchanged while
+// giving the test a bounded Windows allowance for sqlite setup.
+vi.setConfig({ testTimeout: process.platform === 'win32' ? 30_000 : 5_000 });
 
 let rootA: string;
 let rootB: string;
@@ -60,6 +67,221 @@ function trackingSqlite() {
 }
 
 describe('MakerMemoryManager · owner scope guard (#2341)', () => {
+  // PR #10294 / discussion_r4559490483: existing native-edit coverage bypassed store
+  // mutations. Minimal real-SQLite unit: search A, mutate its index, restore identical bytes;
+  // the same open store must find A again (as after Git restore), without stale search hits.
+  it.each(['write', 'update', 'delete', 'consolidate', 'resetAll'] as const)(
+    'finds an unchanged file restored after %s without reopening the store', async (operation) => {
+      const workdir = path.join(rootA, 'project');
+      const directory = path.join(workdir, '.cindy', 'memory');
+      const manager = new MakerMemoryManager({
+        basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger,
+        initialEnabled: true, resolveStorageDir: () => directory,
+      });
+      try {
+        const store = await manager.getStore(workdir);
+        const original = { type: 'user' as const, name: 'drink', title: 'Drink', description: 'Preferred drink', body: 'oolong' };
+        const { filename } = await store.write(original);
+        const file = path.join(directory, filename);
+        const bytes = await readFile(file);
+        expect(await store.search('oolong')).toHaveLength(1);
+        if (operation === 'write') await store.write({ ...original, body: 'sencha', mode: 'update' });
+        if (operation === 'update') {
+          const record = await store.read(filename);
+          await store.update(filename, record.frontmatter.updatedAt, { ...original, body: 'sencha' });
+        }
+        if (operation === 'delete') await store.delete(filename);
+        if (operation === 'consolidate') await store.consolidate({ sources: [filename], target: { ...original, body: 'sencha' } });
+        if (operation === 'resetAll') await store.resetAll();
+        await writeFile(file, bytes);
+        expect(await store.search('oolong')).toHaveLength(1);
+        expect(await store.search('sencha')).toHaveLength(0);
+      } finally { manager.dispose(); }
+    },
+  );
+  // Native project-file recall: startup must not create a store or inline its index; an external
+  // same-name edit and deletion must be visible to the compatibility search (real SQLite, unit).
+  it('loads project memory on demand and refreshes native edits without a service restart', async () => {
+    const workdir = path.join(rootA, 'project');
+    const directory = path.join(workdir, '.cindy', 'memory');
+    const factory = vi.fn(trackingSqlite().factory);
+    const manager = new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: factory, agents: {}, logger: noopLogger, initialEnabled: true,
+      resolveStorageDir: (scope) => scope === workdir ? directory : null,
+    });
+    try {
+      const context = await loadMemoryContext({ manager, scopeKey: workdir, snapshot: 'PRIVATE_INDEX_CANARY' });
+      expect(context.index).toBe('');
+      expect(context.rules).toContain(JSON.stringify(directory));
+      expect(context.rules).not.toContain('cindy_memory');
+      expect(factory).not.toHaveBeenCalled();
+      expect(existsSync(workdir)).toBe(false);
+      const store = await manager.getStore(workdir);
+      await store.write({ type: 'user', name: 'drink', title: 'Drink', description: 'Preferred drink', body: 'oolong' });
+      expect(await store.search('oolong')).toHaveLength(1);
+      const file = path.join(directory, 'user_drink.md');
+      await writeFile(file, (await readFile(file, 'utf8')).replace('oolong', 'sencha'));
+      expect(await store.search('oolong')).toHaveLength(0);
+      expect(await store.search('sencha')).toHaveLength(1);
+      await rm(file);
+      expect(await store.search('sencha')).toHaveLength(0);
+      const hosted = await loadMemoryContext({ manager, scopeKey: '/remote', hosted: true, projectDirectory: directory, snapshot: '# Core\n- Conclusions first' });
+      expect(hosted.index).toBe('# Core\n- Conclusions first');
+      expect(hosted.rules).toBe(context.rules);
+      expect(hosted.projectDirectory).toBe(directory);
+      const ordinary = await loadMemoryContext({ manager, scopeKey: path.join(rootB, 'ordinary'), snapshot: 'ordinary index' });
+      expect(ordinary.index).toBe('ordinary index');
+      expect(ordinary.rules).toContain('cindy_memory');
+    } finally { manager.dispose(); }
+  });
+  // 测试价值:
+  // - 生产入口与可观察结果: loadMemoryContext / MakerMemoryStore (nativeFileEdits) 在伙伴项目目录下读写自由命名 .md、保留手写 MEMORY.md 并向启动上下文注入有界核心记忆。
+  // - Bug/规则依据: V2 伙伴记忆自由 Markdown + MEMORY.md 常驻入口重设计（不覆盖手写 MEMORY.md、不静默丢弃非 type_slug 文件或 >8KB 笔记）。
+  // - 现有覆盖缺口: 原有测试只验证标准 user_drink.md 且断言 context.index 恒为空。
+  // - 最小失败输入: 写入自由文件 notes.md (无 frontmatter, >8KB) 与手写 MEMORY.md 后打开 store 并检索。
+  // - tier: unit (临时目录真实文件与内存 SQLite)。
+  it('preserves authored MEMORY.md, injects bounded core index, and indexes freeform project markdown', async () => {
+    const workdir = path.join(rootA, 'project-freeform');
+    const directory = path.join(workdir, '.cindy', 'memory');
+    await mkdir(directory, { recursive: true });
+    const coreText = '# Core Memory\n- Always lead with conclusions.\n- See `notes.md` for release rules.';
+    await writeFile(path.join(directory, 'MEMORY.md'), coreText);
+    const largeBody = `# Release Notes\n\nDeploy window is Tuesday 10:00.\n${'detail '.repeat(1400)}`;
+    await writeFile(path.join(directory, 'notes.md'), largeBody);
+
+    const factory = vi.fn(trackingSqlite().factory);
+    const manager = new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: factory, agents: {}, logger: noopLogger, initialEnabled: true,
+      resolveStorageDir: (scope) => scope === workdir ? directory : null,
+    });
+    try {
+      const ctx = await loadMemoryContext({ manager, scopeKey: workdir });
+      expect(ctx.index).toBe(coreText);
+      expect(factory).not.toHaveBeenCalled();
+
+      const store = await manager.getStore(workdir);
+      // Opening store must NOT overwrite authored MEMORY.md
+      expect(await readFile(path.join(directory, 'MEMORY.md'), 'utf8')).toBe(coreText);
+      const list = await store.list();
+      expect(list.map((r) => r.filename)).toEqual(['notes.md']);
+      expect(list[0].frontmatter.title).toBe('Release Notes');
+      expect(list[0].freeform).toBe(true);
+      expect(await store.search('Tuesday')).toHaveLength(1);
+
+      // Update freeform file in place (>8KB allowed in project memory) without clobbering MEMORY.md
+      const updated = await store.update('notes.md', list[0].frontmatter.updatedAt, {
+        title: 'Release Notes',
+        description: 'Deploy window',
+        body: largeBody.replace('Tuesday', 'Thursday'),
+      });
+      expect(updated.body).toContain('Thursday');
+      expect(await readFile(path.join(directory, 'MEMORY.md'), 'utf8')).toBe(coreText);
+      expect(await store.search('Thursday')).toHaveLength(1);
+      expect(await store.search('Tuesday')).toHaveLength(0);
+    } finally { manager.dispose(); }
+  });
+  it.each(['resetAll', 'resetDigests'] as const)(
+    '%s preserves unopened legacy Bot memory until lazy Home migration',
+    async (resetMethod) => {
+      const botScope = buildBotMemoryScopeKey('bot-not-opened');
+      // A normal project's sanitized path matches the legacy Bot name shape.
+      const projectScope = path.join(path.sep, 'bot', 'proj', '0123456789abcdef');
+      const deps = {
+        basePath: rootA,
+        resolveBasePath: () => rootA,
+        ownerScopeKey: () => 'cloud:abc:1',
+        sqliteFactory: trackingSqlite().factory,
+        agents: {},
+        logger: noopLogger,
+        initialEnabled: true,
+      };
+      const legacyManager = new MakerMemoryManager(deps);
+      try {
+        for (const scope of [botScope, projectScope]) {
+          await legacyManager.write(scope, {
+            type: 'user', name: 'keep', title: 'Preference',
+            description: 'Durable preference', body: 'Keep this preference.',
+          });
+          await legacyManager.write(scope, {
+            type: 'digest', name: 'summary', title: 'Summary',
+            description: 'Compaction summary', body: 'Keep this Bot summary.',
+          });
+        }
+      } finally {
+        legacyManager.dispose();
+      }
+      const legacyDir = path.join(rootA, 'maker-memory', memoryScopeDirName(botScope));
+      const homeMemory = path.join(rootA, 'bots', 'bot-not-opened', 'memories');
+      const manager = new MakerMemoryManager({
+        ...deps,
+        isIndependentScope: (scope) => scope === botScope,
+        resolveStorageDir: (scope) => scope === botScope ? homeMemory : null,
+      });
+      try {
+        expect(existsSync(homeMemory)).toBe(false);
+        expect(await manager[resetMethod]()).toEqual({ removedCount: 1 });
+        expect(existsSync(path.join(legacyDir, 'user_keep.md'))).toBe(true);
+        expect(existsSync(path.join(legacyDir, 'digest_summary.md'))).toBe(true);
+        const projectDir = path.join(rootA, 'maker-memory', memoryScopeDirName(projectScope));
+        expect(existsSync(path.join(projectDir, 'digest_summary.md'))).toBe(false);
+        expect(existsSync(path.join(projectDir, 'user_keep.md'))).toBe(resetMethod === 'resetDigests');
+
+        const migrated = await manager.getStore(botScope);
+        expect((await migrated.list()).map((record) => record.filename)).toEqual([
+          'digest_summary.md', 'user_keep.md',
+        ]);
+        expect((await migrated.read('user_keep.md')).body.trim()).toBe('Keep this preference.');
+        expect(await migrated.getIndex()).toContain('user_keep.md');
+        expect(existsSync(path.join(homeMemory, 'user_keep.md'))).toBe(true);
+      } finally {
+        manager.dispose();
+      }
+    },
+  );
+
+  it.each(['resetAll', 'resetDigests'] as const)(
+    '%s refuses ambiguous directory ownership without reporting a successful clear',
+    async (resetMethod) => {
+      const scope = path.join(path.sep, 'bot-project-0123456789abcdef');
+      const deps = {
+        basePath: rootA, sqliteFactory: trackingSqlite().factory,
+        ownerScopeKey: () => 'cloud:abc:1',
+        agents: {}, logger: noopLogger, initialEnabled: true,
+      };
+      const writer = new MakerMemoryManager(deps);
+      try {
+        await writer.write(scope, {
+          type: 'digest', name: 'summary', title: 'Summary',
+          description: 'Project summary', body: 'Project data.',
+        });
+      } finally {
+        writer.dispose();
+      }
+      const dir = path.join(rootA, 'maker-memory', memoryScopeDirName(scope));
+      const metaPath = path.join(dir, 'meta.json');
+      const originalMeta = await readFile(metaPath, 'utf8');
+      const manager = new MakerMemoryManager(deps);
+      try {
+        // Reuse the directory under test: an extra project could be removed
+        // before or after the ambiguous entry depending on filesystem order.
+        const previouslyOpen = resetMethod === 'resetAll' ? await manager.getStore(scope) : null;
+        for (const metadata of [null, '{broken', JSON.stringify({ absPath: buildBotMemoryScopeKey('wrong-bot') })]) {
+          if (metadata === null) await rm(metaPath);
+          else await writeFile(metaPath, metadata, 'utf8');
+          await expect(manager[resetMethod]()).rejects.toThrow(/cannot determine memory scope/);
+          expect(existsSync(path.join(dir, 'digest_summary.md'))).toBe(true);
+          if (previouslyOpen) await expect(previouslyOpen.list()).rejects.toThrow(/memory was reset/);
+        }
+        // Recovering authoritative metadata restores the normal clear path.
+        await writeFile(metaPath, originalMeta, 'utf8');
+        expect(await manager[resetMethod]()).toEqual({ removedCount: 1 });
+        expect(existsSync(path.join(dir, 'digest_summary.md'))).toBe(false);
+      } finally {
+        manager.dispose();
+      }
+    },
+  );
+
   it('keeps an independent Bot store available in Bot Home and copies legacy data', async () => {
     const botScope = buildBotMemoryScopeKey('bot-a');
     const legacyManager = new MakerMemoryManager({
@@ -545,6 +767,61 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     await expect(store.list()).rejects.toThrow(/memory:not-ready/);
     await expect(store.search('a')).rejects.toThrow(/memory:not-ready/);
     await expect(store.getIndex()).rejects.toThrow(/memory:not-ready/);
+    manager.dispose();
+  });
+
+  // Teammate memory v3 (Greptile P1/P2 fixes, unit): freeform updates preserve unknown YAML fields,
+  // sync H1 title edits on heading-only notes, and runReview truncates even a single >48 KB record.
+  it('preserves custom YAML fields, updates H1 title on heading-only notes, and caps single large review record', async () => {
+    const workdir = path.join(rootA, 'project-greptile');
+    const projectMemoryDir = path.join(workdir, '.cindy', 'memory');
+    await mkdir(projectMemoryDir, { recursive: true });
+    const seenPrompts: string[] = [];
+    const manager = new MakerMemoryManager({
+      basePath: rootA,
+      initialEnabled: true,
+      resolveStorageDir: (scope) => (scope === workdir ? projectMemoryDir : null),
+      sqliteFactory: trackingSqlite().factory,
+      agents: {},
+      logger: noopLogger,
+      reviewOneShot: async (prompt) => {
+        seenPrompts.push(prompt);
+        return 'fine';
+      },
+    });
+    const store = await manager.getStore(workdir);
+
+    // Exercise first-entry truncation with the 54 KB note as the only record.
+    // Once the edit fixtures exist, equal filesystem mtimes can make the note an older entry.
+    await store.writeRaw('huge-note.md', `# Huge\n\n${'a'.repeat(54_000)}\n`);
+    await manager.runReview(workdir);
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0]!.length).toBeLessThan(49_500);
+    expect(seenPrompts[0]!).toContain('### huge-note.md');
+    expect(seenPrompts[0]!).toContain('truncated due to review size budget');
+
+    await store.writeRaw('notes.md', '---\ntitle: Old Note\ntags:\n  - release\nsource: slack\n---\nOriginal body\n');
+    const yamlNote = await store.read('notes.md');
+    await store.update('notes.md', yamlNote.frontmatter.updatedAt, {
+      title: 'Updated Note',
+      description: 'Updated body',
+      body: 'Updated body',
+    });
+    const rawAfterYaml = await readFile(path.join(projectMemoryDir, 'notes.md'), 'utf8');
+    expect(rawAfterYaml).toContain('source: slack');
+    expect(rawAfterYaml).toContain('- release');
+    expect(rawAfterYaml).toContain('Updated Note');
+
+    await store.writeRaw('heading-note.md', '# Old Heading\n\nBody text\n');
+    const headingNote = await store.read('heading-note.md');
+    await store.update('heading-note.md', headingNote.frontmatter.updatedAt, {
+      title: 'Price $& / $\' Heading',
+      description: 'Body text',
+      body: '# Old Heading\n\nBody text',
+    });
+    const rereadHeading = await store.read('heading-note.md');
+    expect(rereadHeading.frontmatter.title).toBe('Price $& / $\' Heading');
+
     manager.dispose();
   });
 });

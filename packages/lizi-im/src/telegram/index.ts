@@ -10,8 +10,8 @@
  *     显式 owner 模型 — Telegram bot 全网可搜, TOFU 抢注风险不可接受);
  *   - 群/topic: senderId = 群 lane id `g/{chatId}[/{threadId}]`, 编排层按
  *     (bot, laneId) 得到「每群每话题一个会话」; 出站按 lane id 解码回群聊。
- *     触发条件 = owner 在群里 @bot 或回复 bot 消息; 其余群消息只进本地
- *     群上下文窗口(onGroupWindowMessage), 不起 turn。
+ *     群准入强制开启：绑定用户自己邀请或批准后才接收其他成员消息；绑定用户本人除外。
+ *     已批准群的成员 @bot / 回复 bot 可触发，普通消息进群上下文窗口。
  *
  * 群窗口数据面: transport 把收到的每条群消息(含非触发消息与其他 bot 消息,
  * 取决于 BotFather privacy mode)与自己发出的群回复(回流条目)推给
@@ -23,8 +23,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { BaseIM } from '../BaseIM.js';
+import { ConnectionBackoff, ConnectionRetry } from '../connectionRetry.js';
 import type { ChannelIM } from '../channelIM.js';
 import type {
+  IMAttachment,
   IMCardActionEvent,
   IMHost,
   IMMessageEvent,
@@ -36,8 +38,11 @@ import type {
 } from '../types.js';
 import {
   createTelegramApiClient,
+  fetchTelegramDownload,
   TelegramApiError,
   type TelegramApiClient,
+  type TgChatMemberUpdated,
+  type TgFile,
   type TgMessage,
   type TgUpdate,
   type TgUser,
@@ -46,23 +51,38 @@ import { chunkTelegramSource } from './chunk.js';
 import { decodeLaneUserId, decodeMessageId, encodeLaneUserId, encodeMessageId } from './codec.js';
 import { buildCardPayload, hasLiveCallbackToken, parseCallbackQuery } from './components.js';
 import {
+  collectGroupHistoryMedia,
+  expectedAttachmentKind,
+  fetchTelegramFileBytes,
   detectGroupTrigger,
+  displayNameOf,
   groupWindowEntryOf,
+  hasDownloadableMedia,
+  isForwardedMessage,
   laneThreadIdOf,
   normalizeMessage,
   type TelegramGroupWindowEntry,
 } from './inbound.js';
-import { markdownToTelegramHtml, stripTelegramHtmlTags } from './markdown.js';
+import { removeTelegramSecret, TelegramGroupAdmission, TelegramGroupAdmissionStorageError } from './groupAdmission.js';
+import { markdownToTelegramHtml } from './markdown.js';
 import { TELEGRAM_PERSONAL_CAPABILITIES } from './presentationCapabilities.js';
+import {
+  callWithTelegramRateLimitRetry,
+  editTelegramHtmlWithFallback,
+  sendTelegramHtmlWithFallback,
+} from './outboundPolicy.js';
 import {
   EXPRESSIVE_DONE_POOL,
   EXPRESSIVE_ERROR_POOL,
+  PROCESSING_REACTION_POOL,
   pickExpressiveReaction,
 } from './reactionPool.js';
 import { startTelegramStreaming } from './streamingText.js';
+import { tt } from '../transportText.js';
 
 const TOKEN_SECRET_KEY = 'telegram-bot-token';
 const OWNER_USER_ID_SECRET_KEY = 'telegram-owner-user-id';
+const GROUP_ADMISSION_SECRET_KEY = 'telegram-group-admission-v1';
 
 /** 历史遗留 key(上下线播报机制已移除), disconnect 时顺手清掉。 */
 const LEGACY_RUNTIME_ACTIVE_SECRET_KEY = 'telegram-bot-runtime-active';
@@ -81,10 +101,31 @@ const OFFLINE_SECRET_KEY = 'telegram-bot-offline';
 
 const POLL_TIMEOUT_SEC = 50;
 /**
+ * 建连握手(getMe)上限: 网络不通时这条连接不能无限停在 connecting —— 超时按
+ * 网络失败处理(init 走既有退避重试, 手动保存直接报失败)。只管握手, 长轮询仍按
+ * POLL_TIMEOUT_SEC 由服务端挂起。
+ */
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 15_000;
+/**
  * 相册(media_group)聚合窗: Telegram 把一次多图拆成多条消息, 同组消息通常在
  * 同一批 getUpdates 里到齐; 静默 1s 后合并成单个事件, 不各起一轮 turn。
  */
 const ALBUM_SETTLE_MS = 1_000;
+/**
+ * 无 media_group_id 的转发媒体突发窗: 用户转发单图/多图并紧跟附言时, Telegram 会拆成
+ * 多条独立消息。仅对显式带转发标记的媒体短暂缓冲; 同发送者附言一到即刻合批收口,
+ * 不阻塞群内其他成员。
+ */
+const FORWARD_BURST_SETTLE_MS = 600;
+const FORWARD_BURST_MAX_MESSAGES = 6;
+const FORWARD_BATCH_PAIR_MAX_GAP_SEC = 5;
+const MERGED_SIBLINGS_CACHE_MAX = 64;
+/**
+ * 群历史媒体池: Bot API 拿不到旧消息, 「先发视频、再单独 @bot」时只能靠收到时
+ * 记下的 file_id 补下载。纯内存短程衔接 — 条数与时长都有上限, 重启即清空。
+ */
+const GROUP_MEDIA_POOL_MAX = 200;
+const GROUP_MEDIA_POOL_TTL_MS = 24 * 60 * 60 * 1_000;
 /**
  * 超过该时限的消息视为「离线期积压重放」, 不再起 turn。
  *
@@ -98,26 +139,12 @@ const ALBUM_SETTLE_MS = 1_000;
  * 用户早已不在等, 逐条回答只会刷屏并派出过期任务。
  */
 const STALE_MESSAGE_MS = 60 * 60 * 1_000;
-const POLL_RETRY_BASE_MS = 1_000;
-const POLL_RETRY_MAX_MS = 30_000;
 /** 409 = 另一个进程在对同一 token 轮询 — 低频探测等它退出。 */
 const POLL_CONFLICT_RETRY_MS = 30_000;
-/**
- * 429 没给 `retry_after`(或给了非法值)时的兜底退避。**只用于兜底** —— 合法值
- * 一律按服务端给的全长等, 不设上限: 任何上限都等于在 flood 窗口结束前提前重试,
- * 那次重试必然再 429, 终稿于是又丢一次(bot-wide flood 的 retry_after 可以远超
- * 一分钟)。不设上限是安全的, 因为这个等待绑定了连接生命周期取消源(见
- * outboundAbortSignal), dispose / 下线 / 重连会立刻把它收口。
- */
-const RETRY_AFTER_FALLBACK_MS = 3_000;
-
-/** 429 退避时长: 合法 `retry_after` 原样采用, 缺失或非法(NaN / ≤0 / 非有限)走兜底。 */
-function retryAfterWaitMs(retryAfterSec: number | undefined): number {
-  if (typeof retryAfterSec !== 'number') return RETRY_AFTER_FALLBACK_MS;
-  if (!Number.isFinite(retryAfterSec) || retryAfterSec <= 0) return RETRY_AFTER_FALLBACK_MS;
-  return retryAfterSec * 1000;
-}
 const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
+/** Bot API getFile 的下载上限(Telegram 对 bot 侧固定 20 MB)。 */
+const MAX_BOT_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const BOT_DOWNLOAD_TIMEOUT_MS = 60_000;
 const OWNER_NOTICE_TIMEOUT_MS = 4_500;
 /**
  * typing 续命间隔/上限:引用呈现能力契约的**单一出处**(#1855 L1),不再本地
@@ -138,8 +165,10 @@ const TYPING_LOOP_MAX_MS = TELEGRAM_PERSONAL_CAPABILITIES.typingKeepaliveMaxMs;
 const LINK_PREVIEW_OPTIONS = {
   is_disabled: TELEGRAM_PERSONAL_CAPABILITIES.linkPreviewDisabled,
 } as const;
-const SECRET_WRITE_FAILED_REASON = '无法安全保存凭证(系统安全存储不可用)';
-const DEFAULT_EXPIRED_CARD_NOTICE = '卡片已过期';
+const secretWriteFailedReason = (): string =>
+  tt('imBot.text.transport.common.secretWriteFailed', '无法安全保存凭证(系统安全存储不可用)');
+const defaultExpiredCardNotice = (): string =>
+  tt('imBot.text.transport.common.cardExpired', '卡片已过期');
 
 /** 非 owner 显式召唤(私聊/群 @/reply)的礼貌回应 — per-user 冷却防刷屏。 */
 const STRANGER_NOTICE_COOLDOWN_MS = 60_000;
@@ -190,6 +219,28 @@ type TelegramReplyParams =
   | Record<string, never>;
 
 /** 回挂目标 id → 出站请求参数; null/空 = 不挂回。 */
+/** 编码 messageId(`chatId|msgId`)或原生数字 id → 原生数字 id 字符串; 解不出返回 null。 */
+function nativeMessageIdOf(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  try {
+    return decodeMessageId(trimmed).messageId;
+  } catch {
+    return null;
+  }
+}
+
+/** 下载落盘的文件名消毒: 只留 basename, 去控制字符与路径分隔符。 */
+function safeFileName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return path.basename(name).replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, 180);
+}
+
+function isChatMemberPresent(status: TgChatMemberUpdated['new_chat_member']['status']): boolean {
+  return status === 'member' || status === 'administrator' || status === 'creator' || status === 'restricted';
+}
+
 function replyParamsFor(targetId: string | null | undefined): TelegramReplyParams {
   if (!targetId) return {};
   return { reply_parameters: { message_id: Number(targetId), allow_sending_without_reply: true } };
@@ -235,6 +286,45 @@ interface PendingAlbum {
   settled: boolean;
 }
 
+/** 同发送者无 media_group_id 的转发媒体突发缓冲(见 pendingForwardBursts 注释)。 */
+interface PendingForwardBurst extends PendingAlbum {
+  senderKey: string;
+}
+
+/** 同批次「附言 + 紧随转发媒体」预配对条目, 保留原始 update_id 供超额回放保持低水位游标。 */
+interface PairedForwardedSibling {
+  message: TgMessage;
+  updateId: number;
+}
+
+function isCommandText(m: TgMessage): boolean {
+  const trimmed = (m.text ?? m.caption ?? '').trimStart();
+  return trimmed.startsWith('/') || trimmed.startsWith('!');
+}
+
+function isStandaloneForwardedMedia(m: TgMessage): boolean {
+  return (
+    isForwardedMessage(m) &&
+    hasDownloadableMedia(m) &&
+    !m.media_group_id &&
+    m.has_protected_content !== true
+  );
+}
+
+function isCommentEligibleForForwardPairing(m: TgMessage): boolean {
+  return (
+    typeof m.text === 'string' &&
+    m.text.trim().length > 0 &&
+    !isCommandText(m) &&
+    !m.media_group_id &&
+    !hasDownloadableMedia(m) &&
+    !isForwardedMessage(m) &&
+    !m.reply_to_message &&
+    !m.external_reply &&
+    m.has_protected_content !== true
+  );
+}
+
 /** 行为配置(设置卡可视化, 实时生效 — host 以 getter 注入, transport 每次使用时读)。 */
 export interface TelegramBehaviorConfig {
   /**
@@ -265,7 +355,8 @@ export const TELEGRAM_DEFAULT_BEHAVIOR: TelegramBehaviorConfig = {
 export interface TelegramIMOptions {
   /** cindy-media:// / xdt-image:// → 本地绝对路径(出站图片上传用)。 */
   resolveImageUrl?: (url: string) => string;
-  expiredCardNotice?: string;
+  /** Expired-card notice; a function is read at send time so it follows the current UI language. */
+  expiredCardNotice?: string | (() => string);
   ownerNoticeText?:
     | Partial<Record<OwnerNoticePhase, string>>
     | ((phase: OwnerNoticePhase) => string);
@@ -280,6 +371,70 @@ export interface TelegramIMOptions {
   apiFactory?: (token: string) => TelegramApiClient;
   /** 行为配置 getter(缺省 = TELEGRAM_DEFAULT_BEHAVIOR)。 */
   behavior?: () => TelegramBehaviorConfig;
+  /**
+   * 凭证与游标在 host.secrets 里的键名前缀。缺省为空 = 设置页那份个人 bot 的
+   * 历史键名; 伙伴自有连接各给一个前缀, 同一进程里多份实例互不读写对方的凭证。
+   */
+  secretKeyPrefix?: string;
+  /**
+   * 是否注册 `telegramBot:*` 设置卡 IPC 并广播状态(缺省 true)。通道名固定,
+   * 同进程第二份实例必须关掉, 由宿主自己的 IPC 按实例分发。
+   */
+  ipc?: boolean;
+  /** 转发媒体突发合批的静默等待毫秒数(缺省 600ms; 供测试收紧等待)。 */
+  forwardBurstSettleMs?: number;
+}
+
+/** 宿主 Agent 工具可直接发出的媒体种类 → Bot API 方法与字段名。 */
+export const TELEGRAM_OUTBOUND_MEDIA: Record<
+  TelegramOutboundMediaKind,
+  { method: string; field: string }
+> = {
+  photo: { method: 'sendPhoto', field: 'photo' },
+  document: { method: 'sendDocument', field: 'document' },
+  video: { method: 'sendVideo', field: 'video' },
+  audio: { method: 'sendAudio', field: 'audio' },
+  voice: { method: 'sendVoice', field: 'voice' },
+  animation: { method: 'sendAnimation', field: 'animation' },
+  sticker: { method: 'sendSticker', field: 'sticker' },
+  video_note: { method: 'sendVideoNote', field: 'video_note' },
+};
+
+export type TelegramOutboundMediaKind =
+  | 'photo'
+  | 'document'
+  | 'video'
+  | 'audio'
+  | 'voice'
+  | 'animation'
+  | 'sticker'
+  | 'video_note';
+
+export interface TelegramOutboundMedia {
+  kind: TelegramOutboundMediaKind;
+  /** 三选一: 本地文件(multipart 上传) / 公网 URL / Telegram file_id(转发已有文件)。 */
+  absPath?: string;
+  url?: string;
+  fileId?: string;
+  /** 纯文本说明(贴纸 / 圆形视频不支持)。 */
+  caption?: string;
+  /** 回复哪条消息(编码 messageId `chatId|msgId` 或原生数字 id)。 */
+  replyToMessageId?: string;
+}
+
+/** `telegramBot:get-status` / `set-config` 的返回形状(设置卡与伙伴连接页共用)。 */
+export interface TelegramConfigState {
+  status: IMStatus;
+  ownerUserId: string | null;
+  botUsername: string | null;
+  saveErrorStatus?: IMStatus;
+  /**
+   * 新绑定(此前没有已保存的 token)这次保存失败只是建连握手超时: 凭证已回滚、什么都没存,
+   * 界面保留用户刚填的内容, 提示「连接超时, 请重试」, 用原输入直接重试。替换已有绑定时
+   * 旧凭证会恢复并重连, 不标这个字段, 界面照旧按已有绑定处理。只出现在本机 set-config
+   * 的返回里, 不进跨设备状态投影(状态本身仍是 code='network', 旧控制端照常识别)。
+   */
+  saveTimedOut?: boolean;
 }
 
 export class TelegramIM extends BaseIM implements ChannelIM {
@@ -295,6 +450,28 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private botDisplayName = '';
   private ownerUserId = '';
   private configVersion = 0;
+  private groupAdmissionState?: { identity: string; admission: TelegramGroupAdmission };
+
+  private groupAdmission(): TelegramGroupAdmission {
+    const identity = `${this.botId}:${this.ownerUserId}`;
+    if (this.groupAdmissionState?.identity !== identity) {
+      this.groupAdmissionState = {
+        identity,
+        admission: new TelegramGroupAdmission(
+          this.host.secrets, this.secretKey(GROUP_ADMISSION_SECRET_KEY), identity, this.ownerUserId,
+        ),
+      };
+    }
+    return this.groupAdmissionState.admission;
+  }
+
+  private async requestGroupAdmission(chat: import('./api.js').TgChat): Promise<void> {
+    const generation = this.configVersion;
+    const api = this.api;
+    if (api) await this.groupAdmission().request(chat, api,
+      () => !this.disposing && generation === this.configVersion, this.outboundAbortSignal());
+  }
+
   private pollAbort: AbortController | null = null;
   /**
    * 实例级取消源(dispose 时 abort)。pollAbort 只覆盖"正在轮询"的时段, 而出站也
@@ -307,10 +484,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    */
   private lifetimeAbort = new AbortController();
   private pollLoop: Promise<void> | null = null;
+  private readonly connectionRetry = new ConnectionRetry();
   private disposing = false;
   /** sendRichMessage 方法不可用(404)后的永久 latch(本实例生命周期内)。 */
   private richSendDisabled = false;
-  private readonly mediaDir: string;
   /** 相册聚合缓冲 — key `${chatId}:${mediaGroupId}`。 */
   private readonly pendingAlbums = new Map<string, PendingAlbum>();
   /**
@@ -320,6 +497,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 未完成的相册(review P1)。
    */
   private readonly albumsInFlight = new Set<PendingAlbum>();
+  /** 同发送者转发媒体突发缓冲 — key `${chatId}:${threadId}:${fromId}`。 */
+  private readonly pendingForwardBursts = new Map<string, PendingForwardBurst>();
+  /** 缓冲或处理中的转发媒体突发 — 参与持久化游标 cap 与同发送者保序。 */
+  private readonly forwardBurstsInFlight = new Set<PendingForwardBurst>();
+  /** 本轮已作为 sibling 并入触发消息的原生 messageId — 供 collectGroupHistoryMedia 去重。 */
+  private readonly mergedSiblingIdsByTrigger = new Map<string, Set<number>>();
   /** 本连接见过的最大 offset(update_id+1) — 相册 flush 后补写持久化游标用。 */
   private lastSeenOffset = 0;
   /**
@@ -353,6 +536,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 所以领取要看归属: 回合活着就由它持有, 收口(finalize/close)后才允许替换。
    */
   private readonly activeStreamRounds = new Map<string, number>();
+  /**
+   * 群里收到的媒体消息(`${botId}:${chatId}:${messageId}` → 原消息), 插入序即时间序,
+   * 超出 GROUP_MEDIA_POOL_MAX 淘汰最旧, 超龄不取。受保护群不入池。不随轮次出池:
+   * 轮次被拒时群窗口游标不推进, 下次触发还要能补齐; 已受理轮次由游标防重复注入,
+   * 同一轮里已随附件送达的(相册成员、被引消息)由 collectGroupHistoryMedia 排除。
+   */
+  private readonly groupMediaPool = new Map<string, TgMessage>();
+  /** Trusted question recipient, keyed by actual Telegram message identity. */
+  private readonly questionRespondents = new Map<string, { respondent: string; closed: boolean }>();
   /** 非 owner 礼貌回应的 per-user 冷却(userId → 上次回应 ts)。 */
   private readonly strangerNoticeAt = new Map<string, number>();
   /** ambient 触发的原生 messageId(`chatId|msgId`) — 表情回应抑制名单(FIFO 512)。 */
@@ -368,24 +560,33 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     private readonly opts: TelegramIMOptions = {},
   ) {
     super('telegram', host);
-    if (!host.paths.telegramMediaDir) {
-      throw new Error('IMHost.paths.telegramMediaDir is required to wire the telegram channel');
-    }
-    this.mediaDir = host.paths.telegramMediaDir;
+  }
+
+  /** 本实例的 secret 键名(见 TelegramIMOptions.secretKeyPrefix)。 */
+  private secretKey(base: string): string {
+    return `${this.opts.secretKeyPrefix ?? ''}${base}`;
+  }
+
+  /** Discovery uses saved credentials even if the receiver is offline or retrying. */
+  hasSavedConfiguration(): boolean {
+    if (!this.host.secrets.isAvailable()) return false;
+    return Boolean(this.host.secrets.read(this.secretKey(TOKEN_SECRET_KEY))?.trim()
+      && this.host.secrets.read(this.secretKey(OWNER_USER_ID_SECRET_KEY))?.trim());
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
 
   async init(): Promise<void> {
+    this.groupAdmissionState = undefined;
     this.disposing = false;
     this.resetLifetimeAbort();
-    const tokenResult = this.secretReadResult(TOKEN_SECRET_KEY);
+    const tokenResult = this.secretReadResult(this.secretKey(TOKEN_SECRET_KEY));
     if (tokenResult.kind === 'error') {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
     }
     const token = tokenResult.kind === 'value' ? tokenResult.value.trim() : '';
-    this.ownerUserId = this.host.secrets.read(OWNER_USER_ID_SECRET_KEY)?.trim() ?? '';
+    this.ownerUserId = this.host.secrets.read(this.secretKey(OWNER_USER_ID_SECRET_KEY))?.trim() ?? '';
     if (!token) {
       this.setStatus({ kind: 'idle' });
       return;
@@ -394,7 +595,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     // 用户特意让位给另一台设备的轮询又夺回来。零网络请求进 offline。
     const offlineFlagState = this.offlineFlagState();
     if (offlineFlagState === 'unknown') {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
     }
     if (offlineFlagState === 'set') {
@@ -420,12 +621,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     // "未配置" → 设 idle 却不停轮询, 变成「UI 显示未配置、bot 还在收消息」。
     // 这条路径远程下线也会走(telegramRemoteControl 不做预检), 必须在这里兜住。
     if (!this.host.secrets.isAvailable()) {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
     }
-    const tokenResult = this.secretReadResult(TOKEN_SECRET_KEY);
+    const tokenResult = this.secretReadResult(this.secretKey(TOKEN_SECRET_KEY));
     if (tokenResult.kind === 'error') {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
     }
     const token = tokenResult.kind === 'value' ? tokenResult.value.trim() : '';
@@ -436,15 +637,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     // 标志必须先落盘成功再停轮询: 反过来的话, 写失败时本机已经停了、UI 也显示
     // 已下线, 但重启就会自动上线回来抢另一台的轮询 —— 恰好毁掉下线的全部意义。
     // 宁可停在"没下线成功"的明确错误上, 也不留一个会自己复活的假下线。
-    if (!this.host.secrets.write(OFFLINE_SECRET_KEY, '1')) {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+    if (!this.host.secrets.write(this.secretKey(OFFLINE_SECRET_KEY), '1')) {
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return;
     }
     // 换代先行: 在途 poll 循环据 configVersion 自行退出, 不会把下线状态覆盖回去。
     this.configVersion += 1;
+    this.questionRespondents.clear();
     this.clearAllTypingLoops();
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
+    this.groupMediaPool.clear();
+    this.mergedSiblingIdsByTrigger.clear();
     await this.stopPolling();
     if (!this.botId) this.botId = botIdFromToken(token);
     this.setStatus({ kind: 'offline', appId: this.botContextId });
@@ -452,20 +656,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   /** 从下线态恢复: 清标志并按保留的 token 重新建连(offset 续上, 不重放)。 */
   async goOnline(): Promise<boolean> {
-    const tokenResult = this.secretReadResult(TOKEN_SECRET_KEY);
+    const tokenResult = this.secretReadResult(this.secretKey(TOKEN_SECRET_KEY));
     if (tokenResult.kind === 'error') {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return false;
     }
     const token = tokenResult.kind === 'value' ? tokenResult.value.trim() : '';
-    this.host.secrets.remove(OFFLINE_SECRET_KEY);
+    this.host.secrets.remove(this.secretKey(OFFLINE_SECRET_KEY));
     // remove 返回 void 且吞掉异常(文件锁/权限/磁盘错误), 只能回读确认。标志没删掉
     // 却照常连上, 会让用户看到"已上线"、重启后却又回到 offline —— 与写标志失败
     // 同源的静默失败, 同样宁可停在明确错误上。
     // 只有明确读到"不存在"才算删成功: 'unknown'(存储在 remove→read 窗口里失效)
     // 同样 fail closed, 否则删除失败会被当成成功放过。
     if (this.offlineFlagState() !== 'absent') {
-      this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       return false;
     }
     if (!token) {
@@ -473,6 +677,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       return false;
     }
     this.configVersion += 1;
+    this.questionRespondents.clear();
     await this.stopPolling();
     return this.connect(token);
   }
@@ -487,21 +692,25 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 都视为 set，I/O／解密失败或旧 host 没实现 readResult 都是 unknown。
    */
   private offlineFlagState(): 'set' | 'absent' | 'unknown' {
-    const result = this.secretReadResult(OFFLINE_SECRET_KEY);
+    const result = this.secretReadResult(this.secretKey(OFFLINE_SECRET_KEY));
     if (result.kind === 'error') return 'unknown';
     return result.kind === 'missing' ? 'absent' : 'set';
   }
 
   // 生命周期静默: dispose / 重连不向 owner 发任何播报(桌面端频繁重启会刷屏)。
   async dispose(): Promise<void> {
+    this.groupAdmissionState = undefined;
     this.disposing = true;
     // 在途的 429 退避等待就此收口 —— 否则一个最长一分钟的定时器会活过 dispose。
     this.lifetimeAbort.abort();
     this.configVersion += 1;
+    this.questionRespondents.clear();
     this.clearAllTypingLoops();
     // 回挂配对是连接期内存态 — 换代/断开后旧目标一律作废, 不跨代错配。
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
+    this.groupMediaPool.clear();
+    this.mergedSiblingIdsByTrigger.clear();
     await this.stopPolling();
     // bot 身份是上一个账号的连接期产物: 登出/换账号后必须清干净, 否则下一个
     // 账号在 offline 等拿不到 getMe 的状态下会继承旧账号的 bot 名字。
@@ -511,105 +720,173 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: 'idle' });
   }
 
-  registerIpc(): void {
-    const configResult = (saveErrorStatus?: IMStatus) => ({
+  /** 设置卡 / 伙伴连接页读到的配置态(状态 + 主人 + bot 用户名)。 */
+  getConfigState(saveErrorStatus?: IMStatus, saveTimedOut = false): TelegramConfigState {
+    return {
       status: this.status,
       ownerUserId: this.ownerUserId || null,
       botUsername: this.botUsername || null,
       ...(saveErrorStatus ? { saveErrorStatus } : {}),
-    });
+      ...(saveTimedOut ? { saveTimedOut: true } : {}),
+    };
+  }
 
-    this.host.ipc.handle('telegramBot:set-config', async (payload) => {
-      const config = isRecord(payload) ? payload : {};
-      const token = typeof config.token === 'string' ? config.token.trim() : '';
-      const ownerUserId =
-        typeof config.ownerUserId === 'string' ? config.ownerUserId.trim() : '';
-      if (!this.host.secrets.isAvailable()) {
-        this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
-        return configResult();
-      }
+  /** 当前主人的 Telegram 用户 id(未配置为空串)。 */
+  getOwnerUserId(): string {
+    return this.ownerUserId;
+  }
 
-      // 回滚前必须先可靠读取旧值；把读取失败当成“不存在”会在后续失败时误删旧配置。
-      const previousTokenResult = this.secretReadResult(TOKEN_SECRET_KEY);
-      const previousOwnerResult = this.secretReadResult(OWNER_USER_ID_SECRET_KEY);
-      if (previousTokenResult.kind === 'error' || previousOwnerResult.kind === 'error') {
-        this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
-        return configResult();
-      }
-      const previousToken =
-        previousTokenResult.kind === 'value' ? previousTokenResult.value : null;
-      const previousOwnerUserId =
-        previousOwnerResult.kind === 'value' ? previousOwnerResult.value : null;
-      const previousRuntimeOwnerUserId = this.ownerUserId;
+  /**
+   * 保存 token / 主人并建连。设置卡经 `telegramBot:set-config` 调用; 伙伴自有连接
+   * 由宿主直接调用(不注册 IPC)。token 为空时只换主人。
+   */
+  async setConfig(payload: unknown): Promise<TelegramConfigState> {
+    const configResult = (saveErrorStatus?: IMStatus, saveTimedOut = false) =>
+      this.getConfigState(saveErrorStatus, saveTimedOut);
+    const config = isRecord(payload) ? payload : {};
+    const token = typeof config.token === 'string' ? config.token.trim() : '';
+    const ownerUserId =
+      typeof config.ownerUserId === 'string' ? config.ownerUserId.trim() : '';
+    if (!this.host.secrets.isAvailable()) {
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+      return configResult();
+    }
 
-      const tokenSaved = token ? this.host.secrets.write(TOKEN_SECRET_KEY, token) : true;
-      const ownerSaved = ownerUserId
-        ? this.host.secrets.write(OWNER_USER_ID_SECRET_KEY, ownerUserId)
-        : true;
-      if (!tokenSaved || !ownerSaved) {
+    // 回滚前必须先可靠读取旧值；把读取失败当成“不存在”会在后续失败时误删旧配置。
+    const previousTokenResult = this.secretReadResult(this.secretKey(TOKEN_SECRET_KEY));
+    const previousOwnerResult = this.secretReadResult(this.secretKey(OWNER_USER_ID_SECRET_KEY));
+    if (previousTokenResult.kind === 'error' || previousOwnerResult.kind === 'error') {
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+      return configResult();
+    }
+    const previousToken =
+      previousTokenResult.kind === 'value' ? previousTokenResult.value : null;
+    const previousOwnerUserId =
+      previousOwnerResult.kind === 'value' ? previousOwnerResult.value : null;
+    const previousRuntimeOwnerUserId = this.ownerUserId;
+
+    const tokenSaved = token ? this.host.secrets.write(this.secretKey(TOKEN_SECRET_KEY), token) : true;
+    const ownerSaved = ownerUserId
+      ? this.host.secrets.write(this.secretKey(OWNER_USER_ID_SECRET_KEY), ownerUserId)
+      : true;
+    if (!tokenSaved || !ownerSaved) {
+      await this.rollbackConfigOrFailClosed(
+        previousToken,
+        previousOwnerUserId,
+        previousRuntimeOwnerUserId,
+      );
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+      return configResult();
+    }
+
+    const nextOwnerUserId = ownerUserId || this.ownerUserId;
+    if (token) {
+      this.configVersion += 1;
+      this.questionRespondents.clear();
+      await this.stopPolling();
+      this.ownerUserId = nextOwnerUserId;
+      // 手动填 token 点连接 = 明确要在这台机器上用, 清掉遗留的下线标志,
+      // 否则连上了但重启后又被 init 判回 offline。remove 吞异常且无返回值
+      // (Windows 文件锁尤甚, 见 engineering-conventions「文件系统差异」), 必须
+      // 回读确认 —— 否则用户重填 token 看似恢复、重启后又掉回 offline。
+      this.host.secrets.remove(this.secretKey(OFFLINE_SECRET_KEY));
+      if (this.offlineFlagState() !== 'absent') {
         await this.rollbackConfigOrFailClosed(
           previousToken,
           previousOwnerUserId,
           previousRuntimeOwnerUserId,
         );
-        this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+        this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
         return configResult();
       }
-
-      const nextOwnerUserId = ownerUserId || this.ownerUserId;
-      if (token) {
-        this.configVersion += 1;
-        await this.stopPolling();
-        this.ownerUserId = nextOwnerUserId;
-        // 手动填 token 点连接 = 明确要在这台机器上用, 清掉遗留的下线标志,
-        // 否则连上了但重启后又被 init 判回 offline。remove 吞异常且无返回值
-        // (Windows 文件锁尤甚, 见 engineering-conventions「文件系统差异」), 必须
-        // 回读确认 —— 否则用户重填 token 看似恢复、重启后又掉回 offline。
-        this.host.secrets.remove(OFFLINE_SECRET_KEY);
-        if (this.offlineFlagState() !== 'absent') {
-          await this.rollbackConfigOrFailClosed(
-            previousToken,
-            previousOwnerUserId,
-            previousRuntimeOwnerUserId,
-          );
-          this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
-          return configResult();
-        }
-        const connected = await this.connect(token);
-        if (!connected) {
-          const failedStatus = this.status;
-          const restored = await this.rollbackConfigOrFailClosed(
-            previousToken,
-            previousOwnerUserId,
-            previousRuntimeOwnerUserId,
-          );
-          if (!restored) return configResult(this.status);
-          const previous = previousToken?.trim();
-          if (previous) {
-            this.configVersion += 1;
-            await this.connect(previous);
-          }
-          return configResult(failedStatus);
-        }
-        const noticeConfigVersion = this.configVersion;
-        await this.sendOwnerNoticeWithTimeout(
-          nextOwnerUserId,
-          'linked',
-          OWNER_NOTICE_TIMEOUT_MS,
-          () => this.configVersion === noticeConfigVersion && this.ownerUserId === nextOwnerUserId,
+      const outcome = await this.connectAttempt(token, false);
+      if (outcome !== 'connected') {
+        const failedStatus = this.status;
+        // 只有新绑定才标超时: 替换已有绑定时下面会恢复并重连旧凭证, 界面要按已有绑定显示。
+        const timedOut = outcome === 'timed-out' && !previousToken?.trim();
+        const restored = await this.rollbackConfigOrFailClosed(
+          previousToken,
+          previousOwnerUserId,
+          previousRuntimeOwnerUserId,
         );
-      } else if (nextOwnerUserId !== this.ownerUserId) {
-        this.configVersion += 1;
-        this.ownerUserId = nextOwnerUserId;
+        if (!restored) return configResult(this.status);
+        const previous = previousToken?.trim();
+        if (previous) {
+          this.configVersion += 1;
+          this.questionRespondents.clear();
+          await this.connect(previous);
+        }
+        return configResult(failedStatus, timedOut);
       }
-      return configResult();
-    });
+      const noticeConfigVersion = this.configVersion;
+      await this.sendOwnerNoticeWithTimeout(
+        nextOwnerUserId,
+        'linked',
+        OWNER_NOTICE_TIMEOUT_MS,
+        () => this.configVersion === noticeConfigVersion && this.ownerUserId === nextOwnerUserId,
+      );
+    } else if (nextOwnerUserId !== this.ownerUserId) {
+      this.configVersion += 1;
+      this.questionRespondents.clear();
+      this.ownerUserId = nextOwnerUserId;
+    }
+    return configResult();
+  }
 
-    this.host.ipc.handle('telegramBot:get-status', () => ({
-      status: this.status,
-      ownerUserId: this.ownerUserId || null,
-      botUsername: this.botUsername || null,
-    }));
+  /**
+   * 解绑: 清命令菜单、通知主人、删掉本连接的全部凭证与游标, 回到 idle。
+   * 设置卡经 `telegramBot:disconnect` 调用; 伙伴自有连接移除时由宿主直接调用。
+   */
+  async disconnect(): Promise<{ status: IMStatus }> {
+    this.configVersion += 1;
+    this.questionRespondents.clear();
+    const disconnectedOwnerUserId = this.ownerUserId;
+    // 下线态 this.api 已被 stopPolling 置空,但解绑仍要用它清命令菜单、发解绑
+    // 通知 —— 不复活的话「先下线再解绑」会让 /help 等失效命令永久留在 Telegram
+    // 里,而 token 随即被删,以后再也没机会清。用保留的 token 临时造一个
+    // client(best-effort;末尾 stopPolling 会再次置空)。
+    if (!this.api) {
+      const retainedToken = this.host.secrets.read(this.secretKey(TOKEN_SECRET_KEY))?.trim() ?? '';
+      if (retainedToken) {
+        this.api = (this.opts.apiFactory ?? createTelegramApiClient)(retainedToken);
+      }
+    }
+    // Unbinding cannot succeed while a persisted group grant could survive it.
+    if (!this.groupAdmission().clear() || !this.removeDisconnectSecrets()) {
+      await this.stopPolling();
+      this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+      return { status: this.status };
+    }
+
+    // The retained API client can still clean up Telegram after the local deletion.
+    if (this.api && disconnectedOwnerUserId) {
+      void this.api
+        .call('deleteMyCommands', {
+          scope: { type: 'chat', chat_id: Number(disconnectedOwnerUserId) },
+        })
+        .catch(() => {});
+    }
+    this.groupAdmissionState = undefined;
+    this.ownerUserId = '';
+    await this.sendOwnerNoticeWithTimeout(
+      disconnectedOwnerUserId,
+      'disconnected',
+      OWNER_NOTICE_TIMEOUT_MS,
+      () => !this.ownerUserId,
+    );
+    await this.stopPolling();
+    this.setStatus({ kind: 'idle' });
+    return { status: this.status };
+  }
+
+  registerIpc(): void {
+    // 伙伴自有连接不注册设置卡 IPC: 通道名固定, 第二份实例会重复注册;
+    // 它们由宿主的伙伴连接 IPC 按连接 id 分发到实例方法。
+    if (this.opts.ipc === false) return;
+
+    this.host.ipc.handle('telegramBot:set-config', (payload) => this.setConfig(payload));
+
+    this.host.ipc.handle('telegramBot:get-status', () => this.getConfigState());
 
     /**
      * 上线/下线开关(不碰凭证)。单 channel 双向 —— handler 不依赖 event.sender、
@@ -625,7 +902,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       }
       const { online } = payload;
       if (!this.host.secrets.isAvailable()) {
-        this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+        this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
         return { status: this.status };
       }
       if (online) {
@@ -636,45 +913,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       return { status: this.status };
     });
 
-    this.host.ipc.handle('telegramBot:disconnect', async () => {
-      this.configVersion += 1;
-      const disconnectedOwnerUserId = this.ownerUserId;
-      // 下线态 this.api 已被 stopPolling 置空,但解绑仍要用它清命令菜单、发解绑
-      // 通知 —— 不复活的话「先下线再解绑」会让 /help 等失效命令永久留在 Telegram
-      // 里,而 token 随即被删,以后再也没机会清。用保留的 token 临时造一个
-      // client(best-effort;末尾 stopPolling 会再次置空)。
-      if (!this.api) {
-        const retainedToken = this.host.secrets.read(TOKEN_SECRET_KEY)?.trim() ?? '';
-        if (retainedToken) {
-          this.api = (this.opts.apiFactory ?? createTelegramApiClient)(retainedToken);
-        }
-      }
-      // 顺手清掉 owner scope 的命令菜单(解绑后菜单残留会误导)。
-      if (this.api && disconnectedOwnerUserId) {
-        void this.api
-          .call('deleteMyCommands', {
-            scope: { type: 'chat', chat_id: Number(disconnectedOwnerUserId) },
-          })
-          .catch(() => {});
-      }
-      this.ownerUserId = '';
-      await this.sendOwnerNoticeWithTimeout(
-        disconnectedOwnerUserId,
-        'disconnected',
-        OWNER_NOTICE_TIMEOUT_MS,
-        () => !this.ownerUserId,
-      );
-      this.host.secrets.remove(TOKEN_SECRET_KEY);
-      this.host.secrets.remove(OWNER_USER_ID_SECRET_KEY);
-      this.host.secrets.remove(LEGACY_RUNTIME_ACTIVE_SECRET_KEY);
-      this.host.secrets.remove(UPDATES_OFFSET_SECRET_KEY);
-      // 解绑必须连下线标志一起清: 留着的话重新填 token 会连上、但重启即回
-      // offline, 表现为"填了 token 却不工作"。
-      this.host.secrets.remove(OFFLINE_SECRET_KEY);
-      await this.stopPolling();
-      this.setStatus({ kind: 'idle' });
-      return { status: this.status };
-    });
+    this.host.ipc.handle('telegramBot:disconnect', () => this.disconnect());
   }
 
   // ── inbound subscriptions ──────────────────────────────────────────────────
@@ -735,8 +974,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       deliverToOwnerDm?: boolean;
       ownerDmNote?: string;
       ownerDmSourceMessageId?: string;
+      questionRespondentId?: string;
     },
   ): Promise<{ messageId: string }> {
+    const questionGeneration = this.configVersion;
     // **只有授权类卡片**转宿主私聊(调用方用 deliverToOwnerDm 点名): 群里的授权卡消不掉,
     // 且只有 owner 能回答它。命令卡 / 会话选择卡(/ctr 等)不传这个开关 —— 它们的回调必须
     // 落在原群 lane, 否则 exitControl 释放的是宿主私聊那把锁而不是原群锁。
@@ -790,11 +1031,19 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
     this.commitReplyTarget(lease);
+    if (questionGeneration === this.configVersion && opts?.questionRespondentId && /^\d+$/.test(opts.questionRespondentId)) {
+      this.questionRespondents.set(encodeMessageId(String(sent.chat.id), String(sent.message_id)), { respondent: opts.questionRespondentId, closed: false });
+      while (this.questionRespondents.size > 512) this.questionRespondents.delete(this.questionRespondents.keys().next().value!);
+    }
     this.recordOwnEcho(userId, spec.title ? `[${spec.title}]` : spec.body.slice(0, 100), sent);
     return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
   }
 
-  async updateInteractiveCard(messageId: string, spec: InteractiveCardSpec): Promise<void> {
+  async updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void> {
+    if (opts?.questionRespondentId && this.questionRespondents.get(messageId)?.respondent !== opts.questionRespondentId) {
+      throw new Error('Telegram question belongs to an expired connection');
+    }
+    if (opts?.questionClosed) { const question = this.questionRespondents.get(messageId); if (question) question.closed = true; }
     const { chatId, messageId: nativeId } = decodeMessageId(messageId);
     const { html, replyMarkup } = buildCardPayload(spec);
     await this.editHtml(chatId, nativeId, html, replyMarkup);
@@ -802,6 +1051,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   async patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
     const { chatId, messageId: nativeId } = decodeMessageId(messageId);
+    if (!markdown.trim()) {
+      await this.requireApi().call('deleteMessage', {
+        chat_id: chatId, message_id: Number(nativeId),
+      });
+      return;
+    }
     const { html } = markdownToTelegramHtml(markdown);
     await this.editHtml(chatId, nativeId, html, undefined);
   }
@@ -853,16 +1108,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         // 本轮**每一个**触达 Telegram 的出站入口都先核验回合身份 —— 一个不漏。
         // 逐个核验不可省成"补送时查一次": 换 owner 可能发生在任意一次 await 之后,
         // 而 owner-only 变更**不换 api 客户端**, 剩下的出站照样能成功。
-        // 覆盖面: send / repost(HTML 新消息) / sendFinal(Rich 新消息)、edit(过程
-        // 载体)、deleteMessage
+        // 覆盖面: send(过程载体, 不记群历史回流) / sendFinalChunk(HTML 终稿分段) /
+        // sendFinal(Rich 新消息)、edit(过程载体)、deleteMessage
         // (失权后连清理都不该再碰对方的聊天)、uploadImages(内部逐次再核验)。
         // 正常轮次里这些核验恒为空操作。
         send: async (markdown) => {
           this.assertRoundStillLive(round);
-          const { messageId } = await this.sendRenderedChunk(userId, markdown);
+          // 过程载体是临时进度消息, 定稿后会被新发终稿替代并删除 —— 不记入群历史窗口,
+          // 避免同一轮在 hook_group_messages 里留下「过程快照 + 终稿」两条重复记录。
+          const { messageId } = await this.sendRenderedChunk(userId, markdown, undefined, {
+            recordEcho: false,
+          });
           return messageId;
         },
-        repost: async (markdown) => {
+        sendFinalChunk: async (markdown, part, reuseReplyTarget) => {
           // 核验必须在发之前: 补送是全新的 callSend, 按当前世代重新取 api —— 换
           // owner 那条分支不 stopPolling、api 对象不变, 于是旧回合的答案会照发给
           // **已失去授权的旧 userId**。核验失败就抛, 由 finalize 抛回原始编辑错误。
@@ -870,7 +1129,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           const { messageId } = await this.sendRenderedChunk(
             userId,
             markdown,
-            round.replyTargetId,
+            part === 0 && reuseReplyTarget ? round.replyTargetId : undefined,
           );
           return messageId;
         },
@@ -947,6 +1206,170 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
+  // ── 宿主 Agent 工具的 Bot API 直通 ───────────────────────────────────────
+  //
+  // 下面这组方法给 desktop 的 cindy_telegram_bot MCP 用: Agent 在 Telegram 轮次里
+  // 直接驱动 Bot API(发媒体 / 投票 / 表情 / 群信息 / 任意方法)。谁能调、能对哪个
+  // chat 调由宿主按轮次作用域判定, 这层只负责目标解码、回流与上传纪律。
+
+  /** 当前连接的 Bot API 客户端(未连接为 null)。 */
+  getBotApi(): TelegramApiClient | null {
+    return this.api;
+  }
+
+  /** 当前 bot 的数字 id(字符串; 未连接为空串)。 */
+  getBotId(): string {
+    return this.botId ? String(this.botId) : '';
+  }
+
+  getBotUsername(): string {
+    return this.botUsername;
+  }
+
+  /** lane userId(私聊数字 id 或 `g/{chatId}[/{threadId}]`)→ Bot API 发送目标。 */
+  resolveSendTarget(userId: string): { chat_id: string; message_thread_id?: number } {
+    return this.targetOf(userId);
+  }
+
+  /** 宿主工具经 Bot API 直接发出的消息回流进群窗口(与 sendText 同口径, 私聊忽略)。 */
+  recordOutboundEcho(userId: string, text: string, sent: TgMessage, fileNames?: string[]): void {
+    this.recordOwnEcho(userId, text, sent, fileNames);
+  }
+
+  /**
+   * 发一条媒体消息到 lane。本地文件走 multipart(与 sendFile 同一上限), URL / file_id
+   * 走 JSON。说明文字按纯文本发(不走 HTML, 免得说明里的尖括号被 Telegram 拒掉)。
+   */
+  async sendMedia(userId: string, input: TelegramOutboundMedia): Promise<{ messageId: string }> {
+    const spec = TELEGRAM_OUTBOUND_MEDIA[input.kind];
+    if (!spec) throw new Error(`unsupported telegram media kind: ${String(input.kind)}`);
+    const api = this.requireApi();
+    const target = this.targetOf(userId);
+    const caption = input.caption?.trim() ?? '';
+    const captionAllowed = input.kind !== 'sticker' && input.kind !== 'video_note';
+    const replyTo = input.replyToMessageId ? nativeMessageIdOf(input.replyToMessageId) : null;
+    const reply = replyTo ? replyParamsFor(replyTo) : {};
+    const echoName =
+      input.absPath ? path.basename(input.absPath) : input.kind;
+    let sent: TgMessage;
+    if (input.absPath) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(input.absPath);
+      } catch {
+        throw new Error('NOT_FOUND');
+      }
+      if (stat.size === 0) throw new Error('EMPTY');
+      if (stat.size > MAX_OUTBOUND_FILE_BYTES) throw new Error('TOO_LARGE');
+      const form = new FormData();
+      form.set('chat_id', target.chat_id);
+      if (target.message_thread_id !== undefined) {
+        form.set('message_thread_id', String(target.message_thread_id));
+      }
+      if (reply.reply_parameters) form.set('reply_parameters', JSON.stringify(reply.reply_parameters));
+      if (caption && captionAllowed) form.set('caption', caption);
+      form.set(spec.field, new Blob([fs.readFileSync(input.absPath)]), path.basename(input.absPath));
+      sent = await api.callForm<TgMessage>(spec.method, form);
+    } else {
+      const source = input.url?.trim() || input.fileId?.trim();
+      if (!source) throw new Error('NO_SOURCE');
+      sent = await this.callSend<TgMessage>(spec.method, {
+        ...target,
+        ...reply,
+        [spec.field]: source,
+        ...(caption && captionAllowed ? { caption } : {}),
+      });
+    }
+    this.recordOwnEcho(userId, caption, sent, [echoName]);
+    return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
+  }
+
+  /**
+   * 按 file_id 把用户发来的文件下载到 destDir(文件名取 Telegram 路径的 basename,
+   * 调用方可覆盖; 同名不覆盖, 自动加序号)。超过 Bot API 的 20 MB 上限直接报错。
+   */
+  async downloadFile(
+    fileId: string,
+    destDir: string,
+    fileName?: string,
+  ): Promise<{ absPath: string; size: number; fileName: string }> {
+    const api = this.requireApi();
+    const file = await api.call<TgFile>(
+      'getFile',
+      { file_id: fileId },
+      AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS),
+    );
+    if (!file.file_path) throw new Error('NO_FILE_PATH');
+    if (file.file_size !== undefined && file.file_size > MAX_BOT_DOWNLOAD_BYTES) {
+      throw new Error('TOO_LARGE');
+    }
+    const res = await fetchTelegramDownload(api, file.file_path, AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS));
+    if (!res.ok) throw new Error(`DOWNLOAD_FAILED:${res.status}`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.byteLength > MAX_BOT_DOWNLOAD_BYTES) throw new Error('TOO_LARGE');
+    fs.mkdirSync(destDir, { recursive: true });
+    const base = safeFileName(fileName || path.basename(file.file_path)) || 'telegram-file';
+    let candidate = path.join(destDir, base);
+    const ext = path.extname(base);
+    const stem = base.slice(0, base.length - ext.length);
+    for (let n = 1; fs.existsSync(candidate); n += 1) {
+      candidate = path.join(destDir, `${stem}-${n}${ext}`);
+    }
+    fs.writeFileSync(candidate, bytes);
+    return { absPath: candidate, size: bytes.byteLength, fileName: path.basename(candidate) };
+  }
+
+  /**
+   * bot 自己在某个群里的成员状态变化: 被拉进群 / 被移出。进群窗口一条系统行(让群
+   * 清单与上下文都知道这件事), 并私聊告知主人 —— 主人不在群里时也能知道 bot 去了哪。
+   * 私聊里的拉黑 / 解除拉黑不处理(没有可见动作)。
+   */
+  private handleMyChatMember(change: TgChatMemberUpdated, updateId: number): void {
+    const chat = change.chat;
+    if (chat.type !== 'group' && chat.type !== 'supergroup') return;
+    const wasIn = isChatMemberPresent(change.old_chat_member.status);
+    const isIn = isChatMemberPresent(change.new_chat_member.status);
+    if (wasIn === isIn) return;
+    const admission = this.groupAdmission();
+    admission.membership(
+      chat, isIn, String(change.from.id) === this.ownerUserId, updateId,
+      `${displayNameOf(change.from)} (${change.from.id})`,
+    );
+    const title = chat.title ?? String(chat.id);
+    const actor = displayNameOf(change.from);
+    const text = isIn
+      ? `机器人 @${this.botUsername || 'bot'} 已被「${actor}」加入本群`
+      : `机器人 @${this.botUsername || 'bot'} 已被「${actor}」移出本群`;
+    this.emitGroupWindow({
+      chatId: String(chat.id),
+      threadId: '',
+      messageId: `membership-${updateId}`,
+      chatName: chat.title ?? null,
+      author: { name: 'Telegram', isBot: true },
+      text,
+      sentAt: change.date * 1000,
+    });
+    const api = this.api;
+    if (!this.ownerUserId || !api) return;
+    const generation = this.configVersion;
+    const signal = this.outboundAbortSignal();
+    const noticeVars = { actor, title, chatId: chat.id };
+    const notice = isIn
+      ? tt('imBot.text.transport.telegram.groupJoined', '👥 我被「{{actor}}」加进了群「{{title}}」(chat_id: {{chatId}})。', noticeVars)
+      : tt('imBot.text.transport.telegram.groupLeft', '👥 我被「{{actor}}」移出了群「{{title}}」(chat_id: {{chatId}})。', noticeVars);
+    // Only the durable decision above belongs to the global polling barrier.
+    // Both admission requests and ordinary membership notices use the same bounded,
+    // cancellable transport, and neither holds up later chats or disconnect.
+    const notification = isIn && !admission.allows(chat.id)
+      ? admission.request(chat, api, () => !this.disposing && generation === this.configVersion, signal)
+      : admission.notifyMembership(api, notice, signal);
+    void notification.catch((err) => {
+      if (signal.aborted) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log.warn(`telegram membership notice failed: ${msg}`);
+    });
+  }
+
   async reactToMessage(messageId: string, emoji: string): Promise<string | null> {
     const api = this.api;
     if (!api) return null;
@@ -955,8 +1378,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (behavior.emojiReactions === 'off') return null;
       if (this.ambientTriggerIds.has(messageId)) return null; // ambient 全静默
       let effective = emoji;
-      if (behavior.emojiReactions === 'expressive') {
-        // 终态用变体池(生动档); ack(👀)保持稳重不随机。
+      if (emoji === '🤔') {
+        // 每次开始处理选择一次，不随进度反复切换；排队 👀 保持固定。
+        effective = pickExpressiveReaction(PROCESSING_REACTION_POOL);
+      } else if (behavior.emojiReactions === 'expressive') {
+        // 终态变体仍只在生动档启用。
         if (emoji === '👍') {
           effective = pickExpressiveReaction(EXPRESSIVE_DONE_POOL);
         } else if (emoji === '👎') {
@@ -970,7 +1396,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           chat_id: chatId,
           message_id: Number(nativeId),
           reaction: [{ type: 'emoji', emoji: value }],
-          // 终态表情放大动画; 过程 ack(👀)保持安静。
+          // 终态表情放大动画；排队与处理中保持安静。
           ...(isBig ? { is_big: true } : {}),
         });
       try {
@@ -992,16 +1418,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   async removeMessageReaction(messageId: string): Promise<void> {
     const api = this.api;
     if (!api) return;
-    try {
-      const { chatId, messageId: nativeId } = decodeMessageId(messageId);
-      await api.call('setMessageReaction', {
-        chat_id: chatId,
-        message_id: Number(nativeId),
-        reaction: [],
-      });
-    } catch {
-      /* cleanup is best-effort */
-    }
+    const { chatId, messageId: nativeId } = decodeMessageId(messageId);
+    await api.call('setMessageReaction', {
+      chat_id: chatId,
+      message_id: Number(nativeId),
+      reaction: [],
+    });
   }
 
   getStatus(): IMStatus {
@@ -1013,6 +1435,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return this.botDisplayName || this.botUsername || 'bot';
   }
 
+  /** 群的准入状态(批准 = 群成员也能召唤); 没有记录或没绑主人返回 null。 */
+  groupApprovalOf(chatId: string): 'pending' | 'approved' | 'denied' | null {
+    if (!this.ownerUserId || !this.botId) return null;
+    return this.groupAdmission().statusOf(chatId);
+  }
+
+  /** 设置页「群聊」的「群成员也能提问」: 勾上 = 批准, 取消 = 拒绝。返回是否已保存。 */
+  setGroupApproval(chatId: string, approved: boolean, title?: string | null): boolean {
+    if (!this.ownerUserId || !this.botId) return false;
+    return this.groupAdmission().setApproval(chatId, approved, title);
+  }
+
   /** 当前 bot 的 contextId(数字 id 字符串; 未连接为 '') — 群窗口按 bot 命名空间查询用。 */
   get botContextId(): string {
     return this.botId ? String(this.botId) : '';
@@ -1020,7 +1454,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   // ── connect / polling ──────────────────────────────────────────────────────
 
-  private async connect(token: string): Promise<boolean> {
+  private async connect(token: string, autoRetry = true): Promise<boolean> {
+    return (await this.connectAttempt(token, autoRetry)) === 'connected';
+  }
+
+  /** 同 connect, 但区分「握手超时」: 保存路径据此保留用户输入并提示重试。 */
+  private async connectAttempt(
+    token: string,
+    autoRetry: boolean,
+  ): Promise<'connected' | 'failed' | 'timed-out'> {
     const api = (this.opts.apiFactory ?? createTelegramApiClient)(token);
     // getMe 是网络请求, 这段窗口里另一台设备可能远程下线、用户可能本地下线或
     // 登出。这些路径都只递增 configVersion + 停当前 poll —— 尚未创建 poll 的
@@ -1030,30 +1472,62 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const generation = this.configVersion;
     this.setStatus({ kind: 'connecting' });
     let me: TgUser;
+    const handshake = new AbortController();
+    const handshakeTimer = setTimeout(() => handshake.abort(), CONNECT_HANDSHAKE_TIMEOUT_MS);
     try {
-      me = await api.call<TgUser>('getMe');
-    } catch (err) {
-      if (this.configVersion !== generation || this.disposing) return false;
-      this.setStatus(mapConnectErrorToStatus(err));
-      return false;
+      const webhook = await api.call<{ url?: string }>('getWebhookInfo', undefined, handshake.signal);
+      if (webhook?.url) {
+        throw new TelegramApiError(
+          'getWebhookInfo',
+          409,
+          'Webhook is configured; remove it before enabling long polling',
+        );
+      }
+      me = await api.call<TgUser>('getMe', undefined, handshake.signal);
+    } catch (caught) {
+      if (this.configVersion !== generation || this.disposing) return 'failed';
+      // 超时一律按网络失败: 响应头已到、正文卡住时, 中止会被 parseResponse 包成
+      // error_code=200 的 TelegramApiError, 不能因此被当成不可重试的接口错误。
+      const err = handshake.signal.aborted ? new Error('telegram getMe timed out') : caught;
+      if (handshake.signal.aborted) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
+      const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
+      this.setStatus(webhookConfigured
+        ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
+        : handshake.signal.aborted
+        ? { kind: 'error', reason: 'handshake timed out', code: 'network' }
+        : mapConnectErrorToStatus(err));
+      const retryable = !webhookConfigured && (
+        !(err instanceof TelegramApiError) || err.errorCode === 429 || err.errorCode >= 500
+      );
+      if (autoRetry && retryable) {
+        this.connectionRetry.schedule(() => {
+          if (this.configVersion !== generation || this.disposing) return;
+          if (this.offlineFlagState() !== 'absent') return;
+          void this.connect(token);
+        }, { minimumDelayMs: err instanceof TelegramApiError ? (err.retryAfterSec ?? 0) * 1_000 : 0 });
+      }
+      return handshake.signal.aborted ? 'timed-out' : 'failed';
+    } finally {
+      clearTimeout(handshakeTimer);
     }
     // 世代变了(被下线/登出/换 token)或已 dispose → 本次连接结果作废。offline
     // 标志再查一次是防守: 远程下线写标志与递增世代之间也有窗口。
     if (this.configVersion !== generation || this.disposing) {
       this.log.info('connect result discarded: superseded by offline/dispose during getMe');
-      return false;
+      return 'failed';
     }
     const offlineFlagState = this.offlineFlagState();
     if (offlineFlagState !== 'absent') {
       if (offlineFlagState === 'unknown') {
-        this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
+        this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
       } else {
         this.botId = me.id;
         this.setStatus({ kind: 'offline', appId: String(me.id) });
       }
       this.log.info('connect result discarded: offline flag is set or unreadable after getMe');
-      return false;
+      return 'failed';
     }
+    this.connectionRetry.reset();
     this.api = api;
     this.botId = me.id;
     this.botUsername = me.username ?? '';
@@ -1061,7 +1535,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: 'connected', appId: String(me.id) });
     this.startPolling(api);
     this.registerOwnerCommandMenu();
-    return true;
+    return 'connected';
   }
 
   /**
@@ -1120,7 +1594,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   ): Promise<void> {
     let offset = this.readPersistedOffset();
     this.lastSeenOffset = offset;
-    let retryDelay = POLL_RETRY_BASE_MS;
+    const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
         const updates = await api.call<TgUpdate[]>(
@@ -1128,21 +1602,66 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           {
             offset,
             timeout: POLL_TIMEOUT_SEC,
-            allowed_updates: ['message', 'callback_query'],
+            allowed_updates: ['message', 'callback_query', 'my_chat_member'],
           },
           abort.signal,
         );
-        retryDelay = POLL_RETRY_BASE_MS;
+        backoff.reset();
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
         }
-        for (const update of updates) {
+        const consumedIndices = new Set<number>();
+        for (let i = 0; i < updates.length; i += 1) {
+          const update = updates[i]!;
+          if (abort.signal.aborted || this.configVersion !== generation) return;
+          if (!consumedIndices.has(i)) {
+            let pairedSiblings: PairedForwardedSibling[] | undefined;
+            const m = update.message;
+            // 同批次「先附言、后转发媒体」合批: Telegram 某些客户端转发加附言时先发纯文本附言,
+            // 紧随其后发 1..N 条无 media_group_id 的转发媒体。把它们作为 siblings 并入附言轮次。
+            if (
+              m &&
+              m.from &&
+              m.from.id !== this.botId &&
+              isCommentEligibleForForwardPairing(m) &&
+              this.canCommentAcceptForwardedMedia(m)
+            ) {
+              const senderKey = `${m.chat.id}:${laneThreadIdOf(m)}:${m.from.id}`;
+              const pendingBurst = this.pendingForwardBursts.get(senderKey);
+              const pendingCount =
+                pendingBurst && !pendingBurst.settled ? pendingBurst.messages.length : 0;
+              const maxToCollect = Math.max(0, FORWARD_BURST_MAX_MESSAGES - pendingCount);
+              const collected: PairedForwardedSibling[] = [];
+              for (
+                let j = i + 1;
+                j < updates.length && collected.length < maxToCollect;
+                j += 1
+              ) {
+                if (consumedIndices.has(j)) continue;
+                const nextUpdate = updates[j];
+                const nextMsg = nextUpdate?.message;
+                if (!nextMsg || !nextMsg.from) continue;
+                if (`${nextMsg.chat.id}:${laneThreadIdOf(nextMsg)}:${nextMsg.from.id}` !== senderKey) {
+                  continue;
+                }
+                if (!isStandaloneForwardedMedia(nextMsg)) break;
+                const gapSec =
+                  m.date > 0 && nextMsg.date > 0 ? Math.abs(nextMsg.date - m.date) : 0;
+                if (gapSec > FORWARD_BATCH_PAIR_MAX_GAP_SEC) break;
+                if (!this.canCommentPairWithForwardedMedia(m, [nextMsg])) break;
+                collected.push({ message: nextMsg, updateId: nextUpdate.update_id });
+                consumedIndices.add(j);
+              }
+              if (collected.length > 0) pairedSiblings = collected;
+            }
+            // Membership is an authorization barrier: commit its decision before the next
+            // getUpdates can acknowledge it. Other messages retain concurrent per-chat dispatch.
+            if (update.my_chat_member) await this.dispatchUpdate(update, generation);
+            else void this.dispatchUpdate(update, generation, pairedSiblings);
+          }
+          if (abort.signal.aborted || this.configVersion !== generation) return;
           offset = Math.max(offset, update.update_id + 1);
           this.lastSeenOffset = offset;
-          if (abort.signal.aborted || this.configVersion !== generation) return;
-          // 只分发不等待: 处理进 per-chat 串行链, 循环立即消费下一条 —
-          // 一个 chat 的相册下载/顺序门不会拖住其它 chat(#1098 review P1/P2)。
-          this.dispatchUpdate(update, generation);
         }
         // 持久化游标走低水位: 不越过任何在途(分发未收口)update 与缓冲中
         // 相册 — 各任务收口时在 finally 里自行补写(getUpdates 的内存 offset
@@ -1150,6 +1669,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (updates.length > 0) this.persistOffsetCapped();
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
+        if (err instanceof TelegramGroupAdmissionStorageError) {
+          // Keep the last committed offset. Reconnecting replays this membership event.
+          this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+          abort.abort();
+          return;
+        }
         if (err instanceof TelegramApiError && err.errorCode === 409) {
           this.setStatus({ kind: 'conflict', appId: String(this.botId) });
           await sleep(POLL_CONFLICT_RETRY_MS, abort.signal);
@@ -1161,13 +1686,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         }
         // 网络抖动/超时: connecting + 指数退避重试。
         if (this.status.kind === 'connected') this.setStatus({ kind: 'connecting' });
-        await sleep(retryDelay, abort.signal);
-        retryDelay = Math.min(retryDelay * 2, POLL_RETRY_MAX_MS);
+        await sleep(backoff.nextDelay(err instanceof TelegramApiError
+          ? (err.retryAfterSec ?? 0) * 1_000 : 0), abort.signal);
       }
     }
   }
 
   private async stopPolling(): Promise<void> {
+    this.connectionRetry.reset();
     this.clearPendingAlbums();
     this.pollAbort?.abort();
     this.pollAbort = null;
@@ -1190,9 +1716,16 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 时移除在途 id 并补写低水位游标 — 进程在任何点退出, 重启都从"最早未
    * 完成的 update"续读, 不丢消息(at-least-once)。
    */
-  private dispatchUpdate(update: TgUpdate, generation: number): void {
+  private dispatchUpdate(
+    update: TgUpdate,
+    generation: number,
+    pairedSiblings?: PairedForwardedSibling[],
+  ): Promise<void> {
     const chatId =
-      update.message?.chat.id ?? update.callback_query?.message?.chat.id ?? 'global';
+      update.message?.chat.id ??
+      update.callback_query?.message?.chat.id ??
+      update.my_chat_member?.chat.id ??
+      'global';
     const key = String(chatId);
     const inflightKey = Symbol();
     this.inflightUpdates.set(inflightKey, update.update_id);
@@ -1201,8 +1734,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       .then(async () => {
         if (this.disposing || this.configVersion !== generation) return;
         try {
-          await this.handleUpdate(update);
+          await this.handleUpdate(update, pairedSiblings);
         } catch (err) {
+          if (err instanceof TelegramGroupAdmissionStorageError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           this.log.warn(`telegram update handling failed: ${msg}`);
         }
@@ -1213,40 +1747,278 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (!this.disposing && this.configVersion === generation) this.persistOffsetCapped();
       });
     this.chatQueues.set(key, next);
+    return next;
   }
 
-  private async handleUpdate(update: TgUpdate): Promise<void> {
+  private async handleUpdate(
+    update: TgUpdate,
+    pairedSiblings?: PairedForwardedSibling[],
+  ): Promise<void> {
     if (this.disposing) return;
     if (update.callback_query) {
       await this.handleCallbackQuery(update.callback_query);
+      return;
+    }
+    if (update.my_chat_member) {
+      this.handleMyChatMember(update.my_chat_member, update.update_id);
       return;
     }
     const m = update.message;
     if (!m || !m.from) return;
     if (m.from.id === this.botId) return; // 自身消息(某些客户端场景)不处理
 
+    const generation = this.configVersion;
+    const isGroup = m.chat.type === 'group' || m.chat.type === 'supergroup';
+    if (isGroup) {
+      if (!this.groupAdmission().allows(m.chat.id)) {
+        await this.requestGroupAdmission(m.chat);
+        if (this.disposing || generation !== this.configVersion) return;
+        if (String(m.from.id) !== this.ownerUserId) return;
+      }
+    }
+
     // 相册成员先入群窗口(逐条, 幂等), turn 触发交给聚合器合并处理。
     if (m.media_group_id) {
-      if (m.chat.type === 'group' || m.chat.type === 'supergroup') {
+      if (isGroup) {
         this.emitGroupWindow(groupWindowEntryOf(m), m);
+        this.rememberGroupMedia(m);
       }
       this.bufferAlbumMessage(m, update.update_id);
       return;
     }
 
-    // 顺序门: 同 chat 有相册在 settle/处理中时, 后续消息等它收口再进 turn —
-    // 否则"相册 + 追问"会被倒序回答。本方法跑在该 chat 自己的串行链里
-    // (dispatchUpdate), 等待只挡本 chat, 其它 chat 的链照常并行。
-    const gates = [...this.albumsInFlight]
-      .filter((album) => album.chatId === String(m.chat.id))
-      .map((album) => album.done);
-    if (gates.length > 0) {
-      const generation = this.configVersion;
-      await Promise.all(gates);
-      if (this.disposing || this.configVersion !== generation) return;
+    const burstKey = `${m.chat.id}:${laneThreadIdOf(m)}:${m.from.id}`;
+
+    // 同发送者无 media_group_id 的转发媒体: 先入群窗口并短暂缓冲, 若紧随一条附言则合并为同一轮。
+    if (!pairedSiblings?.length && isStandaloneForwardedMedia(m)) {
+      if (isGroup) {
+        this.emitGroupWindow(groupWindowEntryOf(m), m);
+        this.rememberGroupMedia(m);
+      }
+      this.bufferForwardBurstMessage(m, update.update_id, burstKey);
+      return;
     }
 
-    await this.processInboundMessage(m);
+    // 附言紧跟在转发媒体之后(或同批次附言+转发媒体): 立即收口缓冲中的同发送者转发媒体并合并进本轮。
+    let absorbedBurst: PendingForwardBurst | null = null;
+    const mergedSiblings: TgMessage[] = [];
+    const overflowSiblings: PairedForwardedSibling[] = [];
+    if (isCommentEligibleForForwardPairing(m)) {
+      const pending = this.pendingForwardBursts.get(burstKey);
+      if (pending && !pending.settled && this.canCommentPairWithForwardedMedia(m, pending.messages)) {
+        absorbedBurst = this.claimPendingForwardBurst(burstKey, pending);
+        mergedSiblings.push(...absorbedBurst.messages);
+      }
+    }
+    if (pairedSiblings?.length) {
+      for (const sibling of pairedSiblings) {
+        if (isGroup) {
+          this.emitGroupWindow(groupWindowEntryOf(sibling.message), sibling.message);
+          this.rememberGroupMedia(sibling.message);
+        }
+        if (
+          mergedSiblings.length < FORWARD_BURST_MAX_MESSAGES &&
+          this.canCommentPairWithForwardedMedia(m, [sibling.message])
+        ) {
+          mergedSiblings.push(sibling.message);
+        } else {
+          // 超过本轮上限或本轮不可吸收(例如中途切换群激活模式): 不丢弃, 留待本轮收口后重新缓冲。
+          overflowSiblings.push(sibling);
+        }
+      }
+    }
+
+    const releaseAbsorbedBurst = (): void => {
+      if (!absorbedBurst) return;
+      this.forwardBurstsInFlight.delete(absorbedBurst);
+      absorbedBurst.resolveDone();
+      absorbedBurst = null;
+    };
+
+    try {
+      // 顺序门: 同 chat 有相册在 settle/处理中, 或同发送者有转发媒体突发在收口时,
+      // 后续消息等其收口再进 turn — 否则"相册/转发图 + 追问"会被倒序回答。
+      // 本方法跑在该 chat 自己的串行链里(dispatchUpdate), 等待只挡本 chat/本发送者。
+      const gates = [
+        ...[...this.albumsInFlight]
+          .filter((album) => album.chatId === String(m.chat.id))
+          .map((album) => album.done),
+        ...[...this.forwardBurstsInFlight]
+          .filter((burst) => burst !== absorbedBurst && burst.senderKey === burstKey)
+          .map((burst) => burst.done),
+      ];
+      if (gates.length > 0) {
+        await Promise.all(gates);
+        if (this.disposing || this.configVersion !== generation) return;
+      }
+
+      if (mergedSiblings.length > 0) {
+        this.rememberMergedSiblings(String(m.chat.id), m.message_id, mergedSiblings);
+      }
+      await this.processInboundMessage(m, mergedSiblings);
+    } finally {
+      releaseAbsorbedBurst();
+      if (overflowSiblings.length > 0 && !this.disposing && this.configVersion === generation) {
+        for (const overflow of overflowSiblings) {
+          this.bufferForwardBurstMessage(overflow.message, overflow.updateId, burstKey);
+        }
+      }
+    }
+  }
+
+  /**
+   * 判定群消息是否显式召唤本 bot(与 processInboundMessage 的显式召唤和 owner 裸命令口径一致)。
+   * 仅用于合批资格判断与突发/相册主消息选择, 防止非触发消息吞掉显式召唤。
+   */
+  private detectExplicitGroupTrigger(m: TgMessage): { text: string } | null {
+    if ((m.chat.type !== 'group' && m.chat.type !== 'supergroup') || !m.from) return null;
+    let trigger = detectGroupTrigger(m, this.botId, this.botUsername, this.botDisplayName);
+    const isOwner = String(m.from.id) === this.ownerUserId;
+    if (!trigger && isOwner) {
+      const plain = (m.text ?? '').trim();
+      const firstToken = plain.split(/\s/, 1)[0] ?? '';
+      if (/^\/[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(firstToken)) trigger = { text: plain };
+    }
+    if (!trigger) return null;
+    const probe = trigger.text.trimStart();
+    const isCommand = probe.startsWith('/') || probe.startsWith('!');
+    if (isCommand && !isOwner) return null;
+    return trigger;
+  }
+
+  /** 附言是否可能触发本轮(私聊、群显式召唤或群 always 模式); 非触发群消息不应吸收转发媒体。 */
+  private canCommentAcceptForwardedMedia(comment: TgMessage): boolean {
+    if (comment.chat.type === 'private') return true;
+    if (comment.chat.type !== 'group' && comment.chat.type !== 'supergroup') return false;
+    if (this.detectExplicitGroupTrigger(comment) !== null) return true;
+    const activation = this.behaviorOf().groupActivation?.[String(comment.chat.id)] ?? 'mention';
+    return activation === 'always';
+  }
+
+  /**
+   * 附言能否与指定转发媒体合并:
+   * - 私聊: 始终可合批;
+   * - 群 mention 模式: 仅显式召唤的附言可合批(普通闲聊不抢夺转发媒体, 也不吞掉媒体自身的 @bot);
+   * - 群 always 模式: 显式召唤附言可合批; ambient 附言不得吞掉自身带显式 @bot 的转发媒体。
+   */
+  private canCommentPairWithForwardedMedia(
+    comment: TgMessage,
+    media: readonly TgMessage[],
+  ): boolean {
+    if (comment.chat.type === 'private') return true;
+    if (comment.chat.type !== 'group' && comment.chat.type !== 'supergroup') return false;
+    if (this.detectExplicitGroupTrigger(comment) !== null) return true;
+    const activation = this.behaviorOf().groupActivation?.[String(comment.chat.id)] ?? 'mention';
+    if (activation !== 'always') return false;
+    return !media.some((item) => this.detectExplicitGroupTrigger(item) !== null);
+  }
+
+  /**
+   * 摘取仍在 settle 中的同发送者转发媒体缓冲并停掉定时器。
+   * 刻意保留在 forwardBurstsInFlight 直到附言的 processInboundMessage 收口,
+   * 让 persistOffsetCapped 仍以 burst.firstUpdateId 为低水位(at-least-once)。
+   */
+  private claimPendingForwardBurst(
+    key: string,
+    burst: PendingForwardBurst,
+  ): PendingForwardBurst {
+    if (burst.timer) {
+      clearTimeout(burst.timer);
+      burst.timer = null;
+    }
+    burst.settled = true;
+    this.pendingForwardBursts.delete(key);
+    return burst;
+  }
+
+  /** 无 media_group_id 的转发媒体短时缓冲: 合并连发多条转发媒体, 或等待同发送者紧跟的附言。 */
+  private bufferForwardBurstMessage(m: TgMessage, updateId: number, key: string): void {
+    const generation = this.configVersion;
+    const settleMs = Math.max(0, this.opts.forwardBurstSettleMs ?? FORWARD_BURST_SETTLE_MS);
+    const existing = this.pendingForwardBursts.get(key);
+    let burst: PendingForwardBurst;
+    if (existing && !existing.settled && existing.messages.length < FORWARD_BURST_MAX_MESSAGES) {
+      existing.messages.push(m);
+      if (existing.timer) clearTimeout(existing.timer);
+      burst = existing;
+    } else {
+      if (existing && !existing.settled) {
+        // 既有突发已满额(等待 0ms 定时收口): 立即封口避免再追加超限, 为新消息另起一段突发。
+        existing.settled = true;
+        this.pendingForwardBursts.delete(key);
+      }
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      burst = {
+        messages: [m],
+        timer: null,
+        firstUpdateId: updateId,
+        chatId: String(m.chat.id),
+        senderKey: key,
+        done,
+        resolveDone,
+        settled: false,
+      };
+      this.pendingForwardBursts.set(key, burst);
+      this.forwardBurstsInFlight.add(burst);
+    }
+    const delay = burst.messages.length >= FORWARD_BURST_MAX_MESSAGES ? 0 : settleMs;
+    burst.timer = setTimeout(() => {
+      burst.timer = null;
+      burst.settled = true;
+      if (this.pendingForwardBursts.get(key) === burst) {
+        this.pendingForwardBursts.delete(key);
+      }
+      const finish = () => {
+        this.forwardBurstsInFlight.delete(burst);
+        burst.resolveDone();
+        if (!this.disposing && this.configVersion === generation) this.persistOffsetCapped();
+      };
+      if (this.disposing || this.configVersion !== generation) {
+        finish();
+        return;
+      }
+      // 优先选择显式召唤 bot 的成员作为主消息, 避免前面的普通 caption 吞掉后续图片的 @bot。
+      const primary =
+        burst.messages.find((x) => this.detectExplicitGroupTrigger(x) !== null) ??
+        burst.messages.find(
+          (x) =>
+            (x.text ?? x.caption ?? '') !== '' ||
+            x.reply_to_message !== undefined ||
+            x.external_reply !== undefined,
+        ) ??
+        burst.messages[0]!;
+      const siblings = burst.messages.filter((x) => x !== primary);
+      if (siblings.length > 0) {
+        this.rememberMergedSiblings(String(primary.chat.id), primary.message_id, siblings);
+      }
+      void this.processInboundMessage(primary, siblings, { skipGroupWindow: true })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.log.warn(`telegram forward burst handling failed: ${msg}`);
+        })
+        .finally(finish);
+    }, delay);
+  }
+
+  private rememberMergedSiblings(
+    chatId: string,
+    triggerMessageId: number,
+    siblings: readonly TgMessage[],
+  ): void {
+    if (siblings.length === 0) return;
+    const key = this.groupMediaKey(chatId, String(triggerMessageId));
+    const existing = this.mergedSiblingIdsByTrigger.get(key) ?? new Set<number>();
+    for (const sibling of siblings) existing.add(sibling.message_id);
+    this.mergedSiblingIdsByTrigger.delete(key);
+    this.mergedSiblingIdsByTrigger.set(key, existing);
+    while (this.mergedSiblingIdsByTrigger.size > MERGED_SIBLINGS_CACHE_MAX) {
+      const oldest = this.mergedSiblingIdsByTrigger.keys().next().value;
+      if (oldest === undefined) break;
+      this.mergedSiblingIdsByTrigger.delete(oldest);
+    }
   }
 
   /** 相册成员缓冲 + 静默窗到期后合并处理。 */
@@ -1290,8 +2062,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         finish();
         return;
       }
-      // 有正文/引用的成员当主消息(caption 通常只挂在其中一条上)。
+      // 优先选择显式召唤 bot 的成员, 其次选带正文/引用的成员当主消息(caption 通常只挂在其中一条上)。
       const primary =
+        album.messages.find((x) => this.detectExplicitGroupTrigger(x) !== null) ??
         album.messages.find((x) => (x.text ?? x.caption ?? '') !== '' || x.reply_to_message) ??
         album.messages[0];
       const siblings = album.messages.filter((x) => x !== primary);
@@ -1304,6 +2077,132 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }, ALBUM_SETTLE_MS);
   }
 
+  private groupMediaKey(chatId: string, messageId: string): string {
+    return `${this.botId}:${chatId}:${messageId}`;
+  }
+
+  private rememberGroupMedia(m: TgMessage): void {
+    if (m.has_protected_content === true || !hasDownloadableMedia(m)) return;
+    const key = this.groupMediaKey(String(m.chat.id), String(m.message_id));
+    this.groupMediaPool.delete(key);
+    this.groupMediaPool.set(key, m);
+    while (this.groupMediaPool.size > GROUP_MEDIA_POOL_MAX) {
+      const oldest = this.groupMediaPool.keys().next().value;
+      if (oldest === undefined) break;
+      this.groupMediaPool.delete(oldest);
+    }
+  }
+
+  /** Host calls this only after resolving an exact, authorized history row. */
+  async readGroupHistoryImage(fileId: string): Promise<Buffer | null> {
+    const api = this.api;
+    if (!api || this.disposing) return null;
+    const generation = this.configVersion;
+    const bytes = await fetchTelegramFileBytes(
+      { api, contextId: String(this.botId), history: true },
+      fileId,
+    );
+    return !this.disposing && generation === this.configVersion ? bytes : null;
+  }
+
+  /**
+   * 下载群窗口里这些消息(本轮群上下文实际纳入的行)带的媒体 — 「先发视频、再单独
+   * @bot」场景的补齐。只认池里还在的消息: 已随某轮附件送达、超龄、重启前收到或
+   * 受保护的都不在池里, 原样返回空。结果只供模型消息使用, 由调用方保证不落库。
+   */
+  async collectGroupHistoryMedia(
+    chatId: string,
+    messageIds: readonly string[],
+    /** 本轮触发消息(event.raw): 它的相册成员、并入的转发同批成员与被引消息已随本轮附件送达, 不重复补。 */
+    trigger?: Pick<TgMessage, 'message_id' | 'date' | 'media_group_id' | 'reply_to_message'>,
+    options?: {
+      attachmentMessageIds?: readonly string[];
+      provided?: readonly IMAttachment[];
+      imagesOnly?: boolean;
+      sameSenderId?: string;
+      maxAgeMs?: number;
+      maxImages?: number;
+    },
+  ): Promise<{ attachments: Array<IMAttachment & { author: string }>; unavailable: string[] }> {
+    const api = this.api;
+    if (messageIds.length === 0) return { attachments: [], unavailable: [] };
+    if (!api) {
+      return {
+        attachments: [],
+        unavailable: (options?.attachmentMessageIds ?? []).map(
+          (id) => `历史消息 ${id}：连接不可用，未提供附件原件`,
+        ),
+      };
+    }
+    const poolCutoff = Date.now() - GROUP_MEDIA_POOL_TTL_MS;
+    const referenceMs = trigger?.date && trigger.date > 0 ? trigger.date * 1_000 : Date.now();
+    const cutoff =
+      options?.maxAgeMs !== undefined
+        ? Math.max(poolCutoff, referenceMs - options.maxAgeMs)
+        : poolCutoff;
+    const repliedId = trigger?.reply_to_message?.message_id;
+    const mergedSiblingIds =
+      trigger?.message_id !== undefined
+        ? this.mergedSiblingIdsByTrigger.get(this.groupMediaKey(chatId, String(trigger.message_id)))
+        : undefined;
+    const cached = messageIds
+      .map((id) => this.groupMediaPool.get(this.groupMediaKey(chatId, id)))
+      .filter((m): m is TgMessage => m !== undefined && m.date * 1_000 >= cutoff);
+    let messages = cached
+      .filter(
+        (m) =>
+          m.message_id !== repliedId &&
+          !mergedSiblingIds?.has(m.message_id) &&
+          (trigger?.media_group_id === undefined || m.media_group_id !== trigger.media_group_id) &&
+          (options?.sameSenderId === undefined ||
+            String(m.from?.id ?? '') === options.sameSenderId) &&
+          (!options?.imagesOnly || expectedAttachmentKind(m) === 'image'),
+      )
+      .sort((a, b) => a.message_id - b.message_id);
+    if (options?.imagesOnly && options?.maxImages !== undefined && messages.length > options.maxImages) {
+      messages = messages.slice(-Math.max(0, options.maxImages));
+    }
+    // Cached quote/album/merged-forward members were already supplied by the current message.
+    const availableIds = new Set(cached.map((m) => String(m.message_id)));
+    const missing = (options?.attachmentMessageIds ?? [])
+      .filter(
+        (id) =>
+          id !== String(repliedId) &&
+          !mergedSiblingIds?.has(Number(id)) &&
+          !availableIds.has(id),
+      )
+      .map((id) => `历史消息 ${id}：附件原件不在可用缓存中，仅提供历史记录`);
+    if (messages.length === 0) return { attachments: [], unavailable: missing };
+    const generation = this.configVersion;
+    const stagedDiscards: Array<() => Promise<void>> = [];
+    const collected = await collectGroupHistoryMedia(messages, {
+      api,
+      provided: options?.provided,
+      stagedDiscards,
+      ...(options?.imagesOnly ? { imagesOnly: true } : {}),
+      ...(options?.maxImages !== undefined ? { maxImages: options.maxImages } : {}),
+      ...(this.host.media ? { media: this.host.media } : {}),
+      ...(this.host.files ? { files: this.host.files } : {}),
+    });
+    if (this.disposing || this.configVersion !== generation) {
+      await this.discardStagedMedia(stagedDiscards);
+      return { attachments: [], unavailable: [] };
+    }
+    return { ...collected, unavailable: [...collected.unavailable, ...missing] };
+  }
+
+  /** 下载期间配置换代: 回滚本次暂存进媒体总仓的音视频(尽力而为, 失败只记日志)。 */
+  private async discardStagedMedia(discards: Array<() => Promise<void>>): Promise<void> {
+    for (const discard of discards) {
+      try {
+        await discard();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log.warn(`telegram staged media discard failed: ${msg}`);
+      }
+    }
+  }
+
   private clearPendingAlbums(): void {
     for (const album of this.albumsInFlight) {
       if (album.timer) clearTimeout(album.timer);
@@ -1311,6 +2210,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     this.pendingAlbums.clear();
     this.albumsInFlight.clear();
+    for (const burst of this.forwardBurstsInFlight) {
+      if (burst.timer) clearTimeout(burst.timer);
+      burst.resolveDone();
+    }
+    this.pendingForwardBursts.clear();
+    this.forwardBurstsInFlight.clear();
   }
 
   /**
@@ -1338,7 +2243,23 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     opts: { skipGroupWindow?: boolean } = {},
   ): Promise<void> {
     if (!m.from) return;
+    const respondent = m.reply_to_message && this.questionRespondents.get(encodeMessageId(String(m.chat.id), String(m.reply_to_message.message_id)));
+    if (respondent && !respondent.closed && respondent.respondent !== String(m.from.id)) return;
+    // Recheck settled albums: membership can change while their media is buffered.
+    if ((m.chat.type === 'group' || m.chat.type === 'supergroup')
+      && String(m.from.id) !== this.ownerUserId && !this.groupAdmission().allows(m.chat.id)) return;
     const staleFor = this.staleMessageAgeMs(m);
+    if (respondent && !respondent.closed && staleFor === null && m.text?.trim() && !m.text.startsWith('/')
+      && (m.chat.type !== 'private' || String(m.from.id) === this.ownerUserId)) {
+      const event: IMCardActionEvent = { channelName: 'telegram',
+        senderId: m.chat.type === 'private' ? String(m.from.id) : this.resolveGroupLane(m),
+        chatId: String(m.chat.id), messageId: encodeMessageId(String(m.chat.id), String(m.reply_to_message!.message_id)),
+        buttonId: 'question:reply', actorId: String(m.from.id), payload: { answerText: m.text },
+      };
+      for (const handler of this.cardActionHandlers) { try { handler(event); } catch { /* shared answer gate owns failures */ } }
+      return;
+    }
+
     if (m.chat.type === 'private') {
       if (staleFor !== null) {
         // 陌生人提示也一并跳过 —— 隔夜再回一句「我不认识你」同样是诈尸。
@@ -1346,22 +2267,27 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         return;
       }
       if (String(m.from.id) !== this.ownerUserId) {
-        // 非 owner 私聊: 礼貌回应一句(官方 bot unbound 提示的个人版语义),
-        // per-user 冷却防刷屏; 不进任何业务链路。
+        // 个人与伙伴 bot 的私聊都只认已绑定主人。必须在附件下载、typing、
+        // emitMessage 之前返回；独立访客任务和模型身份提示不是隐私边界。
         this.maybeSendStrangerNotice(String(m.from.id), String(m.chat.id), m.message_id);
         return;
       }
       // 附件下载可达数秒 — 快照受理时的配置, 完成后配置已换代就丢弃
       // (与 Discord 的 acceptedContext 模式同口径)。
       const acceptedConfigVersion = this.configVersion;
+      const stagedDiscards: Array<() => Promise<void>> = [];
       const event = await normalizeMessage(m, {
         api: this.requireApi(),
         contextId: String(this.botId),
-        mediaDir: this.mediaDir,
+        stagedDiscards,
         ...(siblings.length > 0 ? { siblings } : {}),
         ...(this.host.media ? { media: this.host.media } : {}),
+        ...(this.host.files ? { files: this.host.files } : {}),
       });
-      if (this.disposing || this.configVersion !== acceptedConfigVersion) return;
+      if (this.disposing || this.configVersion !== acceptedConfigVersion) {
+        await this.discardStagedMedia(stagedDiscards);
+        return;
+      }
       if (this.behaviorOf().replyQuoteDm === 'first') {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
@@ -1377,6 +2303,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       // 缓冲入口已逐条入窗, 这里跳过避免重复(入窗本身幂等, 跳过纯省一次写)。
       if (!opts.skipGroupWindow) {
         this.emitGroupWindow(groupWindowEntryOf(m), m);
+        this.rememberGroupMedia(m);
       }
       // 群消息的历史价值与「该不该现在回答」是两件事: 上面照常入窗(数据面),
       // 这里只拦 turn 触发 —— 隔夜的 @ 不再唤起一轮回答。
@@ -1434,18 +2361,26 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         );
       }
       const acceptedConfigVersion = this.configVersion;
+      const stagedDiscards: Array<() => Promise<void>> = [];
       const event = await normalizeMessage(m, {
         api: this.requireApi(),
         contextId: String(this.botId),
-        mediaDir: this.mediaDir,
         overrideText: trigger.text,
         laneUserId,
+        stagedDiscards,
         ...(siblings.length > 0 ? { siblings } : {}),
         ...(this.host.media ? { media: this.host.media } : {}),
+        ...(this.host.files ? { files: this.host.files } : {}),
       });
-      if (this.disposing || this.configVersion !== acceptedConfigVersion) return;
+      if (this.disposing || this.configVersion !== acceptedConfigVersion
+        || ((m.chat.type === 'group' || m.chat.type === 'supergroup')
+          && String(m.from.id) !== this.ownerUserId && !this.groupAdmission().allows(m.chat.id))) {
+        await this.discardStagedMedia(stagedDiscards);
+        return;
+      }
       this.emitMessage({
         ...event,
+        invoked: !ambient,
         speaker: {
           id: String(m.from.id),
           name:
@@ -1462,6 +2397,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async handleCallbackQuery(q: import('./api.js').TgCallbackQuery): Promise<void> {
     const api = this.api;
     if (!api) return;
+    const generation = this.configVersion;
+    if (await this.groupAdmission().handleCallback(q, api,
+      () => !this.disposing && generation === this.configVersion, this.outboundAbortSignal())) return;
+    if (this.disposing || generation !== this.configVersion) return;
     // 应答只有一次机会: 同一个 callback_query_id 二次 answer 会被 Telegram 拒掉。
     // 先无条件发一次空 answer 消 loading, 会把后面那条「已过期」alert 一起吞掉 ——
     // 分支决定这唯一一次应答带不带提示。
@@ -1470,16 +2409,22 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         .call('answerCallbackQuery', { callback_query_id: q.id, ...extra })
         .catch(() => undefined);
     };
-    if (String(q.from.id) !== this.ownerUserId) {
+    const event = parseCallbackQuery(q);
+    const question = event?.buttonId.startsWith('aq:') === true;
+    const groupQuestionAllowed = !q.message || !['group', 'supergroup'].includes(q.message.chat.type)
+      || this.groupAdmission().allows(q.message.chat.id);
+    if (question
+      ? !groupQuestionAllowed || this.questionRespondents.get(event!.messageId)?.respondent !== String(q.from.id)
+        || this.questionRespondents.get(event!.messageId)?.closed === true
+      : String(q.from.id) !== this.ownerUserId) {
       answer();
       return;
     }
-    const event = parseCallbackQuery(q);
     if (!event) {
       // ref 失效(重启丢内存 token / 被淘汰): 提示过期的同时把键盘清掉。
       // 只提示不清键盘, 按钮会一直留在原消息上 —— 看起来还能点, 点了只会再弹一次过期。
       answer({
-        text: this.opts.expiredCardNotice ?? DEFAULT_EXPIRED_CARD_NOTICE,
+        text: (typeof this.opts.expiredCardNotice === 'function' ? this.opts.expiredCardNotice() : this.opts.expiredCardNotice) ?? defaultExpiredCardNotice(),
         show_alert: true,
       });
       // 但**只有整张卡都失效**才清键盘: token 是逐个淘汰的, 同卡其它按钮可能还能用,
@@ -1496,6 +2441,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       return;
     }
     answer();
+    if (question) event.actorId = String(q.from.id);
     for (const h of this.cardActionHandlers) {
       try {
         h(event);
@@ -1710,7 +2656,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 2026-08-04: 一个 11 分钟群轮次的终稿撞上 `retry after 26`, 只等 10s 就重试,
    * 再次 429 后整条答案丢失)。任何固定上限都只是把同一个 bug 往后挪: bot-wide
    * flood 的 retry_after 可以是几分钟, 60s 上限照样会提前重试。只有缺失/非法值
-   * 才走 RETRY_AFTER_FALLBACK_MS。
+   * 才走 TELEGRAM_RETRY_AFTER_FALLBACK_MS(outboundPolicy.ts)。
    *
    * 退避必须绑定连接生命周期: 等待期可能长达一分钟, 期间实例完全可能被
    * dispose / 下线 / 换配置重连。等待本身用当前世代的 AbortSignal 取消(否则
@@ -1726,18 +2672,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     if (typeof params.chat_id === 'string' || typeof params.chat_id === 'number') {
       this.stopTypingLoopsForChat(String(params.chat_id));
     }
-    try {
-      return await api.call<T>(method, params);
-    } catch (err) {
-      if (err instanceof TelegramApiError && err.errorCode === 429) {
-        // sleep 在 abort 时提前 resolve(不 reject), 所以醒来后必须显式核验。
-        await sleep(retryAfterWaitMs(err.retryAfterSec), abortSignal);
-        // 已停止 → 放弃重试并抛回原始 429, 不再发出任何请求。
-        if (!this.isLiveConnection(api, generation, abortSignal)) throw err;
-        return api.call<T>(method, params);
-      }
-      throw err;
-    }
+    // 退避判据与官方 bot 的 msg.op 进度出站同源(outboundPolicy.ts)。sleep 在 abort
+    // 时提前 resolve(不 reject), 所以醒来后由 isLive 显式核验; 已停止就抛回原始
+    // 429, 不再发出任何请求。
+    return callWithTelegramRateLimitRetry(() => api.call<T>(method, params), {
+      sleep: (ms) => sleep(ms, abortSignal),
+      isLive: () => this.isLiveConnection(api, generation, abortSignal),
+    });
   }
 
   /**
@@ -1859,6 +2800,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     userId: string,
     markdownChunk: string,
     reuseReplyTargetId?: string | null,
+    opts?: { recordEcho?: boolean },
   ): Promise<{ messageId: string; imageUrls: string[] }> {
     const target = this.targetOf(userId);
     const reusing = reuseReplyTargetId !== undefined;
@@ -1866,29 +2808,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       ? { params: replyParamsFor(reuseReplyTargetId), lease: null }
       : this.leaseReplyTarget(userId);
     const { html, imageUrls } = markdownToTelegramHtml(markdownChunk);
-    let sent: TgMessage;
-    try {
-      sent = await this.callSend<TgMessage>('sendMessage', {
+    // HTML 被拒(400)回落原 markdown 纯文本 —— 判据与官方 msg.op 出站同源。
+    const sent = await sendTelegramHtmlWithFallback(html, markdownChunk, (text, parseHtml) =>
+      this.callSend<TgMessage>('sendMessage', {
         ...target,
         ...replyParams,
-        text: html || '…',
-        parse_mode: 'HTML',
+        text,
+        ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
-      });
-    } catch (err) {
-      if (err instanceof TelegramApiError && err.errorCode === 400) {
-        sent = await this.callSend<TgMessage>('sendMessage', {
-          ...target,
-          ...replyParams,
-          text: markdownChunk || '…',
-          link_preview_options: LINK_PREVIEW_OPTIONS,
-        });
-      } else {
-        throw err;
-      }
-    }
+      }),
+    );
     this.commitReplyTarget(lease);
-    this.recordOwnEcho(userId, markdownChunk, sent);
+    if (opts?.recordEcho !== false) {
+      this.recordOwnEcho(userId, markdownChunk, sent);
+    }
     return {
       messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
       imageUrls,
@@ -1923,36 +2856,19 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     html: string,
     replyMarkup: unknown,
   ): Promise<void> {
-    try {
+    // not modified 视为成功; HTML parse 失败(400)剥标签退回纯文本编辑(宁可丢格式
+    // 不丢内容)。判据与官方 msg.op 出站同源(outboundPolicy.ts)。回落那次同样要带上
+    // reply_markup: 省略的话清空键盘的意图会被丢掉。
+    await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
       await this.callSend('editMessageText', {
         chat_id: chatId,
         message_id: Number(nativeMessageId),
-        text: html || '…',
-        parse_mode: 'HTML',
+        text,
+        ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
         ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
       });
-    } catch (err) {
-      if (err instanceof TelegramApiError && /not modified/i.test(err.message)) return;
-      if (err instanceof TelegramApiError && err.errorCode === 400) {
-        // HTML parse 失败: 剥标签退回纯文本编辑(宁可丢格式不丢内容)。
-        await this.callSend('editMessageText', {
-          chat_id: chatId,
-          message_id: Number(nativeMessageId),
-          text: stripTelegramHtmlTags(html) || '…',
-          link_preview_options: LINK_PREVIEW_OPTIONS,
-          // 同样要带上 reply_markup: 走到这条 fallback 时若省略, 清空键盘的意图会被丢掉。
-          ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
-        }).catch((fallbackErr) => {
-          if (fallbackErr instanceof TelegramApiError && /not modified/i.test(fallbackErr.message)) {
-            return;
-          }
-          throw fallbackErr;
-        });
-        return;
-      }
-      throw err;
-    }
+    });
   }
 
   /**
@@ -2212,6 +3128,40 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   // ── owner notices / secrets ────────────────────────────────────────────────
 
+  private removeDisconnectSecrets(): boolean {
+    const keys = [
+      TOKEN_SECRET_KEY,
+      OWNER_USER_ID_SECRET_KEY,
+      LEGACY_RUNTIME_ACTIVE_SECRET_KEY,
+      UPDATES_OFFSET_SECRET_KEY,
+    ].map((name) => {
+      const key = this.secretKey(name);
+      return { key, previous: this.secretReadResult(key) };
+    });
+    let attempted = 0;
+    const removed = keys.every(({ key }) => {
+      attempted += 1;
+      return removeTelegramSecret(this.host.secrets, key);
+    });
+    if (removed && removeTelegramSecret(this.host.secrets, this.secretKey(OFFLINE_SECRET_KEY))) {
+      return true;
+    }
+
+    // Make restart safe before restoring any credential. Restore the token last,
+    // so it cannot be reused if restoring the owner or cursor fails.
+    if (this.ensureOfflineOrRemoveToken()) {
+      for (const { key, previous } of keys.slice(0, attempted).reverse()) {
+        // An unreadable credential can still be deleted, but has no recoverable snapshot.
+        if (previous.kind === 'error') break;
+        if (previous.kind === 'missing') continue;
+        const current = this.secretReadResult(key);
+        if (current.kind === 'value' && current.value === previous.value) continue;
+        if (!this.restoreSecret(key, previous.value)) break;
+      }
+    }
+    return false;
+  }
+
   /** 恢复一项 secret 并回读确认；调用成功不等于数据真的落盘。 */
   private restoreSecret(key: string, previousValue: string | null): boolean {
     if (previousValue === null) {
@@ -2233,36 +3183,37 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     previousRuntimeOwnerUserId: string,
   ): Promise<boolean> {
     // 两项都必须尝试，不能因第一项失败而把另一项也留在新值。
-    const tokenRestored = this.restoreSecret(TOKEN_SECRET_KEY, previousToken);
-    const ownerRestored = this.restoreSecret(OWNER_USER_ID_SECRET_KEY, previousOwnerUserId);
+    const tokenRestored = this.restoreSecret(this.secretKey(TOKEN_SECRET_KEY), previousToken);
+    const ownerRestored = this.restoreSecret(this.secretKey(OWNER_USER_ID_SECRET_KEY), previousOwnerUserId);
     this.ownerUserId = previousOwnerUserId?.trim() || previousRuntimeOwnerUserId;
     if (tokenRestored && ownerRestored) return true;
 
     this.configVersion += 1;
+    this.questionRespondents.clear();
     this.clearAllTypingLoops();
     this.pendingReplyTargets.clear();
     this.turnReplyTargets.clear();
     await this.stopPolling();
-    const latchWritten = this.host.secrets.write(OFFLINE_SECRET_KEY, '1');
-    const latchConfirmed = latchWritten && this.offlineFlagState() === 'set';
-    if (!latchConfirmed) {
-      // 最后兜底：闩锁无法确认时删除 token 并回读。二者任一可靠落盘，重启都不会
-      // 自动上线；若存储整体失效，运行态仍保持停止并显式报错。
-      this.host.secrets.remove(TOKEN_SECRET_KEY);
-      const tokenRemovalConfirmed = this.secretReadResult(TOKEN_SECRET_KEY).kind === 'missing';
-      if (!tokenRemovalConfirmed) {
-        this.log.warn(
-          'telegram config rollback failed and no durable offline guard could be confirmed',
-        );
-      }
+    this.ensureOfflineOrRemoveToken();
+    this.setStatus({ kind: 'error', reason: secretWriteFailedReason(), code: 'secret-unavailable' });
+    return false;
+  }
+
+  private ensureOfflineOrRemoveToken(): boolean {
+    const offlineKey = this.secretKey(OFFLINE_SECRET_KEY);
+    if (this.offlineFlagState() === 'set' || this.restoreSecret(offlineKey, '1')) return true;
+
+    // If the marker cannot be confirmed, remove the token instead. An unusable
+    // store can defeat both writes, but the caller still stops polling and reports failure.
+    if (!removeTelegramSecret(this.host.secrets, this.secretKey(TOKEN_SECRET_KEY))) {
+      this.log.warn('telegram rollback failed and no durable offline guard could be confirmed');
     }
-    this.setStatus({ kind: 'error', reason: SECRET_WRITE_FAILED_REASON, code: 'secret-unavailable' });
     return false;
   }
 
   /** 持久化游标按 botId 命名空间 — 换 bot(token)后旧 offset 无意义, 归零。 */
   private readPersistedOffset(): number {
-    const raw = this.host.secrets.read(UPDATES_OFFSET_SECRET_KEY);
+    const raw = this.host.secrets.read(this.secretKey(UPDATES_OFFSET_SECRET_KEY));
     if (!raw) return 0;
     const separator = raw.indexOf(':');
     if (separator <= 0) return 0;
@@ -2274,7 +3225,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private persistOffset(offset: number): void {
     try {
       if (!this.host.secrets.isAvailable()) return;
-      this.host.secrets.write(UPDATES_OFFSET_SECRET_KEY, `${this.botId}:${offset}`);
+      this.host.secrets.write(this.secretKey(UPDATES_OFFSET_SECRET_KEY), `${this.botId}:${offset}`);
     } catch {
       /* best-effort — 丢失只是退化回 at-least-once 重放 */
     }
@@ -2287,12 +3238,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    * 补写时相册会重放一次, 比丢图可取。
    */
   private persistOffsetCapped(): void {
-    // 低水位 = min(在途 update, 缓冲/处理中相册的首条): 顺序门里等待的追问、
-    // 处理中的消息、settle 后仍在下载附件的相册都算未完成 — 游标一律不越过
+    // 低水位 = min(在途 update, 缓冲/处理中相册及转发媒体突发的首条): 顺序门里等待的追问、
+    // 处理中的消息、settle 后仍在下载附件的相册/突发都算未完成 — 游标一律不越过
     // (#1098 review: 只看相册会把门里等待的追问永久跳过)。
     let floor = Number.POSITIVE_INFINITY;
     for (const album of this.albumsInFlight) {
       floor = Math.min(floor, album.firstUpdateId);
+    }
+    for (const burst of this.forwardBurstsInFlight) {
+      floor = Math.min(floor, burst.firstUpdateId);
     }
     for (const updateId of this.inflightUpdates.values()) {
       floor = Math.min(floor, updateId);
@@ -2370,10 +3324,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
   private setStatus(s: IMStatus): void {
     this.status = s;
-    this.host.ipc.broadcast('telegramBot:status-change', {
-      status: s,
-      botUsername: this.botUsername || null,
-    });
+    if (this.opts.ipc !== false) {
+      this.host.ipc.broadcast('telegramBot:status-change', {
+        status: s,
+        botUsername: this.botUsername || null,
+      });
+    }
     for (const h of this.statusHandlers) {
       try {
         h(s);

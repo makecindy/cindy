@@ -6,6 +6,27 @@ import {
   type RemoteMoney,
 } from "./remoteMoney";
 import type { RemoteSession } from "./types";
+import { quotaCountdown } from "./mobileModelRowPresentation";
+import { quotaLevelFromRemaining, type QuotaLevel } from "@cindy/maker-shared/quota-level";
+
+/**
+ * Time left until a quota resets, used as the window label like the desktop status
+ * chip ("7 hours": one unit, rounded up). Null once the reset time has passed.
+ * A known windowMinutes caps it so a just-reset weekly window never reads "8 days".
+ */
+export function formatQuotaResetCountdown(
+  resetsAt: number,
+  now: number,
+  t: TFunction,
+  windowMinutes?: number | null,
+): string | null {
+  return quotaCountdown(
+    resetsAt,
+    now,
+    (unit) => t(`models.unified.timeUnit.${unit}`),
+    windowMinutes,
+  );
+}
 
 export function formatSessionUsageMoney(money: RemoteMoney): string {
   const symbol = remoteMoneySymbol(money.currency);
@@ -17,8 +38,9 @@ export function formatSessionUsageMoney(money: RemoteMoney): string {
 }
 
 export function sessionUsageAmounts(
-  session: Pick<RemoteSession, "totalMoney" | "totalCostUsd">,
+  session: Pick<RemoteSession, "totalMoney" | "totalCostUsd" | "totalCostUsdIsApproximate">,
   estimate: RemoteMoney | null,
+  estimateAmounts?: RemoteMoney[],
 ) {
   const actual =
     normalizeRemoteMoney(session.totalMoney) ??
@@ -28,12 +50,17 @@ export function sessionUsageAmounts(
       ? {
           amount: session.totalCostUsd,
           currency: "USD" as const,
-          approximate: false,
+          approximate: session.totalCostUsdIsApproximate === true,
           kind: "actual-cost" as const,
         }
       : null);
   // Do not combine incompatible currencies or relabel a value estimate as a bill.
-  const values = [actual, estimate].filter(
+  const actualAmounts = actual ? [actual] : [];
+  if (actual?.currency === "CNY" && typeof session.totalCostUsd === "number" && Number.isFinite(session.totalCostUsd) && session.totalCostUsd > 0) {
+    actualAmounts.push({ amount: session.totalCostUsd, currency: "USD", kind: "actual-cost", approximate: session.totalCostUsdIsApproximate === true });
+  }
+  const estimates = estimateAmounts?.length ? estimateAmounts : estimate ? [estimate] : [];
+  const values = [...actualAmounts, ...estimates].filter(
     (value): value is RemoteMoney => value !== null && value.amount > 0,
   );
   const total =
@@ -51,14 +78,15 @@ export function sessionUsageAmounts(
               : ("actual-cost" as const),
           }
         : null;
-  return { actual, estimate, total, mixed: values.length > 1 };
+  return { actual, estimate, actualAmounts, estimates, total, mixed: values.length > 1 };
 }
 
 export interface AccountUsageRow {
   label: string;
   value: string;
   detail?: string;
-  warning?: boolean;
+  /** Shared quota rule (`@cindy/maker-shared/quota-level`): yellow at 30% left, red at 10%. */
+  level?: QuotaLevel;
 }
 
 export function accountUsageRows(
@@ -70,14 +98,27 @@ export function accountUsageRows(
   if (!account) return [];
   const rows: AccountUsageRow[] = [];
   for (const window of account.windows) {
+    // The countdown replaces the window name; without one (unknown or elapsed
+    // reset) the row falls back to naming the window.
+    const countdown =
+      window.resetsAt === null
+        ? null
+        : formatQuotaResetCountdown(
+            window.resetsAt,
+            now,
+            t,
+            // xAI resetsAt may fall back to a non-weekly period end; only its label is weekly.
+            account.source === "xai" ? null : window.minutes,
+          );
     const label =
-      window.minutes === 10080
+      countdown ??
+      (window.minutes === 10080
         ? t("session.menu.usage.week")
         : window.minutes && window.minutes % 60 === 0
           ? t("session.menu.usage.hours", { count: window.minutes / 60 })
           : window.minutes
             ? t("session.menu.usage.minutes", { count: window.minutes })
-            : t("session.menu.usage.quota");
+            : t("session.menu.usage.quota"));
     const expired = window.resetsAt !== null && window.resetsAt * 1000 <= now;
     rows.push({
       label: window.modelLabel ? `${window.modelLabel} · ${label}` : label,
@@ -86,35 +127,50 @@ export function accountUsageRows(
         : t("session.menu.usage.remaining", {
             percent: Math.round(window.remainingPercent),
           }),
-      warning: !expired && window.remainingPercent <= 10,
-      ...(window.resetsAt !== null
-        ? {
-            detail: t("session.menu.usage.resets", {
-              time: new Date(window.resetsAt * 1000).toLocaleString(locale, {
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
+      level: expired ? "normal" : quotaLevelFromRemaining(window.remainingPercent),
+    });
+  }
+  const credits = account.credits;
+  if (credits) {
+    const parts = [
+      credits.balance === null
+        ? null
+        : t("session.menu.usage.creditsRemaining", {
+            credits: credits.balance.toLocaleString(locale, {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
             }),
-          }
-        : {}),
+          }),
+      credits.status === null
+        ? null
+        : t(
+            {
+              unlimited: "session.menu.usage.creditsUnlimited",
+              depleted: "session.menu.usage.creditsDepleted",
+              available: "session.menu.usage.creditsAvailable",
+            }[credits.status],
+          ),
+    ].filter((part): part is string => part !== null);
+    rows.push({
+      label: t("session.menu.usage.credits"),
+      value: parts.join(" · "),
+      level: credits.status === "depleted" ? "crit" : "normal",
     });
   }
   for (const amount of account.amounts) {
-    const money: RemoteMoney = {
-      amount: amount.amount,
-      currency: amount.currency,
-      approximate: false,
-      kind: "actual-cost",
-    };
+    const currency = amount.currency;
+    const formatMoney = (value: number) => currency === "USD" || currency === "CNY"
+      ? formatSessionUsageMoney({ amount: value, currency, approximate: false, kind: "actual-cost" })
+      : new Intl.NumberFormat(locale, { style: "currency", currency, currencyDisplay: "code" }).format(value);
     rows.push({
       label: t(`session.menu.usage.${amount.id}`),
-      value: `${formatSessionUsageMoney(money)}${amount.limit === undefined ? "" : ` / ${formatSessionUsageMoney({ ...money, amount: amount.limit })}`}`,
-      warning:
+      value: `${formatMoney(amount.amount)}${amount.limit === undefined ? "" : ` / ${formatMoney(amount.limit)}`}`,
+      level:
         amount.id === "balance"
-          ? amount.amount <= 0
-          : amount.limit !== undefined && amount.amount >= amount.limit,
+          ? amount.amount <= 0 ? "crit" : "normal"
+          : amount.limit !== undefined && amount.limit > 0
+            ? quotaLevelFromRemaining(((amount.limit - amount.amount) / amount.limit) * 100)
+            : "normal",
     });
   }
   return rows;

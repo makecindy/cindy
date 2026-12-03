@@ -47,24 +47,24 @@ describe('Projects sidebar section', () => {
       'disabled: projectNodesToggleDisabled && !hasDeviceLayer && !hasGroupLayer',
     );
     expect(projectsSectionSource).toContain(
-      "const hasVisibleProjectGroups = mixedEntries.some((entry) => entry.kind === 'project')",
+      'const allVisibleProjectGroupsCollapsed = mixedEntries.every(',
     );
-    expect(projectsSectionSource).toContain('(!hasVisibleProjectGroups || isAllCollapsed)');
-    // 平铺时来源标签要覆盖从项目摊出来的会话,不能只喂 dialogues。
+    expect(projectsSectionSource).toContain(
+      "entry.kind !== 'project' || collapsed.has(entry.project.projectKey)",
+    );
+    expect(projectsSectionSource).toContain('allSessionGroupsCollapsed');
+    // task-inbox.md：收件箱候选现在也在普通列表中保持订阅，不能抢占普通列表的来源标签。
+    // 保留已有 guard 接线契约：普通列表覆盖项目、对话和未分类；只有收件箱模式用 inboxSessions。
     expect(projectsSectionSource).toContain('flattenedSessionsForSourceLabels');
     expect(projectsSectionSource).toContain(
-      '[...projects.flatMap((project) => project.sessions), ...dialogues]',
+      "if (taskListMode === 'inbox' && inboxSessions) return inboxSessions",
+    );
+    expect(projectsSectionSource).toContain(
+      '[...projects.flatMap((project) => project.sessions), ...dialogues, ...unclassified]',
     );
   });
 
-  // 2026-08-12 用户裁决:段头「新建项目」按钮暂时移除(同一动作在新任务页的工作
-  // 目录选择器仍可完成)。prop 保留但不再渲染按钮;恢复入口时把这条断言改回正向。
-  it('no longer renders the create-project button in the header action group', () => {
-    expect(projectsSectionSource).toContain('onCreateProject?: () => void');
-    expect(projectsSectionSource).not.toContain('onClick={onCreateProject}');
-    expect(projectsSectionSource).not.toContain("t('ccAgent.sidebar.newProject')");
-    expect(projectsSectionSource).not.toContain('<Plus size={14} strokeWidth={2} />');
-  });
+
 
   it('only shows project header actions while hovering or focusing the Projects header row', () => {
     const headerSource = readFileSync(
@@ -91,7 +91,7 @@ describe('Projects sidebar section', () => {
     expect(headerSource).not.toContain(
       'group-focus-within/sidebar-header:pointer-events-auto',
     );
-    expect(headerSource).toContain('className={HEADER_ACTIONS_CLASS}');
+    // 各按钮在 hover/归档下的显隐由 MainListScopeHeader.test.tsx 通过组件渲染验证。
   });
 
   it('the project tree renders unconditionally (section collapse removed)', () => {
@@ -108,20 +108,26 @@ describe('Projects sidebar section', () => {
       'const remoteActivityRevision = useRemoteSessionActivityRevision()',
     );
     expect(projectsSectionSource).toContain(
-      'const activity = getRemoteSessionActivity(session.id)',
+      'getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase',
     );
-    // running / needs-interaction / error / completed-unread 各归其档。
-    expect(projectsSectionSource).toMatch(
-      /activity\.phase === 'needs-interaction' \|\| activity\.phase === 'error'/,
-    );
+    // 档位映射由 sidebarPriorityContext 行为测试覆盖;排序和点击共用该入口。
+    expect(projectsSectionSource).toContain('sidebarPriorityContext(');
     // 三个集合作为一个整体喂给混排模型。
     expect(projectsSectionSource).toContain('priorityContext,');
-    expect(projectsSectionSource).toContain('advanceViewedPriorityHold(');
+    expect(projectsSectionSource).toContain('useViewedPriorityHold(');
     expect(projectsSectionSource).toContain('holdViewedPriorityRank(');
     expect(projectsSectionSource).toContain('viewedSessionId ?? activeSessionId');
-    // 折叠豁免与排序同一口径(含远程),不再用只有本地的 notifications。
+    // 折叠豁免与排序、聚合灯同一口径(含远程):attention ∪ running
+    // (Greptile P1:running-only 会话不能被折进「显示全部」,否则上层
+    // 呼吸灯指向不可见条目),不再用只有本地的 notifications。
     expect(projectsSectionSource).toContain(
-      'entrySessions(entry).some((s) => priorityContext.attentionSessionIds.has(s.id))',
+      'const next = new Set(priorityContext.attentionSessionIds)',
+    );
+    expect(projectsSectionSource).toContain(
+      'for (const id of priorityContext.runningSessionIds) next.add(id)',
+    );
+    expect(projectsSectionSource).toContain(
+      'entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id))',
     );
   });
 
@@ -131,7 +137,18 @@ describe('Projects sidebar section', () => {
     expect(projectsSectionSource).toContain(
       'return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {',
     );
-    expect(projectsSectionSource).toContain('unclassified: deviceGroupingActive && !unclassifiedHidden ? unclassified : []');
+    const start = projectsSectionSource.indexOf('const mixedUnclassified = useMemo(');
+    const input = projectsSectionSource.slice(start, projectsSectionSource.indexOf('const mixedEntries', start));
+    expect(start).toBeGreaterThan(-1);
+    expect(input).toContain('unclassifiedHidden');
+    expect(input).toContain('? []');
+    expect(input).toContain('deviceGroupingActive');
+    expect(input).toContain('? unclassified');
+    expect(input).toContain(
+      'unclassified.filter((session) => isCindyMakeFamilySource(session.source))',
+    );
+    expect(input).toContain('[unclassified, unclassifiedHidden, deviceGroupingActive]');
+    expect(projectsSectionSource).toContain('unclassified: mixedUnclassified,');
     // 每段独立折叠视图 + 段内作用域的「显示全部」(复核 P2:共用一个标志会让
     // 点任一段全段展开)。
     expect(projectsSectionSource).toMatch(

@@ -24,8 +24,14 @@ import type { HookPrefsPatch, HookWorkspacePrefs } from '../../../shared/hookCon
  * renderer 侧合法 agentKind 的单一来源(编辑器 UI 与本文件的归一化共用;与 main 侧
  * 派发 defaults.ts 的 AGENT_KINDS 同口径 —— 进程边界两侧各持一份,新增 agent 时同步)。
  */
-export const AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
+export const BUILTIN_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
+export type BuiltinKnownAgent = (typeof BUILTIN_AGENT_KINDS)[number];
+export const AGENT_KINDS = ['claude-code', 'codex', 'pi', 'acp'] as const;
 export type KnownAgent = (typeof AGENT_KINDS)[number];
+
+export function isBuiltinKnownAgent(value: string | null): value is BuiltinKnownAgent {
+  return value !== null && (BUILTIN_AGENT_KINDS as readonly string[]).includes(value);
+}
 
 export function isKnownAgent(value: string | null): value is KnownAgent {
   return value !== null && (AGENT_KINDS as readonly string[]).includes(value);
@@ -35,23 +41,6 @@ export function isKnownAgent(value: string | null): value is KnownAgent {
 export interface PrefsAgentCaps {
   models: Array<{ id: string; efforts: readonly string[]; defaultEffort: string | null }>;
   permissionModes: Array<{ id: string }>;
-}
-
-/**
- * 换 agent 的联动 patch(next=null 即「跟随默认」)。
- *
- * **权限档一律原样保留, 绝不因「新 agent 不支持」而清空**(2026-07 安全修正):
- * 清空 = 回到「无显式偏好」= 派发侧的 bypassPermissions 历史默认, 于是用户选了
- * acceptEdits 再切一下 agent 就被静默放宽成完全访问 —— 正是原注释声称要防的那件事。
- * 保留原值后, 显示与派发都由同一个 resolveEffectivePermissionMode 校准到新 agent 的
- * **最严**档; 切回原 agent 时用户的原始选择还在, 意图不丢。
- */
-export function patchForAgentChange(next: string | null): HookPrefsPatch {
-  if (next === null) {
-    // 跟随默认: agent/model/effort 整组清空(model/effort 与 agent 强绑定, 换组必失效)
-    return { agentKind: null, model: null, effort: null };
-  }
-  return { agentKind: next, model: null, effort: null };
 }
 
 /** 换 model 的联动 patch(agentKind 随手配对写入 + effort 校准)。 */
@@ -75,7 +64,12 @@ export function patchForModelChange(
 /** IM 新会话默认设置的最小消费形状(shared/imDefaultSettings 的 ImDefaultSettings)。 */
 export interface ImDefaultsLike {
   agentKind: string;
-  agents: Partial<Record<string, { model: string; effort: string }>>;
+  agents: Partial<Record<string, {
+    model: string;
+    effort: string;
+    providerId?: string | null;
+    agentDeviceId?: string | null;
+  }>>;
 }
 
 /** 单字段的生效视图: 显式值或解析后的默认值。 */
@@ -145,12 +139,14 @@ export function resolveEffectiveRow(
   const caps = capsFor(effAgent);
   const draft = imDefaults?.agents[effAgent];
 
-  // model: 草稿默认在清单内用草稿, 否则清单第一个, 再否则裸草稿值
+  // model: 插件引擎沿用保存/继承的模型 id; 内置引擎按草稿默认在清单内用草稿, 否则清单第一个, 再否则裸草稿值
   const draftModel = draft?.model ?? null;
   const defaultModel =
-    draftModel !== null && (caps?.models.some((m) => m.id === draftModel) ?? false)
+    effAgent === 'acp'
       ? draftModel
-      : (caps?.models[0]?.id ?? draftModel);
+      : draftModel !== null && (caps?.models.some((m) => m.id === draftModel) ?? false)
+        ? draftModel
+        : (caps?.models[0]?.id ?? draftModel);
   const effModel = prefs.model ?? defaultModel;
 
   // effort: 生效模型支持调档时才有默认(草稿档合法用草稿, 否则模型默认档)

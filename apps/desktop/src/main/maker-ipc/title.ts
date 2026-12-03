@@ -1,7 +1,7 @@
 /**
  * registerMakerTitleIpc — maker:generate-title / maker:regenerate-title
  *
- * 给会话起一个 ≤ 20 字标题。自动起名与 Magic 重命名都走辅助模型链
+ * 给会话起一个 ≤ 40 字符标题。自动起名与 Magic 重命名都走辅助模型链
  * (`generateTitleWithAuxiliaryModel`)，不再按当前任务供应商目录捡最便宜的
  * `titleModel`。起不出来(链上模型都不可用 / 凭证缺失 / HTTP 失败 / 超时)
  * → 返回 null,renderer 回落「消息前 40 字」启发式。fire-and-forget,
@@ -14,33 +14,39 @@
  */
 
 import { ipcMain } from 'electron';
+import { activeOwnerScopeKey } from '../appSessionState.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { eq } from 'drizzle-orm';
 
 import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 
-import { getResolvedMainLocale } from '../i18n.js';
+import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import type { TitleOneShotResult } from '../maker-host/title-one-shot.js';
 import {
   generateTitleWithAuxiliaryModel,
   generateTitleWithAuxiliaryModelResult,
 } from '../maker-host/auxiliary-title-one-shot.js';
-import { validateTitleOutput } from '../maker-host/title-output-validation.js';
-import {
-  regenerateTitleMaterial,
-  type RegenerateTitleMaterial,
-} from '../localDb/latestMessageText.js';
+import { regenerateTitleMaterial } from '../localDb/latestMessageText.js';
 import { createLogger } from '../logger.js';
-import { drainPersistQueue } from '../messagePersistBroadcaster.js';
+import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { buildAutoTitlePrompt, buildRegenerateTitlePrompt } from './title-prompt.js';
+import { buildAutoTitlePrompt } from './title-prompt.js';
+import {
+  AUTO_TITLE_MESSAGE_SLICE,
+  TITLE_AGENT_KINDS,
+  parseAutoTitleRequest,
+  parseGenerateTitleRequest,
+  parseRegenerateTitleRequest,
+  readSessionAgentKindFromDb,
+  regenerateMakerSessionTitleCore,
+  type RegenerateTitleDeps,
+} from './titleCore.js';
 
 import { MAKER_INVOKE } from './channels.js';
 import {
@@ -49,21 +55,13 @@ import {
   type SessionAutoTitleResult,
 } from './sessionAutoTitle.js';
 import { generatePromptPrediction } from './promptPrediction.js';
-import { wasPromptPredictionSessionStopped } from './promptPredictionStopLedger.js';
+import {
+  notePromptPredictionSessionCancelled,
+  wasPromptPredictionSessionCancelled,
+  wasPromptPredictionSessionStopped,
+} from './promptPredictionStopLedger.js';
 
 const log = createLogger('maker-ipc/title');
-
-/** 自动起名素材截断长度(UTF-16 code unit,`String.slice` 口径;仅约束 prompt 素材上限,不是用户可见的"字数")。 */
-const AUTO_TITLE_MESSAGE_SLICE = 200;
-
-/** regenerate 素材窗口:最近 N 条非空 user/assistant 消息(不含被过滤的工具行)。 */
-const REGENERATE_RECENT_WINDOW = 8;
-/** 开场用户消息截断长度(字符)。 */
-const REGENERATE_OPENING_SLICE = 300;
-/** 窗口内单条用户消息截断长度(字符)。 */
-const REGENERATE_USER_SLICE = 300;
-/** 窗口内单条助手消息截断长度(字符)。 */
-const REGENERATE_ASSISTANT_SLICE = 400;
 
 /**
  * Magic 重命名的 prompt:素材是「对话开场(第一条用户消息)+ 最近几轮 transcript」,
@@ -102,7 +100,8 @@ async function listConnectedProvidersForAgent(agentKind: AgentKind): Promise<Pro
  */
 export async function generateMakerSessionTitle(
   message: string,
-  agentKind: AgentKind,
+  /** null = plugin-engine task: auxiliary model only. */
+  agentKind: AgentKind | null,
   sessionId?: string,
 ): Promise<string | null> {
   // 空消息(如仅图片/附件的首条输入)不发标题请求:LLM 收到空素材会把
@@ -125,37 +124,14 @@ export async function generateMakerSessionTitle(
   );
 }
 
-/** regenerate 的依赖注入面——单测用内存实现替换 DB / LLM 调用。 */
-export interface RegenerateTitleDeps {
-  /** 读会话 agentKind。会话不存在 → null(直接放弃)。 */
-  readSessionAgentKind: (sessionId: string) => Promise<AgentKind | null>;
-  /** 素材包:对话开场 + 最近 limit 条非空消息(与 sessionTaskSummary 同可见性口径)。 */
-  collectMaterial: (
-    sessionId: string,
-    recentLimit: number,
-    latestTurnIsInFlight: boolean | (() => boolean),
-  ) => Promise<RegenerateTitleMaterial>;
-  /** 用给定 prompt 走 title oneShot 通道。 */
-  generateTitle: (
-    sessionId: string,
-    agentKind: AgentKind,
-    prompt: string,
-  ) => Promise<TitleOneShotResult>;
-}
-
-async function readSessionAgentKindFromDb(sessionId: string): Promise<AgentKind | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ agentKind: sessions.agentKind, status: sessions.status })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!row || row.status === 'deleted') return null;
-  return dbToMakerAgentKind(row.agentKind);
-}
+export type { RegenerateTitleDeps };
 
 const defaultRegenerateDeps: RegenerateTitleDeps = {
   readSessionAgentKind: readSessionAgentKindFromDb,
-  collectMaterial: regenerateTitleMaterial,
+  collectMaterial: (sessionId, recentLimit, latestTurnIsInFlight) =>
+    regenerateTitleMaterial(sessionId, recentLimit, latestTurnIsInFlight, {
+      preferHookUserText: true,
+    }),
   generateTitle: (sessionId, agentKind, prompt) =>
     generateTitleWithAuxiliaryModelResult(
       { sessionId, agentKind, prompt },
@@ -166,107 +142,15 @@ const defaultRegenerateDeps: RegenerateTitleDeps = {
     ),
 };
 
-/**
- * 按会话「开场 + 最近对话」重新起标题(重命名输入框 Magic 按钮)。
- * 预期失败走统一 IPC 错误码，让本机与 device-link 控制端都能展示场景化提示。
- */
-export async function regenerateMakerSessionTitle(
+export function regenerateMakerSessionTitle(
   sessionId: string,
   deps: RegenerateTitleDeps = defaultRegenerateDeps,
   latestTurnIsInFlight: boolean | (() => boolean) = false,
 ): Promise<string> {
-  if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId is required');
-  try {
-    const { recent, opening } = await deps.collectMaterial(
-      sessionId,
-      REGENERATE_RECENT_WINDOW,
-      latestTurnIsInFlight,
-    );
-    const agentKind = await deps.readSessionAgentKind(sessionId);
-    if (!agentKind) {
-      log.info('regenerate session title skipped', {
-        sessionId,
-        reason: 'session-not-found',
-      });
-      throwIpcError('NOT_FOUND', 'Session not found');
-    }
-    // 空会话(草稿)没有素材,起不出有意义的标题
-    if (recent.length === 0) {
-      log.info('regenerate session title skipped', {
-        sessionId,
-        reason: 'no-material',
-      });
-      throwIpcError('TITLE_NO_MATERIAL', 'No text messages are available for AI naming');
-    }
-    // 最近窗口已经覆盖到会话开头时,开场消息就在 transcript 里,不再单独给出。
-    // 用 rowid 成员判断做精确判定——时间戳启发式在同毫秒批量落库(开场行被
-    // 同时间戳的后续行挤出窗口)或 createdAt 为 null 时都会误判,review 已两次指出。
-    const openingInWindow = opening.rowid != null && recent.some((m) => m.rowid === opening.rowid);
-    const openingText =
-      !openingInWindow && opening.text ? opening.text.slice(0, REGENERATE_OPENING_SLICE) : null;
-    const transcript = recent
-      .map((m) =>
-        m.role === 'user'
-          ? `User: ${m.text.slice(0, REGENERATE_USER_SLICE)}`
-          : `Assistant: ${m.text.slice(0, REGENERATE_ASSISTANT_SLICE)}`,
-      )
-      .join('\n');
-    const generated = await deps.generateTitle(
-      sessionId,
-      agentKind,
-      buildRegenerateTitlePrompt(openingText, transcript, getResolvedMainLocale()),
-    );
-    if (generated.status !== 'ok') {
-      const context = { sessionId, agentKind, reason: generated.status };
-      if (generated.status === 'unsupported-provider') {
-        log.info('regenerate session title skipped', context);
-        throwIpcError(
-          'TITLE_PROVIDER_UNSUPPORTED',
-          'The current provider does not support AI naming',
-        );
-      }
-      log.warn('regenerate session title generation failed', context);
-      throwIpcError('INTERNAL', 'AI title generation failed');
-    }
-    // Regenerate has a stricter product contract than the shared auto-title path:
-    // one line, ≤20 Unicode characters, and no transcript/meta wrapper. The model is
-    // not trusted to enforce this by prompt alone.
-    const title = validateTitleOutput(generated.title, 20);
-    if (!title) {
-      log.warn('regenerate session title rejected model output', {
-        sessionId,
-        agentKind,
-        reason: 'invalid-output',
-      });
-      throwIpcError('INTERNAL', 'AI title generation failed');
-    }
-    return title;
-  } catch (err) {
-    if (isIpcError(err)) throw err;
-    log.warn('regenerate session title failed', {
-      sessionId,
-      error: String(err),
-    });
-    throwIpcError('INTERNAL', 'AI title generation failed');
-  }
+  return regenerateMakerSessionTitleCore(sessionId, deps, latestTurnIsInFlight, getResolvedMainLocale);
 }
 
-/** 起名素材上限:超出部分对标题毫无价值,只会放大 prompt 与落库开销。 */
-const AUTO_TITLE_TEXT_MAX = 2000;
-/** sessionId 长度上限(UUID / cuid 都远小于此)。 */
 const SESSION_ID_MAX = 128;
-
-const TITLE_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const satisfies readonly AgentKind[];
-
-interface GenerateTitleRequest {
-  message: string;
-  agentKind: AgentKind;
-  sessionId?: string;
-}
-
-interface RegenerateTitleRequest {
-  sessionId: string;
-}
 
 function parseSessionId(raw: unknown, optional = false): string | undefined {
   if (optional && raw === undefined) return undefined;
@@ -276,69 +160,10 @@ function parseSessionId(raw: unknown, optional = false): string | undefined {
   return raw;
 }
 
-function parseAgentKind(raw: unknown): AgentKind {
-  if (!TITLE_AGENT_KINDS.includes(raw as AgentKind)) {
-    throwIpcError('INVALID_PARAMS', 'invalid agentKind');
-  }
-  return raw as AgentKind;
-}
-
-/**
- * `generate-title` / `regenerate-title` 可经 device-link allowlist 从受控设备调用。
- * 远程来源只信主进程 AsyncLocalStorage 上下文,不信 payload 自报；本机调用仍要求真实
- * Electron 顶层 Renderer sender。
- */
 function assertTitleIpcCaller(event: Electron.IpcMainInvokeEvent): void {
   if (!isDeviceLinkInvoke()) {
     assertTrustedAppRendererEvent(event);
   }
-}
-
-function parseGenerateTitleRequest(raw: unknown): GenerateTitleRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throwIpcError('INVALID_PARAMS', 'generate-title request required');
-  }
-  const { message, agentKind, sessionId } = raw as Record<string, unknown>;
-  if (typeof message !== 'string') {
-    throwIpcError('INVALID_PARAMS', 'invalid message');
-  }
-  const parsedSessionId = parseSessionId(sessionId, true);
-  return {
-    message: message.slice(0, AUTO_TITLE_TEXT_MAX),
-    agentKind: parseAgentKind(agentKind),
-    ...(parsedSessionId === undefined ? {} : { sessionId: parsedSessionId }),
-  };
-}
-
-function parseRegenerateTitleRequest(raw: unknown): RegenerateTitleRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throwIpcError('INVALID_PARAMS', 'regenerate-title request required');
-  }
-  return { sessionId: parseSessionId((raw as Record<string, unknown>).sessionId)! };
-}
-
-/**
- * 运行期校验 `maker:auto-title` 的 payload。结构、长度、枚举值不合法一律按
- * INVALID_PARAMS 拒绝,不让畸形值进到会改写标题 / 调用付费模型的副作用路径。
- */
-function parseAutoTitleRequest(raw: unknown): SessionAutoTitleRequest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throwIpcError('INVALID_PARAMS', 'auto-title request required');
-  }
-  const { sessionId, text, agentKind, isUserText } = raw as Record<string, unknown>;
-  if (typeof text !== 'string') {
-    throwIpcError('INVALID_PARAMS', 'invalid text');
-  }
-  if (isUserText !== undefined && typeof isUserText !== 'boolean') {
-    throwIpcError('INVALID_PARAMS', 'invalid isUserText');
-  }
-  return {
-    sessionId: parseSessionId(sessionId)!,
-    // 截断而非拒绝:超长正文是正常输入,标题只需要开头一小段。
-    text: (text as string).slice(0, AUTO_TITLE_TEXT_MAX),
-    agentKind: parseAgentKind(agentKind),
-    ...(isUserText === undefined ? {} : { isUserText }),
-  };
 }
 
 /** 预测素材窗口:从 DB 读最近几条 user/assistant 消息(与 promptPrediction 的最近 3 轮配对对齐)。 */
@@ -347,15 +172,25 @@ const PREDICTION_RECENT_MESSAGE_LIMIT = 6;
 /** 预测请求:素材(messages / workingDir)一律由 main 从 DB 读取，不信任 renderer 上报内容。
  * completionRevision 来自本次运行期真实收到的 lastTurnEndedAt push，main 再与 DB 权威值
  * 复核并作为跨窗口幂等键；turnGen 仅保留 renderer 侧请求代次。 */
+/** 'acp' = 插件引擎任务：推荐与标题一样只用辅助模型链，不经任何引擎。 */
+type PredictionAgentKind = AgentKind | 'acp';
+const predictionAgentKindOf = (dbKind: typeof sessions.agentKind._.data): PredictionAgentKind =>
+  dbKind === 'acp' ? 'acp' : dbToMakerAgentKind(dbKind);
+
 interface PredictPromptRequest {
   sessionId: string;
-  agentKind: AgentKind;
+  agentKind: PredictionAgentKind;
   turnGen: number;
   completionRevision: number;
+  cacheOnly?: boolean;
+  cancel?: false;
 }
+type CancelPromptRequest = { sessionId: string; completionRevision: number; cancel: true };
 
 interface PromptPredictionCacheEntry {
   revision: number;
+  ownerScope: ReturnType<typeof activeOwnerScopeKey>;
+  agentKind: PredictionAgentKind;
   workingDir: string | null;
   promise: Promise<string | null>;
 }
@@ -363,15 +198,27 @@ interface PromptPredictionCacheEntry {
 /** 每个 session 只保留最新完成轮的一笔 Promise/结果，进程重启自然清空。 */
 const _promptPredictionCache = new Map<string, PromptPredictionCacheEntry>();
 
-function parsePredictPromptRequest(raw: unknown): PredictPromptRequest {
+function parsePredictPromptRequest(raw: unknown): PredictPromptRequest | CancelPromptRequest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throwIpcError('INVALID_PARAMS', 'predict-prompt request must be a non-null object');
   }
-  const { sessionId, agentKind, turnGen, completionRevision } = raw as Record<string, unknown>;
+  const { sessionId, agentKind, turnGen, completionRevision, cacheOnly, cancel } = raw as Record<string, unknown>;
+  if (cacheOnly !== undefined && typeof cacheOnly !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'cacheOnly must be a boolean');
+  }
+  if (cancel !== undefined && typeof cancel !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'cancel must be a boolean');
+  }
   if (typeof sessionId !== 'string' || !sessionId || sessionId.length > SESSION_ID_MAX) {
     throwIpcError('INVALID_PARAMS', 'invalid or missing sessionId for predict-prompt');
   }
-  if (!TITLE_AGENT_KINDS.includes(agentKind as AgentKind)) {
+  if (cancel === true) {
+    if (typeof completionRevision !== 'number' || !Number.isSafeInteger(completionRevision) || completionRevision <= 0) {
+      throwIpcError('INVALID_PARAMS', 'invalid completionRevision for cancellation');
+    }
+    return { sessionId, completionRevision, cancel: true };
+  }
+  if (agentKind !== 'acp' && !TITLE_AGENT_KINDS.includes(agentKind as AgentKind)) {
     throwIpcError('INVALID_PARAMS', `invalid agentKind for predict-prompt: ${String(agentKind)}`);
   }
   if (typeof turnGen !== 'number' || !Number.isFinite(turnGen) || turnGen < 0) {
@@ -393,9 +240,11 @@ function parsePredictPromptRequest(raw: unknown): PredictPromptRequest {
   }
   return {
     sessionId,
-    agentKind: agentKind as AgentKind,
+    agentKind: agentKind as PredictionAgentKind,
     turnGen,
     completionRevision,
+    cacheOnly,
+    cancel: false,
   };
 }
 
@@ -409,14 +258,11 @@ export interface RegisterMakerTitleIpcOptions {
   isSessionTurnPendingCompletion?: (sessionId: string) => boolean;
 }
 
-async function predictPromptForCompletedRevision(
-  request: PredictPromptRequest,
-  options: RegisterMakerTitleIpcOptions,
-): Promise<string | null> {
-  const { sessionId, agentKind, completionRevision } = request;
-  // 防御纵深：身份、来源、完成轮次都以 DB 为准。activeTurnStartedAt 不早于完成
-  // revision 表示下一轮已经启动（含同毫秒），即使命中缓存也不能返回上一轮推荐。
-  const [sessionRow] = await getDbClient()
+/** A status:false patch can precede terminal delivery; this is not an empty prediction. */
+class PromptPredictionPendingError extends Error {}
+
+async function readPromptPredictionSession(sessionId: string) {
+  const [row] = await getDbClient()
     .drizzle.select({
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
@@ -429,6 +275,19 @@ async function predictPromptForCompletedRevision(
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId));
+  return row;
+}
+
+async function predictPromptForCompletedRevision(
+  request: PredictPromptRequest,
+  options: RegisterMakerTitleIpcOptions,
+): Promise<string | null> {
+  const { sessionId, agentKind, completionRevision } = request;
+  const ownerScope = activeOwnerScopeKey();
+  if (wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)) return null;
+  // 防御纵深：身份、来源、完成轮次都以 DB 为准。activeTurnStartedAt 不早于完成
+  // revision 表示下一轮已经启动（含同毫秒），即使命中缓存也不能返回上一轮推荐。
+  const sessionRow = await readPromptPredictionSession(sessionId);
   if (
     !sessionRow ||
     sessionRow.remoteHostId ||
@@ -438,12 +297,13 @@ async function predictPromptForCompletedRevision(
     (sessionRow.activeTurnStartedAt != null &&
       sessionRow.activeTurnStartedAt >= completionRevision) ||
     wasPromptPredictionSessionStopped(sessionId) ||
-    options.isSessionTurnPendingCompletion?.(sessionId) === true
+    activeOwnerScopeKey() !== ownerScope
   ) {
     return null;
   }
+  if (options.isSessionTurnPendingCompletion?.(sessionId)) throw new PromptPredictionPendingError();
 
-  const dbAgentKind = dbToMakerAgentKind(sessionRow.agentKind);
+  const dbAgentKind = predictionAgentKindOf(sessionRow.agentKind);
   if (dbAgentKind !== agentKind) {
     log.warn('predict-prompt agentKind mismatch — rejecting', {
       sessionId,
@@ -454,12 +314,34 @@ async function predictPromptForCompletedRevision(
   }
 
   const cached = _promptPredictionCache.get(sessionId);
-  if (cached?.revision === completionRevision) {
+  if (wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)) return null;
+
+  // Generation and retries can wait across a new turn. Only B's current state
+  // can authorize returning the result, including callers joining an old Promise.
+  const validateResult = async (promise: Promise<string | null>): Promise<string | null> => {
+    const prompt = await promise;
+    if (!prompt || activeOwnerScopeKey() !== ownerScope) return null;
+    const latest = await readPromptPredictionSession(sessionId);
+    if (!latest || activeOwnerScopeKey() !== ownerScope || latest.remoteHostId ||
+        latest.source === 'review' || latest.status === 'deleted' ||
+        latest.lastTurnEndedAt !== completionRevision ||
+        (latest.activeTurnStartedAt != null && latest.activeTurnStartedAt >= completionRevision) ||
+        predictionAgentKindOf(latest.agentKind) !== agentKind ||
+        (latest.workingDir ?? null) !== (sessionRow.workingDir ?? null) ||
+        wasPromptPredictionSessionStopped(sessionId) ||
+        wasPromptPredictionSessionCancelled(sessionId, completionRevision, ownerScope)) return null;
+    if (options.isSessionTurnPendingCompletion?.(sessionId)) throw new PromptPredictionPendingError();
+    return prompt;
+  };
+  if (cached?.revision === completionRevision && cached.ownerScope === ownerScope) {
     // workingDir 会进入模型 prompt；同轮改过目录后不能复用旧目录上下文的结果。
-    if (cached.workingDir !== (sessionRow.workingDir ?? null)) return null;
-    return cached.promise;
+    if (cached.workingDir !== (sessionRow.workingDir ?? null) || cached.agentKind !== agentKind) return null;
+    return validateResult(cached.promise);
   }
-  if (cached && cached.revision > completionRevision) {
+  // Opening a completed remote task may reuse a live host prediction, but must
+  // not turn historical navigation into a new paid model request.
+  if (request.cacheOnly) return null;
+  if (cached?.ownerScope === ownerScope && cached.revision > completionRevision) {
     return null;
   }
   if (cached) {
@@ -483,21 +365,10 @@ async function predictPromptForCompletedRevision(
       }
       return pendingCompletionObserved;
     };
-    if (latestTurnIsPendingCompletion()) return null;
+    if (activeOwnerScopeKey() !== ownerScope) return null;
+    if (latestTurnIsPendingCompletion()) throw new PromptPredictionPendingError();
 
-    const [latestSessionRow] = await getDbClient()
-      .drizzle.select({
-        remoteHostId: sessions.remoteHostId,
-        source: sessions.source,
-        status: sessions.status,
-        agentKind: sessions.agentKind,
-        workingDir: sessions.workingDir,
-        updatedAt: sessions.updatedAt,
-        activeTurnStartedAt: sessions.activeTurnStartedAt,
-        lastTurnEndedAt: sessions.lastTurnEndedAt,
-      })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId));
+    const latestSessionRow = await readPromptPredictionSession(sessionId);
     if (
       !latestSessionRow ||
       latestSessionRow.remoteHostId ||
@@ -506,7 +377,8 @@ async function predictPromptForCompletedRevision(
       latestSessionRow.lastTurnEndedAt !== completionRevision ||
       (latestSessionRow.activeTurnStartedAt != null &&
         latestSessionRow.activeTurnStartedAt >= completionRevision) ||
-      wasPromptPredictionSessionStopped(sessionId)
+      wasPromptPredictionSessionStopped(sessionId) ||
+      activeOwnerScopeKey() !== ownerScope
     ) {
       return null;
     }
@@ -514,7 +386,7 @@ async function predictPromptForCompletedRevision(
       log.debug('predict-prompt session updated during drain — rejecting', { sessionId });
       return null;
     }
-    const latestDbAgentKind = dbToMakerAgentKind(latestSessionRow.agentKind);
+    const latestDbAgentKind = predictionAgentKindOf(latestSessionRow.agentKind);
     if (latestDbAgentKind !== agentKind) {
       log.warn('predict-prompt agentKind changed after drain — rejecting', {
         sessionId,
@@ -529,6 +401,8 @@ async function predictPromptForCompletedRevision(
       PREDICTION_RECENT_MESSAGE_LIMIT,
       latestTurnIsPendingCompletion,
     );
+    if (activeOwnerScopeKey() !== ownerScope) return null;
+    if (latestTurnIsPendingCompletion()) throw new PromptPredictionPendingError();
     const messages = material.recent.map((message) => ({
       role: message.role,
       content: message.text,
@@ -543,7 +417,7 @@ async function predictPromptForCompletedRevision(
     });
   })().catch((error: unknown) => {
     const current = _promptPredictionCache.get(sessionId);
-    if (current?.revision === completionRevision) {
+    if (current?.promise === predictionPromise) {
       _promptPredictionCache.delete(sessionId);
     }
     throw error;
@@ -551,10 +425,12 @@ async function predictPromptForCompletedRevision(
 
   _promptPredictionCache.set(sessionId, {
     revision: completionRevision,
+    ownerScope,
+    agentKind,
     workingDir: sessionRow.workingDir ?? null,
     promise: predictionPromise,
   });
-  return predictionPromise;
+  return validateResult(predictionPromise);
 }
 
 export function registerMakerTitleIpc(options: RegisterMakerTitleIpcOptions = {}): void {
@@ -621,7 +497,7 @@ export function registerMakerTitleIpc(options: RegisterMakerTitleIpcOptions = {}
   );
   // 输入框推荐提示词:turn 结束后预测用户下一步输入,复用 title one-shot 基础设施。
   // 本 handler 会触发一次付费模型调用,按 electron-security-and-process-boundaries §5
-  // 做 sender 断言 + 运行期 payload 校验 + DB 防御纵深(远程会话拒绝)。
+  // 本机校验 sender，远程校验 dispatch 持有的身份上下文；素材与完成轮次仍由 DB 复核。
   // TODO: promptPrediction.ts 中新增的 system prompt 固定指令进入模型 system 段，
   // 按 docs/dev-rules/maker-core-and-agent-behavior.md §4 需在合并前取得维护者确认。
   // 跟踪: PR #1965 review thread #3791318742
@@ -630,14 +506,19 @@ export function registerMakerTitleIpc(options: RegisterMakerTitleIpcOptions = {}
     async (
       event: Electron.IpcMainInvokeEvent,
       request: unknown,
-    ): Promise<{ prompt: string | null }> => {
-      assertTrustedAppRendererEvent(event);
+    ): Promise<{ prompt: string | null; retryable?: boolean }> => {
+      assertTitleIpcCaller(event);
       const parsed = parsePredictPromptRequest(request);
       try {
+        if (parsed.cancel) {
+          notePromptPredictionSessionCancelled(parsed.sessionId, parsed.completionRevision, activeOwnerScopeKey());
+          return { prompt: null };
+        }
         return {
           prompt: await predictPromptForCompletedRevision(parsed, options),
         };
       } catch (error: unknown) {
+        if (error instanceof PromptPredictionPendingError) return { prompt: null, retryable: true };
         // 将数据库不可用、查询失败等意外错误编码为 IPC error，避免 Electron
         // 将原始 Drizzle/SQLite 异常序列化到 Renderer 侧泄露内部细节。
         if (isIpcError(error)) throw error;

@@ -37,7 +37,8 @@ import type {
   GhostSetupStatus,
   GhostSetupStatusItem,
 } from '../../shared/ghost.js';
-import { GHOST_SECRET_VALUE_MAX_CHARS, isValidGhostId } from '../../shared/ghost.js';
+import { GHOST_SECRET_VALUE_MAX_CHARS } from '../../shared/ghost.js';
+import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 /** OAuth 凭证的分项状态(index.ts 由 GhostOauthAccountManager 现查)。 */
@@ -107,9 +108,11 @@ function deriveRequirementGroups(manifest: GhostManifest): GhostSetupRequirement
     implicit.push({ kind: 'secret', key: s.key });
   }
   for (const s of manifest.node?.secretBindings ?? []) {
+    if (s.oauthSecret) continue;
     implicit.push({ kind: 'secret', key: s.key });
   }
   for (const c of manifest.network?.connections ?? []) {
+    if (c.source === 'glab-cli') continue;
     implicit.push({ kind: 'connection', key: c.key });
   }
   return implicit.length > 0 ? [implicit] : [];
@@ -224,13 +227,21 @@ function verdictOf(
     return kvValueConfigured(probes.kvValue(req.key)) ? 'satisfied' : 'missing';
   }
   if (req.kind === 'connection') {
-    const declared = manifest.network?.connections?.some(
+    const connDecl = manifest.network?.connections?.find(
       (connection) => connection.key === req.key,
     );
-    if (strict && !declared) {
+    if (strict && !connDecl) {
       throw new GhostSetupAssessmentError(
         `setup requirement ${requirementRef(req)} is not declared`,
       );
+    }
+    if (connDecl?.source === 'glab-cli') {
+      if (strict) {
+        throw new GhostSetupAssessmentError(
+          `setup requirement ${requirementRef(req)} cannot use a glab-cli connection`,
+        );
+      }
+      return 'satisfied';
     }
     return probes.connectionCount(req.key) > 0 ? 'satisfied' : 'missing';
   }
@@ -392,7 +403,7 @@ export function handleGhostSetupStatusRequest(args: {
   probesFor: (manifest: GhostManifest) => GhostSetupProbes;
 }): GhostSetupStatus {
   const { id } = args;
-  if (typeof id !== 'string' || !isValidGhostId(id)) {
+  if (typeof id !== 'string' || !isGhostInstanceId(id)) {
     throwIpcError('INVALID_PARAMS', 'id must be a valid Ghost id');
   }
   const manifest = args.getRuntimeManifest(id);

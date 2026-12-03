@@ -1,14 +1,11 @@
-import { app } from 'electron';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { platform as hostPlatform } from 'node:os';
 import path from 'node:path';
 
-import {
-  getActiveAppSession,
-  isAppSessionBoundaryPending,
-  LOCAL_DATA_OWNER_ID,
-} from '../appSessionState.js';
+import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID as LOCAL_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
+import { userDataPath } from '../userDataPath.js';
 import { createBetterSqliteDatabase } from '../localDb/betterSqliteFactory.js';
 import {
   isConnectionSourceKind,
@@ -23,6 +20,8 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 // Windows topology semantics. Durability capabilities belong to the actual
 // host filesystem, so capture them before any such override can occur.
 const NATIVE_BINDING_HOST_PLATFORM = hostPlatform();
+// Preserve the same rejection check in this process when durable revocation cannot be written.
+const rejectedCredentialFallback = new Map<string, string>();
 
 const NATIVE_PROVIDER_IDS = [
   'anthropic',
@@ -33,18 +32,19 @@ type BindingFile = Partial<Record<NativeProviderId, string>> & {
   legacyClaimOwner?: string;
   legacyClaimToken?: string;
   /**
-   * 被**显式登出**过、且尚未重新授权的 provider（值 = 执行登出的 owner，仅供诊断）。
+   * 已撤销 Cindy 使用许可、且尚未重新连接的 provider（值 = 操作 owner，仅供诊断）。
    *
-   * 登出会先删凭证再解绑，但删除是 best-effort 的（Anthropic 的文件删除吞 ENOENT 之外的
-   * 错误、`logoutGrok` 忽略 secret store 的失败返回）。删除失败时 slot 已空、凭证却还在，
-   * 自动认领会立刻把它绑回来——等于悄悄撤销用户刚做的登出。
+   * 本机 Codex/Claude 保留系统凭证；其它来源清理凭证也可能失败。slot 已空但凭证还在时，
+   * 不能让自动认领悄悄恢复刚断开的连接。
    *
    * 判定**不比对 owner**：标记说的是「这份残留凭证已被弃用」，而凭证存在共享的系统
    * keychain / CLI 里，换个账号它也还是登出那个账号的凭证——按 owner 比对等于给下一个
    * 账号开了继承别人凭证的口子（PR #548 review）。解除只有一条路：用户再次显式授权
-   * （`bindNativeProviderAuth` 清除），那时凭证已由本人重新写入。
+   * （`bindNativeProviderAuth` 清除）；本机重连须先核对服务端拒绝摘要。
    */
   revoked?: Partial<Record<NativeProviderId, string>>;
+  /** SHA-256 of a server-rejected credential; retained across manual disconnects. */
+  rejectedCredentialDigests?: Partial<Record<NativeProviderId, string>>;
   /**
    * 由**用户在 Cindy 里亲自完成授权**而绑定的 provider（值 = 执行授权的 owner）。
    *
@@ -87,7 +87,7 @@ function instanceIsolatedCredentialOwners(
 }
 
 function bindingPath(): string {
-  return path.join(app.getPath('userData'), 'native-provider-auth.json');
+  return userDataPath('native-provider-auth.json');
 }
 
 function hasInvalidProviderOwnerSlot(value: unknown): boolean {
@@ -111,6 +111,7 @@ type BindingRead =
   | { ok: true; bindings: BindingFile }
   /** 文件本身读不出来 / 根不是对象：整份归属都无从判断，没有可挽救的部分。 */
   | { ok: false; reason: 'unreadable' }
+  | { ok: false; reason: 'badDigests'; bindings: BindingFile }
   /** 根有效、各 provider 归属可信，只有 revoked 这个字段被改坏。 */
   | { ok: false; reason: 'badRevoked'; bindings: Omit<BindingFile, 'revoked'> };
 
@@ -145,6 +146,10 @@ function readBindingsOrFail(): BindingRead {
     // EACCES / EIO / 无法恢复原子备份都说明归属不明，不能当成空。
     return { ok: false, reason: 'unreadable' };
   }
+  return parseBindings(raw);
+}
+
+function parseBindings(raw: string): BindingRead {
   try {
     const value = JSON.parse(raw) as unknown;
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -174,6 +179,18 @@ function readBindingsOrFail(): BindingRead {
     // 只修 revoked、保住其余归属 —— 否则一次「修复」会把别人的 owner 抹掉,反倒开出新的
     // 误认领口子(PR #548 review)。
     const revoked = (value as { revoked?: unknown }).revoked;
+    const digests = (value as BindingFile).rejectedCredentialDigests;
+    const badDigests = digests !== undefined && (
+      !digests || typeof digests !== 'object' || Array.isArray(digests) ||
+      Object.values(digests).some(digest => typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest))
+    );
+    if (badDigests) {
+      // Explicit repair preserves valid rejection evidence and unrelated owner metadata.
+      (value as BindingFile).rejectedCredentialDigests = Object.fromEntries(
+        Object.entries(digests && typeof digests === 'object' && !Array.isArray(digests) ? digests : {})
+          .filter(([, digest]) => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest)),
+      );
+    }
     if (
       revoked !== undefined &&
       (typeof revoked !== 'object' || revoked === null || Array.isArray(revoked))
@@ -182,7 +199,9 @@ function readBindingsOrFail(): BindingRead {
       delete rest.revoked;
       return { ok: false, reason: 'badRevoked', bindings: rest };
     }
-    return { ok: true, bindings: value as BindingFile };
+    return badDigests
+      ? { ok: false, reason: 'badDigests', bindings: value as BindingFile }
+      : { ok: true, bindings: value as BindingFile };
   } catch {
     return { ok: false, reason: 'unreadable' };
   }
@@ -455,12 +474,27 @@ export function isNativeProviderAuthBound(provider: NativeProviderId): boolean {
   // remain authoritative during signed-out/bootstrap reads too; otherwise a residual local token
   // can be treated as bound before an owner session has committed.
   if (bindings.revoked && provider in bindings.revoked) return false;
-  const owner = getActiveAppSession().dataOwnerId;
+  const owner = activeDataOwnerId();
   // During unit/bootstrap code paths there may be no committed owner yet.
   // Owner-bound sessions are fail-closed; pre-session callers retain legacy
   // behavior until authentication commits an owner boundary.
   if (!owner) return true;
   return bindings[provider] === owner;
+}
+
+/** Identity of the existing durable authorization record; no separate credential epoch. */
+export function captureNativeProviderAuthorizationGeneration(provider: NativeProviderId): string | null {
+  if (!isNativeProviderAuthBound(provider)) return null;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(bindingPath(), 'r');
+    const stat = fs.fstatSync(fd, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${createHash('sha256').update(fs.readFileSync(fd)).digest('hex')}`;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 /** Whether an explicit durable revocation currently suppresses this provider credential. */
@@ -469,19 +503,31 @@ export function isNativeProviderAuthRevoked(provider: NativeProviderId): boolean
   return Boolean(read.ok && read.bindings.revoked && provider in read.bindings.revoked);
 }
 
+/** Unreadable binding state cannot prove that reusing a native credential is safe. */
+export function isNativeProviderCredentialRejected(provider: NativeProviderId, digest: string, opts?: { explicitReconnect: true }): boolean {
+  if (rejectedCredentialFallback.get(`${bindingPath()}:${provider}`) === digest) return true;
+  const read = readBindingsOrFail();
+  if (!read.ok && !opts?.explicitReconnect) return true;
+  // An explicit reconnect can reach bindNativeProviderAuth's conservative repair path.
+  return read.ok || read.reason !== 'unreadable'
+    ? read.bindings.rejectedCredentialDigests?.[provider] === digest
+    : false;
+}
+
 /** Bind newly completed native OAuth to the current data owner. */
 export function bindNativeProviderAuth(
   provider: NativeProviderId,
-  opts?: { instanceIsolated?: boolean },
+  opts?: { instanceIsolated?: boolean; sharedSystem?: boolean },
 ): void {
-  const owner = getActiveAppSession().dataOwnerId;
+  const owner = activeDataOwnerId();
   if (!owner) throw new Error('cannot bind native provider auth without an active data owner');
   const written = withNativeBindingMutationLock(false, () => {
     const read = readBindingsOrFail();
-    if (read.ok) {
+    if (read.ok || read.reason === 'badDigests') {
       const bindings = read.bindings;
       const sharedSystemCredential = sharedSystemCredentialOwners(bindings);
-      delete sharedSystemCredential[provider];
+      if (opts?.sharedSystem) sharedSystemCredential[provider] = owner;
+      else delete sharedSystemCredential[provider];
       const instanceIsolatedCredential = instanceIsolatedCredentialOwners(bindings);
       if (opts?.instanceIsolated) instanceIsolatedCredential[provider] = owner;
       else delete instanceIsolatedCredential[provider];
@@ -494,10 +540,10 @@ export function bindNativeProviderAuth(
       // 记下「这是用户自己在 Cindy 里授权的」——继承类文案据此不再对它成立。
       writeBindings({
         ...bindings,
-        selfAuthorized: { ...bindings.selfAuthorized, [provider]: owner },
+        selfAuthorized: { ...bindings.selfAuthorized, [provider]: opts?.sharedSystem ? undefined : owner },
         sources: {
           ...bindings.sources,
-          [provider]: 'explicit-provider-oauth',
+          [provider]: opts?.sharedSystem ? 'native-harness-inherited' : 'explicit-provider-oauth',
         },
         sharedSystemCredential,
         instanceIsolatedCredential,
@@ -519,7 +565,8 @@ export function bindNativeProviderAuth(
     // 授权即可恢复。
     const salvaged = read.reason === 'badRevoked' ? read.bindings : {};
     const sharedSystemCredential = sharedSystemCredentialOwners(salvaged);
-    delete sharedSystemCredential[provider];
+    if (opts?.sharedSystem) sharedSystemCredential[provider] = owner;
+      else delete sharedSystemCredential[provider];
     const instanceIsolatedCredential = instanceIsolatedCredentialOwners(salvaged);
     if (opts?.instanceIsolated) instanceIsolatedCredential[provider] = owner;
     else delete instanceIsolatedCredential[provider];
@@ -530,10 +577,10 @@ export function bindNativeProviderAuth(
     writeBindings({
       ...salvaged,
       revoked: suppressed,
-      selfAuthorized: { ...salvaged.selfAuthorized, [provider]: owner },
+      selfAuthorized: { ...salvaged.selfAuthorized, [provider]: opts?.sharedSystem ? undefined : owner },
       sources: {
         ...salvaged.sources,
-        [provider]: 'explicit-provider-oauth',
+        [provider]: opts?.sharedSystem ? 'native-harness-inherited' : 'explicit-provider-oauth',
       },
       sharedSystemCredential,
       instanceIsolatedCredential,
@@ -669,6 +716,26 @@ export function isNativeProviderAuthSharedSystemCredential(provider: NativeProvi
   );
 }
 
+/** Read current shared-login authorization on async request paths without mutating the binding file. */
+export async function isNativeProviderAuthBoundToSharedSystemCredential(provider: NativeProviderId): Promise<boolean> {
+  const owner = activeDataOwnerId();
+  if (!owner || isOwnerBoundaryPending()) return false;
+  let raw: string;
+  try {
+    raw = await fs.promises.readFile(bindingPath(), 'utf8');
+  } catch {
+    // A missing live file during backup exchange cannot prove current authorization.
+    return false;
+  }
+  if (activeDataOwnerId() !== owner || isOwnerBoundaryPending()) return false;
+  const read = parseBindings(raw);
+  if (!read.ok) return false;
+  const { bindings } = read;
+  return !(bindings.revoked && provider in bindings.revoked)
+    && bindings[provider] === owner
+    && sharedSystemCredentialOwners(bindings)[provider]?.trim() === owner;
+}
+
 /** 返回当前 owner 绑定的授权来源；归属不明或旧文件未记录时返回 null。 */
 export function getNativeProviderAuthSource(
   provider: NativeProviderId,
@@ -686,14 +753,19 @@ export function getNativeProviderAuthSource(
 /**
  * Remove the current owner binding after logout/invalidation.
  *
- * `revoked: true` 只用于**用户显式登出**：它会留下一个持久标记，挡住后续的自动认领。
- * 服务端作废凭证（401 invalidate）不传——那不是用户意图，凭证也已被清掉，用户之后在本机
- * CLI 重新登录时仍应享有设计内的自动继承。
+ * `revoked: true` 阻止自动认领，适用于用户断开及仍保留原生凭证的服务端失效。
+ * 已确认服务端拒绝时可附凭证摘要；它与撤销标记原子落盘，手动断开不清除摘要。
  */
 export function unbindNativeProviderAuth(
   provider: NativeProviderId,
-  opts?: { revoked?: boolean },
+  opts?: { revoked?: boolean; rejectedCredentialDigest?: string },
 ): void {
+  if (opts?.rejectedCredentialDigest !== undefined && (
+    !opts.revoked || !/^[a-f0-9]{64}$/.test(opts.rejectedCredentialDigest)
+  )) throw new Error('Invalid rejected credential digest');
+  if (opts?.rejectedCredentialDigest) {
+    rejectedCredentialFallback.set(`${bindingPath()}:${provider}`, opts.rejectedCredentialDigest);
+  }
   // 归属读不出来时放弃写入。用户的意图是「登出这一个 provider」,不是「把其余 provider 的
   // 归属清空」—— 而把损坏文件覆盖成一份只剩撤销标记的新文件正是后者,其余 provider 从此
   // 无主,下一次可信读取就会把它们的残留凭证认领给当前账号(PR #548 review)。
@@ -728,7 +800,7 @@ export function unbindNativeProviderAuth(
     const read = readBindingsOrFail();
     if (!read.ok) return;
     const bindings = read.bindings;
-    const owner = getActiveAppSession().dataOwnerId;
+    const owner = activeDataOwnerId();
     const marking = opts?.revoked === true && !!owner;
     const hadSelfAuthorized = bindings.selfAuthorized?.[provider] !== undefined;
     const hadSource = bindings.sources?.[provider] !== undefined;
@@ -767,6 +839,12 @@ export function unbindNativeProviderAuth(
       bindings.instanceIsolatedCredential = instanceIsolatedCredential;
     }
     if (marking) bindings.revoked = { ...(bindings.revoked ?? {}), [provider]: owner as string };
+    if (marking && opts?.rejectedCredentialDigest) {
+      bindings.rejectedCredentialDigests = {
+        ...bindings.rejectedCredentialDigests,
+        [provider]: opts.rejectedCredentialDigest,
+      };
+    }
     writeBindings(bindings);
   });
 }
@@ -852,11 +930,11 @@ function needsLegacyNativeProviderAuthMigration(
 export function migrateLocalNativeProviderAuthBindings(ownerId: string): boolean {
   const normalizedOwnerId = ownerId.trim();
   if (!normalizedOwnerId || normalizedOwnerId === LOCAL_DATA_OWNER_ID) return false;
-  if (getActiveAppSession().dataOwnerId !== normalizedOwnerId) return false;
+  if (activeDataOwnerId() !== normalizedOwnerId) return false;
   // This helper is called after the durable cloud commit. Keep the same floor
   // as other binding writers for callers that accidentally invoke it during a
   // different owner transition.
-  if (isAppSessionBoundaryPending()) return false;
+  if (isOwnerBoundaryPending()) return false;
 
   // Stable-owner initialization commonly reaches this helper from ordinary
   // renderer setup. If the snapshot proves that no local-v1 slot can move and
@@ -931,13 +1009,13 @@ export function claimDetectedNativeProviderAuth(
   provider: NativeHarnessInheritedProviderId,
   hasCredential: () => boolean,
 ): boolean {
-  const owner = getActiveAppSession().dataOwnerId;
+  const owner = activeDataOwnerId();
   if (!owner) return false;
   // A session boundary in flight means `owner` is about to be replaced: writing
   // now would hand the outgoing account's credential to the incoming one.
   // Callers reached from an async settle (Codex reconcile) additionally pin an
   // owner+generation snapshot; this guard is the floor every caller gets.
-  if (isAppSessionBoundaryPending()) return false;
+  if (isOwnerBoundaryPending()) return false;
   const snapshot = readBindingsOrFail();
   if (!snapshot.ok) return false;
   if (provider in snapshot.bindings) return false;
@@ -985,8 +1063,8 @@ export function restoreNativeProviderAuthForRecovery(
   expectedOwner: string,
   hasCredential: () => boolean,
 ): boolean {
-  const owner = getActiveAppSession().dataOwnerId;
-  if (!owner || owner !== expectedOwner || isAppSessionBoundaryPending()) return false;
+  const owner = activeDataOwnerId();
+  if (!owner || owner !== expectedOwner || isOwnerBoundaryPending()) return false;
   // Recovery runs on the Electron main thread after Codex reconciliation. Avoid
   // synchronously waiting on the cross-process writer lock when a read-only
   // snapshot already proves that no write is needed. Any potentially writable

@@ -1,3 +1,5 @@
+import { sidebarModeKey } from '@/hooks/sidebarModeKey';
+import type { TaskListMode } from '@/hooks/useTaskListMode';
 import { createLogger } from '@/lib/logger';
 import {
   clearClaimedLegacySidebarStorage,
@@ -7,12 +9,16 @@ import {
 } from '@/lib/sidebarOwnerStorage';
 import type { DataOwnerPushStamp } from '../../../../../shared/dataOwnerPush';
 import {
+  PLUGIN_ENGINE_AGENT_KIND,
+  PLUGIN_ENGINE_PROVIDER_PREFIX,
+} from '../../../../../shared/pluginEngines';
+import {
   normalizeSidebarPinnedOrder,
   type SidebarPinnedOrderMutation,
   type SidebarSettingsSnapshot,
 } from '../../../../../shared/sidebarSettings';
-import { reconcileManualProjectOrder } from '@cindy/maker-shared/project-order-sync';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
 
 const log = createLogger('SidebarFilterCore');
 /**
@@ -30,11 +36,20 @@ const log = createLogger('SidebarFilterCore');
 
 export const STATUS_KEY = 'cc-agent.sidebar.filter.status';
 export const PROJECTS_KEY = 'cc-agent.sidebar.filter.projects';
+export const CREATORS_KEY = 'cc-agent.sidebar.filter.creators';
+export type FilterCreators = 'all' | 'none' | string[];
+
 export const VENDOR_KEY = 'cc-agent.sidebar.filter.vendor';
 export const GROUP_BY_KEY = 'cc-agent.sidebar.filter.groupBy';
 export const GROUP_DIALOGUE_KEY = 'cc-agent.sidebar.filter.groupDialogue';
+export const GROUP_AUTOMATION_KEY = 'cc-agent.sidebar.filter.groupAutomation';
+export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
+export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
+export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
+export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
+export type PinnedSortBy = 'manual' | 'recency';
 /** 单一混排列表(未按设备切段)里唯一对话组的折叠状态 key。 */
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
 export const LAST_ACTIVITY_KEY = 'cc-agent.sidebar.filter.lastActivity';
@@ -52,8 +67,13 @@ export type FilterStatus = 'active' | 'archived' | 'all';
 export const DIALOGUE_FILTER_KEY = 'dialogue';
 /** 'all' 字符串字面量 = 选中"全部"；string[] = 勾选的 projectKey 和/或 DIALOGUE_FILTER_KEY。 */
 export type FilterProjects = 'all' | string[];
-/** M41: vendor filter — 'all' = 全部；'cc' = 仅 Claude；'codex' = 仅 Codex。 */
-export type FilterVendor = 'all' | 'cc' | 'codex';
+/**
+ * Harness filter；沿用 vendor 存储键，兼容已有筛选偏好。
+ * 'all' = 不筛选；string[] = 勾选的 Harness 键（见 sessionHarnessKey）。内置 Harness 的键是
+ * 'cc' / 'codex' / 'pi'；插件带来的 Harness 数量不固定，键是任务上的 providerId。
+ */
+export type FilterVendor = 'all' | string[];
+export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
 /**
  * Sidebar 主列表分组方式(侧边栏重设计 D 期)。
  *   - project: 「按项目分组」开——有项目的任务收进项目行(默认)。
@@ -64,17 +84,18 @@ export type FilterGroupBy = 'project' | 'flat';
 /** 最近活跃范围筛选。默认 all。 */
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
 /** Sidebar 主列表任务排序。默认 recency(菜单文案「按时间排序」= 最近活动在前)。
+ *  created = 创建时间倒序,不随任务活动重排。
  *  priority = 等待处理 > 运行中 > 其余按最近活动。
  *  旧值 'manual' 已从排序里拆出,存量回退 recency,并迁移到 projectOrder=custom。
  *  alphabetic / time(旧「最早优先」)同样回退 recency。 */
-export type FilterSortBy = 'recency' | 'priority';
+export type FilterSortBy = 'recency' | 'created' | 'priority';
 /** 按项目分组时的项目行顺序。activity = 跟任务排序走;custom = 拖拽持久序。 */
 export type FilterProjectOrder = 'activity' | 'custom';
 /**
  * 任务行右侧信息项（复选）。存储数组的顺序 = 用户勾选先后(nextTaskInfoAfterToggle
  * 按序追加),列表行据此渲染(2026-08-12 用户裁决);菜单里选项的排列另有固定顺序。
  */
-export type TaskInfoField = 'time' | 'pr' | 'worktree' | 'tokens' | 'cost';
+export type TaskInfoField = 'time' | 'pr' | 'worktree' | 'tokens' | 'cost' | 'harness' | 'project' | 'teammate';
 export type ManualProjectDropPosition = 'before' | 'after';
 
 const STATUS_VALUES: ReadonlySet<string> = new Set<FilterStatus>(['active', 'archived', 'all']);
@@ -92,6 +113,55 @@ function safeStorage(): Storage | null {
     // Some envs throw on access (security errors). Treat as unavailable.
   }
   return null;
+}
+
+const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
+  PROJECTS_KEY,
+  CREATORS_KEY,
+  VENDOR_KEY,
+  LAST_ACTIVITY_KEY,
+  'cc-agent.sidebar.filter.hideAutomations',
+  'cc-agent.sidebar.filter.inbox.hideAutomations',
+  'cc-agent.sidebar.filter.hideTaskCreated',
+  'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+] as const;
+
+let sidebarFilterChangeVersion = 0;
+let sidebarFilterStorageBound = false;
+const sidebarFilterChangeListeners = new Set<() => void>();
+
+function notifySidebarFilterChange(): void {
+  sidebarFilterChangeVersion += 1;
+  for (const listener of sidebarFilterChangeListeners) {
+    listener();
+  }
+}
+
+/**
+ * Subscribe to same-window and cross-window sidebar content-filter changes
+ * (projects, creators, vendor, lastActivity, hideAutomations, hideTaskCreated).
+ */
+export function subscribeSidebarFilterChanges(listener: () => void): () => void {
+  sidebarFilterChangeListeners.add(listener);
+  if (!sidebarFilterStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    sidebarFilterStorageBound = true;
+    window.addEventListener('storage', (event) => {
+      if (
+        event.key !== null
+        && !SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS.some((fragment) => event.key!.includes(fragment))
+      ) {
+        return;
+      }
+      notifySidebarFilterChange();
+    });
+  }
+  return () => {
+    sidebarFilterChangeListeners.delete(listener);
+  };
+}
+
+export function getSidebarFilterChangeSnapshot(): number {
+  return sidebarFilterChangeVersion;
 }
 
 /* ============================== load ============================== */
@@ -122,8 +192,8 @@ export function loadStatus(): FilterStatus {
  *   - JSON.parse 后 === 'all' 字符串
  *   - JSON.parse 后是非空字符串数组（每项均为非空 string）；空数组 → 'all'
  */
-export function loadProjects(ownerId: string | null): FilterProjects {
-  const raw = readSidebarOwnerStorage(PROJECTS_KEY, ownerId);
+export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterProjects {
+  const raw = readSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId);
   if (raw == null) return 'all';
   let parsed: unknown;
   try {
@@ -141,6 +211,42 @@ export function loadProjects(ownerId: string | null): FilterProjects {
   return 'all';
 }
 
+/** Creator keys contain both the computer and Bot identity, and are scoped to the signed-in owner. */
+export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
+  const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
+  if (!raw) return 'all';
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value === 'none') return 'none';
+    if (!Array.isArray(value)) return 'all';
+    const keys = [...new Set(value.filter((key): key is string => typeof key === 'string' && key.length > 0))];
+    return keys.length ? keys : 'all';
+  } catch { return 'all'; }
+}
+
+export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
+  writeSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId, JSON.stringify(value));
+  notifySidebarFilterChange();
+}
+
+/** Canonicalize both per-device and older cloud-companion selections after discovery. */
+export function normalizeTaskCreators(
+  selected: FilterCreators,
+  options: readonly { filterKey?: string; filterMemberKeys?: readonly string[] }[],
+): FilterCreators {
+  if (selected === 'all' || selected === 'none') return selected;
+  const aliases = new Map(options.flatMap(bot => bot.filterKey
+    ? (bot.filterMemberKeys ?? []).map(member => [member, bot.filterKey!] as const) : []));
+  const next = [...new Set(selected.map(key => aliases.get(key) ?? key))];
+  return next.length === selected.length && next.every((key, i) => key === selected[i]) ? selected : next;
+}
+
+export function nextCreatorsAfterToggle(previous: FilterCreators, key: string): FilterCreators {
+  if (previous === 'all' || previous === 'none') return [key];
+  const next = previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key];
+  return next.length ? next : 'all';
+}
+
 /* ============================== persist ============================== */
 
 export function persistStatus(s: FilterStatus): void {
@@ -153,10 +259,11 @@ export function persistStatus(s: FilterStatus): void {
   }
 }
 
-export function persistProjects(p: FilterProjects, ownerId: string | null): void {
-  if (!writeSidebarOwnerStorage(PROJECTS_KEY, ownerId, JSON.stringify(p))) {
+export function persistProjects(p: FilterProjects, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
+  if (!writeSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId, JSON.stringify(p))) {
     log.warn('[useSidebarFilter] failed to persist projects');
   }
+  notifySidebarFilterChange();
 }
 
 /* ============================== reducers ============================== */
@@ -267,30 +374,92 @@ export function removeProjectsFromFilter(
 
 /* ============================== vendor load/persist ============================== */
 
-const VENDOR_VALUES: ReadonlySet<string> = new Set<FilterVendor>(['all', 'cc', 'codex']);
+const BUILTIN_HARNESS_KEY_SET: ReadonlySet<string> = new Set(BUILTIN_HARNESS_KEYS);
 
-export function loadVendor(): FilterVendor {
+function cleanVendorKeys(values: unknown): FilterVendor {
+  if (!Array.isArray(values)) return 'all';
+  const keys = [
+    ...new Set(values.filter((value): value is string => typeof value === 'string' && value.length > 0)),
+  ];
+  return keys.length > 0 ? keys : 'all';
+}
+
+/** 旧版单值（含 main 曾提供的通用 'acp'）；多选或具体插件 Harness 存 JSON 数组。 */
+export function loadVendor(mode: TaskListMode = 'tasks'): FilterVendor {
   const storage = safeStorage();
   if (!storage) return 'all';
   let raw: string | null = null;
   try {
-    raw = storage.getItem(VENDOR_KEY);
+    raw = storage.getItem(sidebarModeKey(VENDOR_KEY, mode));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to read vendor:', err);
     return 'all';
   }
-  if (raw && VENDOR_VALUES.has(raw)) return raw as FilterVendor;
-  return 'all';
+  if (!raw || raw === 'all') return 'all';
+  if (BUILTIN_HARNESS_KEY_SET.has(raw)) return [raw];
+  // 合入 #13285 后，已保存的通用「插件引擎」筛选应继续包含每一种插件 Harness。
+  if (raw === PLUGIN_ENGINE_AGENT_KIND) return [PLUGIN_ENGINE_AGENT_KIND];
+  if (!raw.startsWith('[')) return 'all';
+  try {
+    return cleanVendorKeys(JSON.parse(raw));
+  } catch {
+    return 'all';
+  }
 }
 
-export function persistVendor(v: FilterVendor): void {
+export function persistVendor(v: FilterVendor, mode: TaskListMode = 'tasks'): void {
   const storage = safeStorage();
   if (!storage) return;
+  // 只选一个内置 Harness 时沿用旧格式：旧版本读到的仍是同一个选择，而不是回退成「全部」。
+  const value =
+    v === 'all' ? 'all' : v.length === 1 && BUILTIN_HARNESS_KEY_SET.has(v[0]) ? v[0] : JSON.stringify(v);
   try {
-    storage.setItem(VENDOR_KEY, v);
+    storage.setItem(sidebarModeKey(VENDOR_KEY, mode), value);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist vendor:', err);
   }
+}
+
+/** 勾选 / 取消一个 Harness；取消到一个不剩时回到「全部」。 */
+export function nextVendorAfterToggle(previous: FilterVendor, key: string): FilterVendor {
+  if (previous === 'all') return [key];
+  const next = previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key];
+  return next.length > 0 ? next : 'all';
+}
+
+export function isPluginHarnessKey(key: string): boolean {
+  return key === PLUGIN_ENGINE_AGENT_KIND || key.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX);
+}
+
+/** 任务所属 Harness 的筛选键：插件 Harness 按 providerId 区分，其余按 agentKind。 */
+export function sessionHarnessKey(session: {
+  agentKind?: string | null;
+  providerId?: string | null;
+}): string {
+  const kind = session.agentKind ?? 'cc';
+  if (kind !== PLUGIN_ENGINE_AGENT_KIND) return kind;
+  return session.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)
+    ? session.providerId
+    : PLUGIN_ENGINE_AGENT_KIND;
+}
+
+/**
+ * null = 不筛选。只知道 agentKind 的场合（登记过但没有任务的项目）没有 providerId，
+ * 此时 'acp' 匹配任一已勾选的插件 Harness。
+ */
+export function harnessFilterPredicate(
+  vendor: FilterVendor,
+): ((session: { agentKind?: string | null; providerId?: string | null }) => boolean) | null {
+  if (vendor === 'all') return null;
+  const selected = new Set(vendor);
+  const anyPlugin = vendor.some(isPluginHarnessKey);
+  return (session) => {
+    const key = sessionHarnessKey(session);
+    return selected.has(key)
+      || (selected.has(PLUGIN_ENGINE_AGENT_KIND) && isPluginHarnessKey(key))
+      || (key === PLUGIN_ENGINE_AGENT_KIND && anyPlugin);
+  };
 }
 
 /* ============================== groupBy load/persist ============================== */
@@ -356,11 +525,132 @@ export function persistGroupDialogue(groupDialogue: boolean): void {
   }
 }
 
+/* ============================== groupAutomation load/persist ============================== */
+
+/**
+ * 「自动化归为一组」开关:true = 自动化运行出来的任务(含项目里的)收进「自动化」组;
+ * false = 留在各自项目 / 散排。默认开,与「对话」同一默认、新老用户一致(2026-11-17 用户裁决)。
+ */
+export function loadGroupAutomation(): boolean {
+  const storage = safeStorage();
+  if (!storage) return true;
+  try {
+    return storage.getItem(GROUP_AUTOMATION_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupAutomation:', err);
+    return true;
+  }
+}
+
+export function persistGroupAutomation(groupAutomation: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GROUP_AUTOMATION_KEY, String(groupAutomation));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupAutomation:', err);
+  }
+}
+
+/** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
+export function loadGroupPlugin(): boolean {
+  try {
+    return safeStorage()?.getItem(GROUP_PLUGIN_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupPlugin:', err);
+    return true;
+  }
+}
+
+export function persistGroupPlugin(groupPlugin: boolean): void {
+  try {
+    safeStorage()?.setItem(GROUP_PLUGIN_KEY, String(groupPlugin));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupPlugin:', err);
+  }
+}
+
+const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideAutomations',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
+};
+
+export function loadHideAutomations(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_AUTOMATIONS_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideAutomations(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_AUTOMATIONS_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_AUTOMATIONS_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist inbox automation filter:', err);
+  }
+}
+
+const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+};
+
+export function loadHideTaskCreated(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_TASK_CREATED_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_TASK_CREATED_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_TASK_CREATED_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist task-created filter:', err);
+  }
+}
+
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / 由其他任务创建 / 伙伴的任务）。 */
+export function sidebarNarrowFilterCount(filter: {
+  projects: FilterProjects;
+  vendor: FilterVendor;
+  lastActivity: FilterLastActivity;
+  creators: FilterCreators;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
+}): number {
+  return Number(filter.projects !== 'all')
+    + Number(filter.vendor !== 'all')
+    + Number((filter.pluginSources ?? 'all') !== 'all')
+    + Number(filter.lastActivity !== 'all')
+    + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
+}
+
+/** 「隐藏」一级行生效项数：自动化任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+export function sidebarHideCount(filter: {
+  creators: FilterCreators;
+  hideAutomations: boolean;
+  hideTaskCreated?: boolean;
+}): number {
+  return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
+}
+
+export function sidebarContentFilterCount(filter: {
+  projects: FilterProjects;
+  vendor: FilterVendor;
+  lastActivity: FilterLastActivity;
+  creators: FilterCreators;
+  hideAutomations: boolean;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
+  hideTaskCreated?: boolean;
+}): number {
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
+}
+
 /* ============================== groupDevice load/persist ============================== */
 
 /**
- * 「按设备分组」开关(E 期):默认开(定稿)。仅在有远程设备连接时可见/生效
- * (与顶部设备切换栏同一出现条件);仅本机时选项隐藏、效果自然为单段。
+ * 「按设备分组」开关(E 期):默认开(定稿)。有可选远程设备（含断线缓存）时可见/生效；
+ * 没有可选远程设备时选项隐藏、效果自然为单段，不改写偏好。
  */
 export function loadGroupDevice(): boolean {
   const storage = safeStorage();
@@ -380,6 +670,34 @@ export function persistGroupDevice(groupDevice: boolean): void {
     storage.setItem(GROUP_DEVICE_KEY, String(groupDevice));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist groupDevice:', err);
+  }
+}
+
+/* ==================== device group collapsed load/persist ==================== */
+
+/** 最外层设备段按 'local' / deviceId 记忆折叠，属于本地显示偏好，默认展开。 */
+export function loadDeviceGroupCollapsedKeys(): ReadonlySet<string> {
+  const storage = safeStorage();
+  if (!storage) return new Set();
+  try {
+    const raw = storage.getItem(DEVICE_GROUP_COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read deviceGroupCollapsed:', err);
+    return new Set();
+  }
+}
+
+export function persistDeviceGroupCollapsedKeys(keys: ReadonlySet<string>): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(DEVICE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist deviceGroupCollapsed:', err);
   }
 }
 
@@ -420,6 +738,31 @@ export function persistDialogueGroupCollapsedKeys(keys: ReadonlySet<string>): vo
   }
 }
 
+/* ==================== pinned section collapsed load/persist ==================== */
+
+/** 置顶段整段收起，与设备段、对话组同属本地显示偏好，默认展开。 */
+export function loadPinnedSectionCollapsed(): boolean {
+  const storage = safeStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(PINNED_SECTION_COLLAPSED_KEY) === 'true';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read pinnedSectionCollapsed:', err);
+    return false;
+  }
+}
+
+export function persistPinnedSectionCollapsed(collapsed: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    if (collapsed) storage.setItem(PINNED_SECTION_COLLAPSED_KEY, 'true');
+    else storage.removeItem(PINNED_SECTION_COLLAPSED_KEY);
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist pinnedSectionCollapsed:', err);
+  }
+}
+
 /* ============================== lastActivity load/persist ============================== */
 
 const LAST_ACTIVITY_VALUES: ReadonlySet<string> = new Set<FilterLastActivity>([
@@ -430,12 +773,12 @@ const LAST_ACTIVITY_VALUES: ReadonlySet<string> = new Set<FilterLastActivity>([
   '30d',
 ]);
 
-export function loadLastActivity(): FilterLastActivity {
+export function loadLastActivity(mode: TaskListMode = 'tasks'): FilterLastActivity {
   const storage = safeStorage();
   if (!storage) return 'all';
   let raw: string | null = null;
   try {
-    raw = storage.getItem(LAST_ACTIVITY_KEY);
+    raw = storage.getItem(sidebarModeKey(LAST_ACTIVITY_KEY, mode));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to read lastActivity:', err);
     return 'all';
@@ -444,11 +787,12 @@ export function loadLastActivity(): FilterLastActivity {
   return 'all';
 }
 
-export function persistLastActivity(lastActivity: FilterLastActivity): void {
+export function persistLastActivity(lastActivity: FilterLastActivity, mode: TaskListMode = 'tasks'): void {
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(LAST_ACTIVITY_KEY, lastActivity);
+    storage.setItem(sidebarModeKey(LAST_ACTIVITY_KEY, mode), lastActivity);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist lastActivity:', err);
   }
@@ -456,11 +800,35 @@ export function persistLastActivity(lastActivity: FilterLastActivity): void {
 
 /* ============================== sortBy load/persist ============================== */
 
-const SORT_BY_VALUES: ReadonlySet<string> = new Set<FilterSortBy>(['recency', 'priority']);
+const SORT_BY_VALUES: ReadonlySet<string> = new Set<FilterSortBy>([
+  'recency',
+  'created',
+  'priority',
+]);
 const PROJECT_ORDER_VALUES: ReadonlySet<string> = new Set<FilterProjectOrder>([
   'activity',
   'custom',
 ]);
+
+/** Display preference only: never rewrites the durable mixed pinned order. */
+export function loadPinnedSortBy(): PinnedSortBy {
+  try {
+    return safeStorage()?.getItem(PINNED_SORT_BY_KEY) === 'recency' ? 'recency' : 'manual';
+  } catch (err) {
+    log.warn('failed to read pinned sort preference', err);
+    return 'manual';
+  }
+}
+
+export function persistPinnedSortBy(sortBy: PinnedSortBy): void {
+  try {
+    const storage = safeStorage();
+    if (sortBy === 'manual') storage?.removeItem(PINNED_SORT_BY_KEY);
+    else storage?.setItem(PINNED_SORT_BY_KEY, sortBy);
+  } catch (err) {
+    log.warn('failed to persist pinned sort preference', err);
+  }
+}
 
 /**
  * 读 sortBy。已删除的 'alphabetic' / 'time' / 'manual' 存量值不在合法集合内，
@@ -505,7 +873,12 @@ export function loadProjectOrder(): FilterProjectOrder {
   if (raw && PROJECT_ORDER_VALUES.has(raw)) return raw as FilterProjectOrder;
   // 旧「手动排序」是 sortBy 的一档,拆开后对应自定义项目顺序。
   if (legacySort === 'manual') return 'custom';
-  return 'activity';
+  // 没存过:默认「手动」(2026-11-28 用户决定),只给全新安装;已经在用的安装沿用「跟随任务」,
+  // 升级不改列表的样子(sidebar-redesign-plan.md §3.0)。新装的结论当场落盘——「全新安装的第一次
+  // 运行」只成立这一次,不落盘的话下次启动就退回「跟随任务」。
+  if (!isFirstRunOfFreshInstall()) return 'activity';
+  persistProjectOrder('custom');
+  return 'custom';
 }
 
 export function persistProjectOrder(projectOrder: FilterProjectOrder): boolean {
@@ -546,27 +919,29 @@ export function migrateLegacyManualSort(): void {
 
 /* ============================== taskInfo load/persist ============================== */
 
+// These identifiers were always visible before version 2 of the preference.
+const ROW_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
   'worktree',
   'tokens',
   'cost',
+  ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认只显示最近活动时间（现状行为）。 */
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
+/** 默认显示最近活动时间与行身份标识。任务标签不属于可选信息项，始终跟在标题后显示。 */
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', ...ROW_IDENTITY_FIELDS];
 
 /**
- * 读任务行右侧信息复选。存储为 JSON string[]；非法值逐项剔除。
- * 与其它维度不同：空数组是合法状态（用户显式全不选 = 行右侧留空），
- * 只有解析失败 / 未设置才回落默认。
+ * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
+ * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
  */
-export function loadTaskInfoFields(): TaskInfoField[] {
+export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
   if (!storage) return [...DEFAULT_TASK_INFO_FIELDS];
   let raw: string | null = null;
   try {
-    raw = storage.getItem(TASK_INFO_KEY);
+    raw = storage.getItem(sidebarModeKey(TASK_INFO_KEY, mode));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to read taskInfo:', err);
     return [...DEFAULT_TASK_INFO_FIELDS];
@@ -574,13 +949,21 @@ export function loadTaskInfoFields(): TaskInfoField[] {
   if (raw == null) return [...DEFAULT_TASK_INFO_FIELDS];
   try {
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [...DEFAULT_TASK_INFO_FIELDS];
+    const legacy = Array.isArray(parsed);
+    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2) return [...DEFAULT_TASK_INFO_FIELDS];
+    const values = legacy ? parsed : parsed.fields;
+    if (!Array.isArray(values)) return [...DEFAULT_TASK_INFO_FIELDS];
     const seen = new Set<string>();
     const cleaned: TaskInfoField[] = [];
-    for (const value of parsed) {
+    for (const value of values) {
       if (typeof value !== 'string' || !TASK_INFO_VALUES.has(value) || seen.has(value)) continue;
       seen.add(value);
       cleaned.push(value as TaskInfoField);
+    }
+    if (legacy || parsed.version === 1) {
+      for (const field of ROW_IDENTITY_FIELDS) {
+        if (!seen.has(field)) cleaned.push(field);
+      }
     }
     return cleaned;
   } catch (err) {
@@ -589,11 +972,11 @@ export function loadTaskInfoFields(): TaskInfoField[] {
   }
 }
 
-export function persistTaskInfoFields(fields: readonly TaskInfoField[]): void {
+export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: TaskListMode = 'tasks'): void {
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(TASK_INFO_KEY, JSON.stringify(fields));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 2, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }
@@ -642,13 +1025,29 @@ export function persistManualProjectOrder(order: readonly string[], ownerId: str
 export function normalizeManualProjectOrder(
   prev: readonly string[],
   activeWorkingDirs: readonly string[],
+  localPlatform: string = '',
 ): string[] {
+  const activeKeys = normalizeProjectKeyList(activeWorkingDirs, localPlatform);
+  const activeIdentities = new Set(
+    activeKeys.map((key) => projectKeyComparisonKey(key, localPlatform) ?? key),
+  );
   const prevKeys: string[] = [];
+  const seen = new Set<string>();
   for (const wd of prev) {
     const key = normalizeProjectKey(wd);
-    if (key) prevKeys.push(key);
+    if (!key) continue;
+    const identity = projectKeyComparisonKey(key, localPlatform) ?? key;
+    if (!activeIdentities.has(identity) || seen.has(identity)) continue;
+    seen.add(identity);
+    prevKeys.push(key);
   }
-  return reconcileManualProjectOrder(prevKeys, normalizeProjectKeyList(activeWorkingDirs));
+  for (const key of activeKeys) {
+    const identity = projectKeyComparisonKey(key, localPlatform) ?? key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    prevKeys.push(key);
+  }
+  return prevKeys;
 }
 
 export function moveManualProjectOrder(
@@ -657,21 +1056,32 @@ export function moveManualProjectOrder(
   sourceWorkingDir: string,
   targetWorkingDir: string,
   position: ManualProjectDropPosition,
+  localPlatform: string = '',
 ): string[] {
-  const normalized = normalizeManualProjectOrder(prev, activeWorkingDirs);
+  const normalized = normalizeManualProjectOrder(prev, activeWorkingDirs, localPlatform);
   const sourceKey = normalizeProjectKey(sourceWorkingDir);
   const targetKey = normalizeProjectKey(targetWorkingDir);
-  if (!sourceKey || !targetKey || sourceKey === targetKey) return normalized;
-  const sourceIndex = normalized.indexOf(sourceKey);
-  const targetIndex = normalized.indexOf(targetKey);
+  if (!sourceKey || !targetKey) return normalized;
+  const sourceIdentity = projectKeyComparisonKey(sourceKey, localPlatform) ?? sourceKey;
+  const targetIdentity = projectKeyComparisonKey(targetKey, localPlatform) ?? targetKey;
+  if (sourceIdentity === targetIdentity) return normalized;
+  const sourceIndex = normalized.findIndex(
+    (key) => (projectKeyComparisonKey(key, localPlatform) ?? key) === sourceIdentity,
+  );
+  const targetIndex = normalized.findIndex(
+    (key) => (projectKeyComparisonKey(key, localPlatform) ?? key) === targetIdentity,
+  );
   if (sourceIndex < 0 || targetIndex < 0) return normalized;
 
+  const sourceRepresentative = normalized[sourceIndex] as string;
   const withoutSource = normalized.slice();
   withoutSource.splice(sourceIndex, 1);
-  const targetIndexAfterRemoval = withoutSource.indexOf(targetKey);
+  const targetIndexAfterRemoval = withoutSource.findIndex(
+    (key) => (projectKeyComparisonKey(key, localPlatform) ?? key) === targetIdentity,
+  );
   if (targetIndexAfterRemoval < 0) return normalized;
   const insertIndex = position === 'after' ? targetIndexAfterRemoval + 1 : targetIndexAfterRemoval;
-  withoutSource.splice(insertIndex, 0, sourceKey);
+  withoutSource.splice(insertIndex, 0, sourceRepresentative);
   return withoutSource;
 }
 
@@ -753,20 +1163,23 @@ export function finishManualPinnedOrderLegacyMigration(ownerId: string | null): 
 export function normalizeManualPinnedOrder(
   prev: readonly string[],
   activeEntryIds: readonly string[],
+  comparisonKey: (entryId: string) => string = (entryId) => entryId,
 ): string[] {
-  const activeSet = new Set(activeEntryIds);
+  const activeSet = new Set(activeEntryIds.map(comparisonKey));
   const seen = new Set<string>();
   const next: string[] = [];
 
   for (const id of prev) {
-    if (!activeSet.has(id) || seen.has(id)) continue;
-    seen.add(id);
+    const identity = comparisonKey(id);
+    if (!activeSet.has(identity) || seen.has(identity)) continue;
+    seen.add(identity);
     next.push(id);
   }
 
   for (const id of activeEntryIds) {
-    if (seen.has(id)) continue;
-    seen.add(id);
+    const identity = comparisonKey(id);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     next.push(id);
   }
 
@@ -789,12 +1202,18 @@ export function normalizeManualPinnedOrder(
 export function mergeVisibleReorder(
   currentFullOrder: readonly string[],
   visibleNewOrder: readonly string[],
+  comparisonKey: (id: string) => string = (id) => id,
 ): string[] {
-  const visibleSet = new Set(visibleNewOrder);
-  const queue = [...visibleNewOrder];
+  const storedRepresentatives = new Map<string, string>();
+  for (const id of currentFullOrder) {
+    const identity = comparisonKey(id);
+    if (!storedRepresentatives.has(identity)) storedRepresentatives.set(identity, id);
+  }
+  const visibleSet = new Set(visibleNewOrder.map(comparisonKey));
+  const queue = visibleNewOrder.map((id) => storedRepresentatives.get(comparisonKey(id)) ?? id);
   const result: string[] = [];
   for (const id of currentFullOrder) {
-    if (visibleSet.has(id)) {
+    if (visibleSet.has(comparisonKey(id))) {
       // 可见项槽位:按新顺序依次填;queue 异常耗尽时保留原 id 不丢。
       result.push(queue.length > 0 ? (queue.shift() as string) : id);
     } else {
@@ -806,6 +1225,164 @@ export function mergeVisibleReorder(
   return result;
 }
 
+export interface VisibleProjectReorderMove {
+  movedId: string;
+  oldIndex: number;
+  newIndex: number;
+}
+
+function resolveCollapsedSingleMove(
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  comparisonKey: (id: string) => string,
+  move?: VisibleProjectReorderMove,
+): { movedIdentity: string; targetIdentity: string; position: ManualProjectDropPosition } | null {
+  if (
+    move &&
+    move.oldIndex !== move.newIndex &&
+    move.oldIndex >= 0 &&
+    move.newIndex >= 0 &&
+    move.oldIndex < visibleBefore.length &&
+    move.newIndex < visibleNewOrder.length
+  ) {
+    const movedIdentity = comparisonKey(move.movedId);
+    if (
+      comparisonKey(visibleBefore[move.oldIndex] as string) === movedIdentity &&
+      comparisonKey(visibleNewOrder[move.newIndex] as string) === movedIdentity
+    ) {
+      if (move.newIndex < move.oldIndex) {
+        const nextNeighbor = visibleNewOrder[move.newIndex + 1];
+        if (nextNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(nextNeighbor),
+            position: 'before',
+          };
+        }
+      } else {
+        const prevNeighbor = visibleNewOrder[move.newIndex - 1];
+        if (prevNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(prevNeighbor),
+            position: 'after',
+          };
+        }
+      }
+    }
+  }
+
+  if (visibleBefore.length !== visibleNewOrder.length || visibleBefore.length < 2) return null;
+  const beforeIds = visibleBefore.map(comparisonKey);
+  const afterIds = visibleNewOrder.map(comparisonKey);
+  let firstDiff = -1;
+  let lastDiff = -1;
+  for (let i = 0; i < beforeIds.length; i += 1) {
+    if (beforeIds[i] !== afterIds[i]) {
+      if (firstDiff < 0) firstDiff = i;
+      lastDiff = i;
+    }
+  }
+  if (firstDiff < 0 || lastDiff <= firstDiff) return null;
+
+  if (afterIds[firstDiff] === beforeIds[lastDiff]) {
+    let matchesUpward = true;
+    for (let i = firstDiff + 1; i <= lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i - 1]) {
+        matchesUpward = false;
+        break;
+      }
+    }
+    if (matchesUpward) {
+      return {
+        movedIdentity: afterIds[firstDiff] as string,
+        targetIdentity: afterIds[firstDiff + 1] as string,
+        position: 'before',
+      };
+    }
+  }
+
+  if (afterIds[lastDiff] === beforeIds[firstDiff]) {
+    let matchesDownward = true;
+    for (let i = firstDiff; i < lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i + 1]) {
+        matchesDownward = false;
+        break;
+      }
+    }
+    if (matchesDownward) {
+      return {
+        movedIdentity: afterIds[lastDiff] as string,
+        targetIdentity: afterIds[lastDiff - 1] as string,
+        position: 'after',
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 合并可见项目列表的拖拽重排到全量手动序。
+ * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
+ * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
+ *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
+ */
+export function applyVisibleProjectReorder(
+  currentFullOrder: readonly string[],
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  options: {
+    collapsedScope?: readonly string[];
+    move?: VisibleProjectReorderMove;
+    comparisonKey?: (id: string) => string;
+  },
+): string[] {
+  const keyOf = options.comparisonKey ?? ((id: string) => id);
+  if (!options.collapsedScope) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const scopeIdentities = new Set(options.collapsedScope.map(keyOf));
+  const scopedOrder = currentFullOrder.filter((id) => scopeIdentities.has(keyOf(id)));
+  const scopedIdentities = new Set(scopedOrder.map(keyOf));
+  if (visibleNewOrder.some((id) => !scopedIdentities.has(keyOf(id)))) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const resolved = resolveCollapsedSingleMove(visibleBefore, visibleNewOrder, keyOf, options.move);
+  if (!resolved || resolved.movedIdentity === resolved.targetIdentity) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const sourceIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
+  if (sourceIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const [sourceRepresentative] = scopedOrder.splice(sourceIndex, 1);
+  const targetIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.targetIdentity);
+  if (targetIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const insertIndex = resolved.position === 'after' ? targetIndex + 1 : targetIndex;
+  scopedOrder.splice(insertIndex, 0, sourceRepresentative as string);
+  return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
+}
+
+/** Build the same pinned drag request for the expanded sidebar and collapsed rail. */
+export function buildManualPinnedReorder(
+  rankedOrder: readonly string[],
+  activeEntryIds: readonly string[],
+  visibleNewOrder: readonly string[],
+  comparisonKey: (entryId: string) => string = (entryId) => entryId,
+): { baseOrder: string[]; order: string[] } {
+  const displayOrder = normalizeManualPinnedOrder(rankedOrder, activeEntryIds, comparisonKey);
+  const rankedIdentities = new Set(rankedOrder.map(comparisonKey));
+  return {
+    // Display-only pins are new entries, not concurrently removed ranks (#6345).
+    // Keep ranks outside this status catalogue out of the base so Main retains them.
+    baseOrder: displayOrder.filter((entryId) => rankedIdentities.has(comparisonKey(entryId))),
+    order: mergeVisibleReorder(displayOrder, visibleNewOrder, comparisonKey),
+  };
+}
+
 /**
  * 第一次切到手动项目顺序:用切换前的可见视觉序填回全量 baseline 的可见槽位。
  * 隐藏项(其它机器 / 筛选)原位保留,不能把可见子集当成完整序再把其余甩到末尾。
@@ -813,9 +1390,14 @@ export function mergeVisibleReorder(
 export function snapshotManualProjectOrder(
   visualVisibleKeys: readonly string[],
   baselineKeys: readonly string[],
+  localPlatform: string = '',
 ): string[] {
-  const fullOrder = normalizeManualProjectOrder([], baselineKeys);
-  return mergeVisibleReorder(fullOrder, visualVisibleKeys);
+  const fullOrder = normalizeManualProjectOrder([], baselineKeys, localPlatform);
+  return mergeVisibleReorder(
+    fullOrder,
+    visualVisibleKeys,
+    (projectKey) => projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
+  );
 }
 
 /**
@@ -853,18 +1435,14 @@ function normalizeFilterEntry(raw: unknown): string | null {
   return normalizeProjectKey(raw);
 }
 
-function normalizeFilterProjectList(
-  values: readonly unknown[],
-  localPlatform?: string,
-): string[] {
+function normalizeFilterProjectList(values: readonly unknown[], localPlatform?: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
     const key = normalizeFilterEntry(value);
     if (!key) continue;
-    const identity = localPlatform == null
-      ? key
-      : (projectFilterEntryIdentity(key, localPlatform) ?? key);
+    const identity =
+      localPlatform == null ? key : (projectFilterEntryIdentity(key, localPlatform) ?? key);
     if (seen.has(identity)) continue;
     seen.add(identity);
     out.push(key);
@@ -872,13 +1450,15 @@ function normalizeFilterProjectList(
   return out;
 }
 
-function normalizeProjectKeyList(values: readonly unknown[]): string[] {
+function normalizeProjectKeyList(values: readonly unknown[], localPlatform: string = ''): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const value of values) {
     const key = typeof value === 'string' ? normalizeProjectKey(value) : null;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (!key) continue;
+    const identity = projectKeyComparisonKey(key, localPlatform) ?? key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     out.push(key);
   }
   return out;

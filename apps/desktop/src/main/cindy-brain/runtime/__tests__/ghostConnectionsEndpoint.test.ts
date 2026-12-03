@@ -34,6 +34,75 @@ function makeVault(): GhostConnectionsVault {
 const G = 'cindy-gitlab';
 const DECLS = new Map([['gitlab', { label: 'GitLab 实例', maxConnections: 2 }]]);
 
+describe('connection install target guard', () => {
+  it.each(['body', 'confirmation'] as const)('rejects a source replacement during %s without writing or notifying', async (transition) => {
+    const manager = new GhostConnectionManager({ vault: makeVault() });
+    const upsert = vi.spyOn(manager, 'upsert');
+    const onChanged = vi.fn();
+    const onAdded = vi.fn();
+    let current = true;
+    const confirmAddHost = vi.fn(async () => { current = false; return true; });
+    const result = await handleGhostConnectionsRequest({
+      method: 'POST', pathname: '/connections/gitlab', ghostId: G, decls: DECLS,
+      manager, onChanged, onAdded, isCurrent: () => current,
+      readBodyText: async () => {
+        if (transition === 'body') current = false;
+        return '{"host":"gitlab.example.com","token":"fake-old-token"}';
+      },
+      confirmAddHost,
+    });
+    expect(result).toEqual({ status: 403 });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(manager.list(G, 'gitlab')).toEqual([]);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
+    if (transition === 'body') expect(confirmAddHost).not.toHaveBeenCalled();
+  });
+
+  it('rejects a late default selection without changing the replacement connection', async () => {
+    const manager = new GhostConnectionManager({ vault: makeVault() });
+    const setDefault = vi.spyOn(manager, 'setDefault');
+    const onChanged = vi.fn();
+    let current = true;
+    expect(await handleGhostConnectionsRequest({
+      method: 'POST', pathname: '/connections/gitlab/default', ghostId: G, decls: DECLS,
+      manager, onChanged, isCurrent: () => current, confirmAddHost: async () => true,
+      readBodyText: async () => { current = false; return '{"connectionId":"old-id"}'; },
+    })).toEqual({ status: 403 });
+    expect(setDefault).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects connection deletion from an invalid install', async () => {
+    const manager = new GhostConnectionManager({ vault: makeVault() });
+    const remove = vi.spyOn(manager, 'remove');
+    const onChanged = vi.fn();
+    expect(await handleGhostConnectionsRequest({
+      method: 'DELETE', pathname: '/connections/gitlab/old-id', ghostId: G, decls: DECLS,
+      manager, onChanged, isCurrent: () => false, confirmAddHost: async () => true,
+      readBodyText: vi.fn(),
+    })).toEqual({ status: 403 });
+    expect(remove).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('still confirms and writes for the unchanged current install', async () => {
+    const manager = new GhostConnectionManager({ vault: makeVault() });
+    const confirmAddHost = vi.fn(async () => true);
+    const onChanged = vi.fn();
+    const result = await handleGhostConnectionsRequest({
+      method: 'POST', pathname: '/connections/gitlab', ghostId: G, decls: DECLS,
+      manager, onChanged, isCurrent: () => true, confirmAddHost,
+      readBodyText: async () => '{"host":"gitlab.example.com","token":"fake-current-token"}',
+    });
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body!)).toMatchObject({ ok: true });
+    expect(confirmAddHost).toHaveBeenCalledExactlyOnceWith('GitLab 实例', 'gitlab.example.com');
+    expect(manager.list(G, 'gitlab')).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith('gitlab');
+  });
+});
+
 function call(args: {
   method: string;
   pathname: string;
@@ -69,6 +138,30 @@ describe('ghostConnectionsEndpoint · GET /connections', () => {
     expect(conns[0]).toMatchObject({ host: 'gitlab.example.com', label: '主库', isDefault: true, tail: '90ab' });
     // 零 token 字节:响应文本里绝不能出现 token 明文。
     expect(out.body).not.toContain('glpat-1234567890ab');
+  });
+
+  it('glab-cli 声明合并本机 glab 已登录域名(只读、零 token),同 host 以用户保存的连接优先', async () => {
+    const manager = new GhostConnectionManager({ vault: makeVault() });
+    const glabDecls = new Map([['gitlab', { label: 'GitLab 实例', maxConnections: 8, source: 'glab-cli' as const }]]);
+    const onlyGlab = await handleGhostConnectionsRequest({
+      method: 'GET', pathname: '/connections', readBodyText: async () => '',
+      decls: glabDecls, manager, ghostId: G, confirmAddHost: async () => true,
+      readGlabHosts: async () => ['Git.Example.com'],
+    });
+    expect(JSON.parse(onlyGlab.body!)[0].connections).toEqual([
+      { id: 'glab:git.example.com', host: 'git.example.com', label: null, isDefault: true, tail: null, source: 'glab-cli' },
+    ]);
+
+    manager.upsert(G, 'gitlab', { host: 'git.example.com', token: 'glpat-override1234', max: 8 });
+    const overridden = await handleGhostConnectionsRequest({
+      method: 'GET', pathname: '/connections', readBodyText: async () => '',
+      decls: glabDecls, manager, ghostId: G, confirmAddHost: async () => true,
+      readGlabHosts: async () => ['git.example.com', 'second.example.com'],
+    });
+    expect(JSON.parse(overridden.body!)[0].connections).toEqual([
+      expect.objectContaining({ host: 'git.example.com', isDefault: true, tail: '1234' }),
+      { id: 'glab:second.example.com', host: 'second.example.com', label: null, isDefault: false, tail: null, source: 'glab-cli' },
+    ]);
   });
 
   it('根路径只认 GET,其它方法 405', async () => {

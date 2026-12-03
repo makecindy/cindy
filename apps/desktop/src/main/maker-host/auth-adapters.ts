@@ -1,3 +1,13 @@
+import { chatgptAccountIdFromIdToken, chatgptAccountIdFromTokens, currentCodexCredentialGeneration, captureCodexOAuthDispatchProof, parseCodexCredentialGeneration } from './codexCredentialRead.js';
+export { chatgptAccountIdFromIdToken, chatgptAccountIdFromTokens } from './codexCredentialRead.js';
+import { readCodexLocalAuthState } from './codex-local-auth-state.js';
+import { cindyManagedSkillRoots, listCindyManagedSkills } from './managed-skills.js';
+import { retainInvalidatedProviderPresentation, retainProviderPresentationAfterAuthChange } from './provider-presentation-store.js';
+import { subscriptionAccountKind, subscriptionAccountState } from './subscription-account-auth.js';
+import { attachDefaultSubscriptionPool, disconnectSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { readPool as readSubscriptionPoolConfig } from '../subscription-accounts/store.js';
+import { getCodexHome } from './codex-home-path.js';
+export { getCodexHome } from './codex-home-path.js';
 /**
  * apps/desktop/src/main/maker-host/auth-adapters.ts
  *
@@ -14,8 +24,8 @@
  */
 
 import { app, safeStorage } from 'electron';
+import { isCodexAccountProvider, codexAccountState, codexAccountHome, prepareCodexAccountHome, parseCodexAccountIdentity } from './codex-account-auth.desktop.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsp, existsSync } from 'node:fs';
@@ -30,22 +40,30 @@ import type {
   AuthState,
 } from '@cindy/maker-core';
 import { getCachedBinaryStatus, isVettedAgentBinaryPath } from '../agent-binaries/index.js';
+import { codexSharedAuthLinkUnavailableReason } from '../../shared/codexAuthReason.js';
 import { createLogger } from '../logger.js';
 import { prepareCodexGlobalSkillsLinks } from './codex-global-skills.js';
 import { prepareCodexGlobalRulesCopy } from './codex-global-rules.js';
 import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
-import { prepareSharedGlobalSkillLinks } from './shared-global-skills.js';
+import { markClaudeSessionObserved } from './shared-global-skills.js';
+import { PreparationCache } from './preparation-cache.js';
+import { resolveBundledSystemSkillsRoot } from './built-in-skills.js';
+import { createSharedGlobalSkillsPreparation, preparationScope } from './sharedGlobalSkillsPreparationCore.js';
 import {
-  copyCodexAuthSnapshot,
+  copyCodexAuthSnapshotWithRetry,
   inspectCodexAuthLink,
   relinkSharedCodexAuth,
+  removeLegacyCodexAuthAlias,
   resolveWindowsAclPrincipal,
+  codexAuthLinkAcceptanceFor,
+  codexAuthPathsShareIdentity,
+  codexAuthPathsShareEntry,
 } from './codex-auth-link.js';
-import { getPreferredSharedCodexAuthPath, getReleaseCodexAuthPath } from './codex-shared-auth.js';
+import { getCodexCliAuthPath, getPreferredSharedCodexAuthPath, getReleaseCodexAuthPath } from './codex-shared-auth.js';
+import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from './codex-auth-identity.js';
 
 export { resolveWindowsAclPrincipal } from './codex-auth-link.js';
-import { claudeOAuthSpawnEnv } from './claude-oauth-spawn-env.js';
 import {
   CODEX_USER_DISCONNECT_REASON,
   clearInvalidatedSystemCodexAuthMarker,
@@ -74,20 +92,12 @@ import {
 import {
   CODEX_GATEWAY_ENV_KEY,
   CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY,
-} from './codex-gateway-config.js';
-import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from './claude-gateway-config.js';
-import {
-  clearClaudeAiOAuth,
-  hasClaudeAiOAuth,
-  hasClaudeAiOAuthUnbound,
-} from './claude-credentials-store.js';
-import {
-  disconnectClaudeAiOAuth,
-  getClaudeAiOAuthForSpawn,
-  getValidClaudeAiOAuth,
-  invalidateClaudeOAuthRefresh,
-  setClaudeOAuthInvalidGrantHandler,
-} from './claude-oauth-refresh.js';
+} from './codex-gateway-config.desktop.js';
+import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from './claude-gateway-config.js';
+import { hasClaudeNativeLogin } from './claude-native-auth.js';
+import { disconnectClaudeNativeLogin, readClaudeNativeLogin } from './claude-native-connection.js';
+import { claudeCliNetworkEnv } from './claude-native-cli.desktop.js';
+import { ensureLegacyClaudeConfigMigrated } from './claude-legacy-config-migration.js';
 import { isAnthropicCompatProxyHandleReady } from './anthropic-compat-proxy-host.js';
 import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
@@ -98,14 +108,12 @@ import {
   isAppSessionBoundaryPending,
   type ActiveAppSession,
 } from '../appSessionState.js';
-import {
-  assertGhostSkillProjectionBoundaryStableForOwner,
-  withSharedGlobalSkillProjectionMutation,
-} from '../authBoundaryQuarantine.js';
+import { withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import {
   bindNativeProviderAuth,
   claimDetectedNativeProviderAuth,
   isNativeProviderAuthBound,
+  captureNativeProviderAuthorizationGeneration,
   isNativeProviderAuthRevoked,
   isNativeProviderAuthSelfAuthorized,
   isNativeProviderAuthSharedSystemCredential,
@@ -128,6 +136,7 @@ const log = createLogger('auth-adapters');
  * （见 `log-upload/sourceAllowlist` 的 `DENIED_SUB_SCOPES`）。本机日志照常写全，只是不上报。
  */
 const assetPrepLog = createLogger('auth-adapters:asset-prep');
+
 /**
  * 凭证文件的落盘 / 权限 / 硬链操作失败诊断。这些消息(icacls/chmod 的 `{ file }`、`fsp.rm` 与
  * `relinkSharedCodexAuth` 的 `error.message`)会带 `auth.json` / `models_cache.json` 等**凭证文件
@@ -146,11 +155,6 @@ const credPathLog = createLogger('auth-adapters:cred-path');
  * 文件 import 了 proxy-host,反向 import 会成环);这里 re-export 保持既有消费点。
  */
 export { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from './claude-gateway-config.js';
-
-/** Codex CLI 的 HOME 目录, auth.json 放在根, sessions 子目录放会话 jsonl。 */
-export function getCodexHome(): string {
-  return path.join(app.getPath('userData'), 'codex-home');
-}
 
 /** Dev 优先同区域 Release、再回退本机 Codex；packaged 保持本机 Codex 来源。 */
 function getSystemCodexAuthPath(): string {
@@ -180,12 +184,7 @@ async function readCodexAccountId(authPath: string): Promise<string | null> {
 function codexAccountIdFromAuthJson(raw: string): string | null {
   try {
     const obj = JSON.parse(raw) as { tokens?: { account_id?: unknown; id_token?: unknown } };
-    if (typeof obj.tokens?.account_id === 'string' && obj.tokens.account_id.length > 0) {
-      return obj.tokens.account_id;
-    }
-    if (typeof obj.tokens?.id_token === 'string') {
-      return chatgptWorkspaceIdFromIdToken(obj.tokens.id_token);
-    }
+    return codexWorkspaceIdFromTokens(obj.tokens);
   } catch {
     /* 解析失败 → null */
   }
@@ -216,44 +215,11 @@ function readCodexRecoveryCredentialProof(
   }
 }
 
-interface ChatgptIdTokenClaims {
-  chatgpt_account_id?: unknown;
-  sub?: unknown;
-  'https://api.openai.com/auth'?: { chatgpt_account_id?: unknown };
-}
-
-function readChatgptIdTokenClaims(idToken: string): ChatgptIdTokenClaims | null {
-  try {
-    const part = idToken.split('.')[1];
-    if (!part) return null;
-    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
-    return JSON.parse(Buffer.from(b64, 'base64').toString('utf-8')) as ChatgptIdTokenClaims;
-  } catch {
-    return null;
-  }
-}
-
-/** Strict workspace identity; unlike header compatibility it never falls back to JWT sub. */
-function chatgptWorkspaceIdFromIdToken(idToken: string): string | null {
-  const claims = readChatgptIdTokenClaims(idToken);
-  const nested = claims?.['https://api.openai.com/auth']?.chatgpt_account_id;
-  if (typeof nested === 'string' && nested.length > 0) return nested;
-  const topLevel = claims?.chatgpt_account_id;
-  return typeof topLevel === 'string' && topLevel.length > 0 ? topLevel : null;
-}
-
 /**
  * 从 id_token JWT 提取 ChatGPT 账号 id（chatgpt-account-id 头用）。
  * 优先 `https://api.openai.com/auth`.chatgpt_account_id，回落顶层 chatgpt_account_id / sub。
  * export 供 anthropic-responses-bridge-host 复用(同一 auth.json、同一 claim 布局,单点维护)。
  */
-export function chatgptAccountIdFromIdToken(idToken: string): string | null {
-  const workspaceId = chatgptWorkspaceIdFromIdToken(idToken);
-  if (workspaceId) return workspaceId;
-  const sub = readChatgptIdTokenClaims(idToken)?.sub;
-  return typeof sub === 'string' && sub.length > 0 ? sub : null;
-}
-
 /**
  * Codex 一次性轻任务（起会话标题 oneShot）直连 ChatGPT 后端所需的凭证。
  * 读 xdt-maker 自管 codex-home 的 auth.json：`tokens.access_token` 作 Bearer、`account_id`
@@ -261,14 +227,15 @@ export function chatgptAccountIdFromIdToken(idToken: string): string | null {
  * app-server / CLI 负责（本函数只读当下值）；文件缺失 / 非 chatgpt 模式 / 解析失败 → null
  * （调用方据此跳过 codex 这条标题来源，不抛）。
  */
-function readCodexOneShotCredsFromDisk(): { accessToken: string; accountId: string } | null {
-  if (!isNativeProviderAuthBound('openai')) return null;
+function readCodexOneShotCredsFromDisk(providerId?: string): { accessToken: string; accountId: string } | null {
+  const independent = !!providerId && providerId !== 'openai';
+  if (independent ? !codexAccountState(providerId!).authenticated : !isNativeProviderAuthBound('openai')) return null;
   try {
-    const codexHome = getCodexHome();
+    const codexHome = independent ? codexAccountHome(providerId!) : getCodexHome();
     const authPath = path.join(codexHome, 'auth.json');
     // logout 的 durable marker 是提交点。Windows 文件锁可能让旧 auth.json 暂时残留，
     // oneShot 直读也必须服从同一断开语义，不能绕过 adapter 继续使用旧账号。
-    if (shouldSuppressLocalCodexAuth(codexHome, authPath)) return null;
+    if (!independent && shouldSuppressLocalCodexAuth(codexHome, authPath)) return null;
     const raw = fs.readFileSync(authPath, 'utf-8');
     const obj = JSON.parse(raw) as {
       tokens?: { access_token?: unknown; account_id?: unknown; id_token?: unknown };
@@ -308,7 +275,7 @@ export function isCodexAuthInheritedFromSystemCli(): boolean {
     const codexHome = getCodexHome();
     const localAuth = path.join(codexHome, 'auth.json');
     if (shouldSuppressLocalCodexAuth(codexHome, localAuth)) return false;
-    const systemAuth = path.join(os.homedir(), '.codex', 'auth.json');
+    const systemAuth = getCodexCliAuthPath();
     if (!existsSync(localAuth) || !existsSync(systemAuth)) return false;
     return pathsReferToSameFileSync(localAuth, systemAuth);
   } catch {
@@ -331,68 +298,6 @@ function pathsReferToSameFileSync(left: string, right: string): boolean {
     fs.statSync(left, { bigint: true }),
     fs.statSync(right, { bigint: true }),
   );
-}
-
-type CodexCredentialGeneration = {
-  dev: string;
-  ino: string;
-  size: number;
-  mtimeMs: number;
-  sha256: string;
-};
-
-const DECIMAL_FILE_ID_RE = /^(0|[1-9]\d*)$/;
-
-function currentCodexCredentialGeneration(authPath: string): CodexCredentialGeneration | null {
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(authPath, 'r');
-    const stat = fs.fstatSync(fd, { bigint: true });
-    const bytes = fs.readFileSync(fd);
-    return {
-      dev: stat.dev.toString(),
-      ino: stat.ino.toString(),
-      size: Number(stat.size),
-      mtimeMs: Number(stat.mtimeMs),
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-    };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) fs.closeSync(fd);
-  }
-}
-
-function parseCodexCredentialGeneration(
-  value: string | null | undefined,
-): CodexCredentialGeneration | null {
-  if (!value) return null;
-  try {
-    const parsed = JSON.parse(value) as Partial<Record<keyof CodexCredentialGeneration, unknown>>;
-    const parseFileId = (candidate: unknown): string | null => {
-      if (typeof candidate === 'string' && DECIMAL_FILE_ID_RE.test(candidate)) return candidate;
-      if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0) {
-        return String(candidate);
-      }
-      return null;
-    };
-    const dev = parseFileId(parsed.dev);
-    const ino = parseFileId(parsed.ino);
-    if (
-      dev === null ||
-      ino === null ||
-      typeof parsed.size !== 'number' ||
-      !Number.isFinite(parsed.size) ||
-      typeof parsed.mtimeMs !== 'number' ||
-      !Number.isFinite(parsed.mtimeMs) ||
-      typeof parsed.sha256 !== 'string' ||
-      !/^[0-9a-f]{64}$/i.test(parsed.sha256)
-    )
-      return null;
-    return { dev, ino, size: parsed.size, mtimeMs: parsed.mtimeMs, sha256: parsed.sha256 };
-  } catch {
-    return null;
-  }
 }
 
 async function pathsReferToSameFile(left: string, right: string): Promise<boolean> {
@@ -530,27 +435,47 @@ export function readClaudeApiKey(): string | null {
 }
 
 /**
- * cc 401 回调(getFreshSubscriptionToken)的总预算。必须显著小于 cc 侧
- * oauth_token_refresh control 请求的 30s 超时(反编译 eqf=30000),超时快速返回 null
- * 让 cc 落磁盘兜底,不把 turn 吊在锁等待 + 慢网络上。
+ * 会话启动判定 Claude 订阅登录态时可接受的缓存年龄。登录态可能在 Cindy 之外变化
+ * (终端里 `claude auth logout`),过期即重读 `claude auth status`(约 0.1–0.3s)。
  */
-export const CLAUDE_OAUTH_CALLBACK_TIMEOUT_MS = 12_000;
+const CLAUDE_CLI_STATUS_MAX_AGE_MS = 60_000;
+
+/**
+ * Claude 订阅(本机 Claude Code 登录)的会话鉴权态。凭证只在 CLI 里:这里只看
+ * CLI 登录态与 Cindy 使用许可,不读、不递任何 token。
+ */
+async function claudeNativeLoginState(): Promise<AuthState> {
+  const login = await readClaudeNativeLogin({ maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS });
+  return login
+    ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }
+    : { authenticated: false, errorReason: 'no_oauth' };
+}
+
+/**
+ * 未指定来源的会话能否交给本机 Claude Code 登录:订阅只服务 Anthropic 一方模型。
+ * 其它模型(用户来源的裸 id 等)CLI 直连会被 Anthropic 拒,仍经 loopback proxy 的
+ * 隐式桥按模型路由(凭证由 host 注入,子进程只带占位 key)。未传模型的旧调用方按可服务处理。
+ */
+function claudeSubscriptionServesModel(model: string | undefined): boolean {
+  return model === undefined || isAnthropicWireModel(model);
+}
 
 /** Claude AuthAdapter —— 只回鉴权 env, endpoint / behavior flag 走 runtime-configs.ts。 */
 export class DesktopClaudeAuthAdapter implements AuthAdapter {
-  private pendingSharedSkillsPrep: Promise<void> | null = null;
+  /** Built-in publication and shared home-level links (sharedGlobalSkillsPreparationCore.ts, shared with the Host). */
+  private readonly sharedGlobalSkills = createSharedGlobalSkillsPreparation({
+    preparationScope,
+    bundledSystemSkillsRoot: () => resolveBundledSystemSkillsRoot({
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+    }),
+    userDataDir: () => app.getPath('userData'),
+    appDataDir: () => app.getPath('appData'),
+  });
 
   /** invalidate() 触发时把 auth state 推给 renderer(maker-host 装配注入,对齐 codex)。 */
   private onInvalidatedBroadcast?: (reason: string) => void;
-
-  constructor() {
-    // 订阅 refresh token 被服务端作废(锁内确认的 invalid_grant)→ 清态 + 广播重登提示,
-    // 不让用户停在「显示已连接、会话连环 401」的假状态。纯内存接线,构造期零文件系统
-    // 副作用(authAdaptersImportPurity 约定)。
-    setClaudeOAuthInvalidGrantHandler(() => {
-      void this.invalidate('claude_oauth_refresh_invalid_grant');
-    });
-  }
 
   /** maker-host 注入: invalidate() 触发后给 renderer push auth state。 */
   setOnInvalidatedBroadcast(cb: (reason: string) => void): void {
@@ -558,31 +483,12 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
   }
 
   /**
-   * 订阅凭证被服务端作废时的收尾:清系统凭证(cc 对 invalid_grant 同样清盘)+ 失效
-   * 刷新器 + 广播 UI 重登。对齐 DesktopCodexAuthAdapter.invalidate 模式。
+   * 本机 Claude Code 登录已失效(如在终端里 `claude auth logout`):广播重新登录提示。
+   * 不撤销 Cindy 的使用许可 —— 用户在 CLI 里重新登录后无需再到 Cindy 里授权一次。
    */
   async invalidate(reason: string): Promise<void> {
     log.warn('claude auth invalidated', { reason });
-    invalidateClaudeOAuthRefresh();
-    try {
-      if (hasClaudeAiOAuth()) clearClaudeAiOAuth();
-      // 凭证删除是 best-effort 的(clearClaudeAiOAuth 的 unlink 失败静默吞掉)。删干净了就
-      // **不**留抑制标记 —— 服务端作废不是用户意图,本机 CLI 重新登录后仍应享有设计内的自动
-      // 继承;可一旦没删掉,slot 空 + 凭证还在,下一次可信读取就会把这份刚被作废的凭证认领
-      // 回来、拿它重启发现,再 401、再 invalidate,在「已连接 / 失效」之间打转
-      // (PR #548 review)。所以按残留与否分流。
-      const residual = hasClaudeAiOAuthUnbound();
-      unbindNativeProviderAuth('anthropic', residual ? { revoked: true } : undefined);
-      if (residual) {
-        log.warn('claude credential still present after invalidate; suppressing auto-claim', {
-          reason,
-        });
-      }
-    } catch (e) {
-      log.warn('clear claude oauth on invalidate failed', {
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
+    const presentation = retainInvalidatedProviderPresentation('anthropic');
     if (this.onInvalidatedBroadcast) {
       try {
         this.onInvalidatedBroadcast(reason);
@@ -590,35 +496,23 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
         log.warn('onInvalidatedBroadcast threw', { error: (e as Error).message });
       }
     }
+    await presentation;
   }
 
   async ensureSharedGlobalSkills(): Promise<void> {
-    if (this.pendingSharedSkillsPrep) return this.pendingSharedSkillsPrep;
-    this.pendingSharedSkillsPrep = this.runEnsureSharedGlobalSkills().finally(() => {
-      this.pendingSharedSkillsPrep = null;
-    });
-    return this.pendingSharedSkillsPrep;
-  }
-
-  private async runEnsureSharedGlobalSkills(): Promise<void> {
-    try {
-      const ownerId = getActiveAppSession().dataOwnerId;
-      const result = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
-        prepareSharedGlobalSkillLinks({
-          assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
-        }),
-      );
-      for (const warning of result.warnings) {
-        assetPrepLog.warn('shared global skill warning', { warning });
-      }
-    } catch (error) {
-      assetPrepLog.warn('prepare shared global skills failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await this.sharedGlobalSkills.ensureSharedGlobalSkills();
   }
 
   async getState(options?: AuthAdapterOptions): Promise<AuthState> {
+    if (options?.nativeSubscriptionAccount && options.providerId === 'openai' && !isAnthropicCompatProxyHandleReady())
+      return { authenticated: false, errorReason: 'proxy_not_ready' };
+    if (options?.nativeSubscriptionAccount) return options.nativeSubscriptionAccount.readState();
+    if (options?.providerId && subscriptionAccountKind(options.providerId)) {
+      if (!isAnthropicCompatProxyHandleReady()) {
+        return { authenticated: false, errorReason: 'proxy_not_ready' };
+      }
+      return subscriptionAccountState(options.providerId);
+    }
     if (!safeStorage.isEncryptionAvailable()) {
       return { authenticated: false, errorReason: 'no_encryption' };
     }
@@ -634,43 +528,31 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
       }
       return { authenticated: true, identity: 'Provider · Proxy', authSource: 'api-key' };
     }
-    // 连了 Claude.ai 订阅(系统 Claude Code 凭证库有 OAuth 登录,或经本 app 浏览器授权写入)
-    // → cc 走 oauth-spawn:子进程携带订阅 OAuth token,因此「Anthropic 订阅」成为本会话可
-    // per-session 选中的来源(选中即直连 api.anthropic.com)。默认仍走网关(网关 key 由 proxy
-    // 旁路按请求注入)。授权≠自动走订阅,要在模型列表显式选中才走。
-    // per-session / 默认路由强依赖 loopback proxy,proxy 没起来直接拒授权,fail-closed ——
-    // 不让「OAuth token + 直连」裸奔(规则 9)。
-    if (hasClaudeAiOAuth()) {
-      if (!isAnthropicCompatProxyHandleReady()) {
-        return { authenticated: false, errorReason: 'proxy_not_ready' };
-      }
-      return { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' };
-    }
+    // Claude 订阅:由 CLI 用本机 Claude Code 的登录直连 Anthropic(不经 loopback proxy)。
     if (options?.credentialMode === 'oauth-bearer') {
-      return { authenticated: false, errorReason: 'no_oauth' };
+      return claudeNativeLoginState();
     }
-    // 未连订阅 → gateway-spawn:鉴权前提 = XD 网关 key 存在(现状,字节级不变)。
-    const apiKey = readClaudeApiKey();
-    return apiKey ? { authenticated: true } : { authenticated: false, errorReason: 'no_key' };
+    // 未指定来源:有网关 key 就走网关(与未连订阅时一致);没有才交给本机 Claude Code
+    // 登录(authSource 'oauth' → maker-core 按订阅会话起 CLI,见 env-builder nativeCliAuth)。
+    // 非 Anthropic 模型不交给订阅:不带 authSource,仍经 proxy 隐式桥(getAuthEnv 给占位 key)。
+    if (readClaudeApiKey()) return { authenticated: true };
+    const native = await claudeNativeLoginState();
+    if (!native.authenticated) return { authenticated: false, errorReason: 'no_key' };
+    return claudeSubscriptionServesModel(options?.model) ? native : { authenticated: true };
   }
 
   async triggerLogin(): Promise<AuthState> {
-    // Claude 登录入口在 renderer:gateway 模式走 useApiKey hook 填 gateway key;
-    // oauth 模式走 Settings 里粘贴 `claude setup-token` 产出的 token(CLAUDE_OAUTH_TOKEN_SET IPC)。
-    // main 侧无 spawn 式登录流程,保留此位为扩展位。
-    throw new Error('use renderer (useApiKey / Claude OAuth token paste) to trigger Claude login');
+    // Claude 登录入口在 renderer:网关 key 走 useApiKey hook;Claude 订阅走设置页的
+    // CLAUDE_OAUTH_LOGIN IPC(拉起内置 CLI 的 `claude auth login`,见 claude-native-cli)。
+    throw new Error('use renderer (useApiKey / Claude Code login in Settings) to trigger Claude login');
   }
 
   async logout(): Promise<void> {
-    // 连了订阅时,logout 清系统 Claude.ai OAuth 凭证(⚠️ 会同时登出本地 claude),
-    // **不动** gateway api_key(它是 XD 托管 key,网关来源 + oneShot 都还要用)。
-    if (hasClaudeAiOAuth()) {
-      // disconnect = 先失效刷新器再清凭证(唯一正确入口,见 claude-oauth-refresh 文档)
-      // —— 否则「已断开」状态下在途刷新回写会让凭证复活。
-      disconnectClaudeAiOAuth();
-      // 用户显式登出:留撤销标记。凭证删除是 best-effort(文件删除吞错),残留凭证不该在
-      // 下一次读连接态时被自动认领回来(PR #548 review)。
-      unbindNativeProviderAuth('anthropic', { revoked: true });
+    // Only disconnect Cindy's native subscription binding; keep system and Gateway credentials.
+    // 看绑定而不是内存里的 CLI 登录态:登录态未读到时也不能误删网关 key。
+    if (readSubscriptionPoolConfig('anthropic') || isNativeProviderAuthBound('anthropic') || isNativeProviderAuthRevoked('anthropic')) {
+      await disconnectSubscriptionPool('anthropic');
+      await disconnectClaudeNativeLogin();
       return;
     }
     // 经统一 store 移除本机 XD 网关 key。store.remove 把"文件本不存在"视为成功
@@ -686,93 +568,62 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
   }
 
   async getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>> {
+    // 即将拉起 Claude CLI = 用户在用 Claude：打开 #9282 的投影门（含首次、
+    // ~/.claude 尚不存在的会话），再走共享 skills 预热。
+    markClaudeSessionObserved();
+    if (options?.nativeSubscriptionAccount) {
+      const account = options.nativeSubscriptionAccount;
+      account.assertCurrent();
+      await this.ensureSharedGlobalSkills();
+      account.assertCurrent();
+      return { ...(await claudeCliNetworkEnv()), ...(!account.defaultProfile ? { CLAUDE_CONFIG_DIR: account.configDir } : {}) };
+    }
     await this.ensureSharedGlobalSkills();
     const env: Record<string, string> = {};
-    if (options?.credentialMode === 'gateway-key') {
+    if (options?.providerId && subscriptionAccountKind(options.providerId) === 'claude') {
+      // 独立 Claude 账号已停用(getState 拒绝授权),不递任何凭证。
+    } else if (options?.credentialMode === 'gateway-key') {
       const apiKey = readClaudeApiKey();
       if (apiKey) env.ANTHROPIC_API_KEY = apiKey;
     } else if (options?.credentialMode === 'provider-oauth') {
       // 真实供应商凭证只留在 host/proxy;占位 key 仅用于通过 CC CLI 本地鉴权检查。
       env.ANTHROPIC_API_KEY = CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY;
-    } else if (hasClaudeAiOAuth()) {
-      // 连了订阅(oauth-spawn):经 CLAUDE_CODE_OAUTH_TOKEN 显式把订阅 access token 递给
-      // cc 子进程(官方桌面宿主协议)。cc 2.1.198 起 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
-      // (env-builder 无条件注入) 的语义扩大为「凭证也由 host 全权提供」—— 设了 flag 的子进程
-      // **完全不读**系统凭证库,旧的「不注入、让 cc 自读 ~/.claude」方案在新 CLI 上直接
-      // "Not logged in"(2026-07-03 线上事故:0.0.139 升 cc 2.1.186→2.1.198 后订阅会话全挂)。
-      // token 到期刷新随之转移到 host:getClaudeAiOAuthForSpawn **不阻塞 spawn**——立即
-      // 注入现值,临期只触发后台单飞刷新(新会话首响应不吃刷新 RTT,规则 10);旧 token 若
-      // 已彻底失效,turn 中的 401 由 SDK getOAuthToken 回调走 getFreshSubscriptionToken 兜底。
-      // scopes / subscriptionType / rateLimitTier 一并递入 —— cc env-token 分支默认 scopes 只有
-      // user:inference,不递会丢订阅身份细节(feature gate / beta header 判定用)。
-      // **绝不**注入 ANTHROPIC_API_KEY —— 它与 OAuth 共存会触发 cc 的 shouldDisableAuth 反而
-      // 关掉 Anthropic 鉴权(计划 R4)。provider 路由模型要用的 gateway key 不走子进程 env,
-      // 由本地 proxy 旁路注入(setClaudeProxyGatewayKeyReader)。
-      // (getState 已 gate:无凭证 / proxy 没起来时不授权,不会裸奔到这里 spawn。)
-      const oauth = getClaudeAiOAuthForSpawn();
-      if (oauth?.accessToken) {
-        Object.assign(env, claudeOAuthSpawnEnv(oauth));
-      }
     } else if (options?.credentialMode === 'oauth-bearer') {
-      // 显式订阅模式没有 OAuth 时,getState 已 fail-closed;这里保持不注入 key。
+      // Claude 订阅:不递凭证,CLI 读自己的登录;只补系统代理(CLI 不读系统代理设置)。
+      Object.assign(env, await claudeCliNetworkEnv());
     } else {
+      // 未指定来源:与 getState 同序 —— 有网关 key 走网关;否则 Anthropic 模型交给本机
+      // Claude Code 登录,其它模型经 proxy 隐式桥(只带占位 key,真实凭证由 proxy 注入)。
       const apiKey = readClaudeApiKey();
       if (apiKey) env.ANTHROPIC_API_KEY = apiKey;
+      else if (hasClaudeNativeLogin()) {
+        if (claudeSubscriptionServesModel(options?.model)) Object.assign(env, await claudeCliNetworkEnv());
+        else env.ANTHROPIC_API_KEY = CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY;
+      }
     }
-    // dev 多实例隔离:设了 XDT_USER_DATA_DIR(device-link 本地联调跑多实例)时,把
-    // Claude Code 的配置目录也切到 userData 下。否则多实例共用全局 ~/.claude
-    // (~/.claude.json / projects 下的 transcripts)会互相干扰,无法当作两台独立设备。
-    // 仅 dev(非 packaged)生效,生产忽略;auth 走 ANTHROPIC_API_KEY,重定向 config
-    // dir 不影响鉴权。process.env 路线行不通(CLAUDE_CONFIG_DIR 在 boot 期被
-    // stripSensitiveAnthropicEnv 清掉),故经 getAuthEnv 注入子进程 env(覆盖优先)。
-    if (process.env.XDT_USER_DATA_DIR && !app.isPackaged && !process.env.CLAUDE_CONFIG_DIR) {
-      env.CLAUDE_CONFIG_DIR = path.join(app.getPath('userData'), 'claude-home');
-    }
+    // 所有来源都用 CLI 默认配置目录(dev 多实例与正式版一致,不设 CLAUDE_CONFIG_DIR):
+    // 订阅会话的凭证库按配置目录区分,隔离会看不到本机已有的 Claude Code 登录。
+    // 旧版 dev 隔离在 <userData>/claude-home 的转录,拉起 CLI 前补拷到默认目录供 resume。
+    await ensureLegacyClaudeConfigMigrated();
     return env;
   }
 
   /**
    * host 侧直连 LLM 调用(oneShot 起标题 / skillReview)的凭证。
    *
-   * 仅连了订阅(oauth-spawn)时需要特殊处理:此时 getAuthEnv() 不带 ANTHROPIC_API_KEY(只注入订阅 token),
-   * oneShot 拿不到 key。固定回 gateway key + **直连 gateway endpoint**(绕开 loopback proxy 的
-   * 路由)—— 避免 oneShot 这种无 system prompt 的轻任务被路由去 api.anthropic.com 撞
-   * claude.ai OAuth 策略(无 Claude Code 身份段会被拒)。
+   * 连了 Claude 订阅时固定回 gateway key + **直连 gateway endpoint**(绕开 loopback proxy 的
+   * 路由)—— host 自己的请求绝不使用订阅(订阅只归 CLI)。
    * 未连订阅回 null → oneShot 走旧路径(getAuthEnv.ANTHROPIC_API_KEY + runtimeConfig.endpoint),零改动。
    */
   async getOneShotAuth(): Promise<{ apiKey: string; baseURL?: string } | null> {
-    if (!hasClaudeAiOAuth()) return null;
+    if (!hasClaudeNativeLogin()) return null;
     const apiKey = readClaudeApiKey();
     if (!apiKey) return null;
     return { apiKey, baseURL: claudeUpstreamEndpoint() };
   }
 
-  /**
-   * cc 子进程 turn 中途 401 时经 SDK oauth_token_refresh control 回调走到这里
-   * (见 maker-core claude-code getOAuthToken 接线)。forceRefresh 语义 = 锁内比对后
-   * 按需刷:凭证库已比失败 token 新 → 直接返回不刷(防多会话同时 401 连环旋转);
-   * 仍旧才单飞刷新;失败返回 null(绝不把已知坏 token 递回去)。
-   *
-   * 超时预算 12s —— 必须显著小于 cc 侧 control 请求的 30s(反编译 eqf=30000):
-   * 超时快速返回 null 让 cc 落磁盘兜底(host 刷新总会写回凭证库,在途刷新即使超过
-   * 预算也会完成写回,cc 第二条恢复路 tengu_oauth_401_recovered_from_disk 能捡到),
-   * 不把整个 turn 吊在一次慢网络上。
-   */
-  async getFreshSubscriptionToken(staleToken?: string): Promise<string | null> {
-    const timeout = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), CLAUDE_OAUTH_CALLBACK_TIMEOUT_MS).unref?.(),
-    );
-    // staleToken = 该会话实际撞 401 的那枚(spawn 注入 / 上次回调返回)。库值已比它新
-    // (后台预续期换代)时刷新器直接返回库值,不再消耗一次轮换 —— 防多个长会话对同
-    // 一枚旧 token 群体 401 时串行连环旋转。
-    const refresh = getValidClaudeAiOAuth({ forceRefresh: true, staleToken }).then(
-      (oauth) => oauth?.accessToken ?? null,
-    );
-    return Promise.race([refresh, timeout]);
-  }
-
-  // cancelLogin 不实现 —— Claude 走 renderer useApiKey hook 的同步弹窗式登录,
-  // 没有需要 abort 的子进程。BaseAgent.cancelLogin 调到这里时是 no-op (interface 可选)。
+  // getFreshSubscriptionToken 不实现 —— 订阅 token 由 CLI 自己刷新,Cindy 不持有。
+  // cancelLogin 不实现 —— Claude 登录由设置页经 CLAUDE_OAUTH_LOGIN IPC 拉起 CLI(可取消)。
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -790,6 +641,7 @@ type PendingCodexLogin = {
 };
 
 type CodexDisconnectIntent = {
+  ownerScopeKey: string;
   /** 显式 logout / 用户取消是单调升级意图；后到的 server invalidation 不能把它降级。 */
   explicitRequested: boolean;
   /** 当前磁盘 marker 已足以抑制残留 local auth；unlink 失败时仍可继续安全收口。 */
@@ -927,14 +779,19 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   private isolatedAuthLaunchProofTrusted: boolean | null = null;
   /** 运行期最近一次能够被文件/授权记录明确证明的来源，兜住系统 auth 原子替换后的旧硬链。 */
   private lastKnownCodexCredentialScope: AuthState['credentialScope'] = undefined;
+  /**
+   * 最近一轮 reconcile 建不出指向系统凭证的共享链接(典型:Windows 没有创建符号链接
+   * 的权限)。这时系统侧凭证明明已登录、Cindy 却连不上它 —— 凭证是「连不上」而不是
+   * 「没登录」,报错必须区别于通用 no_oauth,否则用户只会反复重登。
+   */
+  private sharedAuthLinkUnavailable = false;
 
   /**
-   * 进行中的 ensureGlobalCodexAssets 调用 —— 同一时刻并发进入直接复用同一 Promise,
-   * 避免重复 stat / copy。每次 codex session start 都会过一遍 getAuthEnv → ensure,
-   * 没有缓存时连续启动会触发并发竞态 (功能正确但浪费 io)。结束后置 null 不做长期缓存,
-   * 因为源文件 (~/.codex/AGENTS.md) 随时可能被用户改, 仍需要后续调用触发新一轮检查。
+   * Plugin capability enforcement is always rechecked after concurrent callers
+   * settle. Skill projections also refresh at each launch so a removed or
+   * disabled approved source cannot survive in a cached Codex discovery root.
    */
-  private pendingAssetsPrep: Promise<void> | null = null;
+  private readonly pendingAssetsPrep = new PreparationCache(0);
 
   /**
    * 进行中的 reconcileWithSystemCodex 调用 —— 多个调用点 (构造 / getState / getAuthEnv /
@@ -953,7 +810,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    * 2026-07-03 曾因测试把 userData mock 成 cwd,构造期预热把 codex-home 整套骨架
    * (含真实 ~/.codex/auth.json 的硬链)生成进了仓库 apps/desktop/ 下(PR #438)。
    * 原构造函数的逻辑拆成: marker 读取 → ensureInvalidationMarkerLoaded(懒加载),
-   * 目录/凭证预热 → warmUp()(由 maker-host 装配时显式调用)。
+   * 凭证协调 → warmUp();运行资源仅在登录或 getAuthEnv 时准备。
    * import 纯度由 __tests__/authAdaptersImportPurity.test.ts 回归保护。
    */
 
@@ -988,8 +845,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    */
   private shouldSnapshotReleaseCodexAuth(systemAuth: string, myAuth: string): boolean {
     if (!this.devOAuthWritesBlocked()) return false;
-    if (path.resolve(systemAuth) !== path.resolve(getReleaseCodexAuthPath())) return false;
-    return path.resolve(systemAuth) !== path.resolve(myAuth);
+    if (!codexAuthPathsShareEntry(systemAuth, getReleaseCodexAuthPath())) return false;
+    return !codexAuthPathsShareEntry(systemAuth, myAuth);
   }
 
   private warnDevOAuthWriteOverride(action: string): void {
@@ -1034,20 +891,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   /**
-   * 生产启动预热 —— 等价旧构造函数里的 fire-and-forget:提前建好 codex-home 骨架、
-   * 和本机 codex CLI (~/.codex/auth.json) 协调凭证(防止两份 refresh_token 互相
-   * rotate 导致服务端 invalidate 对方),让首次 getState / spawn 走热路径。
-   * 由 maker-host 装配 codex agent 时显式调用;失败静默,后续 getAuthEnv / getState
-   * 的按需 ensure / reconcile 会兜底。
+   * 启动只协调已有的本机登录，保留账号发现；没有凭证时 reconcile 不创建 home。
+   * Skills、规则和插件等运行资源延迟到显式登录或 getAuthEnv，避免只用 Pi 的
+   * 用户也初始化 Codex。失败由后续 getAuthEnv / getState 的按需 reconcile 兜底。
    */
-  warmUp(): void {
+  warmUp(): Promise<void> {
     this.ensureInvalidationMarkerLoaded();
-    // 串行:先建 codex-home 骨架、再 reconcile。并行时首启(目录尚不存在)的 reconcile
-    // 会在建目录前尝试硬链,白跑一次注定 ENOENT 的 IO(目录兜底见 runReconcile 内 mkdir)。
-    void this.ensureGlobalCodexAssets()
-      .catch(() => undefined)
-      .then(() => this.reconcileWithSystemCodex())
-      .catch(() => undefined);
+    return this.reconcileWithSystemCodex().catch(() => undefined);
   }
 
   /**
@@ -1108,7 +958,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     const authPath = path.join(this.codexHome, 'auth.json');
     if (
       this.devOAuthWritesBlocked() &&
-      path.resolve(getSystemCodexAuthPath()) === path.resolve(authPath)
+      codexAuthPathsShareEntry(getSystemCodexAuthPath(), authPath)
     ) {
       // Shared Dev may consume an existing Release binding, but must never
       // create or repair that binding on the Release profile.
@@ -1192,6 +1042,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
   /** reconcile 真正的执行体 —— 只经由 reconcileWithSystemCodex(AfterLogin) 调用, 不直接对外。 */
   private async runReconcileWithSystemCodex(): Promise<void> {
+    // 每轮 reconcile 重新判定:只有这一轮真的建不出链接才算「连不上」。
+    this.sharedAuthLinkUnavailable = false;
     if (!app.isPackaged && process.env.XDT_ISOLATED_AUTH === '1') {
       // XDT_ISOLATED_AUTH 可能被 shell / IDE 环境继承；单一 flag 不是删除凭证的授权。
       // 与 OAuth 写门禁复用同一完整信任谓词，确保只有 restart 脚本本轮派生的
@@ -1215,31 +1067,43 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       return;
     }
     this.ensureInvalidationMarkerLoaded();
-    if (this.suppressSystemCodexReconcile) {
-      const marker = readInvalidatedSystemCodexAuthMarker(this.codexHome);
-      // marker 丢失时保持本进程 fail-closed；磁盘写失败不能变成下一次调用立刻回灌坏 token。
-      if (!marker) return;
-      if (
-        getActiveInvalidatedSystemCodexAuthMarker(
-          this.codexHome,
-          getSystemCodexAuthPath(),
-          path.join(this.codexHome, 'auth.json'),
-        )
-      ) {
-        return;
-      }
-      this.suppressSystemCodexReconcile = false;
-      this.oauthInvalidatedReason = null;
-      this.oauthInvalidatedCredentialScope = undefined;
-      this.oauthRecoveryRequiredReason = marker.reason;
-      this.oauthRecoveryCredentialScope = marker.credentialScope ?? 'unknown';
-    }
-
+    const reconcileOwner = getActiveAppSession();
     const systemAuth = getSystemCodexAuthPath();
     const myAuth = path.join(this.codexHome, 'auth.json');
 
+    // 用户主动断开的抑制仍以当前凭证和持久标记为准。
+    const marker = this.suppressSystemCodexReconcile
+      ? readInvalidatedSystemCodexAuthMarker(this.codexHome)
+      : null;
+    const markerActive = this.suppressSystemCodexReconcile
+      ? !marker ||
+        !!getActiveInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, myAuth)
+      : false;
+
+    // No automatic recovery of *.swapbak: it cannot distinguish an interrupted
+    // writer from another live profile or a native logout. Leave any old backup intact.
     if (!existsSync(systemAuth)) return;
-    if (path.resolve(systemAuth) === path.resolve(myAuth)) {
+
+    if (markerActive) {
+      // 对账被抑制期间（durable disconnect 或服务端作废锁残留），仍拆掉本实例遗留的存量硬链：
+      // 断开用户后续直接在原生 Codex CLI/App 登录，不会再走 Cindy 内登录；留着 nlink>1
+      // 会让 Codex 0.165+/0.171+ 拒绝原子保存新凭证。unproven 与只读 Dev 一律不碰。
+      if (!this.devOAuthWritesBlocked() && marker && !marker.unprovenCredentialAttribution) {
+        removeLegacyCodexAuthAlias(systemAuth, myAuth);
+      }
+      return;
+    }
+    if (this.suppressSystemCodexReconcile) {
+      // marker 丢失时保持本进程 fail-closed; 磁盘写失败不能变成下一次调用立刻回灌坏 token。
+      // 走到这里说明 marker 已经失效(本机 Codex 换了凭证): 解除抑制, 继续正常对账。
+      this.suppressSystemCodexReconcile = false;
+      this.oauthInvalidatedReason = null;
+      this.oauthInvalidatedCredentialScope = undefined;
+      this.oauthRecoveryRequiredReason = marker?.reason ?? null;
+      this.oauthRecoveryCredentialScope = marker?.credentialScope ?? 'unknown';
+    }
+
+    if (codexAuthPathsShareEntry(systemAuth, myAuth)) {
       this.lastKnownCodexCredentialScope = 'system-shared';
       return;
     }
@@ -1248,11 +1112,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (topology.healthy && topology.linkType === 'hardlink') {
       markNativeProviderAuthSharedSystemCredential('openai');
     }
-    if (topology.healthy && (process.platform === 'win32' || topology.linkType === 'symlink')) {
+    // 健康的 Windows hardlink 不能再短路:Codex 0.165+ 拒绝 nlink>1。落到下面的
+    // relink,换成文件 symlink;建不了则移除本实例的旧别名,系统凭证保留,改走独立登录。
+    if (topology.healthy && topology.linkType === 'symlink') {
       if (this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)) {
-        const snapshot = await copyCodexAuthSnapshot(systemAuth, myAuth);
+        const snapshot = await copyCodexAuthSnapshotWithRetry(systemAuth, myAuth);
         if (snapshot.kind === 'copied') {
           markNativeProviderAuthSharedSystemCredential('openai');
+          this.lastKnownCodexCredentialScope = 'system-shared';
           log.info('codex auth.json detached into a read-only Release snapshot');
         } else {
           credPathLog.warn('failed to detach Release auth snapshot; shared link left intact', {
@@ -1260,6 +1127,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           });
           throw snapshot.error ?? new Error('Failed to detach Release auth snapshot');
         }
+        // 只读 Dev 消费的是 Release 的快照副本:Release 文件本身的残留硬链不该由这个
+        // 只读进程去清 —— 清 = 换掉 Release 的 inode(写操作),违背「Release 凭证的
+        // 字节与 inode 都不变」的边界(#9316 review)。本地 Codex 写的是快照副本,
+        // Release 那份的 nlink 与这个进程无关。
+        return;
       }
       this.lastKnownCodexCredentialScope = 'system-shared';
       return;
@@ -1285,7 +1157,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
 
     const sysAccount = await readCodexAccountId(systemAuth);
-    if (!sysAccount) return; // 本机 auth.json 解析不出 account, 保守不动
+    // A proven hardlink can be migrated even when the expired/broken credential
+    // has no readable account: both paths already reference the same file.
+    if (!sysAccount && topology.linkType !== 'hardlink') return;
 
     const myAccount = hasLocalEntry ? await readCodexAccountId(myAuth) : null;
     if (legacyExplicitOwner && myAccount && myAccount !== sysAccount) {
@@ -1297,6 +1171,18 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         provenanceMigrated: migrated,
         ownerMatchesActive: legacyExplicitOwner === getActiveAppSession().dataOwnerId,
       });
+      return;
+    }
+
+    // Windows without symlink privilege uses an independent native login. Keep
+    // existing standalone credentials, regardless of timestamps or account equality.
+    if (
+      process.platform === 'win32' && topology.linkType === 'file' &&
+      !this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)
+    ) {
+      if (legacyExplicitOwner) {
+        migrateLegacyExplicitNativeProviderAuthToInstanceIsolated('openai', legacyExplicitOwner);
+      }
       return;
     }
 
@@ -1312,21 +1198,42 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     // new local credential since that snapshot; never replace it using the stale orphan decision.
     if (this.pendingLogin || this.loginCancellationOpen) return;
 
-    // 无显式隔离 provenance 时使用本机凭证：POSIX symlink / Windows hardlink。
+    // 无显式隔离 provenance 时使用本机凭证：文件 symlink。Windows 建不了 symlink
+    // 时不退回 hardlink 或复制 token,改走独立登录。
     // 安全替换 (唯一 sidecar + 失败重建) 见 codex-auth-link.ts —— 避免并发撞临时文件、
     // 以及"myAuth 删了又建不回去导致用户被迫重登"的空窗。
     // 建共享链接前幂等确保 codexHome 目录存在: 首启时 assets 预热可能尚未建好目录, ENOENT
     // 会让 relink 走 link-unsupported 回退, splash 后首次 auth 查询短暂误报未登录。
     await fsp.mkdir(this.codexHome, { recursive: true }).catch(() => undefined);
     if (this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)) {
-      const snapshot = await copyCodexAuthSnapshot(systemAuth, myAuth);
-      if (hasLocalEntry && !topology.healthy) {
+      const authorization = captureNativeProviderAuthorizationGeneration('openai');
+      const revoked = isNativeProviderAuthRevoked('openai');
+      const assertCurrent = () => {
+        const owner = getActiveAppSession();
+        if (isAppSessionBoundaryPending() || owner.dataOwnerId !== reconcileOwner.dataOwnerId
+          || owner.generation !== reconcileOwner.generation
+          || this.pendingLogin || this.loginCancellationOpen
+          || authorization !== captureNativeProviderAuthorizationGeneration('openai')
+          || revoked !== isNativeProviderAuthRevoked('openai')
+          || getSystemCodexAuthPath() !== systemAuth
+          || !this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)
+          || getActiveInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, myAuth)) {
+          throw new Error('Release auth snapshot authorization changed');
+        }
+      };
+      const snapshot = await copyCodexAuthSnapshotWithRetry(
+        systemAuth, myAuth, process.platform, undefined, assertCurrent,
+      );
+      // The primitive's resolved Promise yields before this continuation.
+      // Never grant scope to an owner/login that changed in that gap.
+      if (snapshot.kind === 'copied') assertCurrent();
+      if (hasLocalEntry && !topology.healthy && !snapshot.unchanged) {
         this.lastOrphanRepair = snapshot.kind === 'copied' ? 'relinked' : 'failed';
       }
       if (snapshot.kind === 'copied') {
         markNativeProviderAuthSharedSystemCredential('openai');
         this.lastKnownCodexCredentialScope = 'system-shared';
-        log.info('codex auth.json copied from Release login for read-only Dev use');
+        if (!snapshot.unchanged) log.info('codex auth.json copied from Release login for read-only Dev use');
       } else {
         credPathLog.warn('Release auth snapshot failed, auth.json left intact', {
           error: snapshot.error?.message,
@@ -1340,15 +1247,20 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       this.lastOrphanRepair = kind === 'linked' ? 'relinked' : 'failed';
     }
     switch (kind) {
+      case 'same-entry':
+        this.lastKnownCodexCredentialScope = 'system-shared';
+        break;
       case 'linked':
         this.lastKnownCodexCredentialScope = 'system-shared';
         log.info('codex auth.json linked with shared OpenAI login', { linkType });
         break;
       case 'link-unsupported':
-        // 共享链接不支持时 myAuth 一字未动。
-        credPathLog.warn('shared OpenAI auth link failed, auth.json left intact', {
+        credPathLog.warn('shared OpenAI auth link unavailable; use independent login', {
           error: error?.message,
         });
+        // 连不上系统凭证这件事要一路带到 getState 的 errorReason,否则用户只看到
+        // 通用 no_oauth,被引去反复重登 —— 而卡点其实是链接权限。
+        this.sharedAuthLinkUnavailable = true;
         break;
       case 'swap-failed-intact':
         // 替换失败但 myAuth 完好 (多半并发的另一次已放好) —— 无需补救。
@@ -1370,28 +1282,26 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   async ensureGlobalCodexAssets(): Promise<void> {
-    if (this.pendingAssetsPrep) return this.pendingAssetsPrep;
-    this.pendingAssetsPrep = this.runEnsureGlobalCodexAssets().finally(() => {
-      this.pendingAssetsPrep = null;
+    const scope = preparationScope();
+    await this.pendingAssetsPrep.ensure(scope.key, async () => {
+      await this.runEnsureGlobalCodexSkills(scope.ownerId);
+      await this.runEnsureGlobalCodexPlugins();
+      return true;
     });
-    return this.pendingAssetsPrep;
   }
 
-  private async runEnsureGlobalCodexAssets(): Promise<void> {
-    // Load-bearing order: Codex skill linking scans ~/.agents/skills, so shared
-    // links must populate that directory before prepareCodexGlobalSkillsLinks runs.
-    const ownerId = getActiveAppSession().dataOwnerId;
-    const sharedOutcome = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
-      prepareSharedGlobalSkillLinks({
-        assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
-      }),
-    ).then(
-      (r) => ({ ok: true as const, label: 'shared-skills' as const, warnings: r.warnings }),
-      (err: Error) => ({ ok: false as const, label: 'shared-skills' as const, err }),
-    );
+  private async runEnsureGlobalCodexSkills(ownerId: string | null): Promise<boolean> {
+    // Load-bearing order: prepare the private built-in roots and the ~/.agents/skills
+    // projection before Codex snapshots discovery. That shared pass (same call, same
+    // owner guard) runs inside ensureSharedGlobalSkills and reports its own warnings, so
+    // Codex does not repeat it; per-launch freshness of the approved catalog comes from
+    // prepareCodexGlobalSkillsLinks below.
+    await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
 
-    const [skillsOutcome, rulesOutcome, pluginsOutcome] = await Promise.all([
-      prepareCodexGlobalSkillsLinks(this.codexHome).then(
+    const [skillsOutcome, rulesOutcome] = await Promise.all([
+      withSharedGlobalSkillProjectionMutation(ownerId, async () =>
+        prepareCodexGlobalSkillsLinks(this.codexHome, { managedRoots: await cindyManagedSkillRoots(), managedSkills: await listCindyManagedSkills() }),
+      ).then(
         (r) => ({ ok: true as const, label: 'skills' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'skills' as const, err }),
       ),
@@ -1399,20 +1309,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         (r) => ({ ok: true as const, label: 'rules' as const, warnings: r.warnings }),
         (err: Error) => ({ ok: false as const, label: 'rules' as const, err }),
       ),
-      prepareCodexGlobalPluginsBridge(this.codexHome, {
-        capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
-      }).then(
-        (r) => ({
-          ok: true as const,
-          label: 'plugins' as const,
-          warnings: r.warnings,
-          routingFailures: r.routingFailures,
-        }),
-        (err: Error) => ({ ok: false as const, label: 'plugins' as const, err }),
-      ),
     ]);
 
-    for (const outcome of [sharedOutcome, skillsOutcome, rulesOutcome, pluginsOutcome]) {
+    const outcomes = [skillsOutcome, rulesOutcome];
+    // A failed verified catalog must not fall back to yesterday's projections.
+    if (!skillsOutcome.ok) throw skillsOutcome.err;
+    for (const outcome of outcomes) {
       if (!outcome.ok) {
         assetPrepLog.warn('prepare Codex global asset failed', {
           asset: outcome.label,
@@ -1422,6 +1324,21 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       }
       for (const warning of outcome.warnings) {
         assetPrepLog.warn('Codex global asset warning', { asset: outcome.label, warning });
+      }
+    }
+    return outcomes.every((outcome) => outcome.ok && outcome.warnings.length === 0);
+  }
+
+  private async runEnsureGlobalCodexPlugins(): Promise<void> {
+    const pluginsOutcome = await prepareCodexGlobalPluginsBridge(this.codexHome, {
+      capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+    }).then(
+      (r) => ({ ok: true as const, warnings: r.warnings, routingFailures: r.routingFailures }),
+      (err: Error) => ({ ok: false as const, err }),
+    );
+    if (pluginsOutcome.ok) {
+      for (const warning of pluginsOutcome.warnings) {
+        assetPrepLog.warn('Codex global asset warning', { asset: 'plugins', warning });
       }
     }
     if (!pluginsOutcome.ok) {
@@ -1473,6 +1390,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   async getState(options?: AuthAdapterOptions): Promise<AuthState> {
+    if (options?.nativeSubscriptionAccount) return options.nativeSubscriptionAccount.readState();
+    if (isCodexAccountProvider(options?.providerId)) return codexAccountState(options!.providerId!);
     const state = await this.readState({ credentialMode: options?.credentialMode });
     const stateWithWritePolicy = this.devOAuthWritesBlocked()
       ? { ...state, oauthWritesBlocked: true }
@@ -1493,6 +1412,19 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         orphanRepair: this.lastOrphanRepair,
       },
     };
+  }
+
+  /**
+   * 共享凭证连不上时的稳定 reason;系统侧没有凭证时不算(那是「没登录」)。
+   *
+   * 只在「这轮 reconcile 建不出链接」且「系统侧凭证确实在」时给 reason ——
+   * 这两者同时成立才是「连不上已登录的账号」,缺一个都该按未登录处理。
+   */
+  private codexSharedAuthLinkUnavailableReason(): string | undefined {
+    return codexSharedAuthLinkUnavailableReason({
+      linkUnavailable: this.sharedAuthLinkUnavailable,
+      systemAuthPresent: existsSync(getSystemCodexAuthPath()),
+    });
   }
 
   private async readState(options?: {
@@ -1540,7 +1472,18 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         if (accessToken) return this.withCodexRecoveryRequirement(localState);
       }
       if (this.oauthRecoveryRequiredReason) return this.codexRecoveryRequiredErrorState();
-      return { authenticated: false, errorReason: localState.errorReason ?? 'no_oauth' };
+      if (this.suppressSystemCodexReconcile && !localState.authenticated && !localState.errorReason) {
+        const marker = getActiveInvalidatedSystemCodexAuthMarker(
+          this.codexHome, getSystemCodexAuthPath(), path.join(this.codexHome, 'auth.json'),
+        );
+        if (marker?.reason === CODEX_USER_DISCONNECT_REASON) {
+          return { authenticated: false, errorReason: CODEX_USER_DISCONNECT_REASON };
+        }
+      }
+      return {
+        authenticated: false,
+        errorReason: localState.errorReason ?? this.codexSharedAuthLinkUnavailableReason() ?? 'no_oauth',
+      };
     }
     const rawLocalState = await this.readLocalCodexAuthState();
     const localState =
@@ -1580,7 +1523,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (readClaudeApiKey()) {
       return { authenticated: true, identity: 'API Key · Cindy AI', authSource: 'api-key' };
     }
-    return localState;
+    // 没有 OAuth 也没有网关 key:连不上已登录的系统账号时给出可执行的原因,
+    // 别让「没登录」这种通用说法把用户引去反复重登。
+    const sharedLinkReason = this.codexSharedAuthLinkUnavailableReason();
+    return sharedLinkReason ? { ...localState, errorReason: sharedLinkReason } : localState;
   }
 
   private async clearStaleInvalidationIfSystemCodexChanged(): Promise<void> {
@@ -1589,14 +1535,18 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     const marker = persistedMarker ?? this.memoryOnlyInvalidatedSystemCredential;
     if (!marker) return;
     const systemAuthPath = getSystemCodexAuthPath();
+    const localAuthPath = path.join(this.codexHome, 'auth.json');
     if (persistedMarker) {
       if (
         getActiveInvalidatedSystemCodexAuthMarker(
           this.codexHome,
           systemAuthPath,
-          path.join(this.codexHome, 'auth.json'),
+          localAuthPath,
         )
       ) {
+        if (!this.devOAuthWritesBlocked() && !persistedMarker.unprovenCredentialAttribution) {
+          removeLegacyCodexAuthAlias(systemAuthPath, localAuthPath);
+        }
         return;
       }
     } else {
@@ -1708,6 +1658,22 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return fingerprint ? JSON.stringify(fingerprint) : null;
   }
 
+  /** Bind a host-owned request to the same credential and durable authorization as native Codex. */
+  captureOAuthDispatchProof(accessToken: string, accountId: string | null, providerId = 'openai'): (() => boolean) | null {
+    const independent = providerId !== 'openai';
+    const authenticated = () => independent
+      ? codexAccountState(providerId).authenticated : this.hasCodexOAuthLoginReadOnly();
+    // Resolve the account home only after the login check, so an unauthenticated
+    // provider yields null instead of reaching the home lookup.
+    if (!authenticated()) return null;
+    const home = independent ? codexAccountHome(providerId) : this.codexHome;
+    return captureCodexOAuthDispatchProof({ home, accessToken, accountId, authenticated,
+      authorization: () => independent
+        ? JSON.stringify(currentCodexCredentialGeneration(path.join(home, 'account.json')))
+        : captureNativeProviderAuthorizationGeneration('openai'),
+    });
+  }
+
   /** Bracket one account-level RPC with compare-and-commit recovery confirmation. */
   async verifyRecoveryWithAccountRpc<T>(read: () => Promise<T>): Promise<T> {
     const proof = this.captureRecoveryVerificationProof();
@@ -1733,43 +1699,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   private async readLocalCodexAuthState(): Promise<AuthState> {
-    if (this.devReadOnlyDetached) return { authenticated: false };
-    const authPath = path.join(this.codexHome, 'auth.json');
-    if (!existsSync(authPath)) return { authenticated: false };
-    // logout 的 marker 先于 unlink 落盘；崩溃 / 文件锁导致旧 auth 残留时也不能复活账号。
-    // 新一次显式 OAuth 会写入不同 fingerprint，因此不会被这条规则误伤。
-    if (shouldSuppressLocalCodexAuth(this.codexHome, authPath)) {
-      return { authenticated: false };
-    }
-    try {
-      const raw = await fsp.readFile(authPath, 'utf-8');
-      const obj = JSON.parse(raw) as {
-        account?: { email?: unknown };
-        expires_at?: unknown;
-        tokens?: { access_token?: unknown };
-      };
-      const identity = typeof obj.account?.email === 'string' ? obj.account.email : undefined;
-      const expiresAt = typeof obj.expires_at === 'number' ? obj.expires_at : undefined;
-      // authSource='oauth' 必须与 spawn fallback 的判定同源(hasCodexOAuthLogin =
-      // auth.json 含 access_token,见下方 getAccessToken 的字段路径)。`codex login
-      // --api-key` 产生的 auth.json 没有 tokens —— 若仅凭"能解析"就标 oauth,
-      // maker-core 会把隐式会话归一成 oauth-bearer,而 spawn fallback 实际走
-      // gateway key,共享 host 被登记错形态 → 后续显式 oauth 会话静默复用网关
-      // key 进程(review P1)。tokens 缺失时不标 authSource,归一化解析不出
-      // 即回退保守的"重建"语义,登录门禁(authenticated)不受影响。
-      const hasOAuthToken =
-        typeof obj.tokens?.access_token === 'string' && obj.tokens.access_token.length > 0;
-      return hasOAuthToken
-        ? { authenticated: true, identity, expiresAt, authSource: 'oauth' }
-        : { authenticated: true, identity, expiresAt };
-    } catch {
-      // JSON.parse 失败 / IO 错 → 降级为未登录 + errorReason, 不抛
-      return { authenticated: false, errorReason: 'auth_parse_failed' };
-    }
+    return readCodexLocalAuthState(this.codexHome, this.devReadOnlyDetached);
   }
 
   triggerLogin(opts?: AuthLoginOptions): Promise<AuthState> {
-    if (this.devOAuthWritesBlocked()) {
+    if (opts?.mode !== 'local' && this.devOAuthWritesBlocked()) {
       return Promise.resolve({
         authenticated: false,
         errorReason: 'dev_oauth_write_blocked',
@@ -1857,6 +1791,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     opts?: AuthLoginOptions,
     isCancelled: () => boolean = () => false,
   ): Promise<AuthState> {
+    const loginOwner = getActiveAppSession();
     this.ensureInvalidationMarkerLoaded();
     this.loginAborted = false;
     this.loginCancellationOpen = true;
@@ -1878,6 +1813,110 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       if (!this.isolatedAuthSanitized) {
         return { authenticated: false, errorReason: 'isolated_auth_cleanup_failed' };
       }
+    }
+    localLogin: if (opts?.mode === 'local') {
+      const owner = getActiveAppSession();
+      const systemAuth = getSystemCodexAuthPath();
+      const localAuth = path.join(this.codexHome, 'auth.json');
+      const ownerCurrent = () => {
+        const current = getActiveAppSession();
+        return !isAppSessionBoundaryPending() &&
+          !!owner.dataOwnerId && current.generation === loginOwner.generation &&
+          current.dataOwnerId === loginOwner.dataOwnerId;
+      };
+      const stillCurrent = () => ownerCurrent() && !this.loginAborted && !isCancelled();
+      try {
+        if (!stillCurrent()) {
+          return { authenticated: false, errorReason: 'login_cancelled' };
+        }
+        const invalidated = getActiveInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, localAuth);
+        if (invalidated && invalidated.reason !== CODEX_USER_DISCONNECT_REASON) {
+          return { authenticated: false, errorReason: invalidated.reason };
+        }
+        const raw = fs.readFileSync(systemAuth, 'utf8');
+        const identity = parseCodexAccountIdentity(raw);
+        const tokens = JSON.parse(raw).tokens;
+        if (typeof tokens?.access_token !== 'string' || !tokens.access_token) return { authenticated: false, errorReason: 'no_oauth' };
+        const topology = await inspectCodexAuthLink(systemAuth, localAuth);
+        if (
+          !codexAuthPathsShareEntry(localAuth, systemAuth) &&
+          !(topology.linkType === 'symlink' && await codexAuthPathsShareIdentity(localAuth, systemAuth))
+        ) {
+          fs.mkdirSync(this.codexHome, { recursive: true, mode: 0o700 });
+          // Retain the existing read-only Dev exception; writable runtimes must share
+          // the native credential rather than rotate an independent refresh-token copy.
+          if (this.shouldSnapshotReleaseCodexAuth(systemAuth, localAuth)) {
+            const result = await copyCodexAuthSnapshotWithRetry(systemAuth, localAuth);
+            if (result.kind !== 'copied') throw new Error('Local auth snapshot failed');
+          } else {
+            const relink = await relinkSharedCodexAuth(systemAuth, localAuth);
+            // relink 可能以 recovered / swap-failed-intact 收口:此时本地凭证其实
+            // 已经共享了系统凭证(重建成功,或并发的另一次已抢先放好)。看最终的
+            // 文件身份,别把健康的结果当成失败(#9316 review)。
+            const finalTopology = await inspectCodexAuthLink(systemAuth, localAuth);
+            const sharesSystemCredential = codexAuthPathsShareEntry(localAuth, systemAuth) ||
+              (finalTopology.linkType === 'symlink' &&
+                await codexAuthPathsShareIdentity(localAuth, systemAuth));
+            const acceptance = codexAuthLinkAcceptanceFor(relink.kind, sharesSystemCredential, process.platform);
+            if (acceptance === 'accept-shared' && relink.kind !== 'linked') {
+              credPathLog.warn('codex auth.json link recovered with the shared system credential', {
+                relink: relink.kind,
+                error: relink.error?.message,
+              });
+            }
+            if (acceptance === 'reject') {
+              throw new Error('Local auth link failed');
+            }
+            if (acceptance === 'independent-login') {
+              if (!stillCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
+              // Continue through the existing browser OAuth flow in this Cindy home.
+              // It persists instance-isolated provenance after a successful login.
+              break localLogin;
+            }
+          }
+        }
+        if (!stillCurrent()) {
+          return { authenticated: false, errorReason: 'login_cancelled' };
+        }
+        bindNativeProviderAuth('openai', { sharedSystem: true });
+        await attachDefaultSubscriptionPool('openai');
+        if (!clearInvalidatedSystemCodexAuthMarker(this.codexHome)) {
+          unbindNativeProviderAuth('openai', { revoked: true });
+          return { authenticated: false, errorReason: 'auth_boundary_clear_failed' };
+        }
+        this.devReadOnlyDetached = false;
+        this.suppressSystemCodexReconcile = false;
+        this.oauthInvalidatedReason = null;
+        this.oauthInvalidatedCredentialScope = undefined;
+        this.oauthRecoveryRequiredReason = null;
+        this.oauthRecoveryCredentialScope = undefined;
+        this.memoryOnlyInvalidatedSystemCredential = null;
+        this.lastKnownCodexCredentialScope = 'system-shared';
+        this.loginCancellationOpen = false;
+        await retainProviderPresentationAfterAuthChange('openai');
+        if (!ownerCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
+        if (!stillCurrent()) return this.disconnectCodexOAuth().then(() => ({
+          authenticated: false, errorReason: 'login_cancelled',
+        }));
+        await this.notifyCodexLoginSuccess();
+        if (!ownerCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
+        // Match browser finalization: a late Cancel must revoke Cindy's committed binding.
+        // Return the promise so failed cleanup is not swallowed by the local setup catch.
+        if (!stillCurrent()) return this.disconnectCodexOAuth().then(() => ({
+          authenticated: false, errorReason: 'login_cancelled',
+        }));
+        return { authenticated: true, authSource: 'oauth', identity: identity?.label, credentialScope: 'system-shared' };
+      } catch {
+        if (!stillCurrent()) return { authenticated: false, errorReason: 'login_cancelled' };
+        this.suppressSystemCodexReconcile = true;
+        writeInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, CODEX_USER_DISCONNECT_REASON, localAuth);
+        return { authenticated: false, errorReason: 'local_auth_unavailable' };
+      }
+    }
+    // Local reuse can fall through to independent OAuth. Apply the same write
+    // policy as an explicit browser/device login before preparing that flow.
+    if (this.devOAuthWritesBlocked()) {
+      return { authenticated: false, errorReason: 'dev_oauth_write_blocked', oauthWritesBlocked: true };
     }
     await this.ensureGlobalCodexAssets();
 
@@ -1910,9 +1949,25 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       return { authenticated: false, errorReason: 'codex_binary_missing' };
     }
 
+    if (opts?.mode === 'local') {
+      // This is the independent-login fallback, not successful shared reuse.
+      // Check after all asynchronous setup/cleanup: failed unlink or a new alias
+      // during setup must never hand the native credential's inode to OAuth.
+      try {
+        const local = fs.lstatSync(path.join(this.codexHome, 'auth.json'), { bigint: true });
+        if (!local.isFile() || local.nlink !== 1n) {
+          return { authenticated: false, errorReason: 'local_auth_unavailable' };
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return { authenticated: false, errorReason: 'local_auth_unavailable' };
+        }
+      }
+    }
+
     // spawn codex login。POSIX 建独立进程组，取消/超时时连同回调 server 一起收割。
     return new Promise<AuthState>((resolve) => {
-      const mode: AgentLoginMode = opts?.mode ?? 'browser';
+      const mode = opts?.mode === 'device-code' ? 'device-code' : 'browser';
       const proc = spawn(binaryPath, codexLoginArgs(mode), {
         shell: false,
         env: { ...process.env, CODEX_HOME: this.codexHome },
@@ -2111,7 +2166,17 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (cancelledAfterStateRead) return cancelledAfterStateRead;
     if (!state.authenticated) return state;
 
-    // 真正拿到 OAuth 后才重启本地 codex host；失败只记日志，不翻转登录结果。
+    await this.notifyCodexLoginSuccess();
+    const cancelledAfterHostRestart = cancelFinalization();
+    if (cancelledAfterHostRestart) return cancelledAfterHostRestart;
+    await retainProviderPresentationAfterAuthChange('openai');
+    const cancelledAfterPresentation = cancelFinalization();
+    if (cancelledAfterPresentation) return cancelledAfterPresentation;
+    return state;
+  }
+
+  /** All explicit OAuth entry points retire the old host after committing credentials. */
+  private async notifyCodexLoginSuccess(): Promise<void> {
     if (this.onLoginSuccess) {
       try {
         await this.onLoginSuccess();
@@ -2119,9 +2184,6 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         log.warn('onLoginSuccess threw', { error: (e as Error).message });
       }
     }
-    const cancelledAfterHostRestart = cancelFinalization();
-    if (cancelledAfterHostRestart) return cancelledAfterHostRestart;
-    return state;
   }
 
   /** Codex OAuth 子进程 abort —— 用户在浏览器授权流半路反悔时调。 */
@@ -2139,11 +2201,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     invalidationMarkerCommitted?: boolean;
   }): Promise<void> {
     const explicitRequested = !opts?.preserveInvalidatedReason;
-    if (explicitRequested && this.devOAuthWritesBlocked()) {
-      log.info('dev read-only Codex disconnect blocked; shared login remains connected');
-      return Promise.resolve();
-    }
     if (this.logoutOperation) {
+      if (this.logoutIntent && !this.isCodexDisconnectCurrent(this.logoutIntent)) {
+        const requestedOwner = activeOwnerScopeKey();
+        // 新 owner 的显式断开不能合并进旧 owner 的操作，也不能假报成功。
+        return this.logoutOperation.catch(() => undefined).then(() => {
+          if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === requestedOwner) return this.logout(opts);
+        });
+      }
       // 登录可能在第一次 logout 之后排队、等待同一个 barrier。后来的 logout 仍代表更新的
       // 用户意图，必须把这份 queued login 标成 cancelled，不能只复用旧 Promise 后让它启动。
       this.cancelLogin();
@@ -2165,6 +2230,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         }
         if (!this.logoutIntent.acceptingIntent && this.logoutIntent.explicitRequested) {
           if (this.logoutIntent.devReadOnly) {
+            this.commitExplicitCodexDisconnectBoundary(this.logoutIntent);
+            unbindNativeProviderAuth('openai', { revoked: true });
             this.oauthInvalidatedReason = null;
             this.oauthInvalidatedCredentialScope = undefined;
             this.oauthRecoveryRequiredReason = null;
@@ -2189,21 +2256,28 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       return this.logoutOperation;
     }
     const intent: CodexDisconnectIntent = {
+      ownerScopeKey: activeOwnerScopeKey(),
       explicitRequested,
       invalidationMarkerCommitted: opts?.invalidationMarkerCommitted === true,
       explicitBoundaryCommitted: false,
       acceptingIntent: true,
-      devReadOnly: this.devOAuthWritesBlocked(),
+      devReadOnly: !explicitRequested && this.devOAuthWritesBlocked(),
     };
     this.logoutIntent = intent;
     if (!intent.devReadOnly) this.warnDevOAuthWriteOverride('logout');
     const operation = intent.devReadOnly
       ? this.runDevReadOnlyLogout(intent)
       : this.runLogout(intent);
-    const run = operation.finally(() => {
-      if (this.logoutOperation === run) {
-        this.logoutOperation = null;
-        this.logoutIntent = null;
+    const run = operation.finally(async () => {
+      try {
+        // An explicit logout can arrive while invalidation cleanup is already waiting.
+        if (intent.explicitRequested && this.isCodexDisconnectCurrent(intent))
+          await disconnectSubscriptionPool('openai');
+      } finally {
+        if (this.logoutOperation === run) {
+          this.logoutOperation = null;
+          this.logoutIntent = null;
+        }
       }
     });
     this.logoutOperation = run;
@@ -2211,25 +2285,34 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   private async runLogout(intent: CodexDisconnectIntent): Promise<void> {
+    if (!this.isCodexDisconnectCurrent(intent)) return;
+    // Capture before any await: a later login waits on this logout and must not be awaited here.
+    const pendingLogin = this.pendingLogin?.promise;
+    if (pendingLogin) this.cancelLogin();
+    if (intent.explicitRequested) await disconnectSubscriptionPool('openai');
     this.ensureInvalidationMarkerLoaded();
     // 登出与在途登录串行：先取消并等它完全收口，防迟到的 auth.json 在登出后复活账号。
-    const pendingLogin = this.pendingLogin?.promise;
     if (pendingLogin) {
-      this.cancelLogin();
       await pendingLogin.catch(() => undefined);
     }
+    if (!this.isCodexDisconnectCurrent(intent)) return;
     await this.disconnectCodexOAuth(intent);
   }
 
   private async runDevReadOnlyLogout(intent: CodexDisconnectIntent): Promise<void> {
+    if (!this.isCodexDisconnectCurrent(intent)) return;
     const pendingLogin = this.pendingLogin?.promise;
+    if (pendingLogin) this.cancelLogin();
+    if (intent.explicitRequested) await disconnectSubscriptionPool('openai');
     if (pendingLogin) {
-      this.cancelLogin();
       await pendingLogin.catch(() => undefined);
     }
+    if (!this.isCodexDisconnectCurrent(intent)) return;
     this.devReadOnlyDetached = true;
     this.suppressSystemCodexReconcile = true;
     if (intent.explicitRequested) {
+      this.commitExplicitCodexDisconnectBoundary(intent);
+      unbindNativeProviderAuth('openai', { revoked: true });
       this.oauthInvalidatedReason = null;
       this.oauthInvalidatedCredentialScope = undefined;
       this.oauthRecoveryRequiredReason = null;
@@ -2245,8 +2328,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         });
       }
     }
+    if (!this.isCodexDisconnectCurrent(intent)) return;
     intent.acceptingIntent = false;
     if (intent.explicitRequested) {
+      this.commitExplicitCodexDisconnectBoundary(intent);
+      unbindNativeProviderAuth('openai', { revoked: true });
       this.oauthInvalidatedReason = null;
       this.oauthInvalidatedCredentialScope = undefined;
       this.oauthRecoveryRequiredReason = null;
@@ -2256,7 +2342,12 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     log.info('dev read-only Codex auth detached in memory; durable credentials unchanged');
   }
 
+  private isCodexDisconnectCurrent(intent: CodexDisconnectIntent): boolean {
+    return !isAppSessionBoundaryPending() && intent.ownerScopeKey === activeOwnerScopeKey();
+  }
+
   private commitExplicitCodexDisconnectBoundary(intent: CodexDisconnectIntent): boolean {
+    if (!this.isCodexDisconnectCurrent(intent)) return false;
     if (!intent.explicitRequested || intent.explicitBoundaryCommitted) return false;
     const persisted = writeInvalidatedSystemCodexAuthMarker(
       this.codexHome,
@@ -2284,16 +2375,26 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    */
   private async disconnectCodexOAuth(intent?: CodexDisconnectIntent): Promise<void> {
     const activeIntent: CodexDisconnectIntent = intent ?? {
+      ownerScopeKey: activeOwnerScopeKey(),
       explicitRequested: true,
       invalidationMarkerCommitted: false,
       explicitBoundaryCommitted: false,
       acceptingIntent: true,
       devReadOnly: false,
     };
+    if (!this.isCodexDisconnectCurrent(activeIntent)) return;
     this.commitExplicitCodexDisconnectBoundary(activeIntent);
     const authPath = path.join(this.codexHome, 'auth.json');
+    const cliAuthPath = getCodexCliAuthPath();
     try {
-      await fsp.rm(authPath, { force: true });
+      if (!activeIntent.explicitRequested && !codexAuthPathsShareEntry(authPath, cliAuthPath)) {
+        await fsp.rm(authPath, { force: true });
+      } else if (activeIntent.explicitRequested && !this.devOAuthWritesBlocked()) {
+        // 显式断开保留独立文件与软链，但若本实例仍是升级前尚未迁移的存量硬链，顺手摘掉别名，
+        // 防止写入 durable disconnect 后永久阻塞原生 Codex 保存新登录。
+        removeLegacyCodexAuthAlias(getSystemCodexAuthPath(), authPath);
+        removeLegacyCodexAuthAlias(cliAuthPath, authPath);
+      }
     } catch (err) {
       // 显式 logout 已在 durable marker 处完成线性化：即使 Windows 文件锁让旧文件
       // 暂时删不掉，所有 token 读取也会被 marker 抑制。继续做 host/cache/broadcast
@@ -2309,13 +2410,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         },
       );
     }
+    if (!this.isCodexDisconnectCurrent(activeIntent)) return;
     // ⚠️ 不删 sessions/ —— 历史上这里会 `rm -rf sessions/` 清空所有 thread 的 rollout
     // .jsonl(那是 resume 功能还不存在的年代留下的"登出即清本地状态"清理)。后来加了
     // 「从磁盘 rollout 续聊」(CodexAgent thread/resume) 和外部会话导入,xdt-maker 的会话
     // 续聊**依赖** rollout 文件存在。继续在登出/换账号时删 sessions/ 会让所有老会话
     // thread/resume 撞 "no rollout found" 永久坏掉(state DB 里 threads 行还在 → 留下指向
     // 已删文件的孤儿),且用户无法在多个 codex 账号间切换还各自保留会话历史。logout 只负责
-    // 撤销登录态(删 auth.json)即可,rollout 是用户数据,保留。
+    // 显式断开只停用 Cindy；凭证及 rollout 均保留。
     // 不删 config.toml (MCP 配置由 Boss 5 管)
     // 收割 app-server 子进程 (它内存里仍持有旧 token; 不杀的话切账号会用旧 token 撞 401,
     // 或泄露老账号会话给新账号)。dispose 幂等: host 没起过就 no-op。失败仅 stderr 告警。
@@ -2329,22 +2431,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     // models_cache.json 没有账号 ID，必须与 auth 边界一起失效。先 dispose host 再删，
     // 降低 Windows 文件锁概率；删失败仍由 disconnect marker + 内存快照清空保证 fail-closed，
     // 下次登录前会再次清理并在锁未释放时拒绝继续。
+    if (!this.isCodexDisconnectCurrent(activeIntent)) return;
     await removeDesktopCodexModelsCache(this.codexHome);
+    if (!this.isCodexDisconnectCurrent(activeIntent)) return;
     // invalidation 可能在显式 logout 进行中改写 marker；结束前再提交一次显式边界，保证
     // 后到的用户意图永久胜出。该 helper 无 await，因此这里之后不会再接受竞态升级。
     activeIntent.acceptingIntent = false;
-    const explicitBoundaryCommittedNow = this.commitExplicitCodexDisconnectBoundary(activeIntent);
-    if (explicitBoundaryCommittedNow && existsSync(authPath)) {
-      try {
-        await fsp.rm(authPath, { force: true });
-      } catch (err) {
-        // 升级后的 durable marker 已记录当前残留 local fingerprint；锁住时 token reads 仍被
-        // 抑制，删除可以继续 fail-soft。
-        log.warn('remove Codex auth.json after late explicit disconnect upgrade failed', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    this.commitExplicitCodexDisconnectBoundary(activeIntent);
     // 只有用户显式登出才留下跨 provider 的 revoked 标记。服务端 token invalidation 只是
     // 清掉当前坏凭证，不能阻止用户在 ChatGPT App 重新登录后被 Cindy 自动认领。
     try {
@@ -2361,6 +2454,18 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   }
 
   async getAuthEnv(options?: AuthAdapterOptions): Promise<Record<string, string>> {
+    if (isCodexAccountProvider(options?.providerId)) {
+      const ownerId = getActiveAppSession().dataOwnerId;
+      await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();
+      return { CODEX_HOME: await withSharedGlobalSkillProjectionMutation(ownerId, async () =>
+        prepareCodexAccountHome(options!.providerId!, await cindyManagedSkillRoots(), await listCindyManagedSkills()),
+      ) };
+    }
+    if (options?.nativeSubscriptionAccount) {
+      const account = options.nativeSubscriptionAccount;
+      account.assertCurrent();
+      return { CODEX_HOME: account.configDir };
+    }
     this.ensureInvalidationMarkerLoaded();
     await this.ensureGlobalCodexAssets();
     // proxy 路线: codex 始终经 loopback proxy 出口, spawn 鉴权分两路(见 prepareCodexExtraSpawnConfig):
@@ -2416,6 +2521,19 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return this.hasCodexOAuthLoginUnbound();
   }
 
+  /** Non-mutating account presentation for provider lists, including remote readers. */
+  async readAccountPresentationState(): Promise<AuthState> {
+    const credentialScope = this.readCodexCredentialScope();
+    if (!this.hasCodexOAuthLoginReadOnly()) return {
+      authenticated: false, credentialScope,
+      ...(this.oauthInvalidatedReason ? { errorReason: this.oauthInvalidatedReason } : {}),
+    };
+    const owner = getActiveAppSession().generation;
+    const state = await this.readLocalCodexAuthState();
+    if (getActiveAppSession().generation !== owner) return { authenticated: false };
+    return { ...state, credentialScope };
+  }
+
   /** Legacy upgrade probe; only used while claiming the first verified owner. */
   hasCodexOAuthLoginUnbound(): boolean {
     if (this.devReadOnlyDetached) return false;
@@ -2430,9 +2548,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
   }
 
-  readOneShotCreds(): { accessToken: string; accountId: string } | null {
-    if (this.devReadOnlyDetached) return null;
-    return readCodexOneShotCredsFromDisk();
+  readOneShotCreds(providerId?: string): { accessToken: string; accountId: string } | null {
+    if ((!providerId || providerId === 'openai') && this.devReadOnlyDetached) return null;
+    return readCodexOneShotCredsFromDisk(providerId);
   }
 
   /**
@@ -2442,7 +2560,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    * token, and callers should only use it for short-lived OpenAI requests that
    * are covered by the active Codex login.
    */
-  async getAccessToken(): Promise<string | null> {
+  async getAccessToken(providerId?: string): Promise<string | null> {
+    if (providerId && providerId !== 'openai') return readCodexOneShotCredsFromDisk(providerId)?.accessToken ?? null;
     this.ensureInvalidationMarkerLoaded();
     if (this.oauthInvalidatedReason) {
       await this.clearStaleInvalidationIfSystemCodexChanged();
@@ -2477,7 +2596,8 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
    * tokens.account_id nor a chatgpt_account_id claim is present; JWT sub is a
    * user id, not a workspace id, and must not bind reset-credit operations.
    */
-  async getAccountId(): Promise<string | null> {
+  async getAccountId(providerId?: string): Promise<string | null> {
+    if (providerId && providerId !== 'openai') return readCodexOneShotCredsFromDisk(providerId)?.accountId ?? null;
     this.ensureInvalidationMarkerLoaded();
     if (this.oauthInvalidatedReason) {
       await this.clearStaleInvalidationIfSystemCodexChanged();
@@ -2502,8 +2622,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     context?: {
       credentialGeneration?: string | null;
       credentialAttribution?: 'unproven';
+      providerId?: string;
     },
   ): Promise<void> {
+    if (context?.providerId && isCodexAccountProvider(context.providerId)) {
+      // The host retires itself. An unattributed failure cannot invalidate a
+      // newer credential committed by a concurrent login for this provider.
+      return;
+    }
     const capturedFingerprint = parseCodexCredentialGeneration(context?.credentialGeneration);
     if (this.devOAuthWritesBlocked()) {
       log.warn('codex auth invalidated in dev read-only mode; durable credentials unchanged', {
@@ -2793,6 +2919,7 @@ export const desktopCodexAuthAdapter = new DesktopCodexAuthAdapter();
 
 export function readCodexOneShotCreds(
   adapter: DesktopCodexAuthAdapter = desktopCodexAuthAdapter,
+  providerId?: string,
 ): { accessToken: string; accountId: string } | null {
-  return adapter.readOneShotCreds();
+  return adapter.readOneShotCreds(providerId);
 }

@@ -13,6 +13,7 @@
  * `assertInsideWorkdir` — renderer cannot ask for `../../etc/passwd`.
  */
 
+import { randomBytes } from 'node:crypto';
 import { promises as fs, type Stats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
@@ -21,13 +22,57 @@ import { loadIgnoreMatcher, type Matcher } from './ignore.js';
 
 const log = scopedLogger('file-browser/scanner');
 
+// Reuse the locale-aware comparator across lazy directory expansions.
+const entryNameCollator = new Intl.Collator(undefined, { numeric: true });
+
+/** Bound single-layer entry classification, including link realpath/stat work. */
+const DIRECTORY_SCAN_BATCH_SIZE = 64;
+
+function isSameOrInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function isGitMetadata(root: string, target: string): boolean {
+  // realpath retains on-disk casing, even on case-insensitive volumes. Match
+  // the presentation ignore rules without treating names like .github as metadata.
+  return path.relative(root, target).split(path.sep).some(segment => segment.toLowerCase() === '.git');
+}
+
 /** Hard cap on file size we'll send to the renderer. Anything larger gets
  *  truncated; renderer shows a "file truncated, open in OS to see more"
  *  banner. 2 MiB is enough for any realistic markdown/code file. */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
+/** PDF 文件头。规范允许其前面有少量垃圾字节,pdf.js 也只在前 1 KiB 内找它,这里同口径。 */
+const PDF_SIGNATURE = Buffer.from('%PDF-', 'latin1');
+const PDF_SIGNATURE_WINDOW = 1024;
+
 /**
- * 原子写中间产物的后缀。writeFile 把内容先落到 `${target}.xdt-tmp`,fsync 后
+ * 文本读取 / 覆写前的二进制判定,readFile 与 writeFile 共用:
+ *   - 前 4 KiB 含 NUL → PNG/FBX/DLL 等常见二进制;
+ *   - `.pdf` 文件前 1 KiB 内出现 `%PDF-` → PDF。合法 PDF 不一定含 NUL(对象流未压缩、
+ *     纯 ASCII 时整份文件都可能没有 NUL),只靠 NUL 探测会把它当 UTF-8 文本交给渲染层,
+ *     显示成 `%PDF-1.4 ... obj ... stream` 原始语法(issue #4158)。判成二进制后渲染层按
+ *     扩展名走既有 PdfPreview 分支。
+ *     文件头判定只对 `.pdf` 扩展名生效:渲染层的 PDF 预览本来就以扩展名为准,其他扩展名
+ *     判成二进制只会得到不可渲染占位、还会让编辑器拒绝保存;而 markdown / 日志 / 源码
+ *     在开头引用 `%PDF-` 很常见,不能误伤。
+ */
+function isBinaryProbe(probe: Buffer, relPath: string): boolean {
+  if (probe.includes(0)) return true;
+  if (!hasPdfExtension(relPath)) return false;
+  return probe.subarray(0, PDF_SIGNATURE_WINDOW).includes(PDF_SIGNATURE);
+}
+
+function hasPdfExtension(relPath: string): boolean {
+  const name = relPath.slice(relPath.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && name.slice(dot).toLowerCase() === '.pdf';
+}
+
+/**
+ * 原子写中间产物的后缀。writeFile 把内容先落到 `${target}.<随机>.xdt-tmp`,fsync 后
  * rename 成正式名。这个临时文件理论上只活一两毫秒,但在边栏 listDir 路径上仍
  * 可能被瞥见 → 一闪而过的 ghost row,视觉上像"刷一下"。
  *
@@ -46,9 +91,13 @@ export interface DirEntry {
   size: number;
   /** ms since epoch */
   mtimeMs: number;
+  /** Directory links only: canonical workdir-relative POSIX target for watcher invalidation. */
+  symlinkTarget?: string;
 }
 
 export interface FileReadResult {
+  /** Canonical workdir-relative target captured with the read; absent on old hosts. */
+  resolvedPath?: string;
   relPath: string;
   /** UTF-8 contents (truncated to MAX_FILE_BYTES) */
   content: string;
@@ -127,7 +176,22 @@ async function assertRealParentInsideWorkdir(
   }
 }
 
+/** Resolve a directory link for presentation only. Broken links, loops and
+ * targets outside the workdir are not browsable entries. File links stay hidden. */
+async function resolveDirectoryLink(realRoot: string, abs: string): Promise<{ abs: string; stat: Stats } | null> {
+  try {
+    const realAbs = await fs.realpath(abs);
+    if (!isSameOrInside(realRoot, realAbs) || isGitMetadata(realRoot, realAbs)) return null;
+    const stat = await fs.stat(realAbs);
+    return stat.isDirectory() ? { abs: realAbs, stat } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ListDirOptions {
+  /** Optional transfer budget; exceeding it fails instead of returning a partial list. */
+  maxEntries?: number;
   /**
    * "Doc mode": only show doc/config text files (see DOC_MODE_EXTS); only
    * show directories that have at least one such file as a descendant.
@@ -168,15 +232,16 @@ function isDocModeFile(name: string): boolean {
  * whether to surface a subdir.
  *
  * Implementation:
- *   - Sibling subdirs are walked in parallel (Promise.all over the level)
- *     so a top-level dir like apps/desktop/ doesn't serialize 50 subwalks.
+ *   - listDir runs at most 64 sibling probes. Each probe walks depth-first,
+ *     issuing one filesystem operation at a time; nested fan-out cannot
+ *     multiply that budget and no recursive parent holds a semaphore slot.
  *   - Overlapping probes share only the in-flight `readdir` for each absolute
  *     directory. Traversals keep their own `Found` cell, preserving sibling
  *     short-circuiting without allowing one probe's result to contaminate
  *     another; completed directory reads are never cached.
  *
  * Worst case (deep subtree with no matching file): walks the whole subtree
- * once, but in parallel. BUILTIN_IGNORE prunes node_modules / Library /
+ * once per logical route. BUILTIN_IGNORE prunes node_modules / Library /
  * etc., which are the only realistic huge subtrees.
  */
 type Found = { v: boolean };
@@ -203,66 +268,103 @@ function readDocDirents(abs: string): Promise<Dirent[]> {
 }
 
 async function hasDocDescendantInner(
+  realRoot: string,
   abs: string,
   relPath: string,
   matcher: Matcher,
   found: Found,
+  ancestors: ReadonlySet<string>,
 ): Promise<boolean> {
   if (found.v) return true;
   let dirents: Dirent[];
+  let realAbs: string;
   try {
-    dirents = await readDocDirents(abs);
+    realAbs = await fs.realpath(abs);
+    if (!isSameOrInside(realRoot, realAbs) || isGitMetadata(realRoot, realAbs)) return false;
+    if ([...ancestors].some(ancestor => isSameOrInside(realAbs, ancestor))) return false;
+    dirents = await readDocDirents(realAbs);
   } catch {
     return false;
   }
   if (found.v) return true;
   // Pass 1: own files (cheaper than recursing).
-  const subdirs: { name: string; childRel: string }[] = [];
+  const nextAncestors = new Set(ancestors).add(realAbs);
+  const subdirs: { abs: string; childRel: string }[] = [];
   for (const d of dirents) {
     const childRel = relPath === '' ? d.name : `${relPath}/${d.name}`;
-    const isDir = d.isDirectory();
+    let isDir = d.isDirectory();
+    let childAbs = path.join(realAbs, d.name);
+    if (d.isSymbolicLink()) {
+      if (matcher.ignores(childRel, true)) continue;
+      const target = await resolveDirectoryLink(realRoot, childAbs);
+      if (!target) continue;
+      childAbs = target.abs;
+      isDir = true;
+    }
     if (matcher.ignores(childRel, isDir)) continue;
-    if (d.isSymbolicLink()) continue;
     if (isDir) {
-      subdirs.push({ name: d.name, childRel });
-    } else if (isDocModeFile(d.name)) {
+      subdirs.push({ abs: childAbs, childRel });
+    } else if (d.isFile() && isDocModeFile(d.name)) {
       found.v = true;
       return true;
     }
   }
   if (subdirs.length === 0 || found.v) return found.v;
-  // Pass 2: recurse all subdirs in parallel. Each traversal keeps the same
-  // `Found` cell, so a fast hit stops deeper work in sibling branches.
-  const results = await Promise.all(
-    subdirs.map((s) =>
-      hasDocDescendantInner(path.join(abs, s.name), s.childRel, matcher, found),
-    ),
-  );
-  return results.some(Boolean);
+  // Only top-level probes run concurrently. Descending sequentially keeps the
+  // entire listing bounded, unlike a separate Promise.all at every depth.
+  for (const s of subdirs) {
+    if (await hasDocDescendantInner(realRoot, s.abs, s.childRel, matcher, found, nextAncestors)) return true;
+  }
+  return false;
 }
 
 async function hasDocDescendant(
+  realRoot: string,
   abs: string,
   relPath: string,
   matcher: Matcher,
+  ancestors: ReadonlySet<string>,
 ): Promise<boolean> {
-  return hasDocDescendantInner(abs, relPath, matcher, { v: false });
+  // Each branch owns its ancestors: sibling aliases may have different ignore
+  // rules, so a traversal-wide visited set would discard legitimate documents.
+  return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors);
 }
 
 /**
  * List entries of one directory (single-layer, no recursion). Filtered
- * through the workdir's ignore matcher. Sort: directories before files,
- * each group case-insensitive lexicographic — same convention as VSCode
- * Explorer / Obsidian.
+ * through an optional presentation matcher. Without a matcher all ordinary
+ * files are listed, including hidden files and build outputs. Sort: directories before files,
+ * each group case-insensitive natural order (chapter2 before chapter10).
  */
 export async function listDir(
   workdir: string,
   relPath: string,
-  matcher: Matcher,
+  matcher: Matcher | null = null,
   opts: ListDirOptions = {},
 ): Promise<DirEntry[]> {
+  if (opts.maxEntries !== undefined && (!Number.isSafeInteger(opts.maxEntries) || opts.maxEntries < 1)) {
+    throw new Error('Invalid directory entry limit');
+  }
   const sub = assertInsideWorkdir(workdir, relPath);
-  const abs = sub === '' ? workdir : path.join(workdir, sub);
+  const abs = await assertRealPathInsideWorkdir(workdir, sub === '' ? workdir : path.join(workdir, sub));
+  const realRoot = await fs.realpath(workdir);
+  // Recheck on expansion: an alias can change after the parent was listed.
+  // Unfiltered transfer enumeration retains its existing behavior.
+  if (matcher && (isGitMetadata(realRoot, abs) || sub.split('/').some(segment => segment.toLowerCase() === '.git'))) {
+    throw new Error('Directory presentation cannot enter .git metadata');
+  }
+  let ancestors: Promise<string[]> | undefined;
+  const loadAncestors = () => ancestors ??= (async () => {
+    const folders = [realRoot];
+    let current = workdir;
+    // Resolve logical prefixes too: a/to-b/to-a cycles even when a and b are
+    // siblings on disk. Share this snapshot across links in this listing only.
+    for (const segment of sub.split('/').filter(Boolean)) {
+      current = path.join(current, segment);
+      folders.push(await fs.realpath(current));
+    }
+    return folders;
+  })();
   // In doc mode this top-level read participates in the same in-flight map as
   // recursive descendant probes. An overlapping `listDir('src')` can thus
   // reuse the read already started while listing the root, without retaining
@@ -270,54 +372,79 @@ export async function listDir(
   const dirents = opts.docMode
     ? await readDocDirents(abs)
     : await fs.readdir(abs, { withFileTypes: true });
+  if (opts.maxEntries !== undefined && dirents.length > opts.maxEntries) {
+    throw new Error('DIRECTORY_TOO_LARGE');
+  }
+  // Complete the shared ancestor snapshot before starting concurrent probes.
+  const docAncestors = opts.docMode ? new Set(await loadAncestors()) : undefined;
 
-  // Process all entries in parallel. With docMode on, each surviving subdir
-  // triggers a recursive hasDocDescendant probe — running siblings in
-  // parallel turns a (#subdirs × per-subdir-walk) wall-clock cost into one
-  // bounded by the slowest subtree. lstat + readdir all overlap.
-  const candidates = await Promise.all(
-    dirents.map(async (d): Promise<DirEntry | null> => {
-      const childRel = sub === '' ? d.name : `${sub}/${d.name}`;
-      const isDir = d.isDirectory();
-      if (matcher.ignores(childRel, isDir)) return null;
-      // 原子写中间产物 — 隐藏不让前端看到一闪而过的临时行。
-      if (!isDir && d.name.endsWith(XDT_TMP_SUFFIX)) return null;
-      // We need stats for size + mtime; use lstat to avoid following symlinks
-      // into Library/ et al. (some Unity setups symlink huge caches in).
-      let st: Stats;
-      try {
-        st = await fs.lstat(path.join(abs, d.name));
-      } catch {
-        // Permission denied or removed mid-scan — skip silently.
-        return null;
-      }
-      // Skip symlinks unless they point inside the workdir; cheaper to just
-      // skip than to chase them. User can open via OS if needed.
-      if (st.isSymbolicLink()) return null;
-      if (opts.docMode) {
-        if (isDir) {
-          if (!(await hasDocDescendant(path.join(abs, d.name), childRel, matcher))) {
-            return null;
-          }
-        } else if (!isDocModeFile(d.name)) {
+  // Do not enqueue one filesystem operation per entry in a large directory.
+  // Batching preserves complete enumeration and the final natural sort.
+  const candidates: (DirEntry | null)[] = [];
+  for (let offset = 0; offset < dirents.length; offset += DIRECTORY_SCAN_BATCH_SIZE) {
+    candidates.push(...await Promise.all(
+      dirents.slice(offset, offset + DIRECTORY_SCAN_BATCH_SIZE).map(async (d): Promise<DirEntry | null> => {
+        const childRel = sub === '' ? d.name : `${sub}/${d.name}`;
+        // A directory symlink's Dirent.isDirectory() is false. Classify links as
+        // directory candidates before applying directory-only ignore patterns.
+        let isDir = d.isDirectory() || d.isSymbolicLink();
+        if (matcher?.ignores(childRel, isDir)) return null;
+        // 原子写中间产物 — 隐藏不让前端看到一闪而过的临时行。
+        if (matcher && !isDir && d.name.endsWith(XDT_TMP_SUFFIX)) return null;
+        let childAbs = path.join(abs, d.name);
+        let symlinkTarget: string | undefined;
+        let st: Stats;
+        try {
+          st = await fs.lstat(childAbs);
+        } catch (error) {
+          // Complete enumeration must not silently return a partial snapshot.
+          if (!matcher) throw error;
+          // Presentation mode tolerates files removed mid-scan or inaccessible entries.
           return null;
         }
-      }
-      return {
-        name: d.name,
-        relPath: childRel,
-        type: isDir ? 'directory' : 'file',
-        size: isDir ? 0 : st.size,
-        mtimeMs: st.mtimeMs,
-      };
-    }),
-  );
+        if (st.isSymbolicLink()) {
+          // Unfiltered enumeration is also used by recursive transfers. Preserve
+          // its no-follow behavior; only the lazy presentation tree exposes links.
+          if (!matcher) return null;
+          const target = await resolveDirectoryLink(realRoot, childAbs);
+          if (!target) return null;
+          if ((await loadAncestors()).some(ancestor => isSameOrInside(target.abs, ancestor))) return null;
+          childAbs = target.abs;
+          st = target.stat;
+          symlinkTarget = path.relative(realRoot, target.abs).split(path.sep).join('/');
+        }
+        if (!st.isDirectory() && !st.isFile()) return null;
+        isDir = st.isDirectory();
+        if (matcher?.ignores(childRel, isDir)) return null;
+        if (opts.docMode) {
+          if (isDir) {
+            if (!(await hasDocDescendant(realRoot, childAbs, childRel, matcher ?? { ignores: () => false }, docAncestors!))) {
+              return null;
+            }
+          } else if (!isDocModeFile(d.name)) {
+            return null;
+          }
+        }
+        return {
+          name: d.name,
+          relPath: childRel,
+          type: isDir ? 'directory' : 'file',
+          size: isDir ? 0 : st.size,
+          mtimeMs: st.mtimeMs,
+          ...(symlinkTarget === undefined ? {} : { symlinkTarget }),
+        };
+      }),
+    ));
+  }
   const out: DirEntry[] = candidates.filter((e): e is DirEntry => e !== null);
 
-  // dirs first (case-insensitive a-z), then files (same)
+  // Directories first, then natural name order within each group.
   out.sort((a, b) => {
     if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
-    return a.name.toLocaleLowerCase().localeCompare(b.name.toLocaleLowerCase());
+    const aName = a.name.toLocaleLowerCase();
+    const bName = b.name.toLocaleLowerCase();
+    // Keep the legacy text order for numeric ties such as 001, 01 and 1.
+    return entryNameCollator.compare(aName, bName) || aName.localeCompare(bName);
   });
 
   return out;
@@ -325,8 +452,8 @@ export async function listDir(
 
 /**
  * Read one file, capped at MAX_FILE_BYTES. Returns UTF-8 string + truncation
- * flag. Binary files (NULL byte in first 4KB) raise an error so the renderer
- * can render the unrenderable-placeholder card instead.
+ * flag. Binary files (NULL byte in first 4KB, or a `.pdf` with a PDF header)
+ * raise an error so the renderer can render the placeholder / PDF preview instead.
  */
 export async function readFile(
   workdir: string,
@@ -346,17 +473,19 @@ export async function readFile(
     if (buf.length > 0) {
       await handle.read(buf, 0, buf.length, 0);
     }
-    // Quick binary detection: NULL byte in first 4 KiB. Catches PNG/FBX/DLL
-    // etc. UTF-16 text files contain NULL bytes too but are rare in dev
-    // workflows; renderer can still fall back to "open in OS" if needed.
+    // Quick binary detection: NULL byte in first 4 KiB (PNG/FBX/DLL etc.) or a
+    // PDF header in a `.pdf` file (see isBinaryProbe). UTF-16 text files contain
+    // NULL bytes too but are rare in dev workflows; renderer can still fall back
+    // to "open in OS" if needed.
     const probe = buf.subarray(0, Math.min(buf.length, 4096));
-    if (probe.includes(0)) {
+    if (isBinaryProbe(probe, sub)) {
       const err = new Error(`binary file: ${relPath}`);
       (err as Error & { code?: string }).code = 'BINARY_FILE';
       throw err;
     }
     return {
       relPath: sub,
+      resolvedPath: path.relative(await fs.realpath(workdir), realAbs).split(path.sep).join('/'),
       content: buf.toString('utf8'),
       size: st.size,
       mtimeMs: st.mtimeMs,
@@ -425,7 +554,7 @@ export async function readFileChunk(
 
 /**
  * Atomically write text content to a file inside workdir. Pattern: write to
- * `${target}.xdt-tmp`, fsync handle, rename → target. Crash-safe (consumer
+ * `${target}.<random>.xdt-tmp`, fsync handle, rename → target. Crash-safe (consumer
  * either sees old content or new, never partial).
  *
  * Constraints:
@@ -435,18 +564,28 @@ export async function readFileChunk(
  *   - Refuses files >MAX_FILE_BYTES on disk (the read path truncates large
  *     files; saving back would silently lose data).
  *   - Refuses content >MAX_FILE_BYTES (defense against giant paste).
- *   - Refuses binary files (NULL byte in first 4KB) — same probe as readFile,
- *     so the editor never opens binaries to begin with.
+ *   - Refuses binary files (NULL byte in first 4KB, or a `.pdf` with a PDF
+ *     header) — same probe as readFile, so the editor never opens binaries.
  */
 export async function writeFile(
   workdir: string,
   relPath: string,
   content: string,
-): Promise<{ size: number; mtimeMs: number }> {
+  expectedResolvedPath?: string,
+): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
   const abs = path.join(workdir, sub);
   const realAbs = await assertRealPathInsideWorkdir(workdir, abs);
+
+  const resolvedPath = path.relative(await fs.realpath(workdir), realAbs).split(path.sep).join('/');
+  const assertTarget = async () => {
+    if (expectedResolvedPath !== undefined && (expectedResolvedPath !== resolvedPath
+        || await assertRealPathInsideWorkdir(workdir, abs) !== realAbs)) {
+      throw new Error('FILE_TARGET_CHANGED: file target changed; reopen the file before saving');
+    }
+  };
+  await assertTarget();
 
   // File must exist. Editing-a-file-that-was-just-deleted is a corner case
   // we surface as an error instead of silently re-creating.
@@ -469,27 +608,69 @@ export async function writeFile(
   try {
     const probe = Buffer.alloc(Math.min(st.size, 4096));
     if (probe.length > 0) await probeHandle.read(probe, 0, probe.length, 0);
-    if (probe.includes(0)) {
+    if (isBinaryProbe(probe, sub)) {
       throw new Error(`binary file: ${relPath}`);
     }
   } finally {
     await probeHandle.close();
   }
 
-  const tmp = `${realAbs}${XDT_TMP_SUFFIX}`;
-  const handle = await fs.open(tmp, 'w');
-  try {
-    await handle.writeFile(buf);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  // rename is atomic on same filesystem (which .xdt-tmp guarantees since
-  // we wrote it in the same directory).
-  await fs.rename(tmp, realAbs);
-
+  await publishFileBytes(realAbs, buf, assertTarget);
   const after = await fs.stat(realAbs);
-  return { size: after.size, mtimeMs: after.mtimeMs };
+  return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
+}
+
+/** Bounded callers may create or replace binary files using the editor's same
+ * atomic publisher. Policy and byte budgets belong to the calling Host service. */
+export async function writeFileBytes(workdir: string, relPath: string, bytes: Uint8Array,
+  assertCurrent: () => Promise<void>): Promise<void> {
+  const sub = assertInsideWorkdir(workdir, relPath);
+  if (!sub) throw new Error('cannot write workdir root');
+  const abs = path.join(workdir, sub);
+  // Check the existing ancestor before recursive mkdir can cross a symlink.
+  let ancestor = path.dirname(abs);
+  for (;;) {
+    try { await assertRealPathInsideWorkdir(workdir, ancestor); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ancestor === path.dirname(ancestor)) throw error;
+      ancestor = path.dirname(ancestor);
+    }
+  }
+  await assertCurrent();
+  await fs.mkdir(path.dirname(abs), { recursive: true });
+  await assertRealParentInsideWorkdir(workdir, abs);
+  await assertCurrent();
+  await publishFileBytes(abs, bytes, async () => {
+    await assertRealParentInsideWorkdir(workdir, abs);
+    try {
+      const stat = await fs.lstat(abs);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('target is not a regular file');
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    await assertCurrent();
+  });
+}
+
+async function publishFileBytes(realAbs: string, buf: Uint8Array, beforePublish?: () => Promise<void>): Promise<void> {
+  // 临时名带随机段并以 'wx' 独占创建:固定名可被工作目录里预置的符号链接
+  // 占位,'w' 会跟随链接写到工作目录外,rename 还会把链接本身搬成目标文件。
+  // 仍以 XDT_TMP_SUFFIX 结尾,listDir / watcher 的过滤照旧生效。
+  const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
+  const handle = await fs.open(tmp, 'wx');
+  try {
+    try {
+      await handle.writeFile(buf);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    // rename is atomic on same filesystem (which .xdt-tmp guarantees since
+    // we wrote it in the same directory).
+    await beforePublish?.();
+    await fs.rename(tmp, realAbs);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 /**
@@ -536,10 +717,9 @@ export async function createFolder(
  * to 都走 assertInsideWorkdir 防越界。
  *
  * 冲突策略:
- *   - 目标已存在 → 抛错(留给上层 toast)。EXCEPT 大小写仅改写的情况:
- *     NTFS / HFS+ 默认是 case-insensitive,'Foo.md' → 'foo.md' 时 access 会
- *     误报"存在",但 fs.rename 本身能正确改名。所以仅在大小写不同时跳过冲突
- *     检查。
+ *   - 目标已存在 → 抛错(留给上层 toast)。大小写仅改写时比较文件身份:
+ *     NTFS / HFS+ 默认是 case-insensitive,'Foo.md' → 'foo.md' 指向同一文件,
+ *     可以放行;case-sensitive FS 上两个名字也可能是不同文件,不能静默覆盖。
  *   - source 不存在 → fs.rename 自然抛 ENOENT,上层 toast。
  *   - 跨卷不会发生,因为 from/to 都在同一 workdir 下。
  */
@@ -567,21 +747,32 @@ export async function renameEntry(
   const absFrom = path.join(workdir, fromSub);
   const absTo = path.join(workdir, toSub);
   const realFrom = await assertRealPathInsideWorkdir(workdir, absFrom);
+  // Resolve parents, but retain the selected final entry. Renaming a visible
+  // directory link must move the link rather than the directory it points to.
+  const source = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(absFrom)), path.basename(absFrom));
+  const st = await fs.stat(realFrom);
   await assertRealParentInsideWorkdir(workdir, absTo);
-  // 大小写仅改写检查:若 normalize 后小写相同,跳过 conflict 检查 — case-only
-  // rename 在 case-insensitive FS 上需要直接 rename。
   const caseOnly = fromSub.toLowerCase() === toSub.toLowerCase();
-  if (!caseOnly) {
+  if (caseOnly) {
     try {
-      await fs.access(absTo);
+      const [fromStat, toStat] = await Promise.all([fs.lstat(source), fs.lstat(absTo)]);
+      if (fromStat.dev !== toStat.dev || fromStat.ino !== toStat.ino) {
+        throw new Error(`目标已存在: ${toSub}`);
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') throw err;
+    }
+  } else {
+    try {
+      await fs.lstat(absTo);
       throw new Error(`目标已存在: ${toSub}`);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') throw err;
     }
   }
-  await fs.rename(realFrom, absTo);
-  const st = await fs.lstat(absTo);
+  await fs.rename(source, absTo);
   return {
     relPath: toSub,
     type: st.isDirectory() ? 'directory' : 'file',
@@ -599,10 +790,12 @@ export async function deleteEntry(workdir: string, relPath: string): Promise<voi
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
-  const realAbs = await assertRealPathInsideWorkdir(workdir, abs);
+  await assertRealPathInsideWorkdir(workdir, abs);
+  const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
   // rm with recursive+force handles both file and directory; force only
   // suppresses "not found" which is fine for a delete operation.
-  await fs.rm(realAbs, { recursive: true, force: true });
+  // rm does not follow the final symlink; removing a link must preserve its target.
+  await fs.rm(entryAbs, { recursive: true, force: true });
 }
 
 /** Cheap stat for the unrenderable placeholder (size + mtime). */

@@ -1,0 +1,398 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { InvokeScheduler } from "../invokeScheduler.js";
+import { DeviceLinkError } from "../protocol.js";
+import { isBackgroundInvoke, bypassInvokeScheduling, isInteractiveInvoke, resolveInvokePriority } from "../invokePolicy.js";
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from "../sharedTaskPeer.js";
+import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
+import { StallDiagnostics } from '../stallDiagnostics.js';
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+const flush = async () => {
+  for (let n = 0; n < 8; n++) await Promise.resolve();
+};
+afterEach(() => vi.useRealTimers());
+
+describe("invoke admission", () => {
+  // Unit: a full ordinary waiting queue used to reject Stop before checking
+  // its idle interactive slot. Existing coverage saturated active slots only.
+  it('uses existing interactive capacity even when ordinary waiting positions are full', async () => {
+    const scheduler = new InvokeScheduler();
+    const bulk = deferred();
+    const waiting = Array.from({ length: 140 }, () => scheduler.run('host', 'foreground', 30_000,
+      () => bulk.promise).catch(error => error));
+    const control = deferred();
+    const dispatched: number[] = [];
+    const controls = [0, 1].map(n => scheduler.run('host', 'interactive', 30_000, () => {
+      dispatched.push(n); return control.promise;
+    }));
+    expect(dispatched).toEqual([0, 1]);
+    await expect(scheduler.run('host', 'interactive', 30_000, async () => {}))
+      .rejects.toMatchObject({ code: 'BACKPRESSURE', inFlight: undefined });
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 128 });
+    scheduler.cancel('host', new DeviceLinkError('NOT_CONNECTED', 'closed'));
+    bulk.resolve(); control.resolve();
+    await Promise.all([...waiting, ...controls]);
+    expect(dispatched).toEqual([0, 1]);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  // Incident: queue-full was visible but its 12 occupants and 128 waiters were
+  // not. Unit, real admission boundary; no payload is retained by diagnostics.
+  it('reports who occupies a full physical-host queue before rejecting new work', async () => {
+    let now = 0;
+    const emit = vi.fn();
+    const diagnostics = new StallDiagnostics(emit);
+    const scheduler = new InvokeScheduler(() => false,
+      (_peer, reason, fields) => diagnostics.record('admission', { reason, ...fields }), () => now);
+    const active = deferred();
+    const pending = Array.from({ length: 140 }, (_, n) => scheduler.run('host', false, 30_000,
+      () => active.promise, { channel: n < 12 ? 'local-db:sessions:list' : 'maker:session:messages:view',
+        request: `${n.toString(16).padStart(8, '0')}-0000-0000-0000-000000000000`, source: 'renderer' }).catch(e => e));
+    now = 2_000;
+    for (let n = 0; n < 20; n++) await expect(scheduler.run('host', false, 30_000, async () => 1))
+      .rejects.toMatchObject({ code: 'BACKPRESSURE' });
+    // A request flood cannot suppress the independent transport-failure sample.
+    diagnostics.record('path', { reason: 'ack-timeout' });
+    diagnostics.flush();
+    const rows = emit.mock.calls.map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)));
+    expect(rows[0]).toMatchObject({ stage: 'admission', reason: 'full', active: 12, queued: 128,
+      running: { top: [{ channel: 'local-db:sessions:list', count: 12, oldestMs: 2000, request: '00000000', source: 'renderer' }] },
+      waiting: { top: [{ count: 128, oldestMs: 2000 }] } });
+    expect(rows.filter(r => r.stage === 'admission')).toHaveLength(4);
+    expect(rows).toContainEqual(expect.objectContaining({ stage: 'path', reason: 'ack-timeout' }));
+    expect(rows.at(-1)).toMatchObject({ stage: 'suppressed', counts: { 'admission:full': 16 } });
+    await expect(scheduler.run('other', false, 30_000, async () => 42)).resolves.toBe(42);
+    scheduler.clear(new DeviceLinkError('NOT_CONNECTED', 'stop'));
+    active.resolve(); await Promise.all(pending);
+  });
+
+  // A pressured peer previously refilled all four background slots. Exercise
+  // production admission with deferred reads: foreground/other peers still run.
+  it("reduces pressured background concurrency and recovers after delivery", async () => {
+    let pressured = true;
+    const scheduler = new InvokeScheduler(peer => peer === "slow" && pressured);
+    const jobs = Array.from({ length: 6 }, deferred);
+    const started: number[] = [];
+    const results = jobs.map((job, i) => scheduler.run("slow", true, 30_000, () => {
+      started.push(i);
+      return job.promise;
+    }));
+    expect(started).toEqual([0]);
+    await expect(scheduler.run("slow", false, 30_000, async () => "preview")).resolves.toBe("preview");
+    await expect(scheduler.run("healthy", true, 30_000, async () => "ok")).resolves.toBe("ok");
+    jobs[0].resolve();
+    await flush();
+    expect(started).toEqual([0, 1]);
+    pressured = false;
+    jobs[1].resolve();
+    await flush();
+    expect(started).toEqual([0, 1, 2, 3, 4, 5]);
+    jobs.forEach(job => job.resolve());
+    await Promise.all(results);
+  });
+
+  const sameHost = ["host", sharedTaskHostPeer("task-a", "host"), sharedTaskGuestPeer("task-b", "member", "host"),
+    providerShareHostPeer('share-a', 'host'), providerShareGuestPeer('share-b', 'member', 'host')];
+
+  it.each([false, true])("shares physical-host active and waiting limits across scoped peers (background=%s)", async (background) => {
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const send = vi.fn(() => active.promise);
+    const activeLimit = background ? 4 : 12;
+    const waitingLimit = background ? 96 : 128;
+    const pending = Array.from({ length: activeLimit + waitingLimit }, (_, i) =>
+      scheduler.run(sameHost[i % sameHost.length], background, 30_000, send).catch(e => e),
+    );
+    expect(send).toHaveBeenCalledTimes(activeLimit);
+    for (const peer of sameHost) {
+      await expect(scheduler.run(peer, background, 30_000, send)).rejects.toMatchObject({ code: "BACKPRESSURE" });
+    }
+    await expect(scheduler.run(sharedTaskHostPeer("task-c", "other"), background, 30_000, async () => 42)).resolves.toBe(42);
+    scheduler.clear(new DeviceLinkError("NOT_CONNECTED", "stop"));
+    active.resolve();
+    const results = await Promise.all(pending);
+    expect(send).toHaveBeenCalledTimes(activeLimit);
+    expect(results.slice(activeLimit)).toEqual(Array.from({ length: waitingLimit }, () => expect.objectContaining({ code: "NOT_CONNECTED", inFlight: undefined })));
+  });
+
+  it.each(sameHost)("cancels only %s while retaining shared capacity until active work settles", async (cancelledPeer) => {
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const running = Array.from({ length: 12 }, (_, i) => scheduler.run(sameHost[i % sameHost.length], false, 30_000, () => active.promise));
+    const started: string[] = [];
+    const pending = sameHost.map(peer => scheduler.run(peer, false, 30_000, async () => { started.push(peer); }).catch(e => e));
+    const error = new DeviceLinkError("NOT_CONNECTED", "scope closed");
+    scheduler.cancel(cancelledPeer, error);
+    error.inFlight = true;
+    expect(await pending[sameHost.indexOf(cancelledPeer)]).toMatchObject({ code: "NOT_CONNECTED", inFlight: undefined });
+    const fresh = scheduler.run(cancelledPeer, false, 30_000, async () => { started.push("fresh"); });
+    expect(started).toEqual([]);
+    active.resolve();
+    await Promise.all([...running, ...pending, fresh]);
+    expect(started).toEqual([...sameHost.filter(peer => peer !== cancelledPeer), "fresh"]);
+  });
+
+  // Unit: a relay outage cancels unsent relay work, while bounded, healthy
+  // direct peers retain their queue and the existing concurrency limit.
+  it("keeps direct-peer admissions without replaying cancelled relay writes", async () => {
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const running = ['direct', 'relay'].flatMap(peer => Array.from({ length: 12 }, () =>
+      scheduler.run(peer, false, 30_000, () => active.promise)));
+    const directWrite = vi.fn(async () => {}), relayWrite = vi.fn(async () => {});
+    const kept = scheduler.run('direct', false, 30_000, directWrite);
+    const cancelled = scheduler.run('relay', false, 30_000, relayWrite);
+    const rejected = expect(cancelled).rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: undefined });
+    scheduler.clear(new DeviceLinkError('NOT_CONNECTED', 'relay lost'), peer => peer === 'direct');
+    await rejected;
+    expect(directWrite).not.toHaveBeenCalled();
+    active.resolve();
+    await Promise.all([...running, kept]);
+    expect(directWrite).toHaveBeenCalledOnce();
+    expect(relayWrite).not.toHaveBeenCalled();
+  });
+
+  it("runs a 32-request burst in bounded batches and prioritizes current work", async () => {
+    const scheduler = new InvokeScheduler();
+    const started: string[] = [];
+    const pending = Array.from({ length: 32 }, deferred);
+    const results = pending.map((job, index) =>
+      scheduler.run("a", true, 30_000, () => {
+        started.push(`background-${index}`);
+        return job.promise;
+      }),
+    );
+    const foreground = Array.from({ length: 10 }, deferred);
+    const foregroundResults = foreground.map((job, index) =>
+      scheduler.run("a", false, 30_000, () => {
+        started.push(`foreground-${index}`);
+        return job.promise;
+      }),
+    );
+    expect(started).toEqual([
+      "background-0",
+      "background-1",
+      "background-2",
+      "background-3",
+      ...Array.from({ length: 8 }, (_, i) => `foreground-${i}`),
+    ]);
+    pending[0].resolve();
+    await flush();
+    expect(started.at(-1)).toBe("foreground-8");
+    pending[1].resolve();
+    await flush();
+    expect(started.at(-1)).toBe("foreground-9");
+    for (const job of foreground) job.resolve();
+    await flush();
+    expect(started.slice(-2)).toEqual(["background-4", "background-5"]);
+    for (const job of pending) job.resolve();
+    await Promise.all([...results, ...foregroundResults]);
+    expect(started).toHaveLength(42);
+  });
+
+  it("keeps two peers independent and never sends cancelled queued writes after reconnect", async () => {
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const running = Array.from({ length: 12 }, () =>
+      scheduler.run("a", false, 30_000, () => active.promise),
+    );
+    const write = vi.fn(async () => {});
+    const queued = scheduler.run("a", false, 30_000, write);
+    const rejected = expect(queued).rejects.toMatchObject({
+      code: "NOT_CONNECTED",
+      inFlight: undefined,
+    });
+    const error = new DeviceLinkError("NOT_CONNECTED", "disconnected");
+    scheduler.cancel("a", error);
+    error.inFlight = true;
+    await rejected;
+    await expect(
+      scheduler.run("b", false, 30_000, async () => 42),
+    ).resolves.toBe(42);
+    const fresh = vi.fn(async () => {});
+    const next = scheduler.run("a", false, 30_000, fresh);
+    expect(fresh).not.toHaveBeenCalled();
+    active.resolve();
+    await Promise.all([...running, next]);
+    expect(fresh).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("expires unsent calls without retrying, and bounds queued calls", async () => {
+    vi.useFakeTimers();
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const running = Array.from({ length: 12 }, () =>
+      scheduler.run("a", false, 30_000, () => active.promise),
+    );
+    const send = vi.fn(async () => {});
+    const queued = Array.from({ length: 128 }, () =>
+      scheduler
+        .run("a", false, 1000, send)
+        .catch((error: DeviceLinkError) => error.code),
+    );
+    await expect(scheduler.run("a", false, 1000, send)).rejects.toMatchObject({
+      code: "BACKPRESSURE",
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await Promise.all(queued)).toEqual(Array(128).fill("BACKPRESSURE"));
+    active.resolve();
+    await Promise.all(running);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("checks elapsed queue time before dispatch when timer callbacks have not resumed", async () => {
+    vi.useFakeTimers();
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const running = Array.from({ length: 12 }, () =>
+      scheduler.run("a", false, 30_000, () => active.promise),
+    );
+    const send = vi.fn(async () => {});
+    const next = scheduler
+      .run("a", false, 1000, send)
+      .catch((error: DeviceLinkError) => error.code);
+    vi.setSystemTime(Date.now() + 2000);
+    active.resolve();
+    await Promise.all(running);
+    expect(await next).toBe("BACKPRESSURE");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("releases slots after rejection and synchronous throw without retrying", async () => {
+    const scheduler = new InvokeScheduler();
+    await expect(
+      scheduler.run("a", true, 1000, () => {
+        throw new Error("sync");
+      }),
+    ).rejects.toThrow("sync");
+    await expect(
+      scheduler.run("a", true, 1000, async () => {
+        throw new Error("async");
+      }),
+    ).rejects.toThrow("async");
+    await expect(
+      scheduler.run("a", true, 1000, async () => "ok"),
+    ).resolves.toBe("ok");
+  });
+
+  it("reserves waiting positions for user actions when background refreshes fill their queue", async () => {
+    const scheduler = new InvokeScheduler();
+    const active = deferred();
+    const pending = Array.from({ length: 100 }, () =>
+      scheduler.run("a", true, 30_000, () => active.promise).catch((e) => e),
+    );
+    await expect(
+      scheduler.run("a", true, 30_000, async () => {}),
+    ).rejects.toMatchObject({ code: "BACKPRESSURE" });
+    await expect(
+      scheduler.run("a", false, 30_000, async () => "tag"),
+    ).resolves.toBe("tag");
+    scheduler.clear(new DeviceLinkError("NOT_CONNECTED", "stop"));
+    active.resolve();
+    await Promise.all(pending);
+  });
+
+  // A task view keeps up to twelve history/list reads in flight; before the allowance
+  // a send queued behind them until one settled (one relay round trip ≈ 0.5 s each).
+  it("admits interactive writes beyond the twelve-slot limit and ahead of queued reads", async () => {
+    const scheduler = new InvokeScheduler();
+    const reads = Array.from({ length: 12 }, deferred);
+    const running = reads.map((job) => scheduler.run("a", "foreground", 30_000, () => job.promise));
+    const started: string[] = [];
+    const queuedRead = scheduler.run("a", "foreground", 30_000, async () => { started.push("read"); });
+    const sends = Array.from({ length: 3 }, deferred);
+    const sent = sends.map((job, index) => scheduler.run("a", "interactive", 30_000, () => {
+      started.push(`send-${index}`);
+      return job.promise;
+    }));
+    // Two extra slots: the third send waits, but still ahead of the queued read.
+    expect(started).toEqual(["send-0", "send-1"]);
+    sends[0].resolve();
+    await flush();
+    expect(started).toEqual(["send-0", "send-1", "send-2"]);
+    sends[1].resolve();
+    sends[2].resolve();
+    await flush();
+    // Sends never borrow from the read limit: twelve reads are still running.
+    expect(started).toEqual(["send-0", "send-1", "send-2"]);
+    reads[0].resolve();
+    await flush();
+    expect(started).toEqual(["send-0", "send-1", "send-2", "read"]);
+    reads.forEach((job) => job.resolve());
+    await Promise.all([...running, queuedRead, ...sent]);
+  });
+
+  it("classifies sends and interaction answers as interactive, never demoted by a background hint", () => {
+    for (const channel of ["maker:input:enqueue", "maker:input:steer", "maker:input:stop", "maker:send", "maker:resolve-interaction", "maker:agent-task:stop"]) {
+      expect(isInteractiveInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel, true)).toBe("interactive");
+    }
+    // Queue-management edits and reads stay where they were.
+    expect(resolveInvokePriority("maker:input:move")).toBe("foreground");
+    expect(resolveInvokePriority("local-db:messages:view")).toBe("foreground");
+    expect(resolveInvokePriority("local-db:messages:view", true)).toBe("background");
+    expect(resolveInvokePriority("git-context:pr-status")).toBe("background");
+    expect(resolveInvokePriority("maker:usage:zhipu-coding-plan")).toBe("background");
+    expect(resolveInvokePriority("maker:predict-prompt")).toBe("background");
+    const remote = 'maker:remote-agent:v1';
+    for (const request of [
+      ...['send', 'steer', 'abort', 'requestGracefulStop', 'stopBackgroundTask'].map(method => ({ op: 'call', method })),
+      ...['interaction', 'callback', 'error'].map(type => ({ op: 'reply', payload: { json: { type } } })),
+      { op: 'close' },
+    ]) expect(resolveInvokePriority(remote, true, [request])).toBe('interactive');
+    for (const request of [undefined, [], { op: 'poll' }, { op: 'upload' }, { op: 'open' }, { op: 'push' },
+      { op: 'call', method: 'getContextUsage' }, { op: 'call', method: 'unknown' },
+      { op: 'reply', payload: { json: { type: 'http' } } }, { op: 'reply', payload: { uploadId: 'opaque' } },
+    ]) expect(resolveInvokePriority(remote, undefined, [request])).toBe('foreground');
+  });
+
+  it("classifies PR reads as background and keeps control/lease maintenance outside the queue", () => {
+    expect(isBackgroundInvoke("git-context:pr-refs:list")).toBe(true);
+    expect(isBackgroundInvoke("git-context:pr-status")).toBe(true);
+    // 远程后台任务状态的定时复查让位于前台操作(停止通道仍是前台)。
+    expect(isBackgroundInvoke("maker:session-background-activity")).toBe(true);
+    expect(isBackgroundInvoke("maker:session-background-tasks:list")).toBe(true);
+    expect(isBackgroundInvoke("maker:agent-task:stop")).toBe(false);
+    expect(isBackgroundInvoke("local-db:task-tags:execute")).toBe(false);
+    expect(
+      bypassInvokeScheduling({ channel: "device-link:subscribe", args: [] }),
+    ).toBe(true);
+    expect(
+      bypassInvokeScheduling({
+        channel: "device-link:remote-desktop:v1",
+        args: [{ op: "heartbeat" }],
+      }),
+    ).toBe(true);
+    expect(bypassInvokeScheduling({ channel: "maker:send", args: [] })).toBe(
+      false,
+    );
+  });
+
+  // Unit: reports queued calls per scoped peer even when sibling shares hold all physical host slots.
+  it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
+    const scheduler = new InvokeScheduler();
+    const shareA = providerShareHostPeer("share-a", "host-1");
+    const shareB = providerShareHostPeer("share-b", "host-1");
+    const slots = Array.from({ length: 12 }, deferred);
+    const runningA = slots.map((d) => scheduler.run(shareA, "foreground", 30_000, () => d.promise));
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+
+    const queuedB = scheduler.run(shareB, "foreground", 30_000, async () => "ok");
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(true);
+
+    slots[0].resolve();
+    await expect(queuedB).resolves.toBe("ok");
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+    slots.slice(1).forEach((d) => d.resolve());
+    await Promise.all(runningA);
+  });
+});

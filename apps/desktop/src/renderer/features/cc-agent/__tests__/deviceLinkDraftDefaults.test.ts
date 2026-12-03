@@ -2,9 +2,40 @@ import { describe, expect, it } from 'vitest';
 
 import {
   resolveDeviceLinkDraftDefaults,
+  resolveDeviceLinkWorktreeEnabled,
   shouldReseedDeviceLinkDraftDefaults,
 } from '../deviceLinkDraftDefaults';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import type { AgentKind as ModelAgent, CatalogModel, ProviderView } from '@cindy/model-providers';
+
+function providerModel(
+  id: string,
+  efforts: CatalogModel['efforts'],
+  defaultEffort: CatalogModel['defaultEffort'],
+): CatalogModel {
+  return {
+    id,
+    name: id,
+    contextWindow: 200_000,
+    efforts,
+    defaultEffort,
+    effortsUnknown: false,
+    supportsFastMode: false,
+  } as CatalogModel;
+}
+
+function provider(id: string, model: CatalogModel): ProviderView {
+  return {
+    id,
+    name: id,
+    source: 'user',
+    agents: ['pi'],
+    models: { pi: [model] },
+    routing: { pi: { upstream: 'https://provider.test', authStrategy: 'none' } },
+    auth: { method: 'api-key' },
+    connected: true,
+  } as unknown as ProviderView;
+}
 
 // 最小被控端 capabilities:两模型(Opus 支持 fast + 多 effort 档;Haiku 无 effort/fast)。
 function caps(overrides: Partial<AgentCapabilities> = {}): AgentCapabilities {
@@ -24,6 +55,7 @@ function caps(overrides: Partial<AgentCapabilities> = {}): AgentCapabilities {
         contextWindow: 200_000,
         efforts: [],
         defaultEffort: null,
+        effortsUnknown: false,
         supportsFastMode: false,
         sortOrder: 10,
         newSessionDefault: ['claude-code'],
@@ -165,6 +197,95 @@ describe('resolveDeviceLinkDraftDefaults', () => {
     expect(sel.effort).toBe('high');
   });
 
+  it('已知无 effort 模型清掉远端草稿里的旧档位', () => {
+    const sel = resolveDeviceLinkDraftDefaults(caps(), {
+      model: 'claude-haiku-4-5',
+      effort: 'high',
+      fastMode: true,
+    });
+    expect(sel.effort).toBeNull();
+  });
+
+  it('按选中的供应商校准 effort,不被同名其他来源的空档位清掉', () => {
+    const model = 'qwen3:14b';
+    const capabilities = caps({
+      availableModels: [
+        {
+          id: model,
+          displayName: model,
+          contextWindow: 200_000,
+          efforts: [],
+          defaultEffort: null,
+        },
+      ],
+    });
+    const sel = resolveDeviceLinkDraftDefaults(
+      capabilities,
+      { model, providerId: 'ollama', effort: 'medium' },
+      undefined,
+      'pi',
+      [
+        provider('ollama', providerModel(model, ['medium', 'high'], 'high')),
+        provider('other', providerModel(model, [], null)),
+      ],
+    );
+    expect(sel.effort).toBe('medium');
+  });
+
+  it('选中的供应商明确无 effort 时才清掉旧档位', () => {
+    const model = 'qwen3:14b';
+    const sel = resolveDeviceLinkDraftDefaults(
+      caps({
+        availableModels: [
+          {
+            id: model,
+            displayName: model,
+            contextWindow: 200_000,
+            efforts: ['medium', 'high'],
+            defaultEffort: 'high',
+          },
+        ],
+      }),
+      { model, providerId: 'ollama', effort: 'medium' },
+      undefined,
+      'pi',
+      [
+        provider('ollama', providerModel(model, [], null)),
+        provider('other', providerModel(model, ['medium', 'high'], 'high')),
+      ],
+    );
+    expect(sel.effort).toBeNull();
+  });
+
+  it('档位能力尚未声明时保留远端草稿档位', () => {
+    const capabilities = caps();
+    capabilities.availableModels[1]!.effortsUnknown = true;
+    const sel = resolveDeviceLinkDraftDefaults(capabilities, {
+      model: 'claude-haiku-4-5',
+      effort: 'high',
+    });
+    expect(sel.effort).toBe('high');
+  });
+
+  it.each(['medium', 'high'])('旧主机缺少能力标记时保留远端草稿档位 (%s)', (effort) => {
+    const capabilities = caps();
+    delete capabilities.availableModels[1]!.effortsUnknown;
+    const sel = resolveDeviceLinkDraftDefaults(capabilities, {
+      model: 'claude-haiku-4-5', effort,
+    });
+    expect(sel.effort).toBe(effort);
+  });
+
+  it.each(['medium', 'high'])('旧主机来源条目缺少能力标记时不借用扁平目录清空档位 (%s)', (effort) => {
+    const model = providerModel('claude-haiku-4-5', [], null);
+    delete model.effortsUnknown;
+    const sel = resolveDeviceLinkDraftDefaults(
+      caps(), { model: model.id, providerId: 'legacy', effort }, undefined, 'pi',
+      [provider('legacy', model)],
+    );
+    expect(sel.effort).toBe(effort);
+  });
+
   it('模型不支持 fast(或被控端 agent 无 fast 能力)→ fastMode 强制 false', () => {
     // 选中无 fast 的 Haiku
     const a = resolveDeviceLinkDraftDefaults(caps(), {
@@ -253,7 +374,7 @@ describe('resolveDeviceLinkDraftDefaults', () => {
     expect(sel.fastMode).toBe(true);
   });
 
-  it('provider 槽优先于 * 槽', () => {
+  it('* 权威槽优先于 provider 兼容副本', () => {
     const sel = resolveDeviceLinkDraftDefaults(
       caps(),
       {
@@ -263,11 +384,11 @@ describe('resolveDeviceLinkDraftDefaults', () => {
         fastMode: false,
         providerModelMemory: {
           'claude-code:*': {
-            effortByModel: { 'claude-opus-4-8': 'low' },
+            effortByModel: { 'claude-opus-4-8': 'xhigh' },
             fastByModel: {},
           },
           'claude-code:anthropic': {
-            effortByModel: { 'claude-opus-4-8': 'xhigh' },
+            effortByModel: { 'claude-opus-4-8': 'high' },
             fastByModel: { 'claude-opus-4-8': true },
           },
         },
@@ -275,6 +396,7 @@ describe('resolveDeviceLinkDraftDefaults', () => {
       undefined,
       'claude-code',
     );
+    // effort 取权威槽;fast 权威槽没记 → 回落来源副本。
     expect(sel.effort).toBe('xhigh');
     expect(sel.fastMode).toBe(true);
   });
@@ -397,6 +519,25 @@ describe('shouldReseedDeviceLinkDraftDefaults', () => {
   });
 });
 
+// 回归:在远程电脑上选项目(设备域浏览器)时，新设备快照与切设备同批到达，旧实现的
+// 「先镜像、后重置」两段 effect 把被控端已勾选的 worktree 压回未勾选，会话于是不建
+// worktree、落在被控端仓库当前(默认)分支上，用户选的源分支被静默忽略。
+describe('resolveDeviceLinkWorktreeEnabled', () => {
+  const ready = (worktreeEnabled?: boolean) => ({
+    status: 'ready' as const,
+    value: worktreeEnabled === undefined ? {} : { worktreeEnabled },
+  });
+  const deviceA = { deviceId: 'device-a', remoteDraftState: ready(false) };
+
+  it.each([
+    ['切设备且同批带来新设备快照 → 采用被控端勾选记忆', deviceA, { deviceId: 'device-b', remoteDraftState: ready(true) }, true],
+    ['切设备但快照仍是上一台那份 → 回到未勾选，不串台', deviceA, { deviceId: 'device-b', remoteDraftState: deviceA.remoteDraftState }, false],
+    ['同设备快照缺字段 → 保持当前显示', deviceA, { deviceId: 'device-a', remoteDraftState: ready() }, null],
+  ] as const)('%s', (_name, previous, current, expected) => {
+    expect(resolveDeviceLinkWorktreeEnabled(previous, current)).toBe(expected);
+  });
+});
+
 describe('capabilities refresh clamp contract', () => {
   it('保留仍合法的控制端选择，但会夹紧已失效的模型与运行参数', () => {
     const refreshed = caps();
@@ -432,5 +573,96 @@ describe('capabilities refresh clamp contract', () => {
       permissionMode: undefined,
       providerId: 'anthropic',
     });
+  });
+});
+
+function catalogModel(id: string, patch: Partial<CatalogModel> = {}): CatalogModel {
+  return { id, name: id, contextWindow: 200_000, efforts: ['medium', 'high'],
+    defaultEffort: 'medium', ...patch };
+}
+function catalogProvider(id: string, agent: ModelAgent, models: CatalogModel[], patch: Partial<ProviderView> = {}): ProviderView {
+  return { id, name: id, source: 'builtin', agents: [agent], connected: true,
+    auth: { method: 'managed' }, access: { kind: 'managed' }, routing: { [agent]: { upstream: 'https://models.example.invalid', authStrategy: 'none' } }, models: { [agent]: models }, ...patch };
+}
+
+const CLOUD_DEVICE = 'cloud-device-0123456789abcdef01234567';
+
+/**
+ * 测试价值:生产入口 resolveDeviceLinkDraftDefaults;托管云实例按已连接目录选模型与来源,
+ * 其它电脑(含旧端与非云 id)保持 capabilities 口径。最小失败输入:非云 id 配一份只有
+ * 未连接订阅提供冷启动型号的目录,门控缺失时会被换成目录里的另一型号。tier:unit。
+ */
+describe('only a managed cloud instance seeds from its connected catalog', () => {
+  const coldSeed = { model: 'claude-opus-4-8', modelChosenByUser: false } as const;
+  const providers = () => [
+    catalogProvider('anthropic', 'claude-code', [catalogModel('claude-opus-4-8')], { connected: false }),
+    catalogProvider('xd', 'claude-code', [catalogModel('usable')]),
+  ];
+  it.each([
+    { catalogDeviceId: CLOUD_DEVICE, expected: { model: 'usable', providerId: 'xd' } },
+    { catalogDeviceId: 'desk-device-1', expected: { model: 'claude-haiku-4-5', providerId: null } },
+    { catalogDeviceId: undefined, expected: { model: 'claude-haiku-4-5', providerId: null } },
+  ])('cold seed on $catalogDeviceId', ({ catalogDeviceId, expected }) => {
+    expect(resolveDeviceLinkDraftDefaults(caps(), coldSeed, undefined, 'claude-code', providers(),
+      catalogDeviceId)).toMatchObject(expected);
+  });
+
+  it.each([
+    { catalogDeviceId: CLOUD_DEVICE, expected: { model: '', providerId: null, fastMode: false } },
+    { catalogDeviceId: 'desk-device-1', expected: { model: 'claude-opus-4-8', providerId: null } },
+  ])('an empty provider catalog on $catalogDeviceId', ({ catalogDeviceId, expected }) => {
+    expect(resolveDeviceLinkDraftDefaults(caps(), { model: 'claude-opus-4-8' },
+      undefined, 'claude-code', [], catalogDeviceId)).toMatchObject(expected);
+  });
+});
+
+describe('a managed cloud instance uses its connected catalog', () => {
+  it.each([
+    { connected: false }, { suspended: true },
+    { modelDiscoveryFailure: { kind: 'upstream' as const, at: '2026-09-16T00:00:00Z' } },
+    { routing: { 'claude-code': { disabled: true, upstream: 'https://models.example.invalid', authStrategy: 'none' as const } } },
+  ])('skips unavailable provider routes: %j', (patch) => {
+    const providers = [catalogProvider('blocked', 'claude-code', [catalogModel('seed')], patch),
+      catalogProvider('valid', 'claude-code', [catalogModel('available')])];
+    expect(resolveDeviceLinkDraftDefaults(caps(), { model: 'seed', modelChosenByUser: false },
+      undefined, 'claude-code', providers, CLOUD_DEVICE)).toMatchObject({ model: 'available', providerId: 'valid' });
+  });
+
+  it('skips payment-required, disabled, retired and non-chat models', () => {
+    const models = [
+      catalogModel('paid', { availability: 'requires_payment' }),
+      catalogModel('disabled', { disabled: true }),
+      catalogModel('retired', { status: 'retired' }),
+      catalogModel('embedding', { mode: 'embedding' }),
+      catalogModel('usable'),
+    ];
+    expect(resolveDeviceLinkDraftDefaults(caps(), null, undefined, 'claude-code',
+      [catalogProvider('xd', 'claude-code', models)], CLOUD_DEVICE)).toMatchObject({ model: 'usable', providerId: 'xd' });
+  });
+
+  it('keeps a valid explicit selection over a newly marked recommendation', () => {
+    const models = [catalogModel('recommended', { newSessionDefault: ['claude-code'] }), catalogModel('saved')];
+    expect(resolveDeviceLinkDraftDefaults(caps(), {
+      model: 'saved', providerId: 'xd', modelChosenByUser: true, effort: 'high',
+    }, undefined, 'claude-code', [catalogProvider('xd', 'claude-code', models)], CLOUD_DEVICE)).toMatchObject({
+      model: 'saved', providerId: 'xd', effort: 'high',
+    });
+  });
+
+  it('a stale saved selection falls back in the current catalog without mutating the preference', () => {
+    const draft = { model: 'removed', modelChosenByUser: true, providerId: 'xd', effort: 'ultra' };
+    expect(resolveDeviceLinkDraftDefaults(caps(), draft, undefined, 'claude-code',
+      [catalogProvider('xd', 'claude-code', [catalogModel('available')])], CLOUD_DEVICE)).toMatchObject({
+      model: 'available', providerId: 'xd', effort: 'medium',
+    });
+    expect(draft.model).toBe('removed');
+  });
+
+  it('the provider actually chosen supplies effort and Fast capabilities', () => {
+    expect(resolveDeviceLinkDraftDefaults(caps(), {
+      model: 'claude-opus-4-8', modelChosenByUser: true, providerId: 'xd', effort: 'xhigh', fastMode: true,
+    }, undefined, 'claude-code', [catalogProvider('xd', 'claude-code', [catalogModel('claude-opus-4-8', {
+      efforts: ['medium'], defaultEffort: 'medium', supportsFastMode: false,
+    })])], CLOUD_DEVICE)).toMatchObject({ effort: 'medium', fastMode: false });
   });
 });

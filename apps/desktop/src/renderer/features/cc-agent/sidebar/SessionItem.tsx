@@ -1,3 +1,15 @@
+import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
+import { ResolvedProjectIcon } from './ResolvedProjectIcon';
+import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
+import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
+import { SessionTaskMenu } from './SessionTaskMenu';
+import {
+  getSessionArchivedActivityAt,
+  getSessionListActivityAt,
+} from '@cindy/maker-shared/session-activity';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
+import { TaskTagMenuSection, TaskTagEditor, TaskTagDots } from '@/features/task-tags/TaskTags';
+import { Button } from '@/components/ui/button';
 /**
  * SessionItem — 单条 CCS 会话行
  * ---------------------------------------------------------------------------
@@ -20,20 +32,16 @@
  *     用户走右键菜单（Unarchive / Delete，仍保留原 ConfirmDialog 弹窗）。
  *   - 选中态 bg-sidebar-item-active + font-semibold
  *
- * 关于 indented prop（缩进控制）：
- *   - indented=true（ProjectNode 内子 session）：`pl-[22px]`(2026-07 用户定稿,
- *     tech_spec ADR 原 18px 基础上 +4px 加深层级)。
- *   - indented=false（Pinned / Unclassified / Dialogue 顶层 session）：`pl-3`。
  *   2026-07 用户定稿的文字列对齐:状态图标包在 15px 定宽槽内;普通会话行使用
  *   gap-2.5(10px),与顶部导航行 / 项目行同构。自动任务行因中间还有 Timer,
  *   Agent → Timer 沿用原 Clock 的 gap-1.5(6px),Timer → 标题同为 6px。
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
-import { Archive, ChevronRight, EllipsisVertical, Play, Undo } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
+import { Archive, Check, ChevronRight, Crown, EllipsisVertical, Play, Undo } from 'lucide-react';
+import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
+import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
 import { cn } from '@/lib/utils';
 import type { Session } from '@/lib/ccAgent.types';
@@ -44,21 +52,14 @@ import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { SessionTooltip } from './SessionTooltip';
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  MENU_CONTENT_CLASS,
-  MENU_ITEM_CLASS,
-  MENU_ROW_CLASS,
-  MENU_SEPARATOR_CLASS,
-  MENU_SUB_CONTENT_CLASS,
-} from './menuStyles';
+import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { toast } from '@/lib/toast';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
@@ -66,7 +67,7 @@ import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
-import { scrollIntoNearestView } from '../lib/scrollIntoNearestView';
+import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
 import { isAutomationGeneratedSession } from '../lib/scheduledSessionGrouping';
 import {
   canHighlightSessionDisplayTitle,
@@ -80,23 +81,38 @@ import {
   type ScheduleSidebarIndexRun,
 } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import { useSchedulesSnapshot } from '@/features/scheduler/lib/schedulesStore';
-import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { ScheduleBindingBadge } from './ScheduleBindingBadge';
 import { SessionOrdinalBadgeKbd, useSessionOrdinalBadge } from './sessionOrdinalBadges';
 import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
+import { SessionOriginMark } from './SessionOriginMark';
+import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SessionShareExportDialog } from './SessionShareExportDialog';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import {
+  getSidebarNewWindowShortcutKey,
+  isSidebarNewWindowActivation,
+  preventMiddleClickAutoscroll,
+} from '@/lib/sidebarNewWindowActivation';
+import { useOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { Tip } from '@/components/ui/tooltip';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { useSessionQueuedInput } from '@/hooks/useSessionQueuedInput';
+import {
+  mergeOrcaLeadAttentionKind,
+  useOrcaLeadWorkerAttentionKind,
+} from '../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
+import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { projectSidebarSessionActivity, resolveSidebarRightStatus } from './sidebarRightStatus';
-import { AutomationTimerIcon } from './AutomationTimerIcon';
+import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from './sidebarRightStatus';
+import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
+import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
+import { AutomationSessionButton } from './AutomationSessionButton';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
 import {
   finishSessionDrag,
@@ -105,6 +121,8 @@ import {
   startSessionDrag,
 } from '../splitGroupDnd';
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
+import { useCindyMakeActivity } from './useCindyMakeActivity';
+import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
 
 // Module-level dedup cache for loadScheduleSidebarIndexRuns.
 // When many ungrouped automation rows mount simultaneously they all need the
@@ -125,7 +143,7 @@ function loadScheduleSidebarIndexRunsCached(): Promise<ScheduleSidebarIndexRun[]
 
 const SESSION_ROW_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="button"]';
 
-function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
+export function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
   if (!(target instanceof Element)) return false;
   const interactive = target.closest(SESSION_ROW_INTERACTIVE_SELECTOR);
   return interactive !== null && interactive !== row;
@@ -207,7 +225,7 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
   }, [startMarquee, title]);
 
   useEffect(() => {
-    const row = containerRef.current?.closest('[data-sidebar-session-row="true"]');
+    const row = containerRef.current?.closest('[data-sidebar-session-row="true"], [data-sidebar-navigation-row="true"]');
     if (!(row instanceof HTMLElement)) return undefined;
 
     const onEnter = () => {
@@ -252,6 +270,14 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 }
 
 export interface SessionItemProps {
+  inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  /** 收件箱模式下的置顶区沿用收件箱行显示规则，但不显示稍后处理和完成按钮。 */
+  hideInboxActions?: boolean;
+  /** Shared guests retain navigation and the leave-sharing menu, without owner actions or selection. */
+  navigationOnly?: boolean;
+  /** Shared-group identity mark. Only owners show a crown; joined tasks match ordinary rows. */
+  sharedTaskRole?: 'owned' | 'joined';
   session: Session;
   isActive: boolean;
   /** F-SB-7: Whether this session's agent is currently running. */
@@ -263,13 +289,15 @@ export interface SessionItemProps {
   /** Multi-select visual state in the sidebar. */
   isSelected?: boolean;
   onClick: SessionClickHandler;
-  onAction: (sessionId: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (
+    sessionId: string,
+    action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
+    sharedTaskId?: string,
+  ) => void;
   onRename: (sessionId: string, newTitle: string) => void;
   onTogglePin: (sessionId: string, currentlyPinned: boolean) => void;
   onMoveSession?: (sessionId: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
-  /** 在 ProjectNode 内部渲染时为 true，行不再额外缩进（缩进由父容器 padding 承担）。 */
-  indented?: boolean;
   /**
    * 模糊搜索命中字符在 title 中的下标数组(严格升序)。
    * 来自 useSessionSearch.matchMap;不传 / undefined → 走原 `<span>` 渲染路径,零成本。
@@ -295,6 +323,8 @@ export interface SessionClickModifiers {
   shiftKey: boolean;
   metaKey: boolean;
   ctrlKey: boolean;
+  altKey?: boolean;
+  button?: number;
 }
 
 export type SessionClickHandler = (id: string, modifiers?: SessionClickModifiers) => void;
@@ -317,7 +347,11 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
  * 背景:2026-07 切换会话卡顿,实测整栏重画单次 80-96ms、每次切换连跑 3 遍,
  * 根源就是行内全表订阅 + 无 memo。
  */
-export const SessionItem = memo(function SessionItem({
+export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
+  navigate,
+  inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   session,
   isActive,
   isRunning,
@@ -330,15 +364,23 @@ export const SessionItem = memo(function SessionItem({
   onTogglePin,
   onMoveSession,
   projectOptions = [],
-  indented = false,
   matchIndices,
   sourceLabel,
   insideAutomationGroup = false,
-}: SessionItemProps) {
+  navigationOnly = false,
+  sharedTaskRole,
+}: SessionItemProps & SidebarNavigationProps) {
   const { t } = useTranslation();
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const followers = useSessionFollowers(session);
+  const cindyMakeActivity = useCindyMakeActivity(session);
+  const cindyMakePreparing = cindyMakeActivity === 'building' ? undefined : cindyMakeActivity;
   const prRefs = usePrRefsForSession(session.id);
   // 任务信息复选(C 期):行右侧信息槽内容,与整理菜单同源共享状态。
   const { fields: taskInfoFields } = useTaskInfoFields();
+  const showProject = taskInfoFields.includes('project');
+  const showTeammate = taskInfoFields.includes('teammate');
+  const inboxProject = inboxMode ? sessionTaskProjectIconDirectory(session) : null;
   // 勾选 pr 且行渲染时注册为 PR 消费者:注册即拉取(远程会话含引用补拉),
   // 此后 Provider 周期/聚焦统一刷新,失败自愈(usePrActions 的 value 恒定)。
   const { registerPrConsumer } = usePrActions();
@@ -350,15 +392,16 @@ export const SessionItem = memo(function SessionItem({
   }, [wantsPrInfo, remoteDeviceId, session.id, registerPrConsumer]);
   // mod+1..9 序号徽标:模块 store 按 sessionId 精准订阅(性能不变量第 2 条),
   // 非按住态恒为 null,不惊动 memo。
-  const ordinalBadgeLabel = useSessionOrdinalBadge(session.id);
+  const ordinalBadge = useSessionOrdinalBadge(session.id);
+  const ordinalBadgeLabel = navigationOnly ? null : ordinalBadge;
+  const snoozeAction = useSessionSnooze(session);
+  const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
-  // 取 userSendAt 与 updatedAt 中较新的值，兼容存量 DB 行（旧版只写 userSendAt），
-  // 与 projectGrouping/dateSessionGrouping 的排序时间轴保持一致。
-  const activityIso =
-    session.userSendAt && session.userSendAt > session.updatedAt
-      ? session.userSendAt
-      : session.updatedAt;
+  // 显示时间与列表排序共用时钟：收件箱「已处理」按处理时间（缺省回落最近活动），其余沿用换手时钟。
+  const activityIso = inboxMode && session.status === 'archived'
+    ? getSessionArchivedActivityAt(session)
+    : getSessionListActivityAt(session);
   // PR 信息(C' 期):勾选且有引用时取最新一条(prRefs 已按 lastSeenAt 降序)。
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
@@ -394,25 +437,47 @@ export const SessionItem = memo(function SessionItem({
   //
   // 额外 error 来源:定时任务未读且非成功(failed / aborted / interrupted)结局的 session ——
   // 通过 SessionAttentionUrgencyContext 由上游注入,避免误把失败的 automation 涂成 Completed。
-  const attentionKind = useSessionAttentionKind(session.id);
+  //
+  // Orca Lead 行另并入其 Worker 的出错 / 等待确认(出错 > 等待确认 > Lead 自身),
+  // 见 lib/orcaLeadWorkerAttention.ts。
+  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
+  const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const islandActivity = useAgentIslandActivity(session.id);
   // device-link 远程会话行:本地 attention/running 链路对被控端后台会话是盲区,状态改由
   // 被控端灵动岛 relay 的活动镜像驱动(remoteSessionActivityStore,按行精准订阅;本地
   // 会话恒 undefined 零开销)。镜像只保留活跃态与未读终态,映射与本地五档同一张色表。
-  const remoteActivity = useRemoteSessionActivity(session.id);
+  const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
+  const worktreeCreation = useWorktreeCreation(session.deviceLinkDeviceId ? undefined : session.id);
+  const pendingIssueConfirm = useSidebarIssueConfirm(
+    session.deviceLinkDeviceId || session.remoteHostId || navigationOnly ? undefined : session.id,
+  );
   const sessionActivity = projectSidebarSessionActivity({
+    interruption: session,
+    pendingIssueConfirm,
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
-    liveActivity: remoteActivity ?? islandActivity,
-    attentionKind,
-    isUrgentFromContext,
-    isRunning,
-    hasAttentionNotification,
+    liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
+    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
+    isUrgentFromContext:
+      (inboxRemoteRank === undefined && isUrgentFromContext) ||
+      remoteSchedule?.hasUnreadFailedRun === true ||
+      worktreeCreation?.status === 'failed',
+    isRunning: session.deviceLinkDeviceId
+      ? remoteActivity?.phase === 'running' || inboxRemoteRank === LIVE_TASK_PRIORITY.running
+      : isRunning || cindyMakeActivity != null || worktreeCreation?.status === 'creating',
+    hasAttentionNotification: inboxRemoteRank === undefined
+      ? hasAttentionNotification || orcaWorkerAttentionKind !== undefined || remoteSchedule?.hasUnreadRun === true
+      : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting || inboxRemoteRank === LIVE_TASK_PRIORITY.unread,
   });
   const leftIconRunning = sessionActivity.currentTurnActive === true;
-  const rightStatusKind = resolveSidebarRightStatus(sessionActivity);
+  // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
+  // 侧栏行不能按空闲渲染(同一个事实，两处一致)(#11299)。
+  const hasQueuedInput = useSessionQueuedInput(session.id);
+  const rightStatusKind = resolveSessionRowRightStatus(sessionActivity, hasQueuedInput);
   const showRightStatus = rightStatusKind !== 'time';
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
@@ -422,25 +487,25 @@ export const SessionItem = memo(function SessionItem({
   const remoteIconConnectionStatus = session.deviceLinkDeviceId
     ? (session.deviceLinkConnectionStatus ?? 'connected')
     : null;
-  const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
+  const [tagEditorOpen, setTagEditorOpen] = useState(false);
+  const renderTagMenu = (shortcut: string | undefined) => (
+    <TaskTagMenuSection
+      session={session}
+      shortcut={shortcut}
+      onMore={() => {
+        setTagEditorOpen(true);
+        setMenuPos(null);
+      }}
+    />
+  );
+  const remoteWritesBlocked = isSharedTaskPeer(session.deviceLinkDeviceId ?? '') || isRemoteSessionWriteBlocked(session);
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   // heartbeat schedule 绑定标识(targetSessionId 指向本会话);schedule 删除/过期后
   // schedulesStore 'changed' 刷新 → 列表为空 → 徽章消失。
-  const boundSchedules = useSessionBoundSchedules(session.id);
-  const hasAutomationMeta = boundSchedules.length > 0 || isAutomationGenerated;
-  const navigate = useNavigate();
-  // 自动化创建(非绑定)会话的 Timer 点击:scheduleId 不在 Session 上,点击时查
-  // sidebar index runs(sessionId → scheduleId)再跳;查不到(run 已删等)退化为
-  // 直接打开自动化页。一次性点击查询,不在渲染路径上常驻拉数据。
-  const handleAutomationIconClick = useCallback(async () => {
-    try {
-      const runs = await loadScheduleSidebarIndexRuns();
-      const hit = findLatestSidebarIndexRunForSession(runs, session.id);
-      navigate(hit ? scheduleFocusPath(hit.scheduleId) : '/cc-agent/scheduled');
-    } catch {
-      navigate('/cc-agent/scheduled');
-    }
-  }, [session.id, navigate]);
+  const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
+  // The inbox drops the automation mark and the project name: the row's project icon already
+  // says where it belongs (2026-11-18 user decision).
+  const hasAutomationMeta = !inboxMode && (boundSchedules.length > 0 || isAutomationGenerated);
   // 单个 automation-generated 会话行的「schedule 反查」:sessionId → scheduleId 走
   // sidebar-index-runs(Session 上没有 scheduleId 字段)。用于两处:
   //   1. 门控 Run 按钮的可见性 —— schedule 已被删除但会话保留(disposition
@@ -496,8 +561,16 @@ export const SessionItem = memo(function SessionItem({
       );
     }
   }, [effectiveScheduleId, t]);
-  const displayTitle = getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'));
-  const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session);
+  const displayTitle = getSessionDisplayTitle(
+    session,
+    t(
+      session.source === CINDY_MAKE_SESSION_SOURCE
+        ? 'cindyMake.code.taskName'
+        : 'ccAgent.common.unnamedSession',
+    ),
+    t,
+  );
+  const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session, t);
   const titleContent =
     matchIndices && matchIndices.length > 0 && canHighlightDisplayTitle
       ? highlightSegments(session.title, matchIndices, {
@@ -513,7 +586,18 @@ export const SessionItem = memo(function SessionItem({
   //   - 左侧 status icon 由 CircleDashed 换成 Archive
   //   - 右侧 ⋮ 菜单只显示 Rename + Unarchive（屏蔽 Pin/Delete/Archive 等无意义项）
   const isArchived = session.status === 'archived';
-  const canQuickArchive = !isArchived && !isEmpty && !remoteWritesBlocked;
+  const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+  const canOfflineInboxQueue =
+    inboxMode &&
+    !navigationOnly &&
+    Boolean(session.deviceLinkDeviceId) &&
+    !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
+    isRemoteSessionWriteBlocked(session);
+  const canUndoOfflineComplete =
+    isArchived && canOfflineInboxQueue && offlineInboxIntent?.kind === 'complete';
+  const canQuickArchive = !navigationOnly && !isArchived && !isEmpty && !remoteWritesBlocked;
+  const canInboxComplete =
+    inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
 
   // 右键菜单弹出位置：null = 关闭；{x,y} = 在该屏幕坐标处弹出（fixed 定位的
   // 隐形 trigger 锚定到这里）。与 ProjectNode 同款 coordinate-anchored 模式。
@@ -582,6 +666,24 @@ export const SessionItem = memo(function SessionItem({
         shiftKey: e.shiftKey,
         metaKey: e.metaKey,
         ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        button: e.button,
+      });
+    },
+    [isEditing, onClick, session.id],
+  );
+
+  const handleAuxClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (isEditing || e.button !== 1 || isNestedSessionRowAction(e.target, e.currentTarget)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClick(session.id, {
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        button: e.button,
       });
     },
     [isEditing, onClick, session.id],
@@ -591,7 +693,7 @@ export const SessionItem = memo(function SessionItem({
     (e: React.MouseEvent) => {
       // 已在编辑态时不重复进入:编辑器内部元素漏拦的 dblclick 冒泡到这里会
       // setEditValue 重置草稿(与 handleClick 的 isEditing 守卫对称)。
-      if (isEditing) return;
+      if (isEditing || navigationOnly || e.shiftKey || isSidebarNewWindowActivation(e)) return;
       e.stopPropagation();
       e.preventDefault();
       if (remoteWritesBlocked) {
@@ -602,7 +704,7 @@ export const SessionItem = memo(function SessionItem({
       committedRef.current = false;
       setIsEditing(true);
     },
-    [displayTitle, isEditing, remoteWritesBlocked, t],
+    [displayTitle, isEditing, navigationOnly, remoteWritesBlocked, t],
   );
 
   // 置顶段使用原生 Sortable DnD：Sortable 负责侧栏内排序，原生 dragstart 同时写入
@@ -623,7 +725,7 @@ export const SessionItem = memo(function SessionItem({
     });
   }, []);
   const needsSplitDragHandle = needsDedicatedSplitGroupDragHandle(dragContainerState);
-  const splitDragEnabled = isSplitGroupDragSource({
+  const splitDragEnabled = !navigationOnly && isSplitGroupDragSource({
     editing: isEditing,
     orcaRole: session.orcaRole,
     ...dragContainerState,
@@ -648,9 +750,9 @@ export const SessionItem = memo(function SessionItem({
 
   // isActive 由 false → true(或初次 mount 时即为 true)→ 把行滚进 viewport。
   // 同 active 重渲染 / 其它字段更新不触发(useEffect deps 只有 isActive)。
-  useEffect(() => {
-    if (isActive) scrollIntoNearestView(rowRef.current);
-  }, [isActive]);
+  // navigationOnly is fixed for the lifetime of a mounted row; shared role switches
+  // unmount the old list, so the active-session scroll contract stays isActive-only.
+  useScrollActiveRowIntoView(rowRef, isActive, { navigationOnly, inboxMode });
 
   // archivePending 生命周期：进入 pending → 起 4s 自动撤回 timer + document mousedown
   // 监听（点击不在 confirm 胶囊上就立刻撤回）。退出 pending → 全部清理。这两条退路确保
@@ -699,12 +801,12 @@ export const SessionItem = memo(function SessionItem({
   }, [remoteWritesBlocked, session.id, onAction, t]);
 
   const handleUnarchiveSelect = useCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && !canUndoOfflineComplete) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'unarchive');
-  }, [remoteWritesBlocked, session.id, onAction, t]);
+  }, [canUndoOfflineComplete, remoteWritesBlocked, session.id, onAction, t]);
 
   const handleDeleteSelect = useCallback(() => {
     if (remoteWritesBlocked) {
@@ -731,6 +833,9 @@ export const SessionItem = memo(function SessionItem({
 
   const handleMoveToProjectBrowse = useCallback(() => {
     onMoveSession?.(session.id, { kind: 'browseProject' });
+  }, [onMoveSession, session.id]);
+  const handleMoveToNewProject = useCallback(() => {
+    onMoveSession?.(session.id, { kind: 'newProject' });
   }, [onMoveSession, session.id]);
 
   const handleMoveToDialogue = useCallback(() => {
@@ -772,9 +877,10 @@ export const SessionItem = memo(function SessionItem({
   // 单项「复制任务链接」:直接复制 cindy://session/<id> 深链(可粘贴到聊天里
   // 渲染成会话 chip)。原「复制会话 ID」二级菜单(深度链接 / 仅 ID / Agent)已按
   // 产品决策收敛为这一项;不自带分隔线,分组由各使用点决定,避免菜单被切得过碎。
-  const copySessionIdSubmenu = (
+  const renderCopySessionIdSubmenu = (copyShortcut: string | undefined) => (
     <DropdownMenuItem onSelect={() => void handleCopyDeepLinkSelect()} className={MENU_ITEM_CLASS}>
       {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
+      {copyShortcut ? <DropdownMenuShortcut aria-hidden>{copyShortcut}</DropdownMenuShortcut> : null}
     </DropdownMenuItem>
   );
   const canMoveToProject =
@@ -782,11 +888,11 @@ export const SessionItem = memo(function SessionItem({
     !isEmpty &&
     !session.remoteHostId &&
     !session.deviceLinkDeviceId &&
+    // Agent 在另一台电脑运行的任务也可移动：那台按任务 id 定址 Agent 工作区，与本机路径无关。
     session.status !== 'archived';
 
-  // 导出 .cshare 的可见性:draft 无内容、remote 转录在远端、device-link 数据在
-  // 被控端 —— 隐藏入口。Orca lead 可导出(整个协同随包);Worker 不进 sidebar,
-  // 无需在此排除。
+  // SSH 与 device-link 任务的数据在远端，隐藏入口。远程供应商任务的消息
+  // 属于本机，可按 db-only 分享；Orca lead 随包带整个协同，Worker 不单独导出。
   const canExportShare =
     !isEmpty &&
     !session.remoteHostId &&
@@ -800,28 +906,27 @@ export const SessionItem = memo(function SessionItem({
   ) : null;
 
   const moveToProjectSubmenu = canMoveToProject ? (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger className={MENU_ROW_CLASS}>
-        <span className="flex-1">{t('ccAgent.sidebar.sessionMenu.moveToProject')}</span>
-        <ChevronRight size={14} className="ml-2 shrink-0 text-[var(--cmd-palette-item-meta)]" />
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent
-        sideOffset={4}
-        className={cn(MENU_SUB_CONTENT_CLASS, 'w-[320px] overflow-hidden')}
-      >
-        <SessionProjectMoveSubmenu
-          projectOptions={projectOptions}
-          currentWorkingDir={session.workspaceKind === 'project' ? session.workingDir : null}
-          isDialogue={session.workspaceKind === 'dialogue'}
-          onSelectProject={handleMoveToProjectSelect}
-          onBrowseProject={handleMoveToProjectBrowse}
-          onMoveToDialogue={handleMoveToDialogue}
-        />
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
+    <SessionProjectMoveSubmenu
+      projectOptions={projectOptions}
+      currentSession={session}
+      isDialogue={session.workspaceKind === 'dialogue'}
+      onSelectProject={handleMoveToProjectSelect}
+      onBrowseProject={handleMoveToProjectBrowse}
+      onNewProject={handleMoveToNewProject}
+      onMoveToDialogue={handleMoveToDialogue}
+    />
   ) : null;
 
+  const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
+  const showUnarchiveAction = isArchived && (!remoteWritesBlocked || canUndoOfflineComplete);
+  const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
+  const showArchiveAction = canQuickArchive && !inboxMode;
+  const hasHoverActions =
+    !navigationOnly &&
+    (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
+  const actionsOpen = menuPos !== null || snoozeOpen;
   const showAutomationRunAction =
+    !inboxMode &&
     isAutomationGenerated &&
     !insideAutomationGroup &&
     !isArchived &&
@@ -845,18 +950,29 @@ export const SessionItem = memo(function SessionItem({
           <Play size={14} strokeWidth={2} />
         </SessionAction>
       )}
-      <SessionAction
-        label={t('ccAgent.sidebar.sessionMenu.moreActions')}
-        onClick={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          prefetchRemovalPreflight();
-          setMenuPos({ x: rect.left, y: rect.bottom + 2 });
-        }}
-        isActive={isActive}
-      >
-        <EllipsisVertical size={14} strokeWidth={2} />
-      </SessionAction>
-      {isArchived && !remoteWritesBlocked ? (
+      {inboxMode ? (
+        canSnooze && (
+          <SessionSnoozeAction
+            action={snoozeAction}
+            session={session}
+            isActive={isActive}
+            onOpenChange={setSnoozeOpen}
+          />
+        )
+      ) : (
+        <SessionAction
+          label={t('ccAgent.sidebar.sessionMenu.moreActions')}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            prefetchRemovalPreflight();
+            setMenuPos({ x: rect.left, y: rect.bottom + 2 });
+          }}
+          isActive={isActive}
+        >
+          <EllipsisVertical size={14} strokeWidth={2} />
+        </SessionAction>
+      )}
+      {showUnarchiveAction ? (
         <SessionAction
           label={t('ccAgent.sidebar.sessionMenu.unarchive')}
           onClick={() => handleUnarchiveSelect()}
@@ -864,7 +980,21 @@ export const SessionItem = memo(function SessionItem({
         >
           <Undo size={14} strokeWidth={2} />
         </SessionAction>
-      ) : canQuickArchive ? (
+      ) : showCompleteAction ? (
+        // 收件箱：「完成」单击生效；鼠标悬停在完成按钮上时排列冻结（TaskInbox），不会点到跳动的行。
+        // 离线电脑任务直接入本地待同步队列，上线后带脏目录检查自动归档。
+        <SessionAction
+          inboxComplete
+          label={t('ccAgent.sidebar.inbox.complete')}
+          onClick={() => {
+            if (!canOfflineInboxQueue) prefetchRemovalPreflight();
+            onAction(session.id, 'complete');
+          }}
+          isActive={isActive}
+        >
+          <Check size={14} strokeWidth={2} />
+        </SessionAction>
+      ) : showArchiveAction ? (
         <SessionAction
           label={t('ccAgent.sidebar.sessionMenu.archived')}
           onClick={() => {
@@ -886,7 +1016,8 @@ export const SessionItem = memo(function SessionItem({
     <div
       ref={rowRef}
       data-session-id={session.id}
-      data-sidebar-session-row="true"
+      data-sidebar-session-row={navigationOnly ? undefined : 'true'}
+      data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
       data-split-group-drag-source={splitDragEnabled ? 'true' : undefined}
       draggable={splitDragEnabled && (dragContainerState.nativeSortable || !needsSplitDragHandle)}
       role="button"
@@ -910,11 +1041,17 @@ export const SessionItem = memo(function SessionItem({
         finishSessionDrag(event, session.id, session.deviceLinkDeviceId);
       }}
       onPointerDown={(e) => {
-        if (shouldPrefetchSessionOnPointerDown(e, { isActive, isEditing })) {
+        if (!navigationOnly && shouldPrefetchSessionOnPointerDown(e, { isActive, isEditing })) {
           makerChatStore.ensureInitialMessages(session.id);
         }
       }}
+      onMouseDown={(e) => {
+        if (!isEditing && !isNestedSessionRowAction(e.target, e.currentTarget)) {
+          preventMiddleClickAutoscroll(e);
+        }
+      }}
       onClick={handleClick}
+      onAuxClick={handleAuxClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={(e) => {
         // target 守卫:内部按钮(More/Archive/Undo/Edit/Run 等)的 Enter/Space
@@ -925,7 +1062,12 @@ export const SessionItem = memo(function SessionItem({
         if (e.target !== e.currentTarget) return;
         if (!isEditing && (e.key === 'Enter' || e.key === ' ')) {
           e.preventDefault();
-          onClick(session.id);
+          onClick(session.id, {
+            shiftKey: e.shiftKey,
+            metaKey: e.metaKey,
+            ctrlKey: e.ctrlKey,
+            altKey: e.altKey,
+          });
         }
       }}
       onContextMenu={(e) => {
@@ -938,7 +1080,8 @@ export const SessionItem = memo(function SessionItem({
         }
         e.preventDefault();
         e.stopPropagation();
-        prefetchRemovalPreflight();
+        if (!canOpenTaskMenu) return;
+        if (!navigationOnly) prefetchRemovalPreflight();
         setMenuPos({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
@@ -948,12 +1091,8 @@ export const SessionItem = memo(function SessionItem({
         'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
-        // 缩进 + padding(见文件头注释的文字列对齐口径):
-        //   indented=true → 左 22px（Project Sessions 缩进,比顶层深一档;
-        //     2026-07 用户定稿在 18px 基础上再 +4px 加深层级)
-        //   indented=false → 左 12px（Pinned / Unclassified / Dialogue 段）
         // 右侧信息槽按内容收缩；hover 时 archive 快捷按钮覆盖同一槽位。
-        indented ? 'pl-[22px] pr-2' : 'pl-3 pr-2',
+        'pl-3 pr-2',
         // 注意:不加 transition-colors —— 行 bg 的 hover/active 变化要瞬时,
         // 否则归档/取消归档后 DOM 列表重排,原 hover bg 在前一个屏幕位置上要
         // 跑完 150ms 渐变才褪掉,视觉上像是"旧行仍然选中,延迟才切到新行"。
@@ -963,10 +1102,12 @@ export const SessionItem = memo(function SessionItem({
         // active 描边必须画在盒内且不参与布局。真实 border 会让固定宽高的
         // border-box 内容区四边各缩 1px,导致选中行的左侧 icon / 标题整体右移。
         isActive
-          ? 'bg-sidebar-item-active text-sidebar-item-active-foreground shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]'
+          ? 'bg-sidebar-item-active [--task-tag-ring-bg:hsl(var(--sidebar-item-active))] text-sidebar-item-active-foreground shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)]'
           : isSelected
-            ? 'bg-[var(--chat-input-chip-bg)] text-foreground'
+            ? 'bg-[var(--chat-input-chip-bg)] [--task-tag-ring-bg:var(--chat-input-chip-bg)] text-foreground'
             : cn(
+                // 标签色球描边不随 hover 换色:CINDY 的 hover 底是半透明叠加色,
+                // 用作描边会透出色球本色,描边消失、色球看似变大。
                 'text-foreground hover:bg-sidebar-item-hover',
                 // 菜单开着时鼠标常会离开行,行底仍保持 hover 色。
                 menuPos !== null && 'bg-sidebar-item-hover',
@@ -980,8 +1121,15 @@ export const SessionItem = memo(function SessionItem({
           保证两处完全一致。
           外包 15px 定宽槽:状态图标本体 12px,槽宽与顶部导航/文件夹图标(15)一致,
           让会话标题与其它行落在同一文字列(见文件头注释)。 */}
-      <span className="flex w-[15px] shrink-0 items-center justify-center">
+      <span className={cn("flex shrink-0 items-center justify-center empty:hidden", inboxMode ? "w-[18px]" : "w-[15px]")}>
         <SessionStatusIcon
+          hasSeparateStatusIndicator={showRightStatus}
+          hideHarness={inboxProject ? !showProject : !taskInfoFields.includes('harness')}
+          identityIcon={showProject && inboxProject ? (
+            <ResolvedProjectIcon directory={inboxProject}
+              remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
+              name={sourceLabel} size={18} />
+          ) : undefined}
           session={session}
           isRunning={leftIconRunning}
           isAttached={isAttached}
@@ -990,6 +1138,19 @@ export const SessionItem = memo(function SessionItem({
           showAttentionDot={false}
         />
       </span>
+      {sharedTaskRole === 'owned' ? (
+        <span
+          className="flex w-3 shrink-0 items-center justify-center"
+          data-testid={`shared-task-role-slot-owned-${session.id}`}
+        >
+          <Crown
+            size={12}
+            strokeWidth={1.8}
+            className="text-[var(--warning-fg)]"
+            aria-label={t('sharedTask.roleHost')}
+          />
+        </span>
+      ) : null}
 
       {isEditing ? (
         <SessionRenameInput
@@ -1021,23 +1182,14 @@ export const SessionItem = memo(function SessionItem({
         >
           {/* 绑定徽章优先于普通自动化 Timer:persistentSession 会话两者皆真,
               主图标统一为 Timer，绑定态额外承载频率/暂停信息。 */}
-          {boundSchedules.length > 0 ? (
-            <ScheduleBindingBadge schedules={boundSchedules} activeForeground={isActive} />
+          {!hasAutomationMeta ? null : boundSchedules.length > 0 ? (
+            <ScheduleBindingBadge
+              schedules={boundSchedules}
+              deviceLinkDeviceId={session.deviceLinkDeviceId}
+              activeForeground={isActive}
+            />
           ) : isAutomationGenerated ? (
-            <Tip text={t('ccAgent.sidebar.scheduleBinding.viewTask')}>
-              <button
-                type="button"
-                className="inline-flex shrink-0 cursor-pointer focus:outline-none"
-                aria-label={t('ccAgent.sidebar.scheduleBinding.viewTask')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleAutomationIconClick();
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-              >
-                <AutomationTimerIcon size={10} activeForeground={isActive} />
-              </button>
-            </Tip>
+            <AutomationSessionButton sessionId={session.id} size={10} activeForeground={isActive} />
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}
@@ -1045,6 +1197,15 @@ export const SessionItem = memo(function SessionItem({
           >
             {titleContent}
           </SidebarTitleMarquee>
+          {/* 任务标签常显、紧跟标题，不属于任务信息复选；标题过长时标题截断让位。 */}
+          <TaskTagDots tags={session.tags} />
+          {/* 这件任务所在的项目交给了伙伴时，显示伙伴头像（伙伴在跟进）。 */}
+          {showTeammate && <BotFollowMark followers={followers} />}
+          <SessionOriginMark
+            session={session}
+            isActive={isActive}
+            suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+          />
           {remoteIconKind && (
             <RemoteProjectIcon
               kind={remoteIconKind}
@@ -1056,25 +1217,31 @@ export const SessionItem = memo(function SessionItem({
               )}
             />
           )}
-          {sourceLabel ? (
+          {/* Agent 在另一台电脑运行(任务在本机)的标识在左侧 Agent 图标上(信号波纹)。 */}
+          {showProject && sourceLabel && !inboxMode ? (
             <span
               title={sourceLabel}
+              data-project-source
               className={cn(
-                'min-w-0 truncate text-xs font-normal',
+                'inline-flex min-w-0 items-center gap-1 text-xs font-normal',
                 isActive
                   ? 'text-sidebar-item-active-foreground/70'
                   : 'text-[var(--cmd-palette-item-meta)]',
               )}
             >
-              {sourceLabel}
+              {session.workspaceKind !== 'dialogue' && sessionProjectDirectory(session) && (
+                <ResolvedProjectIcon directory={sessionProjectDirectory(session)!}
+                  remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
+                  name={sourceLabel} size={14} />
+              )}
+              <span className="truncate">{sourceLabel}</span>
             </span>
           ) : null}
         </span>
       )}
 
       {/* 右侧任务信息 + Archive 快捷按钮。
-          时间使用 sidebar 排序同一时间轴 session.updatedAt(scheduler 自动 fire
-          也会 bump,不用 userSendAt 避免被绑定给定时任务的会话时间冻结)。
+          时间与 sidebar 排序共用 lastActivityAt 的回退口径。
           worktree 并入任务信息复选,与 PR / 费用同一槽,不再常驻分叉图标。
           archive 快捷按钮 hover/focus 时进同一格文档流,标题 truncate 让位;
           完整菜单仍走右键。槽宽跟可见内容走:平时信息槽有多宽占多宽,「任务信息 =
@@ -1095,14 +1262,26 @@ export const SessionItem = memo(function SessionItem({
                 'col-start-1 row-start-1 flex items-center gap-1',
                 // duration 与 action 按钮组的渐显同拍(120ms),让位/回归一进一出同步。
                 'transition-opacity duration-[120ms]',
-                !archivePending && 'group-hover:opacity-0 group-focus-within/slot:opacity-0',
-                menuPos !== null && 'opacity-0',
-                archivePending && 'opacity-0',
+                hasHoverActions && !archivePending &&
+                  'group-hover:opacity-0 group-hover:w-0 group-hover:overflow-hidden group-focus-within/slot:opacity-0 group-focus-within/slot:w-0 group-focus-within/slot:overflow-hidden',
+                hasHoverActions && actionsOpen && 'opacity-0 w-0 overflow-hidden',
+                archivePending && 'opacity-0 w-0 overflow-hidden',
                 // mod+1..9 序号徽标出现时同样让位:徽标独占行尾,不与时间/badge 并排。
-                ordinalBadgeLabel != null && 'opacity-0',
+                ordinalBadgeLabel != null && 'opacity-0 w-0 overflow-hidden',
               )}
             >
-              {showRightStatus ? (
+              {cindyMakePreparing && rightStatusKind === 'running' ? (
+                <span
+                  className={cn(
+                    'max-w-[9rem] truncate text-xs font-normal',
+                    isActive
+                      ? 'text-sidebar-item-active-foreground/80'
+                      : 'text-[var(--cmd-palette-item-meta)]',
+                  )}
+                >
+                  {t('cindyMake.code.phases.' + cindyMakePreparing)}
+                </span>
+              ) : showRightStatus ? (
                 <SidebarRightStatusIndicator kind={rightStatusKind} isActive={isActive} />
               ) : (
                 // 任务信息复选:按用户勾选拼装 pr / worktree / tokens / cost / time;默认仅
@@ -1128,7 +1307,11 @@ export const SessionItem = memo(function SessionItem({
               </span>
             )}
             {canQuickArchive && archivePending && (
-              <button
+              <Button
+                variant="secondary"
+                tone="danger-surface"
+                size="xs"
+                compact
                 ref={confirmPillRef}
                 type="button"
                 onClick={(e) => {
@@ -1138,49 +1321,44 @@ export const SessionItem = memo(function SessionItem({
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className={cn(
-                  'absolute right-0 top-0 flex h-6 w-14 items-center justify-center rounded-md text-xs font-medium',
-                  'bg-[color-mix(in_srgb,hsl(var(--destructive))_15%,transparent)] text-[hsl(var(--destructive))] hover:bg-[color-mix(in_srgb,hsl(var(--destructive))_25%,transparent)]',
-                  'transition-colors focus:outline-none',
-                )}
+                className="absolute right-0 top-0 w-14"
                 aria-label={t('ccAgent.sidebar.sessionMenu.archived')}
               >
                 {t('ccAgent.sidebar.sessionMenu.archived')}
-              </button>
+              </Button>
             )}
             {/* Action 按钮组（hover/menu open 时浮现，archivePending 期间整组让位给红色 pill）。
               尺寸/视觉与 Project Header 的 ProjectAction 同套（size-5 / icon 14 /
               strokeWidth 2 / gap-0.5）；普通行 hover 走 sidebar-item-hover，选中行
               则用 active foreground 的半透明叠色保持红色胶囊内的反色体系。
-              组装顺序固定为 [Run(automation only), More, Archive | Undo]：
+              普通模式为 [Run(automation only), More, Archive | Undo]；收件箱用稍后处理替换 More，
+              不再显示 Run，其他操作仍可从右键菜单进入：
                 - 非 archived：More + Archive；Archive pill 撤回(超时/点外面)后
                   按钮立即还原,符合用户对 "撤回 = 回到点击前" 的直觉预期。
                 - archived：More + Undo（lucide Undo），单击直接走 unarchive，
                   不像 Archive 那样需要二次确认 pill（unarchive 非破坏性）。 */}
-            {!archivePending && (
+            {hasHoverActions && !archivePending && (
               <>
                 {/* 入流占位只负责把标题挤窄;真正的按钮保持可聚焦,不能 display:none。 */}
                 <div
                   aria-hidden
                   className={cn(
                     'invisible col-start-1 row-start-1 h-6 items-center gap-0.5',
-                    menuPos !== null
+                    actionsOpen
                       ? 'flex'
                       : 'hidden group-hover:flex group-focus-within/slot:flex',
                   )}
                 >
                   {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
-                  <span className="size-5 shrink-0" />
-                  {isArchived && !remoteWritesBlocked ? (
-                    <span className="size-5 shrink-0" />
-                  ) : canQuickArchive ? (
+                  {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
+                  {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
                     <span className="size-5 shrink-0" />
                   ) : null}
                 </div>
                 <div
                   className={cn(
                     'absolute right-0 top-0 flex h-6 items-center gap-0.5',
-                    menuPos !== null
+                    actionsOpen
                       ? 'opacity-100'
                       : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
                   )}
@@ -1201,7 +1379,7 @@ export const SessionItem = memo(function SessionItem({
       {!isEditing && ordinalBadgeLabel != null && (
         <span
           className={cn(
-            'pointer-events-none absolute inset-y-0 right-2 z-20 flex items-center',
+            'pointer-events-none absolute inset-y-0 right-2 z-page-float flex items-center',
             isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
           )}
         >
@@ -1212,7 +1390,7 @@ export const SessionItem = memo(function SessionItem({
       {/* 右键菜单：与 ProjectNode 同款 coordinate-anchored DropdownMenu —
           隐形 fixed-position trigger 锚定到 onContextMenu 捕获的鼠标坐标，
           Radix 自动处理打开/关闭、ESC、点外面关闭等行为。 */}
-      {!isEditing && (
+      {canOpenTaskMenu && !isEditing && (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
@@ -1232,114 +1410,25 @@ export const SessionItem = memo(function SessionItem({
               }}
             />
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            sideOffset={2}
-            onClick={(e) => e.stopPropagation()}
-            // 统一菜单 surface(menuStyles)。min-w-32:基线 128px,长 label
-            // (如「复制 SDK Session ID」)按 Radix 内容自适应,避免被截断。
-            className={cn(MENU_CONTENT_CLASS, 'min-w-32 overflow-hidden')}
-          >
-            {isArchived ? (
-              <>
-                {/* Archived 变体：Rename / Unarchive / [Copy Session ID submenu] / Delete */}
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleRenameSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.rename')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleUnarchiveSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.unarchive')}
-                </DropdownMenuItem>
-                {exportShareMenuItem}
-                {copySessionIdSubmenu}
-                <DropdownMenuSeparator className={MENU_SEPARATOR_CLASS} />
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleDeleteSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.delete')}
-                </DropdownMenuItem>
-              </>
-            ) : isEmpty ? (
-              <>
-                {/* Draft 变体：Rename / [Copy Session ID submenu] / Delete */}
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleRenameSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.rename')}
-                </DropdownMenuItem>
-                {copySessionIdSubmenu}
-                <DropdownMenuSeparator className={MENU_SEPARATOR_CLASS} />
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleDeleteSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.delete')}
-                </DropdownMenuItem>
-              </>
-            ) : (
-              <>
-                {/* 标准 / Pinned 变体：Pin↔Unpin / Rename / [Copy Session ID submenu] / Archived / Delete */}
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handlePinSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {isPinned
-                    ? t('ccAgent.sidebar.sessionMenu.unpin')
-                    : t('ccAgent.sidebar.sessionMenu.pin')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleRenameSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.rename')}
-                </DropdownMenuItem>
-                {moveToProjectSubmenu}
-                <DropdownMenuSeparator className={MENU_SEPARATOR_CLASS} />
-                {copySessionIdSubmenu}
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleOpenInNewWindowSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
-                </DropdownMenuItem>
-                {exportShareMenuItem}
-                <DropdownMenuSeparator className={MENU_SEPARATOR_CLASS} />
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleArchiveSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.archived')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={remoteWritesBlocked}
-                  onSelect={handleDeleteSelect}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.delete')}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
+          <SessionTaskMenu key={`${session.deviceLinkDeviceId ?? ''}:${session.id}`}
+            snoozeAction={inboxMode && !hideInboxActions && !navigationOnly ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
+            allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
+            session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
+            returnFocus={() => rowRef.current?.focus()}
+            onRename={handleRenameSelect} onPin={handlePinSelect}
+            onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
+            onOpenInNewWindow={handleOpenInNewWindowSelect}
+            openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
+            showActiveTaskShortcuts={isActive}
+            archiveShortcutEnabled={!inboxMode}
+            move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
+          />
         </DropdownMenu>
       )}
 
       {/* 导出 .cshare 弹窗:仅打开时挂载,避免侧栏每行常驻 Dialog 实例。 */}
+      {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
       {shareExportOpen && (
         <SessionShareExportDialog
           open={shareExportOpen}
@@ -1365,7 +1454,9 @@ export const SessionItem = memo(function SessionItem({
       sessionId={session.id}
       prRefs={prRefs}
       isAutomationSession={showAutomationTooltip}
+      hoverText={session.source === 'plugin-page' ? session.pluginPageHoverText : undefined}
       controlledOpen={rowTooltipOpen}
+      onOpenChange={setRowTooltipOpen}
     >
       {row}
     </SessionTooltip>
@@ -1373,15 +1464,17 @@ export const SessionItem = memo(function SessionItem({
 });
 
 /** SessionItem 右侧 hover action 图标按钮 —— 尺寸/视觉与 Project Header 的
- *  ProjectAction 基本一致(size-5 / icon 14×14 / strokeWidth 2 / 圆角 md /
+ *  ProjectAction 基本一致(size-5 / icon 14×14 / strokeWidth 2 / 标准按钮圆角 /
  *  普通行 hover 用 sidebar-item-hover + foreground；选中行保持 active foreground,
  *  hover 只叠一层同色半透明高光)。 */
-function SessionAction({
+export function SessionAction({
+  inboxComplete,
   label,
   onClick,
   isActive,
   children,
 }: {
+  inboxComplete?: boolean;
   label: string;
   onClick: (e: ReactMouseEvent<HTMLButtonElement>) => void;
   isActive: boolean;
@@ -1389,8 +1482,10 @@ function SessionAction({
 }) {
   return (
     <Tip text={label}>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        tone="quiet"
+        data-inbox-complete={inboxComplete}
         aria-label={label}
         onClick={(e) => {
           e.stopPropagation();
@@ -1399,15 +1494,16 @@ function SessionAction({
         onPointerDown={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
         className={cn(
-          'shrink-0 size-5 flex items-center justify-center rounded-md',
+          'shrink-0 size-5 p-0 flex items-center justify-center',
           'focus:outline-none',
           isActive
-            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
-            : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground',
+            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
+            : 'text-sidebar-action-icon enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:hsl(var(--sidebar-item-hover))] hover:text-foreground',
         )}
       >
         {children}
-      </button>
+      </Button>
     </Tip>
   );
 }
+import { isSharedTaskPeer } from '@cindy/device-link';

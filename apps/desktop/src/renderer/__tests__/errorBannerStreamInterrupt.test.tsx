@@ -16,7 +16,7 @@ const { useCodexRuntimeRouteMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: (key: string) => key.startsWith('chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED'), language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => undefined },
 }));
 
@@ -35,6 +35,7 @@ vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
 
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '@/components/chat/ErrorMessageCard';
+import { classifyCodexError } from '../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 const STREAM_RAW =
@@ -47,6 +48,34 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+// #7356 follow-up, component: live and persisted errors show the same cause,
+// while arbitrary diagnostics remain collapsed. No approval/retry is performed.
+describe('MCP fixed cause guidance', () => {
+  it.each([
+    ['User instructions changed; retry against the current request.', 'INSTRUCTIONS_CHANGED'],
+    ['Plugin or task Auto authorization is no longer active.', 'AUTHORIZATION_INACTIVE'],
+    ['Command review needs concrete command text.', 'MISSING_EVIDENCE'],
+    ['Unrecognized reviewer text api_key=private-test-value', null],
+  ])('shows %s in live and history', (cause, suffix) => {
+    const error = `[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ${cause}`;
+    const key = `chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED${suffix ? `_${suffix}` : ''}`;
+    const onRetry = vi.fn();
+    for (const surface of ['live', 'history']) {
+      const view = render(surface === 'live'
+        ? <ErrorBanner error={error} onRetry={onRetry} agentKind="codex" />
+        : <ErrorMessageCard message={error} />);
+      expect(screen.getByText(key)).toBeTruthy();
+      expect(screen.queryByText(/private-test-value/)).toBeNull();
+      expect(screen.queryByText(error)).toBeNull();
+      fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+      expect(screen.queryByText(/private-test-value/)).toBeNull();
+      if (suffix) expect(screen.getByText(error)).toBeTruthy();
+      expect(onRetry).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
 });
 
 describe('ErrorBanner — LiteLLM 流中断', () => {
@@ -84,6 +113,62 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
 
     expect(screen.getByText('chat.errorBanner.streamInterruptedNoRetry')).toBeTruthy();
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+  });
+
+  it('Codex 提前闭流展示 streamInterrupted、保留重试与可读历史恢复，且不劫持 Reconnecting 进度', () => {
+    const streamClosed = 'stream disconnected before completion: stream closed before response.completed';
+    const onRetry = vi.fn();
+    const onForkStripEncrypted = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: streamClosed,
+        retryText: 'retry-token',
+        onRetry,
+        onForkStripEncrypted,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeTruthy();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: streamClosed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+
+    render(
+      createElement(ErrorBanner, {
+        error: `Reconnecting... 1/5 (${streamClosed})`,
+        isRecoverable: true,
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+    expect(screen.getByText('chat.errorBanner.networkReconnecting')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
+  });
+
+  it('renders the status-bearing Codex terminal error as a network failure', () => {
+    const { message, errorStatus, reason } = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
+    });
+    expect(errorStatus).toBe(502);
+    expect(reason).toBeUndefined();
+    render(createElement(ErrorBanner, {
+      error: `${message} (HTTP ${errorStatus})`,
+      retryText: 'retry-token',
+      onRetry: vi.fn(),
+      agentKind: 'codex',
+    }));
+
+    expect(screen.getByText('chat.errorBanner.networkUnreachable')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterrupted')).toBeNull();
   });
 });
 
@@ -189,7 +274,7 @@ describe('ErrorBanner — LiteLLM 外壳拆封', () => {
       }),
     );
 
-    expect(screen.getByText('Upstream rejected the request!')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(XAI_REJECTED_RAW)).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(XAI_REJECTED_RAW)).toBeTruthy();

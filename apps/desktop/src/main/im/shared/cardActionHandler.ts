@@ -14,36 +14,31 @@
  * 兼容已发出的旧卡片, 见 cardBuilders 头注释)。
  */
 
+import { getImMaker as getMaker, readImRuntimePorts } from './runtimePorts.js';
+import type { DesktopCcPrefs } from '../index.js';
+import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
+import { imText } from './imText';
 import fs from 'node:fs';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
 import {
   hasSessionPermissionUpdates,
-  type AgentKind,
   type Effort,
+  type EngineKind,
   type InteractionDecision,
   type PermissionMode,
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
-import { getMaker } from '../../maker-host';
-import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live';
+import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
 import {
   getSessionProvider,
   normalizeSessionProviderId,
   setSessionProvider,
 } from '../../maker-host/session-provider-store';
-import {
-  cancelPendingAgentSwitchForSession,
-  clearPendingCredentialSwitchForSession,
-  getPendingCredentialSwitchTarget,
-  isSessionInTurn,
-  registerPendingCredentialSwitchForSession,
-  withSendToSessionLock,
-  wakeSessionInputAfterCredentialSwitch,
-} from '../../maker-ipc/register';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
-import { getDesktopCcPrefs, type DesktopCcPrefs } from '../index';
+import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
+import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -58,12 +53,12 @@ import {
   type ControlProject,
   type ControlSession,
 } from './controlProjects';
-import { exitControl } from './controlState';
+import { projectToken } from './projectToken';
+import { exitControl, getDirectPicker } from './controlState';
 import { startThreadControlFlow } from './controlFlow';
 import { bindingStore, executeDetach, type BindingAttachResult } from '../binding';
 import { generateTakeoverSummary } from './sessionSummary';
-import { broadcastSessionCreated } from './sessionBroadcast';
-import { readImDefaultSettings } from '../defaultSettingsStore';
+import { imChatPermissionMode } from './chatOverrides';
 import { decodeFeishuLaneUserId, type IdentityKey } from '@cindy/im';
 import {
   readModelRouteSnapshot,
@@ -73,6 +68,8 @@ import {
   updateModelEffort,
   updatePermissionMode,
 } from './sessionRepo';
+import { companionManagedCommandFallback } from './botCommands';
+import { markImSessionManualRouteOverride } from './manualRouteOverride';
 import { changeSessionPermissionMode } from './permissionModeControl';
 import type { ImCardBuilders } from './cardBuilders';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
@@ -99,9 +96,8 @@ function pickRandom<T>(arr: readonly T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-const DESKTOP_CC_DEFAULTS: DesktopCcPrefs = {
-  model: 'claude-sonnet-4-6',
-  providerId: null,
+/** 桌面偏好还没推过来时的兜底;模型不写死,按新建任务口径实时解析。 */
+const DESKTOP_CC_DEFAULTS: Omit<DesktopCcPrefs, 'model' | 'providerId'> = {
   effort: 'medium',
   permissionMode: 'acceptEdits',
   fastMode: false,
@@ -112,6 +108,13 @@ export function createCardActionHandler(
   cards: ImCardBuilders,
   turnRunner: ImTurnRunner,
 ): (im: ChannelIM) => () => void {
+  const runtime = readImRuntimePorts();
+  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
+  const {
+    applyPiImModelSelectionUnderLock, cancelPendingAgentSwitchForSession,
+    clearPendingCredentialSwitchForSession, getPendingCredentialSwitchTarget,
+    isSessionInTurn, registerPendingCredentialSwitchForSession, wakeSessionInputAfterCredentialSwitch,
+  } = runtime.sessionControl;
   const { ui, channel, threadScoped } = adapter;
   const log = createLogger(`im:${channel}:card`);
   const threadUi = ui.thread;
@@ -136,8 +139,8 @@ export function createCardActionHandler(
    * 都是绑定那个项目」)。绑定错身份比不绑定糟得多 —— fail-closed, 让用户在目标
    * 话题里重发 /ctr 拿一张新卡。
    *
-   * 判据: 群卡(chatId 为 `oc_` 前缀)+ senderId 不是 lane。DM 卡(chatId 是对方
-   * open_id)与改投 owner 私聊的卡本就该按 open_id 记账, 不受影响。
+   * 群聊和私聊的 chatId 都可能以 oc_ 开头。调用方先匹配本次私聊发卡回执；
+   * 剩余 oc_ 回调只有能还原话题身份时才接受。
    */
   function isGroupCardWithLostLane(event: IMCardActionEvent): boolean {
     if (channel !== 'feishu') return false;
@@ -341,6 +344,46 @@ export function createCardActionHandler(
       const previousProviderId = previousRoute
         ? previousRoute.providerId
         : getSessionProvider(sessionId);
+      const liveBeforePick = turnRunner.getMakerSessionById(sessionId);
+      const sessionAgentKind = liveBeforePick?.agentKind ??
+        (await getMaker().getSessionMeta?.(sessionId))?.agentKind;
+      const isPluginEngineSession = sessionAgentKind === 'acp';
+      // 插件引擎任务(docs/plans/acp-plugin-bridge.md)：只在同一个引擎内换模型(卡片按钮带它自己的 providerId)，
+      // 与应用内选择器同一条路径；换到别的引擎要交接，只在应用里做。
+      if (isPluginEngineSession && (providerId ?? previousProviderId) !== previousProviderId) {
+        return new PluginEngineUnsupportedError('IM channels').message;
+      }
+      const isPiSession = sessionAgentKind === 'pi';
+      let admittedPluginTarget: { model: string; effort: Effort | '' } | null = null;
+      if (isPluginEngineSession) {
+        const targetProviderId = previousRoute?.providerId ?? (providerId ?? null);
+        const agentDeviceId = previousRoute?.agentDeviceId ?? null;
+        try {
+          const engines = agentDeviceId
+            ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
+            : listPluginEngineViews();
+          const admitted = admitPluginEngineSwitchTarget(
+            { providerId: targetProviderId, model: modelId, effort },
+            engines,
+          );
+          admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      }
+      // A plugin engine on another computer is checked via its plugin catalog above, not built-in provider routes.
+      if (previousRoute?.agentDeviceId && sessionAgentKind && !isPluginEngineSession) {
+        try {
+          await readImRuntimePorts().readRemoteProviderRoute({
+            agentDeviceId: previousRoute.agentDeviceId,
+            agentKind: sessionAgentKind,
+            providerId: providerId === undefined ? previousRoute.providerId : providerId,
+            model: modelId,
+          });
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      }
       const restorePersistentRoute = async (reason: string): Promise<void> => {
         if (!previousRoute) return;
         try {
@@ -356,14 +399,19 @@ export function createCardActionHandler(
         }
       };
       const rollbackRuntimeChange = async (reason: string): Promise<void> => {
-        setSessionProvider(sessionId, previousProviderId);
+        if (!isPluginEngineSession) setSessionProvider(sessionId, previousProviderId);
         const liveForRollback = turnRunner.getMakerSessionById(sessionId);
-        if (!liveForRollback || !previousRoute) return;
+        if (!previousRoute) return;
         try {
-          await liveForRollback.setModel(previousRoute.model, {
-            providerId: previousRoute.providerId,
-          });
-          if (effort) {
+          if (isPiSession) {
+            await applyPiImModelSelectionUnderLock(sessionId, previousRoute.model,
+              previousRoute.providerId, { model: modelId, providerId: providerId ?? previousProviderId });
+          } else if (liveForRollback) {
+            await liveForRollback.setModel(previousRoute.model, {
+              providerId: previousRoute.providerId,
+            });
+          }
+          if (liveForRollback && effort && previousRoute.effort) {
             await liveForRollback.setEffort(previousRoute.effort);
           }
         } catch (rollbackErr) {
@@ -374,16 +422,43 @@ export function createCardActionHandler(
       };
 
       // 持久化与运行态切换必须和 send / agent switch 共用 session 锁，保证后选覆盖先选。
-      try {
-        await updateModelEffort(sessionId, modelId, effort ?? 'high', providerId);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.error(`model:pick DB update failed: ${msg}`);
-        return msg;
+      if (!isPiSession) {
+        try {
+          // Plugin engines keep their own level when the model lists none ('' = the engine decides).
+          const nextModel = admittedPluginTarget ? admittedPluginTarget.model : modelId;
+          const nextEffort = admittedPluginTarget
+            ? admittedPluginTarget.effort
+            : (effort ?? (isPluginEngineSession ? '' : 'high'));
+          await updateModelEffort(sessionId, nextModel, nextEffort, isPluginEngineSession ? undefined : providerId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error(`model:pick DB update failed: ${msg}`);
+          return msg;
+        }
       }
 
+      let piDeferredGeneration: number | undefined;
+      const rollbackPiSelection = async (reason: string): Promise<void> => {
+        if (piDeferredGeneration !== undefined) {
+          cancelPendingSessionRuntimeMutation(sessionId, piDeferredGeneration);
+          return;
+        }
+        await rollbackRuntimeChange(reason);
+      };
       try {
-        const runtimeChange = await applyRuntimeSetModelChange({
+        const runtimeChange = isPiSession
+          ? await applyPiImModelSelectionUnderLock(sessionId, modelId, providerId, previousRoute)
+          : isPluginEngineSession
+            ? await (async () => {
+                const live = turnRunner.getMakerSessionById(sessionId);
+                const nextModel = admittedPluginTarget ? admittedPluginTarget.model : modelId;
+                const nextEffort = admittedPluginTarget?.effort || undefined;
+                if (live) {
+                  await live.setModel(nextModel, nextEffort ? { effort: nextEffort } : undefined);
+                }
+                return { status: 'applied' as const };
+              })()
+            : await applyRuntimeSetModelChange({
           maker: getMaker(),
           sessionId,
           model: modelId,
@@ -394,7 +469,27 @@ export function createCardActionHandler(
           wakeSessionInputQueue: wakeSessionInputAfterCredentialSwitch,
           getPendingCredentialSwitch: getPendingCredentialSwitchTarget,
           logger: log,
-        });
+          });
+        if (isPiSession && runtimeChange.status === 'deferred' && 'generation' in runtimeChange) {
+          piDeferredGeneration = runtimeChange.generation;
+        }
+
+        if (isPiSession) {
+          try {
+            // The Pi host transaction reads the old DB route to protect native
+            // history and register a correct rollback snapshot while busy.
+            await updateModelEffort(sessionId,
+              'effectiveModelId' in runtimeChange ? runtimeChange.effectiveModelId ?? modelId : modelId,
+              effort ?? 'high',
+              'effectiveProviderId' in runtimeChange ? runtimeChange.effectiveProviderId : providerId);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.error(`model:pick DB update failed after Pi selection: ${msg}`);
+            await restorePersistentRoute('Pi DB update');
+            await rollbackPiSelection('Pi DB update');
+            return msg;
+          }
+        }
 
         const liveAfterModel = turnRunner.getMakerSessionById(sessionId);
         if (runtimeChange.status !== 'deferred' && liveAfterModel && effort) {
@@ -404,7 +499,7 @@ export function createCardActionHandler(
             const msg = err instanceof Error ? err.message : String(err);
             log.warn(`model:pick live setEffort failed: ${msg}`);
             await restorePersistentRoute('setEffort');
-            await rollbackRuntimeChange('setEffort');
+            await rollbackPiSelection('setEffort');
             return msg;
           }
         }
@@ -418,6 +513,23 @@ export function createCardActionHandler(
       const liveAfterModel = turnRunner.getMakerSessionById(sessionId);
       if (!liveAfterModel) {
         log.info(`model:pick: no live session for ${sessionId.slice(-8)} — DB updated only`);
+      }
+      // 「脱离跟随」墓碑只在选择真正落地后写: 上面任何失败都会回滚持久路由, 若在
+      // updateModelEffort 里立碑, 失败回滚(同一函数)会让失败的选择永久脱离默认
+      // 跟随(PR #5155 review P2)。写失败按选择失败处理 —— 整体回滚并报错重试。
+      try {
+        await markImSessionManualRouteOverride(sessionId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.warn(`model:pick manual override marker failed: ${msg}`);
+        // applyRuntimeSetModelChange 可能已向 PendingCredentialSwitch 登记了延迟目标,
+        // 失败回滚必须一并撤销, 否则 turn 收口仍会应用一个卡片已报失败的选择
+        // (PR #5155 review P2)。
+        clearPendingCredentialSwitchForSession(sessionId);
+        await restorePersistentRoute('manual override marker');
+        if (isPiSession) await rollbackPiSelection('manual override marker');
+        else await rollbackRuntimeChange('manual override marker');
+        return msg;
       }
       // 这次 IM 选择晚于 renderer 登记的跨引擎 intent；只有整条 route 更新成功后
       // 才取消旧 intent，失败回滚时仍保留它供下一次发送重试。
@@ -441,12 +553,34 @@ export function createCardActionHandler(
     }
   }
 
+  async function resolveTaskPermissionModes(sessionId: string, payloadAgentKind: unknown) {
+    // A plugin-engine task validates against its own engine's modes (docs/plans/acp-plugin-bridge.md);
+    // the task row, not the card payload, decides which engine that is.
+    const task = await getMaker().getSessionMeta?.(sessionId).catch(() => null);
+    const agentKind: EngineKind = task?.agentKind === 'acp' || payloadAgentKind === 'acp'
+      ? 'acp'
+      : payloadAgentKind === 'codex'
+        ? 'codex'
+        : payloadAgentKind === 'pi'
+          ? 'pi'
+          : adapter.config.agentKind;
+    const permissionModes = task?.agentKind === 'acp'
+      ? await turnRunner.getPermissionModes('acp', {
+          sessionId,
+          providerId: task.providerId,
+          agentDeviceId: task.agentDeviceId,
+        })
+      : agentKind === 'acp'
+        ? []
+        : getMaker().getCapabilities(agentKind).permissionModes;
+    return { agentKind, permissionModes };
+  }
+
   async function handlePermissionModePick(im: ChannelIM, event: IMCardActionEvent): Promise<void> {
     const sessionId = String(event.payload.sessionId ?? '');
     const mode = String(event.payload.mode ?? '') as PermissionMode;
     const modeLabel = String(event.payload.modeLabel ?? mode);
-    const agentKind: AgentKind =
-      event.payload.agentKind === 'codex' ? 'codex' : adapter.config.agentKind;
+    const { agentKind, permissionModes } = await resolveTaskPermissionModes(sessionId, event.payload.agentKind);
 
     if (event.buttonId === 'permmode:confirm-full-access' && mode !== 'bypassPermissions') {
       log.warn(`permmode:confirm-full-access received non-full mode=${mode} — ignoring`);
@@ -458,7 +592,7 @@ export function createCardActionHandler(
     const result = await changeSessionPermissionMode({
       sessionId,
       mode,
-      modes: getMaker().getCapabilities(agentKind).permissionModes,
+      modes: permissionModes,
       confirmedFullAccess: event.buttonId === 'permmode:confirm-full-access',
       readPreviousMode: () => readPermissionMode(sessionId),
       getLiveSession: () => turnRunner.getMakerSessionById(sessionId),
@@ -553,12 +687,11 @@ export function createCardActionHandler(
       log.warn('permissionMode:fix-auto missing sessionId/fixUi — ignoring');
       return;
     }
-    const agentKind: AgentKind =
-      event.payload.agentKind === 'codex' ? 'codex' : adapter.config.agentKind;
+    const { permissionModes } = await resolveTaskPermissionModes(sessionId, event.payload.agentKind);
     const result = await changeSessionPermissionMode({
       sessionId,
       mode: 'auto',
-      modes: getMaker().getCapabilities(agentKind).permissionModes,
+      modes: permissionModes,
       confirmedFullAccess: false,
       readPreviousMode: () => readPermissionMode(sessionId),
       getLiveSession: () => turnRunner.getMakerSessionById(sessionId),
@@ -674,11 +807,6 @@ export function createCardActionHandler(
       log.warn('control:session-pick missing sessionId/botAppId — ignoring');
       return;
     }
-    // 群卡认不出自己属于哪条话题时绝不建绑定(否则接管会挂到私聊身份上)。
-    if (isGroupCardWithLostLane(event)) {
-      await rejectStaleGroupCard(im, event, 'control:session-pick');
-      return;
-    }
     log.info(`control:session-pick sessionId=...${sessionId.slice(-8)} displayName=${displayName}`);
 
     // ── threadScoped(thread = session)接管分支 ─────────────────────────────
@@ -778,7 +906,7 @@ export function createCardActionHandler(
       try {
         await im.sendMarkdownText(
           event.senderId,
-          summary ?? '_(回顾失败了, 在这个 thread 里直接发消息接着聊就行)_',
+          summary ?? imText('imBot.text.shared.takeover.summaryFailedThread'),
           { threadTs: established.scopeKey },
         );
       } catch (err) {
@@ -858,7 +986,7 @@ export function createCardActionHandler(
     // 总结失败时 fallback — 用户至少看到"已接管 + 直接发消息接着聊"。
     const summaryBody = summary
       ? `${headerText}\n\n${summary}`
-      : `${headerText}\n\n_(回顾失败了, 直接发消息接着聊就行)_`;
+      : `${headerText}\n\n${imText('imBot.text.shared.takeover.summaryFailed')}`;
     try {
       await im.patchMarkdownCard(event.messageId, summaryBody);
     } catch (err) {
@@ -888,8 +1016,8 @@ export function createCardActionHandler(
     // 然后 attach binding 把后续渠道消息路由到这个新 session。
     // session 创建参数:
     //   - agentKind = 'claude-code' (跟 desktop 默认一致)
-    //   - model/effort/fastMode 用 desktop 当前偏好(含 providerId, 缺省走
-    //     DESKTOP_CC_DEFAULTS) — 这是"用 desktop 默认"的承诺
+    //   - model/effort/fastMode 用 desktop 当前偏好(含 providerId; 偏好缺省时
+    //     模型按新建任务口径解析, 其余走 DESKTOP_CC_DEFAULTS) — 这是"用 desktop 默认"的承诺
     //   - permissionMode 例外: 飞书群 /ctr 用渠道设置「群聊新建任务权限档」
     //     (默认 auto), 私聊/其它渠道保持 desktop 偏好 — 两个创建分支必须一致,
     //     非 thread 分支才是 feishu(非 threadScoped 渠道)实际走的路径
@@ -902,28 +1030,28 @@ export function createCardActionHandler(
       log.warn('control:new missing botAppId/workingDir — ignoring');
       return;
     }
-    // 同 session-pick: 认不出话题的群卡不许建绑定, 免得接管落到私聊身份上。
-    if (isGroupCardWithLostLane(event)) {
-      await rejectStaleGroupCard(im, event, 'control:new');
-      return;
-    }
     log.info(
       `control:new workingDir=${workingDir} displayName=${displayName} sender=...${event.senderId.slice(-8)}`,
     );
 
-    const desktopPrefs = getDesktopCcPrefs() ?? DESKTOP_CC_DEFAULTS;
+    const newTaskDefault = await runtime.resolveNewTaskDefaultModelRoute('claude-code').catch(() => null);
+    const desktopPrefs: DesktopCcPrefs = getDesktopCcPrefs() ?? {
+      ...DESKTOP_CC_DEFAULTS,
+      model: newTaskDefault?.model ?? '',
+      providerId: newTaskDefault?.providerId ?? null,
+    };
     // 飞书群/话题里的 /ctr 新建: 权限档用渠道设置「群聊新建任务权限档」
     // (默认 auto 自动审批, 与群里 @bot 开话题建会话同一个设置项 —— 见
     // feishu adapter 的 sessions.permissionModeFor); 私聊保持 desktop 偏好不变。
-    // 正常路径走 senderId 的 lane 归一(群卡回调恒是话题 lane)。chatId 前缀
-    // (群 oc_ / p2p 是对方 open_id)保留作兜底判据: 上面的 fail-closed 已经把
-    // 「群卡 + 非 lane senderId」拦在建绑定之前, 这条兜底如今够不着, 留着是为了
-    // 万一那道门被放宽时权限档不会静默退回私聊那档(宁可按群算)。
-    const isFeishuGroupControl =
-      channel === 'feishu' &&
-      (decodeFeishuLaneUserId(event.senderId) !== null || event.chatId.startsWith('oc_'));
+    // 这个群在设置页「群聊」里单独设置过权限档时以它为准(同 permissionModeFor)。
+    const feishuControlLane = channel === 'feishu' ? decodeFeishuLaneUserId(event.senderId) : null;
+    const isFeishuGroupControl = feishuControlLane !== null;
     const controlNewPermissionMode = isFeishuGroupControl
-      ? readImDefaultSettings('feishu').groupPermissionMode
+      ? imChatPermissionMode(
+          'feishu',
+          botContextId,
+          feishuControlLane.chatId,
+        ) ?? desktopPrefs.permissionMode
       : desktopPrefs.permissionMode;
     log.info(
       `control:new permission mode=${controlNewPermissionMode} group=${isFeishuGroupControl} ` +
@@ -941,9 +1069,9 @@ export function createCardActionHandler(
       // (PR #744 review 第六轮);desiredEffort 让换模型时的 effort 按解析出的
       // 模型条目 reconcile(第十一轮)。
       {
-        fallbackModel: DESKTOP_CC_DEFAULTS.model,
+        fallbackModel: newTaskDefault?.model,
         desiredEffort: desktopPrefs.effort,
-        desiredFastMode: desktopPrefs.fastMode === true,
+        desiredFastMode: desktopPrefs.fastMode ?? false,
       },
     );
     // 换了模型时 effort 用 reconcile 结果(保存档可能超出兜底模型的支持集,原样透传
@@ -1007,7 +1135,7 @@ export function createCardActionHandler(
         created = newSession.id;
         await persistCreatedSessionProvider(newSession);
         await touchUserSent(newSession.id);
-        broadcastSessionCreated(newSession.id);
+        runtime.sessionCreated(newSession.id);
       } catch (err) {
         createErr = err instanceof Error ? err.message : String(err);
         log.error(`control:new(thread) setup failed: ${createErr}`);
@@ -1099,7 +1227,7 @@ export function createCardActionHandler(
       // 通知所有 renderer window: 这条 session 是 main 端创建的, 不走 renderer 的
       // sessionService.create -> sessionsBus 路径; 不主动 broadcast 的话 sidebar
       // useCCSessions 完全不知道有新 session, sidebar Projects 列表不会刷新。
-      broadcastSessionCreated(newSession.id);
+      runtime.sessionCreated(newSession.id);
     } catch (err) {
       attachErr = err instanceof Error ? err.message : String(err);
       log.error(`control:new setup failed: ${attachErr}`);
@@ -1242,14 +1370,35 @@ export function createCardActionHandler(
       await patchProjectCard(im, event.messageId, projectUi.attachedUnsupported);
       return;
     }
+    // 连接已交给伙伴(交出前发出的旧卡片迟到按压): 伙伴的工作目录是它的 Home, 不在渠道里切。
+    if (turnRunner.companionBotIdFor?.(botContextId)) {
+      await patchProjectCard(
+        im,
+        event.messageId,
+        adapter.ui.slash.companionManagedCommand ?? companionManagedCommandFallback(),
+      );
+      return;
+    }
 
     let workingDir: string;
     let displayName: string;
     let workspaceKind: 'project' | 'dialogue';
     if (kind === 'project') {
-      workingDir = String(event.payload.workingDir ?? '');
-      displayName = String(event.payload.displayName ?? workingDir);
+      // 按钮只带不透明标记, 目录从当前项目清单找回; 清单里已经没有这个项目就按失败收口。
+      // 升级前发出的旧卡片按钮里还带着目录本身, 照旧认。
+      const token = String(event.payload.projectToken ?? '');
+      const picked = token
+        ? (await listProjectsForControl({ projectsOnly: true, all: true })).find(
+            (project) => projectToken(project.workingDir) === token,
+          )
+        : undefined;
+      workingDir = picked?.workingDir ?? (token ? '' : String(event.payload.workingDir ?? ''));
+      displayName = picked?.displayName ?? String(event.payload.displayName ?? workingDir);
       workspaceKind = 'project';
+      if (token && !picked) {
+        await patchProjectCard(im, event.messageId, projectUi.switchFailed(displayName));
+        return;
+      }
       if (!workingDir) {
         log.warn('project:pick missing workingDir — ignoring');
         return;
@@ -1380,18 +1529,15 @@ export function createCardActionHandler(
       case 'permission:allow:once':
         return buildPermissionAllowOnceDecision();
       case 'permission:allow:always': {
-        // "Allow always for this session": ask the SDK to add a session-scoped
-        // allow rule for the same toolName so subsequent calls of the same tool
-        // skip the canUseTool callback. toolName comes from the original
-        // InteractionRequest (stashed in pendingInteractions at register time).
+        // 授权范围只从本机保存的原请求恢复，不采信按钮回传的授权标记。
         const entry = requestId ? lookupPending(requestId) : null;
-        const toolName = entry?.toolName;
-        if (!toolName) {
-          // No toolName recoverable — degrade to plain allow (one-shot). User
+        const request = entry?.permissionRequest;
+        if (!request) {
+          // No request recoverable — degrade to plain allow (one-shot). User
           // sees the same outcome as "allow once" for this single call.
           return buildPermissionAllowOnceDecision();
         }
-        return buildPermissionAllowAlwaysDecision(toolName);
+        return buildPermissionAllowAlwaysDecision(request);
       }
       case 'permission:deny':
         return buildPermissionDenyDecision(PERMISSION_USER_DENIED_REASON);
@@ -1456,10 +1602,18 @@ export function createCardActionHandler(
       case 'ask_user_question': {
         // 协议层多选是 JSON 数组; 收口卡展示再解成逗号分隔, 多问用分号。
         const joined = formatAskAnswersForDisplay(d.answers);
-        return joined ? ui.cards.ask.resolved(joined) : '✅ 已选择：继续';
+        return joined ? ui.cards.ask.resolved(joined) : imText('imBot.text.shared.card.askResolvedContinue');
       }
     }
   }
+
+  const pickerActions = new Map([
+    ['control:pick', handleControlPick],
+    ['control:back', handleControlBack],
+    ['control:session-pick', handleControlSessionPick],
+    ['control:new', handleControlNewSession],
+    ['control:exit', handleControlExit],
+  ]);
 
   return function attachCardActionHandler(im: ChannelIM): () => void {
     return im.onCardAction(async (event: IMCardActionEvent) => {
@@ -1473,6 +1627,15 @@ export function createCardActionHandler(
           log.info(
             `card action sender=...${event.senderId.slice(-8)} button=${event.buttonId} payload=${JSON.stringify(event.payload).slice(0, 200)}`,
           );
+
+          // 公共对话(服务器频道)不接入本机桌面任务 / 项目: 即使旧卡仍在，接管 / 项目按钮也不执行。
+          if (
+            (event.buttonId.startsWith('control:') || event.buttonId.startsWith('project:')) &&
+            adapter.blocksLocalTaskAccess?.(event.senderId)
+          ) {
+            log.warn(`ignored local-task card action in public conversation button=${event.buttonId}`);
+            return;
+          }
 
           // model:pick is NOT an InteractionRequest reply — it's a direct command
           // triggered by the /model slash command's picker card. Handle it
@@ -1514,24 +1677,27 @@ export function createCardActionHandler(
           //   session-pick    → attach binding + 接力 brief
           //   new             → 新建 session + attach
           //   exit            → patch 为 resolved 卡片, 不动 session
-          if (event.buttonId === 'control:pick') {
-            await handleControlPick(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:back') {
-            await handleControlBack(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:session-pick') {
-            await handleControlSessionPick(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:new') {
-            await handleControlNewSession(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:exit') {
-            await handleControlExit(im, event);
+          const pickerAction = pickerActions.get(event.buttonId);
+          if (pickerAction) {
+            const botId = String(event.payload.botAppId ?? '');
+            const picker = channel === 'feishu' ? getDirectPicker(botId, event.senderId) : undefined;
+            const stale = picker
+              ? picker.messageId !== event.messageId || picker.chatId !== event.chatId
+              : isGroupCardWithLostLane(event);
+            if (stale) {
+              await rejectStaleGroupCard(im, event, event.buttonId);
+              return;
+            }
+            if (picker?.finishing) return;
+            const terminal = event.buttonId !== 'control:pick' && event.buttonId !== 'control:back';
+            if (picker && terminal) picker.finishing = true;
+            try {
+              await pickerAction(im, event);
+            } finally {
+              if (picker && terminal && getDirectPicker(botId, event.senderId) === picker) {
+                exitControl(botId, event.senderId);
+              }
+            }
             return;
           }
           if (event.buttonId === 'control:thread-exit') {
@@ -1587,6 +1753,7 @@ export function createCardActionHandler(
           // 授权卡保留原始正文(工具名 + 参数预览)再追加决策结果 — 用户要能
           // 回看自己批准的是什么; 其它交互卡维持整卡替换的旧形态。
           const resolvedLabel = describeDecision(decision);
+          if (resolved.shared) return; // Shared presenter updates every surface once.
           const spec = resolved.permissionCard
             ? cards.buildResolvedPermissionCard(resolved.permissionCard, resolvedLabel)
             : cards.buildResolvedCard(resolvedLabel);

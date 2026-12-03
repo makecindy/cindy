@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 /**
  * TelegramRemoteDevices —— 个人 Telegram bot 设置卡里的「我的其他设备」区块。
  *
@@ -22,6 +23,7 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import type { OfficialTelegramStatus } from '../../../shared/hookControlIpc';
 
 const log = createLogger('TelegramRemoteDevices');
 
@@ -36,6 +38,7 @@ interface RemoteStatus {
   reason: string | null;
   /** 稳定错误分类, 展示走 i18n。 */
   code: 'invalid-token' | 'provider-api' | 'network' | 'secret-unavailable' | null;
+  official?: OfficialTelegramStatus;
 }
 
 /** 每台设备的探测结果:未知(拉取中)/ 拿到状态 / 版本太老 / 拉取失败。 */
@@ -197,6 +200,11 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
             ? (probes[d.deviceId] ?? { state: 'loading' })
             : { state: 'failed' };
           const status = probe.state === 'ok' ? probe.status : null;
+          const official = status?.official;
+          const officialState = official?.status === 'connecting' ? 'connecting'
+            : official?.status === 'error' ? 'error'
+            : official?.bindingState !== 'confirmed' ? 'notConfigured'
+            : official.status === 'connected' && official.available ? 'connected' : 'offline';
           // 只有"正在占着同一个 bot"才值得给下线按钮: 不同 bot 根本不冲突,
           // 已下线/未绑定的更没有可下线的东西。
           const sameBot = !!status?.appId && (!selfAppId || status.appId === selfAppId);
@@ -229,31 +237,31 @@ export function TelegramRemoteDevices({ selfAppId }: { selfAppId: string | null 
                   {d.name}
                 </span>
                 <span className="truncate text-11 text-[var(--settings-source-meta)]">{detail}</span>
+                {official ? (
+                  <span className="text-11 text-[var(--settings-source-meta)]">
+                    {t('bots.capabilities.officialInherited')} · {t(`settings.telegramBot.remoteDevices.state.${officialState}`)}
+                  </span>
+                ) : null}
               </div>
               {canTakeOffline ? (
-                <button
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  loading={busyDeviceId === d.deviceId}
                   type="button"
                   onClick={() => void takeOffline(d.deviceId, status.appId!)}
                   disabled={busyDeviceId !== null}
-                  className={cn(
-                    'flex h-[28px] shrink-0 items-center justify-center gap-1.5 rounded-full px-3',
-                    'border border-[var(--settings-btn-secondary-border)] bg-[var(--settings-btn-secondary-bg)]',
-                    'text-11 font-medium text-[var(--settings-btn-secondary-text)]',
-                    busyDeviceId !== null && 'cursor-not-allowed opacity-40',
-                  )}
                 >
                   {busyDeviceId === d.deviceId ? (
-                    <span
-                      className="inline-flex animate-spin motion-reduce:animate-none"
-                      aria-hidden
-                    >
+                    <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden>
                       <Loader2 size={12} />
                     </span>
                   ) : (
                     <PowerOff size={12} />
                   )}
                   {t('settings.telegramBot.remoteDevices.takeOffline')}
-                </button>
+                </Button>
               ) : null}
             </div>
           );

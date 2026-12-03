@@ -8,10 +8,16 @@ import {
   createEmptyAssistantMessageRecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
+  createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
+  createResponsesReasoningContentRecoveryRule,
+  createResponsesToolAudioRecoveryRule,
+  stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,
+  createToolReferenceRecoveryRule,
+  lowerToolReferencesFromBody,
   dedupeDuplicateToolUseIds,
   dedupeDuplicateToolUseIdsFromBody,
   repairToolExchangeAdjacency,
@@ -21,8 +27,14 @@ import {
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
+  stripResponsesReasoningContentFromBody,
   stripImageGenerationItemsWithoutIdFromBody,
   stripNonAnthropicFields,
+  stripNonCanonicalResponsesItemIdsFromBody,
+  createResponsesItemIdPrefixRecoveryRule,
+  createResponsesItemIdLengthRecoveryRule,
+  shortenOversizedResponsesItemIdsFromBody,
+  shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
 } from './transform.js';
@@ -38,6 +50,34 @@ const ctx: RequestTransformCtx = {
   url: '/v1/responses',
   headers: { 'thread-id': 'thread-a' },
 };
+
+describe('tool reference protocol lowering (#8593)', () => {
+  it('only lowers tool-result content, preserving opaque inputs and other content', () => {
+    const reference = { type: 'tool_reference', tool_name: 'lookup' };
+    const image = { type: 'image', source: { type: 'base64', data: 'opaque' } };
+    const tool = { type: 'tool_use', id: 'call-1', name: 'lookup', input: { content: [reference] } };
+    const schema = { name: 'lookup', input_schema: { example: reference } };
+    const body = { model: 'glm-5.3-flash', tools: [schema], messages: [
+      { role: 'assistant', content: [tool] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', is_error: false,
+        content: [reference, image] }] },
+    ] };
+    const lowered = JSON.parse(lowerToolReferencesFromBody(buf(body))!.toString());
+    expect(lowered.messages[0].content).toEqual([tool]);
+    expect(lowered.tools).toEqual([schema]);
+    expect(lowered.messages[1].content[0]).toEqual({ type: 'tool_result', tool_use_id: 'call-1', is_error: false,
+      content: [{ type: 'text', text: 'Available tool: lookup' }, image] });
+    expect(lowerToolReferencesFromBody(buf(lowered))).toBeNull();
+    expect(body.messages[1]!.content[0]).toMatchObject({ content: [reference, image] });
+  });
+  it('does not rewrite clean or invalid requests or match unrelated failures', () => {
+    for (const raw of [Buffer.from('invalid'), buf({ input: [{ type: 'tool_reference', tool_name: 'lookup' }] }),
+      buf({ messages: [{ content: 'hello' }] })]) expect(lowerToolReferencesFromBody(raw)).toBeNull();
+    const rule = createToolReferenceRecoveryRule();
+    expect(rule.matches('invalid API key')).toBe(false);
+    expect(rule.matches('Unknown field tool_reference')).toBe(false);
+  });
+});
 
 describe('compactOversizedImageHistory', () => {
   it('drops older history images before the newest tool-result and newest user image', () => {
@@ -502,6 +542,133 @@ describe('stripImageGenerationItemsWithoutIdFromBody', () => {
   });
 });
 
+describe('stripNonCanonicalResponsesItemIdsFromBody (issue #4738)', () => {
+  it('drops chat-completions style message ids and bare reasoning ids from input history, keeping canonical ids and tool pairing', () => {
+    const body = buf({
+      model: 'gpt-6-astra',
+      input: [
+        { type: 'message', role: 'user', content: 'hi' },
+        { type: 'message', id: 'chatcmpl-abc123_msg_0', role: 'assistant', content: [{ type: 'output_text', text: 'gemini said' }] },
+        { type: 'reasoning', id: '0d5f1c2e-bare-uuid', summary: [] },
+        { type: 'message', id: 'msg_ok_1', role: 'assistant', content: [{ type: 'output_text', text: 'fine' }] },
+        { type: 'reasoning', id: 'rs_ok_1', summary: [] },
+        { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'tool', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ],
+    });
+    const out = stripNonCanonicalResponsesItemIdsFromBody(body);
+    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out!.toString('utf8'));
+    expect(parsed.input).toEqual([
+      { type: 'message', role: 'user', content: 'hi' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'gemini said' }] },
+      { type: 'reasoning', summary: [] },
+      { type: 'message', id: 'msg_ok_1', role: 'assistant', content: [{ type: 'output_text', text: 'fine' }] },
+      { type: 'reasoning', id: 'rs_ok_1', summary: [] },
+      { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'tool', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+    ]);
+  });
+
+  it('returns null when every history id is already canonical or absent, and for non-JSON', () => {
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf({
+      input: [
+        { type: 'message', role: 'user', content: 'hi' },
+        { type: 'message', id: 'msg_1', role: 'assistant', content: [] },
+        { type: 'function_call', id: 'ctc_1', call_id: 'call_1', name: 't', arguments: '{}' },
+      ],
+    }))).toBeNull();
+    expect(stripNonCanonicalResponsesItemIdsFromBody(Buffer.from('not json', 'utf8'))).toBeNull();
+  });
+
+  it('does not touch ids outside the top-level Responses input array (tools / metadata / nested input payloads)', () => {
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf({
+      tools: [{ type: 'function', name: 'x', id: 'chatcmpl-not-input' }],
+      metadata: { type: 'message', id: 'chatcmpl-meta' },
+      input: [{ type: 'message', role: 'user', content: 'hi' }],
+    }))).toBeNull();
+    // 嵌套同名 input 数组是业务 payload, 里面的 {type:'message', id} 不是协议历史 item
+    const nested = {
+      input: [
+        { type: 'message', role: 'user', content: 'hi' },
+        {
+          type: 'function_call_output',
+          call_id: 'call_1',
+          output: JSON.stringify({ input: [{ type: 'message', id: 'business-id' }] }),
+        },
+        { type: 'message', id: 'msg_ok', role: 'assistant', content: [] },
+      ],
+      metadata: { input: [{ type: 'message', id: 'business-id-2' }] },
+    };
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf(nested))).toBeNull();
+    // 顶层 input 命中时, 嵌套 payload 里的业务 id 仍原样保留
+    const out = stripNonCanonicalResponsesItemIdsFromBody(buf({
+      ...nested,
+      input: [...nested.input, { type: 'message', id: 'chatcmpl-x_msg_0', role: 'assistant', content: [] }],
+    }));
+    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out!.toString('utf8'));
+    expect(parsed.metadata).toEqual({ input: [{ type: 'message', id: 'business-id-2' }] });
+    expect(parsed.input[1].output).toContain('business-id');
+    expect(parsed.input[3]).toEqual({ type: 'message', role: 'assistant', content: [] });
+  });
+});
+
+describe('shortenOversizedResponsesItemIdsFromBody (issue #4227)', () => {
+  const longWs = 'ws_0cb4cb13-dee8-9afb-aece-c5ec0b3bf2bf_call-94cd3890-d2bb-41ae-8c39-9613c70a322c-24';
+  const longTco = 'tco_0cb4cb13-dee8-9afb-aece-c5ec0b3bf2bf_call-94cd3890-d2bb-41ae-8c39-9613c70a322c-24';
+
+  it('rewrites only ids longer than 64 chars, keeping the type prefix and a stable digest', () => {
+    expect(longWs).toHaveLength(84);
+    expect(longTco).toHaveLength(85);
+    const shortWs = shortenResponsesItemId(longWs);
+    expect(shortWs).toHaveLength(64);
+    expect(shortWs.startsWith('ws_')).toBe(true);
+    expect(shortWs).toMatch(/^ws_[0-9a-f]{61}$/);
+    // 稳定: 每轮回放同一原 id 得到同一短 id; 不同原 id 不同短 id
+    expect(shortenResponsesItemId(longWs)).toBe(shortWs);
+    expect(shortenResponsesItemId(longTco)).not.toBe(shortWs);
+    expect(shortenResponsesItemId(longTco).startsWith('tco_')).toBe(true);
+    // 未超长原样; 无字母前缀的超长 id 只用 hash
+    expect(shortenResponsesItemId('fc_short')).toBe('fc_short');
+    expect(shortenResponsesItemId('x'.repeat(64))).toBe('x'.repeat(64));
+    expect(shortenResponsesItemId('0123456789'.repeat(7))).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('rewrites oversized ids in the top-level input only and leaves call_id, bodies and short ids alone', () => {
+    const body = buf({
+      model: 'gpt-5.6-luna',
+      input: [
+        { type: 'message', role: 'user', content: 'hi' },
+        { type: 'web_search_call', id: longWs, status: 'completed' },
+        { type: 'function_call', id: longTco, call_id: longTco, name: 'tool', arguments: '{}' },
+        { type: 'function_call_output', call_id: longTco, output: JSON.stringify({ input: [{ id: longWs }] }) },
+        { type: 'message', id: 'msg_ok', role: 'assistant', content: [{ type: 'output_text', text: longWs }] },
+      ],
+      metadata: { id: longWs },
+    });
+    const out = shortenOversizedResponsesItemIdsFromBody(body);
+    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out!.toString('utf8'));
+    expect(parsed.input[1].id).toBe(shortenResponsesItemId(longWs));
+    expect(parsed.input[2].id).toBe(shortenResponsesItemId(longTco));
+    // call_id 配对与正文不动
+    expect(parsed.input[2].call_id).toBe(longTco);
+    expect(parsed.input[3].call_id).toBe(longTco);
+    expect(parsed.input[3].output).toContain(longWs);
+    expect(parsed.input[4]).toEqual({ type: 'message', id: 'msg_ok', role: 'assistant', content: [{ type: 'output_text', text: longWs }] });
+    expect(parsed.metadata).toEqual({ id: longWs });
+    // 幂等: 改写后再跑没有可改的
+    expect(shortenOversizedResponsesItemIdsFromBody(out!)).toBeNull();
+  });
+
+  it('returns null when nothing is oversized, for non-JSON, and for non-Responses bodies', () => {
+    expect(shortenOversizedResponsesItemIdsFromBody(buf({ input: [{ type: 'message', id: 'msg_1', role: 'assistant', content: [] }] }))).toBeNull();
+    expect(shortenOversizedResponsesItemIdsFromBody(buf({ messages: [{ role: 'user', content: longWs }] }))).toBeNull();
+    expect(shortenOversizedResponsesItemIdsFromBody(Buffer.from('not json', 'utf8'))).toBeNull();
+  });
+});
+
 describe('stripEmptyThinkingFromBody', () => {
   it('removes an empty-content thinking block, keeping the sibling text', () => {
     const body = buf({
@@ -828,6 +995,127 @@ describe('stripEmptyAssistantMessagesFromBody', () => {
   });
 });
 
+describe('Responses raw reasoning recovery', () => {
+  const error = "Invalid 'input[15].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead.";
+  const rawReasoning = {
+    type: 'reasoning', summary: [], encrypted_content: 'deepseek-only-blob',
+    content: [{ type: 'reasoning_text', text: 'Private provider reasoning' }],
+  };
+
+  it('recognizes only the observed zero-length content rejection', () => {
+    const rule = createResponsesReasoningContentRecoveryRule();
+    expect(rule.enabled()).toBe(true);
+    expect(rule.matches(error)).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message: error, code: 'array_above_max_length' } }))).toBe(true);
+    expect(rule.matches(JSON.stringify({ message: error.replaceAll("'", '"') }))).toBe(true);
+    for (const other of [
+      error.replace('.content', '.summary'),
+      error.replace('input[15].content', 'tools'),
+      error.replace('maximum length 0', 'maximum length 10'),
+      'array_above_max_length',
+      'invalid_encrypted_content',
+    ]) expect(rule.matches(other)).toBe(false);
+    // This destructive repair must neither piggyback on unrelated errors nor
+    // cascade into broad encrypted-content stripping on the same retry.
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
+  });
+
+  it('preserves conversation, tool payloads, valid GPT reasoning and compaction without mutating history', () => {
+    const kept = [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue verification' }, { type: 'input_image', image_url: 'fixture:image' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The service is running.' }] },
+      { type: 'reasoning', id: 'rs_native', summary: [{ type: 'summary_text', text: 'A useful summary' }], encrypted_content: 'openai-blob' },
+      { type: 'reasoning', summary: [], content: [], encrypted_content: 'openai-empty-content' },
+      { type: 'compaction', encrypted_content: 'compact-blob' },
+      { type: 'context_compaction', encrypted_content: 'context-blob' },
+      { type: 'function_call', call_id: 'call_fn', name: 'inspect', arguments: JSON.stringify(rawReasoning) },
+      { type: 'function_call_output', call_id: 'call_fn', output: JSON.stringify(rawReasoning) },
+      { type: 'custom_tool_call', call_id: 'call_custom', name: 'exec', input: JSON.stringify(rawReasoning) },
+      { type: 'custom_tool_call_output', call_id: 'call_custom', output: JSON.stringify(rawReasoning) },
+      { type: 'message', role: 'user', content: [{ ...rawReasoning }] },
+    ];
+    const history = { model: 'gpt-6.1-sol', instructions: 'Keep working', input: [rawReasoning, ...kept, { ...rawReasoning, encrypted_content: undefined }] };
+    const original = JSON.stringify(history);
+    const body = buf(history);
+    const result = stripResponsesReasoningContentFromBody(body)!;
+    expect(JSON.parse(result.toString())).toEqual({ ...history, input: kept });
+    expect(body.toString()).toBe(original);
+    expect(JSON.stringify(history)).toBe(original);
+    expect(stripResponsesReasoningContentFromBody(result)).toBeNull();
+  });
+
+  it('leaves unrelated or malformed bodies unchanged', () => {
+    for (const body of [
+      Buffer.from('not json'), buf(null), buf({}), buf({ input: 'text' }),
+      buf({ input: [{ type: 'message', content: [{ type: 'reasoning_text', text: 'ordinary content' }] }] }),
+      buf({ input: [{ type: 'reasoning', content: [], encrypted_content: 'native' }] }),
+    ]) expect(stripResponsesReasoningContentFromBody(body)).toBeNull();
+  });
+
+  it('pre-cleans only the recovered thread and model, and forgets the marker on a model switch', () => {
+    const controller = createThreadStripController();
+    const rule = createResponsesReasoningContentRecoveryRule({ onRetry: (thread, model) => controller.markActive(thread, model) });
+    const transform = createActiveStripTransform({ controller, enabled: () => true, strip: rule.strip });
+    const body = { model: 'gpt-6-astra', input: [rawReasoning, { role: 'user', content: 'Continue' }] };
+    expect(transform(body, ctx)).toBeNull();
+    rule.onRetry?.('thread-a', body.model);
+    expect(transform(body, ctx)).toEqual({ ...body, input: [body.input[1]] });
+    expect(transform(body, { ...ctx, headers: { 'thread-id': 'thread-b' } })).toBeNull();
+    expect(transform({ ...body, model: 'deepseek/deepseek-v4.1-flash' }, ctx)).toBeNull();
+    expect(transform(body, ctx)).toBeNull();
+  });
+});
+
+// Test value (#11278): the shared production strip must replace protocol audio,
+// not similarly shaped user/tool data. Existing reasoning tests do not cover
+// tool-output content arrays. Minimal input is one output audio block; unit tier.
+describe('Responses tool audio recovery', () => {
+  it.each(['custom_tool_call_output', 'function_call_output'])('preserves all but %s audio and is idempotent', type => {
+    const audio = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+    const opaque = JSON.stringify(audio);
+    const input = [
+      { type, id: 'output-id', call_id: 'call-a', output: [
+        { type: 'input_text', text: 'Audio generated' }, audio,
+        { type: 'input_image', image_url: 'https://example.invalid/image.png' },
+        { type: 'input_file', file_data: 'file-data' },
+      ] },
+      { type, call_id: 'call-b', output: [audio] },
+      { type, call_id: 'call-c', output: opaque },
+      { type: 'function_call', name: 'test', call_id: 'call-d', arguments: opaque },
+      { role: 'user', content: [audio, { type: 'input_text', text: 'Continue' }] },
+      { type: 'reasoning', encrypted_content: 'valid-reasoning', summary: [] },
+    ];
+    const body = buf({ model: 'gpt-6.2-sol', input, metadata: { example: audio } });
+    const original = Buffer.from(body);
+    const rewritten = stripResponsesToolAudioFromBody(body)!;
+    const parsed = JSON.parse(rewritten.toString());
+    const notice = { type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' };
+    expect(parsed.input).toEqual([
+      { ...input[0], output: [input[0]!.output![0], notice, input[0]!.output![2], input[0]!.output![3]] },
+      { ...input[1], output: [notice] }, ...input.slice(2),
+    ]);
+    expect(parsed.metadata).toEqual({ example: audio });
+    expect(body).toEqual(original);
+    expect(stripResponsesToolAudioFromBody(rewritten)).toBeNull();
+  });
+
+  it('matches only the observed rejection and leaves non-tool or malformed content alone', () => {
+    const rule = createResponsesToolAudioRecoveryRule();
+    expect(rule.matches(JSON.stringify({ error: { type: 'invalid_request_error', param: 'input', message: 'Audio input is not available.' } }))).toBe(true);
+    for (const error of ['Invalid audio format.', 'Audio output is not available.', 'invalid_encrypted_content', 'rate limit exceeded']) {
+      expect(rule.matches(error)).toBe(false);
+    }
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
+    for (const body of [Buffer.from('invalid'), buf(null), buf({ input: 'text' }),
+      buf({ input: [{ type: 'message', role: 'user', content: [{ type: 'input_audio' }] }] }),
+      buf({ input: [{ type: 'custom_tool_call_output', output: 'input_audio' }] })]) {
+      expect(rule.strip(body)).toBeNull();
+    }
+  });
+});
+
 describe('createThreadStripController', () => {
   it('marks active threads and clears them when model changes', () => {
     const controller = createThreadStripController();
@@ -989,6 +1277,39 @@ describe('recovery rule factories', () => {
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
   });
 
+  it('responses item id prefix rule matches the OpenAI msg/rs prefix error only and strips non-canonical ids (issue #4738)', () => {
+    const rule = createResponsesItemIdPrefixRecoveryRule();
+    expect(rule.id).toBe('responses_item_id_prefix');
+    expect(rule.enabled()).toBe(true);
+    // 2026-09-20 实测原文(Codex 上游 400, invalid_request_error / invalid_value)
+    expect(rule.matches("Invalid 'input[290].id': 'chatcmpl-8f2a1c_msg_0'. Expected an ID that begins with 'msg'.")).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message: "Invalid 'input[3].id': 'b1c2d3-uuid'. Expected an ID that begins with 'rs'.", type: 'invalid_request_error', code: 'invalid_value' } }))).toBe(true);
+    // 工具 id 方言错配由 codex-proxy-host 的 tool_item_id 路径处理, 本规则不接管
+    expect(rule.matches("Invalid 'input[5].id': 'fc_123'. Expected an ID that begins with 'ctc'.")).toBe(false);
+    // 带工具前缀的 id 被要求 msg: 是工具项类型方言错配, 删 id 无用, 不接管
+    expect(rule.matches("Invalid 'input[2].id': 'fc_old'. Expected an ID that begins with 'msg'.")).toBe(false);
+    expect(rule.matches('invalid_encrypted_content')).toBe(false);
+    expect(rule.strip(buf({ input: [{ type: 'message', id: 'chatcmpl-x_msg_0', role: 'assistant', content: [] }] }))).not.toBeNull();
+    expect(rule.strip(buf({ input: [{ type: 'message', id: 'msg_x', role: 'assistant', content: [] }] }))).toBeNull();
+  });
+
+  it('responses item id length rule matches the OpenAI 64-char id error and shortens oversized ids (issue #4227)', () => {
+    const rule = createResponsesItemIdLengthRecoveryRule();
+    expect(rule.id).toBe('responses_item_id_length');
+    expect(rule.enabled()).toBe(true);
+    // 2026-09-20 两处实测原文
+    expect(rule.matches("Invalid 'input[74].id': string too long. Expected a string with maximum length 64, but got a string with length 84 instead.")).toBe(true);
+    expect(rule.matches('[ApiIdParam] [input[59].id] [string_above_max_length] Invalid input[59].id: string too long. Expected a string with maximum length 64, but got a string with length 84 instead')).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message: "Invalid 'input[35].id': string too long. Expected a string with maximum length 64, but got a string with length 83 instead.", type: 'invalid_request_error', code: 'string_above_max_length', param: 'input[35].id' } }))).toBe(true);
+    // 其他字段的长度错误、前缀错误、密文错误不接管
+    expect(rule.matches("Invalid 'input[2].call_id': string too long. Expected a string with maximum length 64")).toBe(false);
+    expect(rule.matches("Invalid 'input[290].id': 'chatcmpl-8f2a1c_msg_0'. Expected an ID that begins with 'msg'.")).toBe(false);
+    expect(rule.matches('invalid_encrypted_content')).toBe(false);
+    const longId = `ws_${'a'.repeat(80)}`;
+    expect(rule.strip(buf({ input: [{ type: 'web_search_call', id: longId }] }))).not.toBeNull();
+    expect(rule.strip(buf({ input: [{ type: 'web_search_call', id: 'ws_short' }] }))).toBeNull();
+  });
+
   it('empty-thinking rule matches only its error text, is always-on by default, and strips empty thinking', () => {
     const rule = createEmptyThinkingRecoveryRule();
     expect(rule.id).toBe('empty_thinking');
@@ -1066,6 +1387,30 @@ describe('recovery rule factories', () => {
     expect(
       rule.strip(buf({ messages: [{ role: 'assistant', content: [{ type: 'tool_use', provider_specific_fields: null }] }] })),
     ).not.toBeNull();
+  });
+});
+
+describe('stripNonAnthropicFields · gpt-5.4 output_config', () => {
+  it.each(['gpt-5.4', 'codex/gpt-5.4', 'openai-codex/gpt-5.4'])(
+    '%s 去掉 Azure 不接受的 output_config',
+    (model) => {
+      const out = stripNonAnthropicFields(
+        { model, output_config: { effort: 'high' }, messages: [] },
+        ctx,
+      ) as Record<string, unknown> | null;
+      expect(out).not.toBeNull();
+      expect(out).not.toHaveProperty('output_config');
+      expect(out?.model).toBe(model);
+    },
+  );
+
+  it('openai-codex/gpt-5.5 不剥 output_config，与 gpt-5.5 一致', () => {
+    expect(
+      stripNonAnthropicFields(
+        { model: 'openai-codex/gpt-5.5', output_config: { effort: 'high' } },
+        ctx,
+      ),
+    ).toBeNull();
   });
 });
 
@@ -1960,5 +2305,34 @@ describe('repair → dedupe 链式顺序(host 主动链同序)', () => {
       ],
     });
     expect(repairToolExchangeStructureFromBody(clean)).toBeNull();
+  });
+});
+
+describe('Anthropic context management recovery (#7041)', () => {
+  it('only removes the top-level rejected field and preserves the original request', () => {
+    const rule = createAnthropicContextManagementRecoveryRule();
+    const request = { messages: [{ role: 'user', content: 'hello' }], context_management: {},
+      metadata: { context_management: 'user data' } };
+    const body = Buffer.from(JSON.stringify(request));
+    const stripped = rule.strip(body);
+    expect(stripped).not.toBeNull();
+    expect(JSON.parse(stripped!.toString())).toEqual({ messages: request.messages, metadata: request.metadata });
+    expect(JSON.parse(body.toString())).toEqual(request);
+    expect(rule.strip(stripped!)).toBeNull();
+    expect(rule.strip(Buffer.from('{invalid'))).toBeNull();
+    expect(rule.strip(Buffer.from(JSON.stringify({ input: [], context_management: {} })))).toBeNull();
+  });
+
+  it('does not trigger on unrelated fields or participate in other recovery rules', () => {
+    const rule = createAnthropicContextManagementRecoveryRule();
+    expect(rule.matches('ValidationException: context_management: Extra inputs are not permitted')).toBe(true);
+    for (const message of ['context_management: authentication required',
+      'other_context_management: Extra inputs are not permitted',
+      'messages.0.context_management: Extra inputs are not permitted',
+      'context_management is supported; other_field: Extra inputs are not permitted']) {
+      expect(rule.matches(message)).toBe(false);
+    }
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
   });
 });

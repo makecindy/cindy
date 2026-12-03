@@ -5,18 +5,24 @@
  * CLI host：可以写 ~/.config/lizi-maker/sessions.json 或纯内存。
  */
 
-import type { AgentKind, Effort, PermissionMode, WorkspaceKind } from '../types/common.js';
+import type { EngineKind, Effort, PermissionMode, WorkspaceKind } from '../types/common.js';
 
 export interface SessionMeta {
   id: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   workDir: string;
   title: string;
   model: string;
+  /** Selected connection, stored with the task. null is an intentional default route. */
+  providerId?: string | null;
   workspaceKind?: WorkspaceKind;
+  /** Product project membership, independent of the agent's execution directory. */
+  projectDir?: string | null;
   effort?: Effort;
   permissionMode?: PermissionMode;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  /** Initial plan selection, persisted with the task rather than after creation. */
+  planMode?: boolean;
   /** Persist the host-owned Review purpose atomically with session creation. */
   reviewMode?: true;
   createdAt: number;
@@ -31,6 +37,11 @@ export interface SessionMeta {
    * 仅 Codex 支持; Claude 暂忽略此字段。
    */
   remoteHostId?: string;
+  /**
+   * Agent 在同账号另一台电脑上运行时，那台电脑的设备 id。任务、项目文件与命令仍在本机；
+   * 恢复会话时据此重新让那台电脑启动 Agent。与 remoteHostId 互斥。
+   */
+  agentDeviceId?: string;
 }
 // 历史: 这里曾有 status: 'active'|'closed'|'error'。
 // 这是 SDK 子进程的运行时瞬态, 不该持久化 —— 它跟 desktop DB 的产品语义 status

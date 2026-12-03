@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -7,10 +8,18 @@ const mocks = vi.hoisted(() => ({
   resetSessionToDefaults: vi.fn(),
   listProviders: vi.fn(),
   getModelVisibilityOverride: vi.fn(),
+  waitForModelVisibilityMirror: vi.fn(async (): Promise<void> => undefined),
   getSessionProvider: vi.fn(),
   getMaker: vi.fn(),
   executeDetach: vi.fn(),
+  readRemotePluginEngines: vi.fn(),
+  listPluginEngineViews: vi.fn((): unknown[] => []),
 }));
+vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+}));
+vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
 
 vi.mock('../../../logger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('../../../maker-host', () => ({ getMaker: mocks.getMaker }));
@@ -19,6 +28,7 @@ vi.mock('../../../maker-host/createDesktopProviderService', () => ({
 }));
 vi.mock('../../../maker-host/model-visibility-mirror', () => ({
   getModelVisibilityOverride: mocks.getModelVisibilityOverride,
+  waitForModelVisibilityMirror: mocks.waitForModelVisibilityMirror,
 }));
 vi.mock('../../../maker-host/session-provider-store', () => ({
   getSessionProvider: mocks.getSessionProvider,
@@ -51,11 +61,24 @@ import type { ChannelIM, TextChannelIM } from '@cindy/im';
 
 import { ui } from '../../feishu/uiText';
 import { ui as telegramUi } from '../../telegram/uiText';
+import { ui as wecomUi } from '../../wecom/uiText';
+import { companionManagedCommandFallback } from '../botCommands';
 import { createSlashHandlers } from '../slashCommands';
 import type { ImCardBuilders } from '../cardBuilders';
 import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
 import type { ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readDeviceProviderViews } from '../../../remote-agent/controller/deviceCatalog';
+
+bindImRuntimeFixture({
+  maker: mocks.getMaker,
+  listProviders: mocks.listProviders,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+  readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
+});
 
 const defaultRow: ImSessionRow = {
   id: 'feishu-session',
@@ -93,7 +116,7 @@ function makeTurnRunner(overrides: Partial<ImTurnRunner> = {}): ImTurnRunner {
     disposeAllSessions: vi.fn(),
     disposeOneSession: vi.fn(),
     getMakerSessionById: vi.fn(() => null),
-    getPermissionModes: vi.fn(() => [
+    getPermissionModes: vi.fn(async () => [
       { id: 'auto', displayName: 'Auto', description: 'Safe default' },
     ]),
     changePermissionMode: vi.fn(),
@@ -149,6 +172,11 @@ function makeHarness(
   const handlers = createSlashHandlers(adapter, repo, cards, turnRunner);
   return { handlers, repo, turnRunner, cards };
 }
+
+
+// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 describe('IM slash commands', () => {
   beforeEach(() => {
@@ -249,6 +277,36 @@ describe('IM slash commands', () => {
     expect(handled).toBe(true);
     expect(withCard).toHaveBeenCalledTimes(1);
     expect(mocks.sendInteractiveCard).toHaveBeenCalled();
+  });
+
+  it.each(['/ctr', '/exctr', '/session', '/project', '/workspace'])(
+    '公共对话(服务器频道)里 %s 不接入本机任务，私聊同一命令不受影响',
+    async (command) => {
+      const { enterControl } = await import('../controlState');
+      const { handlers } = makeHarness({
+        adapterOverrides: {
+          blocksLocalTaskAccess: (userId) => userId.startsWith('g/'),
+          ui: { ...ui, slash: { ...ui.slash, localTaskAccessUnavailable: (cmd) => `blocked ${cmd}` } },
+        },
+      });
+
+      await handlers.handleSlashCommand(command, { botContextId: 'bot', userId: 'g/1/2' });
+
+      expect(enterControl).not.toHaveBeenCalled();
+      expect(mocks.sendInteractiveCard).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('g/1/2', expect.stringContaining('blocked'));
+    },
+  );
+
+  it('私聊 /ctr 在声明了 blocksLocalTaskAccess 的渠道里照常发卡', async () => {
+    const { enterControl } = await import('../controlState');
+    const { handlers } = makeHarness({
+      adapterOverrides: { blocksLocalTaskAccess: (userId) => userId.startsWith('g/') },
+    });
+
+    await handlers.handleSlashCommand('/ctr', SLASH_CTX);
+
+    expect(enterControl).toHaveBeenCalledWith('bot', 'ou_user');
   });
 
   it('/ctr 发卡失败时不 enterControl(用户不会被锁死)', async () => {
@@ -397,6 +455,37 @@ describe('IM slash commands', () => {
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.agent.apiKeyMissing);
   });
 
+  // Review on #12820: a plugin-engine task whose engine runs on another computer of the same account
+  // lists that computer's offered models, never this computer's (which may not have the plugin, or have
+  // a namesake with other settings). Minimal input: row agentKind 'acp' with agentDeviceId.
+  it('lists a remote plugin engine’s models from the computer it runs on', async () => {
+    const engine = { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro' }] };
+    mocks.readRemotePluginEngines.mockResolvedValueOnce([engine]);
+    mocks.listPluginEngineViews.mockReturnValue([{ ...engine, models: [{ id: 'local-only', displayName: 'Local' }] }]);
+    const row = { ...defaultRow, agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', agentDeviceId: 'studio' };
+    const turnRunner = makeTurnRunner({ resolveRouteTarget: vi.fn(async () => ({ row, attached: false })) as never });
+    const { handlers, cards } = makeHarness({ turnRunner });
+    await handlers.handleSlashCommand('/model', { botContextId: 'bot', userId: 'ou_user' });
+    expect(mocks.readRemotePluginEngines).toHaveBeenCalledWith('studio');
+    expect(mocks.listPluginEngineViews).not.toHaveBeenCalled();
+    expect(cards.buildModelPickerCard).toHaveBeenCalledWith(expect.objectContaining({
+      currentProviderId: 'acp-plugin:agy:agy',
+      sections: [expect.objectContaining({ models: [expect.objectContaining({ id: 'gemini-3-pro' })] })],
+    }));
+  });
+
+  it('waits for model preferences before constructing the IM picker', async () => {
+    let release!: () => void;
+    mocks.waitForModelVisibilityMirror.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const { handlers, cards } = makeHarness();
+    const pending = handlers.handleSlashCommand('/model', { botContextId: 'bot', userId: 'ou_user' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(cards.buildModelPickerCard).not.toHaveBeenCalled();
+    release();
+    await pending;
+    expect(cards.buildModelPickerCard).toHaveBeenCalledOnce();
+  });
+
   it('does not send /permission picker when creating the target session would fail auth', async () => {
     const turnRunner = makeTurnRunner({
       resolveRouteTarget: vi.fn(async () => null),
@@ -411,6 +500,79 @@ describe('IM slash commands', () => {
     expect(cards.buildPermissionModePickerCard).not.toHaveBeenCalled();
     expect(mocks.sendInteractiveCard).not.toHaveBeenCalled();
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.agent.apiKeyMissing);
+  });
+
+  describe('connection handed to a companion bot', () => {
+    it('/new in a group rotates the bot lane instead of creating a channel task', async () => {
+      const repo = makeRepo();
+      const rotateCompanionLane = vi.fn(async () => 'rotated' as const);
+      const turnRunner = makeTurnRunner({ rotateCompanionLane } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'g/oc_chat' });
+
+      expect(rotateCompanionLane).toHaveBeenCalledWith('bot', 'g/oc_chat');
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+      expect(repo.createSession).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('g/oc_chat', ui.slash.companionLaneNew);
+    });
+
+    it('/new in the owner DM keeps the bot’s main conversation and explains why', async () => {
+      const repo = makeRepo();
+      const turnRunner = makeTurnRunner({
+        rotateCompanionLane: vi.fn(async () => 'owner-dm' as const),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'ou_user' });
+
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+      expect(mocks.resetSessionToDefaults).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.companionDmNew);
+    });
+
+    // An unresolvable companion (paused, no model) used to fall through to the channel's own
+    // `/new`, creating a task under another identity. It must answer with the notice instead.
+    it('/new answers with the companion notice and creates nothing when the bot is unavailable', async () => {
+      const repo = makeRepo();
+      const turnRunner = makeTurnRunner({
+        rotateCompanionLane: vi.fn(async () => ({ unavailable: 'companion paused notice' })),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'g/oc_chat' });
+
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+      expect(repo.createSession).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('g/oc_chat', 'companion paused notice');
+    });
+
+    it('/new falls back to the channel’s own behaviour when the connection is not handed over', async () => {
+      const repo = makeRepo();
+      const turnRunner = makeTurnRunner({
+        rotateCompanionLane: vi.fn(async () => 'unbound' as const),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner });
+
+      await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'ou_user' });
+
+      expect(repo.prepareNewSession).toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.new);
+    });
+
+    it.each(['/model', '/permission', '/project'])('%s points to the bot settings instead of changing the bot task', async (cmd) => {
+      const turnRunner = makeTurnRunner({
+        companionBotIdFor: vi.fn(() => 'bot-mimi'),
+      } as Partial<ImTurnRunner>);
+      const { handlers, cards } = makeHarness({ turnRunner, adapterOverrides: { projectSwitching: true } });
+
+      await handlers.handleSlashCommand(cmd, { botContextId: 'bot', userId: 'ou_user' });
+
+      expect(turnRunner.resolveRouteTarget).not.toHaveBeenCalled();
+      expect(cards.buildModelPickerCard).not.toHaveBeenCalled();
+      expect(mocks.sendInteractiveCard).not.toHaveBeenCalled();
+      expect(mocks.sendMarkdownText).toHaveBeenCalledWith('ou_user', ui.slash.companionManagedCommand);
+    });
   });
 
   it('/stop 与 !stop 同语义 — 中止当前 turn 并回执', async () => {
@@ -492,6 +654,38 @@ describe('IM slash commands', () => {
     expect(mocks.sendMarkdownText.mock.calls[3]?.[1]).toContain('/permission auto');
   });
 
+  // 回归(PR #6289 review): 拦截之前要求文案包定义了 companionManagedCommand, 企业微信 / Discord 没定义,
+  // 伙伴连接上主人的 /permission 会直接改伙伴主任务的权限模式。
+  it.each([
+    // 文案按发送时的界面语言现取，期望值也在用例内（zh-CN 生效后）再取。
+    ['WeCom pack', wecomUi, () => wecomUi.slash.companionManagedCommand],
+    ['a pack without the hint', { ...wecomUi, slash: { ...wecomUi.slash, companionManagedCommand: undefined } }, () => companionManagedCommandFallback()],
+  ])('intercepts /permission on a WeCom companion lane (%s)', async (_label, packUi, expectedText) => {
+    const expected = expectedText();
+    const textIm = { sendMarkdownText: mocks.sendMarkdownText } as unknown as TextChannelIM;
+    const changePermissionMode = vi.fn();
+    const turnRunner = makeTurnRunner({
+      changePermissionMode,
+      companionBotIdFor: vi.fn(() => 'bot-mimi'),
+    } as Partial<ImTurnRunner>);
+    const { handlers } = makeHarness({
+      turnRunner,
+      adapterOverrides: {
+        channel: 'wecom',
+        ui: packUi,
+        im: textIm,
+        output: { kind: 'chunked-text', im: textIm, commitFinal: vi.fn() },
+      },
+    });
+
+    expect(await handlers.handleSlashCommand('/permission bypass', { botContextId: 'bot', userId: 'owner' })).toBe(true);
+
+    expect(expected).toBeTruthy();
+    expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', expected);
+    expect(changePermissionMode).not.toHaveBeenCalled();
+    expect(turnRunner.resolveRouteTarget).not.toHaveBeenCalled();
+  });
+
   it('requires text-channel Full Access to pass through the shared confirmation flow', async () => {
     const textIm = { sendMarkdownText: mocks.sendMarkdownText } as unknown as TextChannelIM;
     const changePermissionMode = vi.fn(async () => ({
@@ -500,7 +694,7 @@ describe('IM slash commands', () => {
       label: 'Full Access',
     }));
     const turnRunner = makeTurnRunner({
-      getPermissionModes: vi.fn(() => [
+      getPermissionModes: vi.fn(async () => [
         { id: 'auto' as const, displayName: 'Auto' },
         { id: 'bypassPermissions' as const, displayName: 'Full Access' },
       ]),
@@ -615,6 +809,45 @@ describe('IM slash commands', () => {
       expect(repo.prepareNewSession).not.toHaveBeenCalled();
       expect(repo.findActiveSession).not.toHaveBeenCalled();
       expect(turnRunner.resolveRouteTarget).not.toHaveBeenCalled();
+    });
+
+    it('连接交给伙伴后报伙伴那条任务实际在用的模型, 不报渠道自己的默认值', async () => {
+      // 渠道自己的确定性会话行(或 IM 新会话默认)可能写着 Opus, 但这条连接上消息
+      // 实际跑在伙伴主任务里(这里是 Codex)。/settings 报前者会让用户以为配置错了。
+      const repo = makeRepo({ peekSession: vi.fn(async () => ({ ...defaultRow })) });
+      const turnRunner = makeTurnRunner({
+        companionBotIdFor: vi.fn(() => 'bot-mimi'),
+        peekCompanionRouteTarget: vi.fn(async () => ({
+          ...defaultRow,
+          id: 'companion-canonical',
+          agentKind: 'codex',
+          model: 'gpt-6.1-sol',
+          effort: 'medium',
+        })),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner, adapterOverrides: { ui: telegramUi } });
+      expect(await handlers.handleSlashCommand('/settings', SLASH_CTX)).toBe(true);
+      const [, text] = mocks.sendMarkdownText.mock.calls.at(-1)!;
+      expect(text).toContain('Agent：codex');
+      expect(text).toContain('模型：gpt-6.1-sol');
+      expect(text).not.toContain('claude-opus-4-8');
+      expect(text).toContain('伙伴设置');
+      expect(text).not.toContain('/model');
+      expect(repo.peekSession).not.toHaveBeenCalled();
+      expect(repo.prepareNewSession).not.toHaveBeenCalled();
+    });
+
+    it('连接交给伙伴但任务还没建起来时指回伙伴设置, 不报一份跑不到的默认值', async () => {
+      const repo = makeRepo({ peekSession: vi.fn(async () => ({ ...defaultRow })) });
+      const turnRunner = makeTurnRunner({
+        companionBotIdFor: vi.fn(() => 'bot-mimi'),
+        peekCompanionRouteTarget: vi.fn(async () => null),
+      } as Partial<ImTurnRunner>);
+      const { handlers } = makeHarness({ repo, turnRunner, adapterOverrides: { ui: telegramUi } });
+      await handlers.handleSlashCommand('/settings', SLASH_CTX);
+      const [, text] = mocks.sendMarkdownText.mock.calls.at(-1)!;
+      expect(text).toBe(telegramUi.slash.companionManagedCommand);
+      expect(repo.peekSession).not.toHaveBeenCalled();
     });
 
     it('还没有会话行时报渠道默认值, 项目名不是空串', async () => {

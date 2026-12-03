@@ -1,8 +1,11 @@
-import type { AgentKind, UserMessage } from '../../types/common.js';
-import { AUTO_REVIEW_SOURCE_CONTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
+import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import type { EngineKind, UserMessage } from '../../types/common.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
 import {
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
+  MAX_AUTO_REVIEW_STATIC_TEXT_CHARS,
   reviewAction,
   type ReviewableAction,
   type ReviewVerdict,
@@ -12,6 +15,26 @@ import {
 export type AutoReviewDecision = {
   verdict: 'allow' | 'block' | 'ask';
   reason?: string;
+  /**
+   * `true` = `reason` 是 Cindy 自己的确定性文案 —— 动作文本超限、证据不足、审阅器
+   * 故障、授权范围变化。内容是固定句式，不含用户数据，可以原样进 UI / 日志 / 诊断通道。
+   *
+   * 缺省即视为**模型自由文本**：可能含参数、路径、片段等用户内容，一律不得外泄。
+   * 只有显式标成 policy 的 reason 才允许进诊断通道（见 codex 的 MCP 拦截通知）。
+   */
+  policyReason?: true;
+  /**
+   * `true` = `reason` 是**宿主自己写死的判定**（delegate 在没有调用模型时给出的固定文案），
+   * 不是模型输出。模型判定永远不带这个标记 —— 模型只贡献 `reason` 里的纯文本。
+   *
+   * 与 `policyReason` 的分工：`policyReason` 标在**最终决定**上，由 maker-core 依据来源
+   * 自行加；本字段由 delegate 声明「这条 reason 出自宿主」。maker-core 见到它就把它转成
+   * `policyReason`（可进诊断 / UI 通道），其余 delegate 结果一律当模型自由文本处理。
+   *
+   * 委托方解析模型输出时是**新建对象**（不展开模型给的 JSON），所以模型无法自己带上这个
+   * 标记；只有宿主代码路径会标它。
+   */
+  hostReason?: true;
   /**
    * `true` = 这个 `ask` 来自**审阅器没跑起来**（delegate 缺失 / 超时 / 抛错 / 返回非法），
    * 不是模型判定动作危险。
@@ -27,6 +50,8 @@ export type AutoReviewDecision = {
    * 是这次请求没法审，属于正常判定。
    */
   unavailable?: boolean;
+  /** Safe Host diagnostic; model decision parsers never accept this field. */
+  unavailableReason?: 'no_available_model' | 'quota_exhausted';
 };
 
 /**
@@ -35,19 +60,30 @@ export type AutoReviewDecision = {
  * （见 apps/desktop 的 chat.remoteError.*），不新增协议、不新增事件类型。
  */
 export const AUTO_REVIEW_UNAVAILABLE_CODE = 'AUTO_REVIEW_UNAVAILABLE';
+export const AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE = 'AUTO_REVIEW_NO_AVAILABLE_MODEL';
+export const AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE = 'AUTO_REVIEW_UNAVAILABLE_QUOTA';
+const AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT =
+  'An automatic review provider has exhausted its quota. Check its usage or billing, '
+  + 'or customize Auxiliary models in Settings on the computer running the Agent. '
+  + 'Actions that need review still require your confirmation.';
+const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
+  'No automatic review model is available. On the computer running the Agent, '
+  + 'enable and connect a review provider in Model providers, or customize Auxiliary models in Settings. '
+  + 'Actions that need review still require your confirmation.';
 
 /**
- * 未落地 i18n 的宿主看到的兜底英文。用词与 desktop 权限选择器的档位标签对齐
- * （Auto-review / Default permissions），避免同一件事在两处叫不同名字。
+ * 未落地 i18n 的宿主看到的兜底英文。三条 Harness 共用这一句。少打断只能指向
+ * Full access：默认权限在 Pi 上问得更多，在 Claude / Codex 上也不会少问联网和提权。
+ * 完全访问风险更高，文案必须点明。
  *
  * IM 渠道（Slack / Telegram / 飞书）**不**读它 —— 渠道文案硬编码中文、不进 renderer
  * 的 locale（见 docs/dev-rules/engineering-conventions.md §5），映射在
  * apps/desktop/src/main/im/shared/turnRetryNotice.ts。
  */
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
-  'Auto-review could not reach a decision (network or service hiccup), so actions that '
-  + 'need review are being handed to you to confirm. Switch this task to Default '
-  + 'permissions if you would rather not be interrupted.';
+  'Auto-review could not reach a decision, so actions that need review now need your '
+  + 'confirmation. Switch this task to Full access if you would rather not be interrupted. '
+  + 'That mode is higher risk.';
 
 /**
  * 判定一条 AgentEvent 的 error message 是否就是「自动审批不可用」提示。
@@ -58,7 +94,17 @@ const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
  */
 export function isAutoReviewUnavailableNotice(message: unknown): boolean {
   return typeof message === 'string'
-    && message.startsWith(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`);
+    && (message.startsWith(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`)
+      || isAutoReviewNoAvailableModelNotice(message)
+      || isAutoReviewQuotaExhaustedNotice(message));
+}
+
+export function isAutoReviewQuotaExhaustedNotice(message: unknown): boolean {
+  return typeof message === 'string' && message.startsWith(`[${AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE}]`);
+}
+
+export function isAutoReviewNoAvailableModelNotice(message: unknown): boolean {
+  return typeof message === 'string' && message.startsWith(`[${AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE}]`);
 }
 
 /**
@@ -70,13 +116,17 @@ export function isAutoReviewUnavailableNotice(message: unknown): boolean {
  */
 export function createAutoReviewUnavailableNotice(
   emit: (message: string) => void,
-): { notify(): void; reset(): void } {
+): { notify(decision?: AutoReviewDecision): void; reset(): void } {
   let sent = false;
   return {
-    notify(): void {
+    notify(decision): void {
       if (sent) return;
       sent = true;
-      emit(`[${AUTO_REVIEW_UNAVAILABLE_CODE}] ${AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT}`);
+      emit(decision?.unavailable === true && decision.unavailableReason === 'quota_exhausted'
+        ? `[${AUTO_REVIEW_UNAVAILABLE_QUOTA_CODE}] ${AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT}`
+        : decision?.unavailable === true && decision.unavailableReason === 'no_available_model'
+        ? `[${AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE}] ${AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT}`
+        : `[${AUTO_REVIEW_UNAVAILABLE_CODE}] ${AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT}`);
     },
     reset(): void {
       sent = false;
@@ -197,6 +247,30 @@ export function isSystemPermissionDenialReason(reason: unknown): boolean {
   return SYSTEM_PERMISSION_DENIAL_PREFIXES.some((prefix) => reason.startsWith(prefix));
 }
 
+/** A confirmation nobody answered before its time limit: a system outcome, not a user rejection. */
+export function isPermissionConfirmationTimeoutReason(reason: unknown): reason is string {
+  return isSystemPermissionDenialReason(reason)
+    && (reason === 'timeout' || (reason as string).endsWith('_timeout'));
+}
+
+/**
+ * Model-facing guidance after a confirmation timed out. Without it the model reads the denial as the
+ * owner saying no (Codex's native text is "user rejected"), or keeps re-requesting the same approval.
+ */
+export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it before the confirmation timed out; the user did not reject it. Do not retry the same call automatically. Use an approach that does not need confirmation, or tell the user this step needs their confirmation.';
+
+/** Denial provenance for tool results and Codex's same-turn host feedback. */
+export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reason?: string): string {
+  const label = source === 'auto' ? 'Cindy Auto-review denied this tool call'
+    : source === 'user' ? 'User denied this tool call via Cindy'
+      : 'Cindy could not approve this tool call';
+  if (source === 'system' && isPermissionConfirmationTimeoutReason(reason?.trim())) {
+    return `${label} (${reason!.trim().slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;
+  }
+  const detail = reason?.trim().slice(0, 240);
+  return detail ? `${label}: ${detail}` : `${label}.`;
+}
+
 export function isAutoReviewUnavailableMetadata(
   metadata: Record<string, unknown> | undefined,
 ): boolean {
@@ -210,29 +284,92 @@ export function annotatePermissionRequestForUnavailableReview<
     description?: string;
     metadata?: Record<string, unknown>;
   },
->(req: T): T {
+>(req: T, reason?: string): T {
+  const { autoReviewUnavailableReason: _previousReason, ...metadata } = req.metadata ?? {};
   return {
     ...req,
     description: AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     metadata: {
-      ...req.metadata,
+      ...metadata,
       [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true,
+      ...(reason === AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT ? { autoReviewUnavailableReason: 'quota_exhausted' } : {}),
     },
   };
 }
 
-/** 交给 host 侧轻量 reviewer 的最小上下文；不含历史、工具结果、Skill 或 Memory。 */
+/** InteractionRequest.metadata：审阅器判定「需要用户决定」时写给用户的原因（已脱敏、限长）。 */
+export const AUTO_REVIEW_REASON_METADATA_KEY = 'autoReviewReason';
+
+export function autoReviewReasonFromMetadata(
+  metadata: Record<string, unknown> | undefined,
+): string | undefined {
+  const reason = metadata?.[AUTO_REVIEW_REASON_METADATA_KEY];
+  return typeof reason === 'string' && reason.trim() ? reason.trim() : undefined;
+}
+
+/**
+ * 确认卡说明「为什么问你」：故障降级用固定文案；审阅器的 ask 原因挂在 metadata 上，
+ * 不覆盖 Agent／SDK 自带的 description。其余确认（Ask 档、逐次确认策略）原样返回。
+ */
+export function annotatePermissionRequestForAutoReview<
+  T extends {
+    kind: 'permission';
+    description?: string;
+    metadata?: Record<string, unknown>;
+  },
+>(req: T, review: { unavailable?: boolean; reason?: string } | undefined): T {
+  if (review?.unavailable) return annotatePermissionRequestForUnavailableReview(req, review.reason);
+  const reason = review?.reason?.trim().slice(0, MAX_AUTO_REVIEW_REASON_CHARS);
+  if (!reason) return req;
+  return { ...req, metadata: { ...req.metadata, [AUTO_REVIEW_REASON_METADATA_KEY]: reason } };
+}
+
+/**
+ * 有界用户原话与宿主动作事实；不含助手历史、工具结果、Skill 或 Memory。
+ * `userIntent.currentUserReferences` 是宿主盖章的「用户本条明确指向的内容」（被回复／引用的消息、
+ * 附件数），只作低信任证据，审阅器单独呈现，不算用户原话、不构成授权。
+ */
 export interface AutoReviewRequest {
   sessionId?: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   providerId?: string | null;
   model: string;
-  userIntent: string;
+  userIntent: AutoReviewUserIntent;
+  /** Actual blocked calls preceding the latest user input; reference evidence, never consent. */
+  precedingBlockedActions?: readonly ReviewableAction[];
+  /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
+  agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
   };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
+  };
+  /** Host-resolved plugin delegation, distinct from user-authored intent. */
+  delegatedTask?: {
+    source: 'approved-plugin';
+    pluginId: string;
+    role: 'coordinator' | 'worker';
+    task: string;
+    workingDir: string;
+    authorizationRevision: string;
+  };
+  /**
+   * A recognized delegation whose current authority could not be established.
+   *
+   * 宿主固定文案（唯一生产者是 desktop 的 `createPluginTaskReviewResolver`，那里是
+   * 一组写死的句子），**不得**放模型或插件的自由文本：这条会带 `policyReason` 进诊断
+   * 与 UI 通道。
+   */
+  authorizationError?: string;
   action: ReviewableAction;
   /** 全部可读根；首项必须是主工作目录，供相对路径解析。 */
   workspaceRoots: string[];
@@ -243,9 +380,48 @@ export interface AutoReviewRequest {
   platform: NodeJS.Platform;
 }
 
-export type AutoReviewDelegate = (
+export type AutoReviewDelegate = ((request: AutoReviewRequest) => Promise<AutoReviewDecision | null>) & {
+  /** Re-resolve live Host authority before cache lookup and after any awaited decision. */
+  prepareRequest?: (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
+};
+
+export async function withAutoReviewContext(
   request: AutoReviewRequest,
-) => Promise<AutoReviewDecision | null>;
+  delegate: AutoReviewDelegate | undefined,
+  evaluate: (prepared: AutoReviewRequest) => Promise<AutoReviewDecision>,
+  finalize: (decision: AutoReviewDecision) => AutoReviewDecision = decision => decision,
+): Promise<AutoReviewDecision> {
+  try {
+    const prepared = delegate?.prepareRequest ? await delegate.prepareRequest(request) : request;
+    if (prepared.authorizationError) {
+      // 宿主固定文案（见 authorizationError 的契约），不含用户数据：标 policyReason
+      // 才能进诊断/UI 通道。缺标会被当成模型自由文本过滤掉，用户只看到一句通用
+      // 「被拦截」，不知道是授权失效。
+      return { verdict: 'block', reason: prepared.authorizationError, policyReason: true };
+    }
+    const fingerprint = JSON.stringify(prepared);
+    const decision = await evaluate(prepared);
+    if (delegate?.prepareRequest) {
+      const current = await delegate.prepareRequest(request);
+      if (current.authorizationError || JSON.stringify(current) !== fingerprint) {
+        return {
+          verdict: 'block',
+          reason: 'Delegated authorization changed; retry against the current scope.',
+          policyReason: true,
+        };
+      }
+    }
+    // No await after the live runtime fence: Host lookup may outlive accepted input.
+    return finalize(decision);
+  } catch {
+    return {
+      verdict: 'ask',
+      unavailable: true,
+      reason: 'Host could not verify the current authorization; this action needs your confirmation.',
+      policyReason: true,
+    };
+  }
+}
 
 /** Preserve the actual tool identity and arguments across progressive/Host approval entrypoints. */
 export function toolAutoReviewAction(
@@ -353,7 +529,8 @@ export function getAutoReviewActionTextLength(action: ReviewableAction): number 
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
     case 'network':
-      return (action.target?.length ?? 0) + (action.operation?.length ?? 0);
+      return (action.target?.length ?? 0) + (action.operation?.length ?? 0)
+        + (action.request?.length ?? 0);
     case 'other':
       return action.description?.length ?? 0;
     default:
@@ -370,6 +547,8 @@ export type LocalAutoReviewTier = Exclude<ReviewVerdict, 'prompt'> | 'needs-revi
 export function classifyLocalAutoReviewTier(
   request: AutoReviewRequest,
 ): LocalAutoReviewTier {
+  // Large payloads bypass synchronous parsing, not permission review.
+  if (getAutoReviewActionTextLength(request.action) > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'needs-review';
   const verdict = reviewAction(
     request.action,
     request.workspaceRoots,
@@ -393,17 +572,32 @@ function missingReviewEvidence(action: ReviewableAction): string | null {
         ? null
         : 'Network review needs a concrete destination or query.';
     case 'other':
-      return action.description?.trim()
-        ? null
-        : 'Unknown actions cannot be reviewed without concrete action details.';
+      if (!action.description?.trim()) return 'Unknown actions cannot be reviewed without concrete action details.';
+      return fileChangeWithoutPaths(action.description)
+        ? 'File-change review needs concrete paths.'
+        : null;
     default:
       return null;
   }
 }
 
+/** A risk-first reviewer would wave a pathless patch through as "low risk"; never approve unseen writes. */
+function fileChangeWithoutPaths(description: string): boolean {
+  let envelope: unknown;
+  try { envelope = JSON.parse(description); } catch { return false; }
+  if (!envelope || typeof envelope !== 'object') return false;
+  const { toolName, input } = envelope as { toolName?: unknown; input?: unknown };
+  if (toolName !== 'file_change') return false;
+  const changes = input && typeof input === 'object' ? (input as { changes?: unknown }).changes : undefined;
+  const paths = Array.isArray(changes)
+    ? changes.map((change) => (change && typeof change === 'object' ? (change as { path?: unknown }).path : undefined))
+    : changes && typeof changes === 'object' ? Object.keys(changes) : [];
+  return !paths.some((path) => typeof path === 'string' && path.trim().length > 0);
+}
+
 function oversizedReviewEvidence(action: ReviewableAction): string | null {
   return getAutoReviewActionTextLength(action) > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS
-    ? `Automatic review requires action text at most ${MAX_AUTO_REVIEW_ACTION_TEXT_CHARS} characters.`
+    ? 'This action is too large for automatic review in full, so it needs your confirmation.'
     : null;
 }
 
@@ -418,20 +612,30 @@ function oversizedReviewEvidence(action: ReviewableAction): string | null {
  * 安全边界不降低（未经用户点头仍然不会执行），但用户至少知道该点头还是拒绝。
  *
  * 与「模型判定危险」的 `block` 仍然严格区分：那个继续静默，因为 Auto 的本意
- * 就是不打扰；模型 ask 与 unavailable 才交用户。
+ * 就是不打扰；模型 ask、完整证据超出预算与 unavailable 才交用户。
  */
 export async function resolveAutoReviewDecision(
   request: AutoReviewRequest,
   delegate: AutoReviewDelegate | undefined,
+  hostAutoApprove = false,
+  hostShortcutOnly = false,
 ): Promise<AutoReviewDecision> {
-  // Bound untrusted input before the static classifier's command/path parsers,
-  // not merely before the model request. Neither may inspect an oversized action.
+  // Host trust skips model review only after live context preparation has
+  // established that this is not a delegated task with a narrower scope.
+  if (hostAutoApprove && !request.delegatedTask) return { verdict: 'allow' };
+  // Outside Auto, only establish whether Host trust can skip confirmation.
+  // A delegated request must use the existing human approval path, never AI.
+  if (hostShortcutOnly) return { verdict: 'ask' };
+  // Never review a truncated action or deny routine work merely for its length.
+  // Beyond the complete model-review budget, retain the existing confirmation path.
   const oversizedEvidenceReason = oversizedReviewEvidence(request.action);
   if (oversizedEvidenceReason) {
-    return { verdict: 'block', reason: oversizedEvidenceReason };
+    return { verdict: 'ask', reason: oversizedEvidenceReason, policyReason: true };
   }
   const localTier = classifyLocalAutoReviewTier(request);
-  if (localTier === 'auto-approve') return { verdict: 'allow' };
+  // The registered task can constrain reads as well as writes. No delegated
+  // action bypasses scope review merely because the workspace tier is safe.
+  if (localTier === 'auto-approve' && !request.delegatedTask) return { verdict: 'allow' };
   // Never ask the model to approve an action whose material target/text is absent.
   // It has no evidence to distinguish routine work from an unsafe side effect.
   const missingEvidenceReason = missingReviewEvidence(request.action);
@@ -439,12 +643,14 @@ export async function resolveAutoReviewDecision(
     return {
       verdict: 'block',
       reason: missingEvidenceReason,
+      policyReason: true,
     };
   }
   if (!delegate) {
     return {
       verdict: 'ask',
       reason: 'Automatic review is unavailable, so this action needs your confirmation.',
+      policyReason: true,
       unavailable: true,
     };
   }
@@ -470,14 +676,30 @@ export async function resolveAutoReviewDecision(
         || decision?.verdict === 'ask'
       )
     ) {
+      if (decision.verdict === 'ask' && decision.unavailable === true
+        && (decision.unavailableReason === 'no_available_model' || decision.unavailableReason === 'quota_exhausted')) {
+        return {
+          verdict: 'ask', unavailable: true, unavailableReason: decision.unavailableReason,
+          reason: decision.unavailableReason === 'quota_exhausted'
+            ? AUTO_REVIEW_UNAVAILABLE_QUOTA_TEXT : AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT,
+        };
+      }
       // Delegate 是运行期边界：即便当前 host 实现已做解析，未来实现也不能把
       // 非字符串或无上限 reason 原样塞进日志、UI 或下一轮模型上下文。
       const reason = typeof decision.reason === 'string'
         ? decision.reason.trim().slice(0, MAX_AUTO_REVIEW_REASON_CHARS)
         : '';
+      // delegate 明确声明「这条 reason 出自宿主固定文案」(它没有调用模型)→ 保留为
+      // policy 原因,能进诊断 / UI 通道。其余一律是模型自由文本:可能含参数、路径、
+      // 片段,不得外泄(Codex review #7356)。
+      const hostAuthored = decision.hostReason === true;
       return {
         verdict: decision.verdict,
         ...(reason ? { reason } : {}),
+        ...(hostAuthored ? { policyReason: true } : {}),
+        // The delegate is the model boundary: anything it returns is model free
+        // text and must stay out of diagnostics (no policyReason marker), unless
+        // the delegate declared the reason host-authored.
       };
     }
   } catch {
@@ -490,19 +712,14 @@ export async function resolveAutoReviewDecision(
   return {
     verdict: 'ask',
     reason: 'Automatic review could not complete, so this action needs your confirmation.',
+    policyReason: true,
     unavailable: true,
   };
 }
 
-const MAX_USER_INTENT_CHARS = 2_000;
-const OMITTED_USER_INTENT = 'User message omitted because it exceeds the review budget; it cannot establish authorization.';
-
-function compactCurrentUserIntent(text: string, maxChars = MAX_USER_INTENT_CHARS): string {
-  const normalized = text.trim();
-  if (normalized.length <= maxChars) return normalized;
-  return OMITTED_USER_INTENT;
-}
-
+export type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
+const intentProjection = createAutoReviewIntentProjection();
+const compactCurrentUserIntent = intentProjection.compact;
 function userIntentText(content: UserMessage['content']): string {
   return (typeof content === 'string'
     ? content
@@ -517,26 +734,134 @@ export function extractAutoReviewUserIntent(content: UserMessage['content']): st
   return compactCurrentUserIntent(userIntentText(content));
 }
 
-/** Preserve bounded user authorization across follow-ups; later restrictions take precedence. */
-export function appendAutoReviewUserIntent(previous: string, content: UserMessage['content'], sendOpts?: SendOptions): string {
-  // Only Main's Symbol carries authenticated channel text. Decorated replies and
-  // group history remain model context, never evidence of the requester's consent.
-  const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
-  const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
-  // A new resource can change what an earlier "send this" refers to. Keep only
-  // the current user's text; generated image descriptions cannot renew consent.
-  const hasAttachments = Array.isArray(sourceContent) && sourceContent.some((block) => block.type !== 'text');
-  if (!previous.trim() || !latest || hasAttachments) return compactCurrentUserIntent(latest);
-  const prefix = 'Earlier user messages (still apply unless explicitly changed below):\n';
-  const separator = '\n\nLatest user message:\n';
-  const priorBudget = MAX_USER_INTENT_CHARS - prefix.length - separator.length - latest.length;
-  // History is atomic: keeping an early approval while sampling away an
-  // intervening revocation would manufacture authorization. On overflow, drop
-  // the entire prior context, including its approvals, rather than sampling it.
-  if (previous.trim().length > priorBudget) {
-    return compactCurrentUserIntent(latest);
+/** Enforce the budget without interpreting strings as Host-generated structure. */
+export const normalizeAutoReviewUserIntent = intentProjection.normalize;
+
+/** Preserve chronological user messages; scope is assessed, never assumed permanent. */
+export function appendAutoReviewUserIntent(previous: AutoReviewUserIntent | undefined, content: UserMessage['content'], sendOpts?: SendOptions): AutoReviewUserIntent {
+  // A continuation is not a new human input. A live empty reset is authoritative too.
+  if (sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION] && previous !== undefined) return normalizeAutoReviewUserIntent(previous);
+  // The authenticated Host snapshot already includes this input; never append it twice.
+  if (sendOpts?.[AUTO_REVIEW_USER_INTENT] !== undefined) {
+    return intentProjection.withReferences(
+      normalizeAutoReviewUserIntent(sendOpts[AUTO_REVIEW_USER_INTENT]),
+      sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
+    );
   }
-  return prefix + previous.trim() + separator + latest;
+  const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? content;
+  // Only Main's Symbol carries authenticated channel text, never decorated assistant replies.
+  const latest = userIntentText(sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? sourceContent);
+  // A new attachment changes what "send this" refers to; it cannot renew an earlier grant.
+  const hasAttachments = Array.isArray(sourceContent) && sourceContent.some((block) => block.type !== 'text');
+  // References belong to this message only and travel with Main's Symbol, never a wire field.
+  return intentProjection.withReferences(
+    intentProjection.append(hasAttachments ? '' : previous, latest),
+    sendOpts?.[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences,
+  );
+}
+
+/** A host-synthesized continuation re-sends the same user intent; it is not a new user input. */
+export function isAutoReviewNewUserInput(sendOpts?: SendOptions): boolean {
+  return !sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION];
+}
+
+export interface AutoReviewAgentContext {
+  /** The agent's last public message before the user's current message: what a short "yes" answers. */
+  lastReplyToUser?: string;
+  /** The agent's latest public explanation and the tool's own description for this call. */
+  statedPurpose?: string;
+}
+
+/** Each field is kept at its end, where the question or the step being started usually sits. */
+export const MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS = 2_000;
+
+/** Raw window kept per field; far larger than what is sent, so cutting it never touches the sent tail. */
+const MAX_AGENT_TEXT_WINDOW_CHARS = 32_000;
+
+/** Redaction needs the text around a credential, so it always runs before any cut that drops text. */
+function tailOf(text: string): string {
+  const trimmed = redactSensitiveText(text).trim();
+  return trimmed.length <= MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS
+    ? trimmed
+    : `…${trimmed.slice(-(MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS - 1))}`;
+}
+
+/**
+ * Tracks the agent's public text in the main scope, mirroring the tool-loop explanation: text
+ * accumulates, the first text after a tool call starts a new explanation, and a final text block
+ * replaces it. Subagent and background text is ignored, so it is never attributed to a main call.
+ */
+export function createAutoReviewAgentTextTracker() {
+  let explanation = '';
+  let afterTool = false;
+  let lastReplyToUser = '';
+  // The intent can be re-resolved for the same input; only new text moves the reply forward.
+  let textSinceInput = false;
+  return {
+    observe(event: { type: string; data?: unknown; turnScope?: string; agentMeta?: Record<string, unknown> | null }): void {
+      if (event.turnScope === 'background' || event.agentMeta?.parentUuid || event.agentMeta?.parentToolUseId) return;
+      if (event.type === 'tool_use') { afterTool = true; return; }
+      if (event.type !== 'text') return;
+      const data = event.data && typeof event.data === 'object' ? event.data as { text?: unknown; isFinal?: unknown; runtimeActivity?: unknown } : {};
+      if (typeof data.text !== 'string' || data.runtimeActivity === 'snapshot') return;
+      if (afterTool || data.isFinal === true) explanation = '';
+      afterTool = false;
+      textSinceInput = true;
+      explanation = (explanation + data.text).slice(-MAX_AGENT_TEXT_WINDOW_CHARS);
+    },
+    /** A new user input: the latest text becomes the message it replies to. */
+    beginUserInput(): void {
+      if (textSinceInput) lastReplyToUser = explanation;
+      textSinceInput = false;
+      explanation = '';
+      afterTool = false;
+    },
+    snapshot(toolDescription?: unknown, mainScope = true): AutoReviewAgentContext | undefined {
+      const purpose = [typeof toolDescription === 'string' ? toolDescription.slice(-MAX_AGENT_TEXT_WINDOW_CHARS).trim() : '', mainScope ? explanation.trim() : '']
+        .filter(Boolean).join('\n');
+      const context = {
+        ...(lastReplyToUser.trim() ? { lastReplyToUser: tailOf(lastReplyToUser) } : {}),
+        ...(purpose ? { statedPurpose: tailOf(purpose) } : {}),
+      };
+      return Object.keys(context).length ? context : undefined;
+    },
+  };
+}
+
+/**
+ * Two auto-review authority snapshots share the same principal when both are the
+ * owner (desktop default `undefined` or explicit `requesterAuthority: 'owner'`),
+ * or when their serialized authority matches verbatim. Guests and unknown senders
+ * stay strictly isolated from owner intent.
+ */
+export function sameAutoReviewAuthority(
+  previous: AutoReviewRequest['authorizationContext'] | null | undefined,
+  next: AutoReviewRequest['authorizationContext'] | null | undefined,
+): boolean {
+  const prevRole = previous?.requesterAuthority ?? 'owner';
+  const nextRole = next?.requesterAuthority ?? 'owner';
+  if (prevRole === 'owner' && nextRole === 'owner') return true;
+  return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
+}
+
+/** Keep actual denied actions across one user follow-up, without assistant explanations or grants. */
+export function createAutoReviewActionContext() {
+  let blocked: ReviewableAction[] = [];
+  let preceding: readonly ReviewableAction[] = [];
+  return {
+    advance(sameAuthority: boolean): void {
+      preceding = sameAuthority ? blocked : [];
+      blocked = [];
+    },
+    record(action: ReviewableAction, decision: AutoReviewDecision): void {
+      if (decision.verdict !== 'block' || getAutoReviewActionTextLength(action) > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return;
+      const snapshot = JSON.parse(JSON.stringify(action)) as ReviewableAction;
+      const key = JSON.stringify(snapshot);
+      blocked = [...blocked.filter((item) => JSON.stringify(item) !== key), snapshot].slice(-3);
+      while (blocked.length && JSON.stringify(blocked).length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) blocked.shift();
+    },
+    get precedingBlockedActions(): readonly ReviewableAction[] { return preceding; },
+  };
 }
 
 /**
@@ -545,11 +870,11 @@ export function appendAutoReviewUserIntent(previous: string, content: UserMessag
  * lightweight reviewer beyond its existing intent budget.
  */
 export function composeAutoReviewIntentWithApprovedPlan(
-  currentUserIntent: string,
+  currentUserIntent: AutoReviewUserIntent,
   approvedPlan: string,
-): string {
+): AutoReviewUserIntent {
   const plan = approvedPlan.trim();
-  if (!plan) return compactCurrentUserIntent(currentUserIntent);
+  if (!plan) return normalizeAutoReviewUserIntent(currentUserIntent);
   return appendAutoReviewUserIntent(currentUserIntent, `Approved plan:\n${plan}`);
 }
 
@@ -559,9 +884,9 @@ export function composeAutoReviewIntentWithApprovedPlan(
  * 有界 intent,不扩大轻量 reviewer 的输入预算。
  */
 export function composeAutoReviewIntentWithClarification(
-  currentUserIntent: string,
+  currentUserIntent: AutoReviewUserIntent,
   clarifications: readonly { question?: string; answer?: string }[],
-): string {
+): AutoReviewUserIntent {
   const lines = clarifications
     .map(({ question, answer }) => {
       const q = (question ?? '').trim();
@@ -570,6 +895,6 @@ export function composeAutoReviewIntentWithClarification(
       return q ? `- ${q} → ${a}` : `- ${a}`;
     })
     .filter(Boolean);
-  if (lines.length === 0) return compactCurrentUserIntent(currentUserIntent);
+  if (lines.length === 0) return normalizeAutoReviewUserIntent(currentUserIntent);
   return appendAutoReviewUserIntent(currentUserIntent, `Clarifications:\n${lines.join('\n')}`);
 }

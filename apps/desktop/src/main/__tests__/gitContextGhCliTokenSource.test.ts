@@ -1,3 +1,4 @@
+import { createGlabCliTokenSource } from '../git-context/glabCliTokenSource';
 /**
  * git-context/ghCliTokenSource 单测 — gh 二进制探测、token 读取、
  * 正/负缓存与 in-flight 去重。execFile / exists 全 mock,零子进程。
@@ -25,6 +26,7 @@ describe('createGhCliTokenSource', () => {
     });
     expect(await src.readToken()).toBe('gho_abc123');
     expect(execFileFn.mock.calls[0][0]).toBe('/opt/homebrew/bin/gh');
+    expect(execFileFn.mock.calls[0][1]).toEqual(['auth', 'token', '--hostname', 'github.com']);
   });
 
   it('候选都不存在时退回裸 gh(win32 用 gh.exe)', async () => {
@@ -113,17 +115,12 @@ describe('createGhCliTokenSource', () => {
     expect(execFileFn).toHaveBeenCalledTimes(1);
   });
 
-  it('可用性探测只执行 gh auth status，不读取或污染 token cache', async () => {
+  it('可用性探测只执行静默账号 API，不读取或污染 token cache', async () => {
     const execFileFn = vi.fn(
-      (
-        _file: string,
-        args: string[],
-        opts: { timeout: number },
-        cb: ExecCb,
-      ) => {
-        if (args[1] === 'status') {
-          expect(opts.timeout).toBeLessThanOrEqual(1_000);
-          cb(null, 'logged in as octocat', '');
+      (_file: string, args: string[], opts: { timeout: number }, cb: ExecCb) => {
+        if (args[0] === 'api') {
+          // A healthy account can take two seconds to respond.
+          cb(opts.timeout < 2_000 ? new Error('deadline exceeded') : null, '', '');
         } else {
           expect(opts.timeout).toBe(3_000);
           cb(null, 'gho_after_probe', '');
@@ -136,8 +133,8 @@ describe('createGhCliTokenSource', () => {
     expect(await src.probeAvailability()).toBe(true);
     expect(execFileFn).toHaveBeenCalledWith(
       expectedGhExecutable,
-      ['auth', 'status', '--hostname', 'github.com'],
-      { timeout: expect.any(Number) },
+      ['api', '--hostname', 'github.com', 'user', '--silent'],
+      { timeout: 15_000, env: expect.any(Object), windowsHide: true },
       expect.any(Function),
     );
     expect(await src.readToken()).toBe('gho_after_probe');
@@ -145,10 +142,26 @@ describe('createGhCliTokenSource', () => {
   });
 
   it('可用性探测失败只返回 false，不把 stderr/输出写进日志', async () => {
-    const execFileFn = execMock((_file, cb) => cb(new Error('not logged in'), 'secret-like-output', ''));
+    const execFileFn = execMock((_file, cb) =>
+      cb(new Error('not logged in'), 'secret-like-output', ''),
+    );
     const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
     expect(await src.probeAvailability()).toBe(false);
     expect(execFileFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a recent confirmation on timeout but clears it on HTTP 401', async () => {
+    const probe = execMock((_file, cb) => cb(null, '', ''));
+    const source = createGhCliTokenSource({ execFileFn: probe, existsFn: () => false });
+    for (const [error, stderr, expected] of [
+      [null, '', true],
+      [new Error('timeout'), '', true],
+      [new Error('rejected'), 'gh: Bad credentials (HTTP 401)', false],
+      [new Error('timeout'), '', false],
+    ] as const) {
+      probe.mockImplementationOnce((_bin, _args, _opts, cb: ExecCb) => cb(error, '', stderr));
+      expect(await source.probeAvailability()).toBe(expected);
+    }
   });
 
   describe('readTokenDetailed 保留失败原因', () => {
@@ -213,5 +226,61 @@ describe('createGhCliTokenSource', () => {
       expect(await src.readTokenDetailed()).toEqual({ ok: false, reason: 'gh-not-logged-in' });
       expect(execFileFn).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+// Unit: GitLab host-bound credentials must not inherit another host's CLI token.
+// Existing gh tests do not exercise per-host caches, glab errors or focus invalidation.
+describe('GitLab CLI credentials', () => {
+  it('uses each host config, isolates caches and retries negative results after invalidation', async () => {
+    let signedIn = false;
+    const exec = vi.fn((_file: string, args: string[], _options: unknown, cb: ExecCb) => {
+      cb(null, args.at(-1) === 'one.example.com' || signedIn ? 'fake-token' : '', '');
+    });
+    const source = createGlabCliTokenSource({
+      exec: exec as unknown as typeof import('node:child_process').execFile,
+      binary: () => 'glab',
+    });
+    expect(await source.readTokenDetailed('one.example.com')).toEqual({
+      ok: true,
+      token: 'fake-token',
+    });
+    expect(await source.readTokenDetailed('two.example.com')).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+    });
+    signedIn = true;
+    expect((await source.readTokenDetailed('two.example.com')).ok).toBe(false);
+    source.invalidateNegativeCache();
+    expect((await source.readTokenDetailed('two.example.com')).ok).toBe(true);
+    expect((await source.readTokenDetailed('one.example.com')).ok).toBe(true);
+    expect(exec.mock.calls.map((call) => call[1])).toEqual([
+      ['config', 'get', 'token', '--host', 'one.example.com'],
+      ['config', 'get', 'token', '--host', 'two.example.com'],
+      ['config', 'get', 'token', '--host', 'two.example.com'],
+    ]);
+    source.rejectToken('two.example.com');
+    expect(await source.readTokenDetailed('two.example.com')).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
+    source.invalidateNegativeCache();
+    expect((await source.readTokenDetailed('two.example.com')).ok).toBe(true);
+    expect((await source.readTokenDetailed('one.example.com')).ok).toBe(true);
+    expect(exec).toHaveBeenCalledTimes(4);
+  });
+  it.each([
+    ['ENOENT', 'glab-missing'],
+    [1, 'glab-not-logged-in'],
+    ['ETIMEDOUT', 'no-token'],
+  ])('classifies %s without exposing command stderr', async (code, reason) => {
+    const exec = vi.fn((_file: string, _args: string[], _options: unknown, cb: ExecCb) =>
+      cb(Object.assign(new Error('fake-secret'), { code }), '', 'fake-secret'),
+    );
+    const source = createGlabCliTokenSource({
+      exec: exec as unknown as typeof import('node:child_process').execFile,
+    });
+    expect(await source.readTokenDetailed('git.example.com')).toEqual({ ok: false, reason });
   });
 });

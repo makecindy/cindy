@@ -11,24 +11,31 @@
  *   - completed / error 且 attention=true → 写入(未读终态;被控端真实展示后 relay
  *     会重发 attention=false 的收尾包)
  *   - 其余(已读收尾包)→ 删除条目,行回落时间显示
+ *   - 共享访客本地已读完成 → 内部保留 attention=false 快照用于去重，不向活动消费者暴露
  *
- * 不喂系统级 attention(dock 角标 / 通知)—— 通知职责归被控端本机,控制端只做行内可视。
+ * 不喂 dock 角标——未读归被控端。灵动岛与桌面通知由 agentIslandRemoteSessions 按侧栏
+ * 「任务范围」裁剪后另行同步给 main。
  *
  * ⚠️ 性能不变量(与 sessionAttentionStore 同款):SessionItem 逐行挂载,订阅必须是
- * 按 sessionId 的稳定引用精准订阅(条目对象未替换时快照引用不变),禁止整表订阅。
+ * 按 deviceId + sessionId 的稳定引用精准订阅(条目对象未替换时快照引用不变),禁止整表订阅。
  */
 
 import { useMemo, useSyncExternalStore } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 
 export type RemoteSessionActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 /** 镜像 @cindy/device-link 的 SessionActivityPayload(renderer 不直接依赖该包)。 */
 export interface RemoteSessionActivity {
+  completionToken?: string;
   sessionId: string;
   phase: RemoteSessionActivityPhase;
   compactDetail: string;
+  summaryFormat?: 'plain-text';
+  workingPhase?: string;
   interactionKind?: string;
   attention: boolean;
+  completionNotification?: 'pending' | 'teammate' | 'silent';
 }
 
 /** Active remote turns must win over the persisted "started without ended" heuristic. */
@@ -38,47 +45,92 @@ export function isRemoteSessionActivityActive(
   return activity?.phase === 'running' || activity?.phase === 'needs-interaction';
 }
 
-const listeners = new Set<() => void>();
-/** sessionId → 活动条目(引用稳定,内容变化才替换)。 */
-const activityMap = new Map<string, RemoteSessionActivity>();
-/** sessionId → deviceId(设备移除时按设备清扫)。 */
-const sessionDeviceIndex = new Map<string, string>();
+const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
+/** deviceId → sessionId → 活动条目；本地任务没有 deviceId，不读取远程缓存。 */
+const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
 /** 整表变更版本号(聚合消费方作依赖用;activityMap 本体是可变引用,不能当快照)。 */
 let revision = 0;
 
-function emit(): void {
+function emit(deviceId?: string, sessionId?: string): void {
   revision++;
-  for (const l of listeners) l();
+  for (const l of listeners) l(deviceId, sessionId);
 }
 
 function isPhase(value: unknown): value is RemoteSessionActivityPhase {
-  return value === 'running' || value === 'needs-interaction' || value === 'completed' || value === 'error';
+  return (
+    value === 'running' ||
+    value === 'needs-interaction' ||
+    value === 'completed' ||
+    value === 'error'
+  );
 }
 
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
-  return a.phase === b.phase
-    && a.compactDetail === b.compactDetail
-    && a.interactionKind === b.interactionKind
-    && a.attention === b.attention;
+  return (
+    a.completionToken === b.completionToken &&
+    a.phase === b.phase &&
+    a.compactDetail === b.compactDetail &&
+    a.summaryFormat === b.summaryFormat &&
+    a.workingPhase === b.workingPhase &&
+    a.interactionKind === b.interactionKind &&
+    a.completionNotification === b.completionNotification &&
+    a.attention === b.attention
+  );
 }
 
-export function subscribeRemoteSessionActivity(listener: () => void): () => void {
+export function subscribeRemoteSessionActivity(
+  listener: (deviceId?: string, sessionId?: string) => void,
+): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 }
 
-export function getRemoteSessionActivity(sessionId: string): RemoteSessionActivity | undefined {
-  return activityMap.get(sessionId);
+export function getRemoteSessionActivity(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): RemoteSessionActivity | undefined {
+  const activity = deviceId ? activityByDevice.get(deviceId)?.get(sessionId) : undefined;
+  // Terminal activity is visible only while unread. The retained guest replay
+  // tombstone must not revive aggregate lamps, fold exemptions or island cards.
+  return activity?.phase === 'completed' && !activity.attention ? undefined : activity;
+}
+
+/** Guests consume their own completion, never the host's notification. Keep the
+ * read snapshot so replaying the same host activity cannot resurrect its dot.
+ * Running, interaction and error states still come from the host unchanged. */
+export function acknowledgeSharedTaskCompletion(sessionId: string, deviceId: string): void {
+  if (!isSharedTaskPeer(deviceId)) return;
+  const current = getRemoteSessionActivity(sessionId, deviceId);
+  if (current?.phase !== 'completed' || !current.attention) return;
+  activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
+  emit(deviceId, sessionId);
+}
+
+/** A connection gap may hide an entire turn. Without a host-issued token,
+ * equal terminal text cannot prove it is the completion the guest read.
+ * Forget only those read tombstones; leave visible activity and other peers alone. */
+export function forgetLegacySharedTaskCompletions(deviceId: string): void {
+  if (!isSharedTaskPeer(deviceId)) return;
+  const activities = activityByDevice.get(deviceId);
+  if (!activities) return;
+  for (const [sessionId, activity] of activities) {
+    if (activity.phase === 'completed' && !activity.attention && !activity.completionToken) {
+      removeRemoteSessionActivityEntry(sessionId, deviceId);
+    }
+  }
 }
 
 /** Hook —— 按 sessionId 精准订阅(本地会话恒为 undefined,零开销)。 */
-export function useRemoteSessionActivity(sessionId: string): RemoteSessionActivity | undefined {
+export function useRemoteSessionActivity(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): RemoteSessionActivity | undefined {
   return useSyncExternalStore(
     subscribeRemoteSessionActivity,
-    () => activityMap.get(sessionId),
-    () => activityMap.get(sessionId),
+    () => getRemoteSessionActivity(sessionId, deviceId),
+    () => getRemoteSessionActivity(sessionId, deviceId),
   );
 }
 
@@ -88,12 +140,12 @@ export function useRemoteSessionActivity(sessionId: string): RemoteSessionActivi
  *  组外条目变化、以及组内 detail 类变化都不会触发重渲染 —— 别改成整表 revision
  *  逐行用(会退化成整表订阅,违反文件头的性能不变量)。 */
 export function useRemoteSessionsPhaseMap(
-  sessionIds: readonly string[],
+  sessions: readonly { id: string; deviceLinkDeviceId?: string | null }[],
 ): ReadonlyMap<string, RemoteSessionActivityPhase> {
   const getSnapshot = (): string => {
     let key = '';
-    for (const id of sessionIds) {
-      const phase = activityMap.get(id)?.phase;
+    for (const { id, deviceLinkDeviceId } of sessions) {
+      const phase = getRemoteSessionActivity(id, deviceLinkDeviceId)?.phase;
       if (phase) key += `${id}:${phase}|`;
     }
     return key;
@@ -110,7 +162,7 @@ export function useRemoteSessionsPhaseMap(
   }, [key]);
 }
 
-function getRevision(): number {
+export function getRemoteSessionActivityRevision(): number {
   return revision;
 }
 
@@ -119,7 +171,7 @@ function getRevision(): number {
  *  ⚠️ 逐行组件(SessionItem)仍必须走 useRemoteSessionActivity 精准订阅,
  *  拿这个 hook 逐行用会退化成整表订阅、违反上面的性能不变量。 */
 export function useRemoteSessionActivityRevision(): number {
-  return useSyncExternalStore(subscribeRemoteSessionActivity, getRevision, getRevision);
+  return useSyncExternalStore(subscribeRemoteSessionActivity, getRemoteSessionActivityRevision, getRemoteSessionActivityRevision);
 }
 
 /** onRemotePush 路由入口:按上述保留语义写入 / 删除。非法 payload 静默忽略。 */
@@ -127,57 +179,82 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   if (typeof payload !== 'object' || payload === null) return;
   const p = payload as Record<string, unknown>;
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
-  if (!sessionId || !isPhase(p.phase)) return;
+  if (!deviceId || !sessionId || !isPhase(p.phase)) return;
   const attention = p.attention === true;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention;
   if (!keep) {
-    removeRemoteSessionActivityEntry(sessionId);
+    removeRemoteSessionActivityEntry(sessionId, deviceId);
     return;
   }
   const next: RemoteSessionActivity = {
+    ...(typeof p.completionToken === 'string' && p.completionToken.length > 0 && p.completionToken.length <= 128
+      ? { completionToken: p.completionToken } : {}),
     sessionId,
     phase: p.phase,
     compactDetail: typeof p.compactDetail === 'string' ? p.compactDetail : '',
+    ...(p.summaryFormat === 'plain-text' ? { summaryFormat: 'plain-text' as const } : {}),
+    workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase : undefined,
     interactionKind: typeof p.interactionKind === 'string' ? p.interactionKind : undefined,
     attention,
+    completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
-  sessionDeviceIndex.set(sessionId, deviceId);
+  let activityMap = activityByDevice.get(deviceId);
+  if (!activityMap) {
+    activityMap = new Map();
+    activityByDevice.set(deviceId, activityMap);
+  }
   const current = activityMap.get(sessionId);
+  // Prefer turn identity: delayed notification-policy updates are still the
+  // same completion. Older hosts use snapshot equality only until a peer reset.
+  if (isSharedTaskPeer(deviceId) && current?.phase === 'completed' && !current.attention &&
+      next.phase === 'completed' && (current.completionToken
+        ? current.completionToken === next.completionToken
+        : sameActivity(current, { ...next, attention: false, completionNotification: current.completionNotification }))) {
+    next.attention = false;
+  }
   if (current && sameActivity(current, next)) return;
   activityMap.set(sessionId, next);
-  emit();
+  emit(deviceId, sessionId);
 }
 
 /** 刚发送时丢掉上一轮 completed/error 镜像。running / needs-interaction 是本轮活档,保留。 */
-export function dropStaleRemoteTerminalActivity(sessionId: string): void {
-  const activity = activityMap.get(sessionId);
+export function dropStaleRemoteTerminalActivity(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): void {
+  // Sending starts a new turn and must discard even an invisible read snapshot.
+  const activity = deviceId ? activityByDevice.get(deviceId)?.get(sessionId) : undefined;
   if (!activity) return;
   if (activity.phase !== 'completed' && activity.phase !== 'error') return;
-  removeRemoteSessionActivityEntry(sessionId);
+  removeRemoteSessionActivityEntry(sessionId, deviceId);
 }
 
 /** 单会话清除(被控端删除 / 归档该会话时由 sessions:patched 路由调用)。 */
-export function removeRemoteSessionActivityEntry(sessionId: string): void {
-  sessionDeviceIndex.delete(sessionId);
-  if (activityMap.delete(sessionId)) emit();
+export function removeRemoteSessionActivityEntry(
+  sessionId: string,
+  deviceId: string | null | undefined,
+): void {
+  if (!deviceId) return;
+  const activityMap = activityByDevice.get(deviceId);
+  if (!activityMap?.delete(sessionId)) return;
+  if (activityMap.size === 0) activityByDevice.delete(deviceId);
+  emit(deviceId, sessionId);
 }
 
-/** 设备级清扫(设备被移除 / 撤销 / 关被控)。瞬时 disconnected 不调用 —— 保留快照与
- *  remoteProjectsStore.markDeviceDisconnected 的"网络抖动不清列表"语义对齐。 */
+/** 设备移除时只清理该设备；瞬时断线仍保留快照。 */
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
-  let changed = false;
-  for (const [sessionId, indexedDeviceId] of sessionDeviceIndex) {
-    if (indexedDeviceId !== deviceId) continue;
-    sessionDeviceIndex.delete(sessionId);
-    changed = activityMap.delete(sessionId) || changed;
-  }
-  if (changed) emit();
+  if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 /** 全清(登出 / device-link stopped)。 */
-export function clearRemoteSessionActivity(): void {
-  sessionDeviceIndex.clear();
-  if (activityMap.size === 0) return;
-  activityMap.clear();
+export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
+  if (activityByDevice.size === 0) return;
+  if (matchesDevice) {
+    for (const deviceId of activityByDevice.keys()) {
+      if (matchesDevice(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
+    }
+    return;
+  }
+  activityByDevice.clear();
   emit();
 }

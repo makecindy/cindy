@@ -1,3 +1,31 @@
+import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
+import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
+import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
+import { createCodexLocalModelSink } from './codexLocalModelSink.js';
+import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
+import { refreshCodexGatewayRuntime } from './codexGatewayRefresh.js';
+import { isReplacedCindyGatewayKey } from '../model-access/gatewayKeyRejection.js';
+import { refreshInstalledPluginApps } from '../cindy-brain/index.js';
+import { readCodexCompactionState } from './compaction-settings-store.js';
+import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
+import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
+import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
+import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
+import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
+import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
+import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
+import { createCompanionImportProvider } from '../bot-import/importProvider.js';
+import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider, readCompanionConnectionsAvailability } from '../bot-import/connectionProvider.js';
+import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
+import { registerCodexTextOnlyPolicy } from './codex-text-only-policy.js';
+import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
+import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
+import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';
+import { cindyMakeManager } from '../cindy-make/manager.js';
+import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
+import { captureHostPersonalization } from '../host-settings/startup.js';
+import { isManagedCloudInstance } from '../host-settings/personalization.js';
+import { clearCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 /**
  * apps/desktop/src/main/maker-host
  *
@@ -9,18 +37,45 @@
  */
 
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
-import { readCodexContextWindowInfo } from './codex-context-window.js';
+import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
+import { isCodexAccountProvider, setCodexAccountRetirement } from './codex-account-auth.desktop.js';
+import { withSubscriptionAccounts } from '../subscription-accounts/agent.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
+import { onSubscriptionPoolCodexModelsChanged, onSubscriptionPoolClaudeModelsChanged } from '../subscription-accounts/runtime.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
+import { installPluginEngines } from './acp-host.js';
+import { createPluginEngineSkillLister } from './pluginEngineSkills.js';
+import { builtinAgentKindOrNull } from './engineKind.js';
+import { readCodexThreadStorageReadOnly, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation } from './codex-thread-storage.js';
+import { createSessionArchiveSync, prepareArchiveSessions } from './session-archive-sync.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { setSessionArchiveSyncRequester } from '../localDb/sessionArchiveSync.js';
+import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { remoteCodexProvider } from './ssh-codex-models.js';
+import { getActiveAuthRealm, getAuthState } from '../authManager.js';
+import { getCustomProvider, updateCustomProviderIfUnchanged } from './custom-provider-store.js';
+import { refreshCustomProvidersIntoCatalog } from './createDesktopProviderService.js';
+import { hasCodexApiConnections, setCodexApiModelProbe } from './codex-api-model-capabilities.js';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease, type WorktreeRuntimeLease } from '../worktree/runtimeLeases';
+import { assertPrecreatedSessionNotCancelled } from '../worktree/precreatedCancellation';
 import { app, BrowserWindow } from 'electron';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
   Maker,
+  type Session,
   ClaudeCodeAgent,
   CodexAgent,
   configureDefaultImageResizer,
+  type AgentKind,
+  type EngineKind,
+  type InteractionRequest,
+  type AutoReviewDelegate,
   type McpProvider,
 } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
@@ -30,23 +85,45 @@ import {
   getLocalCatalogOverridesSnapshot,
   setActiveCatalogChangedListener,
   setDiscoveredCodexModels,
+  hasCodexApiModelCapabilities,
+  setCodexApiModelCapabilities,
 } from './active-catalog.js';
 import {
   createCodexModelBackfillCoordinator,
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
-import { LspServerPool, type IOSSimulatorMcpCallContext } from '@cindy/mcps';
-import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
-import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.js';
+import { LspServerPool } from '@cindy/mcps';
+import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
 
 import { createMessage } from '../localDb/ipc/messages.js';
+import { createCindyMakeMcpProvider } from '../cindy-make/mcpProvider.js';
+import { captureMakeHistoryStore } from '../cindy-make/historyOwner.js';
+import { captureMakeHistoryCompletion } from '../cindy-make/historyCapture.js';
+import { broadcastMakeRemoteChanged } from '../cindy-make/remoteBroadcast.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import {
+  collectCindyMakeChanges,
+  createCindyMakeCompletionTracker,
+} from '../cindy-make/completion.js';
+import { isCindyMakeWorktreePath } from '../cindy-make/taskWorkspace.js';
+import { runSourceGit } from '../cindy-make/sourceGit.js';
+import { createMakeToolchainEnvironment } from '../cindy-make/toolchainEnvironment.js';
 import { getMessagesForHistory } from '../localDb/chatHistoryReader.js';
-import { getWorkerLink, updateWorkerStatus } from '../localDb/orcaTeamStore.js';
-import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.js';
+import { getWorkerLink, updateWorkerStatus, getRemoteOrcaSession, listWorkersByLead, getActiveTeamByLead } from '../localDb/orcaTeamStore.js';
+import { createOrcaRemoteWorkerBridge } from '../maker-ipc/orcaRemoteWorkerBridge.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { makerStartupGate } from './startup-gate.js';
+import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
+import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
+import { ghostNativeRecoveryObserver, ghostToolLifecycleControl } from '../cindy-brain/index.js';
+import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
+import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
+import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
+import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
 import { markKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
-import { preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
+import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
 import {
   hydrateBotProfileRuntime,
   markBotProfileRuntimeApplied,
@@ -55,62 +132,90 @@ import {
   type BotProfileRuntimeSnapshot,
 } from '../maker-ipc/botProfileRuntime.js';
 import { collectBotOwnSkillMounts } from '../maker-ipc/botSkillService.js';
+import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../maker-ipc/groupCollaborationSkill.js';
+import { buildBotMcpCatalog } from './botMcpCatalog.js';
+import { createBotCapabilityService, type BotCapabilityServiceDeps, type BotCapabilityUpdate } from '../maker-ipc/botCapabilityService.js';
 import {
   botProfileDir,
   ensureBotContentDirs,
   migrateLegacyBotProfileFolder,
   readBotProfileFolder,
 } from '../maker-ipc/botProfileFolder.js';
+import { readBotLinkedProjects } from '../maker-ipc/botLinkedProjectStore.js';
 import {
   listBotTeammates,
 } from '../localDb/botHistoryScope.js';
 import { prepareBotWorkspaceRuntime } from '../maker-ipc/botWorkspaceRuntime.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import {
   dispatchInterAgentMessage,
+  captureRemoteWorkerReportSettlement,
+  deliverRemoteWorkerReport,
+  captureLocalWorkerReport,
+  getOrcaWorkerReportQueue,
+  getSessionActiveInputClientIds,
+  getSessionInputProvenance,
+  isActiveInputOwnerAuthored,
+  confirmTaskAction,
+  isActiveInputAccountScoped,
   isSessionInTurn,
   wireSessionToIpc,
+  releaseSessionBindingsForOwnerBoundary,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
+import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
+import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
-import { remoteInvoke } from '../device-link/index.js';
-import { WorktreePool } from '../worktree/index.js';
+import {
+  captureRemoteControlTargetAccess,
+  getSelfDeviceId,
+  isSharedTaskAvailable,
+  isSharedTaskRelayOnline,
+  openRemoteLink,
+  remoteBackgroundInvoke,
+  remoteInvoke,
+  setProviderShareDirectTargetActiveCheck,
+  waitForSharedTaskRelay,
+} from '../device-link/index.js';
+import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
+import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
+import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
+import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
+import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
+import { parseProviderShareAgentDeviceId, skipsReceivedShareCredentialConsent } from '../device-link/providerShareGuest.js';
+import { t } from '../i18n.desktop.js';
+import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
+import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
+import { createHistoryRemoteDeps } from '../mcp-integrations/historyDevices.js';
+import { WorktreeManager, WorktreePool } from '../worktree/index.js';
 import { getReadyBinaryPath, getCachedBinaryStatus } from '../agent-binaries/index.js';
 import {
-  activeOwnerScopeKey,
-  isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
-import { getIOSSimulatorPluginAccessDecision } from '../cindy-brain/index.js';
 import {
   desktopClaudeAuthAdapter,
   desktopCodexAuthAdapter,
   getCodexHome,
   readClaudeApiKey,
 } from './auth-adapters.js';
+import { syncOpenAiMediaAfterCodexAuthChange } from './model-discovery/openai-media.js';
 import {
   desktopSessionStorage,
   readCodexHistoryHasProductPrompt,
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { outboundFetch } from './outbound-fetch.js';
-import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
-import { createVisionBridge } from '../vision-bridge/vision-bridge.js';
-import {
-  getVisionBridgeController,
-  setVisionBridgeController,
-} from '../vision-bridge/vision-bridge-controller.js';
-import { createToolResultImageDescriptor } from '../vision-bridge/tool-result-image-descriptor.js';
-import * as blobStore from '../cindy-media/blobStore.js';
-import { buildPiVisionBridgeEnv } from '../vision-bridge/pi-vision-bridge-env.js';
-import { inferProviderIdForModel, resolveVisionBackendRoute, setVisionGatewayKeyReader } from './provider-route.js';
-import { resolveSessionCcDebugFile } from '../logger.js';
+import { guardedOutboundFetch } from './outbound-fetch.desktop.js';
+import { captureCodexLocalAuthPolicy, needsClaudeMidConversationSystemFallback, resolveConnectedDefaultProviderIdForModel } from './provider-route.js';
+import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../logger.js';
 import { resetProviderModelAutoRefreshCooldowns } from './provider-model-auto-refresh.js';
 import { getThinkingEnabledFromMemory } from './newMakerDefaultsCache.js';
+import { registerUsagePricing, clearUsagePricing } from './model-usage-pricing.js';
 import { getSessionFastMode } from './session-effort-store.js';
 import { createSshDaemonTransport } from './codex-remote-transport.js';
-import { getRemoteSshPool, broadcastSilentInstallStatus } from '../remote-ssh/index.js';
+import { getRemoteSshPool, broadcastSilentInstallStatus, ensureRemoteAgentInstalledOrInstall } from '../remote-ssh/index.js';
 import {
   getRemoteAgentProxyEnv,
   reconcileCodexAgentProxyEnv,
@@ -121,7 +226,10 @@ import {
   resolveRemotePiBinaryPath,
 } from './pi-remote-transport.js';
 import { ensurePiManagerInstalled } from './pi-manager-client.js';
-import { createPiRemoteProviderForwardLease } from './pi-remote-provider-forward.js';
+import {
+  createPiRemoteProviderForwardLease,
+  probePiRemoteProviderEndpoint,
+} from './pi-remote-provider-forward.js';
 import { openCcManagerSession } from './cc-manager-client.js';
 import { routeInjectedRemoteMcpApprovalsThroughCindy } from './remote-claude-permission-mode.js';
 import { getRemoteClaudeBinaryPath } from '../remote-ssh/cc-manager-install.js';
@@ -130,6 +238,7 @@ import {
   mergeClaudeHooks,
 } from './claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from './claude-hooks/read-image-hook.js';
+import { createDesktopInputShellGuardHooks } from './claude-hooks/desktop-input-shell-guard-hook.js';
 import { readAgentResourceSettings } from './agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from './command-concurrency-gate.js';
 import {
@@ -137,20 +246,22 @@ import {
   refreshCatalogDerivedModels,
   resolvePiRuntimeModelDescriptor,
   resolvePiGatewayDescriptorProviderId,
-  resolveVerifiedContextWindow,
-  resolveModelDefaultContextWindow,
 } from './catalog-to-descriptors.js';
-import { readModelContextLimit } from './model-context-limit-store.js';
+import { resolveDesktopModelContextProviderId, readStoredSessionContextWindowBudget, resolveConfiguredContextWindow, applySessionContextWindowBudgetToCreateOpts } from './model-context-settings.js';
+import { createClaudeModelResolvers, createCodexModelResolvers } from './engineModelResolvers.js';
+import { createCodexCapabilityRouting } from './codexCapabilityRouting.js';
 import {
   prepareCodexCustomContextCatalog,
+  prepareCodexGuestModelCatalog,
+  readNativeCodexCatalog, findCodexCatalogModel, nativeCodexFallbackModel, patchCodexModelMaxContextWindow,
 } from './codex-custom-context-catalog.js';
-import { buildPiAgent } from './pi-host.js';
+import { buildPiAgent, desktopPiAuthAdapter } from './pi-host.js';
 import {
   captureLocalPiPackageRuntimeInvalidationSnapshot,
-  invalidateLocalPiPackageRuntimeSnapshot,
+  settleLocalPiPackageRuntimeSnapshot,
   type PiPackageRuntimeInvalidationSnapshot,
 } from './pi-package-runtime-invalidation.js';
-import { clearChatgptBridgeCredentialCache } from './anthropic-responses-bridge-host.js';
+import { clearChatgptBridgeCredentialCache, getChatgptBridgeAuthForDispatch } from './anthropic-responses-bridge-host.js';
 import {
   getDesktopSelectableCatalog,
   getDesktopProviderService,
@@ -160,30 +271,45 @@ import {
 } from './createDesktopProviderService.js';
 import {
   clearAnthropicDiscoveredModels,
-  setAnthropicDiscoveryFailureListener,
+  requestAnthropicModelProbe,
+  setAnthropicModelProbe,
 } from './model-discovery/anthropic.js';
 import {
   buildDesktopClaudeRuntimeConfig,
   desktopCodexRuntimeConfig,
   ensureBundledRipgrepReady,
+  getRipgrepBinaryPath,
 } from './runtime-configs.js';
+import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
+import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
+import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
+import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
+import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/service.js';
 import {
   getClaudeEndpoint,
+  resolveClaudeAgentEndpoint,
   setClaudeProxyGatewayKeyReader,
-  setClaudeProxyOAuthSpawnChecker,
 } from './anthropic-compat-proxy-host.js';
 import { resolveRemoteClaudeRoute } from './remote-claude-route.js';
 import { resolveDesktopClaudeSubagentModelAccess } from './subagent-model-access.js';
 import { claudeSubagentUsageBridge } from './claude-subagent-usage-bridge.js';
 import { createAutoPermissionReviewer } from './auto-permission-reviewer.js';
+import { createToolLoopReviewer } from './tool-loop-reviewer.js';
+import { createCustomAutoReviewFallback, requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
 } from './auto-review-model-router.js';
 import { ensureCurrentAccountProviderReadiness } from './account-provider-readiness-ensure.js';
 import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../shared/accountProviderReadiness.js';
-import { hasClaudeAiOAuth } from './claude-credentials-store.js';
+import { listBotImConnectionsForBot } from '../im/shared/botImConnectionStore.js';
+import { listPersonalChannelsForCompanion } from '../im/shared/personalChannelStore.js';
 import {
+  getRejectedCodexDownshiftModel,
+  getObservedCodexUpstreamCapacity,
+  subscribeCodexUpstreamCapacity,
   armCodexHttpRecovery,
   clearCodexProxyAuthInjection,
   ensureCodexControlPlaneProxyReady,
@@ -201,56 +327,57 @@ import {
   releaseCodexCustomContextProxy,
   setCodexProxyAuthInjection,
   setCodexProxyGatewayKeyReader,
+  setCodexSubagentOAuthReader,
   registerComposed as registerCodexProxyComposed,
   registerChildThread as registerCodexProxyChildThread,
   setCodexAppliedCustomProviderRoutes,
   unregister as unregisterCodexProxyPrompt,
-} from './codex-proxy-host.js';
+} from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
-import { getGhostRosterPrompt } from '../mcp-integrations/ghost.js';
-import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.js';
-import { getIOSSimulatorMcpDeps } from '../mcp-integrations/ios-simulator.js';
-import { readContactsSettings } from './contacts-settings-store.js';
-import { createIOSSimulatorCodexDynamicToolProvider } from './ios-simulator-codex-dynamic-tools.js';
-import { captureKnownFileBefore, noteOpaqueTurnChange } from '../turn-change-set/store.js';
-
-/**
- * 最近一次成功构建的 codex spawn 配置里, 通讯录开关的实际取值(null = 尚未
- * spawn 过)。codex 的 MCP flags 冻结在 cached spawn 配置且 app-server 跨会话
- * 长活 —— 开关切换后若失效失败(busy), running 实例仍是旧工具面; codex 的
- * getContactsPromptState 用这份快照识别该 stale 窗口, 避免 prompt 指挥模型调
- * stale 桥里不存在的工具。在 prepareCodexExtraSpawnConfig 内更新。
- */
-let codexAppliedContactsEnabled: boolean | null = null;
+import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
+import { getPiExtraSpawnConfig, invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
+import {
+  captureKnownFileBefore,
+  noteOpaqueTurnChange,
+  recordKnownFilePreimage,
+} from '../turn-change-set/store.js';
 import {
   getBuiltinMcpServerNames,
   registerCustomMcpArrays,
   refreshCustomMcpProviders,
   resetCustomMcpRegistry,
-} from '../mcp-integrations/custom-mcp-registry.js';
+} from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
   ESSENTIAL_PLUGIN_IDS,
-  resolveBotAllowedBuiltinPluginIds,
 } from './plugins/types.js';
-import { cleanupComputerDriverSession } from '../mcp-integrations/computer.js';
+import { cleanupComputerDriverSession } from '../mcp-integrations/computer.desktop.js';
 import { createPluginRegistry, resetPluginRegistry } from './plugins/index.js';
 import {
+  withCodexMcpDiscoveryContext,
+  getActiveCodexBridgeInstanceId,
   getActiveCodexBridgeServerNames,
   getCodexExtraSpawnConfig,
   registerCodexMcpThreadContext,
+  prepareCodexMcpToolCancellation,
   setCodexEnvironmentShutdownHook,
   unregisterCodexMcpThreadContext,
-} from '../mcp-integrations/codexEnvironment.js';
-import type { CodexHttpBridge } from '../mcp-integrations/codexHttpBridge.js';
+  closeCodexMcpSessionInstance,
+} from '../mcp-integrations/codexEnvironment.desktop.js';
+import { REMOTE_ALLOWED_SERVER_NAMES, type CodexHttpBridge } from '../mcp-integrations/codexHttpBridge.desktop.js';
 import { setRemoteMcpBridgeTokenRotatedHook } from '../mcp-integrations/remoteMcpBridgeToken.js';
-import { isBotToolsetAvailableOnTarget } from '../../shared/botRemoteCapabilities.js';
+import type { BotToolsetContext } from '../../shared/botRemoteCapabilities.js';
+import { isBotToolsetProviderAvailable } from './botToolsetAvailability.js';
 import {
   ensureRemoteMcpForward,
+  buildRemoteCodexSessionMcpConfig,
   setRemoteMcpForwardRearmedHook,
   stripRemoteCodexMcpConfig,
 } from '../remote-ssh/codex-remote-mcp.js';
 import {
-  buildCcRemoteHttpMcpServers,
+  prepareCcRemoteQueryMcp,
   CC_MCP_DISABLED_FINGERPRINT,
   readCcAppliedFingerprint,
   writeCcAppliedFingerprint,
@@ -267,30 +394,34 @@ import {
   maybeDetachStaleRemoteCcQuery,
 } from './remote-codex-mcp-recovery.js';
 import {
-  CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY,
   CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY,
   readDisabledBuiltinPluginIds,
 } from '../mcp-integrations/codexBuiltinToolPolicy.js';
 import {
   buildCodexProxySpawnArgs,
   CODEX_CINDY_COMPACT_PROVIDER_ID,
+  CODEX_GATEWAY_PROVIDER_ID,
   CODEX_SUMMARY_COMPACT_PROVIDER_ID,
   CODEX_OPENAI_COMPACT_PROVIDER_ID,
-} from './codex-gateway-config.js';
+} from './codex-gateway-config.desktop.js';
 import {
   buildCodexCustomProviderArgs,
   deriveCodexCustomProviderRoutes,
+  registerCodexScopedCustomProviderRoutes,
   toCodexCustomProviderHostRoutes,
 } from './codex-custom-provider-route.js';
 import {
   buildCodexSubagentSpawnArgs,
+  codexHostUsesSmartSubagentRouting,
   resolveCodexSubagentRoutingProfile,
   type CodexSmartSubagentConfig,
 } from './codex-subagent-config.js';
+import { restrictCodexRoutesToGuestProvider } from './guest-provider-route-store.js';
 import {
   codexSmartSubagentRoutingSignature,
   prepareCodexSmartSubagentConfig,
   selectCodexSmartSubagentCandidates,
+  withParentReasoningEffort,
 } from './codex-smart-subagent-routing.js';
 import { readSubagentModelSettings } from './subagent-model-settings-store.js';
 import {
@@ -298,26 +429,36 @@ import {
   registerCodexProcessRole,
 } from '../process-monitor/codex-process-registry.js';
 import { getOutboundPathSnapshotFor } from './outbound-proxy-resolver.js';
-import { createDesktopMakerMemoryManager, attachAgentsToMakerMemory } from './maker-memory-host.js';
-import { prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
+import { attachAgentsToMakerMemory, createDesktopMakerMemoryManager } from './maker-memory-host.js';
+import { createMemoryReviewOneShot } from './memory-review-one-shot.js';
 import {
   rehydrateCloseSuppression,
+  shouldSkipOnCloseSideEffects,
   withRehydrateCloseSuppressed,
 } from './rehydrateCloseSuppression.js';
-import { getSessionProvider, hydrateSessionProvider } from './session-provider-store.js';
-import { prepareLocalCodexCredentialModeSwitch } from './codex-credential-switch.js';
-import { createDesktopOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
+import {
+  freezeSessionProviderAtStart,
+  getSessionProvider,
+  hydrateSessionProvider,
+} from './session-provider-store.js';
+import { CodexCredentialModeSwitchBusyError, prepareLocalCodexCredentialModeSwitch } from './codex-credential-switch.js';
+import { createOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
 import { broadcastOrcaWorkerChanged } from './orcaWorkerBroadcast.js';
 import {
   getDesktopClaudeReadOnlyAllowedTools,
+  getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
-  getDesktopMcpToolApprovalPresentation,
 } from './mcp-tool-approval-policy.js';
-import { mapCodexAppServerModelsToCatalog } from './codex-model-discovery.js';
-import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
 import {
-  buildDesktopCapabilityRoutingPolicy,
+  isDesktopCodexModelsCacheStale,
+  mapCodexAppServerModelsToCatalog,
+} from './codex-model-discovery.js';
+import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
+import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
+import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
+import {
   DESKTOP_CAPABILITY_ROUTING_POLICY,
+  withHostSuppressedSkillPaths,
 } from './capability-routing.js';
 import {
   prepareCodexBrowserCompanion,
@@ -330,16 +471,45 @@ type RemoteCcQuery = Awaited<
 >;
 
 let _maker: Maker | null = null;
+setPluginModelPickerAgentProvider(() => _maker?.listAvailableAgents() ?? []);
+setPluginRouteAgentStatusProvider(async (agent) => _maker?.getAgentStatus(agent as AgentKind));
+let remoteWorkerBridge: ReturnType<typeof createOrcaRemoteWorkerBridge> | null = null;
+let workerBridgeProvider: ReturnType<typeof createOrcaWorkerBridgeMcpProvider> | null = null;
+
+export function prepareRestoredOrcaReportAcceptance(sessionId: string) {
+  return workerBridgeProvider?.prepareLeadReportAcceptance(sessionId);
+}
+
+export function handleRemoteWorkerBridge(
+  raw: unknown,
+  caller: { controllerDeviceId: string; sharedTask?: unknown } | null,
+) {
+  if (!remoteWorkerBridge) throwIpcError('PRECONDITION_FAILED', 'worker bridge unavailable');
+  return remoteWorkerBridge.handle(raw, caller);
+}
+/** Upper bound for letting the confirming turn finish its reply before an Agent-approved restart. */
+const AGENT_APP_UPDATE_TURN_DRAIN_MS = 2 * 60 * 1000;
 /** Prepared Bot runtime records waiting for the matching Maker startup result. */
 const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
+// Maker copies start options for every runtime, including rebuilds of one task.
+const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
 let botRuntimeResourcePreflight:
   | ((opts: MakerSessionCreateOpts) => Promise<BotProfileRuntimeSnapshot | null>)
   | null = null;
 let _registerPiAgent: (() => boolean) | null = null;
-/** 视觉桥实例（层 A/B/C 共用），在 resetMaker 时释放缓存。 */
-let _visionBridgeInstance: ReturnType<typeof createVisionBridge> | null = null;
-
 let providerAccessRuntimeRefreshListener: (() => void) | null = null;
+let modelContextRuntimeRefreshListener: (() => void) | null = null;
+let modelGroupRuntimeRefreshListener: (() => void) | null = null;
+
+/** Reconcile active tasks after a catalog working-default update. */
+export function setModelContextRuntimeRefreshListener(listener: (() => void) | null): void {
+  modelContextRuntimeRefreshListener = listener;
+}
+
+/** Register the model-group cache invalidation that follows provider model changes. */
+export function setModelGroupRuntimeRefreshListener(listener: (() => void) | null): void {
+  modelGroupRuntimeRefreshListener = listener;
+}
 
 /** Register the bootstrap-owned runtime reconciliation that follows provider access changes. */
 export function setProviderAccessRuntimeRefreshListener(listener: (() => void) | null): void {
@@ -348,14 +518,30 @@ export function setProviderAccessRuntimeRefreshListener(listener: (() => void) |
 
 const requestAutoReviewText = createAutoReviewModelRouter({
   logger: desktopMakerLogger,
+  createAuxiliaryFallback: createCustomAutoReviewFallback,
 });
 
-const reviewAutoPermissionAction = createAutoPermissionReviewer({
+let autoReviewContextResolver: AutoReviewDelegate['prepareRequest'];
+/** Main bootstrap supplies a fresh owner-bound lookup; no plugin/renderer can set this. */
+export function setAutoReviewContextResolver(resolver: AutoReviewDelegate['prepareRequest']): void {
+  autoReviewContextResolver = resolver;
+}
+
+export const reviewAutoPermissionAction: AutoReviewDelegate = createAutoPermissionReviewer({
   logger: desktopMakerLogger,
   managesRetries: true,
   resolveRequestTimeoutMs: () => AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
-  requestText: (_request, prompt, { signal }) => requestAutoReviewText(prompt, signal),
+  requestText: (request, prompt, { signal }) => requestAutoReviewText(prompt, signal, request.sessionId),
 });
+/** 工具循环疑似命中时走共享辅助模型链复核;Claude Code 与 Pi/Codex 共用。 */
+const reviewToolLoop = createToolLoopReviewer({
+  requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
+});
+
+reviewAutoPermissionAction.prepareRequest = async request => {
+  if (!autoReviewContextResolver) throw new Error('Authorization context is not ready');
+  return autoReviewContextResolver(request);
+};
 
 /**
  * Codex 模型补拉 coordinator —— 随 maker 一起创建(需要 maker 实例做 live 拉取)、随
@@ -363,10 +549,18 @@ const reviewAutoPermissionAction = createAutoPermissionReviewer({
  * null = maker 尚未构造:那时既没有 agent 也没有会话,没有任何东西在等模型清单。
  */
 let _codexModelBackfill: CodexModelBackfillCoordinator | null = null;
+let _codexApiModelBackfill: CodexModelBackfillCoordinator | null = null;
 
 /** Refresh selectable model capabilities, then notify every local/remote renderer. */
-function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {
+export function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {
   if (_maker) refreshCatalogDerivedModels(_maker, getDesktopSelectableCatalog());
+  try {
+    modelGroupRuntimeRefreshListener?.();
+  } catch (error) {
+    desktopMakerLogger.warn('model group runtime refresh listener failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   try {
     providerAccessRuntimeRefreshListener?.();
   } catch (error) {
@@ -383,6 +577,9 @@ function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): 
     }
   }
   tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, payload);
+  // Reference prices are keyed by each account provider's current models; keep them in
+  // step with the list the renderer was just told to re-read.
+  followReferenceModelPricingAfterProviderChange();
 }
 
 /**
@@ -392,6 +589,7 @@ function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): 
 setActiveCatalogChangedListener((revision) => {
   try {
     refreshSelectableModelsAndBroadcast({ revision });
+    modelContextRuntimeRefreshListener?.();
   } catch (error) {
     desktopMakerLogger.warn('active catalog capabilities refresh failed', {
       revision,
@@ -401,23 +599,15 @@ setActiveCatalogChangedListener((revision) => {
   }
 });
 
-/**
- * anthropic 清单发现的失败态变化 → 广播 PROVIDER_CHANGED。
- *
- * 归因不进 active catalog(清单没变,没有 revision 可言),但 renderer 往往在拉取失败
- * **之前**就取走了 provider 快照(15s 超时那条路径尤其明显)。不主动通知,设置页会一直
- * 停在「正在发现」而不是讲明失败理由(PR #548 review)。
- */
-setAnthropicDiscoveryFailureListener(() => {
-  try {
-    // 复用既有的「刷 capabilities + 广播」收口:清单确实没变,这一步只是把 provider
-    // 快照重新推给 renderer,让它重取带上失败归因的 listProviders。
-    refreshSelectableModelsAndBroadcast({});
-  } catch (error) {
-    desktopMakerLogger.warn('anthropic discovery failure broadcast failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
+// Cold-start pool discovery completes after Maker construction. Keep the same
+// capability-before-broadcast ordering as the active catalog, including remote views.
+onSubscriptionPoolCodexModelsChanged(() => {
+  refreshSelectableModelsAndBroadcast({ providerId: 'openai' });
+  modelContextRuntimeRefreshListener?.();
+});
+onSubscriptionPoolClaudeModelsChanged(() => {
+  refreshSelectableModelsAndBroadcast({ providerId: 'anthropic' });
+  modelContextRuntimeRefreshListener?.();
 });
 
 /**
@@ -463,11 +653,12 @@ export function refreshProviderAccessAfterAuthChange(): void {
  * api_key 变更时 dispose 重建 app-server。getMaker() 构造后回填,resetMaker() 清空。
  */
 let _codexAgent: CodexAgent | null = null;
+let _sessionArchiveSync: ReturnType<typeof createSessionArchiveSync> | null = null;
 /**
- * codexMcpProviders 的模块级引用 —— 供 ensureCodexMcpBridgeStartedForRemote()
- * 在远端 daemon MCP 注入链路里懒启动 bridge 时取用。getMaker() 构造后回填。
+ * Actual provider array references, shared by runtime catalogs and the lazy Codex bridge.
+ * Custom MCP refresh mutates these arrays in place; resetMaker drops every reference.
  */
-let _codexMcpProviders: McpProvider[] | null = null;
+let _mcpProviders: Partial<Record<AgentKind, McpProvider[]>> = {};
 /**
  * 本进程已对哪些 cc session 做过 bridge MCP 的强制 fresh start。bridge 是
  * 进程内存态, 随 app 重启清空 — 重启后首轮注入重新强制 fresh; SSH 断线
@@ -489,6 +680,9 @@ const staleInvalidatedCcSessions = new Set<string>();
  * ensureRemoteForward 顺延探测,断线重连由 RemoteHost re-arm 保持。
  */
 const PI_MCP_FORWARD_PORT_START = 47981;
+/** Agent 在另一台电脑运行的任务里 Read 读 PDF：抽取进程超时与输入上限(与执行器的 PDF 上限一致)。 */
+const REMOTE_AGENT_PDF_TIMEOUT_MS = 30_000;
+const REMOTE_AGENT_PDF_MAX_BYTES = 32 * 1024 * 1024;
 /**
  * 本进程见过的 bridge 实例 — ensureCodexMcpBridgeStartedForRemote 据此检测
  * bridge 重建并清空 forcedFreshCcBridgeSessions (旧 bridge 的
@@ -512,6 +706,69 @@ let _codexCredentialChangeGuard: CodexLocalCredentialChangeGuard | null = null;
 let _beforeLocalCodexSessionStartHook: (() => Promise<void>) | null = null;
 export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<void>) | null): void {
   _beforeLocalCodexSessionStartHook = hook;
+}
+
+/**
+ * 远程执行器（`cindy_exec`）后台命令完成自动唤醒通道。
+ * 依赖方向：maker-ipc → maker-host，由 maker-ipc 注册阶段注入，跨 resetMaker 保留。
+ */
+let _remoteExecBackgroundContinuation: RemoteExecBackgroundContinuation | null = null;
+export function setRemoteExecBackgroundContinuation(
+  continuation: RemoteExecBackgroundContinuation | null,
+): void {
+  _remoteExecBackgroundContinuation = continuation;
+}
+
+/** IPC owns the existing idle retry and input queue wake lifecycle. */
+let _scheduleCodexGatewayKeyRefresh: (() => void) | null = null;
+export function setCodexGatewayKeyRefreshHook(hook: () => void): void {
+  _scheduleCodexGatewayKeyRefresh = hook;
+  // Credential sync can precede IPC registration while utility hosts already
+  // exist. Reconcile those consumers once when the idle retry service attaches.
+  hook();
+}
+
+export function scheduleCodexGatewayKeyRefresh(): void {
+  _scheduleCodexGatewayKeyRefresh?.();
+}
+
+export function listCodexGatewayHostKeys(): string[] {
+  return _codexAgent?.getLocalHostKeysForCredentialMode('gateway-key') ?? [];
+}
+
+/** Refresh one gateway consumer after persistence, without changing OAuth state or other hosts. */
+export async function refreshCodexGatewayHost(
+  targetHostKey: string,
+  stillValid: () => Promise<boolean>,
+): Promise<void> {
+  if (_codexCredentialChangeGuard) throw new CodexCredentialModeSwitchBusyError([]);
+  const maker = _maker;
+  const agent = _codexAgent;
+  if (!maker || !agent) return;
+  await refreshCodexGatewayRuntime({ maker, agent, targetHostKey, stillValid, isSessionInTurn,
+    isCurrent: () => _maker === maker && _codexAgent === agent });
+}
+
+// Process-lifetime IPC binding: its reconciler reads the dynamic Maker facade and
+// clears owner-scoped bookkeeping by epoch. Keep it across resetMaker; IPC is not
+// registered again after an account switch. MCP factories bind before it is ready.
+let _resolveBotCapabilityAgentKind: BotCapabilityServiceDeps['resolveBotAgentKind'] | null = null;
+// Bootstrap owns IM/hook modules that depend back on this host. Bind their reader
+// once, but read the current owner's stores on each call (including after resetMaker).
+let _iMessageGroup: BotCapabilityServiceDeps['iMessageGroup'];
+let _readBotConversationConnections: BotCapabilityServiceDeps['readConversationConnections'];
+export function setBotConversationConnectionsReader(
+  reader: NonNullable<BotCapabilityServiceDeps['readConversationConnections']>,
+  iMessageGroup?: BotCapabilityServiceDeps['iMessageGroup'],
+): void {
+  _readBotConversationConnections = reader;
+  _iMessageGroup = iMessageGroup;
+}
+
+export function setBotCapabilityAgentKindResolver(
+  resolver: BotCapabilityServiceDeps['resolveBotAgentKind'] | null,
+): void {
+  _resolveBotCapabilityAgentKind = resolver;
 }
 
 /**
@@ -613,10 +870,10 @@ export async function ensureCodexMcpBridgeStartedForRemote(): Promise<{
   bridgeInstanceId: string;
   bridge: CodexHttpBridge;
 } | null> {
-  if (!_codexMcpProviders) return null;
+  if (!_mcpProviders.codex) return null;
   try {
     const cfg = await getCodexExtraSpawnConfig({
-      mcpProviders: _codexMcpProviders,
+      mcpProviders: _mcpProviders.codex,
       logger: desktopMakerLogger,
     });
     if (!cfg.bridge) return null;
@@ -716,6 +973,63 @@ function getLspPool(): LspServerPool {
   return lspPool;
 }
 
+/** Same Desktop provider instances used by the runtimes, evaluated for this Bot. */
+export function isBotToolsetAvailable(input: BotToolsetContext & { toolsetId: string }): boolean {
+  return isBotToolsetProviderAvailable(_mcpProviders[input.agentKind] ?? [], input);
+}
+
+/** Shared by Bot tools, settings and hydration; never infer registration from raw DB rows. */
+export async function listBotRuntimeMcpServers({ agentKind, remoteHostId }: { agentKind: AgentKind; remoteHostId?: string }) {
+  return buildBotMcpCatalog({
+    agentKind,
+    remoteHostId,
+    providers: _mcpProviders[agentKind] ?? [],
+    builtinNames: getBuiltinMcpServerNames(),
+    customServers: await listCustomMcpRuntimeGenerations(),
+  });
+}
+
+// Plugin engines get Cindy tools through the Pi-compatible bridge; session execution keeps its own engine.
+function companionToolAgentKind(kind: EngineKind): AgentKind {
+  return kind === 'acp' ? 'pi' : kind;
+}
+
+function createDesktopBotCapabilityService() {
+  return createBotCapabilityService({
+    getMaker, getPluginRegistry, isBotToolsetAvailable,
+    prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
+    listMcpServers: (input) => listBotRuntimeMcpServers({
+      ...input,
+      agentKind: companionToolAgentKind(input.agentKind),
+    }),
+    markOfficialSkills: markCindyOfficialSkills,
+    isOwnerInput: isActiveInputOwnerAuthored,
+    confirmGroupAccess: (sessionId, input) => confirmTaskAction(sessionId, 'configure_teammate_imessage_group', input),
+    iMessageGroup: async (...args) => {
+      if (!_iMessageGroup) throw new Error('HOST_NOT_READY');
+      return _iMessageGroup(...args);
+    },
+    readConversationConnections: async (botId) => {
+      if (!_readBotConversationConnections) throw new Error('Bot conversation connections reader is not initialized');
+      return _readBotConversationConnections(botId);
+    },
+    resolveBotAgentKind: async (sessionId, chain) => _resolveBotCapabilityAgentKind?.(sessionId, chain) ?? null,
+  });
+}
+
+export function listBotCreationCapabilities(input: Parameters<ReturnType<typeof createBotCapabilityService>['forCreation']>[0]) {
+  return createDesktopBotCapabilityService().forCreation(input);
+}
+
+export function listBotSettingsCapabilities(input: Parameters<ReturnType<typeof createBotCapabilityService>['forSettings']>[0]) {
+  return createDesktopBotCapabilityService().forSettings(input);
+}
+
+/** Settings IPC reuses the model-side catalog at its save boundary. */
+export async function validateBotCapabilityAdditions(update: BotCapabilityUpdate): Promise<void> {
+  await createDesktopBotCapabilityService().validateAdditions(update);
+}
+
 /** Get the plugin registry singleton (delegates to plugins/index.ts module-level cache). */
 export function getPluginRegistry() {
   return createPluginRegistry();
@@ -730,82 +1044,45 @@ export function getPluginRegistry() {
  */
 
 /**
- * 视觉桥用户提示广播（层 B + 层 D 共用）。
- * renderer 仅信任 `source: 'vision-bridge'`，避免普通错误事件误触发视觉桥提示。
+ * Client mode: another process (cindy-host) owns the runtime. Every maker access
+ * throws instead of assembling a second one — the callers already treat a
+ * failed maker probe as "no runtime".
  */
-const VISION_BRIDGE_DEDUP_MS = 2_000;
-const _visionBridgeDedup = new Map<string, number>();
-
-function broadcastVisionBridgeEvent(
-  sessionId: string,
-  reason: 'vision-bridge-recognizing' | 'vision-bridge-fallback' | 'vision-bridge-unavailable',
-  extra: { imageCount?: number } = {},
-): void {
-  if (reason === 'vision-bridge-recognizing') {
-    for (const key of _visionBridgeDedup.keys()) {
-      if (key.startsWith(`${sessionId}|`)) _visionBridgeDedup.delete(key);
-    }
-  } else {
-    const key = `${sessionId}|${reason}`;
-    const now = Date.now();
-    const last = _visionBridgeDedup.get(key);
-    if (last !== undefined && now - last < VISION_BRIDGE_DEDUP_MS) return;
-    _visionBridgeDedup.set(key, now);
-  }
-
-  const message = reason === 'vision-bridge-recognizing'
-    ? '正在识别图片中…'
-    : reason === 'vision-bridge-fallback'
-      ? '视觉桥使用了备用视觉后端（主后端不可用）'
-      : '视觉桥当前不可用，图片无法转成文字描述，已以文字提示代替';
-  const payload = {
-    sessionId,
-    event: {
-      type: 'error' as const,
-      data: {
-        message,
-        isTerminal: false,
-        reason,
-        ...(extra.imageCount !== undefined ? { imageCount: extra.imageCount } : {}),
-      },
-      source: 'vision-bridge',
-    },
-  };
-  for (const win of BrowserWindow.getAllWindows()) {
-    try {
-      if (!win.isDestroyed()) win.webContents.send(MAKER_PUSH.EVENT, payload);
-    } catch (error) {
-      desktopMakerLogger.child('vision-bridge').warn('vision bridge event broadcast failed', {
-        reason,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+let makerClientMode = false;
+export function setMakerClientMode(active: boolean): void {
+  makerClientMode = active;
+}
+export function isMakerClientMode(): boolean {
+  return makerClientMode;
 }
 
 export function getMaker(): Maker {
+  if (makerClientMode) {
+    throw new Error('cindy-host owns the runtime; this process is a client');
+  }
   if (!_maker) {
-    // splash 已经 prepare 过, 这里只是同步读 cache 路径; 任一缺失说明 bootstrap
-    // 顺序错了, 早抛比 session.start 时再炸更清晰。
-    // splash 已经 prepare 过, 这里只是同步读 cache 路径; 任一缺失说明 bootstrap
-    // 顺序错了, 早抛比 session.start 时再炸更清晰。
-    const claudePath = getReadyBinaryPath('claude-code');
-    if (!claudePath) {
-      throw new Error(
-        'getMaker: Claude binary not provisioned (bootstrap must run agent-binaries.prepare("claude-code") before getMaker)',
-      );
-    }
-    const codexPath = getCachedBinaryStatus('codex').binaryPath;
-    if (!codexPath) {
-      throw new Error(
-        'getMaker: Codex binary not provisioned (bootstrap must run agent-binaries.prepare("codex") before getMaker)',
-      );
-    }
-    // bundled ripgrep 检查与上面 claude/codex 二进制同层:真正的启动期 fail-fast
-    // 在 splash check-environment(Phase 2.5,缺 rg 时 splash 进失败态可重试);
-    // 这里是防御性断言 —— 走到本函数说明 bootstrap 已完成环境检查,缺 rg 即顺序
-    // 错误,早抛比 spawn 时再炸清晰(throw 会被 bootstrap 的 register catch 兜住
-    // 并留 ERROR 日志,与 claude/codex 缺失的处理一致)。
+    makerStartupGate.assertComplete();
+    // Resolve paths only when an agent is used. A fresh offline install still
+    // needs Maker's local history/settings IPCs, and background installation can
+    // make an agent available without rebuilding Maker or disturbing sessions.
+    const requireBinary = (kind: 'claude-code' | 'codex'): string => {
+      const binary = getReadyBinaryPath(kind);
+      if (!binary) {
+        const name = kind === 'claude-code' ? 'Claude Code' : 'Codex';
+        throw new Error(`${name} is not installed. Connect to the network, then open Settings → About to install it.`);
+      }
+      return binary;
+    };
+    // The launcher only changes with the resolved install; avoid file IO per spawn.
+    let codexLauncherFor: string | undefined;
+    const codexPath = (): string => {
+      const binary = requireBinary('codex');
+      if (codexLauncherFor !== binary) {
+        ensureCodexCliLauncher(binary);
+        codexLauncherFor = binary;
+      }
+      return binary;
+    };
     ensureBundledRipgrepReady();
 
     // 图片送进模型前的 last-mile resize (省 vision token)。host 注入 logger
@@ -818,21 +1095,48 @@ export function getMaker(): Maker {
 
     // Maker Memory manager — 先建 (agents={}), agents 创建后再 attach。
     // sqliteFactory + basePath 在工厂内部用 Electron API 准备好, maker-core 拿不到。
-    const makerMemoryManager = createDesktopMakerMemoryManager();
-
-    // Plugin registry — 先于 agent 构造, 让 createDesktopMcpProviders 拿 registry
-    // 包进每个 MCP provider 的 isEnabled 闭包里。registry 内部读 <userData>/plugin-prefs.json
-    // 和项目 .claude/settings.json, mtime-based 缓存, 只在 session start 时同步检查。
-    const pluginRegistry = createPluginRegistry();
-
-    const resolveIOSSimulatorAccess = (context?: IOSSimulatorMcpCallContext) => {
-      const workingDir = context?.workingDir?.trim() || null;
-      // Product access is the installed plugin (enable + workdir disable).
-      // Leftover Tools-page `builtinTools['ios-simulator']` must not gate runtime.
-      return getIOSSimulatorPluginAccessDecision(workingDir);
-    };
+    const makerMemoryManager = createDesktopMakerMemoryManager({
+      // memory_review 不锁死 review agent 的默认模型(haiku 在部分供应商网关上
+      // 不在账号可用清单, 403 user_model_access_denied): 先走共享辅助模型链,
+      // 链上没产出再由 manager 回退默认路由。
+      reviewOneShot: createMemoryReviewOneShot(),
+    });
 
     const makerMemoryProviderDeps = {
+      runtimeCapabilities: async (context: import('@cindy/mcps').LiziMcpSessionContext, query: AgentCapabilityQuery) => {
+        const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
+        if (!session || (context.sessionInstanceId && session.instanceId !== context.sessionInstanceId))
+          return { ok: false, errorCode: 'CALLER_UNAVAILABLE' };
+        const agentKind = context.agentKind;
+        if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi')
+          return { ok: false, errorCode: 'UNKNOWN_AGENT' };
+        const catalog = await listBotRuntimeMcpServers({ agentKind, remoteHostId: context.remoteHostId });
+        const providers = (_mcpProviders[agentKind] ?? []).map((provider) => ({
+          ...provider,
+          capability: provider.capability ?? {
+            title: provider.name, description: '',
+            source: catalog.find((entry) => entry.name === provider.name)?.source ?? 'custom',
+          },
+        }));
+        const result = await readAgentCapabilityCatalog(providers,
+          { ...context, agentKind, getSessionContext: undefined }, query,
+          (provider) => {
+            const entry = catalog.find((item) => item.name === provider.name);
+            const remoteBridgeMissing = context.remoteHostId && agentKind !== 'pi'
+              && entry?.source === 'builtin' && !REMOTE_ALLOWED_SERVER_NAMES.has(provider.name);
+            if (entry?.available === false || remoteBridgeMissing) return 'transport-unavailable-for-current-runtime';
+            return provider.name === COMPANION_CONNECTIONS_MCP_NAME
+              ? readCompanionConnectionsAvailability(context) : null;
+          },
+          // The caller's own engine is the only evidence of what this task can call.
+          (server) => session.readMcpServerTools(server));
+        if (_maker?.getSession(session.id) !== session) return { ok: false, errorCode: 'CALLER_UNAVAILABLE' };
+        return { ...result, permission: session.stablePermissionModeState,
+          hostCapabilities: Object.fromEntries(Object.entries(session.capabilities)
+            .filter(([, value]) => value && typeof value === 'object' && 'supported' in value)),
+          hostCapabilitiesNote: '宿主支持的交互能力，不等于有同名 Agent 工具。安装 Cindy 更新须调用 install_app_update，由宿主向用户确认后经内置更新器完成；check_app_update 仅检查更新。' };
+      },
+      botCapabilities: createDesktopBotCapabilityService(),
       createMediaDownloadContext: (sessionId: string, sessionInstanceId: string) => {
         const session = _maker?.getSession(sessionId);
         if (!session || session.instanceId !== sessionInstanceId) return undefined;
@@ -841,31 +1145,153 @@ export function getMaker(): Maker {
       getAppVersion: () => app.getVersion(),
       getMakerMemoryManager: () => makerMemoryManager,
       lspPool: getLspPool(),
-      pluginRegistry,
-      resolveIOSSimulatorAccess,
+      // Maker can initialize before login commits its owner. Resolve on every
+      // read so long-lived providers never retain the no-owner/previous owner registry.
+      get pluginRegistry() { return createPluginRegistry(); },
       invokeRemote: remoteInvoke,
+      getLocalDeviceId: getSelfDeviceId,
+      captureRemoteControlTargetAccess,
+      captureSharedTaskCommand: (sessionId: string, assertCurrent: () => void) => captureSharedTaskAgentCommand(sessionId, assertCurrent, {
+        ready: waitForSharedTaskRelay, online: isSharedTaskRelayOnline, available: isSharedTaskAvailable,
+        host: tryGetSharedTaskHost, runScoped: runWithSharedTaskCallerGuard,
+      }),
+      machineDirectory: {
+        listDevices: async () => (await handleListDevices(deviceDirectoryDeps())).devices,
+        // Reading a status must not put the other computer under control, old versions included.
+        invokeStatus: (deviceId: string) => invokeDeviceValue(remoteBackgroundInvoke, deviceId, MACHINE_STATUS_CHANNEL, []),
+      },
+      // bootstrap-electron.ts passes supportsRemoteSessionHandoff from this same injection.
+      historyRemote: createHistoryRemoteDeps({
+        listDevices: () => handleListDevices(deviceDirectoryDeps()),
+        invoke: remoteInvoke,
+        captureAccess: () => {
+          const owner = captureDataOwnerBroadcastScope();
+          const assertCurrent = () => {
+            if (!isDataOwnerBroadcastScopeCurrent(owner)) throw new Error('History owner changed');
+          };
+          assertCurrent();
+          return assertCurrent;
+        },
+      }),
+      isCurrentLocalSessionInstance: (
+        sessionId: string,
+        sessionInstanceId: string | undefined,
+      ) => {
+        const session = _maker?.getSession(sessionId);
+        return Boolean(sessionInstanceId
+          && session
+          && session.instanceId === sessionInstanceId
+          && session.getStatus() === 'active'
+          && !session.remoteHostId);
+      },
+      isCurrentGrokLoginCaller: (sessionId: string, sessionInstanceId: string) => {
+        const session = _maker?.getSession(sessionId);
+        return Boolean(session && session.instanceId === sessionInstanceId
+          && session.getStatus() === 'active' && !isAppSessionBoundaryPending());
+      },
+      manageUserQuestions: (
+        context: import('@cindy/mcps').LiziMcpSessionContext,
+        input: Parameters<import('@cindy/maker-core').Session['manageAsyncUserQuestions']>[0],
+      ) => {
+        const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
+        if (!session || session.instanceId !== context.sessionInstanceId || isAppSessionBoundaryPending()) {
+          throw new Error('Question caller is no longer active');
+        }
+        return session.manageAsyncUserQuestions(input);
+      },
+      askUserQuestionAsync: (
+        context: import('@cindy/mcps').LiziMcpSessionContext,
+        questions: Parameters<import('@cindy/maker-core').Session['askUserQuestionAsync']>[0],
+      ) => {
+        const session = context.sessionId ? _maker?.getSession(context.sessionId) : undefined;
+        if (!session || session.instanceId !== context.sessionInstanceId || isAppSessionBoundaryPending()) {
+          throw new Error('Question caller is no longer active');
+        }
+        return session.askUserQuestionAsync(questions);
+      },
       // 只读活跃 Session 的运行时真相。权限切换是 runtime-first、DB-second，
       // 因此插件过户自动放行不得回退 sessions.permission_mode；会话不再 active
       // 时同样 fail closed。闭包在 MCP tool-call 时执行，此时 _maker 已装配完成。
+      isStartupToolSessionCurrent: (sessionId: string, instanceId: string, workdir: string) => {
+        const session = _maker?.getSession(sessionId);
+        return !!session && session.instanceId === instanceId && session.workDir === workdir &&
+          session.getStatus() === 'active' && !session.hasStartedClosing() &&
+          !session.remoteHostId && !isAppSessionBoundaryPending();
+      },
       getLiveSessionGrantState: (sessionId: string, sessionInstanceId: string) => {
         if (!sessionInstanceId) return null;
         const session = _maker?.getSession(sessionId);
         if (!session || session.instanceId !== sessionInstanceId) return null;
-        const permission = session.stablePermissionModeState;
-        if (!permission) return null;
+        const snapshot = resolveGhostFsSessionSnapshot((id) => _maker?.getSession(id), sessionId, sessionInstanceId);
+        const accountInput = isActiveInputAccountScoped(sessionId);
         return {
-          permissionMode: permission.mode,
-          remoteHostId: session.remoteHostId,
-          reviewAction: async (action: import('@cindy/maker-core').ReviewableAction) => {
-            const decision = await session.reviewHostPermissionAction(action);
-            return _maker?.getSession(sessionId) === session
-              ? decision
-              : { verdict: 'block' as const, reason: 'The task instance changed during review.' };
+          contributionAccountAllowed: async (acceptedOperation = false) => {
+            const current = () => !isAppSessionBoundaryPending() && _maker?.getSession(sessionId) === session
+              && (acceptedOperation ? accountInput : isActiveInputAccountScoped(sessionId));
+            if (!current()) return false;
+            const db = getCurrentDbClientSnapshot();
+            if (!db) return false;
+            // An authorized upload outlives the input that started it. Recheck
+            // task, account, helper surface and permissions before completion.
+            const surface = await resolveHelperSurface(db.client, sessionId);
+            return surface !== 'restricted' && db === getCurrentDbClientSnapshot()
+              && current();
           },
+          permissionMode: session.stablePermissionModeState?.mode ?? null,
+          remoteHostId: session.remoteHostId,
+          isCurrent: () => !!snapshot && !snapshot.planModeEnabled && snapshot.permissionMode !== 'plan'
+            && snapshot.isCurrent?.() === true,
+          reviewAction: snapshot?.reviewAction,
+          autoReviewOwner: session.autoReviewOwner,
         };
       },
+      // 宿主主动发起的权限确认(如 Agent 安装插件):走与 Agent 权限请求相同的路由，
+      // 桌面、手机远控与 IM 渠道卡都能处理；早于 MCP 工具 10 分钟期限超时。
+      requestHostPermission: async (
+        sessionId: string,
+        sessionInstanceId: string,
+        request: Extract<InteractionRequest, { kind: 'permission' }>,
+        signal: AbortSignal,
+      ) => {
+        const session = _maker?.getSession(sessionId);
+        if (!session || session.instanceId !== sessionInstanceId) return null;
+        const bounded = AbortSignal.any([signal, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS)]);
+        return session.runHostInteraction(request, () =>
+          requestHostInteraction(session, request, bounded));
+      },
     };
-    const orcaTeamStoreAdapter = createDesktopOrcaTeamStoreAdapter({
+    // Agent app update: live-session facts for owner-only confirmation cards.
+    const liveLocalSession = (sessionId: string, sessionInstanceId: string) => {
+      const session = _maker?.getSession(sessionId);
+      return session && session.instanceId === sessionInstanceId && session.getStatus() === 'active'
+        && !session.remoteHostId ? session : null;
+    };
+    setAgentAppUpdateSessionHost({
+      resolveCaller: ({ sessionId, sessionInstanceId }) => {
+        const session = liveLocalSession(sessionId, sessionInstanceId);
+        if (!session || isAppSessionBoundaryPending()) return 'unavailable';
+        return isAppUpdateOwnerTurn({
+          turnRunning: session.isTurnRunning(),
+          turnOrigin: session.getCurrentTurnOrigin(),
+          route: getActiveInteractionRoute(session),
+          ownerAuthoredInput: () => isActiveInputOwnerAuthored(sessionId),
+        }) ? 'owner' : 'not-owner';
+      },
+      countOtherRunningTasks: (callerSessionId) => (_maker?.listActiveSessions() ?? [])
+        .filter((session) => session.id !== callerSessionId
+          && (isSessionInTurn(session.id) || session.isTurnRunning())).length,
+      requestHostPermission: makerMemoryProviderDeps.requestHostPermission,
+      // Let the confirming turn deliver its reply first; never block the restart longer than the bound.
+      waitForCallerTurnToEnd: async ({ sessionId, sessionInstanceId }) => {
+        const deadline = Date.now() + AGENT_APP_UPDATE_TURN_DRAIN_MS;
+        while (Date.now() < deadline) {
+          const session = liveLocalSession(sessionId, sessionInstanceId);
+          if (!session || (!session.isTurnRunning() && !isSessionInTurn(sessionId))) return;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      },
+    });
+    const orcaTeamStoreAdapter = createOrcaTeamStoreAdapter({
       getWorkerLink,
       updateWorkerStatus,
       markKnownOrcaWorkerSession,
@@ -873,7 +1299,7 @@ export function getMaker(): Maker {
       logger: desktopMakerLogger,
     });
     // bridge shutdown 后的远端失效统一折进 shutdownCodexEnvironment 内部
-    // (codex-connector R22 P1):插件开关 / custom MCP CRUD / contacts /
+    // (codex-connector R22 P1):插件开关 / custom MCP CRUD /
     // Slack provider / 账号切换等所有 shutdown 路径自动覆盖, 不靠逐点调用。
     setCodexEnvironmentShutdownHook(handleCodexEnvironmentShutdownForRemote);
     // bridge token 轮换 (账号切换 secrets 清空) 时同步失效远端 CC query —
@@ -948,7 +1374,8 @@ export function getMaker(): Maker {
         return { makerMemoryEnabled: createOpts.makerMemoryEnabled === true };
       },
       orcaTeamStore: orcaTeamStoreAdapter,
-      readLeadHistory: async ({ leadSessionId, fromMs, limit, cursor }) => {
+      forwardRemoteWorkerTool: (ctx, tool, args) => remoteWorkerBridge?.forwardTool(ctx, tool, args) ?? Promise.resolve(null),
+      readLeadHistory: async ({ leadSessionId, fromMs, limit, cursor, order }) => {
         const page = await getMessagesForHistory({
           sessionIds: [leadSessionId],
           workdir: null,
@@ -959,7 +1386,7 @@ export function getMaker(): Maker {
           includeRewound: false,
           limit,
           cursor,
-          order: 'asc',
+          order,
         });
         return {
           items: page.items.map((item) => ({
@@ -974,8 +1401,80 @@ export function getMaker(): Maker {
         };
       },
       dispatchInterAgentMessage,
+      captureLocalWorkerReport,
+      // 宿主队列服务在 IPC 注册时创建(晚于本 deps 构造, 早于任何 bridge 回调), 调用时再取。
+      workerReportQueue: {
+        list: (identity) => getOrcaWorkerReportQueue().list(identity),
+        update: (params) => getOrcaWorkerReportQueue().update(params),
+        cancel: (params) => getOrcaWorkerReportQueue().cancel(params),
+        merge: (params) => getOrcaWorkerReportQueue().merge(params),
+      },
     } satisfies OrcaBridgeMcpDeps;
     const orcaWorkerBridgeProvider = createOrcaWorkerBridgeMcpProvider(orcaBridgeDeps);
+    workerBridgeProvider = orcaWorkerBridgeProvider;
+    remoteWorkerBridge = createOrcaRemoteWorkerBridge({
+      getOwnerToken: getCurrentDbClientSnapshot,
+      readSession: getRemoteOrcaSession,
+      listWorkers: listWorkersByLead,
+      activeTeamId: async id => (await getActiveTeamByLead(id))?.id ?? null,
+      remoteInvoke,
+      // Remote runtime settles only the reported inputs; queued assignments keep running.
+      invokeTool: (ctx, tool, args, reportClientId, onReportRejected) => orcaWorkerBridgeProvider.invokeTool(ctx, tool, args, {
+        manageWorkerStatus: false, ...(reportClientId ? { reportClientId } : {}), onReportRejected,
+      }),
+      deliverReport: (sessionId, ids, send) => deliverRemoteWorkerReport(sessionId, ids, send, result => !result.isError),
+      getActiveInputClientIds: getSessionActiveInputClientIds,
+      getAcceptedInputProvenance: sessionId => getSessionInputProvenance(sessionId).input,
+      captureReportSettlement: captureRemoteWorkerReportSettlement,
+    });
+    // Cindy Make 个人版任务专属工具:只有 sessions.source='cindy-make' 的任务在
+    // bootstrapSession 时拿到 vendorOptions 标记;Claude 据标记决定注册,Pi 按会话
+    // 剔出 server 列表,Codex 按线程下发 enabled=false,工具调用再按标记 fail-closed。
+    // 完成卡片在本轮 turn 结束后才落库,保证它排在模型最后一段回复之后。
+    const cindyMakeCompletionTracker = createCindyMakeCompletionTracker({
+      getSession: (sessionId) => _maker?.getSession(sessionId),
+      collectFacts: async (sessionId) => {
+        const userData = app.getPath('userData');
+        const meta = await _maker?.getSessionMeta(sessionId);
+        // Finalize only the managed task branch; official/personal integration is a separate action.
+        if (!meta?.workDir || !isCindyMakeWorktreePath(userData, meta.workDir)) {
+          throw new Error('session working directory is not a Cindy Make worktree');
+        }
+        const env = await createMakeToolchainEnvironment(userData);
+        return cindyMakeManager.withProject(makeSourceRoot(userData), () =>
+          collectCindyMakeChanges(
+            (args, cwd, indexFile) =>
+              runSourceGit(
+                { ...env.processEnvironment(), ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}) },
+                args, cwd, AbortSignal.timeout(60_000),
+              ),
+            userData,
+            meta.workDir,
+          ),
+        );
+      },
+      persist: async (sessionId, meta) => {
+        const scope = captureDataOwnerBroadcastScope();
+        const history = captureMakeHistoryStore();
+        const session = await _maker?.getSessionMeta(sessionId);
+        if (!isDataOwnerBroadcastScopeCurrent(scope)) return;
+        const clientId = randomUUID();
+        await createMessage(sessionId, {
+          clientId,
+          role: 'assistant',
+          content: '',
+          agentMeta: { cindyMakeCompletion: meta },
+        });
+        if (isDataOwnerBroadcastScopeCurrent(scope) && session?.workDir)
+          captureMakeHistoryCompletion(history, path.basename(session.workDir), clientId, meta);
+        broadcastMakeRemoteChanged(sessionId, scope);
+      },
+      logger: desktopMakerLogger,
+    });
+    const cindyMakeProvider = createCindyMakeMcpProvider({
+      reportCompletion: cindyMakeCompletionTracker.report,
+      logger: desktopMakerLogger,
+    });
 
     // logger 不 pre-child agent kind —— agent 内部会自己 child(this.kind),
     // host 这里再 child 一次会变成 maker/claude-code/claude-code。
@@ -988,36 +1487,52 @@ export function getMaker(): Maker {
     // 再转 gateway —— 这把 key 不进子进程 env(R4),由本地 proxy 旁路读取。注入 reader,
     // 与 codex setCodexProxyGatewayKeyReader 同源(都用 readClaudeApiKey 读那把 XD gateway key)。
     setClaudeProxyGatewayKeyReader(readClaudeApiKey);
-    // cc spawn 凭证形态(oauth-spawn vs gateway-spawn)由「是否连了 Claude.ai 订阅」决定;
-    // proxy 的默认路由据此分流(oauth-spawn 默认换网关 key、gateway-spawn passthrough)。live 读。
-    setClaudeProxyOAuthSpawnChecker(hasClaudeAiOAuth);
+    // 不再接 setClaudeProxyOAuthSpawnChecker:Claude 订阅会话由 CLI 直连 Anthropic、不经本
+    // proxy,经 proxy 的 cc 进程一律带网关 key / 占位 key,默认路由恒按 gateway-spawn 分流。
     // 两个 agent 各自持有一份 mcpProviders 数组(内置 lizi + orca bridge)。用户自定义 MCP
     // 由 custom-mcp-registry 在启动 + 每次 CRUD 后**原地追加/刷新**到这两个数组末尾,
     // 因此这里必须用具名 const 保住引用(不能内联 spread 出临时数组)。
     const claudeMcpProviders = [
       ...createDesktopMcpProviders(makerMemoryProviderDeps),
+      createCompanionConnectionsProvider(),
+      createCompanionImportProvider(),
       orcaWorkerBridgeProvider,
+      cindyMakeProvider,
     ];
+    _mcpProviders['claude-code'] = claudeMcpProviders;
     // agent Bash 命令的全局并发闸门(跨所有本地 cc session / worker / subagent 共享)。
     // 上限每次准入判断现读设置文件,热更即刻生效;默认 0 = 不限 = 不排队。
     const commandConcurrencyGate = createCommandConcurrencyGate({
       readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
       log: desktopMakerLogger.child('command-gate'),
     });
+    const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
     const claudeAgent = new ClaudeCodeAgent({
+      resolveLocalMcpDuplicateChoices,
+      toolLifecycleControl: ghostToolLifecycleControl,
+      nativeRecoveryObserver: ghostNativeRecoveryObserver,
+      resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
+      getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      getManagedSkills: listCindyManagedSkills,
+      scanLocalCustomizations,
       auth: desktopClaudeAuthAdapter,
-      runtimeConfig: buildDesktopClaudeRuntimeConfig(getClaudeEndpoint),
-      binaryPath: claudePath,
+      runtimeConfig: Object.assign(buildDesktopClaudeRuntimeConfig(getClaudeEndpoint, resolveClaudeAgentEndpoint), {
+        needsClaudeMidConversationSystemFallback,
+      }),
+      get binaryPath() { return requireBinary('claude-code'); },
       logger: desktopMakerLogger,
       turnChangeCapture: {
         beforeKnownFileWrite: captureKnownFileBefore,
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
-      registerLocalAgentProcess: ({ pid, kind, role }) => registerAgentProcess(pid, kind, role),
+      registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
+        registerAgentProcess(pid, kind, role, sessionId),
       reviewAutoPermissionAction,
+      toolLoopReviewer: reviewToolLoop,
       // 每个 session 的 cc 子进程 debug 写到 sessions/<id>/cc-debug.raw.log (logger 拼路径
       // + mkdir), tailer 再归一化汇入该 session 的 <date>.ndjson。
       resolveCcDebugFile: resolveSessionCcDebugFile,
+      trackCcDebugFile: trackSessionCcDebugFile,
       mcpProviders: claudeMcpProviders,
       capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
       makerMemory: makerMemoryManager,
@@ -1028,13 +1543,6 @@ export function getMaker(): Maker {
         }
         return createRemotePiFileOps(remoteHost);
       },
-      // 智能通讯录 prompt 段的「本会话有效状态」: 与 mcp-providers.ts 的 provider
-      // 包装同一判定链(PluginRegistry 工作区/用户覆盖 → 全局开关), 保证工具面与
-      // prompt 不分叉; agent 侧对 enabled 还会与实际注册的 server 集合取交。
-      getContactsPromptState: ({ workingDir }) => {
-        if (!getPluginRegistry().isEnabled('contacts', workingDir)) return 'unavailable';
-        return readContactsSettings().enabled ? 'enabled' : 'disabled';
-      },
       getGhostRosterPrompt,
       // 第一方只读工具走 SDK allowedTools, 避免 auto 模式为 discovery/read-only
       // 操作额外调用远程安全分类器; 列表按精确工具名维护, 不放行动态 call_tool。
@@ -1043,7 +1551,7 @@ export function getMaker(): Maker {
       // 行时, Claude 只剩上面那份静态只读白名单, 可信第一方 server 的 call_tool
       // (浏览器自动化等高频入口)会逐次弹窗, 与 Codex 侧的静默执行行为分叉。
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
-      getMcpToolApprovalPresentation: getDesktopMcpToolApprovalPresentation,
+      getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
       resolveClaudeSubagentModelAccess: resolveDesktopClaudeSubagentModelAccess,
       // 模型清单 SSoT = 目录（providers.json，OSS 运行时真源 / bundled 兜底）。maker-core 的
       // CLAUDE_MODELS 已删、availableModels 起始为空；host 从账号可选目录派生 cc 列表注入
@@ -1052,10 +1560,10 @@ export function getMaker(): Maker {
       capabilityAdditions: {
         availableModels: deriveAvailableModels(getDesktopSelectableCatalog(), 'claude-code'),
       },
-      resolveModelContextLimit: (providerId, modelId) =>
-        providerId ? readModelContextLimit('claude-code', providerId, modelId) : null,
-      resolveVerifiedContextWindow: (providerId, modelId) =>
-        resolveVerifiedContextWindow(getDesktopSelectableCatalog(), 'claude-code', providerId, modelId),
+      ...createClaudeModelResolvers({
+        getCatalog: getDesktopSelectableCatalog,
+        resolveContextProviderId: resolveDesktopModelContextProviderId,
+      }),
       // SDK PreToolUse / PostToolUse 等 in-process hook 注入点。host 自己定义 hook
       // 实现 (./claude-hooks/*.ts), maker-core 不感知具体逻辑。
       //
@@ -1070,6 +1578,9 @@ export function getMaker(): Maker {
       //   (slack-empty-cursor-hook 已随 slack-official MCP 集成退役 2026-07-15:
       //    它只认老集成的 mcp__slack__* 工具名;空 cursor 清洗移入 cindy-slack
       //    意识的 slack_call_tool。)
+      //   - desktop-input-shell-guard-hook: Bash 里模拟桌面键鼠(osascript keystroke /
+      //     cliclick / CGEvent / cua-driver CLI)在 Computer Use 开启时一律拒绝,理由指向
+      //     cindy_computer;完全访问档同样生效(与能力路由守卫同一机制)。
       claudeHooks: mergeClaudeHooks(
         {
           PreToolUse: [
@@ -1080,6 +1591,10 @@ export function getMaker(): Maker {
           ],
         },
         createBashConcurrencyHooks(commandConcurrencyGate, desktopMakerLogger),
+        createDesktopInputShellGuardHooks(
+          () => getPluginRegistry().isEnabled('computer'),
+          desktopMakerLogger,
+        ),
       ),
       registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
       getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),
@@ -1106,6 +1621,7 @@ export function getMaker(): Maker {
         onOAuthRefresh,
         makerMemoryEnabled,
         makerMemoryScopeKey,
+        botSession,
       }) => {
         const host = getRemoteSshPool().get(remoteHostId);
         if (host?.getStatus() !== 'ready') {
@@ -1125,47 +1641,43 @@ export function getMaker(): Maker {
         // 远端 cc 的协同 MCP 恢复通道:bridge + remote-forward + per-session
         // token,把 cindy_orca / orca_worker_bridge 以 http 形态追加进
         // startParams.mcpServers (cc remote 过滤器本来就放行 http transport)。
-        // 注入失败降级为"远端无协同 MCP"(历史行为),不阻塞 session 建立。
-        let mcpCleanup: () => void = () => {};
-        let injectedServerCount = 0;
-        let mcpNeedsFreshStart = false;
-        let mcpInjectFingerprint: string | undefined;
-        try {
-          const injected = await buildCcRemoteHttpMcpServers(
-            {
-              host,
-              sessionId,
-              sessionInstanceId,
-              workingDir: typeof startParams.cwd === 'string' ? startParams.cwd : '',
-              vendorOptions,
-              // per-session Maker Memory 开关 (maker-core 归一后透传)。
-              makerMemoryEnabled,
-              // 同源的 scope key: Bot 会话恒为 `bot:<botId>`, 缺失时远端工具
-              // 会回落 workdir 键, 与本地 prompt 注入的伙伴记忆分家。
-              ...(makerMemoryScopeKey ? { makerMemoryScopeKey } : {}),
-            },
-            {
-              ensureBridgeStarted: ensureCodexMcpBridgeStartedForRemote,
-              ensureForward: ensureRemoteMcpForward,
-              // collab 全局禁用 (Tier 4) 时整个不注入 — bridge 名单不反映
-              // 开关 (codex-connector R20 P2, 与 codex daemon 侧同闸门)。
-              isCollabEnabled: () => pluginRegistry.isEnabled('collab'),
-            },
-          );
-          mcpCleanup = injected.cleanup;
-          mcpNeedsFreshStart = injected.needsFreshStart === true;
-          mcpInjectFingerprint = injected.fingerprint;
-          if (Object.keys(injected.servers).length > 0) {
-            injectedServerCount = Object.keys(injected.servers).length;
-            const mutableParams = startParams as { mcpServers?: Record<string, unknown> };
-            mutableParams.mcpServers = { ...(mutableParams.mcpServers ?? {}), ...injected.servers };
-          }
-        } catch (err) {
-          desktopMakerLogger.warn('cc remote MCP injection skipped', {
-            remoteHostId,
+        // 普通任务保留可选 MCP 降级;伙伴缺少 helper 时必须在 query 建立前失败。
+        const injected = await prepareCcRemoteQueryMcp(
+          {
+            host,
             sessionId,
-            message: err instanceof Error ? err.message : String(err),
-          });
+            sessionInstanceId,
+            workingDir: typeof startParams.cwd === 'string' ? startParams.cwd : '',
+            vendorOptions,
+            // per-session Maker Memory 开关 (maker-core 归一后透传)。
+            makerMemoryEnabled,
+            botSession,
+            // 同源的 scope key: Bot 会话恒为 `bot:<botId>`, 缺失时远端工具
+            // 会回落 workdir 键, 与本地 prompt 注入的伙伴记忆分家。
+            ...(makerMemoryScopeKey ? { makerMemoryScopeKey } : {}),
+          },
+          {
+            ensureBridgeStarted: ensureCodexMcpBridgeStartedForRemote,
+            ensureForward: ensureRemoteMcpForward,
+            // collab 全局禁用 (Tier 4) 时整个不注入 — bridge 名单不反映
+            // 开关 (codex-connector R20 P2, 与 codex daemon 侧同闸门)。
+            isCollabEnabled: () => createPluginRegistry().isEnabled('collab'),
+            onOptionalInjectionError: (err) => {
+              desktopMakerLogger.warn('cc remote MCP injection skipped', {
+                remoteHostId,
+                sessionId,
+                message: err instanceof Error ? err.message : String(err),
+              });
+            },
+          },
+        );
+        const mcpCleanup = injected.cleanup;
+        const mcpNeedsFreshStart = injected.needsFreshStart === true;
+        const mcpInjectFingerprint = injected.fingerprint;
+        const injectedServerCount = Object.keys(injected.servers).length;
+        if (injectedServerCount > 0) {
+          const mutableParams = startParams as { mcpServers?: Record<string, unknown> };
+          mutableParams.mcpServers = { ...(mutableParams.mcpServers ?? {}), ...injected.servers };
         }
 
         // maker-core computes the initial permission mode before this factory
@@ -1301,34 +1813,30 @@ export function getMaker(): Maker {
     });
     const codexMcpProviders = [
       ...createDesktopMcpProviders(makerMemoryProviderDeps),
+      createCompanionConnectionsProvider(),
+      createCompanionImportProvider(),
       orcaWorkerBridgeProvider,
+      cindyMakeProvider,
     ];
-    _codexMcpProviders = codexMcpProviders;
-    const resolveDesiredCodexSubagentRoutingSignature = async (ctx: {
-      credentialMode?: 'oauth-bearer' | 'gateway-key' | 'provider-oauth';
-      hostPurpose?: 'control-plane' | 'review' | 'custom-context';
-    }): Promise<string> => {
-      const settings = readSubagentModelSettings();
-      if (
-        ctx.hostPurpose === 'control-plane'
-        || ctx.hostPurpose === 'review'
-        || !settings.codexSmartSubagentRouting
-      ) return 'default';
-      const providerViews: ProviderView[] =
-        await getDesktopProviderService().listProviders({ allowSideEffects: false });
-      const candidates = selectCodexSmartSubagentCandidates(providerViews, {
-        allowChatGptOAuth: ctx.credentialMode === 'oauth-bearer',
-      });
-      return codexSmartSubagentRoutingSignature(candidates, getActiveCatalogRevision())
-        ?? 'default';
-    };
+    _mcpProviders.codex = codexMcpProviders;
+    // Shared with the Node Host (codexCapabilityRouting.ts); both read on every call.
+    const codexCapabilityRouting = createCodexCapabilityRouting({
+      getBridgeServerNames: () => getActiveCodexBridgeServerNames(),
+      getDisabledRuntimePluginIds: (workingDir) => getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
+    });
     const codexAgent = new CodexAgent({
+      nativeRecoveryObserver: ghostNativeRecoveryObserver,
+      resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
+      getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      getManagedSkills: listCindyManagedSkills,
+      scanLocalCustomizations,
+      prepareCodexSkills: prepareCindyCodexSkills,
       auth: desktopCodexAuthAdapter,
       runtimeConfig: desktopCodexRuntimeConfig,
-      binaryPath: codexPath,
+      get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
-      registerLocalCodexAppServerProcess: ({ pid, role }) => registerCodexProcessRole(pid, role),
+      registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
       // Codex 也接 Cindy MCP providers (跟 claude 共享同一份 provider instances);
       // codex 子进程没法消费 in-process JS instance, prepareCodexExtraSpawnConfig
       // 起 streamable-HTTP bridge 把 instance 通过 -c 'mcp_servers...=...' 注入。
@@ -1337,50 +1845,10 @@ export function getMaker(): Maker {
       // The bridge snapshot is the applied capability surface; the preference
       // alone can be ahead of it while a busy Codex turn defers refresh.
       get capabilityRouting() {
-        return buildDesktopCapabilityRoutingPolicy({
-          cindyComputerAvailable:
-            getActiveCodexBridgeServerNames()?.includes('cindy_computer') === true,
-        });
+        return codexCapabilityRouting.capabilityRouting();
       },
-      resolveCapabilityRouting: async ({
-        workingDir,
-        remoteHostId,
-        vendorOptions,
-        codexBrowserUseProvisioned,
-        ensureCodexBrowserUseReady,
-      }) => {
-        const disabledPluginIds =
-          readDisabledBuiltinPluginIds(vendorOptions) ??
-          getPluginRegistry().getDisabledRuntimePluginIds(workingDir);
-        const cindyBrowserEnabled = !disabledPluginIds.includes('browser');
-        let connectedCodexBrowserUse = codexBrowserUseProvisioned;
-        if (!remoteHostId && !cindyBrowserEnabled && connectedCodexBrowserUse) {
-          connectedCodexBrowserUse = await ensureCodexBrowserUseReady();
-        }
-        return buildDesktopCapabilityRoutingPolicy({
-          cindyComputerAvailable:
-            getActiveCodexBridgeServerNames()?.includes('cindy_computer') === true,
-          cindyBrowserEnabled,
-          codexBrowserUseAvailable: connectedCodexBrowserUse,
-          codexBrowserUseProvisioned,
-          remoteHostId,
-        });
-      },
+      resolveCapabilityRouting: codexCapabilityRouting.resolveCapabilityRouting,
       makerMemory: makerMemoryManager,
-      codexHostDynamicToolProvider: createIOSSimulatorCodexDynamicToolProvider({
-        deps: getIOSSimulatorMcpDeps({ resolveAccess: resolveIOSSimulatorAccess }),
-      }),
-      // 通讯录 prompt 段有效状态(codex 版): 在 claude 的判定链之上再与「实际应用
-      // 到 running app-server 的 spawn 快照」对齐 —— 开关切换后失效失败(busy,
-      // contacts-ipc 折成 codexMcpRefreshed:false)时 stale 桥里没有新工具面,
-      // live=开 / applied=关 → unavailable(静默), 直到重建成功快照跟上。
-      getContactsPromptState: ({ workingDir }) => {
-        if (!getPluginRegistry().isEnabled('contacts', workingDir)) return 'unavailable';
-        const live = readContactsSettings().enabled;
-        if (!live) return 'disabled';
-        const applied = codexAppliedContactsEnabled ?? live;
-        return applied ? 'enabled' : 'unavailable';
-      },
       getGhostRosterPrompt,
       // 模型清单 SSoT = 目录（providers.json，OSS 运行时真源 / bundled 兜底）。maker-core 的
       // CODEX_MODELS 已删、availableModels 起始为空；host 从账号可选目录派生 codex 列表注入
@@ -1389,26 +1857,37 @@ export function getMaker(): Maker {
       capabilityAdditions: {
         availableModels: deriveAvailableModels(getDesktopSelectableCatalog(), 'codex'),
       },
-      // Resolve settings by the actual provider route. Model specifications never
-      // overwrite a native usage report; explicit settings configure the CLI itself.
-      resolveModelContextLimit: (providerId, modelId) => {
-        const source = providerId ?? inferProviderIdForModel(modelId, 'codex');
-        return source ? readModelContextLimit('codex', source, modelId) : null;
+      // Context limit, compaction, verified window and both Codex context-window
+      // resolvers: shared with the Node Host (engineModelResolvers.ts).
+      ...createCodexModelResolvers({
+        getCatalog: getDesktopSelectableCatalog,
+        resolveContextProviderId: resolveDesktopModelContextProviderId,
+        getCodexHome,
+        getCodexBinaryPath: codexPath,
+      }),
+      prepareCodexHostToolCatalog: async (modelId, contextWindow) => {
+        let catalog = await readNativeCodexCatalog(codexPath(), getCodexHome());
+        if (!findCodexCatalogModel(catalog, modelId)) catalog.models.push(nativeCodexFallbackModel(modelId));
+        if (contextWindow !== null) catalog = patchCodexModelMaxContextWindow(catalog, modelId, contextWindow);
+        const restricted = { ...catalog, models: catalog.models.map(model => ({...model, apply_patch_tool_type: null, supports_search_tool: false})) };
+        const directory = ownerScopedUserDataPath('local-agent', 'codex-catalogs');
+        await fs.mkdir(directory, {recursive:true});
+        // Content-addressed: an existing identical file is reused, so Windows never has to
+        // replace a catalog another session may still hold or be publishing concurrently.
+        const content = JSON.stringify(restricted);
+        const target = path.join(directory, `host-tools-only-${createHash('sha256').update(content).digest('hex')}.json`);
+        const published = () => fs.readFile(target, 'utf8').then(existing => existing === content, () => false);
+        if (await published()) return target;
+        const temporary = target + '.' + randomUUID() + '.tmp';
+        try { await fs.writeFile(temporary, content, {mode:0o600}); await fs.rename(temporary,target); }
+        catch (error) { if (!(await published())) throw error; }
+        finally { await fs.rm(temporary,{force:true}); }
+        return target;
       },
-      resolveVerifiedContextWindow: (providerId, modelId) =>
-        resolveVerifiedContextWindow(getDesktopSelectableCatalog(), 'codex', providerId, modelId),
-      resolveCodexContextWindowInfo: (modelId, config, reportedUsableWindow) =>
-        readCodexContextWindowInfo({ codexHome: getCodexHome(), binaryPath: codexPath, modelId, config, reportedUsableWindow }),
-      resolveCodexThreadContextWindow: (providerId, modelId) => {
-        const source = providerId ?? inferProviderIdForModel(modelId, 'codex');
-        const override = source ? readModelContextLimit('codex', source, modelId) : null;
-        return override ?? resolveModelDefaultContextWindow(
-          getDesktopSelectableCatalog(), 'codex', source, modelId,
-        );
-      },
-      onCodexLocalModelsListed: (models) => {
-        setDiscoveredCodexModels(mapCodexAppServerModelsToCatalog(models), { source: 'list' });
-      },
+      resolveCodexLocalAuthPolicy: captureCodexLocalAuthPolicy,
+      isCodexAccountProvider,
+      isolateCodexAccountSessions: true,
+      onCodexLocalModelsListed: createCodexLocalModelSink(refreshCustomProvidersIntoCatalog),
       // 「后端不可达」终局升级时读一次本次请求的出站路径判定,把通用猜测换成实测事实。
       // 快照的 proxy 字段在 resolver 侧已脱敏,可直接进用户可见的错误消息。
       //
@@ -1433,277 +1912,42 @@ export function getMaker(): Maker {
         await prepareLocalCodexCredentialModeSwitch({
           maker,
           isSessionInTurn,
+          hostKey: ctx.hostKey,
           fromMode: ctx.fromMode,
           fromModeEffective: ctx.fromModeEffective,
           toMode: ctx.toMode,
         });
       },
-      resolveCodexSubagentRoutingSignature: async (_providers, ctx) =>
-        resolveDesiredCodexSubagentRoutingSignature(ctx),
-      prepareCodexExtraSpawnConfig: async (providers, ctx) => {
-        if (ctx.remoteHostId) {
-          // The remote daemon owns its own CODEX_HOME and Chrome companion.
-          // Do not let the local Desktop platform or local companion probe
-          // disable a remote runtime that is already configured there.
-          return {
+      resolveCodexSubagentRoutingSignature: createCodexRoutingSignature(() =>
+        getDesktopProviderService().listProviders({ allowSideEffects: false })),
+      prepareCodexExtraSpawnConfig: createCodexSpawnConfig({
+        get binaryPath() { return codexPath(); },
+        getCodexHome, getCodexExtraSpawnConfig, broadcastCodexRuntimeRoute, readClaudeApiKey, isReplacedCindyGatewayKey, getDesktopSelectableCatalog, resolveDesktopModelContextProviderId,
+        hasCodexOAuthLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLogin(),
+        listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+        readSubagentOAuth: getChatgptBridgeAuthForDispatch,
+        prepareRemote: async (_providers, ctx) => {
+        return {
             extraArgs: [],
             extraEnv: {},
             codexProxyActive: false,
             codexBrowserUseAvailable: true,
+            buildSessionMcpConfig: (instance: string, session?: { vendorOptions?: Record<string, unknown> }) =>
+              buildRemoteCodexSessionMcpConfig(ctx.remoteHostId!, instance, {
+                bridgeInstanceId: getActiveCodexBridgeInstanceId(),
+                serverNames: getActiveCodexBridgeServerNames() ?? [],
+                collabEnabled: createPluginRegistry().isEnabled('collab'),
+                makerMemoryEnabled: _maker?.makerMemory?.isEnabled() ?? false,
+                vendorOptions: session?.vendorOptions,
+              }),
           };
-        }
-        const isControlPlane = ctx.hostPurpose === 'control-plane';
-        const isReview = ctx.hostPurpose === 'review';
-        const isCustomContext = ctx.hostPurpose === 'custom-context';
-        const customContextHostKey = isCustomContext
-          ? ctx.customContextHostKey?.trim() ?? ''
-          : '';
-        if (isCustomContext && !customContextHostKey) {
-          const error = new Error('custom-context Codex host is missing its runtime scope key');
-          (error as { codexSpawnConfigFatal?: boolean }).codexSpawnConfigFatal = true;
-          throw error;
-        }
-        const usesIsolatedProxy = isControlPlane || isReview || isCustomContext;
-        let mcpExtraArgs: string[] = [];
-        let mcpExtraEnv: Record<string, string> = {};
-        let buildSessionMcpConfig:
-          | ((sessionInstanceId: string) => Record<string, unknown>)
-          | undefined;
-        if (!isReview) {
-          try {
-            const cfg = await getCodexExtraSpawnConfig({
-              mcpProviders: providers,
-              logger: desktopMakerLogger,
-            });
-            // getCodexExtraSpawnConfig may return a cached array; per-host
-            // Browser overrides must never mutate that shared snapshot.
-            mcpExtraArgs = [...cfg.extraArgs];
-            mcpExtraEnv = cfg.extraEnv;
-            buildSessionMcpConfig = cfg.buildSessionMcpConfig;
-            // 本次 spawn 配置实际应用的通讯录可用性快照 —— 从返回的 cfg 本体推导,
-            // 不另读 settings: getCodexExtraSpawnConfig 是模块级缓存, 失效失败后
-            // 命中缓存返回的还是 pre-toggle 配置, 此时 live 设置读数会谎报新状态
-            // (review: 快照必须等于 applied config, 而非 applied 时刻的旁路读数)。
-            codexAppliedContactsEnabled = cfg.bridgeServerNames.includes('cindy_contacts');
-          } catch (err) {
-            desktopMakerLogger.error('codex MCP bridge prep failed, continuing without lizi MCP', {
-              message: err instanceof Error ? err.message : String(err),
-            });
-            // bridge 整体缺席 = cindy_contacts 必然不可达
-            codexAppliedContactsEnabled = false;
-          }
-        }
-        const browserCompanion = isControlPlane || isReview
-          ? null
-          : await prepareCodexBrowserCompanion({ codexHome: getCodexHome() });
-        const browserCompanionSpawnConfig =
-          resolveCodexBrowserCompanionSpawnConfig(browserCompanion);
-        mcpExtraArgs.push(...browserCompanionSpawnConfig.extraArgs);
-        if (
-          browserCompanion?.status === 'unavailable' &&
-          browserCompanion.reason !== 'platform_unsupported'
-        ) {
-          desktopMakerLogger.warn('Codex Browser companion unavailable', {
-            reason: browserCompanion.reason,
-            detail: browserCompanion.detail,
-          });
-        }
-        // API 模式: 追加 model_provider override, 让 codex app-server 走 AI Gateway
-        // 而非 OAuth 订阅后端。每次 createHost 都现读 mode, 切模式后重建即生效。
-        // 关掉 API 模式则不带这些 flag —— 天然可逆 (见 codex-gateway-config.ts)。
-        //
-        // proxy 路线: codex 始终经本地 loopback proxy 出口(不分 oauth/api 全局开关),
-        // proxy 按 model + 模式分流。spawn 鉴权优先服从本次 session 的显式来源:
-        //   gateway-key  → env_key(codex 带 gateway key,不触碰 OAuth cloud config)
-        //   oauth-bearer → requires_openai_auth(codex 带 OAuth token,普通模型走 ChatGPT)
-        //   provider-oauth → env_key 占位,proxy 用供应商 OAuth 覆盖 Authorization(如 xAI)
-        // 未显式选择来源时才保留旧 fallback:有 OAuth 用 OAuth,否则用 gateway key。
-        const credentialMode =
-          ctx.credentialMode ??
-          ((await desktopCodexAuthAdapter.hasCodexOAuthLogin()) ? 'oauth-bearer' : 'gateway-key');
-        const authInjection =
-          credentialMode === 'oauth-bearer'
-            ? 'oauth-bearer'
-            : credentialMode === 'provider-oauth'
-              ? 'provider-oauth'
-              : 'env-key';
-        const useOAuthBearer = authInjection === 'oauth-bearer';
-        if (!usesIsolatedProxy) {
-          setCodexProxyAuthInjection(authInjection);
-          await broadcastCodexRuntimeRoute();
-        }
-        setCodexProxyGatewayKeyReader(readClaudeApiKey);
-        const customContextProviderRoutes = isCustomContext
-          ? deriveCodexCustomProviderRoutes(getActiveCatalog())
-          : [];
 
-        // 这个点在 CodexAgent.createHost() 内。返回的 codexProxyActive 会被冻到 AppServerHost 实例上,
-        // 后续 startSession 只读 host 自己的事实,不再 live 读全局 flag。
-        if (isCustomContext) {
-          await ensureCodexCustomContextProxyReady(
-            customContextHostKey,
-            authInjection,
-            customContextProviderRoutes,
-          );
-        } else if (usesIsolatedProxy) {
-          await ensureCodexControlPlaneProxyReady(authInjection);
-        } else {
-          await ensureCodexProxyReady();
-        }
-        const ready = isCustomContext
-          ? isCodexCustomContextProxyHandleReady(customContextHostKey)
-          : usesIsolatedProxy
-            ? isCodexControlPlaneProxyHandleReady(authInjection)
-            : isCodexProxyHandleReady();
-        if ((useOAuthBearer || authInjection === 'provider-oauth') && !ready) {
-          const error = new Error(
-            authInjection === 'provider-oauth'
-              ? 'Codex provider OAuth mode requires the local proxy, but the proxy is not ready'
-              : 'Codex OAuth mode requires the local proxy, but the proxy is not ready',
-          );
-          // fallback OAuth 也是凭据隔离要求,不能被 maker-core 当成普通 MCP 降级吞掉。
-          (error as { codexSpawnConfigFatal?: boolean }).codexSpawnConfigFatal = true;
-          if (isCustomContext) {
-            await releaseCodexCustomContextProxy(customContextHostKey);
-          }
-          throw error;
-        }
-        // gateway-key 模式下 proxy 挂了仍可 fallback 到 gateway base_url(codex 直连 gateway, 不裸奔)。
-        const endpoint = isCustomContext
-          ? getCodexCustomContextProxyEndpoint(customContextHostKey)
-          : usesIsolatedProxy
-            ? getCodexControlPlaneProxyEndpoint(authInjection)
-            : getCodexProxyEndpoint();
-        const codexCustomProviderRoutes =
-          isCustomContext && ready
-            ? customContextProviderRoutes
-            : !usesIsolatedProxy && ready
-              ? deriveCodexCustomProviderRoutes(getActiveCatalog())
-              : [];
-        if (!usesIsolatedProxy) {
-          // The proxy must follow the exact capability/routing snapshot frozen into
-          // this task Host, not the catalog that may already be ahead during a busy restart.
-          setCodexAppliedCustomProviderRoutes(codexCustomProviderRoutes);
-        }
-        const codexCustomProviderSpawn = buildCodexCustomProviderArgs(
-          endpoint,
-          authInjection,
-          codexCustomProviderRoutes,
-        );
-        const storedSubagentModelSettings = readSubagentModelSettings();
-        let smartSubagentConfig: CodexSmartSubagentConfig | undefined;
-        if (
-          !isControlPlane
-          && !isReview
-          && ready
-          && storedSubagentModelSettings.codexSmartSubagentRouting
-        ) {
-          try {
-            const providerViews: ProviderView[] =
-              await getDesktopProviderService().listProviders({ allowSideEffects: false });
-            smartSubagentConfig = prepareCodexSmartSubagentConfig({
-              codexHome: getCodexHome(),
-              providerViews,
-              allowChatGptOAuth: authInjection === 'oauth-bearer',
-              catalogRevision: getActiveCatalogRevision(),
-            }) ?? undefined;
-          } catch (err) {
-            desktopMakerLogger.warn(
-              'Codex smart Subagent catalog unavailable; preserving native routing',
-              { error: err instanceof Error ? err.message : String(err) },
-            );
-          }
-        }
-        let customContextCatalogArgs: string[] = [];
-        if (isCustomContext) {
-          const modelId = ctx.customContextModel?.trim();
-          const contextWindow = ctx.customContextWindow;
-          try {
-            if (
-              !modelId ||
-              typeof contextWindow !== 'number' ||
-              !Number.isFinite(contextWindow) ||
-              contextWindow <= 0
-            ) {
-              throw new Error('custom-context Codex host is missing its model or context window');
-            }
-            const customCatalog = await prepareCodexCustomContextCatalog({
-              binaryPath: codexPath,
-              codexHome: getCodexHome(),
-              modelId,
-              contextWindow,
-              ...(smartSubagentConfig
-                ? { baseCatalog: smartSubagentConfig.modelCatalog }
-                : {}),
-            });
-            if (smartSubagentConfig) {
-              smartSubagentConfig = {
-                ...smartSubagentConfig,
-                catalogPath: customCatalog.catalogPath,
-              };
-            } else {
-              customContextCatalogArgs = customCatalog.extraArgs;
-            }
-          } catch (error) {
-            await releaseCodexCustomContextProxy(customContextHostKey);
-            const fatal = error instanceof Error ? error : new Error(String(error));
-            (fatal as { codexSpawnConfigFatal?: boolean }).codexSpawnConfigFatal = true;
-            throw fatal;
-          }
-        }
-        const codexSubagentRoutingProfile = resolveCodexSubagentRoutingProfile(
-          storedSubagentModelSettings,
-          smartSubagentConfig,
-        );
-        return {
-          // 默认不碰 Codex 原生 Sol/Terra 调配。用户开启智能调配后才为这个本地
-          // app-server 冻结扩展目录与逐模型 Provider 路由。
-          extraArgs: [
-            ...mcpExtraArgs,
-            ...(!isReview && !ctx.remoteHostId
-              ? buildCodexSubagentSpawnArgs(storedSubagentModelSettings, smartSubagentConfig)
-              : []),
-            ...customContextCatalogArgs,
-            ...buildCodexProxySpawnArgs(endpoint, authInjection),
-            ...codexCustomProviderSpawn.extraArgs,
-          ],
-          extraEnv: { ...mcpExtraEnv, ...codexCustomProviderSpawn.extraEnv },
-          ...(smartSubagentConfig
-            ? { smartSubagentRoutes: smartSubagentConfig.routes }
-            : {}),
-          ...(buildSessionMcpConfig ? { buildSessionMcpConfig } : {}),
-          codexProxyActive: ready,
-          codexOpenAiWebSocketsEnabled: useOAuthBearer && ready,
-          codexSubagentRoutingProfile,
-          ...(smartSubagentConfig
-            ? { codexSubagentRoutingSignature: smartSubagentConfig.routingSignature }
-            : {}),
-          ...(codexCustomProviderRoutes.length > 0
-            ? { codexCustomProviderRoutes: toCodexCustomProviderHostRoutes(codexCustomProviderRoutes) }
-            : {}),
-          codexBrowserUseAvailable: browserCompanionSpawnConfig.codexBrowserUseAvailable,
-          ...(browserCompanion?.status === 'ready'
-            ? {
-                codexBrowserUseVersion: browserCompanion.version,
-                codexBrowserUseStartupTimeoutMs: browserCompanion.startupTimeoutMs,
-              }
-            : {}),
-          ...(ready
-            ? { codexCindyRemoteCompactionProviderId: CODEX_CINDY_COMPACT_PROVIDER_ID,
-                codexLocalCompactionProviderId: CODEX_SUMMARY_COMPACT_PROVIDER_ID }
-            : {}),
-          // oauth spawn 额外定义订阅直连 identity；Cindy codex/* 使用上面的 HTTP identity。
-          ...(useOAuthBearer && ready
-            ? { codexRemoteCompactionProviderId: CODEX_OPENAI_COMPACT_PROVIDER_ID }
-            : {}),
-          ...(isCustomContext
-            ? {
-                onHostRetired: () =>
-                  releaseCodexCustomContextProxy(customContextHostKey),
-              }
-            : {}),
-        };
-      },
+        },
+        proxy: { setCodexProxyAuthInjection, setCodexProxyGatewayKeyReader, setCodexSubagentOAuthReader, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, releaseCodexCustomContextProxy, ensureCodexControlPlaneProxyReady, ensureCodexProxyReady, isCodexControlPlaneProxyHandleReady, isCodexProxyHandleReady, getCodexCustomContextProxyEndpoint, getCodexControlPlaneProxyEndpoint, getCodexProxyEndpoint, setCodexAppliedCustomProviderRoutes },
+      }),
+      withCodexMcpDiscoveryContext: (ctx, run) =>
+        withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run),
+      registerCodexTextOnlyPolicy,
       registerCodexMcpThreadContext: ({
         threadId,
         sessionId,
@@ -1724,6 +1968,7 @@ export function getMaker(): Maker {
         registerCodexMcpThreadContext(threadId, {
           agentKind: 'codex',
           sessionId,
+          startupCatalogKey: vendorOptions,
           mcpCallerKind,
           mcpCallerAttested,
           ...(sessionInstanceId ? { sessionInstanceId } : {}),
@@ -1738,20 +1983,71 @@ export function getMaker(): Maker {
         });
       },
       unregisterCodexMcpThreadContext,
-      prepareCodexResumeSession: prepareExternalCodexSessionForResume,
+      closeCodexMcpSessionInstance,
+      prepareCodexMcpToolCancellation,
+      // codexAuthTokenReaderBoundary.test.ts and hostCodexAuthTokenReaderParity.test.ts
+      // use createCodexAuthTokenReader and recordCodexThreadLocation as extraction bounds.
+      // Keep storage keys explicit; the record binding follows the token-reader callback.
+      prepareCodexResumeSession: prepareCodexResumeSession,
+      resolveCodexThreadStorage: resolveCodexThreadStorage,
+      getCodexServerCompactionPreference: () => readCodexCompactionState().value.serverEnabled,
+      createCodexAuthTokenReader: (providerId) => {
+        const owner = getActiveAppSession();
+        const authRealm = getActiveAuthRealm();
+        const assertOwner = () => {
+          const current = getActiveAppSession();
+          if (isAppSessionBoundaryPending() || _codexAgent !== codexAgent ||
+              getActiveAuthRealm() !== authRealm ||
+              current.mode !== owner.mode || current.dataOwnerId !== owner.dataOwnerId) {
+            throw new Error('Codex authentication owner changed');
+          }
+        };
+        return async () => {
+          // Same-owner Ghost repair advances the scope generation while retaining
+          // this Maker and its live tasks. Fence each read, not the reader's lifetime.
+          // The agent identity also rejects old readers after logout/login to the same owner.
+          assertOwner();
+          const ownerScope = activeOwnerScopeKey();
+          const state = await desktopCodexAuthAdapter.getState({ credentialMode: 'oauth-bearer', providerId });
+          assertOwner();
+          if (activeOwnerScopeKey() !== ownerScope) throw new Error('Codex authentication owner changed');
+          const credentials = state.authenticated ? desktopCodexAuthAdapter.readOneShotCreds(providerId) : null;
+          if (!credentials) throw new Error('Codex account credentials are unavailable');
+          return { accessToken: credentials.accessToken, chatgptAccountId: credentials.accountId };
+        };
+      },
+      recordCodexThreadLocation: recordCodexThreadLocation,
       registerCodexSystemPromptForThread: ({
         sessionId,
         threadId,
         text,
         subagentRoute,
         smartSubagentRoutes,
+        reasoningEffort,
       }) =>
         registerCodexProxyComposed(sessionId, threadId, text, {
           ...(subagentRoute ? { subagentRoute } : {}),
-          ...(smartSubagentRoutes ? { smartSubagentRoutes } : {}),
+          // 共享的 app-server 目录不带档位。只给这条线程的智能路由盖上父任务当前档位，
+          // 避免恢复后子代理掉回目录默认 low。优先用登记时带上的活档位：冷恢复
+          // 这一刻 session store 还没从数据库 hydrate。
+          // 空字符串是「不用推理」的显式哨兵，不能再去 store 里找一个默认档。
+          // 字段缺席是「这一轮没有已选档位」（agent 不把目录默认 high 登记过来），
+          // 同样不盖章：store 在任务从没存过档位时也会被填成目录默认，读它
+          // 会把子代理自己选的 low 盖掉。
+          ...(smartSubagentRoutes
+            ? {
+                smartSubagentRoutes: withParentReasoningEffort(
+                  smartSubagentRoutes,
+                  reasoningEffort !== undefined ? reasoningEffort : null,
+                ),
+              }
+            : {}),
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
+      getRejectedCodexDownshiftModel,
+      getObservedCodexUpstreamCapacity,
+      subscribeCodexUpstreamCapacity,
       armCodexHttpRecovery,
       registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => {
         registerCodexProxyChildThread(parentThreadId, childThreadId);
@@ -1763,17 +2059,20 @@ export function getMaker(): Maker {
       // (见上方 claudeAgent 构造)，两端对同一个 MCP 工具必须给出同一个答案。
       // 例外:`cindy_ssh` 显式排除——它的 ssh_exec 在远端机器上执行任意命令,
       // 属于跨机器写操作,必须保留 Codex MCP elicitation 审批(PR #874 review)。
-      // cindy_contacts 是渐进式 list_tools/call_tool server：不能按 serverName
-      // 粗粒度信任，否则 delete/merge/系统回写/文件覆盖都会被 outer call_tool
-      // 一并放行。Codex metadata 带 outer tool params，可在执行前解析 inner tool；
-      // 未知或高风险 action 逐次弹卡且禁止“本会话允许”。
+      // 插件宿主 `cindy` 的 ghost_call 是聚合入口，按内层 ghost_id/tool 判定，
+      // 只有已 review 的第一方只读/媒体工具静默。
       // 详见 AgentDeps.getMcpToolApprovalPolicy。
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
-      getMcpToolApprovalPresentation: getDesktopMcpToolApprovalPresentation,
+      getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
       // 远端 Codex (P2): 给 session 标 remoteHostId 的, CodexAgent 通过这个钩子拿
       // 远端 transport — SSH 连接已有 ConnectionPool (remote-ssh feature 起的) 管,
       // 这里包一层把 RemoteHost + SshDaemonTransport 装起来。
       // 远端机器没在 pool / 未连接 → 抛错, CodexAgent 把它当 startSession 失败传上去。
+      getRemoteAgentFileOps: (remoteHostId) => {
+        const remoteHost = getRemoteSshPool().get(remoteHostId);
+        if (!remoteHost) throw new Error(`remote SSH host "${remoteHostId}" is not connected`);
+        return createRemotePiFileOps(remoteHost);
+      },
       getRemoteCodexTransport: (remoteHostId) => {
         const remoteHost = getRemoteSshPool().get(remoteHostId);
         if (!remoteHost) {
@@ -1814,12 +2113,28 @@ export function getMaker(): Maker {
     // 模块级回填 codexAgent 引用 —— restartCodexAfterAuthModeChange() 需要它在
     // API 模式切换 / api_key 变更时 dispose 重建 app-server (单例进程, 配置 spawn 冻入)。
     _codexAgent = codexAgent;
+    setCodexAccountRetirement(async (providerId) => {
+      const owner = getActiveAppSession().generation;
+      await codexAgent.disposeAccountHosts(providerId);
+      if (getActiveAppSession().generation !== owner) return;
+      await clearCodexAccountUsageSnapshot(providerId);
+      if (getActiveAppSession().generation === owner) refreshSelectableModelsAndBroadcast({ providerId });
+    });
 
     // 装配第二步: 把 agents 引用挂回 manager (manager.enable() 时遍历 setMemory(false))。
     // 保留同一份可变 map，供可选 Pi runtime 在 Maker 构造后动态注册。
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
-      'claude-code': claudeAgent,
-      codex: codexAgent,
+      'claude-code': withSubscriptionAccounts(claudeAgent, {
+        getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
+        routedAccount: readModelGroupRoutedAccount,
+      }),
+      codex: withSubscriptionAccounts(codexAgent, {
+        getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
+        resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
+        resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
+        preparePool: prepareLegacyOpenAiPool,
+        routedAccount: readModelGroupRoutedAccount,
+      }),
     };
     attachAgentsToMakerMemory(makerMemoryManager, makerAgents);
     if (makerMemoryManager.isEnabled()) {
@@ -1835,12 +2150,12 @@ export function getMaker(): Maker {
       resetProviderModelAutoRefreshCooldowns('openai');
       // auth 边界变了:「清单已在场」和「试过几次」都不再适用于下一个账号。
       resetCodexModelBackfillState();
-      await codexAgent.forceDisposeLocalHostForAuthChange('Codex desktop auth logout');
+      await codexAgent.forceDisposeLocalHostForAuthChange('Codex desktop auth logout', { preserveExternalAuth: true });
       clearCodexProxyAuthInjection();
       await broadcastCodexRuntimeRoute();
       // 轮 27 HIGH-1:认证边界变更必须失效 PI MCP bridge —— 否则其 server
       // factories 冻结的 provider 仍带旧账号 token, 新 pi 会话直到下一次
-      // contacts/plugin/memory 变更才重建(generation-lease 模型下活动会话
+      // plugin/memory 变更才重建(generation-lease 模型下活动会话
       // 继续用旧桥是安全的, 这里只影响新会话)。
       invalidatePiEnvironment();
     });
@@ -1854,7 +2169,7 @@ export function getMaker(): Maker {
       // 必须在新 app-server 首次 model/list / Responses 请求之前清：bridge 的旧账号
       // accessToken/accountId 有 30s 内存缓存，晚清会让新 host 短暂带旧账号凭证请求。
       clearChatgptBridgeCredentialCache();
-      await codexAgent.forceDisposeLocalHostForAuthChange('Codex desktop auth login');
+      await codexAgent.forceDisposeLocalHostForAuthChange('Codex desktop auth login', { preserveExternalAuth: true });
       await broadcastCodexRuntimeRoute();
       // 轮 27 HIGH-1:登录也是认证边界, 与登出对称失效 PI bridge。
       invalidatePiEnvironment();
@@ -1894,6 +2209,9 @@ export function getMaker(): Maker {
         // 只是这条路径从没让那个校验生效过。退役即补齐对称性，不需要在写入侧再加一层闸门。
         await codexAgent.forceDisposeLocalHostForAuthChange(
           `Codex credential invalidated: ${reason}`,
+          // Pool accounts read their own native directory and have their own admission checks.
+          // This adapter's unproven child failure cannot revoke another account's live host.
+          { preserveExternalAuth: true, preserveSubscriptionAccounts: true },
         );
         clearChatgptBridgeCredentialCache();
         await refreshDiscoveredCodexModels(false);
@@ -1945,11 +2263,9 @@ export function getMaker(): Maker {
       // 轮 27 HIGH-1:Claude 凭证失效同样失效 PI bridge。
       invalidatePiEnvironment();
     });
-    // 预热 codex-home 骨架 + 与本机 codex CLI reconcile 凭证。原本挂在
-    // DesktopCodexAuthAdapter 构造函数里(import 即写盘),会让所有传递性 import 到
-    // auth-adapters 的测试在真实文件系统留痕(2026-07-03 曾把含真实凭证硬链的
-    // codex-home 生成进仓库),现改为装配 maker 时显式预热,import 保持零副作用。
-    desktopCodexAuthAdapter.warmUp();
+    // 只协调已有的本机 Codex 登录；运行目录内的资源在登录或实际调用时准备。
+    // 不在构造/import 阶段写盘，也不因装配全部 agent 就初始化未使用的 harness。
+    void desktopCodexAuthAdapter.warmUp();
 
     // pi(实验性,个人分支):二进制在位才注册;缺失时 agents map 不含 pi,
     // 既有环境零影响。模型清单走目录 pi 投影(xd 网关模型经 active-catalog 按
@@ -1957,29 +2273,37 @@ export function getMaker(): Maker {
     // 原地 splice 同步进 capabilities(PiAgent 每次 startSession 现读)。
     const piMcpProviders = [
       ...createDesktopMcpProviders(makerMemoryProviderDeps),
+      createCompanionConnectionsProvider(),
+      createCompanionImportProvider(),
       orcaWorkerBridgeProvider,
+      cindyMakeProvider,
     ];
+    _mcpProviders.pi = piMcpProviders;
     // 用户自定义 MCP:三个 agent 都必须注册其实际持有的数组引用，再统一做初始 refresh。
     // localDb onReady 可能在 Maker 构造前就已触发（此时 registry 无数组，refresh 空跑）；
-    // 在此补一次 refresh，若 DB 尚未就绪则 refreshCustomMcpProviders 内部 catch 后静默跳过。
+    // 在此补一次 refresh；DB 尚未就绪时显式延后，由 onReady 的账号路由屏障补齐。
     // 此后每次 CRUD（mcpHandlers.afterChange）也会原地刷新三份数组；运行中会话保持启动快照。
     registerCustomMcpArrays(claudeMcpProviders, codexMcpProviders, piMcpProviders);
-    _initialCustomMcpRefresh = refreshCustomMcpProviders();
+    _initialCustomMcpRefresh = refreshCustomMcpProviders().then(() => { refreshInstalledPluginApps(); });
 
     // Store mutations are serialized; each settled callback consumes the exact
     // latest-byte-edge runtime snapshot for its durable mutation.
     const pendingPiPackageRuntimeSnapshots: PiPackageRuntimeInvalidationSnapshot[] = [];
     const buildPiAgentForDesktop = () => buildPiAgent({
+      toolLifecycleControl: ghostToolLifecycleControl,
+      nativeRecoveryObserver: ghostNativeRecoveryObserver,
       logger: desktopMakerLogger,
       turnChangeCapture: {
         beforeKnownFileWrite: captureKnownFileBefore,
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
-      registerLocalAgentProcess: ({ pid, kind, role }) => registerAgentProcess(pid, kind, role),
+      registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
+        registerAgentProcess(pid, kind, role, sessionId),
       reviewAutoPermissionAction,
       capabilityAdditions: {
         availableModels: deriveAvailableModels(getDesktopSelectableCatalog(), 'pi'),
       },
+      resolvePiRuntimeModels: () => deriveAvailableModels(getDesktopSelectableCatalog(), 'pi'),
       resolvePiRuntimeModelDescriptor: (providerId, modelId) =>
         resolvePiRuntimeModelDescriptor(getDesktopSelectableCatalog(), providerId, modelId, {
           localOverrides: getLocalCatalogOverridesSnapshot(),
@@ -1997,9 +2321,8 @@ export function getMaker(): Maker {
       mcpProviders: piMcpProviders,
       makerMemory: makerMemoryManager,
       // Fence in-flight startups at the durable package edge, but do not close
-      // the current caller before maker-core queues its host-owned receipt and
-      // sends the extension response. The settled callback below retires only
-      // the exact local runtimes captured at the mutation's latest byte edge.
+      // the current caller. The settled callback requests retirement of the
+      // captured runtimes only after their current product turns settle.
       onPiManagedPackageMutationCommitted: async (phase = 'commit') => {
         const maker = _maker;
         if (!maker) return;
@@ -2013,7 +2336,7 @@ export function getMaker(): Maker {
           pendingPiPackageRuntimeSnapshots.push(snapshot);
         }
       },
-      onPiManagedPackageMutationSettled: async (callerSessionId, publishOutcome) => {
+      onPiManagedPackageMutationSettled: async (callerSessionId, publishOutcome, createRetirementFailureEvent) => {
         const partial = () => publishOutcome({
           runtimeConvergence: 'partial',
           recoveryAction: 'restart-cindy-to-refresh-packages',
@@ -2024,54 +2347,20 @@ export function getMaker(): Maker {
           partial();
           return;
         }
-        const callerEntries = snapshot.entries.filter(({ session }) => session.id === callerSessionId);
-        const siblingEntries = snapshot.entries.filter(({ session }) => session.id !== callerSessionId);
-        let siblingFailed = false;
-        try {
-          const siblingResult = await invalidateLocalPiPackageRuntimeSnapshot(
-            maker,
-            { entries: siblingEntries },
-          );
-          siblingFailed = siblingResult.failedSessionIds.length > 0;
-        } catch {
-          siblingFailed = true;
-        }
-        const initiallyPartial = siblingFailed
-          || callerEntries.length === 0
-          || callerEntries.some(({ metadataFailed }) => metadataFailed);
-        if (initiallyPartial) partial();
-        else publishOutcome({ runtimeConvergence: 'complete' });
-
-        if (callerEntries.length === 0) return;
-        try {
-          const callerResult = await invalidateLocalPiPackageRuntimeSnapshot(
-            maker,
-            { entries: callerEntries },
-          );
-          if (!initiallyPartial && callerResult.failedSessionIds.length > 0) partial();
-        } catch {
-          if (!initiallyPartial) partial();
-        }
+        // The receipt has been sent, not necessarily consumed by Pi. Keep the
+        // caller and busy siblings alive until their owned turn settles.
+        await settleLocalPiPackageRuntimeSnapshot(maker, snapshot, callerSessionId, publishOutcome, createRetirementFailureEvent);
       },
       getGhostRosterPrompt,
-      // 仅为命中视觉桥目标的 Pi 模型注册 Layer C 工具。
-      resolvePiVisionBridgeEnv: (model) =>
-        buildPiVisionBridgeEnv(
-          {
-            getProviderById: (providerId) =>
-              getActiveCatalog().providers.find((provider) => provider.id === providerId) ?? null,
-            readCustomProviderKey,
-            readGatewayKey: readClaudeApiKey,
-            resolveBackendRoute: (providerId, modelId) =>
-              resolveVisionBackendRoute(providerId, modelId, effectiveXdGatewayBaseUrl() || null),
-            fetch: outboundFetch,
-          },
-          model,
-        ),
       // 远端 Pi:给 session 标 remoteHostId 的, PiAgent 通过这个钩子拿远端
       // transport — SSH 连接复用 ConnectionPool (remote-ssh feature 起的),
       // 这里包一层 RemoteHost + SshPiTransport (execStream 直桥远端 pi --mode rpc)。
       // 远端机器没在 pool / 未连接 → 抛错, PiAgent 把它当 startSession 失败传上去。
+      probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
+        const host = getRemoteSshPool().get(remoteHostId);
+        if (!host || host.getStatus() !== 'ready') return false;
+        return probePiRemoteProviderEndpoint(host, baseUrl);
+      },
       getRemotePiTransport: async (
         remoteHostId,
         {
@@ -2245,76 +2534,37 @@ export function getMaker(): Maker {
       },
     });
     const piAgent = buildPiAgentForDesktop();
-    if (piAgent) makerAgents.pi = piAgent;
-
-    setVisionGatewayKeyReader(readClaudeApiKey);
-    _visionBridgeInstance = createVisionBridge({
-      getProviderById: (providerId) =>
-        getActiveCatalog().providers.find((provider) => provider.id === providerId) ?? null,
-      resolveTargetModel: (modelId, sessionId) => {
-        const session = _maker?.getSession(sessionId);
-        const providerId = getSessionProvider(sessionId);
-        if (!session || !providerId) return null;
-        const provider = getActiveCatalog().providers.find((entry) => entry.id === providerId);
-        return provider?.models[session.agentKind]?.find((model) => model.id === modelId) ?? null;
-      },
-      readCustomProviderKey,
-      readGatewayKey: readClaudeApiKey,
-      resolveGatewayEndpoint: () => effectiveXdGatewayBaseUrl() || null,
-      resolveBackendRoute: (providerId, modelId) =>
-        resolveVisionBackendRoute(providerId, modelId, effectiveXdGatewayBaseUrl() || null),
-      fetch: outboundFetch,
-      logger: desktopMakerLogger.child('vision-bridge'),
-      onStart: (sessionId, imageCount) => {
-        broadcastVisionBridgeEvent(sessionId, 'vision-bridge-recognizing', { imageCount });
-      },
-      onNote: (_note, sessionId, kind) => {
-        broadcastVisionBridgeEvent(
-          sessionId,
-          kind === 'fallback' ? 'vision-bridge-fallback' : 'vision-bridge-unavailable',
-        );
-      },
+    if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+      getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
+      routedAccount: readModelGroupRoutedAccount,
     });
 
     const buildBotRuntimeDeps = (skillLinksChanged = false): BotProfileRuntimeDeps => ({
-      listSkills: async ({ agentKind, workingDir, remoteHostId }) => {
+      getUserName: () => getAuthState().user?.name,
+      prepareSharedSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
+      listSkills: async ({ agentKind: engineKind, workingDir, remoteHostId }) => {
         if (!_maker) throw new Error('Maker is not ready while hydrating Bot runtime');
+        const agentKind = companionToolAgentKind(engineKind);
         const result = await _maker.listAgentSkills(agentKind, {
           workingDir,
           remoteHostId,
           forceReload: agentKind === 'codex' && skillLinksChanged,
         });
-        return result.skills;
+        return markCindyOfficialSkills(result.skills, remoteHostId);
       },
-      listMcpServers: async ({ agentKind }) => {
-        const providers =
-          agentKind === 'claude-code'
-            ? claudeMcpProviders
-            : agentKind === 'codex'
-              ? codexMcpProviders
-              : piMcpProviders;
-        const builtinNames = new Set(getBuiltinMcpServerNames());
-        const customGenerations = new Map(
-          (await listCustomMcpRuntimeGenerations()).map((entry) => [
-            entry.id,
-            `${entry.transport}:${entry.updatedAt}`,
-          ]),
-        );
-        return [...new Map(
-          providers.map((provider) => [
-            provider.name,
-            {
-              name: provider.name,
-              source: builtinNames.has(provider.name) ? 'builtin' as const : 'custom' as const,
-              available: true,
-              generation: builtinNames.has(provider.name)
-                ? 'builtin:1'
-                : customGenerations.get(provider.name) ?? 'custom:unknown',
-            },
-          ]),
-        ).values()];
-      },
-      listToolsets: async ({ agentKind, workingDir, remoteHostId }) => {
+      listMcpServers: (input) => listBotRuntimeMcpServers({
+        ...input,
+        agentKind: companionToolAgentKind(input.agentKind),
+      }),
+      // 伙伴绑了哪些平台的机器人(不含凭证): 主任务据此挂渠道原生 API 工具(见 hydrate 内注释)。
+      // 同时覆盖伙伴自有连接(bot-im-connections)与设置里通过「谁来回复」交给这位伙伴的个人机器人。
+      listBotImChannels: ({ botId }) => [
+        ...new Set([
+          ...listBotImConnectionsForBot(botId).map((connection) => connection.channel),
+          ...listPersonalChannelsForCompanion(botId),
+        ]),
+      ],
+      listToolsets: async ({ botId, agentKind, workingDir, remoteHostId }) => {
         const registry = getPluginRegistry();
         return Promise.all(
           registry.getPlugins().map(async (plugin) => {
@@ -2325,8 +2575,10 @@ export function getMaker(): Maker {
               essential: ESSENTIAL_PLUGIN_IDS.has(plugin.id),
               available:
                 state.effectiveEnabled &&
-                isBotToolsetAvailableOnTarget({
-                  agentKind,
+                isBotToolsetAvailable({
+                  botId,
+                  workingDir,
+                  agentKind: companionToolAgentKind(agentKind),
                   remoteHostId,
                   toolsetId: plugin.id,
                 }),
@@ -2349,6 +2601,16 @@ export function getMaker(): Maker {
           contentWritableDirs: await ensureBotContentDirs(ownerRoot, botId, legacyUserDataDir),
           systemPromptOverride: folder.systemPromptOverride,
         };
+      },
+      // 项目模式:本机的关联项目作为只读附加目录;另一台电脑上的只是引用,不在这里挂载。
+      listLinkedProjectDirs: async ({ botId }) => {
+        const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
+        const dirs: string[] = [];
+        for (const project of linked) {
+          if (project.deviceId) continue;
+          if (await fs.stat(project.path).then((value) => value.isDirectory(), () => false)) dirs.push(project.path);
+        }
+        return dirs;
       },
       readMemoryIndex: async (scopeKey) =>
         (await makerMemoryManager.getStore(scopeKey)).getIndex(),
@@ -2373,23 +2635,100 @@ export function getMaker(): Maker {
       },
     });
 
+    setProviderShareDirectTargetActiveCheck(hasActiveSharedTaskTarget);
     _maker = new Maker({
+      createOneShotUsageRecorder,
       agents: makerAgents,
       storage: desktopSessionStorage,
       logger: desktopMakerLogger,
+      // Agent 在同账号另一台电脑上运行、任务与文件留在本机(见 remote-agent/)。
+      startDeviceAgentSession: createDeviceAgentStarter({
+        readImageDeliveryEpoch: readGeneratedImageEpoch,
+        attachmentPreservation: sessionId => attachmentPreservation(sessionId),
+        attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
+        ensureWorktreeReady: (sessionId, signal) =>
+          WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
+        backgroundContinuation: () => _remoteExecBackgroundContinuation,
+        // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
+        backgroundCommandWork: noteExecutorBackgroundCommandWork,
+        remoteInvoke: remoteBackgroundInvoke,
+        renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
+          ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
+        rgPath: getRipgrepBinaryPath,
+        // 对方的 Codex 把本机当 exec-server 执行环境：用本机随包的同一个 codex。
+        codexPath: () => getCachedBinaryStatus('codex').binaryPath ?? undefined,
+        mcpProviders: () => _mcpProviders.pi ?? _mcpProviders.codex ?? [],
+        prepareMcpBridge: getPiExtraSpawnConfig,
+        makerMemory: () => makerMemoryManager,
+        // 插件工具经隧道回到本机：对方 Agent 的插件花名册也按本机真实工作目录给。
+        ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
+        // 内置与插件带的 Skill 同样以本机为准：说明与它要用的工具、脚本都在本机。
+        managedSkills: async (sessionId) => {
+          const skills = await listCindyManagedSkills();
+          if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
+          const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch(() => null);
+          return mount ? [{ kind: 'agent-skill', source: 'skill', name: mount.name, path: mount.filePath,
+            claudeCommandName: `cindy-group:${mount.name}` }, ...skills] : skills;
+        },
+        disabledSkillPaths: (kind) => kind === 'pi' ? readDisabledSkillPaths() : readRuntimeDisabledSkillPaths(),
+        captureKnownFileBefore,
+        noteOpaqueTurnChange,
+        // 与审查读 PDF 交付物同一个一次性抽取进程。
+        extractPdfText: (data, lastPage, maxChars) => extractReviewPdfTextInChild(data, maxChars, {
+          timeoutMs: REMOTE_AGENT_PDF_TIMEOUT_MS,
+          maxPages: lastPage,
+          maxInputBytes: REMOTE_AGENT_PDF_MAX_BYTES,
+        }),
+        // 供应商组分配到那台的任务：告诉那台直接运行，不再进入它自己的组(provider-groups.md §4 防转圈)。
+        isGroupAssigned: (sessionId) => readProviderGroupBinding(sessionId) !== null,
+        // 分享来的供应商被分享者建成了组：那台出问题时对方发来「需要换一台」，本机交接后带回凭证(§6.1)。
+        groupSwitch: getProviderGroupGuestSwitch(),
+        // 供应商分享的受邀者任务：WebFetch 用本机网络抓取(系统代理、单跳、内网要本机批准)。
+        isSharedProviderDevice: (deviceId) => parseProviderShareAgentDeviceId(deviceId) !== null,
+        webFetch: guardedOutboundFetch,
+        // 受邀者任务读写凭证类文件时，本机确认卡上的说明(provider-sharing.md §9 第 7 条)。
+        sharedProviderCredentialNotice: () => t('newChat.sharedProviderCredential.description'),
+        // 受邀者在「分享给我的供应商」里对这个分享打开了「信任 {分享者}」：不弹卡，与本机任务一致。
+        skipSharedProviderCredentialConsent: skipsReceivedShareCredentialConsent,
+        logger: desktopMakerLogger,
+      }),
       makerMemory: makerMemoryManager,
-      visionBridge: _visionBridgeInstance.hook,
+      toolLoopReviewer: reviewToolLoop,
       // Desktop-specific session 生命周期副作用钩子。maker-core 不知道文件系统细节，
       // 启动前的 Skill 共享与关闭后的清理都由 desktop host 注入。
       lifecycleHooks: {
+        beforeTurn: async (session, signal) => {
+          // 所有入口（桌面、IM turnRunner、自动化、Orca 等）的本机 ACP 发送共用此边界，
+          // 确保受管 worktree 后台 full checkout 完成后再派发 session/prompt；
+          // 远程/共享 ACP（agentDeviceId 非空）延后到 RemoteExecutor 首个工作树工具前等待。
+          if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
+            await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
+          }
+          await applyProjectDirectoriesForTurn(session);
+        },
         prepareStartOptions: async (sessionId, opts) => {
           pendingBotRuntimeSnapshots.delete(sessionId);
-          const providerReady = await ensureCurrentAccountProviderReadiness();
+          // Agent 在另一台电脑上运行的任务：所有入口(界面、定时任务、IM、协同等)恢复时都以任务
+          // 记录为准，Agent 回到原来那台电脑。读失败按本机任务处理(本机任务的启动与原来完全一致；
+          // 另一台电脑上的任务这时用的是那台的模型来源，本机没有，会在路由上明确报错)。
+          if (opts.agentDeviceId === undefined && !opts.remoteHostId) {
+            try {
+              const persisted = await desktopSessionStorage.get(sessionId);
+              if (persisted?.agentDeviceId) opts.agentDeviceId = persisted.agentDeviceId;
+            } catch (error) {
+              desktopMakerLogger.warn('session agent device lookup failed; starting the task here', {
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          // Plugin engines bring their own models and sign-in; Cindy account providers are not involved.
+          const providerReady = opts.agentKind === 'acp' ? true : await ensureCurrentAccountProviderReadiness();
           if (!providerReady) {
             // 未登录 / 正在切账号时这里恒 false。主机通路只把失败压成 errorCode +
-            // message 两个字符串，所以稳定标记必须写进 message 本身：调用方（如 Bot
-            // 委派）据此把「这不会自愈，得让用户去登录」和「瞬时故障，值得重试」分开，
-            // 而不是无差别重试到天荒地老。见 botDelegationDispatchOutcome.ts。
+            // message 两个字符串，所以稳定标记必须写进 message 本身：调用方据此把
+            // 「这不会自愈，得让用户去登录」和「瞬时故障，值得重试」分开，
+            // 而不是无差别重试到天荒地老。
             throw Object.assign(
               new Error(
                 `${ACCOUNT_PROVIDER_NOT_READY_CODE}: account provider models are not ready `
@@ -2398,7 +2737,56 @@ export function getMaker(): Maker {
               { code: ACCOUNT_PROVIDER_NOT_READY_CODE },
             );
           }
+          // 所有创建路径共用的派发边界,opts.providerId 此刻已是本次启动的终值。
+          freezeSessionProviderAtStart(sessionId, opts.providerId);
+          // 托管云实例:没有经过 IPC 装配的创建路径也用实例自己的个性化正文。
+          if (!opts.hostStartupPreferences && isManagedCloudInstance()) await captureHostPersonalization(opts);
+          const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
+          // Plugin engines are not catalog providers: no model interface to record.
+          const interfaceKind = builtinAgentKindOrNull(opts.agentKind);
+          const interfaceModel = interfaceKind ? interfaceProvider?.models[interfaceKind]?.find(m => m.id === opts.model) : undefined;
+          if (interfaceKind && interfaceProvider && interfaceModel) sessionModelInterface(sessionId, interfaceProvider.id, interfaceKind,
+            interfaceModel, getActiveCatalog().modelRegistry,
+            opts.resumeSessionId ? interfaceProvider.routing[interfaceKind]?.wireProtocol : undefined);
+
+          const fastPolicyKind = builtinAgentKindOrNull(opts.agentKind);
+          if (fastPolicyKind && !opts.remoteHostId && !opts.agentDeviceId) {
+            opts.fastModePolicy = createSubscriptionFastPolicy(sessionId, () => getSessionProvider(sessionId)
+              ?? resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), fastPolicyKind, null, opts.model));
+          }
+          // 任务级工作上下文预算：调用方显式带值时同样按目录上限与模型级上限重新收敛；
+          // 未带则读本任务已保存的档位。口径见 applySessionContextWindowBudgetToCreateOpts
+          // （worker 唤醒等其它启动入口也走它，避免只在钩子这条路上生效）。
+          await applySessionContextWindowBudgetToCreateOpts(
+            sessionId, opts as Parameters<typeof applySessionContextWindowBudgetToCreateOpts>[1],
+            getActiveCatalog(),
+          );
           await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);
+          // Resolve the startup tool surface from the persisted task, not the
+          // source or marker supplied by a renderer or queued request.
+          if (opts.vendorOptions && STARTUP_GHOST_TOOLS_OWNER_KEY in opts.vendorOptions) {
+            opts.vendorOptions = { ...opts.vendorOptions };
+            delete opts.vendorOptions[STARTUP_GHOST_TOOLS_OWNER_KEY];
+          }
+          const builtinDiscovery = ['claude-code', 'codex', 'pi'].includes(opts.agentKind) && !opts.reviewMode && !opts.vendorOptions?.orcaRole;
+          if (opts.agentKind === 'acp' && !opts.agentDeviceId && !opts.deviceHosted && opts.vendorOptions?.orcaRole) {
+            acpOrcaDiscoveryHandoff.consume(sessionId);
+          }
+          const localAcpDiscovery = isLocalAcpOrcaDiscoveryStartup(opts) &&
+            (!opts.resumeSessionId || acpOrcaDiscoveryHandoff.hasPending(sessionId));
+          if (builtinDiscovery || localAcpDiscovery) {
+            const owner = activeOwnerScopeKey();
+            const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
+              desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
+              return undefined;
+            });
+            if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
+              if (builtinDiscovery && !opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
+                opts.vendorOptions = { ...opts.vendorOptions, [STARTUP_GHOST_TOOLS_OWNER_KEY]: owner };
+              }
+            }
+          }
           if (opts.agentKind === 'pi' && opts.thinkingEnabled === undefined) {
             const thinkingEnabled = getThinkingEnabledFromMemory(
               opts.agentKind,
@@ -2407,6 +2795,9 @@ export function getMaker(): Maker {
             );
             if (thinkingEnabled !== undefined) opts.thinkingEnabled = thinkingEnabled;
           }
+          if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
+            opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
+          }
           // 主干新增:pi 的价格档跟随会话 Fast 开关。
           if (opts.agentKind === 'pi') {
             opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
@@ -2414,13 +2805,20 @@ export function getMaker(): Maker {
           const createOpts = opts as MakerSessionCreateOpts;
           createOpts.id ??= sessionId;
           await prepareBotWorkspaceRuntime(createOpts);
+          if (!createOpts.remoteHostId && createOpts.workingDir) {
+            const lease = await acquireWorktreeRuntimeLease(sessionId, createOpts.workingDir);
+            if (lease) worktreeRuntimeLeases.set(opts, lease);
+            // Recheck after acquiring the directory lease: cancellation may have
+            // arrived during preparation or through another local instance.
+            assertPrecreatedSessionNotCancelled(sessionId);
+          }
           let skillLinksChanged = false;
           if (!createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
             skillLinksChanged = result.changed;
-            for (const warning of result.warnings) {
+            for (const warning of result.warningsToReport) {
               desktopMakerLogger.warn('shared project skill link warning', {
                 workingDir: createOpts.workingDir,
                 warning,
@@ -2437,6 +2835,15 @@ export function getMaker(): Maker {
           if (botRuntimeSnapshot) {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
+          // A group's Cindy task starts with Cindy's 「群协作」 Skill, mounted for that task alone
+          // (bot-group-chat.md §9). A missing Skill never keeps the task from starting.
+          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+            const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
+              desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });
+              return null;
+            });
+            if (mount) createOpts.hostSkills = [mount];
+          }
           if (botRuntimeSnapshot?.unavailableSkills.length) {
             desktopMakerLogger.warn('Bot configured Skills unavailable for runtime', {
               botId: botRuntimeSnapshot.botId,
@@ -2445,26 +2852,9 @@ export function getMaker(): Maker {
               skills: botRuntimeSnapshot.unavailableSkills,
             });
           }
-          const disabledPluginIds = [
-            ...new Set([
-              ...getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
-              ...(botRuntimeSnapshot?.disabledToolsets ?? []),
-            ]),
-          ];
-          opts.vendorOptions = {
-            ...(opts.vendorOptions ?? {}),
-            [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabledPluginIds,
-            ...(botRuntimeSnapshot
-              ? {
-                  [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [
-                    ...resolveBotAllowedBuiltinPluginIds(
-                      createOpts.botRuntimeProfile?.toolsetPolicy.catalog ?? [],
-                      createOpts.botRuntimeProfile?.toolsetPolicy.configured ?? [],
-                    ),
-                  ],
-                }
-              : {}),
-          };
+          applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
+            getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
+            _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
@@ -2476,7 +2866,7 @@ export function getMaker(): Maker {
           // SSH remote 的 workingDir 属于远端文件系统，本机不能为它创建兼容链接。
           if (remoteHostId || !workingDir) return;
           const result = await prepareSharedProjectSkillLinks({ workingDir });
-          for (const warning of result.warnings) {
+          for (const warning of result.warningsToReport) {
             desktopMakerLogger.warn('shared project skill link warning', {
               workingDir,
               warning,
@@ -2497,7 +2887,7 @@ export function getMaker(): Maker {
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
           if (snapshot) {
             try {
-              const transitioned = await markBotProfileRuntimeApplied(snapshot);
+              const transitioned = await markBotProfileRuntimeApplied(snapshot, id => broadcastBotRemoteResourceChanged(id));
               if (!transitioned) {
                 desktopMakerLogger.warn('Bot runtime snapshot was not prepared at success boundary', {
                   sessionId,
@@ -2509,11 +2899,17 @@ export function getMaker(): Maker {
             }
           }
         },
-        onStartFailed: async ({ sessionId, stage, error }) => {
+        onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          const lease = worktreeRuntimeLeases.get(options);
+          if (lease && !runtimeMayBeAlive) {
+            await releaseWorktreeRuntimeLease(lease).catch((error) => {
+              desktopMakerLogger.warn('worktree runtime lease release postponed', { sessionId, code: (error as NodeJS.ErrnoException).code });
+            });
+          }
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
           if (!snapshot) return;
           try {
-            const transitioned = await markBotProfileRuntimeFailed(snapshot, { stage, error });
+            const transitioned = await markBotProfileRuntimeFailed(snapshot, { stage, error }, id => broadcastBotRemoteResourceChanged(id));
             if (!transitioned) {
               desktopMakerLogger.warn('Bot runtime snapshot was not prepared at failure boundary', {
                 sessionId,
@@ -2525,11 +2921,35 @@ export function getMaker(): Maker {
             pendingBotRuntimeSnapshots.delete(sessionId);
           }
         },
+        onStartCleanupSucceeded: async (sessionId, options) => {
+          const lease = worktreeRuntimeLeases.get(options);
+          if (lease) {
+            await releaseWorktreeRuntimeLease(lease).catch((error) => {
+              desktopMakerLogger.warn('worktree runtime lease release postponed', { sessionId, code: (error as NodeJS.ErrnoException).code });
+            });
+          }
+        },
         getCodexHistoryHasProductPrompt: (sessionId) => readCodexHistoryHasProductPrompt(sessionId),
         onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
           await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
         },
-        onClose: async (sessionId) => {
+        isTransientCloseRequest: (sessionId) => rehydrateCloseSuppression.isSuppressed(sessionId),
+        onClose: async (sessionId, options, close) => {
+          // 瞬态重建（任务移动/桌面发送 seam/漂移回收/切模等）不能释放 worktree、
+          // 不能清暂存附件：重建后的 turn 还要用。走 Maker close 请求的有固化事实；
+          // 自关闭（handle 在 preflight 里自己退出）没有事实，只能靠钩子入口的窗口快照。
+          // 两者都必须在首个 await 前取：close 不等本钩子，窗口随时会释放。
+          const transient = shouldSkipOnCloseSideEffects(
+            close,
+            rehydrateCloseSuppression.isSuppressed(sessionId),
+          );
+          clearUsagePricing(sessionId);
+          const lease = worktreeRuntimeLeases.get(options);
+          if (lease) {
+            await releaseWorktreeRuntimeLease(lease).catch((error) => {
+              desktopMakerLogger.warn('worktree runtime lease release postponed', { sessionId, code: (error as NodeJS.ErrnoException).code });
+            });
+          }
           // rehydrate close suppression 只跳过 worktree / temp file 这类重副作用;
           // registry 必须先清,后续 resume 会在首个 /responses 前重新登记,避免旧 thread prompt 驻留。
           unregisterCodexProxyPrompt(sessionId);
@@ -2542,9 +2962,52 @@ export function getMaker(): Maker {
             // 这)。回收只由会话显式删除/归档驱动,见 localDb/ipc/sessions.ts →
             // worktree/sessionRemovalRecycle.ts。
             await WorktreePool.releaseWorktree(sessionId).catch(() => undefined);
-          });
+          }, { skip: transient });
         },
       },
+    });
+    // 漂移回收的 close 仍在抑制窗口内：直发链路(IM turnRunner/hook/scheduler/goal)
+    // 回收后立刻按 DB 行重建同一任务，窗口内 register 的关闭编排不把它当用户主动
+    // 关闭（输入边界、再续令牌留给重建后的 runtime）。onClose 的重副作用由 close
+    // 事实（runtime-refresh）独立保证，不再依赖这个窗口的时序。
+    // 桌面发送事务的同一 close 在 register.ts 的 deps seam 处已各自包裹,此处收口
+    // 其余全部直发调用方(getMaker 侧不经过 seam)。
+    const baseRecyclePiRuntimeIfResourcesDrifted
+      = _maker.recyclePiRuntimeIfResourcesDrifted.bind(_maker);
+    _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
+      withRehydrateCloseSuppressed(session.id, () => baseRecyclePiRuntimeIfResourcesDrifted(session));
+    // 本机作为「Agent 运行的电脑」：同账号另一台电脑的任务可让 Agent 在这里运行。
+    installRemoteAgentHost({
+      getMaker: () => getMaker(),
+      userDataDir: app.getPath('userData'),
+      managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
+        skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
+    });
+    installLocalAgentHost(_maker);
+    // Plugin-provided ACP engines (docs/plans/acp-plugin-bridge.md): registered only
+    // once a plugin provides one; the built-in engines are untouched either way.
+    installPluginEngines({
+      maker: _maker,
+      logger: desktopMakerLogger,
+      appVersion: app.getVersion(),
+      mcpProviders: piMcpProviders,
+      makerMemory: makerMemoryManager,
+      reviewAutoPermissionAction,
+      getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+      getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
+      turnChangeCapture: {
+        beforeKnownFileWrite: captureKnownFileBefore,
+        recordKnownFilePreimage,
+        noteOpaqueWrite: noteOpaqueTurnChange,
+      },
+      getGhostRosterPrompt,
+      // Same Skill scope as the built-in Pi engine (Cindy-managed and plugin Skills, Pi's discovery
+      // directories, the user's enable switches), discovered in the isolated scan process.
+      listSessionSkills: createPluginEngineSkillLister({
+        listManagedSkills: listCindyManagedSkills,
+        scanCustomizations: scanLocalCustomizations,
+        readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
+      }),
     });
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
@@ -2556,7 +3019,10 @@ export function getMaker(): Maker {
       if (!_maker || _maker.listAvailableAgents().includes('pi')) return false;
       const next = buildPiAgentForDesktop();
       if (!next) return false;
-      const registered = _maker.registerAgent('pi', next);
+      const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+        getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
+        routedAccount: readModelGroupRoutedAccount,
+      }));
       if (!registered) {
         void next.dispose().catch((error) => {
           desktopMakerLogger.warn('discarding Pi agent after registration race failed', {
@@ -2567,10 +3033,6 @@ export function getMaker(): Maker {
       }
       return true;
     };
-    setVisionBridgeController({
-      shouldBridge: _visionBridgeInstance.isTargetModel,
-      describeImage: _visionBridgeInstance.describeImage,
-    });
     // 存量已登录用户补拉:maker 首次就绪后,若 Codex 已登录但当前无 codex 模型
     // (从没跑过会话、models_cache 未生成),fire-and-forget 触发一次 live model/list。
     // 不阻塞 getMaker 返回 / 启动(类比 refreshAnthropicModelsFromHttp 的后台刷新)。
@@ -2579,11 +3041,34 @@ export function getMaker(): Maker {
     // 为 false —— 一次性调用会被 skipped-unauthed 白白消费掉唯一机会。授权就绪后的重试
     // 由 codex auth 事件驱动(见下方 requestCodexModelBackfill 的调用点)。
     const makerRef = _maker;
+    _sessionArchiveSync = createSessionArchiveSync({
+      capture: () => {
+        const snapshot = getCurrentDbClientSnapshot();
+        if (!snapshot) throw new Error('Archive sync database is not ready');
+        const owner = activeOwnerScopeKey();
+        return { client: snapshot.client, assertCurrent: () => {
+          if (_maker !== makerRef || _codexAgent !== codexAgent || isAppSessionBoundaryPending()
+            || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== snapshot) {
+            throw new Error('Archive sync owner changed');
+          }
+        } };
+      },
+      prepare: (rows) => prepareArchiveSessions(rows, id => makerRef.getSession(id)),
+      canUseRemote: (id) => getRemoteSshPool().get(id)?.getStatus() === 'ready',
+      sync: (input) => codexAgent.syncThreadArchiveState(input),
+      release: () => codexAgent.releaseArchiveHosts(),
+      warn: (failures) => desktopMakerLogger.warn('native archive sync deferred', { failures }),
+    });
+    const archiveSync = _sessionArchiveSync;
+    setSessionArchiveSyncRequester(() => { void archiveSync.request(); });
+    void archiveSync.request();
     _codexModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: () => desktopCodexAuthAdapter.hasCodexOAuthLogin(),
       hasCodexModels: () =>
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
+      // 超过一天或由更旧 Codex 写的 cache 可能缺少上游新型号，即使非空也重新读一次账号清单。
+      isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
       refreshLive: () =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
@@ -2592,6 +3077,37 @@ export function getMaker(): Maker {
       log: desktopMakerLogger,
     });
     void _codexModelBackfill.request();
+    _codexApiModelBackfill = createCodexModelBackfillCoordinator({
+      hasCodexLogin: async () => hasCodexApiConnections(getActiveCatalog()),
+      hasCodexModels: hasCodexApiModelCapabilities,
+      refreshLive: async () => {
+        const owner = getActiveAppSession().generation;
+        let applied = false;
+        const refreshed = await makerRef.refreshAgentLocalModels('codex', {
+          credentialMode: 'provider-oauth',
+          onModelsListed: models => {
+            if (_maker !== makerRef || isAppSessionBoundaryPending()
+              || getActiveAppSession().generation !== owner) return;
+            setCodexApiModelCapabilities(mapCodexAppServerModelsToCatalog(models));
+            applied = true;
+          },
+        });
+        return refreshed && applied;
+      },
+      // setCodexApiModelCapabilities already notifies the catalog listener.
+      onApplied: () => {},
+      log: desktopMakerLogger,
+    });
+    const apiModelBackfill = _codexApiModelBackfill;
+    setCodexApiModelProbe(() => { void apiModelBackfill.request(); });
+    void apiModelBackfill.request();
+    // Anthropic 清单只来自 Claude Code SDK:maker 就绪后主动读一次,不等用户先跑任务
+    // (旧缓存也可能缺少 SDK 只以简称返回的当前型号)。登录 / 认领后由对应收口再次请求。
+    setAnthropicModelProbe((onSupportedModels, account) =>
+      makerRef.refreshAgentLocalModels('claude-code', { onSupportedModels, throwOnError: true,
+        ...(account ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: account } : {}) }),
+    );
+    requestAnthropicModelProbe();
   }
   return _maker;
 }
@@ -2600,11 +3116,11 @@ export function getMaker(): Maker {
  * 按 auth 事件请求一次 Codex 模型补拉(幂等 + 并发去重 + 失败封顶,见 coordinator 注释)。
  * maker 未构造时是 no-op —— 它的补拉会在构造时自己跑第一轮。
  */
-export async function requestCodexModelBackfill(): Promise<void> {
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return;
   try {
-    const outcome = await coordinator.request();
+    const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
   } catch (err) {
     // coordinator 内部已吞异常并转成 outcome;这里只兜住理论上的意外,绝不让 auth 收口抛穿。
@@ -2629,6 +3145,40 @@ export function resetCodexModelBackfillState(): void {
  */
 export function getMakerIfReady(): Maker | null {
   return _maker;
+}
+
+export async function listSshCodexProviders(hostId: string) {
+  const owner = getActiveAppSession().generation;
+  const remote = getRemoteSshPool().get(hostId);
+  if (!remote || remote.getStatus() !== 'ready') throw new Error('SSH host is not connected');
+  let changed = false;
+  const stop = remote.onStatus((snapshot) => {
+    if (snapshot.status !== 'ready') changed = true;
+  });
+  const assertCurrent = () => {
+    if (changed || getActiveAppSession().generation !== owner ||
+        getRemoteSshPool().get(hostId) !== remote || remote.getStatus() !== 'ready') {
+      throw new Error('SSH model request is stale');
+    }
+  };
+  try {
+    await ensureRemoteAgentInstalledOrInstall(hostId, 'codex');
+    assertCurrent();
+    getMaker();
+    const agent = _codexAgent;
+    if (!agent) throw new Error('Codex is not ready');
+    const models = await agent.listRemoteModels(hostId);
+    assertCurrent();
+    if (_codexAgent !== agent) throw new Error('Codex runtime changed');
+    return [remoteCodexProvider(models)];
+  } finally {
+    stop();
+  }
+}
+
+export async function disposeRemoteCodexHostAfterRestart(hostId: string, ownerGeneration: number): Promise<void> {
+  if (getActiveAppSession().generation !== ownerGeneration) return;
+  await _codexAgent?.disposeRemoteHostAfterRestart(hostId);
 }
 
 /** Register Pi after a managed runtime retry and notify local renderers. */
@@ -2674,19 +3224,35 @@ export async function preflightBotRuntimeResources(
  * 重置 Maker 单例（切账号 / 测试用）。
  */
 export function resetMaker(): void {
+  // A disconnected remote handle may reject detach without emitting closed.
+  // Retire its Desktop input/turn observers before dropping the owning Maker;
+  // otherwise a relogin inherits the old dispatch-busy and abort boundaries.
+  // Callers keep this Maker when PI teardown is unconfirmed, preserving supervision.
+  releaseSessionBindingsForOwnerBoundary();
+  remoteWorkerBridge = null;
+  workerBridgeProvider = null;
+  void disposeLocalAgentHost();
+  disposeRemoteAgentHost();
+  _sessionArchiveSync?.stop();
+  _sessionArchiveSync = null;
+  setSessionArchiveSyncRequester(null);
   cancelCodexAuthModeChange();
   setCodexAppliedCustomProviderRoutes([]);
   _maker = null;
   botRuntimeResourcePreflight = null;
   _registerPiAgent = null;
   _codexAgent = null;
+  _mcpProviders = {};
   // coordinator 闭包捕获了刚作废的那个 maker —— 不清掉的话,换账号窗口期内到达的 auth
   // 事件会拿旧实例去拉模型清单(串号)。下次 getMaker() 会带着干净记账重建它。
   _codexModelBackfill = null;
+  _codexApiModelBackfill?.reset();
+  _codexApiModelBackfill = null;
+  setCodexApiModelProbe(null);
+  setCodexApiModelCapabilities(null);
+  // Anthropic 清单探测同样捕获了旧 maker:注销后,旧实例的在途结果也不再生效。
+  setAnthropicModelProbe(null);
   _initialCustomMcpRefresh = undefined;
-  setVisionBridgeController(null);
-  _visionBridgeInstance?.dispose();
-  _visionBridgeInstance = null;
   resetPluginRegistry();
   resetCustomMcpRegistry();
   // 轮 27 MEDIUM-2:resetMaker 是 account 边界收口 —— PI bridge 必须一并
@@ -2725,12 +3291,15 @@ export async function waitForInitialCustomMcpRefresh(): Promise<void> {
  *
  * null-safe: getMaker() 还没构造过 codexAgent 时直接 no-op (此时也没进程要收)。
  */
-export async function prepareCodexForAuthModeChange(): Promise<void> {
+export async function prepareCodexForAuthModeChange(options: { allLocalHosts?: boolean } = {}): Promise<void> {
   if (_codexCredentialChangeGuard) {
     throw new Error('Codex credential mode change is already in progress');
   }
   const guard = _codexAgent
-    ? await _codexAgent.beginLocalHostCredentialChange('Codex desktop auth mode changed')
+    ? await _codexAgent.beginLocalHostCredentialChange('Codex desktop auth mode changed', {
+      ...options,
+      busyError: () => new CodexCredentialModeSwitchBusyError([]),
+    })
     : null;
   let prepared = false;
   // 软重启存活的本地 codex 会话。busy session 直接 fail closed，调用方据此避免先改持久化状态。
@@ -2753,6 +3322,9 @@ export async function prepareCodexForAuthModeChange(): Promise<void> {
       }
     }
     guard?.assertIdle();
+    // MCP invalidation can run before finalize (settings applyRuntime). Keep
+    // the reservation held, but retire every old bridge consumer first.
+    if (options.allLocalHosts) await guard?.retireActiveHost();
     _codexCredentialChangeGuard = guard;
     prepared = true;
   } finally {
@@ -2774,6 +3346,7 @@ export async function prepareCodexForCustomProviderHostChange(): Promise<void> {
   const guard = _codexAgent
     ? await _codexAgent.beginLocalHostCredentialChange(
         'Codex custom Provider route or credential changed',
+        { allLocalHosts: true, forceRetire: true },
       )
     : null;
   let prepared = false;
@@ -2794,12 +3367,26 @@ export function cancelCodexAuthModeChange(): void {
   guard?.release();
 }
 
-export async function finalizeCodexAfterAuthModeChange(): Promise<void> {
+export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvironment?: boolean } = {}): Promise<void> {
   // 只 dispose 本地 app-server, 让下一次本地 send 按新模式重新 spawn。
   // 远端 Codex host 使用远端 daemon / 远端用户配置,不能被本地 key / OAuth 变化误关。
   const guard = _codexCredentialChangeGuard;
-  _codexCredentialChangeGuard = null;
   const agent = _codexAgent;
+  try {
+    if (options.prepareMcpEnvironment && _mcpProviders.codex) {
+      // Bridge preparation does not acquire a host; model backfill below does.
+      await getCodexExtraSpawnConfig({ mcpProviders: _mcpProviders.codex, logger: desktopMakerLogger });
+    }
+  } catch (error) {
+    if (_codexCredentialChangeGuard === guard) _codexCredentialChangeGuard = null;
+    guard?.release();
+    throw error;
+  }
+  if (_codexCredentialChangeGuard !== guard || _codexAgent !== agent) {
+    guard?.release();
+    return;
+  }
+  _codexCredentialChangeGuard = null;
   if (guard || agent) {
     try {
       if (guard) {
@@ -2828,12 +3415,24 @@ export async function finalizeCodexAfterAuthModeChange(): Promise<void> {
   // 「已登录 + models_cache 还没落盘」——必须排在上面的 cache 重读之后,否则被空快照覆盖。
   resetCodexModelBackfillState();
   await requestCodexModelBackfill();
+  syncOpenAiMediaAfterCodexAuthChange();
   await broadcastCodexAuthStateChanged();
 }
 
-export async function restartCodexAfterAuthModeChange(): Promise<void> {
-  await prepareCodexForAuthModeChange();
-  await finalizeCodexAfterAuthModeChange();
+export async function restartCodexAfterAuthModeChange(
+  refreshEnvironment?: () => Promise<void | boolean>,
+): Promise<void> {
+  await prepareCodexForAuthModeChange({ allLocalHosts: !!refreshEnvironment });
+  const ownedGuard = _codexCredentialChangeGuard;
+  try {
+    if (refreshEnvironment) {
+      if (await refreshEnvironment() === false) return;
+    }
+    if (_codexCredentialChangeGuard !== ownedGuard) return;
+    await finalizeCodexAfterAuthModeChange({ prepareMcpEnvironment: !!refreshEnvironment });
+  } finally {
+    if (_codexCredentialChangeGuard === ownedGuard) cancelCodexAuthModeChange();
+  }
 }
 
 /**
@@ -2973,3 +3572,6 @@ export async function shutdownLspServerPool(): Promise<void> {
 
 // re-exports for IPC layer
 export { desktopClaudeAuthAdapter, desktopCodexAuthAdapter };
+
+// Lazy path lookup follows owner changes; installing the reader performs no IO.
+configureSessionModelInterfaceStorage(() => ownerScopedUserDataPath('model-interface-snapshots'));

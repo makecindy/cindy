@@ -1,121 +1,62 @@
 import { app } from 'electron';
-import path from 'node:path';
-
-import {
-  NEW_BOT_DEFAULT_HARNESS,
-  NEW_BOT_DEFAULT_PI_EFFORT,
-  NEW_BOT_DEFAULT_PI_MODEL,
-  NEW_BOT_DEFAULT_PI_PROVIDER,
-} from '../../shared/botDefaults.js';
-import {
-  normalizeBotModelChain,
-  type BotModelRoute,
-} from '../../shared/botModelChain.js';
-import { getActiveAppSession, ownerScopedUserDataPath } from '../appSessionState.js';
+import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import {
-  createOverrideSettingsFile,
-  type OverrideSettingsState,
-} from './override-settings-file.js';
+import { getMakerIfReady } from './index.js';
+import { getDesktopProviderService } from './createDesktopProviderService.js';
+import { getModelVisibilityOverride, waitForModelVisibilityMirror } from './model-visibility-mirror.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
+import { modelGroupsConfigForRemote, type ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { createBotModelChainStore } from './bot-model-chain-settingsCore.js';
 
-const log = desktopMakerLogger.child('bot-model-chain-settings-store');
+export { inspectBotModelChainSettings, readExplicitBotModelChain, type BotModelChainSettings } from './bot-model-chain-settingsCore.js';
 
-export interface BotModelChainSettings {
-  modelChain: BotModelRoute[];
-}
+const store = createBotModelChainStore({
+  legacyUserDataDir: () => app.getPath('userData'),
+  readProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  availableAgents: () => new Set((getMakerIfReady()?.listAvailableAgents() ?? [])
+    .map(agent => agent === 'claude-code' ? 'cc' : agent)),
+  waitForModelVisibility: () => waitForModelVisibilityMirror(),
+  modelVisibilityOverride: (...args) => getModelVisibilityOverride(...args),
+  log: desktopMakerLogger.child('bot-model-chain-settings-store'),
+});
 
-const DEFAULT_MODEL_CHAIN: BotModelRoute[] = [{
-  harness: NEW_BOT_DEFAULT_HARNESS,
-  model: NEW_BOT_DEFAULT_PI_MODEL,
-  providerId: NEW_BOT_DEFAULT_PI_PROVIDER,
-  effort: NEW_BOT_DEFAULT_PI_EFFORT,
-  fastMode: false,
-}];
+export const {
+  readBotModelChainSettings,
+  readBotModelChainSettingsState,
+  writeBotModelChainSettings,
+  resetBotModelChainSettings,
+  readEffectiveBotModelSelection,
+  readEffectiveBotModelChain,
+  readEffectiveBotPrimaryRoute,
+} = store;
 
-const DEFAULTS: BotModelChainSettings = { modelChain: DEFAULT_MODEL_CHAIN };
-
-function normalize(raw: unknown): BotModelChainSettings {
-  const record = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? raw as Record<string, unknown>
-    : {};
-  const modelChain = normalizeBotModelChain(record.modelChain);
-  return { modelChain: modelChain.length > 0 ? modelChain : DEFAULT_MODEL_CHAIN };
-}
-
-function settingsFilePath(rootPath?: string): string {
-  return path.join(rootPath ?? app.getPath('userData'), 'bot-model-chain-settings.json');
-}
-
-const stores = new Map<
-  string,
-  ReturnType<typeof createOverrideSettingsFile<BotModelChainSettings>>
->();
-
-function currentStore(rootPath?: string) {
-  const ownerRoot = rootPath
-    ?? (getActiveAppSession().dataOwnerId ? ownerScopedUserDataPath() : null);
-  const key = ownerRoot ?? '<global>';
-  let current = stores.get(key);
-  if (!current) {
-    current = createOverrideSettingsFile<BotModelChainSettings>({
-      filePath: () => settingsFilePath(ownerRoot ?? undefined),
-      defaults: DEFAULTS,
-      normalize,
-      log,
-      label: 'bot-model-chain',
-      scopeKey: rootPath
-        ? () => `root:${rootPath}`
-        : () => getActiveAppSession().dataOwnerId ?? '<global>',
-    });
-    stores.set(key, current);
-  }
-  return current;
-}
-
-export function readBotModelChainSettings(
-  options?: { rootPath?: string },
-): BotModelChainSettings {
-  const store = currentStore(options?.rootPath);
-  store.invalidateIfChanged();
-  return store.read();
-}
-
-export function readBotModelChainSettingsState(
-  options?: { rootPath?: string },
-): OverrideSettingsState<BotModelChainSettings> {
-  const store = currentStore(options?.rootPath);
-  store.invalidateIfChanged();
-  return store.readState();
-}
-
-export async function writeBotModelChainSettings(
-  modelChain: unknown,
-  options?: { rootPath?: string },
-): Promise<OverrideSettingsState<BotModelChainSettings>> {
-  const normalized = normalizeBotModelChain(modelChain);
-  if (normalized.length === 0) throw new Error('Bot model chain must contain at least one route');
-  const store = currentStore(options?.rootPath);
-  await store.writePatchAtomic({ modelChain: normalized }, { preserveDefaults: true });
-  log.info('Bot model chain setting written', { routeCount: normalized.length });
-  return store.readState();
+let previewModelGroup: Parameters<typeof store.setBotModelGroupPreview>[0] = null;
+export function setBotModelGroupPreview(next: typeof previewModelGroup): void {
+  previewModelGroup = next;
+  store.setBotModelGroupPreview(next);
 }
 
 /**
- * A null override means the permanent Bot Profile follows the owner-scoped
- * global route chain. Explicit per-Bot chains remain frozen in its profile.
+ * 这台电脑的模型组，给远程控制它的手机与电脑在伙伴模型设置里选(model-groups.md §6.2)。
+ * 只有来源的供应商连接 id 与模型 id，与同账号可读的模型目录同一层级，不含凭证。
  */
-export function readEffectiveBotModelChain(
-  config: Record<string, unknown>,
-  options?: { rootPath?: string },
-): BotModelRoute[] {
-  if (Array.isArray(config.modelChainOverride)) {
-    const explicit = normalizeBotModelChain(config.modelChainOverride);
-    if (explicit.length > 0) return explicit;
-  }
-  // Before modelChainOverride existed, modelOverride:null was the durable
-  // marker for “follow the Bot default”. Preserve that meaning on upgrade.
-  if (config.modelChainOverride === null || config.modelOverride === null) {
-    return readBotModelChainSettings(options).modelChain;
-  }
-  return normalizeBotModelChain(config.modelChain, config);
+export function listBotModelGroupsForRemote(): ModelGroupsConfig {
+  return modelGroupsConfigForRemote(readModelGroupsConfig());
+}
+
+/**
+ * 远程保存或新建伙伴时补全模型组项(model-groups.md §6.2)：控制端只记下了组，这里把存下的具体模型换成组此刻会选的来源；
+ * 这台电脑上没有这个组时去掉组、按控制端带来的具体模型；组暂时用不了时保留原来的具体模型。
+ */
+export async function fillBotModelGroupRoutes(chain: readonly BotModelRoute[]): Promise<BotModelRoute[]> {
+  const config = readModelGroupsConfigForSelected();
+  return Promise.all(chain.map(async (route) => {
+    if (!route.modelGroup) return route;
+    if (!config.routes.some((group) => group.id === route.modelGroup)) {
+      const { modelGroup: _missing, ...plain } = route;
+      return plain;
+    }
+    const picked = previewModelGroup ? await previewModelGroup(route.modelGroup).catch(() => null) : null;
+    return picked ? { ...picked, modelGroup: route.modelGroup } : route;
+  }));
 }

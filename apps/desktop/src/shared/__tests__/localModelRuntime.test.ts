@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { BUNDLED_CATALOG } from '@cindy/model-providers';
+const catalogSpec = BUNDLED_CATALOG.modelRegistry!.localModels!;
 
 import {
   classifyOllamaPullError,
@@ -17,12 +19,12 @@ import {
   OLLAMA_OPENAI_BASE_URL,
   pickFeaturedOllamaModels,
   recommendForHost,
-  recommendQwen38,
   resolveCuratedOllamaCatalog,
   resolveManagedOllamaAgents,
-  QWEN38_MLX,
-  QWEN38_MXFP8,
+  installDownloadProgress,
+  pullDownloadProgress,
 } from '../localModelRuntime.js';
+import { initialDownloadProgress } from '../downloadProgress.js';
 
 describe('localModelRuntime', () => {
   it('maps known Ollama library tags to catalog display names', () => {
@@ -35,6 +37,13 @@ describe('localModelRuntime', () => {
     expect(detectOllamaPackaging('qwen3.8:27b-mlx')).toBe('mlx');
     expect(detectOllamaPackaging('gemma4:e4b-mlx')).toBe('mlx');
     expect(detectOllamaPackaging('qwen3.8:27b')).toBe('q4');
+    expect(detectOllamaPackaging('laguna-s-2.1:nvfp4')).toBe('nvfp4');
+    expect(detectOllamaPackaging('laguna-s-2.1:q4_K_M')).toBe('q4');
+    expect(detectOllamaPackaging('qwen3.8-flash-next:125b-a6b-q4_K_M')).toBe('q4');
+    expect(detectOllamaPackaging('qwen3.8-flash-next:125b-a6b-nvfp4')).toBe('nvfp4');
+    expect(detectOllamaPackaging('laguna-s-2.1:q8_0')).toBeNull();
+    expect(detectOllamaPackaging('unknown:nvfp40')).toBeNull();
+    expect(detectOllamaPackaging('unknown:q40')).toBeNull();
     expect(detectOllamaPackaging('qwen3-coder:30b')).toBeNull();
   });
 
@@ -66,9 +75,12 @@ describe('localModelRuntime', () => {
   it('treats an untagged Ollama name as its :latest alias', () => {
     expect(ollamaModelRefsEqual('glm-4.7-flash', 'glm-4.7-flash:latest')).toBe(true);
     expect(ollamaModelRefsEqual('library/foo', 'library/foo:latest')).toBe(true);
-    expect(ollamaModelRefsEqual('hf.co/unsloth/Qwen3.8-27B-GGUF', 'hf.co/unsloth/Qwen3.8-27B-GGUF:latest')).toBe(
-      true,
-    );
+    expect(
+      ollamaModelRefsEqual(
+        'hf.co/unsloth/Qwen3.8-27B-GGUF',
+        'hf.co/unsloth/Qwen3.8-27B-GGUF:latest',
+      ),
+    ).toBe(true);
     expect(ollamaModelRefsEqual('gpt-oss:20b', 'gpt-oss:latest')).toBe(false);
     expect(ollamaModelRefsEqual('qwen3.8:27b-mxfp8', 'qwen3.8:latest')).toBe(false);
   });
@@ -86,74 +98,167 @@ describe('localModelRuntime', () => {
     expect(classifyOllamaPullError('connection refused')).toBe('refused');
   });
 
-  it('does not recommend 27B below 32GB or off Apple Silicon', () => {
-    expect(
-      recommendQwen38({ platform: 'darwin', arch: 'x64', totalmemBytes: 128 * 1024 ** 3 }),
-    ).toBeNull();
-    expect(
-      recommendQwen38({ platform: 'darwin', arch: 'arm64', totalmemBytes: 24 * 1024 ** 3 }),
-    ).toBeNull();
-    expect(
-      recommendQwen38({ platform: 'win32', arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 }),
-    ).toBeNull();
+  // #6311 / maintainer comment6230690779: explicit DNS failures take priority
+  // over model/permission guesses, including status-like numbers inside a hostname.
+  it.each([
+    ['lookup huggingface.co: no such host', undefined],
+    ['getaddrinfo ENOTFOUND huggingface.co', undefined],
+    ['lookup models404.example: no such host', undefined],
+    ['getaddrinfo ENOTFOUND models401.example', undefined],
+    ['lookup huggingface.co: no such host', 'hf.co/example/Example-MLX'],
+    ['getaddrinfo ENOTFOUND huggingface.co', 'hf.co/example/Example-MLX'],
+    ['getaddrinfo ENOTFOUND models404.example', undefined],
+  ])('keeps DNS failure %s generic', (message, pullName) => {
+    expect(classifyOllamaPullError(new Error(message), pullName)).toBe('generic');
+  });
+
+  it.each([
+    ['pull model manifest: 404: file does not exist', 'not-found'],
+    ['pull model manifest: 401: unauthorized', 'unauthorized'],
+  ] as const)('preserves model response %s as %s', (message, expected) => {
+    expect(classifyOllamaPullError(message)).toBe(expected);
   });
 
   it('picks mlx then mxfp8 by unified memory', () => {
     expect(
-      recommendQwen38({ platform: 'darwin', arch: 'arm64', totalmemBytes: 36 * 1024 ** 3 }),
-    ).toEqual(QWEN38_MLX);
+      recommendForHost({ platform: 'darwin', arch: 'arm64', totalmemBytes: 36 * 1024 ** 3 }).primary
+        ?.libraryName,
+    ).toBe('qwen3.8:27b-mlx');
     expect(
-      recommendQwen38({ platform: 'darwin', arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 }),
-    ).toEqual(QWEN38_MXFP8);
+      recommendForHost({ platform: 'darwin', arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 })
+        .primary?.libraryName,
+    ).toBe('qwen3.8:27b-mxfp8');
   });
 
-  it('keeps featured picks tiny and lets search find multilingual aliases', () => {
-    const appleMax = {
-      platform: 'darwin' as const,
-      arch: 'arm64',
-      totalmemBytes: 128 * 1024 ** 3,
-    };
-    const catalog = resolveCuratedOllamaCatalog(appleMax);
-    expect(pickFeaturedOllamaModels(appleMax).map((model) => model.id)).toEqual([
-      'qwen38-27b',
-      'ornith15-35b',
-    ]);
-    expect(catalog.some((model) => model.id === 'gemma4-e4b')).toBe(true);
-    expect(catalog.some((model) => model.id === 'gemma4-31b')).toBe(true);
-    expect(catalog.some((model) => model.id === 'glm-47-flash')).toBe(true);
-    expect(catalog.some((model) => model.id === 'llama3.2-3b')).toBe(false);
-    expect(catalog.some((model) => model.id === 'phi4')).toBe(false);
-    expect(catalog.some((model) => model.id === 'qwen25-7b')).toBe(false);
-    expect(catalog.some((model) => model.id === 'gemma3-12b')).toBe(false);
-    expect(
-      catalog.find((model) => model.id === 'ornith15-35b')?.libraryName,
-    ).toBe('hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M');
+  it('keeps recommendations separate from searchable candidates', () => {
+    const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 };
+    const catalog = resolveCuratedOllamaCatalog(host);
+    expect(pickFeaturedOllamaModels(host).map((model) => model.id)).toEqual(['qwen38-27b']);
+    expect(catalog).toHaveLength(8);
     expect(filterCuratedOllamaModels(catalog, '通义').map((model) => model.id)).toContain(
       'qwen38-27b',
     );
     expect(filterCuratedOllamaModels(catalog, '宝石').map((model) => model.id)).toEqual([
-      'gemma4-e2b',
-      'gemma4-e4b',
       'gemma4-12b',
-      'gemma4-31b',
-      'gemma4-26b',
     ]);
-    expect(filterCuratedOllamaModels(catalog, '编程').map((model) => model.id)).toContain(
-      'ornith15-35b',
-    );
-    expect(filterCuratedOllamaModels(catalog, '编程').map((model) => model.id)).not.toContain(
-      'gemma4-12b',
-    );
-    expect(
-      pickFeaturedOllamaModels({
-        platform: 'darwin',
-        arch: 'arm64',
-        totalmemBytes: 16 * 1024 ** 3,
-      }).map((model) => model.id),
-    ).toEqual(['gpt-oss-20b']);
+    expect(catalog.some((model) => model.id === 'ornith15-35b')).toBe(false);
+    expect(catalog.some((model) => model.id === 'gpt-oss-20b')).toBe(false);
   });
 
-  it('picks a machine-specific primary model for every host class', () => {
+  it.each([0, 4, 8, 16, 24])(
+    'leaves recommendations empty at %i GB without promoting candidates',
+    (memory) => {
+      const host = {
+        platform: 'darwin' as const,
+        arch: 'arm64',
+        totalmemBytes: memory * 1024 ** 3,
+      };
+      expect(recommendForHost(host).primary).toBeNull();
+      expect(pickFeaturedOllamaModels(host)).toEqual([]);
+      expect(resolveCuratedOllamaCatalog(host).some((model) => model.id === 'qwen35-4b')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('honors the recommendation allowlist even when a larger model fits', () => {
+    const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 256 * 1024 ** 3 };
+    expect(
+      recommendForHost(host, { ...catalogSpec, models: [], featuredIds: [] }).primary,
+    ).toBeNull();
+    expect(recommendForHost(host, { ...catalogSpec, featuredIds: [] }).primary).toBeNull();
+    expect(recommendForHost(host, { ...catalogSpec, featuredIds: ['qwen35-4b'] }).primary?.id).toBe(
+      'qwen35-4b',
+    );
+  });
+
+  it('uses the curated stronger primary on high-memory hosts and keeps 27B as the lighter alternative', () => {
+    const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 256 * 1024 ** 3 };
+    const apple = resolveCuratedOllamaCatalog(host);
+    const windows = resolveCuratedOllamaCatalog({ ...host, platform: 'win32', arch: 'x64' });
+    expect(apple.find((model) => model.id === 'qwen35-9b')).toMatchObject({
+      libraryName: 'qwen3.5:9b-mlx',
+      sizeBytes: 8903014479,
+      appleSiliconOnly: true,
+    });
+    expect(windows.find((model) => model.id === 'qwen35-9b')).toMatchObject({
+      libraryName: 'qwen3.5:9b-q4_K_M',
+      sizeBytes: 6594474236,
+      appleSiliconOnly: false,
+    });
+    expect(windows.find((model) => model.id === 'qwen38-flash-next')).toMatchObject({
+      libraryName: 'qwen3.8-flash-next:125b-a6b-q4_K_M',
+      appleSiliconOnly: false,
+    });
+    expect(apple.find((model) => model.id === 'qwen38-flash-next')).toMatchObject({
+      libraryName: 'qwen3.8-flash-next:125b-mlx',
+      appleSiliconOnly: true,
+    });
+    expect(apple.find((model) => model.id === 'laguna-s21-118b')).toMatchObject({
+      libraryName: 'laguna-s-2.1:nvfp4',
+      appleSiliconOnly: true,
+      minUnifiedMemoryGb: 128,
+    });
+    expect(windows.find((model) => model.id === 'laguna-s21-118b')).toMatchObject({
+      libraryName: 'laguna-s-2.1:q4_K_M',
+      appleSiliconOnly: false,
+      minUnifiedMemoryGb: 192,
+    });
+    expect(pickFeaturedOllamaModels(host).map((model) => model.id)).toEqual([
+      'qwen38-flash-next',
+      'qwen38-27b',
+    ]);
+    expect(recommendForHost(host).reason).toBe('high-memory');
+    expect(
+      pickFeaturedOllamaModels({ ...host, totalmemBytes: 191 * 1024 ** 3 }).map((m) => m.id),
+    ).toEqual(['qwen38-27b']);
+    expect(
+      pickFeaturedOllamaModels({ ...host, totalmemBytes: 192 * 1024 ** 3 }).map((m) => m.id),
+    ).toEqual(['qwen38-flash-next', 'qwen38-27b']);
+  });
+
+  it('rejects invalid platform metadata and preserves bundled fallback', () => {
+    const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 128 * 1024 ** 3 };
+    const remote = {
+      ...catalogSpec,
+      models: [{ ...catalogSpec.models[0], variants: [{ libraryName: '../bad', sizeBytes: -1 }] }],
+    };
+    expect(recommendForHost(host, remote).primary?.id).toBe('qwen38-27b');
+  });
+
+  it('uses remotely added models and exact packaging without a bundled name entry', () => {
+    const remote = {
+      version: 1,
+      featuredIds: ['new-model'],
+      models: [
+        {
+          id: 'new-model',
+          name: 'New model',
+          aliases: [],
+          variants: [
+            { libraryName: 'new-model:4b', sizeBytes: 4 * 1024 ** 3, minUnifiedMemoryGb: 8 },
+          ],
+          descriptions: { 'zh-CN': '测试简介' },
+        },
+      ],
+    };
+    const host = { platform: 'darwin' as const, arch: 'arm64', totalmemBytes: 16 * 1024 ** 3 };
+    expect(recommendForHost(host, remote).primary).toMatchObject({
+      id: 'new-model',
+      descriptions: { 'zh-CN': '测试简介' },
+    });
+    expect(curatedOllamaDisplayName('new-model:4b', remote)).toBe('New model');
+    expect(pickFeaturedOllamaModels(host, { version: 1, models: [], featuredIds: [] })).toEqual([]);
+  });
+
+  it('does not label an unknown quantization as a different model size', () => {
+    expect(curatedOllamaDisplayName('qwen3.5:9b-mlx')).toBe('Qwen3.5 9B');
+    expect(curatedOllamaDisplayName('qwen3.5:9b-q8_0')).toBeUndefined();
+    expect(curatedOllamaDisplayName('gemma4:31b-mlx')).toBeUndefined();
+    expect(curatedOllamaDisplayName('qwen3.8:27b-mlx')).toBe('Qwen3.8 27B');
+  });
+
+  it('picks a fitting recommendation and leaves unsupported tiers empty', () => {
     expect(
       recommendForHost({
         platform: 'darwin',
@@ -181,7 +286,7 @@ describe('localModelRuntime', () => {
         arch: 'x64',
         totalmemBytes: 16 * 1024 ** 3,
       }),
-    ).toMatchObject({ reason: 'compact', primary: { id: 'gpt-oss-20b' } });
+    ).toMatchObject({ reason: 'compact', primary: null });
     expect(
       recommendForHost({
         platform: 'linux',
@@ -335,5 +440,74 @@ describe('localModelRuntime', () => {
     expect(isLocalRuntimeBetaProviderId('vllm-3')).toBe(true);
     expect(isLocalRuntimeBetaProviderId('openrouter')).toBe(false);
     expect(isLocalRuntimeBetaProviderId('litellm')).toBe(false);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：installDownloadProgress / pullDownloadProgress 决定设置页 Ollama
+//   安装与模型拉取进度条在没有 download 字段时显示什么。
+// - Bug／规则依据：verified-downloads.md「下载进度与界面」；启动 Ollama、安装结果和重启后恢复的
+//   暂停拉取不带 download，不能让进度条清零或显示错误阶段。
+// - 现有覆盖缺口：新增的兼容转换，无其它入口覆盖。
+// - 最小失败输入：下载完成后的 starting／success；磁盘恢复的 paused 记录。
+// - tier：unit（纯函数）。
+describe('standard download progress for Ollama surfaces', () => {
+  const lastBytes = {
+    phase: 'verifying' as const,
+    loaded: 90,
+    total: 100,
+    percent: 90,
+    speedBps: 5,
+    etaSeconds: 2,
+  };
+
+  it.each([
+    ['starting', 'installing', 90],
+    ['success', 'completed', 100],
+    ['cancelled', 'cancelled', 90],
+  ] as const)('keeps the last bytes when install step %s has none', (phase, shown, percent) => {
+    expect(installDownloadProgress({ phase, done: false }, lastBytes)).toMatchObject({
+      phase: shown,
+      percent,
+      speedBps: 0,
+      etaSeconds: null,
+    });
+  });
+
+  it('shows a restored paused pull with its stored bytes', () => {
+    expect(
+      pullDownloadProgress({
+        name: 'qwen3.8:27b',
+        status: 'paused',
+        phase: 'paused',
+        completed: 40,
+        total: 100,
+        percent: 40,
+        done: true,
+      }),
+    ).toMatchObject({ phase: 'paused', loaded: 40, total: 100, percent: 40, speedBps: 0 });
+  });
+
+  // PR #10938 review: a paused checkpoint copied the last live frame, so the meter kept showing
+  // speed and time left (or "verifying") while the button already offered to resume.
+  it('lets a settled pull outrank the last live meter frame it still carries', () => {
+    const live = {
+      ...initialDownloadProgress('verifying', 100),
+      loaded: 60,
+      percent: 60,
+      speedBps: 900,
+      etaSeconds: 3,
+    };
+    expect(
+      pullDownloadProgress({
+        name: 'qwen3.8:27b',
+        status: 'paused',
+        phase: 'paused',
+        completed: 60,
+        total: 100,
+        done: true,
+        download: live,
+      }),
+    ).toMatchObject({ phase: 'paused', loaded: 60, percent: 60, speedBps: 0, etaSeconds: null });
   });
 });

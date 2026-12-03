@@ -1,11 +1,58 @@
+import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
+import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
+import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
+import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
+import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecutionSelection';
+import { setSessionOpeningModelAdmission } from '../../sessionOpening';
+import { createDrizzleProxy } from '../../client/drizzleProxy';
+import type { DbTransport } from '../../client/DbTransport';
+import { getSelectedNewMakerRoute, setNewMakerDraftCache } from '../../../maker-host/newMakerDefaultsCache';
+import { setModelVisibilityMirror } from '../../../maker-host/model-visibility-mirror';
+import { setMainLocale } from '../../../i18n.desktop';
 import Database from 'better-sqlite3';
+import { createMessage } from '../messages';
+import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
+import type { ProviderView } from '@cindy/model-providers';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
-import { rmSync } from 'node:fs';
+import { createCompanionCloudHost } from '../../../companion-cloud/host';
+import { materializeCompanion } from '../../../companion-cloud/materialize';
+import { companionHomes, companionSnapshot } from '../../../companion-cloud/homes';
+import { startCompanionCloud } from '../../../companion-cloud/runtime';
+import { fakeApi, memoryState } from '../../../companion-cloud/__tests__/fakes';
+import { COMPANION_MEMORY_PREFIX, createCompanionUploader } from '../../../companion-cloud/uploader';
+import { directoryIdentity } from '../../../workspace-migration/tree';
+import { requestWorkspaceMove, workspaceMoveStatus } from '../../../workspace-migration/service';
+import { clearSessionPersistState, noteSessionAgentKind, getAssistantSamplingRuntimeId } from '../../../messagePersistBroadcaster.desktop';
+import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
+import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
+import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
+import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../../maker-ipc/botModelSelectionCoordinator';
+import { createBotSettingsAutosave, normalizeBotSettingsPayload, type BotAutosaveStatus } from '../../../../renderer/features/bots/botSettingsAutosave';
+import { createScheduledModelScope, writeScheduledModelBaselineIfProfileCurrent, ScheduledModelSelectionBusyError, type ScheduledModelSelection } from '../../../maker-ipc/scheduledModelSelection';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
+import type { BotModelRoute } from '../../../../shared/botModelChain';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import { requireBuiltinAgentKind } from '../../../maker-host/engineKind';
+import { createBotCapabilityService, type BotCapabilityUpdate } from '../../../maker-ipc/botCapabilityService';
+import * as botProjectMode from '../../../maker-ipc/botProjectMode';
+import { GroupToolAuthorizationError, registerGroupToolAuthority } from '../../../maker-ipc/botGroupToolAuthorization';
+import { buildBotMcpCatalog } from '../../../maker-host/botMcpCatalog';
+import { CustomMcpProvider } from '../../../mcp-integrations/custom-mcp-provider';
+import type { McpProvider } from '@cindy/maker-core';
+import type { CustomMcpConfig } from '../../../../shared/customMcp';
+import { Session } from '@cindy/maker-core';
+import { withSessionPermissionChange } from '../../../maker-ipc/sessionPermissionChange';
+import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../maker-host/index';
+import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
+import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
+import { resolveBotAllowedBuiltinPluginIds } from '../../../maker-host/plugins/types';
+import { bindImRuntimeFixture } from '../../../im/__tests__/bindImRuntimeFixture.js';
 
 import {
   botDelegations,
@@ -18,6 +65,27 @@ import {
   sessions,
 } from '../../schema';
 
+// Host preference storage is outside this database/runtime integration test.
+vi.mock('../sessionCreatedBroadcast.js', () => ({ emitSessionCreated: vi.fn(), emitSessionListChangedLocally: vi.fn() }));
+vi.mock('electron-store', () => ({ default: class {
+  private values = new Map<string, unknown>();
+  get(key: string, fallback?: unknown) { return this.values.get(key) ?? fallback; }
+  set(key: string | Record<string, unknown>, value?: unknown) {
+    if (typeof key === 'string') this.values.set(key, value);
+    else for (const [name, item] of Object.entries(key)) this.values.set(name, item);
+  }
+  delete(key: string) { this.values.delete(key); }
+} }));
+const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
+vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
+  const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
+  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+});
+vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
+  validateTaskModel: vi.fn(async () => true),
+}));
+
 const h = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -25,6 +93,7 @@ const h = await vi.hoisted(async () => {
   const userDataDir = mkdtempSync(join(tmpdir(), 'cindy-bot-test-'));
   return ({
   userDataDir,
+  dbReady: true,
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as Database.Database | null,
   tx: null as null | ((name: string, args: unknown) => Promise<unknown>),
@@ -43,26 +112,49 @@ const h = await vi.hoisted(async () => {
     h.worktrees = [];
   }),
   isSessionAlive: vi.fn(() => false),
-  remove: vi.fn(async () => undefined),
+  remove: vi.fn(async (_path: import('node:fs').PathLike, _options?: import('node:fs').RmOptions) => undefined),
   ensureGit: vi.fn(async () => undefined),
   closeSession: vi.fn(async () => undefined),
-  getSession: vi.fn(() => null as {
+  getSession: vi.fn((_id?: string) => null as {
     capabilities?: { manualCompact?: { supported?: boolean } };
+    isTurnRunning?: () => boolean;
     compactSession: (instructions?: string) => Promise<unknown>;
+    setPermissionMode?: (mode: string) => Promise<void>;
   } | null),
   ensureDialogue: vi.fn((sessionId: string) => join(userDataDir, sessionId)),
   searchConversations: vi.fn(),
   requestRuntimeRefresh: vi.fn(),
-  seedTemplateSkills: vi.fn(async () => ({ completedNow: true, skills: [] })),
+  validateCapabilityAdditions: vi.fn(async (_update: BotCapabilityUpdate) => {}),
+  toolsetsAvailable: false,
+  customMcpConfigs: [] as CustomMcpConfig[],
+  mcpProviders: [] as McpProvider[],
+  providers: [] as ProviderView[],
+  listProviders: vi.fn(async (): Promise<ProviderView[]> => h.providers),
   ownerScopeKey: 'owner-a:1',
   ownerBoundaryPending: false,
+  showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })),
 });
 });
 
-vi.mock('node:fs/promises', () => ({ default: { rm: h.remove } }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, default: { ...actual, rm: h.remove } };
+});
+// Legacy byte migration has its own real-storage suite.
+vi.mock('../legacyTeammateAvatar.js', () => ({ migrateLegacyTeammateAvatar: async () => false }));
+// Native activity UI is outside this database/runtime integration test.
+vi.mock('../../../agent-island/service.js', () => ({ getAgentIslandService: () => null }));
+vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
+  provisionDefaultBot: vi.fn(), markDefaultBotOffered: vi.fn(),
+  withDefaultBotProvisioningLock: async (_root: string, assertOwner: () => void, action: () => Promise<unknown>) => {
+    assertOwner();
+    return action();
+  },
+}));
 vi.mock('electron', () => ({
   app: {
     getPath: vi.fn(() => h.userDataDir),
+    getAppPath: () => resolve(__dirname, '../../../../..'),
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -71,11 +163,31 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: {
     getAllWindows: vi.fn(() => []),
+    fromWebContents: vi.fn(() => null),
   },
+  dialog: { showOpenDialog: h.showOpenDialog },
 }));
 vi.mock('../../client/current', () => ({
+  getCurrentDbClientSnapshot: (() => {
+    let current: { key: string; client: {
+      readonly drizzle: typeof h.db;
+      tx: (name: string, args: unknown) => Promise<unknown>;
+      query: (sql: string, params: unknown[]) => Promise<unknown[]>;
+    } } | null = null;
+    return () => {
+      if (!current || current.key !== h.ownerScopeKey) current = {
+        key: h.ownerScopeKey,
+        client: {
+          get drizzle() { return h.db; },
+          tx: (name, args) => h.tx!(name, args),
+          query: async (sql, params) => h.sqlite!.prepare(sql).all(...params),
+        },
+      };
+      return current;
+    };
+  })(),
   getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
-  tryGetDbClient: () => ({ drizzle: h.db, tx: h.tx }),
+  tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx }) : null,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -90,10 +202,25 @@ vi.mock('../../../git-snapshot/projectGitBootstrap.js', () => ({
   ensureProjectGitInitialized: h.ensureGit,
 }));
 vi.mock('../../../maker-host/git-safety-settings-store.js', () => ({
-  readGitSafetySettings: () => ({ autoSnapshotEnabled: true }),
+  readGitSafetySettings: () => ({ mode: 'all-projects', autoSnapshotEnabled: true, autoInitProjectGit: true }),
+}));
+vi.mock('../../../maker-host/custom-mcp-store.desktop.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../maker-host/custom-mcp-store.desktop.js')>(),
+  listCustomMcpServers: async () => h.customMcpConfigs,
+}));
+vi.mock('../../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopProviderService: () => ({ listProviders: h.listProviders }),
 }));
 vi.mock('../../../maker-host/index.js', () => ({
+  validateBotCapabilityAdditions: h.validateCapabilityAdditions,
+  getMaker: () => ({ getSession: h.getSession, listAgentSkills: async () => ({ skills: [{ name: 'release-check', description: 'Release checklist', enabled: true }] }) }),
+  getPluginRegistry: () => ({
+    getPlugins: () => ['memory', 'xdt_helper', 'calendar', 'lsp'].map((id) => ({ id, name: id, description: id })),
+    getEnableState: async () => ({ effectiveEnabled: true }),
+  }),
+  isBotToolsetAvailable: () => h.toolsetsAvailable,
   getMakerIfReady: () => ({
+    listAvailableAgents: () => ['claude-code', 'codex', 'pi'],
     isSessionAlive: h.isSessionAlive,
     closeSession: h.closeSession,
     getSession: h.getSession,
@@ -125,26 +252,43 @@ vi.mock('../../conversationSearch.js', () => ({
 vi.mock('../../../maker-ipc/botRuntimeEpochRefreshSignal.js', () => ({
   requestBotRuntimeEpochRefresh: h.requestRuntimeRefresh,
 }));
-vi.mock('../../../maker-ipc/botTemplateSkillSeed.js', () => ({
-  seedBotTemplateSkills: h.seedTemplateSkills,
-}));
 vi.mock('../../../appSessionState.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../appSessionState.js')>();
   return {
     ...actual,
     activeOwnerScopeKey: () => h.ownerScopeKey,
     isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
-    ownerScopedUserDataPath: () => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex')),
+    ownerScopedUserDataPath: (...parts: string[]) => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), ...parts),
   };
+});
+vi.mock('../../../assistantSamplingSettlement.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../assistantSamplingSettlement.js')>();
+  return { ...actual, assistantSamplingSettlements: actual.createAssistantSamplingSettlementStore(
+    () => join(h.userDataDir, 'sampling-settlements', createHash('sha256').update(h.ownerScopeKey).digest('hex')),
+  ) };
 });
 
 import {
+  archiveBotChannelLanes,
   createBotCanonicalSession,
+  ensureBotChannelLaneSession,
+  ensureBotGroupLaneSession,
+  findBotChannelLaneSession,
   registerBotIpc,
+  createBotProfile,
+  setBotProfileAvatar,
+  updateBotProfile as updateStoredBotProfile,
   getBotRemoteResourceSource,
   listBotRemoteResourceSources,
+  prepareImportedBotInvitation,
+  reconcileBotProfileFolder,
 } from '../bots';
 import { tx as runWorkerTx } from '../../worker/opHandlers/tx.js';
+import * as modelSettings from '../../../maker-host/bot-model-chain-settings-store.js';
+import * as teammateProjects from '../../../scheduler-host/ownTeammateProject.js';
+import * as appSessionState from '../../../appSessionState.js';
+import * as currentDb from '../../client/current.js';
+import { prepareBotWorkspaceRuntime } from '../../../maker-ipc/botWorkspaceRuntime.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
 import {
@@ -152,22 +296,15 @@ import {
   markBotProfileRuntimeApplied,
   markBotProfileRuntimeFailed,
 } from '../../../maker-ipc/botProfileRuntime';
-import { createBotLifecycleService } from '../../../maker-ipc/botLifecycleService';
+import { botRuntimeRefreshNeedsReplacement } from '../../../maker-ipc/botCompactRuntimeRefresh';
 import { createBotDirectMessageService } from '../../../maker-ipc/botDirectMessageService';
-import { createBotDelegationService } from '../../../maker-ipc/botDelegationService';
-import {
-  BOT_DELEGATION_MAX_DISPATCH_ATTEMPTS,
-} from '../../../maker-ipc/botDelegationDispatchOutcome';
-import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../../../shared/accountProviderReadiness';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator';
 import type { MakerSessionCreateOpts } from '../../../maker-ipc/sessionRequest';
-import { parseBotDelegationPlanSnapshot } from '../../../../shared/botDelegation';
-import { readBotCollaborationMeta } from '../../../../shared/botCollaboration';
-import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn';
 import { readRemoteBotSessionAccess } from '../botRemoteSessionAccess';
 import { assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush } from '../../../device-link/remoteBotSessionBoundary';
 import { listBotSkillsForSession, saveBotSkillForSession } from '../../../maker-ipc/botSkillService';
-import { resolveBotCanonicalSession } from '../../../maker-ipc/botCanonicalSessionRegistry';
+import { provisionDefaultBot } from '../../../maker-ipc/botDefaultProvisioning';
+import { resolveSafe } from '../../../cindy-media/blobStore.desktop';
 
 function testSha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -181,27 +318,36 @@ function createDb(filename = ':memory:'): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
       working_dir TEXT,
+      project_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
+      scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
       total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER DEFAULT 0,
       total_cost_amount REAL NOT NULL DEFAULT 0,
       total_cost_currency TEXT,
       total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
       context_tokens INTEGER NOT NULL DEFAULT 0,
       context_window INTEGER NOT NULL DEFAULT 0,
+      context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      hidden_at INTEGER,
+      notifications_muted INTEGER NOT NULL DEFAULT 0,
       summary TEXT,
       provider_id TEXT,
       user_send_at INTEGER,
+      last_activity_at INTEGER,
       agent_kind TEXT NOT NULL DEFAULT 'cc',
       orca_role TEXT,
       parent_session_id TEXT,
@@ -210,7 +356,12 @@ function createDb(filename = ':memory:'): void {
       extra_dirs TEXT NOT NULL DEFAULT '[]',
       writable_dirs TEXT NOT NULL DEFAULT '[]',
       remote_host_id TEXT,
+      agent_device_id TEXT,
+      orca_remote_lead TEXT,
+      created_by_session TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
+      side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+      side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       feishu_open_id TEXT,
@@ -221,6 +372,7 @@ function createDb(filename = ':memory:'): void {
       codex_plan_json TEXT,
       im_bot_context_id TEXT,
       im_user_id TEXT,
+      im_default_route TEXT,
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
@@ -333,6 +485,9 @@ function createDb(filename = ':memory:'): void {
       sender_session_id TEXT,
       recipient_session_id TEXT,
       delivery_status TEXT NOT NULL DEFAULT 'pending',
+      sender_name TEXT,
+      recipient_name TEXT,
+      bridge_session_id TEXT,
       content TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       UNIQUE(thread_id, sequence)
@@ -347,6 +502,7 @@ function createDb(filename = ':memory:'): void {
       context_refs_json TEXT DEFAULT '[]' NOT NULL,
       artifact_refs_json TEXT DEFAULT '[]' NOT NULL,
       permission_snapshot_json TEXT DEFAULT '{}' NOT NULL,
+      group_task_posts_json TEXT DEFAULT '{}' NOT NULL,
       lineage_json TEXT DEFAULT '[]' NOT NULL,
       target_profile_version INTEGER,
       depth INTEGER DEFAULT 1 NOT NULL,
@@ -365,6 +521,7 @@ function createDb(filename = ':memory:'): void {
       updated_at INTEGER NOT NULL
     );
   `);
+  sqlite.exec(readFileSync(resolve(__dirname, '../../../../../drizzle/0070_woozy_harpoon.sql'), 'utf8'));
   h.sqlite = sqlite;
   const rawDb = drizzle(sqlite, {
     schema: {
@@ -387,10 +544,48 @@ async function invoke(channel: string, body: unknown): Promise<any> {
   if (!handler) throw new Error(`${channel} handler not registered`);
   return handler({}, body);
 }
+const capabilityDeps = {
+  getMaker, getPluginRegistry, isBotToolsetAvailable,
+  resolveBotAgentKind: async (): Promise<AgentKind | null> => 'pi',
+  // Same narrowing as the production wiring (maker-host/index.ts): Bot catalogs are built-in only.
+  listMcpServers: async ({ agentKind, remoteHostId }: { agentKind: EngineKind; remoteHostId?: string }) => buildBotMcpCatalog({
+    agentKind: requireBuiltinAgentKind(agentKind, 'teammate tools'), remoteHostId, providers: h.mcpProviders, builtinNames: getBuiltinMcpServerNames(),
+    customServers: h.customMcpConfigs.map((config) => ({ ...config, updatedAt: 1 })),
+  }),
+};
+const { list: findBotCapabilities, select: selectBotCapability } = createBotCapabilityService(capabilityDeps);
+
 beforeEach(async () => {
+  // 本文件不测归档保留，每个用例前显式清空全局恢复钩子以保持隔离。
+  setSessionRestoreObserver(null);
+  h.dbReady = true;
+  setSessionOpeningModelAdmission(async body => body);
+  setModelVisibilityMirror({}, { fallback: true });
+  h.toolsetsAvailable = false;
+  h.validateCapabilityAdditions.mockReset().mockResolvedValue(undefined);
+  h.customMcpConfigs = [{ id: 'shared-docs', name: 'Shared Docs', transport: 'http', url: 'https://example.invalid/private', headers: { Authorization: 'FAKE_SECRET' } }];
+  h.mcpProviders = [
+    { name: 'cindy_helper', toClaudeSdkConfig: () => ({ type: 'sdk' }) },
+    new CustomMcpProvider(h.customMcpConfigs[0]!, () => null),
+  ];
+  resetCustomMcpRegistry();
+  registerCustomMcpArrays(h.mcpProviders);
   vi.clearAllMocks();
+  h.listProviders.mockReset().mockImplementation(async () => h.providers);
+  vi.mocked(provisionDefaultBot).mockReset();
+  h.remove.mockImplementation(async (...args) => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    await fs.rm(...args);
+  });
   h.handlers.clear();
   h.nextSession = 0;
+  h.providers = [{
+    id: 'xd', connected: true, source: 'builtin', agents: ['pi'], access: { kind: 'managed' },
+    auth: { method: 'managed' },
+    routing: { pi: { upstream: 'https://example.invalid', authStrategy: 'gateway-key' } },
+    models: { pi: ['z-ai/glm-5.3-flash', 'auto'].map(id => ({ id, efforts: ['high'], defaultEffort: 'high',
+      newSessionDefault: ['pi'], supportsImageInput: true })) },
+  }] as ProviderView[];
   h.worktrees = [];
   h.isSessionAlive.mockReturnValue(false);
   h.ensureGit.mockResolvedValue(undefined);
@@ -398,6 +593,7 @@ beforeEach(async () => {
   h.getSession.mockReset();
   h.getSession.mockReturnValue(null);
   h.ownerScopeKey = 'owner-a:1';
+  setNewMakerDraftCache({ selectedRoute: { harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, h.ownerScopeKey);
   h.ownerBoundaryPending = false;
   h.searchConversations.mockResolvedValue({
     query: '',
@@ -407,12 +603,14 @@ beforeEach(async () => {
     poolCapped: false,
   });
   configureBotCanonicalReplacementCoordinator(async (_sessionId, operation) => operation());
+  configureBotModelSelectionCoordinator(async (_sessionIds, operation) => operation());
   h.sqlite?.close();
   createDb();
   registerBotIpc();
   await invoke('local-db:bots:create', {
     id: 'bot-1',
     name: 'Release Bot',
+    avatar: '🤖',
     capabilities: {
       harness: 'pi',
       model: 'grok-4.5',
@@ -421,7 +619,182 @@ beforeEach(async () => {
   });
 });
 
+// #10847 / unit: the registered editor metadata query must check actual account ownership
+// without provisioning or hydrating any profiles. Existing list tests exercise those side effects.
+// Minimal input: an owned workspace whose profile-version JSON cannot be read.
+describe('Bot project ownership IPC', () => {
+  const workspace = () => join(h.userDataDir, 'owners', testSha256(h.ownerScopeKey), 'bots', 'bot-1', 'workspace');
+
+  it('returns only ownership, including stopped profiles, without loading routes or provisioning', async () => {
+    const root = vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockImplementation((...parts: string[]) =>
+      join(h.userDataDir, 'owners', testSha256(h.ownerScopeKey), ...parts));
+    try {
+      h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = '{' WHERE bot_id = ?").run('bot-1');
+      vi.mocked(provisionDefaultBot).mockClear();
+      await expect(invoke('local-db:bots:owns-project', workspace())).resolves.toBe(true);
+      h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = ?").run('bot-1');
+      await expect(invoke('local-db:bots:owns-project', workspace())).resolves.toBe(true);
+      await expect(invoke('local-db:bots:owns-project', '/ordinary/project')).resolves.toBe(false);
+      await expect(invoke('local-db:bots:owns-project', join(h.userDataDir, 'owners', 'other-owner', 'bots', 'bot-1', 'workspace'))).resolves.toBe(false);
+      h.sqlite!.prepare('DELETE FROM bot_profiles WHERE id = ?').run('bot-1');
+      await expect(invoke('local-db:bots:owns-project', workspace())).resolves.toBe(false);
+      expect(provisionDefaultBot).not.toHaveBeenCalled();
+    } finally { root.mockRestore(); }
+  });
+
+  it('rejects untrusted senders, invalid input and account transitions', async () => {
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(invoke('local-db:bots:owns-project', workspace())).rejects.toThrow('untrusted');
+    await expect(invoke('local-db:bots:owns-project', null)).rejects.toThrow('INVALID_PARAMS');
+    h.ownerBoundaryPending = true;
+    await expect(invoke('local-db:bots:owns-project', workspace())).rejects.toThrow('PRECONDITION_FAILED');
+    h.ownerBoundaryPending = false;
+    const read = vi.spyOn(teammateProjects, 'ownTeammateProjectState');
+    try {
+      read.mockImplementationOnce(async () => { h.ownerScopeKey = 'owner-b:2'; return 'active'; });
+      await expect(invoke('local-db:bots:owns-project', workspace())).rejects.toThrow('PRECONDITION_FAILED');
+    } finally { read.mockRestore(); }
+  });
+
+  it('reports a read failure without exposing local paths or pretending the project is unowned', async () => {
+    const read = vi.spyOn(teammateProjects, 'ownTeammateProjectState');
+    try {
+      read.mockRejectedValueOnce(new Error('/private/account/db.sqlite: unavailable'));
+      await expect(invoke('local-db:bots:owns-project', workspace())).rejects.toThrow('Could not check Bot project ownership');
+    } finally { read.mockRestore(); }
+  });
+});
+
+describe('Bot global model restore IPC', () => {
+  it('checks the sender before clearing settings', async () => {
+    const reset = vi.spyOn(modelSettings, 'resetBotModelChainSettings');
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    try {
+      await expect(invoke('local-db:bots:model-chain-settings-reset', undefined)).rejects.toThrow('untrusted');
+      expect(reset).not.toHaveBeenCalled();
+    } finally { reset.mockRestore(); }
+  });
+
+  it('returns the resolved state and sanitizes filesystem failures', async () => {
+    const reset = vi.spyOn(modelSettings, 'resetBotModelChainSettings');
+    try {
+      reset.mockResolvedValueOnce({ value: { modelChain: [] }, defaults: { modelChain: [] }, isCustomized: false, customizedKeys: [] });
+      await expect(invoke('local-db:bots:model-chain-settings-reset', undefined)).resolves.toEqual({ modelChain: [], isCustomized: false });
+      reset.mockRejectedValueOnce(new Error('/private/account/settings.json: denied'));
+      await expect(invoke('local-db:bots:model-chain-settings-reset', undefined)).rejects.toThrow('Could not restore Bot model defaults');
+    } finally { reset.mockRestore(); }
+  });
+
+  it('rejects an account transition before clearing settings', async () => {
+    const reset = vi.spyOn(modelSettings, 'resetBotModelChainSettings');
+    try {
+      h.ownerBoundaryPending = true;
+      await expect(invoke('local-db:bots:model-chain-settings-reset', undefined)).rejects.toThrow('PRECONDITION_FAILED');
+      expect(reset).not.toHaveBeenCalled();
+    } finally { reset.mockRestore(); }
+  });
+});
+
 describe('Bot canonical Session lifecycle', () => {
+  // DB regression: an unanswered host write is not cancelled by the UI timeout.
+  // Prior persistence tests always awaited its receipt; unit form tests use a
+  // memory fake. Exercise real IPC + SQLite and read back the last chosen route.
+  it('persists the latest model after an unconfirmed settings save finally completes', async () => {
+    const original = await invoke('local-db:bots:get', 'bot-1');
+    let baseline = normalizeBotSettingsPayload(original, original.name);
+    const route = { ...baseline.capabilities.modelChain[0]!, model: 'first-choice' };
+    const selection = (model: string) => ({ ...baseline, capabilities: { ...baseline.capabilities,
+      ...route, model, modelChain: [{ ...route, model }], modelChainOverride: [{ ...route, model }],
+      modelOverride: { model, providerId: route.providerId, effort: route.effort, fastMode: route.fastMode } } });
+    let draft = selection(route.model);
+    let version = original.currentVersion;
+    let entered!: () => void;
+    const hostEntered = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    const hostGate = new Promise<void>(resolve => { release = resolve; });
+    configureBotModelSelectionCoordinator(async (_ids, operation) => {
+      entered();
+      await hostGate;
+      return operation();
+    });
+    let confirmed!: () => void;
+    const latestConfirmed = new Promise<void>(resolve => { confirmed = resolve; });
+    const statuses: BotAutosaveStatus[] = [];
+    const save = createBotSettingsAutosave({ readBaseline: () => baseline, readPayload: () => draft,
+      commit: async payload => {
+        const saved = await invoke('local-db:bots:update', {
+          id: 'bot-1', capabilities: payload.capabilities, acceptSavedModelSelectionVersion: version,
+        });
+        version = saved.currentVersion;
+        baseline = normalizeBotSettingsPayload(saved, saved.name);
+        if (saved.capabilities.model === 'latest-choice') confirmed();
+      },
+      onStatusChange: status => statuses.push(status),
+    });
+    vi.useFakeTimers();
+    try {
+      const firstWait = save.flush();
+      await hostEntered;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await firstWait;
+      expect(statuses).toEqual(['saving', 'error']);
+      expect((await invoke('local-db:bots:get', 'bot-1')).currentVersion).toBe(original.currentVersion);
+      draft = selection('latest-choice');
+      save.schedule('model');
+      await vi.advanceTimersByTimeAsync(0);
+      release();
+      await latestConfirmed;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses.filter(status => status === 'saved')).toHaveLength(1);
+      expect(save.isDirty()).toBe(false);
+      const reread = await invoke('local-db:bots:get', 'bot-1');
+      expect(reread.capabilities.modelChain).toEqual([{ ...route, model: 'latest-choice' }]);
+      expect(reread.currentVersion).toBe(original.currentVersion + 2);
+    } finally {
+      release();
+      save.cancel();
+      configureBotModelSelectionCoordinator(async (_ids, operation) => operation());
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the stored 代输入 and follow-by-scheduler choices back into the settings profile', async () => {
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities).not.toHaveProperty('inputHandoff');
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: false, allowSchedulerFollow: true } });
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities).toMatchObject({ inputHandoff: false, allowSchedulerFollow: true });
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: true, allowSchedulerFollow: false } });
+    const reset = (await invoke('local-db:bots:get', 'bot-1')).capabilities;
+    expect(reset.inputHandoff).not.toBe(false);
+    expect(reset.allowSchedulerFollow).not.toBe(true);
+  });
+
+  it.each(['inherit', 'allowlist'])('omits retired toolsets from the %s companion settings and discovery', async (mode) => {
+    const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1')
+      .get('bot-1') as { capabilities_json: string };
+    const config = { ...JSON.parse(row.capabilities_json), toolCapabilityVersion: 1,
+      toolsetMode: mode, toolsets: ['ios-simulator', 'docs', 'missing-tool'], permissions: 'ask' };
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ? AND version = 1')
+      .run(JSON.stringify(config), 'bot-1');
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const profile = await invoke('local-db:bots:get', 'bot-1');
+    expect(profile.capabilities).toMatchObject({ toolsetMode: mode, toolsets: ['docs', 'missing-tool'], permissions: 'ask' });
+    const remote = await (await import('../bots')).getBotRemoteSettingsSource('bot-1');
+    expect(remote).toMatchObject({ toolsets: ['docs', 'missing-tool'], permissions: 'ask' });
+    const result = await createBotCapabilityService(capabilityDeps).list({
+      callerSessionId: created.session.id, kind: 'toolset',
+    });
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('ios-simulator');
+    expect(result).toMatchObject({ capabilities: expect.arrayContaining([
+      expect.objectContaining({ id: 'missing-tool', available: false, joined: true }),
+    ]) });
+    // Reading the upgraded projection must not rewrite historical profile versions.
+    expect(JSON.parse((h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1')
+      .get('bot-1') as { capabilities_json: string }).capabilities_json)).toEqual(config);
+  });
+
 
   it.each(['../bot', 'Bot', 'a:b', 'con', 'aux', 'lpt1'])('rejects nonportable new companion ID %s before persistence', async (id) => {
     await expect(invoke('local-db:bots:create', { id, name: 'Unsafe ID' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
@@ -435,7 +808,8 @@ describe('Bot canonical Session lifecycle', () => {
     h.sqlite!.pragma('foreign_keys = ON');
   });
 
-  it.each(['hidden', 'archived'])('enforces %s companion visibility for cached task IDs, lists and pushes while retaining local access', async (state) => {
+  // cindy-bots-runtime.md §2: hidden/archive affects listing, not owner access to an original task.
+  it.each(['hidden', 'archived'])('keeps %s companion tasks accessible by ID and live pushes while omitting default lists and companion resources', async (state) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
     });
@@ -445,13 +819,15 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await projectRemoteSessionResult('local-db:sessions:get', created.session)).toEqual(created.session);
     if (state === 'hidden') h.sqlite!.prepare("UPDATE bot_profiles SET hidden_at = 1 WHERE id = 'bot-1'").run();
     else h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = 'bot-1'").run();
-    expect(await readRemoteBotSessionAccess(id)).toBe('hidden');
-    await expect(assertRemoteBotInvocationAllowed([id])).rejects.toThrow('[NOT_FOUND]');
-    await expect(assertRemoteBotInvocationAllowed([{ sessionId: id }])).rejects.toThrow('[NOT_FOUND]');
+    expect(await readRemoteBotSessionAccess(id)).toBe('background');
+    await expect(assertRemoteBotInvocationAllowed([id])).resolves.toBeUndefined();
+    await expect(assertRemoteBotInvocationAllowed([{ sessionId: id }])).resolves.toBeUndefined();
+    expect(await projectRemoteSessionResult('local-db:sessions:get', created.session)).toEqual(created.session);
     expect(await projectRemoteSessionResult('local-db:sessions:list', [created.session])).toEqual([]);
     expect(await projectRemoteSessionResult('maker:list-active', [{ sessionId: id }])).toEqual([]);
-    expect(await projectRemoteBotPush({ sessionId: id, content: 'private reply' })).toBeNull();
-    expect(await projectRemoteBotPush(created.session, 'local-db:sessions:created')).toBeNull();
+    const reply = { sessionId: id, content: 'task reply' };
+    expect(await projectRemoteBotPush(reply)).toEqual(reply);
+    expect(await projectRemoteBotPush(created.session, 'local-db:sessions:created')).toEqual(created.session);
     await expect(assertRemoteBotInvocationAllowed(['bot-1'], 'local-db:bots:get')).rejects.toThrow('[NOT_FOUND]');
     const cachedResource = { ref: { id: 'bot-1', kind: 'bot' }, revision: id, display: { title: 'private name' } };
     await expect(projectRemoteSessionResult('maker:remote-resources:get', cachedResource)).rejects.toThrow('[NOT_FOUND]');
@@ -473,8 +849,98 @@ describe('Bot canonical Session lifecycle', () => {
     expect(source).not.toHaveProperty('capabilities');
     expect(source).not.toHaveProperty('sessions');
     expect((await listBotRemoteResourceSources()).map((row) => row.id)).toContain(created.id);
+    // Inbox (2026-11-20): the snooze lives on the conversation's Session; both the roster source
+    // and the local profile must mirror it, and it is absent while there is no conversation.
+    const unset = { snoozedUntil: null, snoozedAt: null, userSendAt: null };
+    expect(source?.inboxSnooze).toEqual(unset);
+    h.sqlite!.prepare('UPDATE sessions SET snoozed_until = 3000, snoozed_at = 1000, user_send_at = 2000 WHERE id = ?').run(canonical.session.id);
+    const snoozed = { snoozedUntil: new Date(3000).toISOString(), snoozedAt: new Date(1000).toISOString(), userSendAt: new Date(2000).toISOString() };
+    expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze).toEqual(snoozed);
+    expect((await invoke('local-db:bots:get', created.id)).inboxSnooze).toEqual(snoozed);
+    // A message another task sends with a tool does not move the Session's userSendAt; the
+    // newest message still counts as input, so the snoozed teammate comes back for it.
+    await createMessage(canonical.session.id, { clientId: 'from-a-task', role: 'user', content: 'Please get a decision', createdAt: 5000 });
+    expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze).toEqual({ ...snoozed, userSendAt: new Date(5000).toISOString() });
+    expect((await invoke('local-db:bots:get', created.id)).inboxSnooze.userSendAt).toBe(new Date(5000).toISOString());
+    // Regression #11623: a reply starts before snoozing and seals afterwards. Its
+    // createdAt stays fixed, but the completed turn must wake both local and remote inboxes.
+    await createMessage(canonical.session.id, { clientId: 'streamed-reply', role: 'assistant', content: 'Decision ready', createdAt: 6000 });
+    h.sqlite!.prepare('UPDATE sessions SET snoozed_at = 7000, snoozed_until = 12000, active_turn_started_at = 5500, last_turn_ended_at = 8000 WHERE id = ?').run(canonical.session.id);
+    expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze?.userSendAt).toBe(new Date(8000).toISOString());
+    expect((await invoke('local-db:bots:get', created.id)).inboxSnooze.userSendAt).toBe(new Date(8000).toISOString());
+    // Starting another turn without a new visible reply cannot lend its end time to old text.
+    h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = 9000, last_turn_ended_at = 10000 WHERE id = ?').run(canonical.session.id);
+    expect((await getBotRemoteResourceSource(created.id))?.inboxSnooze?.userSendAt).toBe(new Date(6000).toISOString());
+    const bare = await invoke('local-db:bots:create', { id: 'no-chat-yet', name: 'Quiet', identitySource: '', capabilities: { permissions: 'auto' } });
+    expect(await getBotRemoteResourceSource(bare.id)).not.toHaveProperty('inboxSnooze');
     h.sqlite!.prepare('UPDATE bot_profiles SET hidden_at = 1 WHERE id = ?').run(created.id);
     expect((await listBotRemoteResourceSources()).map((row) => row.id)).not.toContain(created.id);
+  });
+
+  it.each(['high', ''])('persists a shared model location and saved effort %j in the canonical session', async effort => {
+    const route = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai',
+      agentDeviceId: 'share:test-account', effort, fastMode: false };
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ? AND version = 1')
+      .run(JSON.stringify({ modelChainOverride: [route] }), 'bot-1');
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    expect(h.sqlite!.prepare('SELECT agent_device_id, model, provider_id, effort FROM sessions WHERE id = ?')
+      .get(canonical.session.id)).toEqual({ agent_device_id: route.agentDeviceId,
+        model: route.model, provider_id: route.providerId, effort });
+  });
+
+  // #14478: sidebar membership and the native project-rule directory are independent.
+  it('opens and resumes an unregistered V2 main chat in the workspace containing its rules', async () => {
+    const botId = 'bot-1';
+    h.ownerScopeKey = 'v2-main-chat-workspace:1';
+    const workspace = appSessionState.ownerScopedUserDataPath('bots', botId, 'workspace');
+    await fsPromises.mkdir(workspace, { recursive: true });
+    await fsPromises.writeFile(join(workspace, 'AGENTS.md'), 'hand-off rule marker');
+    h.sqlite!.exec('CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.projectMode', json('true')) WHERE bot_id = ?")
+      .run(botId);
+    const client = vi.spyOn(currentDb, 'tryGetDbClient').mockReturnValue(currentDb.getDbClient());
+    try {
+      const { session } = await invoke('local-db:bots:create-canonical-session', {
+        botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      expect(session).toMatchObject({
+        workingDir: normalizeWorkingDirForStorage(workspace), workspaceKind: 'dialogue', projectDir: null,
+      });
+      expect(readFileSync(join(session.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+
+      const oldDir = join(h.userDataDir, 'dialogues', session.id);
+      h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(oldDir, session.id);
+      const resumed = { ...session, workingDir: oldDir };
+      await prepareBotWorkspaceRuntime(resumed);
+      expect(resumed).toMatchObject({ workingDir: workspace, workspaceKind: 'dialogue', projectDir: undefined });
+      expect(readFileSync(join(resumed.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+      expect(h.sqlite!.prepare('SELECT working_dir, workspace_kind, project_dir FROM sessions WHERE id = ?').get(session.id))
+        .toEqual({ working_dir: workspace, workspace_kind: 'dialogue', project_dir: null });
+      expect(h.sqlite!.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+    } finally {
+      client.mockRestore();
+    }
+  });
+
+  it('creates the first canonical task on Codex when only its subscription is connected', async () => {
+    h.providers = [{
+      id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth' },
+      access: { kind: 'subscription', product: 'ChatGPT' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [{ id: 'gpt-5.6-sol', mode: 'chat', status: 'active', efforts: ['medium'], defaultEffort: 'medium' }] },
+    }] as ProviderView[];
+    setNewMakerDraftCache({ selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'medium', fastMode: false }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, h.ownerScopeKey);
+    const created = await invoke('local-db:bots:create', { id: 'codex-only', name: 'Codex Bot' });
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: created.id, expectedCanonicalSessionId: created.canonicalSessionId ?? null,
+      expectedProfileVersion: 1,
+    });
+    const row = h.sqlite!.prepare('SELECT agent_kind, model, provider_id, effort FROM sessions WHERE id = ?')
+      .get(canonical.session.id);
+    expect(row).toMatchObject({ agent_kind: 'codex', model: 'gpt-5.6-sol', provider_id: 'openai', effort: 'medium' });
   });
 
   it('uses the official Bot defaults when created without renderer capabilities', async () => {
@@ -495,27 +961,206 @@ describe('Bot canonical Session lifecycle', () => {
 
     expect(capabilities.modelChain?.[0]).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
+      model: 'auto',
       providerId: 'xd',
       effort: 'high',
     });
+    expect(capabilities).toMatchObject({ toolCapabilityVersion: 1, toolsetMode: 'inherit', mcpMode: 'inherit' });
     expect(capabilities.skills).toEqual([]);
     expect(capabilities.toolsets).toEqual([]);
     expect(capabilities.mcpServers).toEqual([]);
   });
 
-  it('persists the first greeting and canonical task in the main-owned create path', async () => {
+  it.each(['available', 'implicit', 'disconnected', 'deleted'])('checks the Desktop invitation selection at submission: %s', async state => {
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    try {
+      const route: BotModelRoute = { harness: 'pi', providerId: state === 'implicit' ? null : 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
+      if (state === 'disconnected') h.providers[0]!.connected = false;
+      if (state === 'deleted') h.providers = [];
+      const before = h.sqlite!.prepare('SELECT id FROM bot_profiles').all();
+      const creating = invoke('local-db:bots:create', { id: 'desktop-selected', name: 'Selected', prepareInvitation: true,
+        capabilities: { modelChainOverride: [route] } });
+      if ((state === 'available' || state === 'implicit')) await expect(creating).resolves.toMatchObject({ id: 'desktop-selected' });
+      else {
+        await expect(creating).rejects.toThrow('Model route unavailable');
+        expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
+      }
+    } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  it.each(['available', 'implicit', 'disconnected', 'deleted'])('validates the primary route before Desktop settings persist: %s', async state => {
+    await invoke('local-db:bots:create', { id: 'desktop-settings', name: 'Settings' });
+    const before = h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all();
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    try {
+      const route: BotModelRoute = { harness: 'pi', providerId: state === 'implicit' ? null : 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
+      if (state === 'disconnected') h.providers[0]!.connected = false;
+      if (state === 'deleted') h.providers = [];
+      // A stale backup from an older peer must not prevent saving a usable primary; 2026-11-26 single-model decision: only the first route is kept.
+      const modelChainOverride = [route, { ...route, model: 'stale-backup' }];
+      const saving = invoke('local-db:bots:update', { id: 'desktop-settings', capabilities: { modelChainOverride } });
+      if (state === 'available' || state === 'implicit') {
+        await expect(saving).resolves.toMatchObject({ capabilities: { modelChainOverride: [route] } });
+      } else {
+        await expect(saving).rejects.toThrow('Model route unavailable');
+        expect(h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'desktop-settings'").all()).toEqual(before);
+        // Unrelated profile edits remain possible with an unavailable stored route.
+        await expect(invoke('local-db:bots:update', { id: 'desktop-settings', name: 'Renamed' }))
+          .resolves.toMatchObject({ name: 'Renamed' });
+      }
+    } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  // 依据：用户把伙伴恢复为跟随全局默认（默认是可用模型组）时，主进程用存下的兜底模型做 validateTaskModel 导致保存失败。
+  // 覆盖缺口：botCanonicalSession 既有校验用例只测纯具体模型，未覆盖全局默认是带 modelGroup 的路由且兜底源已断开。
+  // 最小失败输入（db/unit）：全局默认带 modelGroup 且兜底供应商已断开，伙伴从独立模型切回 modelChainOverride: null。
+  it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
+    await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    const staleDefault: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    const livePick: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    try {
+      await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
+      h.providers[0]!.connected = false;
+      real.configureTaskModelGroupPreview(async (groupId) => (groupId === 'buddy-default-group' ? livePick : null));
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: null, modelOverride: null, modelChain: [staleDefault] },
+      })).resolves.toMatchObject({ capabilities: { modelChainOverride: null } });
+
+      real.configureTaskModelGroupPreview(async () => null);
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: [staleDefault] },
+      })).rejects.toThrow('Model route unavailable');
+    } finally {
+      real.configureTaskModelGroupPreview(null);
+      vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      await invoke('local-db:bots:model-chain-settings-reset', undefined);
+    }
+  });
+
+  it('validates a legacy location-only selection before persisting settings', async () => {
+    const route = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai', effort: 'high', fastMode: false };
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ? AND version = 1')
+      .run(JSON.stringify(route), 'bot-1');
+    const before = h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'bot-1'").all();
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockClear().mockResolvedValue(false);
+    try {
+      await expect(invoke('local-db:bots:update', {
+        id: 'bot-1', capabilities: { agentDeviceId: 'share:unavailable-location' },
+      })).rejects.toThrow('Model route unavailable');
+      expect(control.validateTaskModel).toHaveBeenCalledWith({ ...route, agentDeviceId: 'share:unavailable-location' });
+      expect(h.sqlite!.prepare("SELECT * FROM bot_profile_versions WHERE bot_id = 'bot-1'").all()).toEqual(before);
+    } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  it.each(['rename', 'skills'])('allows legacy chain-only profile maintenance with an unavailable provider: %s', async edit => {
+    const id = 'legacy-chain-only';
+    await invoke('local-db:bots:create', { id, name: 'Legacy' });
+    const route: BotModelRoute = { harness: 'pi', providerId: 'deleted-provider', model: 'legacy-model', effort: 'high', fastMode: false };
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+      .run(JSON.stringify({ modelChain: [route] }), id);
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockClear().mockResolvedValue(false);
+    try {
+      const patch = edit === 'rename' ? { name: 'Renamed legacy' } : { skills: ['legacy-skill'] };
+      const saved = await invoke('local-db:bots:update', { id, ...patch });
+      expect(saved.capabilities.modelChain).toEqual([route]);
+      if (edit === 'rename') expect(saved.name).toBe('Renamed legacy');
+      else expect(saved.skills).toEqual(['legacy-skill']);
+      expect(control.validateTaskModel).not.toHaveBeenCalled();
+      // Actual model changes must still pass live validation.
+      await expect(invoke('local-db:bots:update', { id, capabilities: {
+        modelChainOverride: [{ ...route, model: 'another-unavailable-model' }],
+      } })).rejects.toThrow('Model route unavailable');
+      expect(control.validateTaskModel).toHaveBeenCalled();
+    } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  it('preserves explicit creation selections under the new capability contract', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'selected-bot', name: 'Selected Bot',
+      capabilities: { toolsetMode: 'allowlist', toolsets: [], permissions: 'ask' },
+    });
+    expect(created.capabilities).toMatchObject({ toolsetMode: 'allowlist', toolsets: [], mcpMode: 'inherit', permissions: 'ask' });
+    const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('selected-bot') as { capabilities_json: string };
+    expect(JSON.parse(row.capabilities_json)).toMatchObject({ toolCapabilityVersion: 1, toolsetMode: 'allowlist' });
+  });
+
+  it('persists only bounded welcome hints, not caller-supplied progress or profile identity', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'bot-context', name: 'Context Bot', prepareInvitation: true,
+      welcomeContext: { projects: ['Puzzle Studio'], tasks: ['Build a game editor'], automations: [], extra: 'discard' },
+      capabilities: { invitation: { stage: 'ready', welcomeContext: { projects: ['injected'] } } },
+    });
+    const row = h.sqlite!.prepare('SELECT identity_source, capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('bot-context') as { identity_source: string; capabilities_json: string };
+    const config = JSON.parse(row.capabilities_json);
+    expect(config.invitation).toMatchObject({ stage: 'skills', welcomeContext: { projects: ['Puzzle Studio'], tasks: ['Build a game editor'], automations: [] } });
+    expect(config.invitation.welcomeContext.extra).toBeUndefined();
+    expect(row.identity_source).not.toContain('Puzzle Studio');
+    expect(created.invitation.welcomeContext).toBeUndefined();
+  });
+
+  it.each(['zh-CN', 'zh-TW', 'en', 'ja', 'ko'])(
+    'persists explicit %s for default provisioning before Main locale synchronization',
+    async (locale) => {
+      setMainLocale('en');
+      vi.mocked(provisionDefaultBot).mockImplementationOnce(async input => { await input.create(); });
+      await invoke('local-db:bots:list', { locale });
+      const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('cindy-default') as { capabilities_json: string };
+      expect(JSON.parse(row.capabilities_json).invitation.locale).toBe(locale);
+    },
+  );
+
+  it.each(['zh-CN', 'zh-TW', 'en', 'ja', 'ko'])(
+    'persists explicit %s for manual creation before Main locale synchronization',
+    async (locale) => {
+      setMainLocale('en');
+      await invoke('local-db:bots:create', { id: 'locale-bot', name: 'Locale test', prepareInvitation: true, locale });
+      const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('locale-bot') as { capabilities_json: string };
+      expect(JSON.parse(row.capabilities_json).invitation.locale).toBe(locale);
+    },
+  );
+
+  it.each([undefined, 'unsupported', 'system', { locale: 'ja' }])(
+    'keeps legacy or invalid locale requests on the Main fallback: %j',
+    async (locale) => {
+      setMainLocale('en');
+      await invoke('local-db:bots:create', { id: 'locale-bot', name: 'Locale test', prepareInvitation: true, locale });
+      const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('locale-bot') as { capabilities_json: string };
+      expect(JSON.parse(row.capabilities_json).invitation.locale).toBe('en');
+    },
+  );
+
+  it('passes the cached background into first-time default Cindy provisioning', async () => {
+    vi.mocked(provisionDefaultBot).mockImplementationOnce(async input => { await input.create(); });
+    const welcomeContext = { projects: ['Puzzle Studio'], tasks: [], automations: ['Daily issue triage'] };
+    await invoke('local-db:bots:list', { welcomeContext });
+    const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1').get('cindy-default') as { capabilities_json: string };
+    expect(JSON.parse(row.capabilities_json).invitation.welcomeContext).toEqual(welcomeContext);
+  });
+
+  it('accepts a legacy welcome request without forging an assistant message', async () => {
     const created = await invoke('local-db:bots:create', {
       id: 'bot-welcome',
       name: 'Welcome Bot',
       welcomeMessage: '你好，我已经准备好了。',
     });
-    const sessionId = created.canonicalSessionId as string;
-    expect(sessionId).toBeTruthy();
-    expect(
-      h.sqlite!.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?')
-        .get(sessionId, 'bot-welcome:bot-welcome'),
-    ).toEqual({ role: 'assistant', content: '你好，我已经准备好了。' });
+    expect(created.invitation).toBeDefined();
+    expect(h.sqlite!.prepare('SELECT content FROM messages WHERE client_id = ?')
+      .get('bot-welcome:bot-welcome')).toBeUndefined();
   });
 
   it('does not project a created profile across an owner switch during the database write', async () => {
@@ -533,11 +1178,6 @@ describe('Bot canonical Session lifecycle', () => {
         templateId: 'cindy',
       }),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    expect(h.seedTemplateSkills).not.toHaveBeenCalledWith(
-      expect.anything(),
-      'bot-owner-switch',
-      expect.anything(),
-    );
   });
 
   it.each(['profile', 'skills', 'avatar', 'welcome', 'failed'])('keeps initial invitation %s preparation from racing with profile edits', async (stage) => {
@@ -549,6 +1189,569 @@ describe('Bot canonical Session lifecycle', () => {
       .toEqual({ name: 'Release Bot', current_version: 1 });
   });
 
+  it('captures live sampling ownership on mirror rows and retires it when the native runtime closes', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    noteSessionAgentKind(sessionId, 'codex');
+    const runtimeId = getAssistantSamplingRuntimeId(sessionId)!;
+    await createMessage(sessionId, { clientId: 'unconfirmed', role: 'assistant', content: 'uncertain',
+      agentMeta: { samplingAttemptPending: { runtimeId } } });
+    const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+      ensureCanonicalSession: async () => sessionId, rebuildContext: async () => 'rebuilt', listDevices: async () => [],
+    });
+    expect(await host.latestRows(sessionId, 200)).toContainEqual(expect.objectContaining({ clientId: 'unconfirmed', samplingRuntimeId: runtimeId }));
+    clearSessionPersistState(sessionId);
+    expect(await host.rowsAfter(sessionId, { createdAt: 0, id: '' }, 200)).toContainEqual(expect.objectContaining({
+      clientId: 'unconfirmed', samplingRuntimeId: null, agentMeta: JSON.stringify({ samplingAttemptPending: { runtimeId } }),
+    }));
+  });
+
+  // A durable accepted outcome must fence mirror cursors while its DB replay still fails.
+  it.each([false, true])('blocks mirror progress until durable settlement replay succeeds (existing cursor=%s)', async existingCursor => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    await createMessage(sessionId, { clientId: 'accepted-retry', role: 'assistant', content: 'Accepted answer', createdAt: 1000,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'retired' } } });
+    await createMessage(sessionId, { clientId: 'later-input', role: 'user', content: 'Later input', createdAt: 20 * 60_000 });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    assistantSamplingSettlements.put({ sessionId, persistId: 'accepted-retry', patch: { samplingAttemptPending: false } });
+    clearSessionPersistState(sessionId);
+    const messageApi = await import('../messages.js');
+    const patch = vi.spyOn(messageApi, 'patchMessageAgentMetaWithResult').mockRejectedValue(new Error('transient SQLite failure'));
+    const { createCompanionMirror } = await import('../../../companion-cloud/mirror.js');
+    const { memoryState, fakeApi } = await import('../../../companion-cloud/__tests__/fakes.js');
+    const { state } = memoryState();
+    state.update('bot-1', 'actor', entry => {
+      entry.roomId = 'room';
+      if (existingCursor) entry.mirror = { sessionId, createdAt: 0, id: '' };
+    });
+    const { api, calls } = fakeApi(() => ({ messages: [] }));
+    const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+      ensureCanonicalSession: async () => sessionId, rebuildContext: async () => 'rebuilt', listDevices: async () => [],
+    });
+    const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => sessionId,
+      rowsAfter: host.rowsAfter, latestRows: host.latestRows });
+    const before = structuredClone(state.bot('bot-1'));
+    try {
+      await expect(mirror.syncBot('bot-1', 'actor', 'Bot', { drain: true })).rejects.toThrow('COMPANION_STILL_CHANGING');
+      expect(state.bot('bot-1')).toEqual(before);
+      expect(calls).toEqual([]);
+      expect(assistantSamplingSettlements.list(sessionId)).toHaveLength(1);
+    } finally { patch.mockRestore(); }
+    await mirror.syncBot('bot-1', 'actor', 'Bot', { drain: true });
+    await mirror.syncBot('bot-1', 'actor', 'Bot', { drain: true });
+    const imported = calls.filter(call => call.route.endsWith('/import')).flatMap(call =>
+      (call.data as { messages: Array<{ content: Array<{ text?: string }> }> }).messages);
+    expect(imported.filter(message => message.content.some(part => part.text === 'Accepted answer'))).toHaveLength(1);
+    expect(assistantSamplingSettlements.list(sessionId)).toEqual([]);
+    expect(state.bot('bot-1')?.mirror?.createdAt).toBe(20 * 60_000);
+  });
+
+  // #7095: the default companion seeded on a fresh computer is demoted mid-meeting; the take-over then
+  // writes the cloud profile onto that copy.
+  describe('cloud take-over of a copy whose first meeting never finished', () => {
+    const stored = () => JSON.parse(h.sqlite!.prepare(
+      'SELECT v.capabilities_json AS json FROM bot_profile_versions v JOIN bot_profiles p ON p.id = v.bot_id AND p.current_version = v.version WHERE p.id = ?',
+    ).pluck().get('bot-1') as string) as Record<string, unknown>;
+    const unfinished = (stage: string) => h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+      .run(JSON.stringify({ invitation: { id: 'invite-1', stage } }), 'bot-1');
+
+    it.each(['profile', 'skills', 'avatar', 'welcome', 'failed'])('replaces the profile and ends the %s meeting', async (stage) => {
+      unfinished(stage);
+      const updated = await updateStoredBotProfile({ id: 'bot-1', name: 'Cindy', enabled: true }, undefined, undefined,
+        { replacesUnfinishedMeeting: true });
+      expect(updated.name).toBe('Cindy');
+      expect(stored().invitation).toBeUndefined();
+      // The take-over goes on to the main task, which a pending meeting would refuse.
+      await expect(invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: updated.currentVersion,
+      })).resolves.toMatchObject({ created: true });
+    });
+
+    // The take-over retries about once a minute, and each try builds the main task from the live
+    // default: a follow-default companion on a computer with only a custom provider stops at the
+    // model guidance until the owner picks the companions' default model, then goes through unrestarted.
+    it('retries into the main task once the owner sets the companions\' default model', async () => {
+      await invoke('local-db:bots:create', { id: 'bot-follow', name: 'Cindy', capabilities: {} });
+      h.providers = [{
+        id: 'custom-gateway', connected: true, source: 'user', agents: ['pi'], auth: { method: 'api-key' },
+        models: { pi: [{ id: 'custom-model', efforts: [], defaultEffort: null, defaultEnabled: true }] },
+      }] as unknown as ProviderView[];
+      const createMain = () => invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-follow', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+      try {
+        await expect(createMain()).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+        await expect(createMain()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', reason: 'BOT_MODEL_REQUIRED' });
+        // Host-only explicit take-over path creates the canonical session with missingModel so cloud history
+        // can be imported and demotion lifted even before the owner picks a default model; IPC stays strict.
+        const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
+        const ensured = await ensureBotCanonicalSession('bot-follow', { allowMissingModel: true });
+        expect(ensured).toMatchObject({ ok: true, missingModel: true });
+        // #12777 integration: retry after history import failed after creating the task.
+        // Reusing the same task must still guide the owner until their model becomes usable.
+        const retry = () => ensureBotCanonicalSession('bot-follow', { allowMissingModel: true });
+        await expect(retry()).resolves.toEqual(ensured);
+        // Creating a second bot confirms the IPC path still rejects until the owner picks a default model.
+        await invoke('local-db:bots:create', { id: 'bot-follow-ipc', name: 'Cindy 2', capabilities: {} });
+        const createIpcMain = () => invoke('local-db:bots:create-canonical-session', {
+          botId: 'bot-follow-ipc', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+        await expect(createIpcMain()).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+        await invoke('local-db:bots:model-chain-settings-set', { modelChain: [
+          { harness: 'pi', providerId: 'custom-gateway', model: 'custom-model', effort: '', fastMode: false }] });
+        await expect(createIpcMain()).resolves.toMatchObject({ created: true, session: { model: 'custom-model' } });
+        await expect(retry()).resolves.toEqual({ ok: true, sessionId: ensured.ok ? ensured.sessionId : undefined });
+      } finally { await modelSettings.resetBotModelChainSettings(); }
+    });
+
+    it('keeps a finished meeting record', async () => {
+      unfinished('ready');
+      await updateStoredBotProfile({ id: 'bot-1', name: 'Cindy' }, undefined, undefined, { replacesUnfinishedMeeting: true });
+      expect(stored().invitation).toMatchObject({ id: 'invite-1', stage: 'ready' });
+    });
+
+    // #6897 + #7116 + #7213: database-only tests bypass the host's trusted restore flags.
+    // This unit fixture combines a name collision, pending meeting and rejected avatar;
+    // losing any flag blocks the main task or loses the persisted fallback provenance.
+    it('takes over an unfinished meeting next to a same-named companion while retaining avatar provenance', async () => {
+      const local = await invoke('local-db:bots:create', {
+        id: 'same-name-local', name: 'Cloud companion', avatar: '🐈',
+      });
+      unfinished('avatar');
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+      });
+      await host.materializer!.updateProfile({ id: 'bot-1', name: 'Cloud companion',
+        avatar: 'http://old-device.example/avatar.png' }, { assertCurrent() {} });
+      const profile = await invoke('local-db:bots:get', 'bot-1');
+      expect(profile).toMatchObject({ name: 'Cloud companion', avatar: '🤖' });
+      expect(stored().invitation).toBeUndefined();
+      expect(stored().cloudAvatarFallback).toBe(true);
+      await expect(invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: profile.currentVersion,
+      })).resolves.toMatchObject({ created: true });
+      expect(await invoke('local-db:bots:get', 'same-name-local')).toEqual(local);
+    });
+
+    it('does not let a renderer or model body switch the protection off', async () => {
+      unfinished('skills');
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', name: 'Cindy', replacesUnfinishedMeeting: true }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(updateStoredBotProfile({ id: 'bot-1', name: 'Cindy' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(stored().invitation).toMatchObject({ stage: 'skills' });
+    });
+  });
+
+  // cloud-companions.md §3.1 (2026-10-26): a companion taken over from another computer may share its
+  // name with a different companion already here; the two stay independent.
+  describe('cloud take-over next to a same-named local companion', () => {
+    const names = () => h.sqlite!.prepare("SELECT id FROM bot_profiles WHERE display_name = 'Release Bot' ORDER BY id").pluck().all();
+
+    // #12587 (DB tier): a broken migration link makes ENOENT look like an empty
+    // project. Exercise the real host snapshot and uploader, with no network.
+    it('preserves uploaded memories while a migrated workspace is unavailable', async () => {
+      const botId = 'bot-1';
+      h.ownerScopeKey = 'workspace-migration-cloud-fixture:1';
+      const owner = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'));
+      const source = join(owner, 'bots', botId, 'workspace');
+      const target = join(h.userDataDir, 'migrated-cloud-workspace');
+      const filename = 'notes.md';
+      const key = `${COMPANION_MEMORY_PREFIX}${filename}`;
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+        .run(JSON.stringify({ projectMode: true }), botId);
+      await fsPromises.mkdir(join(source, '.cindy', 'memory'), { recursive: true });
+      await fsPromises.writeFile(join(source, '.cindy', 'memory', filename), 'keep this in the cloud');
+      await requestWorkspaceMove(owner, botId, target, () => {});
+      const { backup } = await workspaceMoveStatus(owner, botId);
+      const receipts = join(owner, 'workspace-migrations');
+      const journal = join(receipts, (await fsPromises.readdir(receipts)).find(name => name.endsWith('.json'))!);
+      const registered = JSON.parse(await fsPromises.readFile(journal, 'utf8'));
+      await fsPromises.rename(source, backup!);
+      await fsPromises.cp(backup!, target, { recursive: true });
+      await fsPromises.symlink(target, source, process.platform === 'win32' ? 'junction' : 'dir');
+      await fsPromises.writeFile(journal, JSON.stringify({ ...registered, phase: 'completed', targetIdentity: await directoryIdentity(target) }));
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }), ensureCanonicalSession: async () => 'unused',
+        rebuildContext: async () => 'rebuilt', listDevices: async () => [],
+      });
+      const { state } = memoryState();
+      const { api, calls } = fakeApi((_route, method) => method === 'POST' ? { revision: 1 } : []);
+      const uploader = createCompanionUploader({ api, state, readValues: id => host.readValues(id) });
+      try {
+        await uploader.syncBot(botId, 'cloud-actor');
+        expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', data: expect.objectContaining({ key, value: { filename, content: 'keep this in the cloud' } }) }));
+        const uploaded = state.bot(botId)?.prefs[key];
+        calls.length = 0;
+        await fsPromises.rename(target, `${target}-offline`);
+        await expect(uploader.syncBot(botId, 'cloud-actor')).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+        await expect(host.readValues(botId, 'skills')).rejects.toThrow('MOVED_WORKSPACE_UNAVAILABLE');
+        expect(calls).toEqual([]);
+        expect(state.bot(botId)?.prefs[key]).toEqual(uploaded);
+        await fsPromises.rename(`${target}-offline`, target);
+        await expect(uploader.syncBot(botId, 'cloud-actor')).resolves.toBe(0);
+      } finally {
+        companionHomes.reset();
+      }
+    });
+
+    // #10205 review, DB tier: the real host must use a source-only versioned update on
+    // the current home. Runtime fakes cannot prove local-file conflict detection or preservation.
+    it.each([
+      { field: 'identitySource', status: 'active' }, { field: 'userContextSource', status: 'active' },
+      { field: 'identitySource', status: 'paused' }, { field: 'userContextSource', status: 'paused' },
+    ] as const)('edits only the rejected local $field ($status) and refuses a stale source', async ({ field, status }) => {
+      const id = `repair-local-${field.toLowerCase()}`;
+      await invoke('local-db:bots:create', { id, name: 'Local name', description: 'Local description',
+        identitySource: 'Keep identity', userContextSource: 'Keep user context' });
+      if (status === 'paused') await invoke('local-db:bots:update', { id, enabled: false });
+      expect(await invoke('local-db:bots:get', id)).toMatchObject({ status });
+      const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', id);
+      const file = join(home, field === 'identitySource' ? 'SOUL.md' : 'memories/USER.md');
+      const untouched = join(home, field === 'identitySource' ? 'memories/USER.md' : 'SOUL.md');
+      const kept = readFileSync(untouched, 'utf8');
+      const original = 'x'.repeat(12001);
+      writeFileSync(file, original);
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused', rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      const fields = [{ field, source: original, maxLength: 12000 }];
+      await host.repairProfileSources!(id, fields, { [field]: 'Owner correction' }, { assertCurrent() {} });
+      expect(readFileSync(file, 'utf8').trim()).toBe('Owner correction');
+      expect(readFileSync(untouched, 'utf8')).toBe(kept);
+      expect(await invoke('local-db:bots:get', id)).toMatchObject({ status, name: 'Local name', description: 'Local description' });
+      writeFileSync(file, 'New edit while the draft was open');
+      await expect(host.repairProfileSources!(id, fields, { [field]: 'Stale correction' }, { assertCurrent() {} }))
+        .rejects.toMatchObject({ reason: 'changed' });
+      expect(readFileSync(file, 'utf8')).toBe('New edit while the draft was open');
+    });
+
+    // #10205 review, DB tier: the normal profile writer logs folder failures. The recovery
+    // action must not acknowledge them, and the same draft must retry a partially saved pair.
+    it.each(['identitySource', 'userContextSource'] as const)('keeps the repair draft after a failed %s file write and retries it', async field => {
+      const id = `repair-write-${field.toLowerCase()}`;
+      await invoke('local-db:bots:create', { id, name: 'Local name', identitySource: 'Old identity', userContextSource: 'Old user' });
+      await invoke('local-db:bots:update', { id, enabled: false });
+      const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', id);
+      const files = { identitySource: join(home, 'SOUL.md'), userContextSource: join(home, 'memories', 'USER.md') };
+      const source = 'x'.repeat(12001);
+      for (const file of Object.values(files)) writeFileSync(file, source);
+      const actor = { id: 'repair-write-actor', kind: 'bot', externalId: id, name: 'Cloud name', homeDeviceId: 'self' };
+      const { api } = fakeApi(route => route === '/preferences' ? [{ key: 'companion.profile.v1', revision: 1,
+        value: { name: 'Cloud name', description: '', soul: source, user: source, systemPrompt: '' } }] : {});
+      const { state } = memoryState();
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused', rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human',
+        selfDeviceId: 'self', current: () => true, bots: () => [], actors: () => [actor], initialKick: false });
+      const rename = fsPromises.rename.bind(fsPromises);
+      let blocked = true;
+      const failure = vi.spyOn(fsPromises, 'rename').mockImplementation(async (from, to) => {
+        if (blocked && String(to).replaceAll('\\', '/').endsWith(`/bots/${id}/${field === 'identitySource' ? 'SOUL.md' : 'memories/USER.md'}`))
+          throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        return rename(from, to);
+      });
+      try {
+        runtime.reconcile([{ id, status: 'paused' }]);
+        const opened = await runtime.repairProfile(id, { action: 'read' });
+        if (!opened.ok || !opened.draft) throw new Error('Missing repair draft');
+        const request = { action: 'save' as const, token: opened.draft.token,
+          values: { identitySource: 'Corrected identity', userContextSource: 'Corrected user' } };
+        expect(runtime.installConfirmed(id)).toBe(true);
+        expect(await runtime.repairProfile(id, request)).toEqual({ ok: false, code: 'FAILED' });
+        expect(readFileSync(files[field], 'utf8')).toBe(source);
+        blocked = false;
+        expect(await runtime.repairProfile(id, request)).toEqual({ ok: true });
+        for (const key of ['identitySource', 'userContextSource'] as const) expect(readFileSync(files[key], 'utf8')).toBe(request.values[key]);
+        expect((await host.readValues(id)).find(row => row.key === 'companion.profile.v1')?.value)
+          .toMatchObject({ soul: 'Corrected identity', user: 'Corrected user' });
+        expect(await invoke('local-db:bots:get', id)).toMatchObject({ name: 'Local name', status: 'paused' });
+      } finally { failure.mockRestore(); runtime.dispose(); }
+    });
+
+    // #10112: fakeLocal never ran readText's 12000-character boundary. DB tier:
+    // real host creation/update and runtime recovery must agree, without losing text.
+    it.each(['identitySource', 'userContextSource'] as const)('preserves the real source boundary through take-over: %s', async field => {
+      const actor = { id: 'profile-actor', kind: 'bot', externalId: 'profile-limit', name: 'Profile limit', avatar: null, homeDeviceId: 'old-home' };
+      let source = 'x'.repeat(12001);
+      const { state } = memoryState();
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused', rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const failure = { field, maxLength: 12000 };
+      const draft = () => ({ id: actor.externalId, name: actor.name, description: '', identitySource: '', userContextSource: '', avatar: null, [field]: source });
+      await expect(host.materializer!.createProfile(draft(), { assertCurrent() {} }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS', failure });
+      const { api, calls } = fakeApi((route, method) => {
+        if (route === '/actors') return [actor];
+        if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', revision: 1, value: {
+          name: actor.name, description: '', soul: field === 'identitySource' ? source : '',
+          systemPrompt: '', user: field === 'userContextSource' ? source : '',
+        } }] : { revision: 1 };
+        if (route === '/conversations') return { id: '10000000-0000-4000-8000-000000000001' };
+        if (route.includes('/messages?')) return [];
+        return {};
+      });
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human', selfDeviceId: 'self',
+        current: () => true, bots: () => [], actors: () => [actor], initialKick: false });
+      try {
+        expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: false, code: 'FAILED', profileFailure: failure });
+        expect(calls.every(call => call.method === 'GET')).toBe(true);
+        expect(actor.homeDeviceId).toBe('old-home');
+        expect(h.sqlite!.prepare('SELECT id FROM bot_profiles WHERE id = ?').get(actor.externalId)).toBeUndefined();
+        source = `  ${'x'.repeat(12000)}  `;
+        expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: true });
+        const original = await invoke('local-db:bots:get', actor.externalId);
+        source = 'x'.repeat(12001);
+        await expect(host.materializer!.updateProfile(draft(), { assertCurrent() {} }))
+          .rejects.toMatchObject({ code: 'INVALID_PARAMS', failure });
+        expect(await invoke('local-db:bots:get', actor.externalId)).toEqual(original);
+        expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: false, code: 'FAILED', profileFailure: failure });
+        // This case exercises re-materialization of a handed-over copy, not in-place home editing.
+        state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+        const repair = await runtime.repairProfile(actor.externalId, { action: 'read' });
+        if (!repair.ok || !repair.draft) throw new Error('Missing recovery editor');
+        expect(repair.draft.fields[0]?.source).toBe(source);
+        expect(await runtime.repairProfile(actor.externalId, { action: 'save', token: repair.draft.token,
+          values: { [field]: 'y'.repeat(12000) } })).toEqual({ ok: true });
+        const backups = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'companion-cloud-backups');
+        const saved = await fsPromises.readdir(backups);
+        const originals = await Promise.all(saved.filter(name => name.startsWith('profile-repair-'))
+          .map(async name => JSON.parse(await fsPromises.readFile(join(backups, name, 'profile.json'), 'utf8'))));
+        expect(originals).toContainEqual(expect.objectContaining({ botId: actor.externalId,
+          profile: expect.objectContaining({ [field === 'identitySource' ? 'soul' : 'user']: source }) }));
+        expect(state.isDemoted(actor.externalId)).toBe(false);
+        expect(runtime.profileFailure(actor.externalId)).toBeUndefined();
+      } finally { runtime.dispose(); companionHomes.reset(); }
+    });
+
+    // #14697, DB tier: automatic take-over used to lose the missing-default reason inside
+    // the capabilities save. Exercise that save and the canonical history destination together.
+    it('recovers the original companion after its destination default becomes usable', async () => {
+      const botId = 'bot-1';
+      const route = { harness: 'pi', providerId: 'xd', model: 'previous-choice', effort: 'high', fastMode: false };
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+        .run(JSON.stringify({ modelChainOverride: [route] }), botId);
+      const actor = { id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mia', avatar: null, homeDeviceId: 'self' };
+      const room = '10000000-0000-4000-8000-000000000001';
+      const { state } = memoryState();
+      state.update(botId, actor.id, entry => { entry.demoted = true; });
+      const { ensureBotCanonicalSession } = await import('../../../maker-ipc/botCanonicalSessionEnsure');
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async (id, options) => {
+          const result = await ensureBotCanonicalSession(id, options);
+          if (!result.ok) throw new Error(result.errorCode);
+          return result.sessionId;
+        }, rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const { api } = fakeApi((path, method) => {
+        if (path === '/actors') return [actor];
+        if (path === '/preferences' && method === 'GET') return [
+          { key: 'companion.profile.v1', revision: 1, value: { name: 'Mia', description: '', soul: '', user: '', systemPrompt: '' } },
+          { key: 'companion.capabilities.v1', revision: 1, value: { memory: true } },
+        ];
+        if (path === '/conversations') return { id: room };
+        if (path.includes('/messages?')) return [{ id: 'before-move', seq: '1', authorId: 'human', origin: 'chat',
+          createdAt: '2026-10-01T12:00:00Z', content: [{ type: 'text', text: 'Before the move' }] }];
+        return {};
+      });
+      const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+      vi.mocked(control.validateTaskModel).mockResolvedValue(false);
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human',
+        selfDeviceId: 'self', current: () => true, bots: () => [], actors: () => [actor], initialKick: false });
+      try {
+        runtime.reconcile([]);
+        await vi.waitFor(() => expect(runtime.needsModelSetup(botId)).toBe(true));
+        expect(state.isDemoted(botId)).toBe(true);
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+        expect(await runtime.takeOver(botId)).toEqual({ ok: true });
+        const profile = await invoke('local-db:bots:get', botId);
+        expect(profile.capabilities.modelChainOverride).toBeNull();
+        const history = await host.latestRows(profile.canonicalSessionId, 10);
+        expect(history).toHaveLength(1);
+        expect(history[0]?.clientId).toBe('cloud-history:before-move');
+        expect(JSON.parse(history[0]!.content)).toMatchObject({ text: 'Before the move' });
+        expect(state.isDemoted(botId)).toBe(false);
+      } finally {
+        runtime.dispose();
+        companionHomes.reset();
+        vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      }
+    });
+
+    // #9960: the runtime preflight and the real host/SQLite creation must agree. The old
+    // materializer projection had no worker singleton, so relaxing only preflight was insufficient.
+    // DB tier; synthetic cloud, isolated SQLite; no Electron app or real account involved.
+    it.each(['missing', 'remote', 'local', 'unregistered'] as const)('handles a local Cindy copy during take-over: %s', async location => {
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+        .run(JSON.stringify({ templateId: 'cindy' }), 'bot-1');
+      const original = await invoke('local-db:bots:get', 'bot-1');
+      const actor = { id: 'incoming-actor', kind: 'bot', externalId: 'incoming_cindy', name: 'Cloud Cindy', avatar: null, homeDeviceId: 'old-home' };
+      const actors = [actor, ...(['missing', 'unregistered'].includes(location) ? [] : [{ id: 'old-actor', kind: 'bot', externalId: 'bot-1', name: 'Old Cindy', avatar: null,
+        homeDeviceId: location === 'local' ? 'self' : 'elsewhere' }])];
+      const { state } = memoryState();
+      if (location !== 'unregistered') state.update('bot-1', 'old-actor', entry => { entry.demoted = true; });
+      const host = createCompanionCloudHost({ deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused', rebuildContext: async () => 'rebuilt', listDevices: async () => [] });
+      host.openState = () => state;
+      const publish = () => host.homes.update(companionSnapshot({ enabled: true, selfDeviceId: 'self', humanActorId: 'human', actors,
+        demotedBotIds: state.demotedBotIds() }));
+      const { api, calls } = fakeApi((route, method) => {
+        if (route === '/actors') return actors;
+        if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', revision: 1, value: {
+          name: 'Cloud Cindy', description: '', soul: 'Cloud identity', systemPrompt: '', user: '', templateId: 'cindy',
+        } }] : { revision: 1 };
+        if (route === '/conversations') return { id: '10000000-0000-4000-8000-000000000001' };
+        if (route.includes('/messages?')) return [];
+        return {};
+      });
+      publish();
+      const runtime = startCompanionCloud({ api, host, endpoint: 'https://synthetic.invalid', humanActorId: 'human', selfDeviceId: 'self',
+        current: () => true, bots: () => [], actors: () => actors, publish, initialKick: false });
+      try {
+        const result = await runtime.takeOver(actor.externalId);
+        if (location === 'local' || location === 'unregistered') {
+          expect(result).toEqual({ ok: false, code: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'bot-1', conflictingDeviceId: 'self' });
+          // The original active+absent/empty-state orphan remains protected, but the exact
+          // profile is readable through the settings route even when absent from cloud merge.
+          expect(await invoke('local-db:bots:list', {})).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'bot-1' })]));
+          expect(calls.every(call => call.method === 'GET')).toBe(true);
+          expect(actor.homeDeviceId).toBe('old-home');
+        } else {
+          expect(result).toEqual({ ok: true });
+          expect(await invoke('local-db:bots:get', actor.externalId)).toMatchObject({ id: actor.externalId, name: 'Cloud Cindy', status: 'active' });
+          expect(actor.homeDeviceId).toBe('self');
+          // Recovery also takes the existing-copy path, without duplicating or changing the orphan.
+          expect(await runtime.takeOver(actor.externalId)).toEqual({ ok: true });
+          expect(state.isDemoted(actor.externalId)).toBe(false);
+          // Ordinary creation must return the effective local Cindy, not the hidden old one.
+          expect(await invoke('local-db:bots:create', { id: 'another_cindy', name: 'Another Cindy', templateId: 'cindy' }))
+            .toMatchObject({ id: actor.externalId });
+        }
+        expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(original);
+        expect(state.isDemoted('bot-1')).toBe(location !== 'unregistered');
+      } finally { runtime.dispose(); companionHomes.reset(); }
+    });
+
+    // Regression (cloud-companions.md §6): the actual host + SQLite singleton must distinguish
+    // the exact externalId from a different Cindy, including legacy identity fingerprints.
+    // The pure materializer tests have no DB uniqueness constraint. DB tier; no user data/network.
+    it.each(['same-id', 'different-id', 'legacy-identity'] as const)('restores Cindy by identity: %s', async scenario => {
+      h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ?, identity_source = ? WHERE bot_id = ?')
+        .run(JSON.stringify(scenario === 'legacy-identity' ? {} : { templateId: 'cindy' }),
+          scenario === 'legacy-identity' ? BOT_TEMPLATE_PRESET_IDENTITIES.cindy : 'Custom Cindy identity', 'bot-1');
+      const original = await invoke('local-db:bots:get', 'bot-1');
+      const id = scenario === 'same-id' ? 'bot-1' : 'incoming_cindy';
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }), ensureCanonicalSession: async () => 'unused',
+        rebuildContext: async () => 'rebuilt', listDevices: async () => [],
+      });
+      const { state } = memoryState();
+      const { api } = fakeApi(route => route === '/preferences'
+        ? [{ key: 'companion.profile.v1', revision: 1, value: {
+          name: 'Cloud Cindy', description: '', soul: 'Cloud identity', systemPrompt: '', user: '', templateId: 'cindy',
+        } }] : []);
+      const restore = () => materializeCompanion({ api, state,
+        host: { ...host.materializer!, latestRows: host.latestRows },
+        actor: { id: 'cloud-actor', externalId: id, name: 'Cloud Cindy', avatar: null }, roomId: async () => 'room',
+      });
+      if (scenario === 'same-id') {
+        expect(await restore()).toMatchObject({ created: false });
+        expect(await restore()).toMatchObject({ created: false, inserted: 0 });
+        expect(await invoke('local-db:bots:get', id)).toMatchObject({ id, name: 'Cloud Cindy' });
+        expect(state.isDemoted(id)).toBe(false);
+      } else {
+        await expect(restore()).rejects.toMatchObject({ message: 'LOCAL_CINDY_CONFLICT', conflictingBotId: 'bot-1' });
+        expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(original);
+        expect(state.isDemoted(id)).toBe(true);
+        expect(state.bot(id)?.backedUp).toBeUndefined();
+        // The singleton no longer blocks after it is archived. This read alone must not create anything.
+        h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = ?").run('bot-1');
+        expect(await host.materializer!.findConflictingCindy!(id)).toBeNull();
+      }
+      expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').pluck().all()).toEqual(['bot-1']);
+    });
+
+    // #6897 + #7213: the host create path must pass both flags into the real profile transaction.
+    // The database-only name checks below cannot catch an omitted host flag. No network is used.
+    it('creates a same-named cloud copy with persisted fallback avatar provenance', async () => {
+      const local = await invoke('local-db:bots:get', 'bot-1');
+      const host = createCompanionCloudHost({
+        deliverToCanonical: async () => ({ ok: true }),
+        ensureCanonicalSession: async () => 'unused',
+        rebuildContext: async () => 'rebuilt',
+        listDevices: async () => [],
+      });
+      await host.materializer!.createProfile({ id: 'import_other', name: 'Release Bot',
+        description: '', identitySource: '', userContextSource: '',
+        avatar: 'http://old-device.example/avatar.png' }, { assertCurrent() {} });
+      const profile = await invoke('local-db:bots:get', 'import_other');
+      expect(profile).toMatchObject({ name: 'Release Bot', avatar: '🤖' });
+      const stored = JSON.parse(h.sqlite!.prepare(
+        'SELECT v.capabilities_json FROM bot_profile_versions v JOIN bot_profiles p ON p.id = v.bot_id AND p.current_version = v.version WHERE p.id = ?',
+      ).pluck().get('import_other') as string) as Record<string, unknown>;
+      expect(stored.cloudAvatarFallback).toBe(true);
+      expect(names()).toEqual(['bot-1', 'import_other']);
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(local);
+    });
+
+    it('creates the copy without the name check', async () => {
+      const { createBotProfile } = await import('../bots');
+      const created = await createBotProfile({ id: 'import_other', name: 'release bot' }, { allowSameName: true });
+      expect(created.id).toBe('import_other');
+      await createBotProfile({ id: 'import_third', name: 'Release Bot' }, { allowSameName: true });
+      expect(names()).toEqual(['bot-1', 'import_third']);
+    });
+
+    it('still refuses a same-named ordinary creation', async () => {
+      const { createBotProfile } = await import('../bots');
+      await expect(createBotProfile({ id: 'import_other', name: 'Release Bot' })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      await expect(createBotProfile({ id: 'import_other', name: 'Release Bot' }, { templateId: undefined })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      expect(names()).toEqual(['bot-1']);
+    });
+
+    it('does not let a renderer or model body switch the name check off', async () => {
+      const { createBotProfile } = await import('../bots');
+      for (const flag of ['allowSameName', 'allowDuplicateName', 'inactiveCindyIds']) {
+        await expect(invoke('local-db:bots:create', { id: 'import_other', name: 'Release Bot', [flag]: true }))
+          .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+        await expect(createBotProfile({ id: 'import_other', name: 'Release Bot', [flag]: true })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      }
+      expect(names()).toEqual(['bot-1']);
+    });
+
+    it('does not let a public request supply inactive Cindy identities', async () => {
+      await invoke('local-db:bots:create', { id: 'local-cindy', name: 'Cindy', templateId: 'cindy' });
+      const { createBotProfile } = await import('../bots');
+      await expect(createBotProfile({ id: 'forged_cindy', name: 'Another', inactiveCindyIds: ['local-cindy'] },
+        { templateId: 'cindy', allowSameName: true })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      expect(h.sqlite!.prepare("SELECT COUNT(*) FROM bot_profiles WHERE id = 'forged_cindy'").pluck().get()).toBe(0);
+    });
+
+    it('keeps the default Cindy unique for a take-over', async () => {
+      const { createBotProfile } = await import('../bots');
+      await invoke('local-db:bots:create', { id: 'local-cindy', name: 'Cindy', templateId: 'cindy' });
+      await expect(createBotProfile({ id: 'import_cindy', name: 'Cindy 2' }, { templateId: 'cindy', allowSameName: true }))
+        .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      expect(h.sqlite!.prepare("SELECT COUNT(*) FROM bot_profiles WHERE id = 'import_cindy'").pluck().get()).toBe(0);
+    });
+
+    it('takes over an existing copy whose cloud name now matches another local companion', async () => {
+      await invoke('local-db:bots:create', { id: 'import_copy', name: 'Copy' });
+      await expect(updateStoredBotProfile({ id: 'import_copy', name: 'Release Bot' })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      await expect(invoke('local-db:bots:update', { id: 'import_copy', name: 'Release Bot', allowSameName: true }))
+        .rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+      const updated = await updateStoredBotProfile({ id: 'import_copy', name: 'Release Bot' }, undefined, undefined, { allowSameName: true });
+      expect(updated.name).toBe('Release Bot');
+      expect(names()).toEqual(['bot-1', 'import_copy']);
+    });
+  });
+
   it('allows profile edits while an existing companion retries only its portrait', async () => {
     await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
@@ -558,6 +1761,166 @@ describe('Bot canonical Session lifecycle', () => {
     const updated = await invoke('local-db:bots:update', { id: 'bot-1', name: 'New name' });
     expect(updated.name).toBe('New name');
     expect(updated.invitation.stage).toBe('avatar');
+  });
+
+  it.each([['ask', 'ask'], ['auto', 'auto'], ['trusted', 'bypassPermissions']])('applies saved %s permissions to the existing chat and live runtime', async (permissions, mode) => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const setPermissionMode = vi.fn(async () => {});
+    h.getSession.mockReturnValue({ compactSession: vi.fn(), setPermissionMode });
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions } });
+    expect(h.sqlite!.prepare('SELECT permission_mode AS mode FROM sessions WHERE id = ?').get(created.session.id)).toEqual({ mode });
+    expect(setPermissionMode).toHaveBeenCalledWith(mode);
+    // Saving the same value repairs an old chat left at the prior permission mode.
+    h.sqlite!.prepare("UPDATE sessions SET permission_mode = 'default' WHERE id = ?").run(created.session.id);
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions } });
+    expect(h.sqlite!.prepare('SELECT permission_mode AS mode FROM sessions WHERE id = ?').get(created.session.id)).toEqual({ mode });
+  });
+
+  // #6782, unit: real settings IPC and worker transaction. Earlier coverage did
+  // not commit a composer permission between the profile read and settings save.
+  it.each([['ask', 'bypassPermissions', 'trusted'], ['trusted', 'ask', 'ask']])(
+    'preserves a newer permission through an in-flight profile edit (%s -> %s)',
+    async (previous, mode, expected) => {
+      const initial = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: previous } });
+      const created = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: initial.currentVersion,
+      });
+      const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:1', title: 'Fixture' });
+      if (!lane.ok) throw new Error(lane.message);
+      const runTx = h.tx!;
+      let interleaved = false;
+      h.tx = async (name, args) => {
+        if (name === 'bots.updateProfile' && !interleaved) {
+          interleaved = true;
+          await runTx('bots.persistSessionPermission', { sessionId: created.session.id, mode });
+        }
+        return runTx(name, args);
+      };
+      const updated = await invoke('local-db:bots:update', { id: 'bot-1', name: 'Edited name' });
+      expect(interleaved).toBe(true);
+      expect(updated).toMatchObject({ name: 'Edited name', capabilities: { permissions: expected } });
+      expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id IN (?, ?)').pluck().all(created.session.id, lane.sessionId))
+        .toEqual([mode, mode]);
+      const next = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:2', title: 'New fixture' });
+      if (!next.ok) throw new Error(next.message);
+      expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(next.sessionId)).toBe(mode);
+    },
+  );
+
+  // #6782, unit: creation repairs in the worker before Main can see the old
+  // Profile. The returned repair receipt must still update an existing runtime.
+  it('repairs legacy permissions during new channel creation and hot-switches an existing lane', async () => {
+    const initial = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: initial.currentVersion,
+    });
+    const existing = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:1', title: 'Old' });
+    if (!existing.ok) throw new Error(existing.message);
+    h.sqlite!.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = ?").run(created.session.id);
+    const live = { compactSession: vi.fn(), stablePermissionModeState: { mode: 'ask' },
+      setPermissionMode: vi.fn(async (mode: string) => { live.stablePermissionModeState = { mode }; }) };
+    h.getSession.mockImplementation(id => id === existing.sessionId ? live : null);
+    const next = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:2', title: 'New' });
+    if (!next.ok) throw new Error(next.message);
+    expect(live.stablePermissionModeState.mode).toBe('bypassPermissions');
+    expect(live.setPermissionMode).toHaveBeenCalledTimes(1);
+    expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id IN (?, ?, ?)').pluck()
+      .all(created.session.id, existing.sessionId, next.sessionId)).toEqual(Array(3).fill('bypassPermissions'));
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities.permissions).toBe('trusted');
+  });
+
+  // P1 review: settings remain available when the canonical task/link is absent.
+  // Persisted rows alone never updated an already loaded IM runtime in this case.
+  it('tightens a live channel from settings without a canonical link', async () => {
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'trusted' } });
+    const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:orphan', title: 'Orphan' });
+    if (!lane.ok) throw new Error(lane.message);
+    const live = { compactSession: vi.fn(), stablePermissionModeState: { mode: 'bypassPermissions' },
+      setPermissionMode: vi.fn(async (mode: string) => { live.stablePermissionModeState = { mode }; }) };
+    h.getSession.mockImplementation(id => id === lane.sessionId ? live : null);
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
+    expect(live.stablePermissionModeState.mode).toBe('ask');
+    expect(live.setPermissionMode).toHaveBeenCalledWith('ask');
+    expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(lane.sessionId)).toBe('ask');
+  });
+
+  // #6782, unit: an explicit idempotent edit is still a new permission intent.
+  // The previous diff only protected changed=true profile saves.
+  it('commits an explicit same-value permission after a concurrent composer choice', async () => {
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
+    const initial = await invoke('local-db:bots:get', 'bot-1');
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: initial.currentVersion,
+    });
+    const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:1', title: 'Fixture' });
+    if (!lane.ok) throw new Error(lane.message);
+    const runTx = h.tx!;
+    let interleaved = false;
+    h.tx = async (name, args) => {
+      if (name === 'bots.updateProfile' && !interleaved) {
+        interleaved = true;
+        await runTx('bots.persistSessionPermission', { sessionId: created.session.id, mode: 'bypassPermissions' });
+      }
+      return runTx(name, args);
+    };
+    const updated = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
+    expect(updated.capabilities.permissions).toBe('ask');
+    expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id IN (?, ?)').pluck().all(created.session.id, lane.sessionId))
+      .toEqual(['ask', 'ask']);
+  });
+
+  // Actual Session serialization alone cannot order the surrounding DB commits.
+  it('orders complete settings and composer permission commits with a real Session', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    let release!: () => void;
+    let entered!: () => void;
+    let validated!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const preflight = new Promise<void>(resolve => { validated = resolve; });
+    const logger = { info() {}, debug() {}, trace() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const live = new Session({ id: created.session.id, agentKind: 'codex', workDir: created.session.workingDir,
+      permissionMode: 'ask', turnStallMs: 0, logger,
+      capabilities: { permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }], setPermissionModeMidSession: { supported: true } } as never,
+      handle: { setInteractionResolver() {}, close: async () => {}, setPermissionMode: async (mode: string) => {
+        if (mode === 'bypassPermissions') { entered(); await pending; }
+      } } as never,
+    });
+    h.getSession.mockImplementation(id => id === live.id ? live as never : null);
+    const composer = withSessionPermissionChange(live.id, async () => {
+      await live.setPermissionMode('bypassPermissions');
+      await h.tx!('bots.persistSessionPermission', { sessionId: live.id, mode: 'bypassPermissions' });
+    });
+    await started;
+    h.validateCapabilityAdditions.mockImplementationOnce(async () => { validated(); });
+    const settings = invoke('local-db:bots:update', { id: 'bot-1', name: 'Edited name', capabilities: { permissions: 'ask' } });
+    await preflight;
+    // Let continuations already released by the completed validation reach either
+    // the native queue or the host commit fence; no wall-clock sleep is involved.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release();
+    try {
+      await Promise.all([composer, settings]);
+      expect(live.stablePermissionModeState?.mode).toBe('ask');
+      expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(live.id)).toBe('ask');
+      const profile = await invoke('local-db:bots:get', 'bot-1');
+      expect(profile.capabilities.permissions).toBe('ask');
+    } finally { await live.close(); }
+  });
+
+  it('retires a runtime whose permission change failed and keeps the saved setting for restart', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    h.getSession.mockReturnValue({ compactSession: vi.fn(), setPermissionMode: vi.fn(async () => { throw new Error('runtime disconnected'); }) });
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } })).rejects.toThrow('runtime disconnected');
+    expect(h.closeSession).toHaveBeenCalledWith(created.session.id);
+    expect(h.sqlite!.prepare('SELECT permission_mode AS mode FROM sessions WHERE id = ?').get(created.session.id)).toEqual({ mode: 'ask' });
+    expect(h.requestRuntimeRefresh).not.toHaveBeenCalled();
   });
 
   it('stops profile saving before projecting or writing files under a newly selected owner', async () => {
@@ -602,87 +1965,176 @@ describe('Bot canonical Session lifecycle', () => {
       .toEqual({ count: 100 });
   });
 
-  it('persists a preset and retries its Skill install before the first task', async () => {
-    h.seedTemplateSkills.mockRejectedValueOnce(new Error('disk busy'));
-    await invoke('local-db:bots:create', {
-      id: 'bot-dash',
-      name: 'Dash',
-      templateId: 'dash',
+  it.each(['dash', 'lizi'])('accepts old %s creation payloads as ordinary teammates', async (templateId) => {
+    const identitySource = `User-edited ${templateId} identity`;
+    const created = await invoke('local-db:bots:create', {
+      id: `legacy-${templateId}`, name: templateId, templateId, identitySource,
+      avatar: `cindy://avatar/preset/${templateId}`,
       capabilities: { toolsetMode: 'allowlist', toolsets: ['docs'] },
     });
-
-    const row = h.sqlite!
-      .prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1')
-      .get('bot-dash') as { capabilities_json: string };
-    expect(JSON.parse(row.capabilities_json)).toMatchObject({
-      templateId: 'dash',
-      toolsets: ['docs'],
-    });
-
-    await invoke('local-db:bots:create-canonical-session', {
-      botId: 'bot-dash',
-      expectedCanonicalSessionId: null,
-      expectedProfileVersion: 1,
-    });
-    expect(h.seedTemplateSkills).toHaveBeenNthCalledWith(1, expect.any(String), 'bot-dash', 'dash');
-    expect(h.seedTemplateSkills).toHaveBeenNthCalledWith(2, expect.any(String), 'bot-dash', 'dash');
+    expect(created).toMatchObject({ identitySource, avatar: `cindy://avatar/preset/${templateId}` });
+    expect(created.templateId).toBeUndefined();
+    const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ?')
+      .get(`legacy-${templateId}`) as { capabilities_json: string };
+    expect(JSON.parse(row.capabilities_json)).toMatchObject({ toolsets: ['docs'] });
+    expect(JSON.parse(row.capabilities_json).templateId).toBeUndefined();
   });
 
-  it('recovers Skills for an older built-in partner without a stored template id', async () => {
-    await invoke('local-db:bots:create', {
-      id: 'bot-legacy-cindy',
-      name: 'Cindy',
-      identitySource: BOT_TEMPLATE_PRESET_IDENTITIES.cindy,
-      capabilities: { toolsetMode: 'allowlist', toolsets: ['docs'] },
+  it.each(['dash', 'lizi'])('keeps an existing %s profile, home and canonical chat independent of its retired template', async (templateId) => {
+    const id = `existing-${templateId}`;
+    const identitySource = `My customized ${templateId} identity`;
+    await invoke('local-db:bots:create', { id, name: templateId, identitySource,
+      avatar: `cindy://avatar/preset/${templateId}` });
+    // Replay an old persisted profile; the removed template is only historical metadata.
+    const readConfig = () => JSON.parse((h.sqlite!.prepare(
+      'SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? ORDER BY version DESC LIMIT 1',
+    ).get(id) as { capabilities_json: string }).capabilities_json);
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+      .run(JSON.stringify({ ...readConfig(), templateId }), id);
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', id);
+    mkdirSync(join(home, 'skills', 'my-workflow'), { recursive: true });
+    writeFileSync(join(home, 'skills', 'my-workflow', 'SKILL.md'), 'My verified workflow');
+    writeFileSync(join(home, 'memories', 'user-preference.md'), 'My stable preference');
+    const soulBefore = readFileSync(join(home, 'SOUL.md'), 'utf8');
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
     });
-    expect(h.seedTemplateSkills).not.toHaveBeenCalledWith(
-      expect.any(String),
-      'bot-legacy-cindy',
-      'cindy',
-    );
-
     await invoke('local-db:bots:list', {});
-
-    expect(h.seedTemplateSkills).toHaveBeenCalledWith(
-      expect.any(String),
-      'bot-legacy-cindy',
-      'cindy',
-    );
+    const loaded = await invoke('local-db:bots:get', id);
+    expect(loaded).toMatchObject({ templateId, identitySource, currentVersion: 1,
+      avatar: `cindy://avatar/preset/${templateId}`, canonicalSessionId: canonical.canonicalSessionId });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe(soulBefore);
+    expect(readFileSync(join(home, 'skills', 'my-workflow', 'SKILL.md'), 'utf8')).toBe('My verified workflow');
+    expect(readFileSync(join(home, 'memories', 'user-preference.md'), 'utf8')).toBe('My stable preference');
+    const edited = await invoke('local-db:bots:update', { id, name: `${templateId} renamed` });
+    expect(edited).toMatchObject({ templateId, identitySource, canonicalSessionId: canonical.canonicalSessionId });
+    expect(readConfig().templateId).toBe(templateId);
   });
 
-  it('does not infer a template after the partner identity was customized', async () => {
-    await invoke('local-db:bots:create', {
-      id: 'bot-customized-cindy',
-      name: 'Cindy',
-      identitySource: `${BOT_TEMPLATE_PRESET_IDENTITIES.cindy}\n\n# 我的补充`,
-    });
-
-    await invoke('local-db:bots:list', {});
-
-    expect(h.seedTemplateSkills).not.toHaveBeenCalledWith(
-      expect.any(String),
-      'bot-customized-cindy',
-      expect.anything(),
-    );
+  it('keeps a description created at full length editable', async () => {
+    const description = '长'.repeat(12000);
+    const created = await invoke('local-db:bots:create', { id: 'long-description', name: 'Long', description });
+    const edited = await invoke('local-db:bots:update', { id: created.id, description: `${description.slice(1)}改` });
+    expect(edited.description).toHaveLength(12000);
+    await expect(invoke('local-db:bots:update', { id: created.id, description: `${description}!` }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
-  it('refreshes an existing runtime after a delayed preset Skill recovery', async () => {
-    h.seedTemplateSkills
-      .mockRejectedValueOnce(new Error('disk busy'))
-      .mockRejectedValueOnce(new Error('disk still busy'));
-    await invoke('local-db:bots:create', {
-      id: 'bot-lizi',
-      name: 'LiZi',
-      templateId: 'lizi',
-    });
-    const created = await invoke('local-db:bots:create-canonical-session', {
-      botId: 'bot-lizi',
-      expectedCanonicalSessionId: null,
-      expectedProfileVersion: 1,
-    });
+  it('adopts a hand-edited SOUL.md when creating the canonical task from the version the caller saw', async () => {
+    const created = await invoke('local-db:bots:create', { id: 'file-first', name: 'File First', identitySource: 'Original identity' });
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    writeFileSync(join(home, 'SOUL.md'), 'Identity written in an editor\n');
+    // A stale caller from before an unrelated concurrent save still loses the CAS.
+    await invoke('local-db:bots:update', { id: created.id, name: 'File First 2', expectedVersion: 1 });
+    await expect(invoke('local-db:bots:create-canonical-session', {
+      botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
-    await invoke('local-db:bots:get', 'bot-lizi');
-    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(created.canonicalSessionId, 'resource');
+    const current = (await invoke('local-db:bots:get', created.id)).currentVersion as number;
+    writeFileSync(join(home, 'SOUL.md'), 'Identity written again\n');
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: current,
+    });
+    expect(canonical.canonicalSessionId).toBeTruthy();
+    const loaded = await invoke('local-db:bots:get', created.id);
+    expect(loaded.currentVersion).toBe(current + 1);
+    expect(loaded.identitySource).toContain('Identity written again');
+  });
+
+  it('adopts a kept hand-edited USER.md in the same reconcile that re-seeds a missing SOUL.md', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'partial-home', name: 'Partial Home', identitySource: 'Stored identity',
+      userContextSource: 'Stored user context',
+    });
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    rmSync(join(home, 'SOUL.md'));
+    writeFileSync(join(home, 'memories', 'USER.md'), 'User context written in an editor');
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    expect(canonical.canonicalSessionId).toBeTruthy();
+    const loaded = await invoke('local-db:bots:get', created.id);
+    expect(loaded).toMatchObject({
+      currentVersion: 2, identitySource: 'Stored identity', userContextSource: 'User context written in an editor',
+    });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe('Stored identity');
+  });
+
+  it('seeds a missing SOUL.md from the database on a filesystem without hard links, without deriving', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'no-hardlinks', name: 'No Hardlinks', identitySource: 'Stored identity',
+      userContextSource: 'Stored user context',
+    });
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    rmSync(join(home, 'SOUL.md'));
+    const link = vi.spyOn(fsPromises, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    try {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      expect(canonical.canonicalSessionId).toBeTruthy();
+    } finally {
+      link.mockRestore();
+    }
+    expect(await invoke('local-db:bots:get', created.id)).toMatchObject({
+      currentVersion: 1, identitySource: 'Stored identity', userContextSource: 'Stored user context',
+    });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe('Stored identity');
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('Stored user context');
+  });
+
+  it('seeds a never-created Bot Home on an unrelated save without touching an existing one', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'legacy-home', name: 'Legacy Home', identitySource: 'Stored identity',
+      userContextSource: 'Stored user context',
+    });
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    // A profile from before the Home existed: no editable files yet.
+    rmSync(join(home, 'SOUL.md'));
+    rmSync(join(home, 'memories', 'USER.md'));
+    await invoke('local-db:bots:update', { id: created.id, pinned: true });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe('Stored identity');
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8').trim()).toBe('Stored user context');
+
+    // Only SOUL.md missing: seeding fills it without resetting a hand-edited USER.md.
+    rmSync(join(home, 'SOUL.md'));
+    writeFileSync(join(home, 'memories', 'USER.md'), 'User context written in an editor\n');
+    await invoke('local-db:bots:update', { id: created.id, pinned: false });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe('Stored identity');
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('User context written in an editor\n');
+  });
+
+  it('keeps hand-edited SOUL.md and USER.md through unrelated profile saves', async () => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'hand-edited', name: 'Hand Edited', identitySource: 'Original identity',
+      userContextSource: 'Original user context',
+    });
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    writeFileSync(join(home, 'SOUL.md'), 'Identity written in an editor\n');
+    writeFileSync(join(home, 'memories', 'USER.md'), 'User context written in an editor\n');
+
+    await invoke('local-db:bots:update', { id: created.id, pinned: true });
+    await invoke('local-db:bots:update', { id: created.id, hidden: true });
+    await invoke('local-db:bots:update', { id: created.id, hidden: false, name: 'Renamed' });
+    await invoke('local-db:bots:update', { id: created.id, capabilities: { permissions: 'auto' } });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe('Identity written in an editor\n');
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('User context written in an editor\n');
+
+    // An explicit identity or user-context edit in settings writes only its own file.
+    await invoke('local-db:bots:update', { id: created.id, identitySource: 'Identity from settings' });
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe('Identity from settings');
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8')).toBe('User context written in an editor\n');
+    writeFileSync(join(home, 'SOUL.md'), 'Identity edited again\n');
+    await invoke('local-db:bots:update', { id: created.id, userContextSource: 'Context from settings' });
+    expect(readFileSync(join(home, 'memories', 'USER.md'), 'utf8').trim()).toBe('Context from settings');
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8')).toBe('Identity edited again\n');
+  });
+
+  it('still recognizes an unchanged legacy Cindy without rewriting its identity', async () => {
+    await invoke('local-db:bots:create', { id: 'legacy-cindy', name: 'Cindy',
+      identitySource: BOT_TEMPLATE_PRESET_IDENTITIES.cindy });
+    const loaded = await invoke('local-db:bots:get', 'legacy-cindy');
+    expect(loaded).toMatchObject({ templateId: 'cindy', identitySource: BOT_TEMPLATE_PRESET_IDENTITIES.cindy, currentVersion: 1 });
   });
 
   it('rejects an unknown template before creating a profile', async () => {
@@ -696,6 +2148,340 @@ describe('Bot canonical Session lifecycle', () => {
     expect(
       h.sqlite!.prepare('SELECT id FROM bot_profiles WHERE id = ?').get('bot-unknown-template'),
     ).toBeUndefined();
+  });
+
+  it('prepares one original welcome only after a native import has saved its identity', async () => {
+    const invitation = await import('../../../maker-ipc/botInvitation');
+    const queued = vi.spyOn(invitation, 'queueBotInvitation').mockImplementation(() => {});
+    try {
+      await invoke('local-db:bots:create', { id: 'native-welcome', name: 'Native package', identitySource: 'Saved package identity', prepareInvitation: false });
+      expect(queued).not.toHaveBeenCalled();
+      await prepareImportedBotInvitation('native-welcome', 'native-request', 'zh-CN');
+      const profile = await invoke('local-db:bots:get', 'native-welcome');
+      expect(profile.identitySource).toBe('Saved package identity');
+      expect(profile.invitation).toMatchObject({ stage: 'welcome' });
+      const version = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = ?').get('native-welcome', profile.currentVersion) as { capabilities_json: string };
+      expect(JSON.parse(version.capabilities_json).invitation).toMatchObject({ id: 'import-welcome:native-request', stage: 'welcome', locale: 'zh-CN' });
+      expect(queued).toHaveBeenCalledTimes(1);
+      await prepareImportedBotInvitation('native-welcome', 'native-request', 'en');
+      expect(queued).toHaveBeenCalledTimes(1);
+      expect((await invoke('local-db:bots:get', 'native-welcome')).currentVersion).toBe(profile.currentVersion);
+    } finally { queued.mockRestore(); }
+  });
+
+  it('refuses to prepare a native welcome after deletion or archival', async () => {
+    const invitation = await import('../../../maker-ipc/botInvitation');
+    const queued = vi.spyOn(invitation, 'queueBotInvitation').mockImplementation(() => {});
+    try {
+      await expect(prepareImportedBotInvitation('missing-native', 'native-request')).rejects.toThrow('[NOT_FOUND]');
+      await invoke('local-db:bots:create', { id: 'archived-native', name: 'Archived native', prepareInvitation: false });
+      h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = ?").run('archived-native');
+      await expect(prepareImportedBotInvitation('archived-native', 'native-request')).rejects.toThrow('[NOT_FOUND]');
+      expect(queued).not.toHaveBeenCalled();
+    } finally { queued.mockRestore(); }
+  });
+
+  // #6897 (existing SQLite integration fixture): sync bookkeeping cannot be the only guard against
+  // publishing a fallback. Existing avatar tests never persisted this provenance.
+  it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
+    const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
+    const readProvenance = (botId = created.id) => {
+      const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
+        JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version WHERE p.id = ?`)
+        .get(botId) as { json: string };
+      return JSON.parse(row.json).cloudAvatarFallback;
+    };
+    expect(readProvenance()).toBe(true);
+    await updateStoredBotProfile({ id: created.id, name: 'Renamed fallback',
+      capabilities: { cloudAvatarFallback: false } });
+    expect(readProvenance()).toBe(true);
+    await updateStoredBotProfile({ id: created.id, avatar: '🦊' }, undefined, undefined, { avatarFallback: false });
+    expect(readProvenance()).toBeUndefined();
+    await updateStoredBotProfile({ id: created.id, avatar: '🤖' }, undefined, undefined, { avatarFallback: true });
+    expect(readProvenance()).toBe(true);
+    const original = await createBotProfile({ name: 'Real image source' });
+    const image = { buffer: readFileSync(resolveSafe(original.avatar).absPath), mimeType: 'image/png' };
+    await expect(setBotProfileAvatar(created.id, image, 0)).rejects.toThrow('PRECONDITION_FAILED');
+    expect(readProvenance()).toBe(true);
+    const updated = await setBotProfileAvatar(created.id, image);
+    expect(updated.avatar).toBe(original.avatar);
+    expect(readProvenance()).toBeUndefined();
+    await updateStoredBotProfile({ id: created.id, capabilities: { cloudAvatarFallback: true } });
+    expect(readProvenance()).toBeUndefined();
+    const untrusted = await createBotProfile({ name: 'Ordinary emoji', avatar: '🤖', capabilities: { cloudAvatarFallback: true } });
+    expect(readProvenance(untrusted.id)).toBeUndefined();
+  });
+
+  it('creates a real gallery portrait when the shared tool entry receives only a name', async () => {
+    const { createBotProfile } = await import('../bots');
+    const created = await createBotProfile({ name: 'Name only' });
+    expect(created.avatar).toMatch(/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.png$/);
+    const sharp = (await import('sharp')).default;
+    const stored = readFileSync(resolveSafe(created.avatar).absPath);
+    expect(await sharp(stored).metadata()).toMatchObject({ width: 256, height: 256 });
+    expect(h.sqlite!.prepare('SELECT hash, ref_kind FROM media_refs WHERE ref_id = ?').get(created.id))
+      .toEqual({ hash: createHash('sha256').update(stored).digest('hex'), ref_kind: 'bot-avatar' });
+    const next = await createBotProfile({ name: 'Another name' });
+    expect(next.avatar).not.toBe(created.avatar);
+    expect((await invoke('local-db:bots:get', created.id)).avatar).toBe(created.avatar);
+  });
+
+  it.each(['available', 'implicit', 'disconnected', 'deleted'])('advertises a live mobile creation default: %s', async state => {
+    const { botRemoteManagement } = await import('../botRemoteManagement');
+    const route: BotModelRoute = { harness: 'pi', providerId: state === 'implicit' ? null : 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
+    const readDefault = vi.spyOn(modelSettings, 'readEffectiveBotModelChain').mockResolvedValue([route]);
+    try {
+      if (state === 'disconnected') h.providers[0]!.connected = false;
+      if (state === 'deleted') h.providers = [];
+      const resource = await botRemoteManagement.getEditor({ controllerDeviceId: 'mobile-default-test' }, 'create', 'en');
+      const data = resource.blocks?.find(block => block.id === 'create')?.data as { creationModelChain: string };
+      expect(data.creationModelChain)
+        .toBe(JSON.stringify((state === 'available' || state === 'implicit') ? [{ ...route, providerId: 'xd' }] : []));
+      expect(await modelSettings.readEffectiveBotModelChain({})).toEqual([route]);
+    } finally { readDefault.mockRestore(); }
+  });
+
+  it.each(['disconnected', 'deleted', 'empty'])('rechecks a mobile default that becomes %s after the form loads', async state => {
+    const { botRemoteManagement } = await import('../botRemoteManagement');
+    const context = { controllerDeviceId: 'mobile-stale-default' };
+    const route: BotModelRoute = { harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false };
+    const readDefault = vi.spyOn(modelSettings, 'readEffectiveBotModelChain').mockResolvedValue([route]);
+    try {
+      const resource = await botRemoteManagement.getEditor(context, 'create', 'en');
+      const before = h.sqlite!.prepare('SELECT id FROM bot_profiles').all();
+      if (state === 'disconnected') h.providers[0]!.connected = false;
+      if (state === 'deleted') h.providers = [];
+      if (state === 'empty') readDefault.mockResolvedValue([]);
+      const sharp = (await import('sharp')).default;
+      const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+      await expect(botRemoteManagement.invoke(context, {
+        collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id,
+        client: { protocolVersion: 1, primitives: ['form'], locale: 'en' },
+        input: { name: 'Stale default', avatarImageBase64: bytes.toString('base64'), requestId: 'stale-default-intent-001' },
+      })).rejects.toThrow('Model route unavailable');
+      expect(h.sqlite!.prepare('SELECT id FROM bot_profiles').all()).toEqual(before);
+    } finally { readDefault.mockRestore(); }
+  });
+
+  it('reconciles mobile creation after a lost receipt without bypassing invitation preparation', async () => {
+    const { botRemoteManagement } = await import('../botRemoteManagement');
+    const sharp = (await import('sharp')).default;
+    const bytes = await sharp(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png')).resize(256, 256).jpeg({ quality: 80 }).toBuffer();
+    const context = { controllerDeviceId: 'mobile-creation-test' };
+    const client = { protocolVersion: 1, primitives: ['form'], locale: 'zh-CN' };
+    const input = { name: '手机创建的伙伴', avatarImageBase64: bytes.toString('base64'), requestId: 'mobile-creation-intent-001' };
+    const submit = async () => {
+      const resource = await botRemoteManagement.getEditor(context, 'create', 'zh-CN');
+      return botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: resource.ref, actionId: resource.actions![0].id, client, input });
+    };
+    const first = await submit();
+    const target = first.effects.find(effect => effect.kind === 'navigate');
+    if (target?.kind !== 'navigate' || target.target.kind !== 'resource') throw Error('Missing creation receipt');
+    const botId = target.target.ref.id;
+    const profile = await invoke('local-db:bots:get', botId);
+    expect(profile.canonicalSessionId).toBeUndefined();
+    expect(profile.invitation).toMatchObject({ stage: 'skills' });
+    const preparing = await botRemoteManagement.getInvitation(context, botId);
+    expect(preparing.blocks).toContainEqual(expect.objectContaining({ id: 'invitation', data: { stage: 'skills' } }));
+    expect(preparing.links).toEqual([]);
+    expect(readFileSync(resolveSafe(profile.avatar).absPath)).toEqual(bytes);
+    // Receipt recovery must still return the existing teammate after its provider disconnects.
+    h.providers[0]!.connected = false;
+    try { expect(await submit()).toEqual(first); }
+    finally { h.providers[0]!.connected = true; }
+    // The host invitation worker owns progress; a reconnect cannot advance it.
+    expect((await invoke('local-db:bots:get', botId)).invitation.stage).toBe('skills');
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'failed') WHERE bot_id = ?").run(botId);
+    const failed = await botRemoteManagement.getInvitation(context, botId);
+    const invitation = await import('../../../maker-ipc/botInvitation');
+    const queued = vi.spyOn(invitation, 'queueBotInvitation').mockImplementation(() => {});
+    try {
+      await botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: failed.ref, actionId: failed.actions![0].id, client });
+      expect(queued).toHaveBeenCalledWith(botId, expect.objectContaining({ createCanonicalSession: expect.any(Function) }), true);
+    } finally { queued.mockRestore(); }
+    const staleRetry = await botRemoteManagement.getInvitation(context, botId);
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.invitation.stage', 'ready') WHERE bot_id = ?").run(botId);
+    await expect(botRemoteManagement.invoke(context, { collectionId: 'teammates', resourceRef: staleRetry.ref, actionId: staleRetry.actions![0].id, client })).rejects.toThrow('Resource changed');
+    await submit();
+    const ready = await invoke('local-db:bots:get', botId);
+    expect(ready.canonicalSessionId).toBeTruthy();
+    await updateStoredBotProfile({ id: botId, name: '后来在电脑上改的名字' });
+    expect(await submit()).toEqual(first);
+    expect(await invoke('local-db:bots:get', botId)).toMatchObject({ name: '后来在电脑上改的名字', canonicalSessionId: ready.canonicalSessionId });
+    expect(h.sqlite!.prepare('SELECT id FROM bot_profiles WHERE id = ?').all(botId)).toHaveLength(1);
+  });
+
+  it('allows creating and renaming an ordinary Cindy after the old Cindy is deleted', async () => {
+    await invoke('local-db:bots:create', { id: 'removed-cindy', name: 'Cindy', templateId: 'cindy' });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = 'removed-cindy'").run();
+    await h.tx!('bots.deleteProfile', { botId: 'removed-cindy', sessionIds: [], keepTaskHistory: true, at: Date.now() });
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const created = await invoke('local-db:bots:create', {
+      id: 'new-cindy', name: 'Cindy', avatarImageBase64: bytes.toString('base64'),
+    });
+    expect(created.id).toBe('new-cindy');
+    expect(created.templateId).toBeUndefined();
+    await invoke('local-db:bots:update', { id: 'new-cindy', name: 'Another name' });
+    const renamed = await invoke('local-db:bots:update', { id: 'bot-1', name: ' cindy ' });
+    expect(renamed.name.trim()).toBe('cindy');
+    expect(renamed.templateId).toBeUndefined();
+  });
+
+  it('saves a chosen Cindy portrait without changing the existing identity or canonical chat', async () => {
+    h.showOpenDialog.mockClear();
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const result = await invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1', avatarImageBase64: bytes.toString('base64'),
+    });
+    expect(result.canceled).toBe(false);
+    expect(result.profile).toMatchObject({ name: before.name, identitySource: before.identitySource,
+      canonicalSessionId: canonical.canonicalSessionId, capabilities: before.capabilities });
+    expect(result.profile.templateId).toBe(before.templateId);
+    expect(readFileSync(resolveSafe(result.profile.avatar).absPath)).toEqual(bytes);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare("SELECT ref_id, ref_kind FROM media_refs WHERE ref_id = 'bot-1'").all())
+      .toEqual([{ ref_id: 'bot-1', ref_kind: 'bot-avatar' }]);
+  });
+
+  it.each(['not base64', Buffer.from('not an image').toString('base64'), ''])('rejects invalid avatar bytes %j without a native dialog or profile change', async avatarImageBase64 => {
+    h.showOpenDialog.mockClear();
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(invoke('local-db:bots:choose-avatar', { botId: 'bot-1', avatarImageBase64 }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  // #6889 unit: exercise the registered Bot source IPC in local mode,
+  // including sender and owner-boundary errors. Existing tests only saved
+  // avatars for an already-created Bot; source preparation must not mutate it.
+  it('prepares a Bot avatar source in local mode without a profile write', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const filePath = resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png');
+    h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+    expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/png;base64,${readFileSync(filePath).toString('base64')}` });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+  });
+
+  it('rejects an untrusted source chooser before opening a file dialog', async () => {
+    h.showOpenDialog.mockClear();
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(invoke('local-db:bots:choose-avatar-source', undefined)).rejects.toThrow('untrusted');
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('discards a source chooser result after changing owners', async () => {
+    h.showOpenDialog.mockImplementationOnce(async () => {
+      h.ownerScopeKey = 'another-owner';
+      return { canceled: true, filePaths: [] };
+    });
+    await expect(invoke('local-db:bots:choose-avatar-source', undefined)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
+  it('retains the old host file chooser when no gallery bytes are supplied', async () => {
+    h.showOpenDialog.mockClear();
+    await expect(invoke('local-db:bots:choose-avatar', { botId: 'bot-1' })).resolves.toEqual({ canceled: true });
+    expect(h.showOpenDialog).toHaveBeenCalledOnce();
+  });
+
+  it('retains copied image bytes through an independent media ref after the source is deleted', async () => {
+    const { createBotProfile } = await import('../bots');
+    const source = await createBotProfile({ name: 'Original portrait' });
+    const bytes = readFileSync(resolveSafe(source.avatar).absPath);
+    const copy = await createBotProfile({ name: 'Copied portrait', avatar: source.avatar,
+      avatarImageBase64: bytes.toString('base64') });
+    expect(copy.avatar).toBe(source.avatar);
+    expect(h.sqlite!.prepare('SELECT COUNT(*) AS n FROM media_refs WHERE hash = ?')
+      .get(createHash('sha256').update(bytes).digest('hex'))).toEqual({ n: 2 });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = ?").run(source.id);
+    await h.tx!('bots.deleteProfile', { botId: source.id, sessionIds: [], keepTaskHistory: false, at: Date.now() });
+    expect((await invoke('local-db:bots:get', copy.id)).avatar).toBe(source.avatar);
+    expect(readFileSync(resolveSafe(copy.avatar).absPath)).toEqual(bytes);
+    expect(h.sqlite!.prepare('SELECT ref_id FROM media_refs WHERE hash = ?')
+      .all(createHash('sha256').update(bytes).digest('hex'))).toEqual([{ ref_id: copy.id }]);
+  });
+
+  it.each(['legacy IPC', 'resource registry'])('provides Cindy on first Mobile entry via %s and shares the receipt after deletion', async entry => {
+    const real = await vi.importActual<typeof import('../../../maker-ipc/botDefaultProvisioning')>(
+      '../../../maker-ipc/botDefaultProvisioning');
+    vi.mocked(provisionDefaultBot).mockImplementation(real.provisionDefaultBot);
+    h.sqlite!.prepare('DELETE FROM bot_profiles').run();
+    // A fresh owner has no receipt, roster or history. No desktop list has run.
+    h.ownerScopeKey = `mobile-first-${entry}:1`;
+    const legacyList = () => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'mobile-first', channel: 'local-db:bots:list' },
+      () => invoke('local-db:bots:list', undefined),
+    );
+    const { registerBotRemoteResourceProvider } = await import('../botRemoteResourceProvider');
+    const { remoteResourceRegistry } = await import('../../../device-link/remoteResourceRegistry');
+    registerBotRemoteResourceProvider();
+    const mobileList = entry === 'legacy IPC' ? legacyList : async () => {
+      const result = await remoteResourceRegistry.list({ controllerDeviceId: 'mobile-first' }, {
+        client: { protocolVersion: 1, primitives: ['markdown'] }, collectionId: 'teammates',
+      });
+      return result.items.map(item => ({ id: item.ref.id, name: item.display.title }));
+    };
+    const first = await mobileList();
+    expect(first).toEqual([expect.objectContaining({ id: 'cindy-default', name: 'Cindy' })]);
+    expect(first[0]).not.toHaveProperty('identitySource');
+    await invoke('local-db:bots:list', undefined);
+    expect(h.sqlite!.prepare('SELECT COUNT(*) AS n FROM bot_profiles').get()).toEqual({ n: 1 });
+    // Removing even all history cannot undo the account's one-time receipt.
+    h.sqlite!.prepare('DELETE FROM bot_profiles').run();
+    await expect(mobileList()).resolves.toEqual([]);
+    await expect(invoke('local-db:bots:list', undefined)).resolves.toEqual([]);
+  });
+
+  it.each(['legacy IPC', 'resource registry'])('queues committed Cindy before a failed projection on first %s entry', async (entry) => {
+    const real = await vi.importActual<typeof import('../../../maker-ipc/botDefaultProvisioning')>(
+      '../../../maker-ipc/botDefaultProvisioning');
+    vi.mocked(provisionDefaultBot).mockImplementation(real.provisionDefaultBot);
+    h.sqlite!.prepare('DELETE FROM bot_profiles').run();
+    h.ownerScopeKey = `mobile-projection-failure-${entry}:1`;
+    const invitation = await import('../../../maker-ipc/botInvitation');
+    const queued = vi.spyOn(invitation, 'queueBotInvitation').mockImplementation(() => {});
+    let projectionFailed = false;
+    h.listProviders.mockImplementation(async () => {
+      if (!projectionFailed && h.sqlite!.prepare("SELECT id FROM bot_profiles WHERE id = 'cindy-default'").get()) {
+        // A provider read after the create transaction, before the presentation
+        // can complete. The invitation must already be queued at this point.
+        expect(queued).toHaveBeenCalledWith('cindy-default', expect.any(Object), false);
+        projectionFailed = true;
+        throw new Error('Temporary provider projection failure');
+      }
+      return h.providers;
+    });
+    try {
+      const list: () => Promise<{ id: string }[]> = entry === 'legacy IPC' ? () => runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'mobile-first', channel: 'local-db:bots:list' },
+        () => invoke('local-db:bots:list', undefined),
+      ) : listBotRemoteResourceSources;
+      expect((await list()).map(row => row.id)).toEqual(['cindy-default']);
+      expect(projectionFailed).toBe(true);
+      expect(queued).toHaveBeenCalledTimes(1);
+      const stored = h.sqlite!.prepare("SELECT capabilities_json AS config FROM bot_profile_versions WHERE bot_id = 'cindy-default'").get() as { config: string };
+      expect(JSON.parse(stored.config).invitation).toMatchObject({ stage: 'skills' });
+      // A second remote read only sees durable history. It must not be needed
+      // to repair the lost queue entry, or create a second default teammate.
+      expect((await list()).map(row => row.id)).toEqual(['cindy-default']);
+      expect(queued).toHaveBeenCalledTimes(1);
+    } finally {
+      queued.mockRestore();
+    }
+  });
+
+  it('rejects a remote list when its owner changes during provisioning', async () => {
+    vi.mocked(provisionDefaultBot).mockImplementationOnce(async () => { h.ownerScopeKey = 'other:2'; });
+    await expect(runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'mobile-first', channel: 'local-db:bots:list' },
+      () => invoke('local-db:bots:list', undefined),
+    )).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
 
   it('allows device-link to read Bot projections without weakening local renderer trust', async () => {
@@ -755,33 +2541,21 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await remoteList()).toEqual([expect.objectContaining({ id: discovered.id })]);
   });
 
-  it('freezes provider, model, effort, and Fast Mode into the canonical Session', async () => {
-    await invoke('local-db:bots:create', {
-      id: 'bot-model-profile',
-      name: 'Model Profile Bot',
-      capabilities: {
-        harness: 'codex',
-        providerId: 'openai',
-        model: 'gpt-5.6-sol',
-        effort: 'xhigh',
-        fastMode: true,
-        permissions: 'ask',
-      },
+  // The profile and SQLite-backed chat must reopen on the selected harness even without built-in credentials.
+  it.each([
+    { harness: 'codex', model: 'gpt-5.6-sol', providerId: 'openai', effort: 'xhigh', fastMode: true },
+    { harness: 'acp', model: 'chosen', providerId: 'acp-plugin:sample:engine', effort: 'high', fastMode: false },
+  ])('saves and reopens the $harness model in the canonical companion chat', async route => {
+    const bot = await invoke('local-db:bots:create', {
+      id: 'bot-model-profile', name: 'Model Profile Bot',
+      capabilities: { ...(route.harness === 'acp' ? { modelChainOverride: [route] } : route), permissions: 'ask' },
     });
-
-    const created = await invoke('local-db:bots:create-canonical-session', {
-      botId: 'bot-model-profile',
-      expectedCanonicalSessionId: null,
-      expectedProfileVersion: 1,
-    });
-
-    expect(created.session).toMatchObject({
-      agentKind: 'codex',
-      providerId: 'openai',
-      model: 'gpt-5.6-sol',
-      effort: 'xhigh',
-      fastMode: true,
-    });
+    const request = { botId: bot.id, expectedProfileVersion: 1 };
+    const created = await invoke('local-db:bots:create-canonical-session', { ...request, expectedCanonicalSessionId: null });
+    const reopened = await invoke('local-db:bots:create-canonical-session', { ...request, expectedCanonicalSessionId: created.session.id });
+    const { harness, ...model } = route;
+    expect(reopened.session).toMatchObject({ id: created.session.id, agentKind: harness, ...model });
+    expect((await invoke('local-db:bots:get', bot.id)).capabilities.modelChain).toEqual([route]);
   });
 
   it.each([
@@ -824,7 +2598,7 @@ describe('Bot canonical Session lifecycle', () => {
     expect(reopened.session.permissionMode).toBe('ask');
   });
 
-  it('preserves an explicitly empty model when a Pi Bot has no selectable model', async () => {
+  it('keeps an unconfigured profile but rejects a model-less canonical task', async () => {
     await invoke('local-db:bots:create', {
       id: 'bot-pi-default',
       name: 'Pi Default Bot',
@@ -837,17 +2611,11 @@ describe('Bot canonical Session lifecycle', () => {
       },
     });
 
-    const created = await invoke('local-db:bots:create-canonical-session', {
+    await expect(invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-pi-default',
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
-    });
-
-    expect(created.session).toMatchObject({
-      agentKind: 'pi',
-      providerId: null,
-      model: '',
-    });
+    })).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
   });
 
   it('repairs a physically missing canonical task using the persisted pointer as its CAS', async () => {
@@ -961,12 +2729,86 @@ describe('Bot canonical Session lifecycle', () => {
     });
   });
 
+  it.each([
+    { providerId: 'hermes', saved: '', efforts: [], modelDefault: null, expected: '' },
+    { providerId: 'hermes', saved: '', efforts: ['low', 'medium'], modelDefault: 'medium', expected: 'medium' },
+    { providerId: 'hermes', saved: 'low', efforts: ['low', 'medium'], modelDefault: 'medium', expected: 'low' },
+    { providerId: null, saved: '', efforts: ['medium', 'high'], modelDefault: 'medium', expected: 'medium' },
+  ])('opens the first custom Pi group task with provider "$providerId", saved effort "$saved" and model default $modelDefault', async ({
+    providerId, saved, efforts, modelDefault, expected,
+  }) => {
+    const botId = 'custom-pi';
+    const model = 'hermes-agent';
+    await invoke('local-db:bots:create', {
+      id: botId, name: 'Hermes', capabilities: { harness: 'pi', model, providerId, effort: saved },
+    });
+    const readDefault = vi.fn(() => ({ agentKind: 'pi' as const, model, providerId: 'hermes', effort: 'xhigh' as const, fastMode: false }));
+    const resolve = createSessionExecutionResolver({
+      captureOwner: () => () => {},
+      readCaller: vi.fn(),
+      readDefault,
+      availableAgents: () => ['pi'],
+      availableModels: () => [{ id: model, efforts, defaultEffort: modelDefault }],
+      readProviderRouting: async () => ({
+        availability: { pi: [{ id: 'hermes', name: 'Hermes', models: [model] }], codex: [], 'claude-code': [] },
+        resolveDefaultProviderIdForModel: () => 'hermes',
+      }),
+      hasCindyAiApiKey: () => false,
+    });
+    setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
+      const selected = await resolve(body, sourceSessionId);
+      return { ...body, providerId: selected.providerId, effort: selected.effort ?? '' };
+    });
+    h.sqlite!.exec('CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT)');
+    h.sqlite!.prepare('INSERT INTO bot_group_members VALUES (?, ?)').run('room', botId);
+    const lane = await ensureBotGroupLaneSession({
+      botId, groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+    });
+    if (!lane.ok) throw new Error(lane.message);
+    expect(lane.created).toBe(true);
+    expect(h.sqlite!.prepare('SELECT model, provider_id, effort FROM sessions WHERE id = ?').get(lane.sessionId))
+      .toEqual({ model, provider_id: 'hermes', effort: expected });
+    expect(readDefault).not.toHaveBeenCalled();
+  });
+
+  it('continues a group task in its project, rebinds a missing project and isolates a chat grant', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    const lane = { botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner' as const, revision: 1 } };
+    const read = (id: string) => h.sqlite!.prepare('SELECT project_dir, working_dir, workspace_kind, status FROM sessions WHERE id = ?').get(id);
+    const first = await ensureBotGroupLaneSession({ ...lane, projectDir: '/development' });
+    if (!first.ok) throw new Error(first.message);
+    const followup = await ensureBotGroupLaneSession({ ...lane, projectDir: '/buddy', continueConversation: true }, async dir => dir);
+    expect(followup).toMatchObject({ sessionId: first.sessionId, created: false });
+    const next = await ensureBotGroupLaneSession({ ...lane, continueConversation: true }, async () => null);
+    if (!next.ok) throw new Error(next.message);
+    expect(read(first.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(next.sessionId)).toMatchObject({ workspace_kind: 'dialogue', project_dir: null });
+    const chat = await ensureBotGroupLaneSession({ ...lane, chatAccess: { mode: 'chat', revision: 2 }, projectDir: '/development' });
+    if (!chat.ok) throw new Error(chat.message);
+    expect(read(chat.sessionId)).toMatchObject({ workspace_kind: 'dialogue', project_dir: '/development',
+      working_dir: expect.stringContaining('chat-workspaces') });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
     });
+    // All group lanes, including private digests, are visible owner tasks.
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    vi.mocked(emitSessionCreated).mockClear();
+    const group = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group' });
+    const thread = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Topic',
+      chatAccess: { mode: 'owner', revision: 1 }, threadRootId: 'root' });
+    const digest = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Private digest',
+      chatAccess: { mode: 'owner', revision: 1 }, personalDigest: true });
+    if (!group.ok || !thread.ok || !digest.ok) throw new Error('Fixture lane creation failed');
+    expect(emitSessionCreated).toHaveBeenCalledTimes(3);
+    expect(emitSessionCreated).toHaveBeenCalledWith(digest.sessionId);
+    expect(emitSessionCreated).toHaveBeenCalledWith(group.sessionId);
+    expect(emitSessionCreated).toHaveBeenCalledWith(thread.sessionId);
+    h.sqlite!.prepare("UPDATE sessions SET status='archived' WHERE id=?").run(group.sessionId);
     h.searchConversations.mockResolvedValue({
       query: 'release',
       results: [],
@@ -986,10 +2828,247 @@ describe('Bot canonical Session lifecycle', () => {
       expect.objectContaining({
         query: 'release',
         limit: 12,
-        filters: expect.objectContaining({ sessionIds: [created.session.id] }),
+        filters: expect.objectContaining({ sessionIds: expect.arrayContaining([created.session.id, group.sessionId, thread.sessionId, digest.sessionId]) }),
       }),
       { sessionSources: null },
     );
+    expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
+  });
+
+  // DB tier, review r4657940362. Verify the actual session chosen by the iMessage adapter and
+  // turn runner for two groups sharing one transport, beyond the HTTP receiver's dedup receipt.
+  it('routes only the delegated iMessage group to its new teammate session', async () => {
+    const { BlueBubblesIM } = await import('@cindy/im');
+    // The real companion lane resolver depends on desktop IPC for callbacks
+    // outside this routing test. Keep the iMessage adapter and its DB work real.
+    vi.doMock('../../../maker-ipc/register', () => ({}));
+    const [{ wireIMessageOrchestrator }, { createImCompanionRouteDeps }] = await Promise.all([
+      import('../../../im/imessage/adapter'),
+      import('../../../im/shared/imBotBindingRuntime'),
+    ]).finally(() => vi.doUnmock('../../../maker-ipc/register'));
+    const store = await import('../../../im/shared/botImConnectionStore');
+    await invoke('local-db:bots:create', { id: 'bot-2', name: 'Group recipient' });
+    const selected = 'any;+;selected', other = 'any;+;control';
+    const authorization = 'ab'.repeat(32);
+    const connectionId = 'abcd12345678';
+    const contextId = `imessage-${connectionId}`;
+    const im = new BlueBubblesIM({} as never, { contextId: () => contextId } as never);
+    vi.spyOn(im, 'groupAuthorization').mockReturnValue(authorization);
+    const read = vi.spyOn(store, 'readBotImConnection').mockReturnValue({
+      id: connectionId, botId: 'bot-1', channel: 'imessage', createdAt: 1, botContextId: contextId,
+      iMessageGroupRoutes: { [selected]: { botId: 'bot-2', authorization, revision: 'abcdef123456', replyMode: 'always' } },
+    });
+    // The adapter, turn runner and lane DB are real. The desktop normally binds
+    // the vendor-options subscription when bootstrapping IM.
+    const unbind = bindImRuntimeFixture({
+      companionRoutes: createImCompanionRouteDeps,
+      sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
+    });
+    let router: ReturnType<typeof wireIMessageOrchestrator> | undefined;
+    try {
+      router = wireIMessageOrchestrator(im, {} as never, { instanceKey: connectionId, companionBotId: 'bot-1', connectionId });
+      for (const [group, botId] of [[selected, 'bot-2'], [other, 'bot-1']]) {
+        const target = await router.turnRunner.resolveRouteTarget(contextId, group);
+        expect(target?.botOwned).toEqual({ botId, lane: 'channel' });
+        const saved = h.sqlite!.prepare('SELECT bot_id,route_key FROM bot_session_links WHERE session_id=?').get(target!.row.id);
+        expect(saved).toMatchObject({ bot_id: botId, route_key: `im:imessage:${contextId}:g:${group}` });
+      }
+    } finally { router?.unregister(); unbind(); read.mockRestore(); await im.dispose(); }
+  });
+
+  it('creates one IM channel lane per route key, notifies the task list and keeps it out of private history search', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1',
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: 1,
+    });
+    vi.mocked(emitSessionCreated).mockClear();
+    const routeKey = 'im:telegram:777:g:-100123';
+    const first = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(first).toMatchObject({ ok: true, created: true });
+    if (!first.ok) throw new Error(first.message);
+    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
+      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
+    // The owner archived the lane from the task list: the next message resumes it, not a second lane.
+    // Restoring re-reads the task row with its tags, as in the production schema.
+    h.sqlite!.exec(`CREATE TABLE IF NOT EXISTS task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);`);
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
+    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
+      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
+    // A restore failure other than deletion must surface for retry, never replace the lane.
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
+    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
+      .rejects.toThrow(/Restore the managed task/);
+    h.sqlite!.prepare("UPDATE sessions SET status = 'active', orca_role = NULL WHERE id = ?").run(first.sessionId);
+    expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(first.sessionId);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(first.sessionId);
+    const canonical = h.sqlite!.prepare(
+      'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(created.session.id);
+    // Same Home workspace, model and permission profile as the canonical chat.
+    expect(h.sqlite!.prepare(
+      `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
+              s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
+       FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`,
+    ).get(first.sessionId)).toEqual({
+      source: 'bot',
+      status: 'active',
+      title: '[TG·群] 100123',
+      workspaceKind: 'dialogue',
+      role: 'channel',
+      routeKey,
+      ...canonical as object,
+    });
+
+    const [profile] = await invoke('local-db:bots:list', undefined);
+    expect(profile.sessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.sessionId, kind: 'channel', role: 'channel' }),
+    ]));
+
+    h.searchConversations.mockResolvedValue({
+      query: 'release', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+    });
+    await invoke('local-db:bots:search-history', { botId: 'bot-1', query: 'release', limit: 5 });
+    expect(h.searchConversations).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filters: expect.objectContaining({ sessionIds: [created.session.id] }) }),
+      { sessionSources: null },
+    );
+
+    await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
+      .resolves.toEqual([first.sessionId]);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBeNull();
+    const fresh = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(fresh).toMatchObject({ ok: true, created: true });
+    expect(fresh.ok && fresh.sessionId).not.toBe(first.sessionId);
+  });
+
+  // Same topic contract through the authorized mobile channel, including empty lanes and roots with colons (unit).
+  it.each(['local', 'remote'])('opens one private-chat topic per main-chat message via %s, with its own context note and timeline entry', async (entry) => {
+    const topicInvoke = async (channel: string, body: unknown): Promise<any> => entry === 'local' ? invoke(channel, body)
+      : runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel }, () => h.handlers.get(channel)!({}, body));
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id;
+    const insert = h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    // Host-written messages such as the opening hello carry colons in their clientId.
+    insert.run('m-root', 'bot-opening:inv-1', chatId, 'user', JSON.stringify({ text: 'Plan the launch post' }), 1_000);
+    const root = { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' };
+
+    // A root outside the companion's main Chat cannot carry a topic.
+    await expect(topicInvoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId: 'missing' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    const first = await topicInvoke('local-db:bots:dm-thread:ensure', { ...root, title: 'Plan the launch post' });
+    expect(first).toMatchObject({ ok: true, created: true });
+    expect(h.sqlite!.prepare('SELECT title FROM sessions WHERE id = ?').get(first.sessionId))
+      .toEqual({ title: 'Plan the launch post' });
+    await expect(topicInvoke('local-db:bots:dm-thread:ensure', root))
+      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
+    const canonical = h.sqlite!.prepare('SELECT working_dir AS workingDir, permission_mode AS permissionMode FROM sessions WHERE id = ?')
+      .get(chatId);
+    expect(h.sqlite!.prepare(`SELECT s.source, s.working_dir AS workingDir, s.permission_mode AS permissionMode,
+        l.role, l.route_key AS routeKey FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`)
+      .get(first.sessionId)).toEqual({ source: 'bot', role: 'thread', routeKey: `dm-thread:${chatId}:bot-opening:inv-1`, ...canonical as object });
+    const [profile] = await invoke('local-db:bots:list', undefined);
+    expect(profile.sessions).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: first.sessionId, kind: 'thread', threadRoot: { rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' },
+    })]));
+
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ dmThreadsSupported: true, sessions: expect.arrayContaining([
+      { id: first.sessionId, role: 'thread', status: 'active', threadRoot: { rootSessionId: chatId, rootClientId: 'bot-opening:inv-1' } },
+    ]) });
+
+    // Opened and left empty: no entry under the root yet.
+    await expect(topicInvoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId })).resolves.toEqual([]);
+    insert.run('t-1', 'topic-1', first.sessionId, 'user', JSON.stringify({ text: 'Shorter, please' }), 2_000);
+    insert.run('t-2', 'topic-2', first.sessionId, 'assistant', JSON.stringify('Here is a shorter draft.'), 3_000);
+    await expect(topicInvoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId })).resolves.toEqual([{
+      sessionId: first.sessionId, rootSessionId: chatId, rootClientId: 'bot-opening:inv-1',
+      replyCount: 2, lastReplyAt: 3_000, lastAssistantAt: 3_000, createdAt: expect.any(Number),
+    }]);
+
+    // The topic's model context names its root; a rewound root is reported as unavailable, not guessed.
+    const { readBotDmThreadContextNote } = await import('../../../maker-ipc/botDmThreadContext');
+    expect((await readBotDmThreadContextNote(first.sessionId))?.text).toContain('Plan the launch post');
+    await expect(readBotDmThreadContextNote(chatId)).resolves.toBeNull();
+    const rootImage = `xdt-image://${chatId}/plan.png`;
+    h.sqlite!.prepare("UPDATE messages SET content = ? WHERE id = 'm-root'")
+      .run(JSON.stringify({ images: [{ url: rootImage, originalName: 'plan.png' }] }));
+    expect(await readBotDmThreadContextNote(first.sessionId)).toMatchObject({
+      sourceSessionId: chatId, imageUrls: [rootImage], text: expect.stringContaining('plan.png'),
+    });
+    h.sqlite!.prepare("UPDATE messages SET rewind_at = 5000 WHERE id = 'm-root'").run();
+    const note = await readBotDmThreadContextNote(first.sessionId);
+    expect(note?.text).toContain('不可用');
+    expect(note?.imageUrls).toEqual([]);
+    expect(note?.text).not.toContain('Plan the launch post');
+  });
+
+  it('gives the companion the quoted message of a quote reply, re-read from its own chat', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id;
+    h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('m-quoted', 'quoted-1', chatId, 'assistant', JSON.stringify('Ship the launch post on Friday.'), 1_000);
+    const { readReplyQuoteNote } = await import('../../../maker-ipc/chatReplyQuoteNote');
+    const sent = (replyQuote: unknown) => JSON.stringify({ text: 'Why Friday?', images: [], files: [], replyQuote });
+    // The original comes from the chat itself; the excerpt the renderer sent is display only.
+    const note = await readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'assistant', excerpt: 'forged' }));
+    expect(note?.text).toContain('Ship the launch post on Friday.');
+    expect(note?.text).not.toContain('forged');
+    await expect(readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'system', excerpt: '' }))).resolves.toBeNull();
+    await expect(readReplyQuoteNote(chatId, JSON.stringify({ text: 'no quote', images: [], files: [] }))).resolves.toBeNull();
+    // A quote that points elsewhere or at a rewound row says the original is unavailable.
+    expect((await readReplyQuoteNote('other-session', sent({ clientId: 'quoted-1', role: 'assistant', excerpt: '' })))?.text)
+      .toContain('不可用');
+    h.sqlite!.prepare("UPDATE messages SET rewind_at = 5000 WHERE id = 'm-quoted'").run();
+    const rewound = await readReplyQuoteNote(chatId, sent({ clientId: 'quoted-1', role: 'assistant', excerpt: '' }));
+    expect(rewound?.text).toContain('不可用');
+    expect(rewound?.text).not.toContain('Ship the launch post');
+    // An owner message with only an attachment is still there, not "unavailable".
+    h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('m-image', 'image-1', chatId, 'user', JSON.stringify({ text: '', images: [{ url: `xdt-image://${chatId}/chart.png`, originalName: 'chart.png' }], files: [] }), 2_000);
+    const imageOnly = await readReplyQuoteNote(chatId, sent({ clientId: 'image-1', role: 'user', excerpt: 'chart.png' }));
+    expect(imageOnly?.text).toContain('chart.png');
+    expect(imageOnly?.text).not.toContain('不可用');
+    const { prependPrivateChatContext } = await import('../../../maker-ipc/privateChatContext');
+    const path = join(h.userDataDir, 'chart.png');
+    writeFileSync(path, Buffer.from('image fixture'));
+    const url = `xdt-image://${chatId}/chart.png`;
+    const image = { type: 'image', path, mimeType: 'image/png', managedUrl: url };
+    const prepare = vi.fn(async () => ({ type: 'user' as const, content: [image] }));
+    const wire = await prependPrivateChatContext('Explain the chart', imageOnly!, chatId, prepare);
+    expect(prepare).toHaveBeenCalledWith(chatId, { type: 'user', content: [{ type: 'image', path: url }] });
+    expect(wire).toMatchObject({ content: [expect.objectContaining({ type: 'text' }), { type: 'text', text: 'Explain the chart' }, image] });
+    prepare.mockClear();
+    const denied = await prependPrivateChatContext('why?', {
+      ...imageOnly!, imageUrls: ['xdt-image://another-session/chart.png', '/tmp/chart.png'],
+    }, chatId, prepare);
+    expect(denied).toContain('部分背景图片未随本轮送达');
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await prependPrivateChatContext({ type: 'user', content: [image] }, imageOnly!, chatId, prepare))
+      .toMatchObject({ content: [expect.objectContaining({ type: 'text' }), image] });
+    expect(prepare).not.toHaveBeenCalled();
+    // A blob visible to this account needs a grant from the selected original session.
+    const { recordBlob } = await import('../../../cindy-media/ledger');
+    const hash = 'f'.repeat(64);
+    const managedUrl = `cindy-media://blobs/${hash}.png`;
+    const context = { ...imageOnly!, imageUrls: [managedUrl] };
+    expect(await prependPrivateChatContext('why?', context, chatId, prepare)).toContain('部分背景图片未随本轮送达');
+    expect(prepare).not.toHaveBeenCalled();
+    await recordBlob({ hash, ext: 'png', mimeType: 'image/png', bytes: 13 }, context.owner.client.drizzle);
+    h.sqlite!.prepare('INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run('quoted-chart', hash, 'session-attachment', chatId, Date.now());
+    prepare.mockResolvedValue({ type: 'user', content: [{ ...image, managedUrl }] });
+    expect(await prependPrivateChatContext('why?', context, chatId, prepare))
+      .toMatchObject({ content: [expect.anything(), expect.anything(), { type: 'image', managedUrl }] });
+    h.ownerScopeKey = 'other';
+    await expect(prependPrivateChatContext('why?', context, chatId, prepare)).rejects.toThrow('OWNER_CHANGED');
   });
 
   it('records runtime preparation separately from successful Agent startup', async () => {
@@ -1212,7 +3291,12 @@ describe('Bot canonical Session lifecycle', () => {
     expect(snapshots).toEqual([]);
   });
 
-  it('resolves every remote capability catalog against the target host', async () => {
+  it.each([
+    { agentKind: 'codex' as const, helperEnabled: true },
+    { agentKind: 'claude-code' as const, helperEnabled: true },
+    { agentKind: 'codex' as const, helperEnabled: false },
+    { agentKind: 'claude-code' as const, helperEnabled: false },
+  ])('resolves remote capabilities and helper guidance from the same catalog ($agentKind, helper=$helperEnabled)', async ({ agentKind, helperEnabled }) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
       expectedCanonicalSessionId: null,
@@ -1221,7 +3305,7 @@ describe('Bot canonical Session lifecycle', () => {
     const inputs: Array<{ kind: string; remoteHostId?: string }> = [];
     const opts: MakerSessionCreateOpts = {
       id: created.session.id,
-      agentKind: 'codex',
+      agentKind,
       workingDir: '/srv/cindy-bot',
       remoteHostId: 'remote-host-1',
       workspaceKind: 'project',
@@ -1240,7 +3324,12 @@ describe('Bot canonical Session lifecycle', () => {
       },
       listToolsets: async (input) => {
         inputs.push({ kind: 'toolsets', remoteHostId: input.remoteHostId });
-        return [];
+        return [{
+          id: 'xdt_helper', name: 'Helper', essential: true,
+          available: helperEnabled && isBotToolsetAvailableOnTarget({
+            ...input, agentKind: requireBuiltinAgentKind(input.agentKind, 'teammate tools'), toolsetId: 'xdt_helper',
+          }),
+        }];
       },
     });
 
@@ -1249,9 +3338,46 @@ describe('Bot canonical Session lifecycle', () => {
       { kind: 'mcp', remoteHostId: 'remote-host-1' },
       { kind: 'toolsets', remoteHostId: 'remote-host-1' },
     ]);
+    const policy = opts.botRuntimeProfile!.toolsetPolicy;
+    const allowed = resolveBotAllowedBuiltinPluginIds(policy.catalog, policy.configured);
+    expect(allowed.includes('xdt_helper')).toBe(helperEnabled);
+    expect(opts.botProfileContextPrompt?.includes('`list_agents`')).toBe(helperEnabled);
+    expect(opts.botProfileContextPrompt?.includes('`find_teammate_capabilities`')).toBe(helperEnabled);
+    // Remote Claude/Codex mount helper but not the cindy plugin gateway.
+    expect(opts.botProfileContextPrompt).not.toContain('ghost_list');
+    expect(opts.botProfileContextPrompt).not.toContain('ghost_call');
   });
 
-  it('keeps ambient catalogs only as explicit disabled rows under legacy inherit', async () => {
+  it('keeps plugin discovery guidance for remote Pi because cindy is tunneled', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1',
+      expectedCanonicalSessionId: null,
+      expectedProfileVersion: 1,
+    });
+    const opts: MakerSessionCreateOpts = {
+      id: created.session.id,
+      agentKind: 'pi',
+      workingDir: '/srv/cindy-bot',
+      remoteHostId: 'remote-host-1',
+      workspaceKind: 'project',
+      model: 'grok-4.5',
+      permissionMode: 'ask',
+    };
+
+    await hydrateBotProfileRuntime(opts, {
+      listSkills: async () => [],
+      listMcpServers: async () => [],
+      listToolsets: async () => [{
+        id: 'xdt_helper', name: 'Helper', essential: true, available: true,
+      }],
+    });
+
+    expect(opts.botProfileContextPrompt).toContain('`find_teammate_capabilities`');
+    expect(opts.botProfileContextPrompt).toContain('ghost_list');
+    expect(opts.botProfileContextPrompt).toContain('ghost_call');
+  });
+
+  it('inherits MCP and tools while preserving the companion Skill selection', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
       expectedCanonicalSessionId: null,
@@ -1298,9 +3424,114 @@ describe('Bot canonical Session lifecycle', () => {
         configured: [],
         catalog: [expect.objectContaining({ name: 'research' })],
       },
-      mcpPolicy: { mode: 'allowlist', configured: [] },
-      toolsetPolicy: { mode: 'allowlist', configured: [] },
+      mcpPolicy: { mode: 'allowlist', configured: ['docs'] },
+      toolsetPolicy: { mode: 'allowlist', configured: ['browser'] },
     });
+  });
+
+  it.each([
+    { versioned: false, selected: true, mode: 'inherit', expectedMcp: ['docs', 'mail'], expectedTools: ['browser', 'calendar'] },
+    { versioned: false, selected: false, mode: 'inherit', expectedMcp: ['docs', 'mail'], expectedTools: ['browser', 'calendar'] },
+    { versioned: true, selected: false, mode: 'allowlist', expectedMcp: [], expectedTools: [] },
+    { versioned: true, selected: true, mode: 'allowlist', expectedMcp: ['docs'], expectedTools: ['browser'] },
+  ])('keeps stored capability selections consistent in settings and runtime: %j', async (entry) => {
+    const row = h.sqlite!.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ? AND version = 1')
+      .get('bot-1') as { capabilities_json: string };
+    const config = { ...JSON.parse(row.capabilities_json),
+      toolsetMode: 'allowlist', toolsets: entry.selected ? ['browser'] : [],
+      mcpMode: 'allowlist', mcpServers: entry.selected ? ['docs'] : [],
+    };
+    if (entry.versioned) config.toolCapabilityVersion = 1;
+    else delete config.toolCapabilityVersion;
+    h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ? AND version = 1')
+      .run(JSON.stringify(config), 'bot-1');
+    const loaded = await invoke('local-db:bots:get', 'bot-1');
+    expect(loaded.capabilities).toMatchObject({ toolsetMode: entry.mode, mcpMode: entry.mode });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const opts: MakerSessionCreateOpts = {
+      id: created.session.id, agentKind: 'pi', workingDir: created.session.workingDir,
+      workspaceKind: 'dialogue', model: 'grok-4.5', permissionMode: 'ask',
+    };
+    await hydrateBotProfileRuntime(opts, {
+      listSkills: async () => [],
+      listMcpServers: async () => ['docs', 'mail'].map(name => ({ name, source: 'custom', available: true })),
+      listToolsets: async () => ['browser', 'calendar'].map(id => ({ id, name: id, available: true })),
+    });
+    expect(opts.botRuntimeProfile).toMatchObject({
+      mcpPolicy: { mode: 'allowlist', configured: entry.expectedMcp },
+      toolsetPolicy: { mode: 'allowlist', configured: entry.expectedTools },
+    });
+  });
+
+  // DB regression: shared learning used to leave running chats with the old
+  // memory/Skill index. Exercise hydrate + persisted applied snapshots, not hash
+  // implementation details; the minimal mutation keeps Profile and paths fixed.
+  it.each(['canonical', 'channel', 'thread'])('refreshes shared learned resources in a running %s chat', async role => {
+    // Model successive completed bootstraps at distinct persisted times. Real
+    // millisecond ties otherwise make the existing latest-snapshot query arbitrary.
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
+    try {
+      const created = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      h.sqlite!.prepare('UPDATE bot_session_links SET role=? WHERE session_id=?').run(role, created.session.id);
+      const makeOpts = (): MakerSessionCreateOpts => ({
+        id: created.session.id, agentKind: 'codex', workingDir: created.session.workingDir,
+        workspaceKind: 'dialogue', model: 'gpt-5', permissionMode: 'bypassPermissions',
+      });
+      let index = '# Memory\n';
+      let updatedAt = 'v1';
+      const deps = {
+        readMemoryIndex: async () => index,
+        listOwnSkills: async () => ({ pluginRoot: '/skills', skills: [{
+          name: 'report', description: 'A verified report format', path: '/skills/report', updatedAt,
+        }] }),
+      };
+      const initial = await hydrateBotProfileRuntime(makeOpts(), deps);
+      await markBotProfileRuntimeApplied(initial!);
+      expect((await hydrateBotProfileRuntime(makeOpts(), deps))?.runtimeEpochChanged).toBe(false);
+      index += '- [Conclusion first](feedback_conclusion.md)\n';
+      const changed = await hydrateBotProfileRuntime(makeOpts(), deps);
+      expect(changed?.runtimeEpochChanged).toBe(true);
+      await markBotProfileRuntimeApplied(changed!);
+      expect((await hydrateBotProfileRuntime(makeOpts(), deps))?.runtimeEpochChanged).toBe(false);
+      updatedAt = 'v2';
+      expect((await hydrateBotProfileRuntime(makeOpts(), deps))?.runtimeEpochChanged).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  // PR #11992 review (P1): a refresh signal may skip the rebuild only after a
+  // real comparison. If the first runtime-applied write failed (Maker still
+  // publishes the runtime), there is no baseline: a later Profile change must
+  // still rebuild instead of being read as "unchanged".
+  it('keeps rebuilding on refresh signals until an applied baseline exists', async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
+    try {
+      const created = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      const makeOpts = (): MakerSessionCreateOpts => ({
+        id: created.session.id, agentKind: 'codex', workingDir: created.session.workingDir,
+        workspaceKind: 'dialogue', model: 'gpt-5', permissionMode: 'bypassPermissions',
+      });
+      await hydrateBotProfileRuntime(makeOpts()); // started, but never marked applied
+      await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: false } });
+      const noBaseline = await hydrateBotProfileRuntime(makeOpts(), {}, { persistSnapshot: false });
+      expect(noBaseline?.runtimeEpochChanged).toBe(false);
+      expect(botRuntimeRefreshNeedsReplacement(noBaseline)).toBe(true);
+
+      await markBotProfileRuntimeApplied((await hydrateBotProfileRuntime(makeOpts()))!);
+      const unchanged = await hydrateBotProfileRuntime(makeOpts(), {}, { persistSnapshot: false });
+      expect(botRuntimeRefreshNeedsReplacement(unchanged)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('refreshes canonical Skill resources in place when their fingerprint changes', async () => {
@@ -1392,6 +3623,11 @@ describe('Bot canonical Session lifecycle', () => {
     await hydrateBotProfileRuntime(opts, {
       listSkills: async () => [],
       listOwnSkills: async ({ botId }) => ({
+        baseline: { pluginRoot: '/userdata/managed-teammate-skills/v1', skill: {
+          name: 'teammate-guide', description: 'Shared baseline',
+          path: '/userdata/managed-teammate-skills/v1/skills/teammate-guide',
+          filePath: '/userdata/managed-teammate-skills/v1/skills/teammate-guide/SKILL.md',
+        } },
         pluginRoot: `/userdata/bot-skills/${botId}`,
         skills: [{
           name: 'weekly-report',
@@ -1403,6 +3639,9 @@ describe('Bot canonical Session lifecycle', () => {
     }, { persistSnapshot: false });
 
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toEqual([
+      { name: 'teammate-guide', description: 'Shared baseline',
+        path: '/userdata/managed-teammate-skills/v1/skills/teammate-guide',
+        filePath: '/userdata/managed-teammate-skills/v1/skills/teammate-guide/SKILL.md' },
       {
         name: 'weekly-report',
         description: 'How I put the weekly report together',
@@ -1412,13 +3651,19 @@ describe('Bot canonical Session lifecycle', () => {
     ]);
     // Claude Code 只会开关它自己发现到的 Skill,所以还要给它一个本地 plugin 根。
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkillPluginRoots).toEqual([
+      '/userdata/managed-teammate-skills/v1',
       '/userdata/bot-skills/bot-1',
     ]);
+    expect(opts.botProfileContextPrompt).toContain('Use `update_teammate_profile`');
+    expect(opts.botProfileContextPrompt).not.toContain('direct the user to the teammate’s model settings');
+    // The card details are on-demand (read_teammate_skill name=plugins); the core keeps the route.
+    expect(opts.botProfileContextPrompt).toContain('Plugin logins go through `connect_account` cards on the trusted desktop.');
+    expect(opts.botProfileContextPrompt).not.toContain('This remote runtime has no authorization cards');
     // 用户配的 Skill 那一栏不受影响。
     expect(opts.botRuntimeProfile?.skillPolicy.catalog).toEqual([]);
   });
 
-  it('does not mount local learned Skills into a remote Bot task', async () => {
+  it.each(['pi', 'claude-code', 'codex'] as const)('does not advertise or mount local personal Skills on remote %s', async (agentKind) => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
       expectedCanonicalSessionId: null,
@@ -1426,7 +3671,7 @@ describe('Bot canonical Session lifecycle', () => {
     });
     const opts: MakerSessionCreateOpts = {
       id: created.session.id,
-      agentKind: 'pi',
+      agentKind,
       workingDir: created.session.workingDir,
       workspaceKind: 'dialogue',
       model: 'grok-4.5',
@@ -1436,6 +3681,7 @@ describe('Bot canonical Session lifecycle', () => {
 
     await hydrateBotProfileRuntime(opts, {
       listSkills: async () => [],
+      listToolsets: async () => [{ id: 'xdt_helper', name: 'Helper', available: true }],
       listOwnSkills: async () => ({
         pluginRoot: '/userdata/bot-skills/bot-1',
         skills: [{ name: 'weekly-report', description: '', path: '/userdata/bot-skills/bot-1/skills/weekly-report' }],
@@ -1445,6 +3691,49 @@ describe('Bot canonical Session lifecycle', () => {
     // 路径是本机的,远端 harness 打不开 —— 挂一串死路径比不挂更糟。
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toBeUndefined();
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkillPluginRoots).toBeUndefined();
+    expect(opts.botProfileContextPrompt).not.toContain('`save_teammate_skill`');
+    expect(opts.botProfileContextPrompt).not.toContain('`list_teammate_skills`');
+    expect(opts.botProfileContextPrompt).not.toContain('then create or refine a useful personal Skill');
+    expect(opts.botProfileContextPrompt).toContain('Personal Skill storage and learning are unavailable');
+    expect(opts.botProfileContextPrompt).toContain('`create_teammate`');
+    expect(opts.botProfileContextPrompt).toContain('`list_agents`');
+    expect(opts.botProfileContextPrompt).toContain('Respect the memory switch');
+    expect(opts.botProfileContextPrompt).toContain('Use `update_teammate_profile`');
+    expect(opts.botProfileContextPrompt).not.toContain('direct the user to the teammate’s model settings');
+    expect(opts.botProfileContextPrompt).not.toContain('Plugin logins go through `connect_account` cards');
+    if (agentKind === 'pi') {
+      expect(opts.botProfileContextPrompt).toContain('`ghost_list`, `ghost_info`, `ghost_call`');
+      expect(opts.botProfileContextPrompt).toContain('This remote runtime has no authorization cards: point the user to the trusted desktop\'s Plugins page.');
+    } else {
+      expect(opts.botProfileContextPrompt).not.toContain('`ghost_call`');
+    }
+  });
+
+  it.each(['canonical', 'delegation'] as const)('rejects remote %s personal Skill access before local storage or refresh', async (role) => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    h.sqlite!.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ?').run('ssh-host', sessionId);
+    h.sqlite!.prepare('UPDATE bot_session_links SET role = ? WHERE session_id = ?').run(role, sessionId);
+    const userDataDir = join(h.userDataDir, `remote-skill-guard-${role}`);
+    const requestRefresh = vi.fn(async () => true);
+    const deps = { userDataDir, requestRefresh };
+    const input = { callerSessionId: sessionId, name: 'Verified workflow', description: 'A reusable method', body: 'A verified sequence of steps.' };
+    const rejected = { ok: false, errorCode: 'REMOTE_SKILLS_UNAVAILABLE' };
+    expect(await listBotSkillsForSession({ callerSessionId: sessionId }, deps)).toMatchObject(rejected);
+    expect(await saveBotSkillForSession(input, deps)).toMatchObject(rejected);
+    expect(existsSync(userDataDir)).toBe(false);
+    expect(requestRefresh).not.toHaveBeenCalled();
+
+    // Device-link control of a desktop runtime is still local: the execution
+    // target, not the caller's phone/transport, determines shelf availability.
+    h.sqlite!.prepare('UPDATE sessions SET remote_host_id = NULL WHERE id = ?').run(sessionId);
+    expect(await saveBotSkillForSession(input, deps)).toMatchObject({ ok: true, effective: 'next-turn' });
+    expect(await listBotSkillsForSession({ callerSessionId: sessionId }, deps)).toMatchObject({
+      ok: true, skills: [expect.objectContaining({ name: input.name })],
+    });
+    expect(requestRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('does not promise or mount a local Bot Home into a remote task', async () => {
@@ -1496,10 +3785,12 @@ describe('Bot canonical Session lifecycle', () => {
       permissionMode: 'bypassPermissions',
     });
 
-    const first = await hydrateBotProfileRuntime(makeOpts(), {
+    const initial = makeOpts();
+    const first = await hydrateBotProfileRuntime(initial, {
       listSkills: async () => [],
       listOwnSkills: async () => ({ pluginRoot: '/userdata/bot-skills/bot-1', skills: [] }),
     });
+    expect(initial.botProfileContextPrompt).toContain('save_teammate_skill');
     await markBotProfileRuntimeApplied(first!);
 
     const resumed = makeOpts();
@@ -1535,8 +3826,8 @@ describe('Bot canonical Session lifecycle', () => {
       },
     }, { persistSnapshot: false });
 
-    // 读不出自己的技能架子不是「用户配的 Skill 有一条不可用」,不该稀释降级信号。
-    expect(snapshot?.resolutionStatus).toBe('applied');
+    // The session starts with a degraded snapshot. No individual skill was identified as missing.
+    expect(snapshot?.resolutionStatus).toBe('degraded');
     expect(snapshot?.unavailableSkills).toEqual([]);
     expect(opts.botRuntimeProfile?.skillPolicy.ownSkills).toBeUndefined();
   });
@@ -1587,13 +3878,561 @@ describe('Bot canonical Session lifecycle', () => {
     });
   });
 
+  it('discovers and joins existing capabilities without copying connection secrets or changing another Bot', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const callerSessionId = created.session.id;
+    const discovered = await findBotCapabilities({ callerSessionId, kind: 'mcp' });
+    expect(discovered).toMatchObject({ ok: true, capabilities: [{ id: 'shared-docs', joined: true, available: true }] });
+    expect(JSON.stringify(discovered)).not.toMatch(/FAKE_SECRET|example.invalid|Authorization/);
+    await expect(selectBotCapability({ callerSessionId, kind: 'mcp', id: 'shared-docs', joined: true })).resolves.toMatchObject({ ok: true, effective: 'next-turn' });
+    await expect(findBotCapabilities({ callerSessionId, kind: 'mcp' })).resolves.toMatchObject({ capabilities: [{ id: 'shared-docs', joined: true }] });
+    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(callerSessionId, 'profile');
+    await expect(selectBotCapability({ callerSessionId, kind: 'skill', id: 'release-check', joined: true })).resolves.toMatchObject({ ok: true });
+    await expect(findBotCapabilities({ callerSessionId, kind: 'skill' })).resolves.toMatchObject({ capabilities: [{ id: 'release-check', joined: true }] });
+    await expect(selectBotCapability({ callerSessionId, kind: 'mcp', id: 'shared-docs', joined: false })).resolves.toMatchObject({ ok: true, joined: false });
+    await expect(findBotCapabilities({ callerSessionId, kind: 'skill' })).resolves.toMatchObject({ capabilities: [{ id: 'release-check', joined: true }] });
+  });
+
+  it('keeps an active official skill authoritative over its namesake until it is turned off', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const input = { callerSessionId: created.session.id, kind: 'skill' as const, id: 'pr', joined: true };
+    const serviceWith = (officialEnabled: boolean) => createBotCapabilityService({
+      ...capabilityDeps,
+      getMaker: () => ({ getSession: h.getSession, listAgentSkills: async () => ({ skills: [
+        { kind: 'agent-skill' as const, name: 'pr', source: 'skill' as const, cindyOfficial: true, enabled: officialEnabled },
+        { kind: 'agent-skill' as const, name: 'pr', source: 'user' as const, enabled: true },
+      ] }) }),
+    });
+    await expect(serviceWith(true).select(input)).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_SELECTABLE' });
+    await expect(serviceWith(false).select(input)).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each(['skill', 'toolset-global', 'toolset-provider', 'mcp'] as const)(
+    'revalidates newly added %s at the settings save boundary without blocking old references', async (scenario) => {
+      const created = await invoke('local-db:bots:create-canonical-session', {
+        botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      let available = true;
+      const kind = scenario.startsWith('toolset') ? 'toolset' as const : scenario as 'skill' | 'mcp';
+      const id = kind === 'skill' ? 'release-check' : kind === 'toolset' ? 'calendar' : 'shared-docs';
+      const field = kind === 'skill' ? 'skills' : kind === 'toolset' ? 'toolsets' : 'mcpServers';
+      const patch = (ids: string[]) => kind === 'skill' ? { skills: ids } : { capabilities: { [field]: ids } };
+      const listAgentSkills = vi.fn(async (_agentKind: AgentKind, opts: { forceReload?: boolean }) => ({
+        skills: available || !opts.forceReload
+          ? [{ kind: 'agent-skill' as const, source: 'user' as const, name: 'release-check', enabled: true }] : [],
+      }));
+      const resolveBotAgentKind = vi.fn(capabilityDeps.resolveBotAgentKind);
+      const service = createBotCapabilityService({
+        ...capabilityDeps, resolveBotAgentKind,
+        getMaker: () => ({ listAgentSkills }),
+        getPluginRegistry: () => ({
+          getPlugins: getPluginRegistry().getPlugins,
+          getEnableState: async (id, workingDir) => ({
+            ...await getPluginRegistry().getEnableState(id, workingDir),
+            effectiveEnabled: scenario !== 'toolset-global' || available,
+          }),
+        }),
+        isBotToolsetAvailable: () => scenario !== 'toolset-provider' || available,
+        listMcpServers: async (input) => available ? capabilityDeps.listMcpServers(input) : [],
+      });
+      h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+      await expect(service.list({ callerSessionId: created.session.id, kind })).resolves.toMatchObject({
+        capabilities: expect.arrayContaining([expect.objectContaining({ id, available: true })]),
+      });
+      available = false;
+      await expect(service.select({ callerSessionId: created.session.id, kind, id, joined: true }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', name: 'Unsaved name', ...patch([id]), capabilityBaseline: { [field]: [] } }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(h.sqlite!.prepare('SELECT current_version, display_name FROM bot_profiles WHERE id = ?').get('bot-1'))
+        .toEqual({ current_version: 1, display_name: 'Release Bot' });
+      if (kind === 'skill') expect(listAgentSkills).toHaveBeenLastCalledWith('pi', expect.objectContaining({ forceReload: true }));
+      available = true;
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', ...patch([id]) })).resolves.toMatchObject({ currentVersion: 2 });
+      available = false;
+      resolveBotAgentKind.mockClear();
+      // Retaining a now-unavailable reference must not prevent an unrelated edit or removal.
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', name: 'Saved name', ...patch([id]) })).resolves.toMatchObject({ name: 'Saved name' });
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', ...patch([]) })).resolves.toBeTruthy();
+      expect(resolveBotAgentKind).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['skills', 'mcpServers', 'toolsets'] as const)('merges stale settings %s without losing concurrent joins or restoring external removals', async (field) => {
+    const patch = (ids: string[]) => field === 'skills' ? { skills: ids } : { capabilities: { [field]: ids } };
+    const selected = (profile: { skills: string[]; capabilities: { mcpServers: string[]; toolsets: string[] } }): string[] =>
+      field === 'skills' ? profile.skills : profile.capabilities[field];
+    // Model-side writes use the same mutation with their captured version. The
+    // renderer has not received this new snapshot when its request reaches Main.
+    await updateStoredBotProfile({ id: 'bot-1', ...patch(['external']) }, 1);
+    const saved = await invoke('local-db:bots:update', {
+      id: 'bot-1', ...patch(['local']), capabilityBaseline: { [field]: [] },
+    });
+    expect(selected(saved)).toEqual(['external', 'local']);
+    expect(h.validateCapabilityAdditions).toHaveBeenLastCalledWith(expect.objectContaining({
+      next: expect.objectContaining({ [field]: ['external', 'local'] }),
+    }));
+    expect(saved).not.toHaveProperty('capabilityBaseline');
+    // A trailing save can run before the merged response is rendered. Its local
+    // baseline still lacks external; removing local must leave external alone.
+    const trailing = await invoke('local-db:bots:update', {
+      id: 'bot-1', ...patch([]), capabilityBaseline: { [field]: ['local'] },
+    });
+    expect(selected(trailing)).toEqual(['external']);
+    await updateStoredBotProfile({ id: 'bot-1', ...patch([]) }, trailing.currentVersion);
+    const afterRemoval = await invoke('local-db:bots:update', {
+      id: 'bot-1', ...patch(['external', 'new-local']), capabilityBaseline: { [field]: ['external'] },
+    });
+    expect(selected(afterRemoval)).toEqual(['new-local']);
+    // Repeating the same local delta is idempotent.
+    const repeated = await invoke('local-db:bots:update', {
+      id: 'bot-1', ...patch(['external', 'new-local']), capabilityBaseline: { [field]: ['external'] },
+    });
+    expect(selected(repeated)).toEqual(['new-local']);
+    expect(repeated.currentVersion).toBe(afterRemoval.currentVersion);
+  });
+
+  it.each([null, [], { skills: [42] }, { toolsets: [] }])('rejects malformed or unmatched capability baselines: %j', async (capabilityBaseline) => {
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', skills: ['new'], capabilityBaseline }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(1);
+  });
+
+  it('validates a settings grant against the model chain saved in the same update', async () => {
+    const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };
+    h.customMcpConfigs.push(eventsConfig);
+    await refreshCustomMcpProviders();
+    // Keep this test on the legacy direct provider path so the model-route
+    // admission guard still covers a transport unavailable to Codex.
+    const eventsProviderIndex = h.mcpProviders.findIndex((provider) => provider.name === eventsConfig.id);
+    expect(eventsProviderIndex).toBeGreaterThanOrEqual(0);
+    h.mcpProviders[eventsProviderIndex] = new CustomMcpProvider(eventsConfig, () => null);
+    const chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChain: chain } });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const apply = vi.fn();
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current: { agentKind: 'claude-code', model: 'claude-x', providerId: null, effort: null, fastMode: false }, hasRuntimeOverride: true }), apply });
+    const resolveBotAgentKind = vi.fn(async (id: string, draft?: BotModelRoute[]) => (await reconcile.preview(id, draft))?.agentKind ?? null);
+    const service = createBotCapabilityService({ ...capabilityDeps, resolveBotAgentKind });
+    h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+    const next = [{ ...chain[0]!, harness: 'codex', model: 'codex-x' }];
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChain: next, mcpServers: ['events'] } }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(resolveBotAgentKind).toHaveBeenLastCalledWith(created.session.id, next);
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(2);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'version'])('does not commit a validated settings grant after an in-flight %s change', async (change) => {
+    await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const service = createBotCapabilityService({ ...capabilityDeps,
+      listMcpServers: async (input) => {
+        if (change === 'owner') h.ownerScopeKey = 'another-owner';
+        else h.sqlite!.prepare('UPDATE bot_profiles SET current_version = current_version + 1 WHERE id = ?').run('bot-1');
+        return capabilityDeps.listMcpServers(input);
+      },
+    });
+    h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: { mcpServers: ['shared-docs'] }, capabilityBaseline: { mcpServers: [] } })).rejects.toBeTruthy();
+    expect(h.sqlite!.prepare('SELECT COUNT(*) FROM bot_profile_versions WHERE bot_id = ?').pluck().get('bot-1')).toBe(1);
+  });
+
+  it('validates model-side grants against the next configured route while the old turn is running', async () => {
+    let chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
+    const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };
+    h.customMcpConfigs.push(eventsConfig);
+    await refreshCustomMcpProviders();
+    // The production registry mounts the Apps facade for every harness. Use a
+    // direct provider here to exercise the route-change rejection itself.
+    const eventsProviderIndex = h.mcpProviders.findIndex((provider) => provider.name === eventsConfig.id);
+    expect(eventsProviderIndex).toBeGreaterThanOrEqual(0);
+    h.mcpProviders[eventsProviderIndex] = new CustomMcpProvider(eventsConfig, () => null);
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChain: chain } });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const current = { agentKind: 'claude-code' as const, model: 'claude-x', providerId: null, effort: null, fastMode: false };
+    const apply = vi.fn(async () => {});
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current, hasRuntimeOverride: true }),
+      apply,
+    });
+    await reconcile(created.session.id);
+    const listAgentSkills = vi.fn(async (agentKind: AgentKind) => ({
+      skills: [{ kind: 'agent-skill' as const, name: 'route-skill', source: 'user' as const, enabled: agentKind === 'claude-code' }],
+    }));
+    const toolsetAvailable = vi.fn((ctx: { agentKind: AgentKind }) => ctx.agentKind === 'claude-code');
+    const service = createBotCapabilityService({
+      ...capabilityDeps,
+      getMaker: () => ({ getSession: () => current, listAgentSkills }),
+      isBotToolsetAvailable: toolsetAvailable,
+      resolveBotAgentKind: async (id) => (await reconcile.preview(id))?.agentKind ?? null,
+    });
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const, id: 'events' };
+    await expect(service.list(input)).resolves.toMatchObject({ capabilities: expect.arrayContaining([
+      expect.objectContaining({ id: 'events', available: true }),
+    ]) });
+    // The profile changes during the current Claude turn; it has not applied a switch yet.
+    chain = [{ ...chain[0]!, harness: 'codex', model: 'codex-x' }];
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChain: chain } });
+    for (const [kind, id] of [['mcp', 'events'], ['skill', 'route-skill'], ['toolset', 'calendar']] as const) {
+      await expect(service.list({ ...input, kind })).resolves.toMatchObject({
+        capabilities: expect.arrayContaining([expect.objectContaining({ id, available: false })]),
+      });
+      await expect(service.select({ ...input, kind, id, joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    }
+    expect(listAgentSkills).toHaveBeenLastCalledWith('codex', expect.anything());
+    expect(toolsetAvailable).toHaveBeenLastCalledWith(expect.objectContaining({ agentKind: 'codex' }));
+    expect(apply).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(3);
+    // Previewing a grant must not consume the pending route change for the next send.
+    await reconcile(created.session.id);
+    expect(apply).toHaveBeenCalledWith(created.session.id, expect.objectContaining({ agentKind: 'codex' }), current);
+  });
+
+  it.each(['missing', 'error', 'owner-change'])('does not use the current route when next-turn preview fails: %s', async (reason) => {
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { mcpServers: ['shared-docs'], mcpMode: 'allowlist' } });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const listMcpServers = vi.fn(capabilityDeps.listMcpServers);
+    const resolveBotAgentKind = vi.fn(async (): Promise<AgentKind | null> => {
+      if (reason === 'error') throw new Error('preview failed');
+      if (reason === 'owner-change') { h.ownerScopeKey = 'owner-b'; return 'claude-code'; }
+      return null;
+    });
+    const service = createBotCapabilityService({ ...capabilityDeps, listMcpServers, resolveBotAgentKind });
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const, id: 'shared-docs' };
+    await expect(service.select({ ...input, joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_SELECTION_FAILED' });
+    expect(listMcpServers).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(2);
+    h.ownerScopeKey = 'owner-a:1';
+    resolveBotAgentKind.mockClear();
+    await expect(service.select({ ...input, joined: false })).resolves.toMatchObject({ ok: true });
+    expect(resolveBotAgentKind).not.toHaveBeenCalled();
+  });
+
+  it.each(['cindy_helper', '__proto__', 'constructor', 'bad_header'])('rejects MCP %s quarantined by the actual registry while keeping its saved reference removable', async (id) => {
+    h.customMcpConfigs.push({
+      id, name: 'Legacy MCP', transport: 'http', url: 'https://example.invalid/legacy',
+      headers: id === 'bad_header' ? { 'X-Name': '中文' } : {},
+    });
+    await refreshCustomMcpProviders();
+    expect(h.mcpProviders.filter((provider) => provider instanceof CustomMcpProvider).map((provider) => provider.name)).toEqual(['shared-docs']);
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: [id], mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const };
+    const discovered = await findBotCapabilities(input);
+    expect(discovered).toMatchObject({
+      ok: true, capabilities: expect.arrayContaining([
+        { id, name: 'Legacy MCP', description: 'http', available: false, joined: true },
+        { id: 'shared-docs', name: 'Shared Docs', description: 'http', available: true, joined: false },
+      ]),
+    });
+    expect(JSON.stringify(discovered)).not.toMatch(/FAKE_SECRET|example.invalid|Authorization/);
+    await expect(selectBotCapability({ ...input, id, joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(2);
+    await expect(selectBotCapability({ ...input, id, joined: false })).resolves.toMatchObject({ ok: true, joined: false });
+    await expect(selectBotCapability({ ...input, id: 'shared-docs', joined: true })).resolves.toMatchObject({ ok: true, joined: true });
+  });
+
+  it.each([
+    { id: 'pi-sse', transport: 'sse' as const, url: 'https://example.invalid/mcp' },
+    { id: 'pi-public-http', transport: 'http' as const, url: 'http://example.invalid/mcp' },
+  ])('exposes $id through the MCP Apps facade on Pi', async (config) => {
+    h.customMcpConfigs.push({ ...config, name: config.id, headers: {} });
+    await refreshCustomMcpProviders();
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: [config.id], mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    expect(created.session.agentKind).toBe('pi');
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const, id: config.id };
+    await expect(findBotCapabilities(input)).resolves.toMatchObject({
+      capabilities: expect.arrayContaining([{ id: config.id, name: config.id,
+        description: config.transport, available: true, joined: true }]),
+    });
+    await expect(selectBotCapability({ ...input, joined: true })).resolves.toMatchObject({ ok: true, joined: true });
+    await expect(selectBotCapability({ ...input, joined: false })).resolves.toMatchObject({ ok: true, joined: false });
+  });
+
+  it('revalidates saved MCP transports on fallback and restores them when switching back', async () => {
+    const configs = [
+      { id: 'https', transport: 'http' as const, url: 'https://example.invalid/mcp' },
+      { id: 'sse', transport: 'sse' as const, url: 'https://example.invalid/sse' },
+      { id: 'public-http', transport: 'http' as const, url: 'http://example.invalid/mcp' },
+      { id: 'local-http', transport: 'http' as const, url: 'http://localhost:4321/mcp' },
+    ].map((config) => ({ ...config, name: config.id, headers: { Authorization: 'FAKE_SECRET' }, updatedAt: 1 }));
+    const configured = configs.map((config) => config.id);
+    const providers = configs.map((config) => new CustomMcpProvider(config, () => 'FAKE_TOKEN'));
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: configured, mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    for (const agentKind of ['claude-code', 'codex', 'pi', 'claude-code'] as const) {
+      const opts: MakerSessionCreateOpts = {
+        id: created.session.id, agentKind, workingDir: created.session.workingDir,
+        workspaceKind: 'dialogue', model: 'test-model', permissionMode: 'auto',
+      };
+      const snapshot = await hydrateBotProfileRuntime(opts, {
+        listMcpServers: async ({ agentKind: actualRoute, remoteHostId }) => {
+          const catalog = buildBotMcpCatalog({
+            agentKind: requireBuiltinAgentKind(actualRoute, 'teammate tools'), remoteHostId, providers, builtinNames: [], customServers: configs,
+          });
+          expect(JSON.stringify(catalog)).not.toMatch(/FAKE_SECRET|FAKE_TOKEN|example.invalid|Authorization/);
+          return catalog;
+        },
+      });
+      expect(snapshot).toMatchObject({
+        configuredMcpServers: configured,
+        resolvedMcpServers: agentKind === 'pi' ? ['https', 'local-http']
+          : agentKind === 'codex' ? ['https', 'public-http', 'local-http'] : configured,
+        unavailableMcpServers: agentKind === 'pi' ? ['sse', 'public-http']
+          : agentKind === 'codex' ? ['sse'] : [],
+      });
+      expect(opts.botRuntimeProfile?.mcpPolicy.catalog).toContainEqual(expect.objectContaining({
+        name: 'sse', available: agentKind === 'claude-code',
+      }));
+    }
+  });
+
+  // P1 integration: a quarantined persisted row used to duplicate the native
+  // capability id, making selection operate on the wrong entry.
+  it('lists and selects native Apps once despite a retained custom collision', async () => {
+    h.customMcpConfigs.push({ id: 'codex_apps', name: 'Legacy custom Apps', transport: 'http',
+      url: 'https://example.invalid/legacy', headers: {} });
+    await refreshCustomMcpProviders();
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: [], mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const service = createBotCapabilityService({ ...capabilityDeps, resolveBotAgentKind: async () => 'codex' });
+    h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const, id: 'codex_apps' };
+    const result = await service.list(input);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.capabilities.filter((entry) => entry.id === 'codex_apps')).toEqual([
+      expect.objectContaining({ name: 'codex_apps', available: true, joined: false }),
+    ]);
+    await expect(service.select({ ...input, joined: true })).resolves.toMatchObject({ ok: true });
+    await expect(service.select({ ...input, joined: false })).resolves.toMatchObject({ ok: true });
+    expect(h.mcpProviders.some((provider) => provider.name === 'codex_apps')).toBe(false);
+    expect(h.customMcpConfigs.some((entry) => entry.id === 'codex_apps')).toBe(true);
+  });
+
+  it('rejects unforwarded custom MCPs on SSH Codex while preserving saved references and supported routes', async () => {
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: ['shared-docs'], mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    h.sqlite!.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ?').run('ssh-host', created.session.id);
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const, id: 'shared-docs' };
+    for (const agentKind of ['codex', 'claude-code', 'pi'] as const) {
+      const service = createBotCapabilityService({ ...capabilityDeps, resolveBotAgentKind: async () => agentKind });
+      await expect(service.list(input)).resolves.toMatchObject({
+        capabilities: [
+          expect.objectContaining({ id: 'shared-docs', joined: true, available: agentKind !== 'codex' }),
+          // Native Apps is discoverable but cannot be selected on SSH Codex.
+          ...(agentKind === 'codex' ? [expect.objectContaining({ id: 'codex_apps', joined: false, available: false })] : []),
+        ],
+      });
+      const opts: MakerSessionCreateOpts = {
+        id: created.session.id, agentKind, workingDir: '/srv/bot', remoteHostId: 'ssh-host',
+        workspaceKind: 'project', model: 'test-model', permissionMode: 'auto',
+      };
+      const snapshot = await hydrateBotProfileRuntime(opts, { listMcpServers: capabilityDeps.listMcpServers });
+      expect(snapshot).toMatchObject({
+        configuredMcpServers: ['shared-docs'],
+        resolvedMcpServers: agentKind === 'codex' ? [] : ['shared-docs'],
+        unavailableMcpServers: agentKind === 'codex' ? ['shared-docs'] : [],
+      });
+    }
+    const service = createBotCapabilityService({ ...capabilityDeps, resolveBotAgentKind: async () => 'codex' });
+    h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+    await expect(service.select({ ...input, id: 'codex_apps', joined: true }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    await expect(service.select({ ...input, joined: false })).resolves.toMatchObject({ ok: true, joined: false });
+    await expect(service.select({ ...input, joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: { mcpServers: ['shared-docs'] } }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    h.sqlite!.prepare('UPDATE sessions SET remote_host_id = NULL WHERE id = ?').run(created.session.id);
+    await expect(service.select({ ...input, joined: true })).resolves.toMatchObject({ ok: true, joined: true });
+  });
+
+  it('rejects desktop-loopback custom MCPs on SSH Pi while keeping public HTTPS', async () => {
+    h.customMcpConfigs.push({
+      id: 'local-http', name: 'Local HTTP', transport: 'http',
+      url: 'http://127.0.0.1:4321/mcp', headers: {},
+    });
+    h.mcpProviders.push(new CustomMcpProvider(h.customMcpConfigs[1]!, () => null));
+    await invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: ['shared-docs', 'local-http'], mcpMode: 'allowlist' },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    h.sqlite!.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ?').run('ssh-host', created.session.id);
+    const service = createBotCapabilityService({ ...capabilityDeps, resolveBotAgentKind: async () => 'pi' });
+    const input = { callerSessionId: created.session.id, kind: 'mcp' as const };
+    await expect(service.list(input)).resolves.toMatchObject({
+      capabilities: expect.arrayContaining([
+        expect.objectContaining({ id: 'shared-docs', joined: true, available: true }),
+        expect.objectContaining({ id: 'local-http', joined: true, available: false }),
+      ]),
+    });
+    const snapshot = await hydrateBotProfileRuntime({
+      id: created.session.id, agentKind: 'pi', workingDir: '/srv/bot', remoteHostId: 'ssh-host',
+      workspaceKind: 'project', model: 'test-model', permissionMode: 'auto',
+    }, { listMcpServers: capabilityDeps.listMcpServers });
+    expect(snapshot).toMatchObject({
+      configuredMcpServers: ['shared-docs', 'local-http'],
+      resolvedMcpServers: ['shared-docs'],
+      unavailableMcpServers: ['local-http'],
+    });
+    await expect(service.select({ ...input, id: 'local-http', joined: true }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    await expect(service.select({ ...input, id: 'local-http', joined: false }))
+      .resolves.toMatchObject({ ok: true, joined: false });
+  });
+
+  it.each(['calendar'])('rejects gated %s despite registry enablement and keeps joined references removable', async (id) => {
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const input = { callerSessionId: created.session.id, kind: 'toolset' as const, id };
+    await expect(findBotCapabilities(input)).resolves.toMatchObject({
+      ok: true, capabilities: expect.arrayContaining([{ id, name: id, description: id, available: false, joined: false }]),
+    });
+    await expect(selectBotCapability({ ...input, joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    h.toolsetsAvailable = true;
+    await expect(selectBotCapability({ ...input, joined: true })).resolves.toMatchObject({ ok: true });
+    h.toolsetsAvailable = false;
+    await expect(selectBotCapability({ ...input, joined: false })).resolves.toMatchObject({ ok: true, joined: false });
+  });
+
+  it.each([false, true])('keeps fixed toolsets out of selection even with saved references: %s', async (savedReferences) => {
+    await invoke('local-db:bots:update', {
+      id: 'bot-1',
+      capabilities: { toolsets: savedReferences ? ['memory', 'xdt_helper', 'retired-toolset'] : [] },
+    });
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2,
+    });
+    const input = { callerSessionId: created.session.id, kind: 'toolset' as const };
+    h.toolsetsAvailable = true;
+    const discovered = await findBotCapabilities(input);
+    expect(discovered.ok).toBe(true);
+    if (!discovered.ok) throw new Error(discovered.message);
+    for (const id of ['memory', 'xdt_helper']) {
+      expect(discovered.capabilities.some((item) => item.id === id)).toBe(false);
+      for (const joined of [true, false]) {
+        await expect(selectBotCapability({ ...input, id, joined })).resolves.toMatchObject({
+          ok: false, errorCode: 'CAPABILITY_NOT_SELECTABLE',
+        });
+      }
+    }
+    expect(h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get('bot-1')).toBe(2);
+    if (savedReferences) {
+      expect(discovered.capabilities).toContainEqual({
+        id: 'retired-toolset', name: 'retired-toolset', description: '', available: false, joined: true,
+      });
+      await expect(selectBotCapability({ ...input, id: 'retired-toolset', joined: false })).resolves.toMatchObject({ ok: true });
+    }
+  });
+
+  it('refuses absent capabilities and callers without an active canonical Bot', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    await expect(selectBotCapability({ callerSessionId: created.session.id, kind: 'mcp', id: 'missing', joined: true })).resolves.toMatchObject({ ok: false, errorCode: 'CAPABILITY_UNAVAILABLE' });
+    await expect(selectBotCapability({ callerSessionId: 'unknown', kind: 'mcp', id: 'shared-docs', joined: true })).resolves.toMatchObject({ ok: false });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    await expect(selectBotCapability({ callerSessionId: created.session.id, kind: 'mcp', id: 'shared-docs', joined: true })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('allows trusted settings to add capabilities while the Bot is paused', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const current = { agentKind: 'pi' as const, model: 'grok-4.5', providerId: null, effort: null, fastMode: false };
+    const chain: BotModelRoute[] = [{ harness: 'pi', model: 'grok-4.5', providerId: null, effort: '', fastMode: false }];
+    const profileStatus = () => h.sqlite!.prepare("SELECT status FROM bot_profiles WHERE id = 'bot-1'").pluck().get() as string;
+    const apply = vi.fn();
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => h.ownerScopeKey,
+      read: async (_id, purpose) => {
+        const status = profileStatus();
+        if (purpose === 'preview') {
+          return ['active', 'paused'].includes(status) ? { chain, current, hasRuntimeOverride: false } : null;
+        }
+        return status === 'active' ? { chain, current, hasRuntimeOverride: false } : null;
+      },
+      apply,
+    });
+    const service = createBotCapabilityService({
+      ...capabilityDeps,
+      resolveBotAgentKind: async (id, draft) => (await reconcile.preview(id, draft))?.agentKind ?? null,
+    });
+    h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    await expect(selectBotCapability({
+      callerSessionId: created.session.id, kind: 'mcp', id: 'shared-docs', joined: true,
+    })).resolves.toMatchObject({ ok: false });
+    await expect(findBotCapabilities({ callerSessionId: created.session.id, kind: 'mcp' }))
+      .resolves.toMatchObject({ ok: false });
+    await expect(invoke('local-db:bots:update', {
+      id: 'bot-1', capabilities: { mcpServers: ['shared-docs'] },
+    })).resolves.toMatchObject({ currentVersion: 2 });
+    expect(await reconcile.preview(created.session.id)).toMatchObject({ agentKind: 'pi' });
+    await reconcile(created.session.id);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each([['browser', 'cindy_browser'], ['scheduler', 'cindy_scheduler']])('mounts the selected %s toolset into the actual MCP policy', async (toolset, server) => {
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { toolsets: [toolset], toolsetMode: 'allowlist' } });
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 2 });
+    const opts: MakerSessionCreateOpts = { id: created.session.id, agentKind: 'codex', workingDir: created.session.workingDir, workspaceKind: 'dialogue', model: 'test-model', permissionMode: 'auto' };
+    await hydrateBotProfileRuntime(opts, {
+      listMcpServers: async () => [{ name: server, source: 'builtin', available: true }],
+      listToolsets: async () => [{ id: toolset, name: toolset, essential: toolset === 'scheduler', available: true }],
+    });
+    expect(opts.botRuntimeProfile?.mcpPolicy.configured).toContain(server);
+  });
+
+  it('mounts the baseline scheduler MCP for a local Bot without the toolset being selected', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const opts: MakerSessionCreateOpts = { id: created.session.id, agentKind: 'claude-code', workingDir: created.session.workingDir, workspaceKind: 'dialogue', model: 'test-model', permissionMode: 'auto' };
+    await hydrateBotProfileRuntime(opts, {
+      listMcpServers: async () => [{ name: 'cindy_scheduler', source: 'builtin', available: true }],
+      listToolsets: async () => [{ id: 'scheduler', name: 'Scheduler', essential: true, available: true }],
+    });
+    expect(opts.botRuntimeProfile?.mcpPolicy.configured).toContain('cindy_scheduler');
+    expect(opts.botProfileContextPrompt).toContain('你能建普通自动化');
+    expect(opts.botProfileContextPrompt).toContain('你能看、能管用户的任务');
+  });
+
   it('refreshes canonical MCP generations and Toolset versions in place', async () => {
     await invoke('local-db:bots:update', {
       id: 'bot-1',
       capabilities: {
         mcpServers: ['docs'],
         mcpMode: 'allowlist',
-        toolsets: ['contacts'],
+        toolsets: ['calendar'],
         toolsetMode: 'allowlist',
       },
     });
@@ -1619,8 +4458,8 @@ describe('Bot canonical Session lifecycle', () => {
           generation: mcpGeneration,
         }],
         listToolsets: async () => [{
-          id: 'contacts',
-          name: 'Contacts',
+          id: 'calendar',
+          name: 'Calendar',
           available: true,
           version: toolsetVersion,
         }],
@@ -1630,7 +4469,7 @@ describe('Bot canonical Session lifecycle', () => {
     await markBotProfileRuntimeApplied(first!);
     await expect(hydrate('http:1000', '1.0.0')).resolves.toMatchObject({
       resolvedMcpServers: ['docs'],
-      resolvedToolsets: ['contacts'],
+      resolvedToolsets: ['calendar'],
       runtimeEpochChanged: false,
     });
     await expect(hydrate('http:1001', '1.0.0')).resolves.toMatchObject({
@@ -1640,7 +4479,7 @@ describe('Bot canonical Session lifecycle', () => {
     });
     await expect(hydrate('http:1000', '2.0.0')).resolves.toMatchObject({
       sessionId: created.session.id,
-      resolvedToolsets: ['contacts'],
+      resolvedToolsets: ['calendar'],
       runtimeEpochChanged: true,
     });
   });
@@ -1794,6 +4633,45 @@ describe('Bot canonical Session lifecycle', () => {
     expect(identity).toContain('intelligent AI assistant running as a Cindy Bot');
   });
 
+  it.each([
+    { identitySource: undefined, description: '负责财务分析，使用用户提供的数据，不编造账目。' },
+    { identitySource: '   ', description: '负责财务分析，使用用户提供的数据，不编造账目。' },
+    { identitySource: undefined, description: '财'.repeat(12000) },
+    { identitySource: '只使用用户明确指定的独立身份。', description: '列表中的简短介绍' },
+  ])('preserves description-only roles through creation and runtime (identity=$identitySource)', async ({ identitySource, description }) => {
+    const created = await invoke('local-db:bots:create', {
+      id: 'finance-role', name: 'Finance', avatar: '🤖', description, identitySource,
+    });
+    const expected = identitySource?.trim() || description;
+    expect(created.identitySource).toBe(expected);
+    const home = join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', created.id);
+    expect(readFileSync(join(home, 'SOUL.md'), 'utf8').trim()).toBe(expected);
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: created.id, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const opts: MakerSessionCreateOpts = {
+      id: canonical.session.id, agentKind: 'pi', workingDir: canonical.session.workingDir,
+      workspaceKind: 'dialogue', model: canonical.session.model, permissionMode: 'ask',
+    };
+    await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+    expect(opts.botProfilePrompt).toBe(expected);
+    // The derived identity must still be accepted by the same API, including
+    // maximum-length descriptions copied back by editing/duplication clients.
+    const copy = await invoke('local-db:bots:create', {
+      id: 'finance-role-copy', name: 'Finance copy', avatar: '🤖', description,
+      identitySource: created.identitySource,
+    });
+    expect(copy.identitySource).toBe(expected);
+  });
+
+  it('uses the current description when an identity is explicitly cleared', async () => {
+    const description = '负责核对财务数据和解释预算差异。';
+    const updated = await invoke('local-db:bots:update', {
+      id: 'bot-1', description, identitySource: '   ',
+    });
+    expect(updated.identitySource).toBe(description);
+  });
+
   it('restores the persisted default SOUL when an identity is explicitly cleared', async () => {
     await invoke('local-db:bots:update', {
       id: 'bot-1',
@@ -1808,6 +4686,236 @@ describe('Bot canonical Session lifecycle', () => {
       .get('bot-1') as { version: number; identitySource: string };
     expect(row.version).toBe(2);
     expect(row.identitySource).toContain('You are Renamed Bot');
+  });
+
+  describe('Buddy rename default SOUL', () => {
+    /*
+     * 测试价值
+     * - 生产入口与可观察结果：`local-db:bots:update` 改名后，版本行、SOUL.md、
+     *   `reconcileBotProfileFolder` 回写路径与运行时稳定层提示词都跟随当前名。
+     * - Bug／规则依据：F1 默认身份旧名残留；`docs/product-rules/cindy-bots-runtime.md` §1
+     *   要求伙伴名字以当前 Profile 为准，历史快照另属 F2。
+     * - 现有覆盖缺口：相邻用例只验证显式清空 identity 时重建默认身份，未覆盖普通改名、
+     *   文件夹回写、连续改名、用户手写 SOUL、旧版 Home 迁移、保存暂停期间的手改，
+     *   以及失败保存前预检查 Home 的已提交配置播种。
+     * - 不变量：只有在实际写入边界仍与冻结快照逐字节一致的 Home 文件，才可被这次保存改写；
+     *   旧版 Home 必须先迁移，读取失败或手改一律 fail-closed，由后续对账收进版本行；
+     *   事务提交前的 Home 播种只能用已提交配置，不能让被拒绝的保存部分生效。
+     * - 最小失败输入：以 OldName 创建、未显式提供 identitySource 的伙伴，只提交 `name: NewName`。
+     * - tier：db/integration；沿用本文件既有真实 SQLite 与 Bot Home 夹具，不新增模块重载或真实等待。
+     * - 实测耗时：新增用例单独运行 135.35s（收集 119.82s，用例 888ms）；本机负载导致收集耗时远超单文件预算，沿用既有重型集成文件。
+     */
+    const home = (botId: string) =>
+      join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), 'bots', botId);
+    const soul = (botId: string) => readFileSync(join(home(botId), 'SOUL.md'), 'utf8');
+    const latestIdentity = (botId: string) =>
+      (
+        h.sqlite!.prepare(
+          'SELECT identity_source AS identitySource FROM bot_profile_versions WHERE bot_id = ? ORDER BY version DESC LIMIT 1',
+        ).get(botId) as { identitySource: string }
+      ).identitySource;
+    const createDefaultBuddy = async (botId: string, extra: Record<string, unknown> = {}) =>
+      invoke('local-db:bots:create', {
+        id: botId,
+        name: 'OldName',
+        avatar: '🤖',
+        capabilities: { harness: 'pi', model: 'grok-4.5', permissions: 'trusted' },
+        ...extra,
+      });
+    const runtimeIdentity = async (botId: string, expectedProfileVersion: number) => {
+      const canonical = await invoke('local-db:bots:create-canonical-session', {
+        botId,
+        expectedCanonicalSessionId: null,
+        expectedProfileVersion,
+      });
+      const opts: MakerSessionCreateOpts = {
+        id: canonical.session.id,
+        agentKind: 'pi',
+        workingDir: canonical.session.workingDir,
+        workspaceKind: 'dialogue',
+        model: canonical.session.model,
+        permissionMode: 'ask',
+      };
+      await hydrateBotProfileRuntime(opts, {}, { persistSnapshot: false });
+      return opts;
+    };
+
+    it('rebuilds a generated default SOUL on a plain rename across the version, file, and runtime', async () => {
+      const created = await createDefaultBuddy('rename-only');
+      const expected = buildDefaultBotIdentity('NewName');
+      expect(latestIdentity(created.id)).toBe(buildDefaultBotIdentity('OldName'));
+
+      const updated = await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      expect(updated.identitySource).toBe(expected);
+      expect(latestIdentity(created.id)).toBe(expected);
+      expect(soul(created.id)).toBe(expected);
+      const opts = await runtimeIdentity(created.id, updated.currentVersion);
+      expect(opts.botProfilePrompt).toBe(expected);
+      expect(opts.botProfilePrompt).not.toContain('OldName');
+      expect(opts.botProfileContextPrompt).toContain('Active Cindy Bot profile: NewName.');
+      expect(opts.botProfileContextPrompt).not.toContain('Active Cindy Bot profile: OldName.');
+    });
+
+    it('uses the new description when a generated default SOUL is renamed and described', async () => {
+      const created = await createDefaultBuddy('rename-description');
+      const description = 'Supports Buddy A with concise summaries.';
+
+      const updated = await invoke('local-db:bots:update', {
+        id: created.id,
+        name: 'NewName',
+        description,
+      });
+
+      expect(updated.identitySource).toBe(description);
+      expect(latestIdentity(created.id)).toBe(description);
+      expect(soul(created.id)).toBe(description);
+    });
+
+    it('does not rebuild a user-authored identity on rename', async () => {
+      const custom = 'User-authored SOUL for Buddy A.';
+      const created = await createDefaultBuddy('custom-identity', { identitySource: custom });
+
+      await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      expect(latestIdentity(created.id)).toBe(custom);
+      expect(soul(created.id)).toBe(custom);
+    });
+
+    it('does not overwrite a hand-edited SOUL.md on rename', async () => {
+      const created = await createDefaultBuddy('hand-edited-soul');
+      const handEdited = 'User-authored SOUL for Buddy A.\n';
+      writeFileSync(join(home(created.id), 'SOUL.md'), handEdited);
+
+      await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      expect(soul(created.id)).toBe(handEdited);
+      expect(latestIdentity(created.id)).toBe(buildDefaultBotIdentity('OldName'));
+    });
+
+    it('keeps folder reconciliation from writing the old name back', async () => {
+      const created = await createDefaultBuddy('folder-sync');
+      const expected = buildDefaultBotIdentity('NewName');
+      const updated = await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      expect(await reconcileBotProfileFolder(created.id)).toBeNull();
+      expect(
+        h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck().get(created.id),
+      ).toBe(updated.currentVersion);
+      expect(latestIdentity(created.id)).toBe(expected);
+      expect(soul(created.id)).toBe(expected);
+    });
+
+    // §3.2 db/integration: restore through the fenced profile writer with a
+    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
+    // opening the task; switching owners still rejects before deriving a version.
+    it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
+      const id = 'unwritable-restored-home';
+      const dir = home(id);
+      mkdirSync(join(dir, '..'), { recursive: true });
+      writeFileSync(dir, 'a fixture file prevents creating a directory here');
+      const restored = await createBotProfile({ id, name: 'Restored fixture', identitySource: 'Cloud identity' },
+        { assertCurrent: () => {} });
+      expect(restored.identitySource).toBe('Cloud identity');
+      expect(await reconcileBotProfileFolder(id)).toBeNull();
+      expect(latestIdentity(id)).toBe('Cloud identity');
+      h.ownerBoundaryPending = true;
+      try {
+        await expect(reconcileBotProfileFolder(id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(createBotProfile({ id: 'switching-profile', name: 'Switching fixture' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('账号正在切换，请稍后重试') });
+      } finally {
+        h.ownerBoundaryPending = false;
+      }
+    });
+
+    it('rebuilds the generated default SOUL on consecutive renames', async () => {
+      const created = await createDefaultBuddy('multiple-renames');
+      await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      const updated = await invoke('local-db:bots:update', { id: created.id, name: 'Buddy A' });
+      const expected = buildDefaultBotIdentity('Buddy A');
+
+      expect(updated.identitySource).toBe(expected);
+      expect(latestIdentity(created.id)).toBe(expected);
+      expect(soul(created.id)).toBe(expected);
+      expect(updated.identitySource).not.toContain('OldName');
+      expect(updated.identitySource).not.toContain('NewName');
+    });
+
+    it('migrates a hand-edited legacy Home before deciding to rebuild the default SOUL', async () => {
+      const created = await createDefaultBuddy('legacy-home-hand-edit');
+      const handEdited = 'User-authored SOUL for Buddy A.\n';
+      rmSync(home(created.id), { recursive: true, force: true });
+      const legacyHome = join(h.userDataDir, 'bots', created.id);
+      mkdirSync(legacyHome, { recursive: true });
+      writeFileSync(join(legacyHome, 'SOUL.md'), handEdited);
+
+      const updated = await invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+
+      expect(soul(created.id)).toBe(handEdited);
+      expect(updated.identitySource).toBe(buildDefaultBotIdentity('OldName'));
+      expect(latestIdentity(created.id)).toBe(buildDefaultBotIdentity('OldName'));
+      expect(await reconcileBotProfileFolder(created.id)).not.toBeNull();
+      expect(latestIdentity(created.id)).toBe(handEdited);
+    });
+
+    it('keeps a SOUL.md hand edit made while the rename save is paused', async () => {
+      const created = await createDefaultBuddy('paused-save-hand-edit');
+      const handEdited = 'User-authored SOUL for Buddy A.\n';
+      let reachedTx!: () => void;
+      let releaseTx!: () => void;
+      const atTx = new Promise<void>(resolve => { reachedTx = resolve; });
+      const resumeTx = new Promise<void>(resolve => { releaseTx = resolve; });
+      const originalTx = h.tx!;
+      let paused = false;
+      h.tx = async (name, args) => {
+        if (name === 'bots.updateProfile' && !paused) {
+          paused = true;
+          reachedTx();
+          await resumeTx;
+        }
+        return originalTx(name, args);
+      };
+      try {
+        const pending = invoke('local-db:bots:update', { id: created.id, name: 'NewName' });
+        await atTx;
+        writeFileSync(join(home(created.id), 'SOUL.md'), handEdited);
+        releaseTx();
+        const updated = await pending;
+        expect(updated.identitySource).toBe(buildDefaultBotIdentity('NewName'));
+      } finally {
+        h.tx = originalTx;
+      }
+
+      expect(soul(created.id)).toBe(handEdited);
+      expect(await reconcileBotProfileFolder(created.id)).not.toBeNull();
+      expect(latestIdentity(created.id)).toBe(handEdited);
+    });
+
+    it('seeds a pre-check Home with committed config when the rename save is rejected', async () => {
+      await createDefaultBuddy('taken-name', { name: 'Taken Name' });
+      const created = await createDefaultBuddy('rejected-pre-check-home', {
+        userContextSource: 'Old context',
+      });
+      rmSync(home(created.id), { recursive: true, force: true });
+
+      await expect(invoke('local-db:bots:update', {
+        id: created.id,
+        name: 'Taken Name',
+        userContextSource: 'New context',
+      })).rejects.toMatchObject({ code: 'ALREADY_EXISTS' });
+
+      expect(readFileSync(join(home(created.id), 'memories', 'USER.md'), 'utf8')).toBe('Old context');
+      expect(soul(created.id)).toBe(buildDefaultBotIdentity('OldName'));
+      expect(await reconcileBotProfileFolder(created.id)).toBeNull();
+      const row = h
+        .sqlite!.prepare(
+          'SELECT capabilities_json AS capabilitiesJson FROM bot_profile_versions WHERE bot_id = ? ORDER BY version DESC LIMIT 1',
+        )
+        .get(created.id) as { capabilitiesJson: string };
+      expect(JSON.parse(row.capabilitiesJson).userContextSource).toBe('Old context');
+    });
   });
 
   it('returns the winner without removing the permanent workspace when a stale create loses the CAS', async () => {
@@ -1947,6 +5055,21 @@ describe('Bots list conversation projection', () => {
     });
     const single = await invoke('local-db:bots:get', 'bot-1');
     expect(single.lastMessagePreview).toBe('Two checks are still red.');
+  });
+
+  it('keeps public commentary out of local and remote preview reads while generating', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'user', role: 'user', content: 'Question', createdAt: 1000 });
+    for (let n = 0; n < 8; n++) insertMessage(sessionId, { id: `progress-${n}`, role: 'assistant', content: 'Tool preamble', createdAt: 2000 + n });
+    h.getSession.mockReturnValue({ isTurnRunning: () => true, compactSession: vi.fn() });
+    const single = await invoke('local-db:bots:get', 'bot-1');
+    expect(single.lastMessagePreview).toBe('Question');
+    const { getBotRemoteResourceSource } = await import('../bots');
+    expect((await getBotRemoteResourceSource('bot-1')).lastMessagePreview).toBe('Question');
+    insertMessage(sessionId, { id: 'sealed', role: 'assistant', content: 'Final answer', agentMeta: { turnCompleted: true }, createdAt: 3000 });
+    expect((await getBotRemoteResourceSource('bot-1')).lastMessagePreview).toBe('Final answer');
+    h.getSession.mockReturnValue(null);
+    expect((await invoke('local-db:bots:get', 'bot-1')).lastMessagePreview).toBe('Final answer');
   });
 
   it('reports no conversation for a Bot whose canonical task is still empty', async () => {
@@ -2133,6 +5256,20 @@ describe('Bots list unread projection', () => {
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
 
+  // Merge compatibility: test the real list handler and SQLite-visible replies,
+  // not only the renderer projection. Host seeds must not hide a reply after a
+  // complete window's earlier seed; actual host acknowledgements still clear it.
+  it('does not let a host automatic seed hide replies past a complete window read position', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'host-seed-reply', role: 'assistant', content: 'Unread reply', createdAt: 2000 });
+    try {
+      seedBotReadPositions({ 'bot-1': 3000 });
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+      markBotReadPositions({ 'bot-1': 2000 });
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(0);
+    } finally { pruneHostBotReads({ botIds: [] }); }
+  });
+
   it('remote reply watermark ignores user activity and private timeline traces', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Visible result', createdAt: 1000 });
@@ -2145,6 +5282,99 @@ describe('Bots list unread projection', () => {
     expect(remote.lastMessagePreview).toBe('Another question');
     h.sqlite!.prepare('UPDATE sessions SET cleared_at = 6000 WHERE id = ?').run(sessionId);
     expect((await getBotRemoteResourceSource('bot-1')).lastReplyAt).toBe(0);
+  });
+
+  it('keeps hidden coordination inputs and actions out of unread and preview after history reload', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'result', role: 'assistant', content: 'Visible final result', createdAt: 1000 });
+    insertMessage(sessionId, { id: 'coordination', role: 'user', content: '[UI_ACTION_TRIGGER]File ownership agreement', createdAt: 2000,
+      agentMeta: { origin: { kind: 'session', senderSessionId: 'child' }, botTaskCoordinationInput: { delegationId: 'task', senderSessionId: 'child', runSequence: 1 } } });
+    insertMessage(sessionId, { id: 'audit-tool', role: 'tool_use', content: { toolName: 'read', input: {} }, createdAt: 3000 });
+    expect(await unreadFor('bot-1', { 'bot-1': 1500 })).toBe(0);
+    const resource = await getBotRemoteResourceSource('bot-1');
+    expect(resource.lastReplyAt).toBe(1000);
+    expect(resource.lastMessagePreview).toBe('Visible final result');
+    insertMessage(sessionId, { id: 'next-result', role: 'assistant', content: 'Requested update', createdAt: 4000 });
+    expect(await unreadFor('bot-1', { 'bot-1': 1500 })).toBe(1);
+  });
+
+  it.each([false, true])('does not count failed welcome sampling attempts (running=%s)', async (running) => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      insertMessage(sessionId, {
+        id: `failed-opening-${attempt}`, role: 'assistant', content: `你好，我是 Cindy。尝试 ${attempt}`,
+        createdAt: 2000 + attempt,
+        agentMeta: {
+          assistantPhase: 'final_answer', turnCompleted: false, turnCostUsd: 0.01,
+          failedSamplingAttempt: { threadId: 'native-thread', turnId: 'welcome-turn', attempt, itemId: `failed-${attempt}` },
+        },
+      });
+    }
+    insertMessage(sessionId, {
+      id: 'successful-opening', role: 'assistant', content: '你好，我是 Cindy。', createdAt: 3000,
+      agentMeta: { assistantPhase: 'final_answer', turnCompleted: true },
+    });
+    h.getSession.mockReturnValue(running ? { isTurnRunning: () => true, compactSession: vi.fn() } : null);
+    expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+  });
+
+  it('keeps failed sampling output out of local previews and remote reply watermarks', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, {
+      id: 'answer', role: 'assistant', content: 'Accepted reply', createdAt: 2000,
+      agentMeta: { turnCompleted: true },
+    });
+    for (let attempt = 1; attempt <= 105; attempt += 1) {
+      insertMessage(sessionId, {
+        id: `failed-${attempt}`, role: 'assistant', content: 'Incomplete replacement', createdAt: 3000 + attempt,
+        agentMeta: { failedSamplingAttempt: { threadId: 'native-thread', turnId: 'next-turn', attempt, itemId: `failed-${attempt}` } },
+      });
+    }
+    expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+    expect(await unreadFor('bot-1', { 'bot-1': 2000 })).toBe(0);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      lastMessagePreview: 'Accepted reply', lastMessageAt: 2000,
+    });
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({
+      lastMessagePreview: 'Accepted reply', lastReplyAt: 2000,
+    });
+  });
+
+  it.each([true, { runtimeId: 'retired-runtime' }])('does not promote orphaned pending replies after close (%j)', async samplingAttemptPending => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'accepted', role: 'assistant', content: 'Accepted reply', createdAt: 2000,
+      agentMeta: { samplingAttemptPending: false, turnCompleted: true } });
+    for (let index = 0; index < 105; index++) insertMessage(sessionId, {
+      id: `orphan-${index}`, role: 'assistant', content: 'Unconfirmed prose', createdAt: 3000 + index,
+      agentMeta: { samplingAttemptPending, turnCompleted: true, turnCostUsd: 0.01 },
+    });
+    h.getSession.mockReturnValue(null);
+    expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+    expect(await unreadFor('bot-1', { 'bot-1': 2000 })).toBe(0);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      lastMessagePreview: 'Accepted reply', lastMessageAt: 2000,
+    });
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({
+      lastMessagePreview: 'Accepted reply', lastReplyAt: 2000,
+    });
+  });
+
+  it.each(['local', 'remote'])('recovers an accepted intent through %s projection without creating a cloud host', async projection => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'accepted-pending', role: 'assistant', content: 'Accepted after close', createdAt: 2000,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'old-runtime' }, turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    assistantSamplingSettlements.put({ sessionId, persistId: 'accepted-pending', patch: { samplingAttemptPending: false } });
+    const { clearSessionPersistState } = await import('../../../messagePersistBroadcaster.desktop.js');
+    clearSessionPersistState(sessionId);
+    h.getSession.mockReturnValue(null);
+    if (projection === 'local') {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+      expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Accepted after close', lastMessageAt: 2000 });
+    } else {
+      expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ lastMessagePreview: 'Accepted after close', lastReplyAt: 2000 });
+    }
+    expect(assistantSamplingSettlements.list(sessionId)).toEqual([]);
   });
 
   it('counts only replies that landed after the read position', async () => {
@@ -2171,6 +5401,138 @@ describe('Bots list unread projection', () => {
     expect(await unreadFor('bot-1', { 'bot-1': 2_000 })).toBe(2);
     // A read position exactly on a row means that row has been seen.
     expect(await unreadFor('bot-1', { 'bot-1': 4_000 })).toBe(0);
+  });
+
+  // Regression / unit: list/get and the remote projection must agree with the
+  // transcript's persisted tool-parent classification. Earlier coverage only
+  // used parentToolUseId, not the parentUuid written by message persistence.
+  // Minimal case: one read reply followed by a sealed child (or legacy parent).
+  it.each([
+    { parentUuid: 'toolu_child', internal: true },
+    { parentUuid: 'call_child', internal: true },
+    { parentUuid: 'Task_x1', internal: true },
+    { parentUuid: 'chatcmpl-tool-child', internal: true },
+    { parentUuid: '4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f', internal: false },
+    { parentUuid: 'preceding-user-uuid', internal: false },
+  ])('keeps persisted parent $parentUuid consistent across list projections', async ({ parentUuid, internal }) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'read-reply', role: 'assistant', content: 'Already read', createdAt: 1000 });
+    insertMessage(sessionId, { id: 'parented-reply', role: 'assistant', content: 'Later reply', createdAt: 2000,
+      agentMeta: { parentUuid, turnCompleted: true } });
+    const expected = { lastMessagePreview: internal ? 'Already read' : 'Later reply', lastMessageAt: internal ? 1000 : 2000 };
+    const rows = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 1500 } }) as Array<{ id: string }>;
+    expect(rows.find(row => row.id === 'bot-1')).toMatchObject({ ...expected, unreadCount: internal ? 0 : 1 });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: expected.lastMessageAt });
+  });
+
+  it('excludes commentary, pre-tool narration, empty and private rows from both badges and remote reply watermarks', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'progress', role: 'assistant', content: 'Checking', createdAt: 2000 });
+    insertMessage(sessionId, { id: 'tool', role: 'tool_use', content: { name: 'Read' }, createdAt: 2100 });
+    insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Result', agentMeta: { turnCompleted: true }, createdAt: 3000 });
+    insertMessage(sessionId, { id: 'commentary', role: 'assistant', content: 'Working', agentMeta: { assistantPhase: 'commentary' }, createdAt: 4000 });
+    insertMessage(sessionId, { id: 'child', role: 'assistant', content: 'Tool child', agentMeta: { parentToolUseId: 'tool-1' }, createdAt: 5000 });
+    for (let i = 0; i < 105; i++) insertMessage(sessionId, { id: `empty-${i}`, role: 'assistant', content: '', createdAt: 6000 + i });
+    expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+    expect((await getBotRemoteResourceSource('bot-1')).lastReplyAt).toBe(3000);
+    // Empty rows cannot consume the unread cap and hide the real reply.
+    expect(await unreadFor('bot-1', { 'bot-1': 3000 })).toBe(0);
+  });
+
+  it.each([
+    { turnCompleted: true },
+    { turnUsageDetails: { totalTokens: 12 } },
+    { turnMoney: { amount: 0.01, currency: 'USD' } },
+    { turnCostUsd: 0.01 },
+  ])('retains a completed visible reply before continuation tools (%j)', async (seal) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Completed reply', agentMeta: seal, createdAt: 2000 });
+    insertMessage(sessionId, { id: 'tool', role: 'tool_use', content: { name: 'Read' }, createdAt: 2100 });
+    expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(1);
+    const remote = await getBotRemoteResourceSource('bot-1');
+    expect(remote.lastReplyAt).toBe(2000);
+    expect(remote.lastMessagePreview).toBe('Completed reply');
+    expect(await unreadFor('bot-1', { 'bot-1': 2000 })).toBe(0);
+  });
+
+  // #6958: short histories missed repeated scans of later turns; the first fix also
+  // scanned the entire remaining history for each narration in one long tool turn.
+  // Exercise real list/get, remote watermark and DM handlers with SQLite in the unit tier.
+  // A TEMP view counts role reads while retaining the real session/time index, so
+  // quadratic work fails deterministically without a host-sensitive time limit.
+  it.each(['later turns', 'single long tool turn'] as const)('bounds message reads through %s without losing replies behind empty rows', async (history) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'root', role: 'user', content: '', createdAt: 1 });
+    const thread = await invoke('local-db:bots:dm-thread:ensure', {
+      botId: 'bot-1', rootSessionId: sessionId, rootClientId: 'root',
+    });
+    expect(thread.ok).toBe(true);
+    h.sqlite!.transaction(() => {
+      for (const id of [sessionId, thread.sessionId]) {
+        if (history === 'later turns') {
+          for (let i = 0; i < 100; i++) {
+            insertMessage(id, { id: `${id}-user-${i}`, role: 'user', content: '', createdAt: 1000 + i * 2 });
+            insertMessage(id, { id: `${id}-reply-${i}`, role: 'assistant', content: `Reply ${i}`, createdAt: 1001 + i * 2 });
+          }
+          for (let i = 0; i < 7500; i++) {
+            insertMessage(id, { id: `${id}-tool-${i}`, role: 'tool_use', content: {}, createdAt: 2000 + i });
+          }
+        } else {
+          for (let i = 0; i < 3800; i++) {
+            insertMessage(id, { id: `${id}-narration-${i}`, role: 'assistant', content: 'Checking', createdAt: 1000 + i * 2 });
+            insertMessage(id, { id: `${id}-tool-${i}`, role: 'tool_use', content: {}, createdAt: 1001 + i * 2 });
+          }
+          insertMessage(id, { id: `${id}-final`, role: 'assistant', content: 'Done', createdAt: 9000, agentMeta: { turnCompleted: true } });
+        }
+        for (let i = 0; i < 105; i++) {
+          insertMessage(id, { id: `${id}-empty-${i}`, role: 'assistant', content: '', createdAt: 10000 + i });
+        }
+      }
+    })();
+
+    const messageCount = h.sqlite!.prepare('SELECT COUNT(*) FROM messages').pluck().get() as number;
+    let roleReads = 0;
+    h.sqlite!.function('count_message_role', (role) => {
+      if (++roleReads > messageCount * 20) throw new Error('Message read budget exceeded');
+      return role;
+    });
+    h.sqlite!.exec(`CREATE TEMP VIEW messages AS SELECT
+      id, client_id, session_id, count_message_role(role) AS role, content,
+      tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM main.messages`);
+    h.db = drizzle(h.sqlite!, { logger: { logQuery() { roleReads = 0; } } });
+    const preview = history === 'later turns' ? 'Reply 98' : 'Done';
+    const replyAt = history === 'later turns' ? 1197 : 9000;
+    const replyCount = history === 'later turns' ? 99 : 1;
+    const [local] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 1 } });
+    expect(local).toMatchObject({ lastMessagePreview: preview, lastMessageAt: replyAt, unreadCount: replyCount });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: preview, lastMessageAt: replyAt });
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ lastMessagePreview: preview, lastReplyAt: replyAt });
+    expect(await invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: sessionId }))
+      .toEqual([expect.objectContaining({ sessionId: thread.sessionId, replyCount, lastReplyAt: replyAt, lastAssistantAt: replyAt })]);
+  });
+
+  // The bound must preserve the former strict next_input < tool comparison, including
+  // ties, absent boundaries and inputs that do not start a new turn (#6958).
+  it.each([
+    { label: 'next input before tool', inputAt: 2000, toolAt: 2001, visible: true },
+    { label: 'next input tied with tool', inputAt: 2000, toolAt: 2000, visible: false },
+    { label: 'input tied with reply', inputAt: 1000, toolAt: 2000, visible: false },
+    { label: 'tool tied with reply', inputAt: 2000, toolAt: 1000, visible: true },
+    { label: 'rewound input', inputAt: 2000, toolAt: 3000, rewindAt: 4000, visible: false },
+    { label: 'auto-resume input', inputAt: 2000, toolAt: 3000, agentMeta: { autoResume: true }, visible: false },
+    { label: 'steer input', inputAt: 2000, toolAt: 3000, agentMeta: { delivery: 'steer' }, visible: false },
+    { label: 'rewound tool', inputAt: 3000, toolAt: 2000, toolRewindAt: 4000, visible: true },
+  ])('preserves reply visibility at the turn boundary: $label', async ({ inputAt, toolAt, rewindAt, agentMeta, toolRewindAt, visible }) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Reply', createdAt: 1000 });
+    insertMessage(sessionId, { id: 'input', role: 'user', content: '', createdAt: inputAt, rewindAt, agentMeta });
+    insertMessage(sessionId, { id: 'tool', role: 'tool_use', content: {}, createdAt: toolAt, rewindAt: toolRewindAt });
+    expect(await unreadFor('bot-1', { 'bot-1': 1 })).toBe(visible ? 1 : 0);
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({
+      lastMessagePreview: visible ? 'Reply' : null,
+      lastReplyAt: visible ? 1000 : 0,
+    });
   });
 
   it('reports zero when the caller has no read position for that Bot', async () => {
@@ -2388,239 +5750,8 @@ describe('Bot avatar sentinel persistence', () => {
   });
 });
 
-/**
- * 伙伴后台任务全链（真链路）。
- *
- * 与只验证服务内部数据的用例不同，这里保留真实 dispatch 判定链。
- * 桩 dispatch 等于假设「消息一送必到、子任务一定跑得起来」，于是测到的只是
- * `botDelegationService` 内部的状态机——真机上断掉的恰恰是被假设掉的那一段：
- * 子任务如果没继承发起伙伴的执行配置（来源/档位）就根本起不来，
- * 任务卡也会永远转圈。
- *
- * 这里把桩下移一层：dispatch 是真的（按主机通路的判据逐条走：clientId 去重 → 会话行
- * 存在与状态 → 账号/模型来源就绪门 → harness 鉴权 → 落库 → 起 turn），只有「模型
- * 进程」这一层是假的。后台任务服务、外发队列、localDb、事件接线全部是真的。
- */
-describe('Bot Session task end-to-end runtime', () => {
+describe('Teammate task delivery and group lane messages', () => {
   const PROVIDER = 'localstub';
-
-  interface StartedTurn {
-    sessionId: string;
-    providerId: string | null;
-    model: string;
-    effort: string;
-    fastMode: number;
-    agentKind: string;
-  }
-
-  function createDelegationRuntime(options: {
-    readCallerRuntime?: Parameters<typeof createBotDelegationService>[0]['readCallerRuntime'];
-    accountReady?: () => boolean;
-    transientUnavailable?: () => boolean;
-    replyFor?: (sessionId: string) => string;
-    startTime?: number;
-    resolveInteraction?: NonNullable<
-      Parameters<typeof createBotDelegationService>[0]['resolveInteraction']
-    >;
-  } = {}) {
-    const accountReady = options.accountReady ?? (() => true);
-    const started: StartedTurn[] = [];
-    const pendingTurns: Array<{ sessionId: string; queued: boolean }> = [];
-    const changed: Array<{ delegationId: string; status: string }> = [];
-    let currentTime = options.startTime ?? 10_000;
-    let seq = 0;
-
-    const readSession = (sessionId: string) =>
-      h
-        .sqlite!.prepare(
-          `SELECT status, model, provider_id AS providerId, effort,
-                  fast_mode AS fastMode, agent_kind AS agentKind
-           FROM sessions WHERE id = ?`,
-        )
-        .get(sessionId) as
-        | {
-            status: string;
-            model: string;
-            providerId: string | null;
-            effort: string;
-            fastMode: number;
-            agentKind: string;
-          }
-        | undefined;
-
-    const hasMessage = (sessionId: string, clientId: string): boolean =>
-      h.sqlite!.prepare('SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?')
-        .get(sessionId, clientId) !== undefined;
-
-    const writeMessage = (
-      sessionId: string,
-      clientId: string,
-      role: 'user' | 'assistant',
-      content: string,
-    ): void => {
-      h.sqlite!.prepare(
-        `INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(`msg-${++seq}`, clientId, sessionId, role, content, currentTime);
-    };
-
-    /**
-     * 主机投递通路的等价实现（apps/desktop/src/main/maker-ipc/register.ts 的
-     * dispatchBotSessionMessage → sendToSessionInternal）。判据顺序刻意与真机一致：
-     * 任何一条在真机上会挡住会话启动的门，这里也必须挡住。
-     */
-    const dispatch = async (params: {
-      targetSessionId: string;
-      message: string;
-      persistedContent?: string;
-      clientId?: string;
-      onAccepted?: () => void | Promise<void>;
-    }) => {
-      if (params.clientId && hasMessage(params.targetSessionId, params.clientId)) {
-        await params.onAccepted?.();
-        return {
-          ok: true as const,
-          targetSessionId: params.targetSessionId,
-          wakeKind: 'already-active' as const,
-        };
-      }
-      const row = readSession(params.targetSessionId);
-      if (!row) {
-        return {
-          ok: false as const,
-          errorCode: 'NOT_FOUND',
-          message: `session ${params.targetSessionId} not found`,
-        };
-      }
-      if (row.status !== 'active') {
-        return {
-          ok: false as const,
-          errorCode: row.status === 'deleted' ? 'DELETED' : 'ARCHIVED',
-          message: `session ${params.targetSessionId} is ${row.status}`,
-        };
-      }
-      // maker-host 的 prepareStartOptions 门：没登录 / 正在切账号时会话根本不会启动。
-      if (!accountReady()) {
-        return {
-          ok: false as const,
-          errorCode: 'AGENT_NOT_READY',
-          message: `${ACCOUNT_PROVIDER_NOT_READY_CODE}: account provider models are not ready`,
-        };
-      }
-      if (options.transientUnavailable?.()) {
-        return {
-          ok: false as const,
-          errorCode: 'TEMPORARILY_UNAVAILABLE',
-          message: 'runtime is restarting',
-        };
-      }
-      // harness 鉴权：来源（provider）解析不出来就起不来。真机上这条长这样：
-      // "AGENT_NOT_READY: pi not authenticated: cindy_gateway_key_unavailable"。
-      if (!row.providerId) {
-        return {
-          ok: false as const,
-          errorCode: 'AGENT_NOT_READY',
-          message: `${row.agentKind} not authenticated: cindy_gateway_key_unavailable`,
-        };
-      }
-      const queuedBehindRunningTurn = pendingTurns.some(
-        (turn) => turn.sessionId === params.targetSessionId,
-      );
-      started.push({
-        sessionId: params.targetSessionId,
-        providerId: row.providerId,
-        model: row.model,
-        effort: row.effort,
-        fastMode: row.fastMode,
-        agentKind: row.agentKind,
-      });
-      const clientId = params.clientId ?? `auto-${++seq}`;
-      writeMessage(
-        params.targetSessionId,
-        clientId,
-        'user',
-        params.persistedContent ?? params.message,
-      );
-      await params.onAccepted?.();
-      h.sqlite!.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?')
-        .run(currentTime, params.targetSessionId);
-      pendingTurns.push({ sessionId: params.targetSessionId, queued: queuedBehindRunningTurn });
-      return {
-        ok: true as const,
-        targetSessionId: params.targetSessionId,
-        wakeKind: queuedBehindRunningTurn ? 'queued' as const : 'resumed' as const,
-      };
-    };
-
-    const abortSession = vi.fn(async () => undefined);
-    const delegation = createBotDelegationService({
-      readCallerRuntime: options.readCallerRuntime,
-      dispatch,
-      abortSession,
-      closeSession: vi.fn(async () => undefined),
-      broadcastSessionCreated: vi.fn(),
-      resolveInteraction: options.resolveInteraction,
-      hasPendingInput: (sessionId) => pendingTurns.some(
-        (turn) => turn.sessionId === sessionId && turn.queued,
-      ),
-      onChanged: (payload) => {
-        changed.push({ delegationId: payload.delegationId, status: payload.status });
-      },
-      now: () => currentTime,
-      createId: () => `delegation-${++seq}`,
-    });
-
-    /**
-     * 真机上 turn 结束是异步事件；register.ts 在 `done` 上调 settleSession。
-     * 这里同构：dispatch 只负责把 turn 排上，回合结算单独发生。
-     */
-    const runPendingTurns = async (): Promise<void> => {
-      while (pendingTurns.length > 0) {
-        const { sessionId } = pendingTurns.shift()!;
-        const reply = options.replyFor?.(sessionId) ?? `${sessionId} 的结论。`;
-        writeMessage(sessionId, `assistant-${++seq}`, 'assistant', reply);
-        h.sqlite!.prepare(
-          `UPDATE sessions SET total_token_usage = total_token_usage + 100,
-             last_turn_ended_at = ? WHERE id = ?`,
-        ).run(currentTime, sessionId);
-        await delegation.settleSession({
-          childSessionId: sessionId,
-          outcome: 'done',
-          resultText: reply,
-        });
-      }
-    };
-
-    const settleChild = async (sessionId: string, reply: string): Promise<void> => {
-      const pendingIndex = pendingTurns.findIndex((turn) => turn.sessionId === sessionId);
-      if (pendingIndex >= 0) pendingTurns.splice(pendingIndex, 1);
-      writeMessage(sessionId, `assistant-${++seq}`, 'assistant', reply);
-      h.sqlite!.prepare(
-        `UPDATE sessions SET total_token_usage = total_token_usage + 100,
-           last_turn_ended_at = ? WHERE id = ?`,
-      ).run(currentTime, sessionId);
-      await delegation.settleSession({
-        childSessionId: sessionId,
-        outcome: 'done',
-        resultText: reply,
-      });
-    };
-
-    return {
-      delegation,
-      abortSession,
-      started,
-      changed,
-      runPendingTurns,
-      settleChild,
-      dispose: () => {
-        delegation.dispose();
-      },
-      advance: (ms: number) => {
-        currentTime += ms;
-      },
-    };
-  }
 
   async function seedPair(capabilities: Record<string, unknown> = {}): Promise<void> {
     const base = {
@@ -2640,896 +5771,722 @@ describe('Bot Session task end-to-end runtime', () => {
     });
   }
 
-  it.each(['delete-first', 'message-first'])('serializes shared-history writes and deletion (%s)', async (order) => {
+  function seedGroupLane(id = 'group-lane', route = 'group:fixture:access:owner:2') {
+    h.sqlite!.prepare(`INSERT INTO sessions (id, source, status, working_dir, model, agent_kind, provider_id, permission_mode, created_at, updated_at)
+      SELECT ?, source, status, working_dir, model, agent_kind, provider_id, permission_mode, created_at, updated_at FROM sessions WHERE id='session-1'`).run(id);
+    h.sqlite!.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, route_key, created_at)
+      VALUES (?, 'bot-a', ?, 1, 'group', ?, 1)`).run(`${id}-link`, id, route);
+  }
+
+  it('projects the owning group of each hidden group lane so entries can return to that group', async () => {
     await seedPair();
-    const target = await invoke('local-db:bots:create-canonical-session', {
-      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    seedGroupLane('group-lane', 'group:fixture:access:owner:2');
+    seedGroupLane('group-plan', 'group:fixture:plan:plan-1');
+    const profile = await invoke('local-db:bots:get', 'bot-a') as { sessions: Array<Record<string, unknown>> };
+    const byId = new Map(profile.sessions.map((session) => [session.id, session]));
+    expect(byId.get('group-lane')).toMatchObject({ kind: 'group', role: 'group', groupId: 'fixture' });
+    expect(byId.get('group-plan')).toMatchObject({ kind: 'group', role: 'group', groupId: 'fixture' });
+    expect(byId.get('session-1')).toMatchObject({ kind: 'chat', role: 'canonical' });
+    expect(byId.get('session-1')).not.toHaveProperty('groupId');
+  });
+
+  // V1 background tasks were retired (2026-11-08); nothing writes bot_delegations any more. Guards
+  // old task cards and glance outputs going blank and old children losing their creator mark.
+  // Real SQLite, production readers; a row still running at upgrade keeps its stored status.
+  it('keeps old background tasks readable and still opened by their teammate', async () => {
+    await seedPair(); seedGroupLane();
+    for (const id of ['child-done', 'child-running']) {
+      h.sqlite!.prepare("INSERT INTO sessions (id, source, status, title, created_at, updated_at) VALUES (?, 'desktop', 'active', ?, 1, 1)")
+        .run(id, `Title ${id}`);
+    }
+    const insert = h.sqlite!.prepare(`INSERT INTO bot_delegations (id, requesting_bot_id, parent_session_id, child_session_id,
+      objective, permission_snapshot_json, status, output_artifacts_json, pending_interaction_json, last_error, created_at, updated_at)
+      VALUES (?, 'bot-a', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    insert.run('done', 'session-1', 'child-done', 'Write the report', '{}', 'failed',
+      JSON.stringify([{ path: 'report.md', absolutePath: '/work/report.md', status: 'added' }]), null, 'TIMEOUT: too slow', 2, 2);
+    insert.run('running', 'group-lane', 'child-running', 'Group work', JSON.stringify({ groupOriginRoute: 'group:fixture:access:owner:2' }),
+      'waiting', '[]', JSON.stringify({ requestId: 'r', kind: 'permission', summary: 'Approve', raisedAt: 1 }), null, 1, 1);
+
+    const main = await listBotDelegationHistory('session-1');
+    expect(main).toMatchObject({ ok: true, delegations: [
+      { id: 'done', title: 'Title child-done', status: 'timed-out', targetBotName: 'Cindy',
+        artifacts: [{ path: 'report.md', absolutePath: '/work/report.md', status: 'added' }] },
+      { id: 'running', status: 'waiting', pendingInteraction: null },
+    ] });
+    expect(await listBotDelegationHistory('group-lane')).toMatchObject({ ok: true, delegations: [{ id: 'running' }] });
+    expect(await listBotDelegationHistory('child-done')).toMatchObject({ ok: false, errorCode: 'NOT_A_BOT_SESSION' });
+    expect(await readBotResponsibilityScope(h.userDataDir, 'bot-a')).toEqual({
+      sessionIds: ['child-done', 'child-running'], delegatedSessionIds: ['child-done', 'child-running'],
     });
-    const sqlite = h.sqlite!;
-    const before = sqlite.prepare("SELECT * FROM bot_profiles WHERE id = 'bot-a'").get();
-    const beforeSession = sqlite.prepare("SELECT * FROM sessions WHERE id = 'session-1'").get();
-    const beforeLink = sqlite.prepare("SELECT * FROM bot_session_links WHERE session_id = 'session-1'").get();
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => { release = resolve; });
-    let entered!: () => void;
-    const atBoundary = new Promise<void>((resolve) => { entered = resolve; });
-    const realTx = h.tx!;
+  });
+
+  it.each([true, false])('counts an explicit group private send with subsequent tools (canonical running=%s)', async running => {
+    await seedPair(); seedGroupLane();
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture', name: 'Fixture group' }, isCurrent: () => true, validate: async () => {} });
+    const service = createBotDirectMessageService({});
+    try {
+      h.getSession.mockReturnValue({ isTurnRunning: () => running, compactSession: vi.fn() });
+      const sent = await service.sendToUser({ callerSessionId: 'group-lane', message: 'Explicit private reply', idempotencyKey: 'visible-private-fixture' });
+      if (!sent.ok) throw new Error(sent.message);
+      const row = h.sqlite!.prepare('SELECT created_at AS createdAt, agent_meta AS meta FROM messages WHERE id=?').get(sent.messageId) as { createdAt: number; meta: string };
+      expect(JSON.parse(row.meta).turnCompleted).toBeUndefined();
+      await createMessage(sent.targetSessionId, { clientId: 'later-progress', role: 'assistant', content: 'Private turn still working', createdAt: row.createdAt + 1 });
+      await createMessage(sent.targetSessionId, { clientId: 'later-tool', role: 'tool_use', content: { name: 'Read' }, createdAt: row.createdAt + 2 });
+      const list = async (lastReadAt: number) => (await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-a': lastReadAt } }) as Array<{ id: string; unreadCount: number; lastMessagePreview: string }>).find(bot => bot.id === 'bot-a')!;
+      expect(await list(row.createdAt - 1)).toMatchObject({ unreadCount: 1, lastMessagePreview: 'Explicit private reply' });
+      expect(await getBotRemoteResourceSource('bot-a')).toMatchObject({ lastReplyAt: row.createdAt, lastMessagePreview: 'Explicit private reply' });
+      expect(await list(row.createdAt)).toMatchObject({ unreadCount: 0 });
+      h.sqlite!.prepare('UPDATE messages SET rewind_at=? WHERE id=?').run(row.createdAt + 3, sent.messageId);
+      expect(await list(row.createdAt - 1)).toMatchObject({ unreadCount: 0 });
+      expect((await getBotRemoteResourceSource('bot-a')).lastReplyAt).toBe(0);
+      h.sqlite!.prepare('UPDATE messages SET rewind_at=NULL WHERE id=?').run(sent.messageId);
+      h.sqlite!.prepare('UPDATE sessions SET cleared_at=? WHERE id=?').run(row.createdAt + 3, sent.targetSessionId);
+      expect(await list(row.createdAt - 1)).toMatchObject({ unreadCount: 0 });
+      expect((await getBotRemoteResourceSource('bot-a')).lastReplyAt).toBe(0);
+    } finally { release(); }
+  });
+
+  it.each(['Private reply', '"Private reply"', '123', '{"reply":"ok"}', 'line one\nline two'])('compares exact persisted private text on retries: %s', async message => {
+    await seedPair(); seedGroupLane();
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture' }, isCurrent: () => true, validate: async () => {} });
+    const service = createBotDirectMessageService({});
+    const input = { callerSessionId: 'group-lane', message, idempotencyKey: 'exact-text-fixture' };
+    try {
+      const first = await service.sendToUser(input);
+      expect(first).toMatchObject({ ok: true, delivered: true });
+      if (!first.ok) throw new Error(first.message);
+      expect(h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId)).toBe(message);
+      expect(await service.sendToUser(input)).toEqual(first);
+      expect(await service.sendToUser({ ...input, message: message + ' changed' }))
+        .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE client_id LIKE 'bot-group-private:%'").pluck().get()).toBe(1);
+    } finally { release(); }
+  });
+
+  it.each(['revoked', 'owner-changed'] as const)('removes an unpublished group private message when %s during persistence', async failure => {
+    await seedPair(); seedGroupLane();
+    let revoked = false;
+    const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',
+      sourceGroup: { groupId: 'fixture' }, isCurrent: () => true,
+      validate: async () => { if (revoked) throw new GroupToolAuthorizationError(); } });
+    const originalTx = h.tx!;
     h.tx = async (name, args) => {
-      const result = await realTx(name, args);
-      if (order === 'delete-first' && name === 'bots.assertNoSharedHistory') {
-        entered();
-        await barrier;
+      const result = await originalTx(name, args);
+      if (name === 'message.insert' && (args as { publication?: string }).publication === 'stage') {
+        expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE content = 'Must stay private' AND rewind_at IS NULL").pluck().get()).toBe(0);
+        if (failure === 'revoked') revoked = true;
+        else h.ownerScopeKey = 'owner-b:2';
       }
       return result;
     };
-    const ensureCanonicalSession = vi.fn(async () => ({ ok: true as const, sessionId: target.session.id }));
-    const dispatch = vi.fn(async () => {
-      if (order === 'message-first') { entered(); await barrier; }
-      return { ok: true as const, targetSessionId: target.session.id, wakeKind: 'queued' as const };
-    });
-    const direct = createBotDirectMessageService({ dispatch, ensureCanonicalSession });
-    const lifecycle = createBotLifecycleService({
-      maker: { closeSession: h.closeSession } as never,
-      getDelegationService: () => null,
-      deleteProfileAndDetachSessions: async (botId, sessionIds, keepTaskHistory) => {
-        await realTx('bots.deleteProfile', { botId, sessionIds, keepTaskHistory, at: Date.now() });
-      },
-    });
-    const remove = () => lifecycle.run({ botId: 'bot-a', action: 'delete', confirmName: '发起方伙伴', keepTaskHistory: true });
-    const send = () => direct.messageAgent({ callerSessionId: 'session-1', targetBotId: 'bot-1', message: 'Race against deletion' });
-    const first = order === 'delete-first' ? remove() : send();
-    await atBoundary;
-    const second = order === 'delete-first' ? send() : remove();
-    if (order === 'delete-first') await vi.waitFor(() => expect(ensureCanonicalSession).toHaveBeenCalled());
-    release();
-    const [firstResult, secondResult] = await Promise.allSettled([first, second]);
-    if (order === 'delete-first') {
-      expect(firstResult).toMatchObject({ status: 'fulfilled', value: { status: 'deleted' } });
-      expect(secondResult).toMatchObject({ status: 'fulfilled', value: { ok: false } });
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(sqlite.prepare('SELECT * FROM bot_direct_message_threads').all()).toEqual([]);
-      expect(sqlite.prepare('SELECT * FROM bot_direct_messages').all()).toEqual([]);
-    } else {
-      expect(firstResult).toMatchObject({ status: 'fulfilled', value: { ok: true } });
-      expect(secondResult).toMatchObject({ status: 'rejected', reason: { code: 'BOT_SHARED_HISTORY_REFERENCED' } });
-      expect(sqlite.prepare("SELECT * FROM bot_profiles WHERE id = 'bot-a'").get()).toEqual(before);
-      expect(sqlite.prepare("SELECT * FROM sessions WHERE id = 'session-1'").get()).toEqual(beforeSession);
-      expect(sqlite.prepare("SELECT * FROM bot_session_links WHERE session_id = 'session-1'").get()).toEqual(beforeLink);
-      expect(h.closeSession).not.toHaveBeenCalled();
-      expect(sqlite.prepare('SELECT * FROM bot_direct_message_threads').all()).toHaveLength(1);
-      expect(sqlite.prepare('SELECT * FROM bot_direct_messages').all()).toHaveLength(1);
-      await expect(lifecycle.run({ botId: 'bot-a', action: 'pause' })).resolves.toMatchObject({ status: 'paused' });
-      await expect(lifecycle.run({ botId: 'bot-a', action: 'resume' })).resolves.toMatchObject({ status: 'active' });
-    }
-  });
-
-  it.each(['delayed', 'failed'])('revokes caller capabilities while Session close is %s', async (mode) => {
-    await seedPair();
-    let finish!: () => void;
-    let fail!: (error: Error) => void;
-    const closeSession = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
-    const lifecycle = createBotLifecycleService({ maker: { closeSession } as never, getDelegationService: () => null });
-    const runtime = createDelegationRuntime();
-    const pausing = lifecycle.run({ action: 'pause', botId: 'bot-a' });
+    const service = createBotDirectMessageService({
+      captureOwnerScope: () => ({ ownerScopeKey: h.ownerScopeKey, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 } }),
+      isOwnerScopeCurrent: scope => scope.ownerScopeKey === h.ownerScopeKey });
     try {
-      await vi.waitFor(() => expect(closeSession).toHaveBeenCalled());
-      expect(await runtime.delegation.startSessionTask({ callerSessionId: 'session-1', objective: 'Must not start while closing' })).toMatchObject({ ok: false });
-      expect(await listBotSkillsForSession({ callerSessionId: 'session-1' })).toMatchObject({ ok: false, errorCode: 'BOT_SESSION_INACTIVE' });
-      expect(await saveBotSkillForSession({ callerSessionId: 'session-1', name: 'Blocked skill', description: 'Must not be saved', body: 'No file should be written.' })).toMatchObject({ ok: false, errorCode: 'BOT_SESSION_INACTIVE' });
-      if (mode === 'failed') fail(new Error('runtime did not close')); else finish();
-      const result = await pausing;
-      expect(result.status).toBe('paused');
-      if (mode === 'failed') expect(result.warnings).toEqual([expect.stringContaining('SESSION_CLOSE_FAILED')]);
-      expect(await runtime.delegation.startSessionTask({ callerSessionId: 'session-1', objective: 'Must stay paused' })).toMatchObject({ ok: false });
-      expect(runtime.started).toHaveLength(0);
-    } finally { finish?.(); await pausing; runtime.delegation.dispose(); }
+      expect(await service.sendToUser({ callerSessionId: 'group-lane', message: 'Must stay private', idempotencyKey: 'post-write-revoke' }))
+        .toMatchObject({ ok: false, errorCode: 'GROUP_AUTHORIZATION_REQUIRED' });
+      expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE content = 'Must stay private'").pluck().get()).toBe(0);
+    } finally { h.tx = originalTx; release(); }
   });
 
-  it.each(['paused', 'archived-link'])('blocks new work and Skill access from a still-running %s caller', async (state) => {
-    await seedPair();
-    if (state === 'paused') h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-a'").run();
-    else h.sqlite!.prepare("UPDATE bot_session_links SET archived_at = 1 WHERE session_id = 'session-1'").run();
-    const runtime = createDelegationRuntime();
-    try {
-      const result = await runtime.delegation.startSessionTask({ callerSessionId: 'session-1', objective: 'Must not run' });
-      expect(result.ok).toBe(false);
-      expect(runtime.started).toHaveLength(0);
-      expect(await listBotSkillsForSession({ callerSessionId: 'session-1' })).toMatchObject({ ok: false, errorCode: 'BOT_SESSION_INACTIVE' });
-      expect(await saveBotSkillForSession({ callerSessionId: 'session-1', name: 'Blocked skill', description: 'Must not be saved', body: 'No file should be written.' })).toMatchObject({ ok: false, errorCode: 'BOT_SESSION_INACTIVE' });
-    } finally { runtime.delegation.dispose(); }
-  });
-
-  it.each(['cc', 'codex'])('starts a child on the actual %s route after its Bot changes engines', async (agentKind) => {
-    await seedPair();
-    const runtime = createDelegationRuntime({
-      readCallerRuntime: () => ({
-        agentKind, model: 'active-model', providerId: 'active-provider', effort: 'low', fastMode: false,
-      }),
-    });
-    try {
-      const result = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1', objective: 'Verify the selected runtime.',
-      });
-      expect(result.ok).toBe(true);
-      if (!result.ok) throw new Error(result.message);
-      expect(runtime.started).toContainEqual({
-        sessionId: result.childSessionId, agentKind, model: 'active-model',
-        providerId: 'active-provider', effort: 'low', fastMode: 0,
-      });
-    } finally {
-      runtime.delegation.dispose();
-    }
-  });
-
-  it('starts the child task and lands the result back in the requesting conversation', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime({
-      replyFor: () => '结论：三个版本都兼容。',
-    });
-    try {
-      const delegated = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '查一下版本兼容矩阵。',
-      });
-      expect(delegated).toMatchObject({ ok: true, status: 'running' });
-      expect(delegated).not.toHaveProperty('targetBotId');
-      const childSessionId = delegated.ok ? delegated.childSessionId : '';
-
-      // 后台任务真的被启动了，而且沿用发起伙伴当前任务的执行配置。
-      expect(runtime.started).toContainEqual({
-        sessionId: childSessionId,
-        providerId: PROVIDER,
-        model: 'grok-4.5',
-        effort: 'high',
-        fastMode: 1,
-        agentKind: 'pi',
-      });
-
-      await runtime.runPendingTurns();
-      expect(
-        h
-          .sqlite!.prepare(
-            'SELECT status, result_summary AS resultSummary FROM bot_delegations WHERE id = ?',
-          )
-          .get(delegated.ok ? delegated.delegationId : ''),
-      ).toEqual({ status: 'completed', resultSummary: '结论：三个版本都兼容。' });
-
-      // 回程：完成信号直接经主机通路落到发起方的对话里,是一条隐藏的内部指令行。
-      const completionClientId = `bot-delegation-completion:${
-        delegated.ok ? delegated.delegationId : ''
-      }`;
-      const completionRow = h
-        .sqlite!.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?')
-        .get('session-1', completionClientId) as { role: string; content: string };
-      expect(completionRow.role).toBe('user');
-      expect(completionRow.content).toContain('结论：三个版本都兼容。');
-      expect(completionRow.content.startsWith(UI_ACTION_TRIGGER_PREFIX)).toBe(true);
-      // 发起方那一侧也真的被唤醒了（否则「结果回到 A 的对话」只是写了一行数据库）。
-      expect(runtime.started.some((turn) => turn.sessionId === 'session-1')).toBe(true);
-      expect(runtime.changed.at(-1)).toEqual({
-        delegationId: delegated.ok ? delegated.delegationId : '',
-        status: 'completed',
-      });
-      expect(
-        h.sqlite!.prepare('SELECT completion_delivered_at FROM bot_delegations WHERE id = ?')
-          .pluck().get(delegated.ok ? delegated.delegationId : ''),
-      ).toBe(10_000);
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('delivers every continued run once without reusing the previous completion receipt', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '先交第一版。',
-        title: '月报',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-      await runtime.settleChild(started.childSessionId, '第一版结果。');
-
-      const continued = await runtime.delegation.messageSessionTask(
-        'session-1',
-        started.delegationId,
-        { kind: 'message', text: '补上风险清单再交一次。' },
-      );
-      expect(continued).toMatchObject({ ok: true, resumed: true });
-      if (!continued.ok || !continued.childSessionId) return;
-      expect(continued.childSessionId).not.toBe(started.childSessionId);
-      await runtime.settleChild(continued.childSessionId, '第二版结果，含风险清单。');
-
-      const receipts = h.sqlite!.prepare(
-        `SELECT client_id AS clientId, content FROM messages
-         WHERE session_id = 'session-1' AND client_id LIKE ? ORDER BY rowid`,
-      ).all(`bot-delegation-completion:${started.delegationId}%`) as Array<{
-        clientId: string;
-        content: string;
-      }>;
-      expect(receipts).toEqual([
-        expect.objectContaining({
-          clientId: `bot-delegation-completion:${started.delegationId}`,
-          content: expect.stringContaining('第一版结果。'),
-        }),
-        expect.objectContaining({
-          clientId: `bot-delegation-completion:${started.delegationId}:2`,
-          content: expect.stringContaining('第二版结果，含风险清单。'),
-        }),
-      ]);
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { title: '月报', status: 'completed', result: '第二版结果，含风险清单。' },
-      });
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('waits for a queued follow-up turn before completing an active Session task', async () => {
-    await seedPair();
-    let childTurn = 0;
-    const runtime = createDelegationRuntime({
-      replyFor: (sessionId) => sessionId === 'session-1'
-        ? '发起方已接手。'
-        : (++childTurn === 1 ? '旧方向的阶段结果。' : '已按补充要求完成的最终结果。'),
-    });
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '先整理一版方案。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      await expect(
-        runtime.delegation.messageSessionTask('session-1', started.delegationId, {
-          kind: 'message',
-          text: '补充：最后必须带风险清单。',
-          idempotencyKey: 'follow-up-1',
-        }),
-      ).resolves.toMatchObject({ ok: true, queued: true, resumed: false });
-
-      await runtime.runPendingTurns();
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { status: 'completed', result: '已按补充要求完成的最终结果。' },
-      });
-      expect(
-        h.sqlite!.prepare(
-          `SELECT COUNT(*) FROM messages
-           WHERE session_id = 'session-1' AND client_id = ?`,
-        ).pluck().get(`bot-delegation-completion:${started.delegationId}`),
-      ).toBe(1);
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('recovers the child answer from the transcript when done.result is empty', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const delegated = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '查一下版本兼容矩阵。',
-      });
-      const childSessionId = delegated.ok ? delegated.childSessionId : '';
-      h.sqlite!.prepare(
-        `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
-         VALUES (?, ?, ?, 'assistant', ?, ?)`,
-      ).run(
-        'ans-1',
-        'assistant-final',
-        childSessionId,
-        '三个版本都兼容。交付物：cindy-media://blobs/recovered-result.png',
-        20_000,
-      );
-      await runtime.delegation.settleSession({
-        childSessionId,
-        outcome: 'done',
-        resultText: '',
-      });
-      expect(
-        h.sqlite!.prepare('SELECT result_summary FROM bot_delegations WHERE id = ?').pluck()
-          .get(delegated.ok ? delegated.delegationId : ''),
-      ).toBe('三个版本都兼容。交付物：cindy-media://blobs/recovered-result.png');
-      expect(
-        h.sqlite!.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
-          .pluck()
-          .get('session-1', `bot-delegation-completion:${delegated.ok ? delegated.delegationId : ''}`),
-      ).toContain('三个版本都兼容。');
-      expect(runtime.started.some((turn) => turn.sessionId === 'session-1')).toBe(true);
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('fails a Session task visibly when no account provider is available instead of hanging', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime({ accountReady: () => false });
-    try {
-      const delegated = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '未登录时也必须给个交代。',
-      });
-      expect(delegated).toMatchObject({ ok: true, status: 'failed' });
-      const delegationId = delegated.ok ? delegated.delegationId : '';
-
-      const row = h
-        .sqlite!.prepare('SELECT status, last_error AS lastError FROM bot_delegations WHERE id = ?')
-        .get(delegationId) as { status: string; lastError: string };
-      expect(row.status).toBe('failed');
-      expect(row.lastError).toContain('ACCOUNT_NOT_READY');
-      expect(row.lastError).toContain('需要登录后才能执行');
-
-      // 任务卡靠这条推送翻终态；没有它，卡片就永远停在「进行中」。用户看到的
-      // 失败交代由卡片承载——账号没就绪时连完成指令都送不进会话,卡片就是兜底。
-      expect(runtime.changed.at(-1)).toEqual({ delegationId, status: 'failed' });
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('gives up a Session task whose child task can never authenticate', async () => {
-    // 目标伙伴没有配置来源 → 子任务继承到的也是空来源 → harness 永远起不来。
-    // 这正是真机取证里那条 "AGENT_NOT_READY: pi not authenticated" 的形状。
-    await seedPair({ providerId: null });
-    vi.useFakeTimers();
-    const runtime = createDelegationRuntime();
-    try {
-      const delegated = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '起不来的活也要有终点。',
-      });
-      expect(delegated).toMatchObject({ ok: true, status: 'queued' });
-      const delegationId = delegated.ok ? delegated.delegationId : '';
-      expect(
-        h.sqlite!.prepare('SELECT status FROM bot_delegations WHERE id = ?').pluck().get(delegationId),
-      ).toBe('queued');
-      expect(
-        h.sqlite!.prepare('SELECT provider_id FROM sessions WHERE id = ?').pluck().get(delegated.ok ? delegated.childSessionId : ''),
-      ).toBeNull();
-      await expect(
-        runtime.delegation.messageSessionTask('session-1', delegationId, {
-          kind: 'message',
-          text: '启动前追加的内容不能抢在原任务前面。',
-        }),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'SESSION_TASK_NOT_READY' });
-
-      // 退避重试是有上限的：1+2+4+8+16 秒之后必须收口，而不是一直转到任务超时
-      // （默认 30 分钟）——那半小时里用户看到的只有一个一直转圈的任务卡。
-      await vi.advanceTimersByTimeAsync(120_000);
-      const finalRow = h
-        .sqlite!.prepare('SELECT status, last_error AS lastError FROM bot_delegations WHERE id = ?')
-        .get(delegationId) as { status: string; lastError: string };
-      expect(finalRow.status).toBe('failed');
-      expect(finalRow.lastError).toContain('DISPATCH_UNAVAILABLE');
-      expect(finalRow.lastError).toContain(`连续 ${BOT_DELEGATION_MAX_DISPATCH_ATTEMPTS} 次`);
-      expect(runtime.changed.at(-1)).toEqual({ delegationId, status: 'failed' });
-    } finally {
-      runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('waits for approval and resumes the same Session task after approval', async () => {
-    await seedPair();
-    const resolveInteraction = vi.fn(() => true);
-    const runtime = createDelegationRuntime({ resolveInteraction });
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '写入一个需要授权的文件。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      const request = {
-        kind: 'permission' as const,
-        requestId: 'permission-1',
-        toolName: 'write_file',
-        input: { path: '/tmp/report.md' },
-        title: '写入报告',
-      };
-      await runtime.delegation.handleInteractionStart(started.childSessionId, request);
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: {
-          task_id: started.delegationId,
-          status: 'waiting',
-          pendingInteraction: {
-            requestId: 'permission-1',
-            kind: 'permission',
-          },
-        },
-      });
-
-      await expect(
-        runtime.delegation.messageSessionTask('session-1', started.delegationId, {
-          kind: 'approve',
-        }),
-      ).resolves.toMatchObject({ ok: true, resumed: false });
-      expect(resolveInteraction).toHaveBeenCalledWith('permission-1', {
-        kind: 'permission',
-        behavior: 'allow',
-      });
-
-      await runtime.delegation.handleInteractionEnd(started.childSessionId, request);
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { status: 'running', pendingInteraction: null },
-      });
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('does not charge user-decision time against the Session task deadline', async () => {
-    await seedPair();
-    vi.useFakeTimers();
-    const runtime = createDelegationRuntime({ resolveInteraction: () => true });
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '等待用户确认时暂停计时。',
-        timeoutMs: 1_000,
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-      const request = {
-        kind: 'permission' as const,
-        requestId: 'permission-pause-clock',
-        toolName: 'write_file',
-        input: { path: '/tmp/report.md' },
-      };
-      await runtime.delegation.handleInteractionStart(started.childSessionId, request);
-      runtime.advance(10_000);
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(
-        h.sqlite!.prepare('SELECT status FROM bot_delegations WHERE id = ?').pluck()
-          .get(started.delegationId),
-      ).toBe('waiting');
-
-      await runtime.delegation.handleInteractionEnd(started.childSessionId, request);
-      runtime.advance(999);
-      await vi.advanceTimersByTimeAsync(999);
-      expect(
-        h.sqlite!.prepare('SELECT status FROM bot_delegations WHERE id = ?').pluck()
-          .get(started.delegationId),
-      ).toBe('running');
-      runtime.advance(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(
-        h.sqlite!.prepare('SELECT status FROM bot_delegations WHERE id = ?').pluck()
-          .get(started.delegationId),
-      ).toBe('failed');
-    } finally {
-      runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('keeps the waiting summary durable until a restarted child turn is accepted', async () => {
-    await seedPair();
-    vi.useFakeTimers();
-    const beforeRestart = createDelegationRuntime({ startTime: 10_000 });
-    const started = await beforeRestart.delegation.startSessionTask({
-      callerSessionId: 'session-1',
-      objective: '重启时保留等待事项。',
-      timeoutMs: 30_000,
-    });
-    expect(started.ok).toBe(true);
-    if (!started.ok) {
-      beforeRestart.dispose();
-      vi.useRealTimers();
-      return;
-    }
-    const request = {
-      kind: 'permission' as const,
-      requestId: 'permission-before-restart',
-      toolName: 'write_file',
-      input: { path: '/tmp/report.md' },
-      title: '写入报告',
-    };
-    await beforeRestart.delegation.handleInteractionStart(started.childSessionId, request);
-    beforeRestart.dispose();
-
-    let unavailable = true;
-    const afterRestart = createDelegationRuntime({
-      startTime: 20_000,
-      transientUnavailable: () => unavailable,
-    });
-    try {
-      await afterRestart.delegation.restore();
-      await expect(
-        afterRestart.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: {
-          status: 'waiting',
-          pendingInteraction: {
-            requestId: 'permission-before-restart',
-            kind: 'permission',
-            summary: '写入报告',
-          },
-        },
-      });
-      await expect(
-        afterRestart.delegation.messageSessionTask('session-1', started.delegationId, {
-          kind: 'approve',
-        }),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'INTERACTION_REHYDRATING' });
-
-      unavailable = false;
-      afterRestart.advance(1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(
-        afterRestart.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { status: 'running', pendingInteraction: null },
-      });
-      await expect(
-        afterRestart.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { deadline_at: 51_000 },
-      });
-      expect(
-        h.sqlite!.prepare('SELECT pending_interaction_json FROM bot_delegations WHERE id = ?')
-          .pluck().get(started.delegationId),
-      ).toBeNull();
-    } finally {
-      afterRestart.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('stops an active Session task and aborts its child Session', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '停止前会持续执行的工作。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      await expect(
-        runtime.delegation.stopSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        delegationId: started.delegationId,
-        childSessionId: started.childSessionId,
-      });
-      expect(runtime.abortSession).toHaveBeenCalledWith(started.childSessionId);
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({ ok: true, task: { status: 'cancelled' } });
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('does not claim a Session task stopped when the child rejects cancellation', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    runtime.abortSession.mockRejectedValueOnce(new Error('runtime unavailable'));
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '只有真正停下才算停止成功。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      await expect(
-        runtime.delegation.stopSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'STOP_FAILED' });
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({ ok: true, task: { status: 'running' } });
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('does not wake a paused Bot to report lifecycle-owned task cancellation', async () => {
-    await seedPair();
-    const beforeRestart = createDelegationRuntime();
-    const started = await beforeRestart.delegation.startSessionTask({
-      callerSessionId: 'session-1',
-      objective: '暂停伙伴时一起停止。',
-    });
-    expect(started.ok).toBe(true);
-    if (!started.ok) {
-      beforeRestart.dispose();
-      return;
-    }
-    await beforeRestart.delegation.cancelDelegationsForBot('bot-a', 'Bot paused.');
-    expect(
-      h.sqlite!.prepare('SELECT completion_delivered_at FROM bot_delegations WHERE id = ?')
-        .pluck().get(started.delegationId),
-    ).not.toBeNull();
-    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-a'").run();
-    beforeRestart.dispose();
-
-    const afterRestart = createDelegationRuntime();
-    try {
-      await afterRestart.delegation.restore();
-      expect(afterRestart.started.some((turn) => turn.sessionId === 'session-1')).toBe(false);
-    } finally {
-      afterRestart.dispose();
-    }
-  });
-
-  it('reports an expired Session task as timed-out through the public task view', async () => {
-    await seedPair();
-    vi.useFakeTimers();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '超时后必须明确收口。',
-        timeoutMs: 1_000,
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      runtime.advance(1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(
-        h.sqlite!.prepare('SELECT status FROM bot_delegations WHERE id = ?').pluck()
-          .get(started.delegationId),
-      ).toBe('failed');
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: {
-          status: 'timed-out',
-          error: '到了约定时间后台任务还没有交回结果',
-        },
-      });
-    } finally {
-      runtime.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('recovers a completed child result when the app restores active tasks', async () => {
-    await seedPair();
-    const beforeRestart = createDelegationRuntime();
-    const started = await beforeRestart.delegation.startSessionTask({
-      callerSessionId: 'session-1',
-      objective: '应用重启后也要收到结果。',
-    });
-    expect(started.ok).toBe(true);
-    if (!started.ok) {
-      beforeRestart.dispose();
-      return;
-    }
-    h.sqlite!.prepare(
-      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
-       VALUES (?, ?, ?, 'assistant', ?, ?)`,
-    ).run(
-      'restored-answer',
-      'restored-answer-client',
-      started.childSessionId,
-      '重启后恢复的结果。',
-      20_000,
-    );
-    h.sqlite!.prepare(
-      `UPDATE sessions
-       SET active_turn_started_at = ?, last_turn_ended_at = ?
-       WHERE id = ?`,
-    ).run(10_000, 20_000, started.childSessionId);
-    beforeRestart.dispose();
-
-    const afterRestart = createDelegationRuntime();
-    try {
-      await afterRestart.delegation.restore();
-      await expect(
-        afterRestart.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({
-        ok: true,
-        task: { status: 'completed', result: '重启后恢复的结果。' },
-      });
-      expect(afterRestart.started.some((turn) => turn.sessionId === 'session-1')).toBe(true);
-    } finally {
-      afterRestart.dispose();
-    }
-  });
-
-  it('re-delivers a terminal result whose durable completion wake is still pending', async () => {
-    await seedPair();
-    const beforeRestart = createDelegationRuntime();
-    const started = await beforeRestart.delegation.startSessionTask({
-      callerSessionId: 'session-1',
-      objective: '崩溃窗口后补送完成结果。',
-    });
-    expect(started.ok).toBe(true);
-    if (!started.ok) {
-      beforeRestart.dispose();
-      return;
-    }
-    await beforeRestart.settleChild(started.childSessionId, '需要可靠补送的结果。');
-    h.sqlite!.prepare('DELETE FROM messages WHERE session_id = ? AND client_id = ?').run(
-      'session-1',
-      `bot-delegation-completion:${started.delegationId}`,
-    );
-    h.sqlite!.prepare(
-      'UPDATE bot_delegations SET completion_delivered_at = NULL WHERE id = ?',
-    ).run(started.delegationId);
-    beforeRestart.dispose();
-
-    const afterRestart = createDelegationRuntime();
-    try {
-      await afterRestart.delegation.restore();
-      expect(
-        h.sqlite!.prepare('SELECT content FROM messages WHERE session_id = ? AND client_id = ?')
-          .pluck().get('session-1', `bot-delegation-completion:${started.delegationId}`),
-      ).toContain('需要可靠补送的结果。');
-      expect(
-        h.sqlite!.prepare('SELECT completion_delivered_at FROM bot_delegations WHERE id = ?')
-          .pluck().get(started.delegationId),
-      ).toBe(10_000);
-    } finally {
-      afterRestart.dispose();
-    }
-  });
-
-  it('returns a completed task to the requesting Bot current canonical Session', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '主任务异常恢复后也要把结果送回来。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      // 走真实异常恢复入口，而不是手工伪造链接；恢复不能把仍在运行的子任务取消。
-      h.sqlite!.prepare("UPDATE sessions SET status = 'deleted' WHERE id = 'session-1'").run();
-      const recovered = await invoke('local-db:bots:create-canonical-session', {
-        botId: 'bot-a',
-        expectedCanonicalSessionId: 'session-1',
-        expectedProfileVersion: 1,
-      });
-      const currentSessionId = recovered.canonicalSessionId as string;
-      await expect(resolveBotCanonicalSession('bot-a')).resolves.toEqual({
-        status: 'resolved',
-        sessionId: currentSessionId,
-      });
-      expect(
-        h.sqlite!.prepare(
-          'SELECT status, parent_session_id AS parentSessionId FROM bot_delegations WHERE id = ?',
-        ).get(started.delegationId),
-      ).toEqual({ status: 'running', parentSessionId: currentSessionId });
-      expect(
-        h.sqlite!.prepare('SELECT parent_session_id FROM sessions WHERE id = ?').pluck()
-          .get(started.childSessionId),
-      ).toBe(currentSessionId);
-      expect(
-        h.sqlite!.prepare('SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?')
-          .get(currentSessionId, `bot-delegation-request:${started.delegationId}`),
-      ).toBeTruthy();
-
-      await runtime.delegation.settleSession({
-        childSessionId: started.childSessionId,
-        outcome: 'done',
-        resultText: '异常恢复后的交付结果。',
-      });
-
-      expect(runtime.started.some((turn) => turn.sessionId === currentSessionId)).toBe(true);
-      expect(
-        h.sqlite!.prepare(
-          'SELECT content FROM messages WHERE session_id = ? AND client_id = ?',
-        ).pluck().get(
-          currentSessionId,
-          `bot-delegation-completion:${started.delegationId}`,
-        ),
-      ).toContain('异常恢复后的交付结果。');
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('moves a finished task card to a recovered canonical task', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '完成后也不能丢掉任务卡。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-      await runtime.settleChild(started.childSessionId, '已经完成。');
-
-      h.sqlite!.prepare("UPDATE sessions SET status = 'deleted' WHERE id = 'session-1'").run();
-      const recovered = await invoke('local-db:bots:create-canonical-session', {
-        botId: 'bot-a',
-        expectedCanonicalSessionId: 'session-1',
-        expectedProfileVersion: 1,
-      });
-      const currentSessionId = recovered.canonicalSessionId as string;
-      expect(
-        h.sqlite!.prepare('SELECT parent_session_id FROM bot_delegations WHERE id = ?').pluck()
-          .get(started.delegationId),
-      ).toBe(currentSessionId);
-      expect(
-        h.sqlite!.prepare('SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?')
-          .get(currentSessionId, `bot-delegation-request:${started.delegationId}`),
-      ).toBeTruthy();
-    } finally {
-      runtime.dispose();
-    }
-  });
-
-  it('lets only the requesting Bot control its Session task', async () => {
-    await seedPair();
-    const runtime = createDelegationRuntime();
-    try {
-      const started = await runtime.delegation.startSessionTask({
-        callerSessionId: 'session-1',
-        objective: '只能由发起方控制。',
-      });
-      expect(started.ok).toBe(true);
-      if (!started.ok) return;
-
-      await invoke('local-db:bots:create', {
-        id: 'bot-b',
-        name: '另一个伙伴',
-        capabilities: {
-          harness: 'pi',
-          model: 'grok-4.5',
-          providerId: PROVIDER,
-          permissions: 'trusted',
-        },
-      });
-      const other = await invoke('local-db:bots:create-canonical-session', {
-        botId: 'bot-b',
-        expectedCanonicalSessionId: null,
-        expectedProfileVersion: 1,
-      });
-      const otherSessionId = other.canonicalSessionId as string;
-
-      await expect(
-        runtime.delegation.getSessionTask(otherSessionId, started.delegationId),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
-      await expect(
-        runtime.delegation.messageSessionTask(otherSessionId, started.delegationId, {
-          kind: 'message',
-          text: '试图修改别人的任务。',
-        }),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
-      await expect(
-        runtime.delegation.stopSessionTask(otherSessionId, started.delegationId),
-      ).resolves.toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
-      await expect(
-        runtime.delegation.getSessionTask('session-1', started.delegationId),
-      ).resolves.toMatchObject({ ok: true, task: { status: 'running' } });
-    } finally {
-      runtime.dispose();
-    }
-  });
 });
 
 afterAll(() => {
+  resetCustomMcpRegistry();
   h.sqlite?.close();
   rmSync(h.userDataDir, { recursive: true, force: true });
+});
+
+
+describe('Bot self control uses the same profile authority as settings', () => {
+  // DB tier: a versioned project file must use the same save and readback as the settings page.
+  it('applies only supported fields from the bound project and rejects stale files', async () => {
+    const canonical = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const sessionId = canonical.session.id;
+    const profile = await invoke('local-db:bots:get', 'bot-1');
+    // Provision the real project without loading the automation host for its nightly review.
+    const provisionAutomations = vi.spyOn(botProjectMode, 'ensureBotProjectAutomations').mockResolvedValue(false);
+    try {
+      await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { projectMode: true } });
+    } finally {
+      provisionAutomations.mockRestore();
+    }
+    const service = createBotCapabilityService(capabilityDeps);
+    const current = await service.inspect({ callerSessionId: sessionId });
+    if (!current.ok) throw new Error(current.message);
+    const expectedVersion = current.state.profile.version;
+    const folder = join(profile.homeDir, 'workspace', '.cindy', 'settings');
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, 'profile.json');
+    const request = { callerSessionId: sessionId, expectedVersion, fromProject: true as const };
+    writeFileSync(file, JSON.stringify({ expectedVersion, permissions: 'trusted' }));
+    expect(await service.updateProfile(request)).toMatchObject({ ok: false });
+    writeFileSync(file, JSON.stringify({ expectedVersion, description: 'Family assistant', userContextSource: '' }));
+    expect(await service.updateProfile(request)).toMatchObject({ ok: true });
+    expect(await service.inspect({ callerSessionId: sessionId })).toMatchObject({ state: { profile: { description: 'Family assistant' } } });
+    expect(await service.updateProfile(request)).toMatchObject({ ok: false });
+  });
+
+  it('patches requested fields while regenerating only the default identity', async () => {
+    const canonical = await invoke('local-db:bots:create-canonical-session', { botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1 });
+    const sessionId = canonical.session.id;
+    const service = createBotCapabilityService(capabilityDeps);
+    const initial = await service.inspect({ callerSessionId: sessionId });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) throw new Error('Expected current Bot');
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(await service.updateProfile({ callerSessionId: sessionId,
+      expectedVersion: initial.state.profile.version, name: 'Renamed' })).toMatchObject({ ok: true, effective: 'next-turn' });
+    const after = await invoke('local-db:bots:get', 'bot-1');
+    expect(after.name).toBe('Renamed');
+    expect(after.capabilities).toEqual(before.capabilities);
+    // A Cindy-generated default SOUL follows the current name; user-authored
+    // identities are protected by the rename regression cases above.
+    expect(after.identitySource).toBe(buildDefaultBotIdentity('Renamed', before.description));
+    expect(after.canonicalSessionId).toBe(before.canonicalSessionId);
+    expect(await service.updateProfile({ callerSessionId: sessionId,
+      expectedVersion: initial.state.profile.version, name: 'Stale' })).toMatchObject({ ok: false });
+    expect(await service.inspect({ callerSessionId: 'not-a-bot' })).toMatchObject({ ok: false });
+    expect((await invoke('local-db:bots:get', 'bot-1')).name).toBe('Renamed');
+  });
+});
+
+
+describe('Teammate model selection shares profile persistence and route reconciliation', () => {
+  // #7177, DB tier: older clients leave an unversioned automation baseline
+  // after a permanent choice. Existing cases only change the saved model.
+  // Exercise the real IPC/transaction and cold send preparation: accepting the
+  // already-saved choice must fence the old restore without editing the choice.
+  it('accepts the saved permanent choice over a legacy baseline after restart', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id as string;
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    const legacy = JSON.stringify({ scopeId: 'legacy', agentKind: 'codex', model: 'old-model',
+      providerId: 'removed-provider', effort: 'medium', fastMode: false });
+    h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(legacy, sessionId);
+    const readBaseline = () => h.sqlite!.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?')
+      .pluck().get(sessionId) as string | null;
+    await invoke('local-db:bots:update', { id: 'bot-1', acceptSavedModelSelectionVersion: before.currentVersion });
+    const after = await invoke('local-db:bots:get', 'bot-1');
+    expect(after.capabilities).toEqual(before.capabilities);
+    expect(after.currentVersion).toBe(before.currentVersion + 1);
+    expect(JSON.parse(readBaseline()!)).toMatchObject({ pendingBotProfileVersion: after.currentVersion });
+    const chain = await modelSettings.readEffectiveBotModelChain(after.capabilities);
+    const restoreOld = vi.fn(async () => { throw new Error('removed provider must not be restored'); });
+    const cold = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current: { agentKind: 'codex', model: 'old-model', providerId: 'removed-provider',
+        effort: 'medium', fastMode: false }, hasRuntimeOverride: false, scheduledModelBaseline: readBaseline() }),
+      apply: async () => { throw new Error('route not ready'); },
+      onSelectionAccepted: async (id, expected) => h.sqlite!.prepare(
+        'UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ? AND scheduled_model_baseline IS ?',
+      ).run(id, expected ?? null).changes === 1,
+    });
+    const scope = createScheduledModelScope({ read: async () => ({ profile: {
+      agentKind: 'codex', model: 'old-model', providerId: 'removed-provider', effort: 'medium', fastMode: false,
+    }, baseline: readBaseline() }), write: async () => {}, apply: restoreOld, isBusy: () => false, createId: () => 'unused' });
+    await scope.restore(sessionId);
+    expect(restoreOld).not.toHaveBeenCalled();
+    await expect(cold(sessionId)).rejects.toThrow('route not ready');
+    expect(JSON.parse(readBaseline()!)).toMatchObject({ pendingBotProfileVersion: after.currentVersion });
+    const applied: unknown[] = [];
+    const ready = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current: { agentKind: 'codex', model: 'old-model', providerId: 'removed-provider',
+        effort: 'medium', fastMode: false }, hasRuntimeOverride: false, scheduledModelBaseline: readBaseline() }),
+      apply: async (_id, route) => { applied.push(route); },
+      onSelectionAccepted: async (id, expected) => h.sqlite!.prepare(
+        'UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ? AND scheduled_model_baseline IS ?',
+      ).run(id, expected ?? null).changes === 1,
+    });
+    await ready(sessionId);
+    expect(applied).toEqual([expect.objectContaining({ model: chain[0]!.model, providerId: chain[0]!.providerId })]);
+    expect(readBaseline()).toBeNull();
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', acceptSavedModelSelectionVersion: before.currentVersion }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
+  // #6895 P1: the previous crash test stopped at the profile commit. A subsequent
+  // automation could recreate A before runtime refresh. DB tier: exercise the
+  // real save transaction, send locks, reconciler and baseline writer in both
+  // orders, then restore through a fresh scope (no runtime refresh or timers).
+  it.each(['save-first', 'automation-first'] as const)('does not resurrect an old route when %s races baseline capture', async (order) => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id as string;
+    const read = async () => {
+      const row = h.sqlite!.prepare(`SELECT s.agent_kind AS agentKind, s.model, s.provider_id AS providerId, s.effort, s.fast_mode AS fastMode,
+        s.scheduled_model_baseline AS baseline, json_array(p.id, p.current_version) AS profileRevision
+        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id
+        JOIN bot_profiles p ON p.id = l.bot_id WHERE s.id = ?`)
+        .get(sessionId) as ScheduledModelSelection & { baseline: string | null; profileRevision: string };
+      return { profile: { ...row, fastMode: !!row.fastMode }, baseline: row.baseline, profileRevision: row.profileRevision };
+    };
+    const apply = async (_id: string, route: Omit<ScheduledModelSelection, 'effort'> & { effort: string | null }) => {
+      h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, model = ?, provider_id = ?, effort = ?, fast_mode = ? WHERE id = ?')
+        .run(route.agentKind, route.model, route.providerId, route.effort ?? '', Number(route.fastMode), sessionId);
+    };
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      withSessionLock: withSendToSessionLock,
+      read: async () => {
+        const state = await read();
+        const bot = await invoke('local-db:bots:get', 'bot-1');
+        return { chain: await modelSettings.readEffectiveBotModelChain(bot.capabilities),
+          current: state.profile, hasRuntimeOverride: true,
+          scheduledModelBaseline: state.baseline };
+      }, apply,
+      onSelectionAccepted: async (id, expected) => h.sqlite!.prepare(
+        'UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ? AND scheduled_model_baseline IS ?',
+      ).run(id, expected ?? null).changes === 1,
+    });
+    let savingReachedLock!: () => void;
+    const waiting = new Promise<void>((resolve) => { savingReachedLock = resolve; });
+    configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
+      acquireSessionLock: (id) => { savingReachedLock(); return acquireSendToSessionLock(id); },
+      cancelRecovery: () => {}, // This fixture has no input coordinator or pending continuation.
+      invalidate: reconcile.invalidate,
+    }));
+    const deps = { read, apply, isBusy: () => false, createId: () => 'race-scope',
+      prepareBaseline: (id: string) => reconcile(id, true),
+      write: async (_id: string, baseline: Parameters<typeof writeScheduledModelBaselineIfProfileCurrent>[2] | null, revision?: string | null) => {
+        if (baseline) return writeScheduledModelBaselineIfProfileCurrent({
+          exec: async (sql, params) => h.sqlite!.prepare(sql).run(...params),
+        }, sessionId, baseline, revision ?? null);
+        h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?')
+          .run(baseline ? JSON.stringify(baseline) : null, sessionId);
+      },
+    };
+    const scope = createScheduledModelScope(deps);
+    const save = () => invoke('local-db:bots:update', { id: 'bot-1', capabilities: {
+      // Combined settings also enter the permission commit fence from #6782.
+      permissions: 'auto',
+      modelChainOverride: [{ harness: 'codex', model: 'new-saved-model', providerId: null, effort: 'medium', fastMode: false }],
+    } });
+    if (order === 'automation-first') {
+      const release = await acquireSendToSessionLock(sessionId);
+      const saving = save();
+      try {
+        await waiting;
+        await scope.begin(sessionId);
+        expect(JSON.parse((await read()).baseline!).model).not.toBe('new-saved-model');
+      } finally { release(); }
+      await saving;
+      expect(JSON.parse((await read()).baseline!)).toMatchObject({ pendingBotProfileVersion: 2 });
+    } else {
+      await save();
+    }
+    expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(sessionId)).toBe('auto');
+    // requestRuntimeRefresh is inert in this fixture: begin must align the saved
+    // route itself rather than relying on the asynchronous refresh continuation.
+    await withSendToSessionLock(sessionId, () => scope.begin(sessionId));
+    expect(JSON.parse((await read()).baseline!)).toMatchObject({ agentKind: 'codex', model: 'new-saved-model' });
+    await apply(sessionId, { agentKind: 'pi', model: 'temporary', providerId: null, effort: null, fastMode: false });
+    await withSendToSessionLock(sessionId, () => createScheduledModelScope(deps).restore(sessionId));
+    expect((await read()).profile).toMatchObject({ agentKind: 'codex', model: 'new-saved-model' });
+    expect((await read()).baseline).toBeNull();
+  });
+
+  // #6895 review, DB tier: a lane linked after the follower snapshot has no
+  // send lock in that save. The real IPC save and conditional baseline writer
+  // must reject its post-commit write, rather than resurrect A after restart.
+  it('fences a new lane baseline writer outside the model-save lock snapshot', async () => {
+    let sessionId = '';
+    const read = async () => {
+      const row = h.sqlite!.prepare(`SELECT s.agent_kind AS agentKind, s.model, s.provider_id AS providerId,
+        s.effort, s.fast_mode AS fastMode, s.scheduled_model_baseline AS baseline,
+        json_array(p.id, p.current_version) AS profileRevision
+        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id
+        JOIN bot_profiles p ON p.id = l.bot_id WHERE s.id = ?`).get(sessionId) as
+        ScheduledModelSelection & { baseline: string | null; profileRevision: string };
+      return { profile: { ...row, fastMode: !!row.fastMode }, baseline: row.baseline, profileRevision: row.profileRevision };
+    };
+    const db = { exec: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).run(...params) };
+    configureBotModelSelectionCoordinator(async (ids, operation) => {
+      const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:save-race', title: 'New lane' });
+      if (!lane.ok) throw new Error(lane.message);
+      sessionId = lane.sessionId;
+      expect(ids).not.toContain(sessionId);
+      let reachedWrite!: () => void;
+      const writing = new Promise<void>((resolve) => { reachedWrite = resolve; });
+      let releaseWrite!: () => void;
+      const committed = new Promise<void>((resolve) => { releaseWrite = resolve; });
+      const scope = createScheduledModelScope({ read, createId: () => 'late-lane', isBusy: () => false,
+        apply: async () => undefined,
+        write: async (id, baseline, revision) => {
+          if (!baseline) return;
+          reachedWrite();
+          await committed;
+          return writeScheduledModelBaselineIfProfileCurrent(db, id, baseline, revision ?? null);
+        },
+      });
+      const capture = scope.begin(sessionId);
+      await writing;
+      const result = await operation().finally(releaseWrite);
+      await expect(capture).rejects.toThrow(ScheduledModelSelectionBusyError);
+      return result;
+    });
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: {
+      modelChainOverride: [{ harness: 'codex', model: 'new-saved-model', providerId: null, effort: 'medium', fastMode: false }],
+    } });
+    expect(JSON.parse((await read()).baseline!)).toMatchObject({ pendingBotProfileVersion: 2 });
+    const bot = await invoke('local-db:bots:get', 'bot-1');
+    const apply = async (_id: string, route: ScheduledModelSelection) => {
+      h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, model = ?, provider_id = ?, effort = ?, fast_mode = ? WHERE id = ?')
+        .run(route.agentKind, route.model, route.providerId, route.effort ?? '', Number(route.fastMode), sessionId);
+    };
+    const cold = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain: await modelSettings.readEffectiveBotModelChain(bot.capabilities),
+        current: (await read()).profile, hasRuntimeOverride: false, scheduledModelBaseline: (await read()).baseline }), apply,
+      onSelectionAccepted: async (id, expected) => h.sqlite!.prepare(
+        'UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ? AND scheduled_model_baseline IS ?',
+      ).run(id, expected ?? null).changes === 1,
+    });
+    expect(await cold.preview(sessionId)).toMatchObject({ model: 'new-saved-model' });
+    const deps = { read, apply, isBusy: () => false, createId: () => 'retry', prepareBaseline: cold,
+      write: async (id: string, baseline: Parameters<typeof writeScheduledModelBaselineIfProfileCurrent>[2] | null, revision?: string | null) => {
+        if (baseline) return writeScheduledModelBaselineIfProfileCurrent(db, id, baseline, revision ?? null);
+        h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ?').run(id);
+      },
+    };
+    await createScheduledModelScope(deps).begin(sessionId);
+    expect(JSON.parse((await read()).baseline!)).toMatchObject({ model: 'new-saved-model' });
+    await apply(sessionId, { agentKind: 'pi', model: 'temporary', providerId: null, effort: null, fastMode: false });
+    await createScheduledModelScope(deps).restore(sessionId);
+    expect((await read()).profile).toMatchObject({ model: 'new-saved-model' });
+  });
+
+  // #6895 DB regression: a crash after the profile commit but before the async
+  // runtime refresh must not restore the superseded choice on the next cold send.
+  it('commits a new model and retires its restore before runtime refresh, while unrelated edits retain it', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    const baseline = JSON.stringify({ scopeId: 'automation', agentKind: 'pi', model: 'old-model', providerId: null, effort: null, fastMode: false });
+    h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sessionId);
+    const readBaseline = () => (h.sqlite!.prepare('SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?').get(sessionId) as { baseline: string | null }).baseline;
+    await invoke('local-db:bots:update', { id: 'bot-1', name: 'Renamed companion' });
+    expect(readBaseline()).toBe(baseline);
+    h.requestRuntimeRefresh.mockClear();
+    const runTx = h.tx!;
+    h.tx = async (name, args) => {
+      const result = await runTx(name, args);
+      if (name === 'bots.updateProfile') throw new Error('simulated process loss after commit');
+      return result;
+    };
+    await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: {
+      modelChainOverride: [{ harness: 'codex', model: 'new-saved-model', providerId: null, effort: 'medium', fastMode: false }],
+    } })).rejects.toThrow('simulated process loss after commit');
+    expect(h.requestRuntimeRefresh).not.toHaveBeenCalled();
+    expect(JSON.parse(readBaseline()!)).toMatchObject({ pendingBotProfileVersion: 3 });
+    const profile = await invoke('local-db:bots:get', 'bot-1');
+    const chain = await modelSettings.readEffectiveBotModelChain(profile.capabilities);
+    const apply = vi.fn();
+    const cold = createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current: { agentKind: 'pi', model: 'temporary-model', providerId: null, effort: null, fastMode: false },
+        scheduledModelBaseline: readBaseline(), hasRuntimeOverride: false }), apply,
+      onSelectionAccepted: async (id, expected) => h.sqlite!.prepare(
+        'UPDATE sessions SET scheduled_model_baseline = NULL WHERE id = ? AND scheduled_model_baseline IS ?',
+      ).run(id, expected ?? null).changes === 1,
+    });
+    expect(await cold.preview(sessionId)).toMatchObject({ agentKind: 'codex', model: 'new-saved-model' });
+    await cold(sessionId);
+    expect(apply).toHaveBeenCalledWith(sessionId, expect.objectContaining({ agentKind: 'codex', model: 'new-saved-model' }), expect.anything());
+    expect(readBaseline()).toBeNull();
+  });
+
+  async function setupModelControl() {
+    const canonical = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const model = { ...h.providers[0]!.models.pi![0]!, id: 'enabled-alternate-model' };
+    h.providers[0]!.models.pi!.push(model);
+    model.efforts = ['low', 'high'];
+    model.defaultEnabled = true;
+    return { sessionId: canonical.session.id as string,
+      service: createBotCapabilityService(capabilityDeps),
+      id: JSON.stringify(['pi', 'xd', model.id]), model };
+  }
+
+  // #7177, DB tier: an explicit same-value tool selection must reach the
+  // acceptance transaction; a plain metadata edit must retain the old scope.
+  it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {
+    const { service, sessionId, id } = await setupModelControl();
+    const modelChain = [{ id, effort: 'low', fastMode: false }];
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1, modelChain }))
+      .toMatchObject({ ok: true });
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    const legacy = JSON.stringify({ scopeId: 'legacy', agentKind: 'codex', model: 'old-model',
+      providerId: 'removed-provider', effort: 'medium', fastMode: false });
+    h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(legacy, sessionId);
+    const readBaseline = () => h.sqlite!.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?')
+      .pluck().get(sessionId) as string;
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: before.currentVersion, name: 'New name' }))
+      .toMatchObject({ ok: true });
+    expect(readBaseline()).toBe(legacy);
+    const renamed = await invoke('local-db:bots:get', 'bot-1');
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: renamed.currentVersion, modelChain }))
+      .toMatchObject({ ok: true });
+    const after = await invoke('local-db:bots:get', 'bot-1');
+    expect(after.capabilities).toEqual(before.capabilities);
+    expect(after.name).toBe('New name');
+    expect(JSON.parse(readBaseline())).toMatchObject({ pendingBotProfileVersion: after.currentVersion });
+    expect(after.currentVersion).toBe(renamed.currentVersion + 1);
+  });
+
+  // 用户反馈：伙伴用 update_teammate_profile 改自己的模型时选不到插件引擎（设置页可以）。DB tier：经真实
+  // 伙伴工具服务读到本机插件引擎、保存进伙伴自己的模型链，并由同一读取入口解析出插件引擎路由；应用默认不变。
+  it('saves a plugin engine of this computer into its own chain through the teammate tool', async () => {
+    const { service, sessionId, id } = await setupModelControl();
+    pluginEngineViews.list = () => [{ key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' }, models: ['gemini-3-pro', 'gemini-3-pro '].map(id => ({
+        id, displayName: 'Gemini 3 Pro', efforts: ['high'],
+      })),
+      permissionModes: [], defaultPermissionMode: 'ask' }];
+    try {
+      const appDefault = getSelectedNewMakerRoute(h.ownerScopeKey);
+      const listed = await service.models({ callerSessionId: sessionId });
+      if (!listed.ok) throw new Error(listed.message);
+      const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
+      expect(choice).toMatchObject({ teammateOnly: true, route: { providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
+      // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const baseline = JSON.stringify({ scopeId: 'legacy', agentKind: 'pi', model: 'old-model' });
+      h.sqlite!.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, sessionId);
+      expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
+        modelChain: [{ id: choice!.id }, { id: alias!.id }] })).toMatchObject({ ok: false, errorCode: 'BOT_PROFILE_UPDATE_FAILED' });
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(h.sqlite!.prepare('SELECT scheduled_model_baseline FROM sessions WHERE id = ?').pluck().get(sessionId)).toBe(baseline);
+      expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
+        modelChain: [{ id: choice!.id, effort: 'high', fastMode: false }, { id, effort: 'low' }] })).toMatchObject({ ok: true, effective: 'next-turn' });
+      const after = await invoke('local-db:bots:get', 'bot-1');
+      // 2026-11-26 伙伴只用一个模型：旧版发来的备用项照样校验，但只存第一条。
+      expect(await modelSettings.readEffectiveBotModelChain(after.capabilities)).toEqual([
+        { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false },
+      ]);
+      expect(getSelectedNewMakerRoute(h.ownerScopeKey)).toEqual(appDefault);
+      // Fast is not offered for plugin engines.
+      expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: after.currentVersion,
+        modelChain: [{ id: choice!.id, fastMode: true }] })).toMatchObject({ ok: false });
+    } finally { pluginEngineViews.list = null; }
+  });
+
+  // DB regression: a per-teammate reset follows the teammate default even if
+  // the new-task composer changes later; previously the two were coupled.
+  it('saves its own model chain, applies it through the send resolver, and resets independently of new tasks', async () => {
+    const { service, sessionId, id } = await setupModelControl();
+    await invoke('local-db:bots:create', { id: 'bot-2', name: 'Other teammate', avatar: '🐈' });
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    const other = await invoke('local-db:bots:get', 'bot-2');
+    const appDefault = getSelectedNewMakerRoute(h.ownerScopeKey);
+    const botDefault = await modelSettings.readEffectiveBotModelChain({ modelChainOverride: null });
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1,
+      modelChain: [{ id, effort: 'low', fastMode: false }] })).toMatchObject({ ok: true, effective: 'next-turn' });
+    const after = await invoke('local-db:bots:get', 'bot-1');
+    const chain = await modelSettings.readEffectiveBotModelChain(after.capabilities);
+    expect(chain).toEqual([{ harness: 'pi', providerId: 'xd', model: 'enabled-alternate-model', effort: 'low', fastMode: false }]);
+    expect(after.identitySource).toBe(before.identitySource);
+    expect(after.canonicalSessionId).toBe(sessionId);
+    for (const key of ['skills', 'mcpServers', 'toolsets', 'memory', 'permissions'])
+      expect(after.capabilities[key]).toEqual(before.capabilities[key]);
+    expect(await invoke('local-db:bots:get', 'bot-2')).toEqual(other);
+    expect(getSelectedNewMakerRoute(h.ownerScopeKey)).toEqual(appDefault);
+    const apply = vi.fn();
+    // A fresh reconciler models restart; the saved choice, not an ephemeral override, owns the next send.
+    await createBotModelRouteReconciler({ ownerEpoch: () => h.ownerScopeKey,
+      read: async () => ({ chain, current: { agentKind: 'pi', model: 'grok-4.5', providerId: null, effort: 'high', fastMode: false }, hasRuntimeOverride: false }), apply,
+    })(sessionId);
+    expect(apply).toHaveBeenCalledWith(sessionId, expect.objectContaining({ effort: 'low', model: 'enabled-alternate-model' }), expect.anything());
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 1, modelChain: null })).toMatchObject({ ok: false });
+    expect(await service.updateProfile({ callerSessionId: sessionId, expectedVersion: 2, modelChain: null })).toMatchObject({ ok: true });
+    const restored = await invoke('local-db:bots:get', 'bot-1');
+    expect(restored.capabilities.modelChainOverride).toBeNull();
+    expect(await modelSettings.readEffectiveBotModelChain(restored.capabilities)).toEqual(botDefault);
+    const nextDefault = { ...appDefault!, effort: 'low' };
+    setNewMakerDraftCache({ selectedRoute: nextDefault, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, h.ownerScopeKey);
+    expect(await modelSettings.readEffectiveBotModelChain(restored.capabilities)).toEqual(botDefault);
+  });
+
+  it.each(['disabled', 'disconnected', 'effort', 'fast', 'duplicate', 'unknown', 'owner', 'foreign'] as const)(
+    'rejects %s selection without changing profile or app defaults', async (kind) => {
+      const { service, sessionId, id, model } = await setupModelControl();
+      const before = await invoke('local-db:bots:get', 'bot-1');
+      const appDefault = getSelectedNewMakerRoute(h.ownerScopeKey);
+      const choice = { id, effort: 'low', fastMode: false };
+      if (kind === 'disabled') model.defaultEnabled = false;
+      if (kind === 'disconnected') h.providers[0]!.connected = false;
+      if (kind === 'effort') choice.effort = 'ultra';
+      if (kind === 'fast') choice.fastMode = true;
+      if (kind === 'unknown') choice.id = 'not-a-route';
+      if (kind === 'owner') h.ownerBoundaryPending = true;
+      const result = await service.updateProfile({ callerSessionId: kind === 'foreign' ? 'ordinary-session' : sessionId,
+        expectedVersion: 1, modelChain: kind === 'duplicate' ? [choice, choice] : [choice] });
+      expect(result).toMatchObject({ ok: false });
+      h.ownerBoundaryPending = false;
+      expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+      expect(getSelectedNewMakerRoute(h.ownerScopeKey)).toEqual(appDefault);
+    });
+});
+
+
+/** Delay real SQL replies to expose fan-out hidden by the synchronous fixture. */
+function observeBotReadConcurrency(onRead?: (sql: string, rows: unknown[][]) => void) {
+  let active = 0;
+  let peak = 0;
+  const transport: DbTransport = {
+    async send<R>(op: string, args: unknown): Promise<R> {
+      if (op !== 'rawAll') throw new Error(`unexpected read operation: ${op}`);
+      const { sql, params } = args as { sql: string; params: unknown[] };
+      peak = Math.max(peak, ++active);
+      try {
+        const rows = h.sqlite!.prepare(sql).raw().all(...params) as unknown[][];
+        onRead?.(sql, rows);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return rows as R;
+      } finally { active--; }
+    },
+    on() {}, onTerminated() {}, async close() {},
+  };
+  h.db = createDrizzleProxy(transport);
+  return () => peak;
+}
+
+it.each(['local', 'remote', 'resources'])('bounds %s companion roster reads without dropping profiles', async (entry) => {
+  const [profile] = await h.db!.select().from(botProfiles);
+  const [version] = await h.db!.select().from(botProfileVersions);
+  for (let i = 2; i <= 20; i++) {
+    const id = `roster-${i}`;
+    await h.db!.insert(botProfiles).values({ ...profile, id, displayName: id });
+    await h.db!.insert(botProfileVersions).values({ ...version, id: `${id}-version`, botId: id });
+  }
+  const peak = observeBotReadConcurrency();
+  const rows = entry === 'resources' ? await listBotRemoteResourceSources()
+    : entry === 'remote' ? await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'mobile-roster', channel: 'local-db:bots:list' },
+      () => invoke('local-db:bots:list', undefined),
+    ) : await invoke('local-db:bots:list', undefined);
+  expect(rows).toHaveLength(20);
+  expect(new Set(rows.map((row: { id: string }) => row.id)).size).toBe(20);
+  expect(peak()).toBe(1);
+});
+
+it('reads long companion history snapshots sequentially and keeps every latest snapshot', async () => {
+  const created = await invoke('local-db:bots:create-canonical-session', {
+    botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+  });
+  const [session] = await h.db!.select().from(sessions);
+  for (let i = 1; i <= 40; i++) {
+    const id = `history-${i}`;
+    await h.db!.insert(sessions).values({ ...session, id });
+    await h.db!.insert(botSessionLinks).values({ id, botId: 'bot-1', sessionId: id, role: 'history', profileVersion: 1, createdAt: i });
+    h.sqlite!.prepare(`INSERT INTO bot_runtime_snapshots
+      (id, bot_id, session_id, profile_version, agent_kind, working_dir, status, prepared_at, configured_json)
+      VALUES (?, 'bot-1', ?, 1, 'pi', '/workspace', 'prepared', ?, '{}')`).run(id, id, i);
+  }
+  const peak = observeBotReadConcurrency();
+  const profile = await invoke('local-db:bots:get', 'bot-1');
+  expect(profile.sessions).toHaveLength(41);
+  expect(profile.sessions.filter((row: { runtimeSnapshot?: unknown }) => row.runtimeSnapshot)).toHaveLength(40);
+  expect(profile.sessions.some((row: { id: string }) => row.id === created.session.id)).toBe(true);
+  expect(peak()).toBe(1);
+});
+
+// DB-tier regression (P04): the real bots:get projection used one Worker RPC per
+// linked session. Existing concurrency coverage only bounded simultaneous reads,
+// not round trips or latest-row semantics. At 10+ links the old path fails.
+it.each([10, 100, 250])('batches latest runtime snapshots for %i linked tasks without returning old JSON', async (count) => {
+  await invoke('local-db:bots:create-canonical-session', {
+    botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+  });
+  const [session] = await h.db!.select().from(sessions);
+  const insert = h.sqlite!.prepare(`INSERT INTO bot_runtime_snapshots
+    (id, bot_id, session_id, profile_version, agent_kind, working_dir, status, prepared_at, applied_at, configured_json)
+    VALUES (?, 'bot-1', ?, 1, 'pi', '/workspace', 'prepared', ?, ?, ?)`);
+  for (let i = 0; i < count; i++) {
+    const id = `batched-${i}`;
+    await h.db!.insert(sessions).values({ ...session, id });
+    await h.db!.insert(botSessionLinks).values({ id, botId: 'bot-1', sessionId: id, role: 'history', profileVersion: 1, createdAt: i });
+    insert.run(`${id}-old`, id, 100, 999, JSON.stringify({ marker: 'old' }));
+    insert.run(`${id}-pending`, id, 200, null, JSON.stringify({ marker: 'pending' }));
+    insert.run(`${id}-a`, id, 200, 201, JSON.stringify({ marker: 'tie-a' }));
+    insert.run(`${id}-z`, id, 200, 201, JSON.stringify({ marker: 'winner' }));
+  }
+  let queries = 0;
+  let returnedSnapshots = 0;
+  const peak = observeBotReadConcurrency((sql, rows) => {
+    if (sql.includes('bot_runtime_snapshots')) { queries++; returnedSnapshots += rows.length; }
+  });
+  const profile = await invoke('local-db:bots:get', 'bot-1');
+  expect(queries).toBe(Math.ceil((count + 1) / 100));
+  expect(profile.sessions).toHaveLength(count + 1);
+  expect(profile.sessions.find((row: { id: string }) => row.id === session.id).runtimeSnapshot).toBeUndefined();
+  expect(profile.sessions.filter((row: { runtimeSnapshot?: unknown }) => row.runtimeSnapshot)).toHaveLength(count);
+  expect(profile.sessions.filter((row: { id: string }) => row.id !== session.id)
+    .every((row: { runtimeSnapshot: { configured: { marker: string } } }) => row.runtimeSnapshot.configured.marker === 'winner')).toBe(true);
+  expect(returnedSnapshots).toBe(count);
+  expect(peak()).toBe(1);
+});
+
+// DB tier: account switches while the first batch is in flight must stop later
+// batches and reject the old projection, not publish another owner's results.
+it('rejects an owner switch during batched runtime snapshot reads', async () => {
+  await invoke('local-db:bots:create-canonical-session', {
+    botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+  });
+  const [session] = await h.db!.select().from(sessions);
+  for (let i = 0; i < 101; i++) {
+    const id = `owner-switch-${i}`;
+    await h.db!.insert(sessions).values({ ...session, id });
+    await h.db!.insert(botSessionLinks).values({ id, botId: 'bot-1', sessionId: id, role: 'history', profileVersion: 1, createdAt: i });
+  }
+  let queries = 0;
+  observeBotReadConcurrency((sql) => {
+    if (sql.includes('bot_runtime_snapshots')) { queries++; h.ownerScopeKey = 'owner-b:2'; }
+  });
+  await expect(invoke('local-db:bots:get', 'bot-1')).rejects.toThrow('PRECONDITION_FAILED');
+  expect(queries).toBe(1);
+});
+
+// #9706 / db: invoke the production registered handler against the existing real
+// SQLite fixture. CRUD coverage never withheld publication of the DbClient.
+// The same stored buddy must appear once ready; no synthetic empty success.
+it('rejects a roster read before DbClient publication instead of reporting no buddies', async () => {
+  h.dbReady = false;
+  try {
+    await expect(invoke('local-db:bots:list', undefined)).rejects.toThrow('not ready');
+  } finally {
+    h.dbReady = true;
+  }
+  await expect(invoke('local-db:bots:list', undefined)).resolves.toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'bot-1' })]),
+  );
+});
+
+// PR #12070 review: Bot creation and settings read the Skill catalog before any Agent launches;
+// startup only warms the shared Skill preparation, so the catalog must join it first.
+describe('Bot capability Skill catalog', () => {
+  it('joins shared Skill preparation before listing Skills for creation', async () => {
+    const order: string[] = [];
+    const service = createBotCapabilityService({
+      ...capabilityDeps,
+      prepareSharedSkills: async () => { order.push('prepare'); },
+      getMaker: () => ({
+        listAgentSkills: async () => {
+          order.push('list');
+          return { skills: [{ name: 'release-check', description: 'Release checklist', enabled: true }] };
+        },
+      }) as never,
+    });
+
+    const result = await service.forCreation({
+      botId: 'bot-new', workingDir: '/bots/bot-new/workspace', agentKind: 'pi', assertOwner: () => undefined,
+    });
+
+    expect(order).toEqual(['prepare', 'list']);
+    expect(result.skill.map((entry) => entry.name)).toContain('release-check');
+  });
 });

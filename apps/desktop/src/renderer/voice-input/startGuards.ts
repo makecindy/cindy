@@ -14,7 +14,7 @@ export type VoiceInputStartGuardsResult =
       permission: Extract<VoiceInputPermissionResult, { ok: true }>;
       accessibility: Extract<VoiceInputPermissionResult, { ok: true }>;
       readiness: VoiceInputReadinessResult;
-      permissionSource: 'cache' | 'async';
+      permissionSource: 'cache' | 'capture';
       accessibilitySource: 'cache';
       readinessSource: 'cache' | 'async';
     }
@@ -24,7 +24,7 @@ export type VoiceInputStartGuardsResult =
       permission: VoiceInputPermissionResult;
       accessibility: VoiceInputPermissionResult;
       readiness: VoiceInputReadinessResult;
-      permissionSource: 'cache' | 'async';
+      permissionSource: 'cache' | 'capture';
       accessibilitySource: 'cache';
       readinessSource: 'cache' | 'async';
     };
@@ -45,13 +45,14 @@ export async function requestRendererMicrophonePermission(): Promise<VoiceInputP
     return window.electronAPI.voiceInput.requestMicrophonePermission();
   }
 
+  let stream: MediaStream;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    stream.getTracks().forEach((track) => track.stop());
-    await window.electronAPI.voiceInput.setRendererMicrophonePermissionVerified(true);
-    const refreshed = await refreshMicrophonePermissionSnapshot();
-    return refreshed.ok ? refreshed : { ok: true, status: 'granted' };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
+    const name = error && typeof error === 'object' && 'name' in error ? error.name : undefined;
+    if (name === 'NotFoundError' || name === 'NotReadableError' || name === 'OverconstrainedError' || name === 'AbortError') {
+      return { ok: false, status: 'device-unavailable', error: 'Microphone input device unavailable.' };
+    }
     await window.electronAPI.voiceInput.setRendererMicrophonePermissionVerified(false);
     const mainResult = await window.electronAPI.voiceInput.requestMicrophonePermission();
     if (mainResult.ok) return mainResult;
@@ -69,16 +70,22 @@ export async function requestRendererMicrophonePermission(): Promise<VoiceInputP
           : mainResult.error || 'Microphone permission is required for voice input.'),
     };
   }
+  stream.getTracks().forEach((track) => track.stop());
+  // A successful capture is direct evidence even if the status bridge is
+  // temporarily unavailable. A later explicit OS denial still takes precedence.
+  await window.electronAPI.voiceInput.setRendererMicrophonePermissionVerified(true).catch(() => {});
+  const refreshed = await refreshMicrophonePermissionSnapshot().catch(() => null);
+  if (refreshed?.status === 'denied' || refreshed?.status === 'restricted') return refreshed;
+  return refreshed?.ok ? refreshed : { ok: true, status: 'granted' };
 }
 
 /**
- * Resolve the two gates that must pass before voice input is allowed.
+ * Check service/accessibility readiness alongside local capture.
  *
- * The synchronous cache is only trusted for positive results. Negative or
- * missing cache values take the existing async path so a just-finished Codex
- * login or a freshly granted microphone permission is not hidden by stale
- * state. Main still verifies readiness in `voice-input:start`; this helper only
- * removes avoidable IPC latency from the renderer-to-microphone critical path.
+ * The capture engine's getUserMedia is the microphone permission request and
+ * authoritative check, including first use and revocation. Never open a probe
+ * stream here: closing it then reopening capture costs a second device startup
+ * and loses anything spoken into the probe. Main still verifies service auth.
  */
 export async function resolveVoiceInputStartGuards(
   options: VoiceInputStartGuardsOptions = {},
@@ -89,25 +96,18 @@ export async function resolveVoiceInputStartGuards(
     ? cachedSystemPermissions.accessibility
     : ({ ok: true, status: 'not-required' } as const);
   const cachedReadiness = window.electronAPI.voiceInput.getReadinessCached();
-  // A positive OS permission snapshot is sufficient for the start guard. The
-  // real capture engine calls getUserMedia immediately after this gate and is
-  // the authoritative revocation check; opening a second, short-lived stream
-  // here made every Windows recording pay the microphone cold-start cost twice.
-  // Keep the async path for missing/negative/unknown snapshots so newly granted
-  // permission still takes effect without restarting the app.
-  const shouldVerifyPermission = !cachedPermission.ok
-    || cachedPermission.status !== 'granted';
-  const permissionSource = shouldVerifyPermission ? 'async' : 'cache';
+  const permissionSource = cachedPermission.ok && cachedPermission.status === 'granted'
+    ? 'cache' : 'capture';
   const readinessSource = cachedReadiness?.ok ? 'cache' : 'async';
 
-  const permissionPromise: Promise<VoiceInputPermissionResult> = shouldVerifyPermission
-    ? requestRendererMicrophonePermission()
-    : Promise.resolve(cachedPermission);
+  const permission: VoiceInputPermissionResult = permissionSource === 'cache'
+    ? cachedPermission
+    : { ok: true, status: 'checked-by-capture' };
   const readinessPromise: Promise<VoiceInputReadinessResult> = cachedReadiness?.ok
     ? Promise.resolve(cachedReadiness)
     : window.electronAPI.voiceInput.getReadiness();
 
-  const [permission, readiness] = await Promise.all([permissionPromise, readinessPromise]);
+  const readiness = await readinessPromise;
   if (!permission.ok) {
     return {
       ok: false,

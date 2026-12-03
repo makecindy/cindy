@@ -1,9 +1,11 @@
 /**
  * `agent-<date>.ndjson`（logs 根，**不是** `sessions/<id>/`）的读侧。
  *
- * 只在崩溃路径附带，且**只取 `source === 'proxy'` 的记录**：同一个文件里还有 `maker`
+ * 打开时机由 `collect.ts` 决定：崩溃路径默认附带；普通手动上传不附带；`/issue` 反馈
+ * 只有在用户明确同意公开诊断信息、且 `includeAgentLogs === true` 时才打开。无论哪条
+ * 路径打开，读侧都**只取 `source === 'proxy'` 的记录**：同一个文件里还有 `maker`
  * 源的启动期 / 全局基础设施日志，那些可能带 agent 提示词与用户内容。需求 §4.2 的措辞是
- * 「只取 proxy 的状态/耗时/错误，作崩溃上下文」。
+ * 「只取 proxy 的状态/耗时/错误，作崩溃上下文」；issue 路径复用同一条窄出口，不得放宽。
  *
  * ⚠️ **「按字面执行」不能靠原样搬 `msg`**（2026-08-04 review P1）。proxy 自己会把请求体与
  * 上游错误体写进日志上下文：
@@ -19,7 +21,7 @@
  *
  * 因此 proxy 记录不走「整条正文 + 正则兜底」，而是**逐字段重建**：
  *   1. 等级闸：只放行 info 及以上，debug / trace 整条丢（请求体 dump 就在 debug）；
- *   2. 标记：取 `msg` 里渲染对象之前的那截字面量，截断到 `MAX_MARKER_CHARS`；
+ *   2. 标记：取 `msg` 首行里渲染对象之前的那截字面量，截断到 `MAX_MARKER_CHARS`；
  *   3. 字段白名单：只按 `PROXY_FIELDS` 的窄正则取回状态码 / 字节数 / 耗时这类标量，
  *      `body` 这种不在名单里的键**根本没有出口**，与等级无关。
  *
@@ -105,13 +107,12 @@ const PROXY_FIELDS: ReadonlyArray<{ key: string; pattern: RegExp }> = [
 /**
  * 把一条 proxy 记录的 `msg` 重建成「标记 + 白名单标量」。
  *
- * 标记取渲染对象之前那一截（`util.format` 把上下文对象渲染成 `{ … }` 接在字面量后面），
- * 因此对象里的任何值都不可能进标记。没有对象的纯字符串消息整条当标记，同样受长度上限与
- * `redact()` 约束。
+ * 标记止于首个换行或左花括号：桌面 Maker logger 把上下文字段放在续行，
+ * `util.format` 则可在同一行附加 `{ … }`。标记仍经 `redact()` 和长度限制。
  */
 function rebuildProxyMsg(msg: string, homeDir?: string): string {
-  const braceAt = msg.indexOf('{');
-  const markerRaw = (braceAt >= 0 ? msg.slice(0, braceAt) : msg).trim();
+  const markerEnd = msg.search(/[\n{]/);
+  const markerRaw = (markerEnd >= 0 ? msg.slice(0, markerEnd) : msg).trim();
   const marker = redact(markerRaw, homeDir).slice(0, MAX_MARKER_CHARS);
   const fields: string[] = [];
   for (const { key, pattern } of PROXY_FIELDS) {

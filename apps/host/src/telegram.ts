@@ -1,0 +1,160 @@
+import path from 'node:path';
+import { createMainI18n } from '../../desktop/src/main/i18n.js';
+import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
+import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
+import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
+import { createPersonalTelegramTransport } from '../../desktop/src/main/im/telegram/personalTransport.js';
+import { createLogger } from '../../desktop/src/main/logger.js';
+import { createOutboundTransport } from '../../desktop/src/main/maker-host/outbound-fetch.js';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import type { TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
+import type { createCredentialStore } from './credentials/store.mjs';
+import { resolveHostOutboundProxy } from './outbound.mjs';
+
+type ImHost = Parameters<typeof createPersonalTelegramTransport>[0];
+type Transport = ReturnType<typeof createPersonalTelegramTransport>;
+type Config = ReturnType<Transport['getConfigState']>;
+type Status = ReturnType<Transport['getStatus']>;
+type Options = Parameters<typeof createPersonalTelegramTransport>[1];
+
+// The Bot API puts its credential in the request path. Proxy selection only needs its origin.
+const telegramOutbound = createOutboundTransport(url => resolveHostOutboundProxy(new URL(url).origin),
+  createLogger('host:telegram-outbound'));
+
+export interface HostTelegramPorts {
+  profileDir: string;
+  ownerId: string;
+  credentials: Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'encrypt' | 'decrypt'>;
+  isCurrent(): boolean;
+  assertWritable(): void;
+  attach(transport: Transport): { drain(): Promise<void>; unregister(): void };
+  behavior: Options['behavior'];
+  resolveImageUrl: Options['resolveImageUrl'];
+  media: ImHost['media'];
+  files: ImHost['files'];
+  onDisconnect?(): void;
+  /** Test seam: direct the same Bot API requests to a loopback HTTP fixture. */
+  fetch?: typeof fetch;
+}
+
+const projectStatus = (status: Status) => ({
+  kind: status.kind,
+  appId: 'appId' in status && /^\d{1,20}$/.test(status.appId) ? status.appId : null,
+  code: status.kind === 'error' ? status.code ?? null : null,
+});
+
+function projectConfig(state: Config) {
+  const username = state.botUsername;
+  return {
+    status: projectStatus(state.status),
+    botUsername: username && /^[A-Za-z0-9_]{1,32}$/.test(username) ? username : null,
+    ownerConfigured: Boolean(state.ownerUserId),
+    ...(state.saveErrorStatus && { saveErrorStatus: projectStatus(state.saveErrorStatus) }),
+    ...(state.saveTimedOut && { saveTimedOut: true }),
+  };
+}
+
+export function createHostTelegram(ports: HostTelegramPorts) {
+  const log = createLogger('host:telegram');
+  const available = () => {
+    if (!ports.isCurrent()) return false;
+    try { ports.assertWritable(); return true; } catch { return false; }
+  };
+  const { secrets } = createOwnerScopedImSecretStore({
+    userDataDir: () => ports.profileDir,
+    ownerStorageKey: () => available() ? dataOwnerStorageKey(ports.ownerId) : null,
+    isAvailable: available,
+    encrypt: plaintext => ports.credentials.encrypt(plaintext),
+    decrypt: ciphertext => ports.credentials.decrypt(ciphertext),
+  });
+  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const transport = createPersonalTelegramTransport({
+    secrets,
+    ipc: { throwIpcError, handle() {}, broadcast() {} },
+    paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
+    media: ports.media,
+    files: ports.files,
+    async httpPostForm() { throw new Error('Form request is unavailable for Telegram'); },
+    createLogger,
+  }, {
+    ipc: false,
+    translate: key => t(key),
+    behavior: ports.behavior,
+    resolveImageUrl: ports.resolveImageUrl,
+    expiredCardNotice: () => t('imBot.text.telegram.expiredCardNotice'),
+    fetch: ports.fetch ?? ((input, init) => telegramOutbound.outboundFetch(String(input), { ...init, redirect: 'error' })),
+  });
+  const attached = ports.attach(transport);
+  const lifecycle = createSerializedConnectionLifecycle({
+    startConnection: () => transport.init(),
+    beforeStopConnection: () => attached.drain(),
+    stopConnection: () => transport.dispose(),
+    onStartError: () => log.warn('Telegram connection could not start'),
+  });
+  const assertCurrent = () => {
+    if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+    ports.assertWritable();
+  };
+  const mutate = <T>(operation: () => Promise<T>) => lifecycle.runWhileStarted(async () => {
+    assertCurrent();
+    const result = await operation();
+    assertCurrent();
+    return result;
+  });
+  const source: TelegramRemoteSource = {
+    getStatus() {
+      const status = transport.getStatus();
+      // Bot API descriptions can contain arbitrary provider text.
+      return status.kind === 'error' ? { ...status, reason: 'Telegram connection failed' } : status;
+    },
+    goOffline: (expectedAppId, assertAllowed) => mutate(async () => {
+      assertAllowed?.();
+      if (expectedAppId !== undefined && projectStatus(transport.getStatus()).appId !== expectedAppId)
+        throwIpcError('PRECONDITION_FAILED', 'Telegram bot changed since the status probe');
+      await transport.goOffline();
+    }),
+    goOnline: () => mutate(() => transport.goOnline()),
+  };
+  return {
+    start: () => lifecycle.start(),
+    pause: () => lifecycle.stop(),
+    async close() {
+      try { await lifecycle.stop(); } finally { attached.unregister(); }
+    },
+    source: () => ports.isCurrent() ? source : null,
+    async listAdoptable() {
+      const state = projectConfig(transport.getConfigState());
+      return { bots: available() && transport.hasSavedConfiguration()
+        ? [{ channel: 'telegram' as const, identity: state.botUsername ? `@${state.botUsername}` : null }]
+        : [] };
+    },
+    async control(input: Record<string, unknown>) {
+      assertCurrent();
+      if (input.action === 'list') return projectConfig(transport.getConfigState());
+      return mutate(async () => {
+        switch (input.action) {
+          case 'connect':
+            if (typeof input.token !== 'string' || !/^\d{1,20}:[A-Za-z0-9_-]{1,256}$/.test(input.token) ||
+              typeof input.ownerUserId !== 'string' || !/^\d{1,20}$/.test(input.ownerUserId)) {
+              throwIpcError('INVALID_PARAMS', 'Invalid Telegram credentials');
+            }
+            return projectConfig(await transport.setConfig({ token: input.token, ownerUserId: input.ownerUserId }));
+          case 'remove':
+            await transport.disconnect();
+            assertCurrent();
+            ports.onDisconnect?.();
+            break;
+          case 'online':
+            await transport.goOnline();
+            break;
+          case 'offline':
+            await transport.goOffline();
+            break;
+          default:
+            throwIpcError('INVALID_PARAMS', 'Unknown Telegram operation');
+        }
+        return projectConfig(transport.getConfigState());
+      });
+    },
+  };
+}

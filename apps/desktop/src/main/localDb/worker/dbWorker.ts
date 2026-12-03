@@ -2,8 +2,11 @@ import { createRequire } from 'node:module';
 import { parentPort, workerData } from 'node:worker_threads';
 import type Database from 'better-sqlite3';
 
+import { isSqliteCorruption, createCorruptDbUnavailableError } from '../client/sqliteCorruption.js';
+import { startDbRequest } from '../client/DbTransport.js';
 import type { RpcRequest, RpcResponse, WorkerEvent } from '../client/DbTransport.js';
 import { dispatch, serializeWorkerError } from './dispatcher.js';
+import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
   createWorkerDatabase,
   type DatabaseConstructor,
@@ -23,19 +26,25 @@ const startupOptions = (workerData ?? {}) as DbWorkerStartupOptions;
 const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePath);
 
 let db: Database.Database | null = null;
+let corruptionError: unknown = null;
 let initError: { code: string; message: string; stack?: string } | null = null;
 
 setDatabase(startupOptions);
 
 activeWorkerPort.on('message', async (req: RpcRequest) => {
+  const startedAt = performance.timeOrigin + performance.now();
+  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
   try {
+    startDbRequest(req.startState);
     const result = await dispatchRequest(req);
-    activeWorkerPort.postMessage({ id: req.id, ok: true, result } satisfies RpcResponse);
+    activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
+    if (isSqliteCorruption(err)) corruptionError = err;
     activeWorkerPort.postMessage({
       id: req.id,
       ok: false,
       error: serializeWorkerError(err),
+      timing: timing(),
     } satisfies RpcResponse);
   }
 });
@@ -74,7 +83,11 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
 }
 
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {
+  if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
   const readyDb = requireReadyDb();
+  if (req.op === 'worktreeReferences') {
+    return readLocalWorktreeReferences(readyDb, DatabaseCtor, startupOptions.nativeBinding);
+  }
   if (req.op === 'echoTransfer') {
     const { buffer } = (req.args ?? {}) as { buffer?: { byteLength?: number } };
     return { byteLength: typeof buffer?.byteLength === 'number' ? buffer.byteLength : 0 };

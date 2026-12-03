@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 
+import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import {
@@ -28,14 +29,9 @@ import {
   scheduleClearSilencedRun,
 } from '@/lib/silencedSessionDoneStore';
 import type { AutomationScheduleSessionInfo } from '../lib/automationSidebarGrouping';
-import {
-  isFailedScheduleRun,
-  isUnreadFailedScheduleRun,
-  isUnreadScheduleRun,
-} from '../../scheduler/lib/runUnread';
 import { loadScheduleSidebarIndexSnapshot } from '../../scheduler/lib/scheduleSidebarIndexRuns';
 import { subscribeScheduleRunReadSync } from '../../scheduler/lib/scheduleRunReadSync';
-import { compareFailedScheduleRuns } from '../../scheduler/lib/failedScheduleDismissal';
+import { projectScheduleSidebarIndex } from '../../scheduler/lib/projectScheduleSidebarIndex';
 
 const log = createLogger('AutomationScheduleSessionIndex');
 
@@ -58,6 +54,17 @@ const optimisticUnreads = new Map<string, OptimisticUnread>();
 
 export function resetAutomationScheduleOptimisticUnreadForTests(): void {
   optimisticUnreads.clear();
+}
+
+/**
+ * 清掉已发布索引 —— 仅供测试。
+ *
+ * `publishedIndex` 是模块级状态，跨用例残留会让后一条用例继承前一条的 schedule
+ * 信息（静默的用例顺序耦合）。生产路径不调用。
+ */
+export function resetAutomationSchedulePublishedIndexForTests(): void {
+  publishedIndex = new Map();
+  for (const listener of publishedIndexListeners) listener();
 }
 
 function rememberOptimisticUnread(
@@ -116,25 +123,34 @@ function subscribePublishedIndex(listener: () => void): () => void {
   };
 }
 
+export function getPublishedAutomationScheduleSessionIndex(): ReadonlyMap<
+  string,
+  AutomationScheduleSessionInfo
+> {
+  return publishedIndex;
+}
+
 export function usePublishedAutomationScheduleSessionIndex(): ReadonlyMap<
   string,
   AutomationScheduleSessionInfo
 > {
   return useSyncExternalStore(
     subscribePublishedIndex,
-    () => publishedIndex,
-    () => publishedIndex,
+    getPublishedAutomationScheduleSessionIndex,
+    getPublishedAutomationScheduleSessionIndex,
   );
 }
 
 export function useAutomationScheduleSessionInfo(
   sessionId: string | undefined,
 ): AutomationScheduleSessionInfo | undefined {
-  return useSyncExternalStore(
+  const remoteInfo = useRemoteSessionScheduleInfo(sessionId ?? '');
+  const localInfo = useSyncExternalStore(
     subscribePublishedIndex,
     () => (sessionId ? publishedIndex.get(sessionId) : undefined),
     () => (sessionId ? publishedIndex.get(sessionId) : undefined),
   );
+  return remoteInfo ?? localInfo;
 }
 
 /**
@@ -209,63 +225,16 @@ export function useAutomationScheduleSessionIndex(
         }, RECONCILE_RECHECK_DELAY_MS);
       }
 
-      const next = new Map<string, AutomationScheduleSessionInfo>();
-      const latestUnreadFailedFiredAt = new Map<string, number>();
-      for (const run of runs) {
-        if (!run.sessionId) continue;
-        const existing = next.get(run.sessionId);
-        const unreadRunIds = existing?.unreadRunIds ? [...existing.unreadRunIds] : [];
-        const unreadFailedRunIds = existing?.unreadFailedRunIds
-          ? [...existing.unreadFailedRunIds]
-          : [];
-        // 只对未读 run 累加(与 isUnreadScheduleRun 对齐)。failed / interrupted
-        // 未读 run 拉高本 session 的 urgency 让侧栏涂红而不是涂绿。
-        const isRunUnread = isUnreadScheduleRun(run);
-        if (isRunUnread) unreadRunIds.push(run.runId);
-        let latestFailedRun = existing?.latestFailedRun;
-        if (isFailedScheduleRun(run)) {
-          const candidate = { runId: run.runId, firedAt: run.firedAt ?? 0 };
-          if (!latestFailedRun || compareFailedScheduleRuns(candidate, latestFailedRun) > 0)
-            latestFailedRun = candidate;
-        }
-        let latestUnreadFailedRunId = existing?.latestUnreadFailedRunId;
-        if (isUnreadFailedScheduleRun(run)) {
-          unreadFailedRunIds.push(run.runId);
-          const firedAt = run.firedAt ?? 0;
-          if (
-            firedAt >= (latestUnreadFailedFiredAt.get(run.sessionId) ?? Number.NEGATIVE_INFINITY)
-          ) {
-            latestUnreadFailedFiredAt.set(run.sessionId, firedAt);
-            latestUnreadFailedRunId = run.runId;
-          }
-        }
-        next.set(run.sessionId, {
-          scheduleId: run.scheduleId,
-          scheduleName: run.scheduleName,
-          scheduleStatus: run.scheduleStatus,
-          scheduleSource: run.scheduleSource,
-          nextFireAt: run.nextFireAt,
-          workingDir: run.workingDir,
-          projectConfigId: run.projectConfigId,
-          unreadRunIds,
-          unreadFailedRunIds,
-          latestUnreadFailedRunId,
-          latestFailedRun,
-          hasFailedRun: Boolean(existing?.hasFailedRun || isFailedScheduleRun(run)),
-          hasUnreadRun: unreadRunIds.length > 0,
-          hasUnreadFailedRun: unreadFailedRunIds.length > 0,
-        });
-      }
+      const next = projectScheduleSidebarIndex(runs);
       applyOptimisticUnreads(next);
       setIndex(next);
       publishIndex(next);
       retryAttemptRef.current = 0;
     } catch (error) {
+      if (refreshSeqRef.current !== seq || cancelledRef.current) return;
       log.warn('failed to build automation schedule session index', {
         error: error instanceof Error ? error.message : String(error),
       });
-      // 卸载后到达的 rejection 不再排新定时器,见 cancelledRef。
-      if (cancelledRef.current) return;
       // 见 REFRESH_RETRY_DELAYS_MS:这次拉取也是标记对账的载体,失败不能只 log。
       // 退避档位用尽后:仍有标记待对账就按最后一档持续重试(否则 scheduler / IPC / DB
       // 连续不可用超过三档窗口、且此后再无事件时,标记会永久残留);没有标记则停手,
@@ -352,7 +321,7 @@ export function useAutomationScheduleSessionIndex(
         }
       } else if (event.type === 'failed' || event.type === 'deferred') {
         clearSilencedRun(event.runId);
-        if (event.type === 'failed' && event.sessionId && event.error !== 'aborted') {
+        if (event.type === 'failed' && event.sessionId && event.error !== 'aborted' && !event.silenced) {
           rememberOptimisticUnread(event.sessionId, event.runId, 'failed');
         }
       }
@@ -369,7 +338,10 @@ export function useAutomationScheduleSessionIndex(
         event.type === 'failed' ||
         event.type === 'session-bound' ||
         event.type === 'read' ||
-        event.type === 'all-read'
+        event.type === 'all-read' ||
+        // The skip is already committed in the local DB. Use the same refresh
+        // sequence as every other terminal event so earlier reads cannot win.
+        event.type === 'skipped'
       ) {
         void refresh();
       }

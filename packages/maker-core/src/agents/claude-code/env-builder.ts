@@ -7,9 +7,12 @@
  *   4. authEnv 最后合并（确保不被 behaviorFlags 误覆盖）
  *   5. CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1 锁定 provider 路由
  *      （阻止 workdir/.claude/settings.json env 字段覆盖 app 注入的 key/baseUrl）
+ *
+ * 例外:Claude 订阅会话(`nativeCliAuth`)不走 3 / 5 —— CLI 用自己登录的凭证直连
+ * Anthropic,host 不接管连接,见 ClaudeEnvBuildOptions.nativeCliAuth。
  */
 
-import type { AgentCredentialMode, AuthAdapter } from '../../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthAdapter, NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import type { AgentRuntimeConfig } from '../../interfaces/runtime-config.js';
 import { applyPlainTextTerminalEnv } from '../shared/terminal-output.js';
 
@@ -28,6 +31,7 @@ interface ModelContextWindowSource {
 }
 
 interface ClaudeEnvBuildOptions {
+  nativeSubscriptionAccount?: NativeSubscriptionAccount;
   /**
    * Host-provided model context windows for provider-routed models.
    *
@@ -45,12 +49,29 @@ interface ClaudeEnvBuildOptions {
   /**
    * 'remote': 远端 cc-mgr daemon 跑 SDK 的 env —— 从空字典起,绝不继承 desktop
    * 进程 OS env(Windows HOME=C:\... 透到远端会让 cc CLI 落怪目录)。daemon 自身
-   * process.env 的真实远端 HOME/PATH 由 SDK spawn merge 提供。
+   * process.env 的真实远端 HOME/PATH 由 daemon 在调用 SDK 前显式合并。
    * 'local'(默认): 继承 cleanProcessEnv() —— 本地子进程需本地 PATH/HOME 才能跑。
    */
   mode?: 'local' | 'remote';
   /** 本次子进程明确要走的凭证形态。undefined 时保持 adapter 既有 fallback。 */
   credentialMode?: AgentCredentialMode;
+  /**
+   * Claude 订阅会话:CLI 自己读取、刷新本机登录凭证并直连 Anthropic。
+   *
+   * Anthropic 只允许用户用自己的订阅登录**未修改的 Claude Code**,不允许第三方应用
+   * 收集、存储或中转订阅凭证。所以这类 spawn:
+   *   - 不写 ANTHROPIC_BASE_URL —— 请求不经本地 loopback proxy;
+   *   - 不设 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST —— 该 flag 会让 CLI 不读本机凭证;
+   *   - host 的 getAuthEnv 不递任何凭证(见 desktop auth-adapters)。
+   * 其余 env(行为开关、窗口、subagent 等)与其它形态一致。仅本机 spawn 有效,
+   * 远端 cc-mgr 会话恒为 false。
+   */
+  nativeCliAuth?: boolean;
+  /**
+   * 会话模型,仅在未指定来源(credentialMode 为 undefined)时随 getAuthEnv 递给 adapter
+   * (AuthAdapterOptions.model),让它判断能否交给本机 Claude Code 登录。
+   */
+  authModel?: string;
   /**
    * 本次 spawn 的会话来源(显式 providerId;null/undefined = 隐式默认路由)。
    * 供 runtimeConfig.subagentModelForRoute 按父会话来源判定 subagent 覆写是否可路由
@@ -108,6 +129,7 @@ function serializeModelContextWindows(
  * - header 注入 (CUSTOM_HEADERS — 可塞 Authorization 直接覆盖 key)
  * - provider 切换 (Vertex / Bedrock / Foundry — 走另一套体系)
  * - 配置目录重定向 (CLAUDE_CONFIG_DIR — 让 CC 去读别处的 .credentials.json)
+ * - 凭证库定位 (CLAUDE_SECURESTORAGE_CONFIG_DIR — 让 CC 去读另一条钥匙串登录)
  *
  * 任何 host (desktop / 未来 server / CI) 都应该:
  * - boot 阶段调用 stripSensitiveAnthropicEnv() 清根上的 process.env (主防线)
@@ -118,6 +140,7 @@ export const SENSITIVE_ANTHROPIC_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'CINDY_CLAUDE_ACCOUNT_PROVIDER_ID',
   'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
   'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
   // 订阅身份元数据(与 OAUTH_TOKEN 配套,cc env-token 分支消费):不剥离的话,从
@@ -140,6 +163,13 @@ export const SENSITIVE_ANTHROPIC_ENV_KEYS = [
   'ANTHROPIC_FOUNDRY_RESOURCE',
   // 配置目录重定向
   'CLAUDE_CONFIG_DIR',
+  // 凭证库定位:CLI 用它(而不是 CLAUDE_CONFIG_DIR)算钥匙串条目名。设了就盖过配置目录,
+  // 设成空串还会回到默认条目 —— 继承残留会让「供应商内订阅账号」的会话读到默认登录,
+  // 或让默认账号读到别人的登录。Cindy 从不写它。
+  'CLAUDE_SECURESTORAGE_CONFIG_DIR',
+  // host 接管标记:非订阅会话由 buildClaudeEnv 显式写 '1';继承来的残留(终端里的 cc
+  // 会话跑 dev)会让订阅会话的 CLI 不读自己的登录凭证,而 SDK merge 只能覆盖、删不掉。
+  'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
   // 子代理派发覆盖:这是 host 独占的键(值由「Subagent 模型」设置经
   // subagent-model-default.ts 解析决定),继承来的残留会以最高优先级盖掉用户手写 agent 的
   // `model:`,而且**盖得静默**。典型泄漏路径:终端里的 cc 会话跑 dev,Electron 从
@@ -157,12 +187,13 @@ export const SENSITIVE_ANTHROPIC_ENV_KEYS = [
  * claude-code/index.ts startSession 远端分支)。
  *
  * 刻意不复用 SENSITIVE_ANTHROPIC_ENV_KEYS:那是「继承残留清洗」超集,含 route 覆盖时
- * 必须保留的字段(如 dev 多实例的 CLAUDE_CONFIG_DIR)。
+ * 必须保留的字段(如 CLAUDE_CONFIG_DIR:远端由 cc-manager 自己决定)。
  */
 export const REMOTE_ROUTE_OVERRIDE_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'CINDY_CLAUDE_ACCOUNT_PROVIDER_ID',
   'CLAUDE_CODE_OAUTH_SCOPES',
   'CLAUDE_CODE_SUBSCRIPTION_TYPE',
   'CLAUDE_CODE_RATE_LIMIT_TIER',
@@ -171,41 +202,31 @@ export const REMOTE_ROUTE_OVERRIDE_ENV_KEYS = [
 ] as const;
 
 /**
- * 订阅 token 的 401 续命回调有 entrypoint 白名单闸门(cc 反编译):
- *   if (CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH && Set(["claude-desktop","local-agent",
- *       "claude-vscode"]).has(CLAUDE_CODE_ENTRYPOINT)) 才注册 requestOAuthTokenRefresh。
- * agent SDK 默认填 CLAUDE_CODE_ENTRYPOINT=sdk-ts(不在白名单)——不覆盖的话
- * getOAuthToken 回调**静默失效**(不报错不打日志, 长 turn 过期照样死)。必须选
- * claude-vscode: 另两个值在 cc 的桌面宿主集合里, 会连带切换整套 desktop-host 语义
- * (settings 过滤策略 / remote managed settings 等), 影响面未审。
- * 硬覆盖而非 if-undefined: dev 下 Electron 可能由终端 cc 启动, 继承来的
- * CLAUDE_CODE_ENTRYPOINT=sdk-ts/cli 同样会关掉闸门。仅 oauth-spawn(实际注入了
- * 订阅 token)时生效, gateway-key 会话保持 SDK 默认。
+ * 按认证形态固定真实入口,覆盖从终端继承或路由注入的旧身份。
  *
- * buildClaudeEnv 末段与远端路由 materialization(claude-code/index.ts,route 覆盖后
- * 才出现 CLAUDE_CODE_OAUTH_TOKEN 的场景)共用 —— 闸门规则只此一份。
+ * 本机登录与 OAuth 保留 claude-desktop 的配置过滤和刷新回调白名单。API Key
+ * 使用 SDK 原生 sdk-ts:Anthropic Individual API 额度可能拒绝 Desktop 身份
+ * (anthropics/claude-code#106458)。API 路由仍由 host-managed 标记锁定,不改
+ * 凭证、上游或项目普通设置。远端 route materialization 后须重新按最终认证判定。
  */
-export function applyOAuthSpawnEntrypointGate(env: Record<string, string>): void {
-  if (!env.CLAUDE_CODE_OAUTH_TOKEN) return;
-  env.CLAUDE_CODE_ENTRYPOINT = 'claude-vscode';
-  // claude-vscode 身份的防御性收口: 禁掉 IDE 扩展自动安装类副作用(headless 会话
-  // 不需要; env 在 cc 内存在, 用户显式覆盖优先)。
-  if (env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL === undefined) {
-    env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL = '1';
-  }
+export function applyClaudeEntrypoint(env: Record<string, string>, nativeCliAuth = false): void {
+  env.CLAUDE_CODE_ENTRYPOINT = nativeCliAuth || env.CLAUDE_CODE_OAUTH_TOKEN
+    ? 'claude-desktop'
+    : 'sdk-ts';
 }
 
 /**
  * !! 主防线 !! 必须由 host 在 boot 最早期(任何动态 import / spawn 之前)调用一次。
  *
- * 背景: @anthropic-ai/claude-agent-sdk 在 spawn CLI 时强制做
+ * 背景: Claude Agent SDK <= 0.2.112 在 spawn CLI 时强制做
  *   `F6 = { ...process.env, ...userEnv }`
  * 我们传给 SDK 的 env 字典只能"覆盖"process.env 里的同名字段,**无法删除**它们。
  * 用户系统(HKCU / shell rc)若设了 ANTHROPIC_AUTH_TOKEN 之类,会从 process.env
  * 直接漏到 CC CLI 子进程,子进程的 Anthropic 客户端优先用 Bearer authToken,
  * 导致 401(用了用户那把过期/无效 key)。
  *
- * 唯一的根治办法是在 boot 时就把根上的 process.env 清干净。
+ * 新版 SDK 的 options.env 替代进程环境;boot 清洗仍保护未显式传 env 的调用方。
+ * 旧版 SDK 的根治办法是在 boot 时就把根上的 process.env 清干净。
  * cleanProcessEnv 只能作副防线(只动我们手里的字典)。
  *
  * 返回值: 实际清掉的 key 列表(给 host 打日志用)。
@@ -225,7 +246,7 @@ export function stripSensitiveAnthropicEnv(env: NodeJS.ProcessEnv = process.env)
  * 副防线: 剥离 process.env 里的敏感字段,只作用于本函数返回的字典副本。
  *
  * !! 警告: 不能单独依赖 !!
- * SDK 在 spawn 时会做 `{ ...process.env, ...userEnv }` 二次 merge — 即使我们的
+ * 旧版 SDK 在 spawn 时会做 `{ ...process.env, ...userEnv }` 二次 merge — 即使我们的
  * 字典里没有这些字段,process.env 上还有就会漏给子进程。真正的根治在
  * stripSensitiveAnthropicEnv()(host boot 阶段调)。
  *
@@ -398,14 +419,14 @@ export function exploreInheritCapEnvNeedsSync(
  *   API_TIMEOUT_MS / CLAUDE_ENABLE_STREAM_WATCHDOG 等)。
  *
  *   **为什么必须**: 远端 cc-mgr daemon 收到 startParams.env 后转给远端 SDK,
- *   SDK spawn cc CLI 时 `{...process.env, ...userEnv}`。如果继承了 desktop 的
+ *   daemon 在调用 SDK 前合并自己的进程环境。如果继承了 desktop 的
  *   `HOME=C:\Users\REMOTE_USER`(Windows) 或 `HOME=/Users/local-user`(mac), 远端
  *   POSIX 的 cc CLI 就拿到了**错误的 HOME** — Windows 字面字符串带 `C:` 和反斜
  *   杠在 macOS 当相对路径,被拼到 cwd 后面,session/memory/snapshot 全落到
  *   `<cwd>/C:\Users\REMOTE_USER/.claude/...` 这种怪目录里, 用户彻底找不到。
  *   PATH/APPDATA/TMP 等也类似 — 跨平台 + 跨机器透传必出事。
  *
- *   零继承后, 远端 SDK spawn 用的就是 daemon 自己 process.env 的真实 POSIX
+ *   零继承后, daemon 显式合并自己 process.env 的真实 POSIX
  *   `HOME=/Users/<remote-user>` 和正确的 `PATH`, cc CLI 落到正确位置。
  *
  * 调试开关: 设置 host process.env.XDT_CC_DEBUG_NET=1 开启 cc 子进程网络日志,
@@ -419,6 +440,7 @@ export async function buildClaudeEnv(
   options: ClaudeEnvBuildOptions = {},
 ): Promise<Record<string, string>> {
   const mode = options.mode ?? 'local';
+  const nativeCliAuth = options.nativeCliAuth === true && mode === 'local';
   // remote mode: 从空字典起,绝不继承 desktop 进程的 OS env(详见函数 doc)。
   // local mode: 继承 cleanProcessEnv() — 本地子进程需要本地 PATH/HOME 才能跑。
   const cleanEnv = mode === 'remote' ? {} : cleanProcessEnv();
@@ -440,20 +462,37 @@ export async function buildClaudeEnv(
   // 远端模式优先用 remoteEndpoint（真上游网关）—— 本地 endpoint 是 loopback proxy URL，
   // 远端机器够不到（见 runtime-config.ts remoteEndpoint 文档 + index.ts 的 loopback guard）。
   // remoteEndpoint 未设时回落 endpoint（host 不区分远端的旧行为）。
-  const endpoint =
-    mode === 'remote' && runtimeConfig.remoteEndpoint
+  const endpoint = nativeCliAuth ? undefined
+    : mode === 'local' && runtimeConfig.resolveLocalEndpoint
+      ? await runtimeConfig.resolveLocalEndpoint()
+      : mode === 'remote' && runtimeConfig.remoteEndpoint
       ? runtimeConfig.remoteEndpoint
       : runtimeConfig.endpoint;
-  if (endpoint) {
+  if (nativeCliAuth) {
+    // behaviorFlags 也不许把订阅会话改道(CLI 缺省即 api.anthropic.com)。
+    delete env.ANTHROPIC_BASE_URL;
+  } else if (endpoint) {
     env.ANTHROPIC_BASE_URL = endpoint;
   }
   const authOptions = options.credentialMode
-    ? { credentialMode: options.credentialMode }
-    : undefined;
-  const authEnv = { ...(await auth.getAuthEnv(authOptions)) };
+    ? {
+        credentialMode: options.credentialMode,
+        // A remote gateway fallback must not pick credentials from the original subscription.
+        ...(options.credentialMode !== 'gateway-key' && options.sessionProviderId
+          ? { providerId: options.sessionProviderId }
+          : {}),
+      }
+    : options.authModel
+      ? { model: options.authModel }
+      : undefined;
+  const authEnv = { ...(await auth.getAuthEnv({
+    ...authOptions,
+    ...(mode === 'local' && nativeCliAuth && options.nativeSubscriptionAccount
+      ? { nativeSubscriptionAccount: options.nativeSubscriptionAccount } : {}),
+  })) };
   if (mode === 'remote') {
-    // CLAUDE_CONFIG_DIR is a host-local path. Desktop dev sandboxes inject a
-    // Windows/macOS userData path through the auth adapter; forwarding that
+    // CLAUDE_CONFIG_DIR is a host-local path. If an auth adapter injects one
+    // (older Desktop dev sandboxes used a userData path), forwarding that
     // literal path to a different POSIX host makes Claude resolve it relative
     // to the remote cwd and write configuration data into the repository.
     // The remote cc-manager owns this path and replaces it with its isolated
@@ -461,6 +500,10 @@ export async function buildClaudeEnv(
     delete authEnv.CLAUDE_CONFIG_DIR;
   }
   Object.assign(env, authEnv);
+  if (nativeCliAuth) {
+    // fail-closed:订阅会话只用 CLI 自己的登录,host 递来的任何鉴权 / 上游字段一律不带。
+    for (const key of REMOTE_ROUTE_OVERRIDE_ENV_KEYS) delete env[key];
+  }
 
   // Claude Code's documented child-agent model override.
   //
@@ -505,9 +548,16 @@ export async function buildClaudeEnv(
   // 凭证必须由 host 经上面的 authEnv 显式递入 —— 订阅模式对应 CLAUDE_CODE_OAUTH_TOKEN
   // (desktop auth-adapters getAuthEnv 注入), API 模式对应 ANTHROPIC_API_KEY。
   // 若 host 只设 flag 不递凭证, cc 毫秒级判 "Not logged in"(2026-07-03 线上事故)。
-  env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1';
+  // 订阅会话(nativeCliAuth)反过来必须**不设**:CLI 要读自己的登录凭证。代价是 CLI 不再
+  // 剥掉工作区设置里的上游 / 鉴权键(SDK 模式也没有终端的工作区信任确认),所以每次拉起
+  // CLI 前与会话中途热加载设置时,都由 workspace-settings-guard 拒绝会改写它们的设置。
+  if (nativeCliAuth) {
+    delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
+  } else {
+    env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1';
+  }
 
-  applyOAuthSpawnEntrypointGate(env);
+  applyClaudeEntrypoint(env, nativeCliAuth);
 
   // xdt-maker 自己托管会话生命周期和自动任务。Claude Code 原生 cron 会读取
   // workdir/.claude/scheduled_tasks.json，并把到期任务作为隐藏 meta prompt 注入
@@ -528,32 +578,14 @@ export async function buildClaudeEnv(
       (model) => model.id.replace(/\[1m\]$/i, '')
         === options.activeModel?.replace(/\[1m\]$/i, ''),
     )?.contextWindow;
-  if (
-    activeContextWindow !== undefined
-    && Number.isFinite(activeContextWindow)
-    && activeContextWindow > 0
-  ) {
-    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(Math.floor(activeContextWindow));
-  } else {
-    delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
-  }
+  applyClaudeContextWindow(env, activeContextWindow, runtimeConfig.autoCompactThresholdPct);
 
-  const configuredCompactPct = Math.round(runtimeConfig.autoCompactThresholdPct ?? Number.NaN);
-  if (configuredCompactPct >= 50 && configuredCompactPct <= 95) {
-    env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(configuredCompactPct);
-  } else {
-    delete env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
-  }
-
-  // 关掉 CC SDK 内部的遥测 / 错误上报 / OTEL metrics export。
-  // 我们走自家 compat proxy + xd.inc token, 这些字段都是直打 api.anthropic.com 的
-  // 官方 endpoint, 必然 401 (token 不被认), 只产生日志噪音不影响功能。
-  // 关闭后这三类后台请求都不会发起:
-  //  - DISABLE_TELEMETRY=1       : metrics_enabled / claude_code/metrics 上报
-  //  - DISABLE_ERROR_REPORTING=1 : Sentry 类自动错误样本
-  //  - OTEL_SDK_DISABLED=true    : PeriodicExportingMetricReader 周期导出
-  // 用户 env 没显式覆盖才注入 (留个手动开 telemetry 排 SDK bug 的口子)。
-  if (env.DISABLE_TELEMETRY === undefined) env.DISABLE_TELEMETRY = '1';
+  // 网关凭证不适用于 Anthropic 遥测端点，非原生订阅继续默认关闭遥测。
+  // DISABLE_TELEMETRY 同时关闭 feature-flag 获取，连带让 supportedModels 回退到
+  // 旧清单（2.1.321 会漏掉 Fable 5.2）。原生订阅会话和发现探针都保留 CLI 默认值；
+  // 用户显式设置仍原样传递，不通过删除或改成 '0' 绕过其选择。
+  if (!nativeCliAuth && env.DISABLE_TELEMETRY === undefined) env.DISABLE_TELEMETRY = '1';
+  // 错误上报及 OTEL 周期导出独立于模型发现，继续默认关闭，显式设置优先。
   if (env.DISABLE_ERROR_REPORTING === undefined) env.DISABLE_ERROR_REPORTING = '1';
   if (env.OTEL_SDK_DISABLED === undefined) env.OTEL_SDK_DISABLED = 'true';
 
@@ -594,4 +626,38 @@ export async function buildClaudeEnv(
   }
 
   return env;
+}
+
+/** Apply the active working budget on both first spawn and history-preserving rebuilds. */
+export function applyClaudeContextWindow(
+  env: Record<string, string>,
+  activeContextWindow: number | undefined,
+  autoCompactThresholdPct: number | undefined,
+): void {
+  if (
+    activeContextWindow !== undefined
+    && Number.isFinite(activeContextWindow)
+    && activeContextWindow > 0
+  ) {
+    env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(Math.floor(activeContextWindow));
+    // Known Claude models resolve their native capacity before MAX_CONTEXT_TOKENS.
+    // The working window is a separate native control, used by auto-compaction.
+    env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(Math.floor(activeContextWindow));
+  } else {
+    delete env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+    delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  }
+
+  const configuredCompactPct = Math.round(autoCompactThresholdPct ?? Number.NaN);
+  if (configuredCompactPct >= 50 && configuredCompactPct <= 95) {
+    // Claude 2.1.259 clamps AUTO_COMPACT_WINDOW to at least 100K. Preserve
+    // smaller user budgets through its native percentage override instead of
+    // silently allowing them to grow to 100K. Native output/summary reserves
+    // can trigger compaction earlier, never later than the requested budget.
+    const windowScale = activeContextWindow !== undefined && activeContextWindow > 0
+      ? Math.min(1, activeContextWindow / 100_000) : 1;
+    env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(configuredCompactPct * windowScale);
+  } else {
+    delete env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
+  }
 }

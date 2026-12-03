@@ -19,6 +19,9 @@
 /** 协议版本:整数,只升不降;不兼容改动 +1。 */
 export const PROTOCOL_VERSION = 1;
 
+export * from './sharedTask.js';
+export * from './providerShare.js';
+
 /** 单帧最大字节数(超过即回 PAYLOAD_TOO_LARGE 并丢弃,不断连;发送方应先行拒绝/裁剪) */
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 
@@ -27,9 +30,9 @@ export const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 export type EnvelopeKind =
   // —— 连接层(client ↔ server)——
-  | 'hello' // client→server: 上线注册 { deviceName, platform, appVersion, remoteControlEnabled, busy, deviceInfo? }
+  | 'hello' // client→server: 上线注册 { deviceName, platform, appVersion, remoteControlEnabled, remoteDesktopEnabled?, busy, deviceInfo? }
   | 'hello-ack' // server→client: { serverProtocolVersion, deviceId, userId, capabilities? }
-  | 'presence-set' // client→server: 部分更新 { remoteControlEnabled?, busy? }
+  | 'presence-set' // client→server: 部分更新 { remoteControlEnabled?, remoteDesktopEnabled?, busy? }
   | 'presence-changed' // server→同账号在线设备广播: 单设备 presence 快照
   | 'ping' // client→server: 应用层心跳(20s),server 借此刷 lastSeenAt / route TTL
   | 'pong' // server→client
@@ -54,6 +57,10 @@ export interface Envelope {
   src?: string;
   /** 目标 deviceId(隧道层帧必填) */
   dst?: string;
+  /** Optional cross-account task scope; absent means legacy same-account routing. */
+  sharedTask?: import('./sharedTask.js').SharedTaskScope;
+  /** Optional cross-account provider-share scope; never combined with sharedTask. */
+  providerShare?: import('./providerShare.js').ProviderShareScope;
   payload?: unknown;
 }
 
@@ -101,10 +108,16 @@ export interface RelayErrorPayload {
 export interface HelloPayload {
   deviceName: string;
   platform: string;
+  /** Optional App label carried by Agent-Net; legacy relays can ignore it. Not an authority. */
+  app?: string;
   appVersion: string;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/relays. */
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
   deviceInfo?: DeviceInfo;
+  /** Optional endpoint capabilities; sharedTask peers require explicit bilateral support. */
+  capabilities?: string[];
 }
 
 /** hello-ack 帧 payload(server→client) */
@@ -126,6 +139,8 @@ export const SERVER_CAPABILITY_NOTIFY = 'notify';
 /** presence-set 帧 payload(client→server,部分更新) */
 export interface PresenceSetPayload {
   remoteControlEnabled?: boolean;
+  /** Optional remote desktop switch; ignored by older relays. */
+  remoteDesktopEnabled?: boolean;
   busy?: boolean;
 }
 
@@ -139,6 +154,46 @@ export const NOTIFY_TITLE_MAX_LENGTH = 120;
 export const NOTIFY_BODY_MAX_LENGTH = 240;
 export const NOTIFY_DEEP_LINK_MAX_LENGTH = 512;
 export const NOTIFY_COLLAPSE_ID_MAX_LENGTH = 128;
+/** Small offline thumbnail; relay must still enforce APNs' total 4096-byte budget. */
+export const NOTIFY_AVATAR_JPEG_MAX_LENGTH = 2048;
+
+export interface NotifySender {
+  /** Device-scoped opaque Bot identity. Display name is the notification title. */
+  id: string;
+  avatar?: { kind: 'jpeg' | 'symbol' | 'preset'; value: string };
+}
+
+/** What the recipient may do from the alert itself, without opening the app. */
+export type NotifyActionKind = 'permission' | 'reply' | 'question';
+export const NOTIFY_ACTION_REQUEST_ID_MAX_LENGTH = 128;
+/** A question's options offered as buttons; more than this is answered in the app or by text. */
+export const NOTIFY_ACTION_MAX_OPTIONS = 8;
+export const NOTIFY_ACTION_OPTION_MAX_LENGTH = 80;
+export const NOTIFY_ACTION_DETAIL_MAX_LENGTH = 160;
+export const NOTIFY_ACTION_QUESTION_MAX_LENGTH = 600;
+
+/**
+ * Optional buttons on the alert.
+ *  - `permission`: one tool permission request is waiting and the alert body
+ *    describes it; `requestId` is that request, and an answer applies to it alone.
+ *  - `question`: the agent asked one question and waits; `requestId` is that
+ *    request. `options` are its choices in order (the alert body numbers them the
+ *    same way), `details` their optional explanations by the same index, and
+ *    `question` the whole text when the body had to be shortened.
+ *  - `reply`: the task accepts a text message.
+ * The answer itself travels as an ordinary invoke from the recipient's app to
+ * the device named in `deepLink`; this field only tells the recipient which
+ * buttons to offer and what they stand for.
+ */
+export interface NotifyAction {
+  kind: NotifyActionKind;
+  /** Required for `permission` and `question`, absent for `reply`. */
+  requestId?: string;
+  /** `question` only. */
+  options?: string[];
+  details?: string[];
+  question?: string;
+}
 
 /**
  * notify 帧 payload(client→server;server 消费,不转发)。
@@ -148,6 +203,10 @@ export const NOTIFY_COLLAPSE_ID_MAX_LENGTH = 128;
  * fire-and-forget:成功无响应;失败回 relay-error(RATE_LIMITED / BAD_REQUEST / INTERNAL)。
  */
 export interface NotifyPayload {
+  /** Exact alert identity; older relays may omit it. */
+  notificationId?: string;
+  /** Encrypted Agent-Net recipient binding; official relays derive this from authentication. */
+  recipientId?: string;
   category: NotifyCategory;
   /** 通知标题(建议:会话标题) */
   title: string;
@@ -163,6 +222,13 @@ export interface NotifyPayload {
   collapseId: string;
   /** 只推给指定设备;缺省 = 本账号全部已注册推送 token 的设备(不含发送方) */
   targetDeviceId?: string;
+  /** Incoming teammate reply only. Older relays ignore this optional enrichment. */
+  sender?: NotifySender;
+  /**
+   * Older relays drop this optional field and deliver the alert without buttons.
+   * A malformed value is dropped the same way; it never rejects the frame.
+   */
+  action?: NotifyAction;
 }
 
 /** 设备识别用的轻量硬件 / 系统信息。所有字段 best-effort,可缺省。 */
@@ -181,9 +247,13 @@ export interface PresenceSnapshot {
   selfName?: string | null;
   deviceInfo?: DeviceInfo | null;
   platform: string;
+  /** Self-reported App label, absent on legacy relays/clients. */
+  app?: string;
   appVersion: string;
   /** unix ms */
   lastSeenAt: number;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/relays. */
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
 }

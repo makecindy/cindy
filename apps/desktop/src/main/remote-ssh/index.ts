@@ -17,7 +17,8 @@
  * The pool itself is in-memory; on app restart, hydrate() rebuilds it from disk.
  */
 
-import { app, ipcMain, BrowserWindow } from 'electron';
+import { app, ipcMain, BrowserWindow, dialog, powerMonitor } from 'electron';
+import { t } from '../i18n.desktop.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -30,8 +31,9 @@ import {
   defaultSshConfigPath,
   readSshConfigDetailed,
   removeManagedHost,
+  renameManagedHost,
   updateManagedHostFields,
-  installRemoteAgent,
+  installRemoteAgent as installRemoteAgentPackage,
   PINNED_PI_VERSION,
   probeRemoteAgent,
   uninstallRemoteAgent,
@@ -44,8 +46,10 @@ import {
   MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
   MANAGED_CONFIG_WRITE_TOKEN_REQUIRED_CODE,
   FileHostKeyStore,
+  hostKeyId,
   RemoteHost,
   type AddHostInput,
+  type ConnectOpts,
   type CodexAuthState,
   type HostConfig,
   type HostSnapshot,
@@ -56,6 +60,7 @@ import {
   type ManagedConfigWriteToken,
   type ReadSshConfigResult,
   type RemoteAgentKind,
+  type AgentUnavailableReason,
 } from '@cindy/maker-remote-ssh';
 
 import { createLogger } from '../logger.js';
@@ -64,18 +69,21 @@ import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 // 轮 42 P1(codex-connector):remove host 的 DB 引用检查改**顶部静态导入** ——
 // 之前动态 await import() 把 drizzle/localDb 的打包/加载失败推迟到用户
 // remove host 时才暴露, 违反 main-process 依赖规则(须静态 import)。
-import { eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getRemoteClaudeEnv } from './claude-env.js';
 import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
+import { getCodexCliAuthPath } from '../maker-host/codex-shared-auth.js';
 import { claudeUpstreamEndpoint } from '../maker-host/runtime-configs.js';
 import { piManagerKill, piManagerList, runPiManagerUpgrade } from '../maker-host/pi-manager-client.js';
 import { ensurePiManagerDaemon } from '@cindy/maker-remote-ssh';
 import { PROTOCOL_VERSION as PI_MANAGER_PROTOCOL_VERSION } from '@cindy/maker-pi-manager';
 import { invalidateRemotePiPathCaches, redactCredentialText } from '../maker-host/pi-remote-transport.js';
 import { serializeEnvBlock } from './env-block.js';
+import { confirmHostKeyChange } from './host-key-recovery.js';
 import { classifyConnectFailure } from './connect-failure.js';
+import { formatHostKeyError } from './host-key-error.js';
 import {
   addKeyToAgent,
   buildInstallCommand,
@@ -94,6 +102,7 @@ import {
   readSshHostPrefs,
   patchSshHostPref,
   removeSshHostPref,
+  moveSshHostPref,
   setSshHostAutoConnect,
   type SshHostAgentProxyPref,
 } from './ssh-host-prefs-store.js';
@@ -123,13 +132,40 @@ import {
   removeRemoteMcpForwardPref,
 } from './codex-remote-mcp.js';
 import { ensureDaemonRunning } from '../maker-host/cc-manager-client.js';
-import { getMakerIfReady, softCloseCcSessionsForHost } from '../maker-host/index.js';
+import { getMakerIfReady, softCloseCcSessionsForHost, listSshCodexProviders } from '../maker-host/index.js';
+import { readSshCodexModelList } from './codex-model-list.js';
+import { prepareRemoteAgentInstall } from './codex-install-lifecycle.js';
+import { getRemoteCodexLiveTurnChecker } from '../maker-host/remote-session-start-ensure.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
+import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
+import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
 
 export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
+
+function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
+  switch (reason) {
+    case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
+    case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
+    case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
+    default: return t('ipcError.SSH_AGENT_UNAVAILABLE');
+  }
+}
+
+// Shared by manual and silent installation inside their existing per-host install lock.
+async function installRemoteAgent(
+  host: RemoteHost, agentKind: RemoteAgentKind, onProgress: (event: InstallProgressEvent) => void,
+): Promise<InstallResult> {
+  await prepareRemoteAgentInstall(agentKind, {
+    isInstalled: async () => (await probeRemoteAgent(host, 'codex')).installed,
+    hasLiveTurn: () => getRemoteCodexLiveTurnChecker()?.(host.id) ?? true,
+    stopDaemon: () => killRemoteCodexDaemon(host),
+  });
+  return installRemoteAgentPackage(host, agentKind, onProgress);
+}
 /**
  * pi-manager daemon 的空闲回收阈值(与 packages/maker-pi-manager 的
  * PiSessionRegistry 默认 idleTimeoutMs 对齐, 1_800_000 = 30min)。
@@ -153,6 +189,7 @@ export const REMOTE_SSH_INVOKE = {
   RUN_AGENT_ONE_SHOT: 'maker:remote-ssh:run-agent-one-shot',
   // Phase B+ — Codex credential sync
   CHECK_CODEX_AUTH: 'maker:remote-ssh:check-codex-auth',
+  LIST_CODEX_MODELS: 'maker:remote-ssh:list-codex-models',
   SYNC_CODEX_AUTH: 'maker:remote-ssh:sync-codex-auth',
   // Phase B++ — SSH key setup wizard
   LIST_LOCAL_KEYS: 'maker:remote-ssh:list-local-keys',
@@ -202,6 +239,7 @@ export function isCcMgrUpgradeInFlight(sessionId: string | null | undefined): bo
 
 export const REMOTE_SSH_PUSH = {
   STATUS_CHANGED: 'maker:remote-ssh:status-changed',
+  HOSTS_CHANGED: 'maker:remote-ssh:hosts-changed',
   INSTALL_PROGRESS: 'maker:remote-ssh:install-progress',
   // Phase D — maker:send 触发的静默 install 状态推送 (粗粒度: started/progress/done/failed)。
   // 跟 INSTALL_PROGRESS 解耦: 后者是逐行 log (RemoteHostDetail 消费),
@@ -278,6 +316,11 @@ function getSharedHostKeyStore(): FileHostKeyStore {
   return sharedHostKeyStore;
 }
 
+/** New-computer setup reads and seeds trusted fingerprints through the same store the pool uses. */
+export function getRemoteSshHostKeyStore(): FileHostKeyStore {
+  return getSharedHostKeyStore();
+}
+
 const poolLogger = {
   debug: (msg: string, ctx?: Record<string, unknown>) => log.debug(msg, ctx),
   info: (msg: string, ctx?: Record<string, unknown>) => log.info(msg, ctx),
@@ -290,6 +333,8 @@ function getPool(): ConnectionPool {
     pool = new ConnectionPool({
       logger: poolLogger,
       hostKeys: getSharedHostKeyStore(),
+      formatHostKeyError,
+      formatAgentUnavailableError,
     });
   }
   return pool;
@@ -339,6 +384,14 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
   return getPool();
 }
 
+/** 这台主机的密钥是否已经被信任过。只读，不连接，也不会把新密钥记为可信。 */
+export async function isRemoteHostKeyKnown(hostname: string, port: number): Promise<boolean> {
+  // From disk, as the connection will read it: a record removed since the last read must not count.
+  const store = getSharedHostKeyStore();
+  store.reload();
+  return (await store.get(hostKeyId(hostname, port))) !== null;
+}
+
 /**
  * Ensure a remote SSH host is hydrated into the pool AND in 'ready' state.
  * Idempotent: cheap when already ready, blocks on hydrate + connect when not.
@@ -348,7 +401,7 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
  * first message after launch because pool hydrate only happens lazily when
  * the user visits Settings → Remote.
  */
-export async function ensureRemoteHostReady(id: string): Promise<void> {
+export async function ensureRemoteHostReady(id: string, options?: ConnectOpts): Promise<void> {
   await ensureHydrated();
   const pool = getPool();
   const host = pool.get(id);
@@ -357,7 +410,8 @@ export async function ensureRemoteHostReady(id: string): Promise<void> {
   }
   if (host.getStatus() === 'ready') return;
   try {
-    await pool.connect(id);
+    if (options) await pool.connect(id, options);
+    else await pool.connect(id);
   } catch (err) {
     const { code, msg } = classifyConnectFailure(err);
     throwIpcError(code, redactHostLocalPaths(host.config, msg) ?? msg);
@@ -394,8 +448,8 @@ function isAgentCacheHit(
  * 能正确 toast 的 SSH_AGENT_NOT_INSTALLED IPC error, 引导用户去 Settings 安装。
  *
  * Claude Code 首次检查走完整 probeRemoteAgent,确保 Cindy 管理的远端 runtime
- * 与当前 pin 一致；否则客户端升级后旧 binary 会永久命中 `test -x`。Codex 仍
- * 只做存在性检查。两者命中内存 cache 后续都是 ~0ms。
+ * 与当前 pin 一致；Codex 同样探测版本及完整包布局，旧 standalone 触发升级。
+ * 各引擎命中内存 cache 后续都是 ~0ms。
  */
 export async function ensureRemoteAgentInstalled(
   hostId: string,
@@ -410,20 +464,9 @@ export async function ensureRemoteAgentInstalled(
     throwIpcError('SSH_NOT_CONNECTED', `ssh host ${hostId} not connected`);
   }
 
-  let ok: boolean;
-  let installedVersion: string | null = null;
-  if (agentKind === 'claude-code' || agentKind === 'pi') {
-    const probe = await probeRemoteAgent(host, agentKind);
-    ok = probe.installed;
-    installedVersion = probe.installedVersion;
-  } else {
-    const binPath = '$HOME/.xdt-server/v1/codex-home/packages/standalone/current/codex';
-    const result = await host.exec(`test -x ${binPath} && echo OK || echo MISSING`, {
-      timeoutMs: 5_000,
-      label: 'check-agent-installed',
-    });
-    ok = result.stdout.trim() === 'OK';
-  }
+  const probe = await probeRemoteAgent(host, agentKind);
+  const ok = probe.installed;
+  const installedVersion = probe.installedVersion;
   if (!ok) {
     const friendlyKind = agentKind === 'codex' ? 'Codex' : agentKind === 'pi' ? 'Pi' : 'Claude Code';
     throwIpcError(
@@ -545,6 +588,7 @@ export async function ensureRemoteAgentInstalledOrInstall(
     // 只保留最后 6 条避免 message 太长 (toast 现已支持 whitespace-pre-wrap 多行)。
     const TAIL_LIMIT = 6;
     const logTail: string[] = [];
+    let failureNotified = false;
     try {
       const result = await installRemoteAgent(host, agentKind, (progress) => {
         // 维护尾部 log 串 — 只收 install-log 行做诊断补充。error event 不收:
@@ -584,6 +628,7 @@ export async function ensureRemoteAgentInstalledOrInstall(
           : baseMsg;
         log.warn('silent-install: failed (not ready)', { hostId, agentKind, error: composedMsg });
         broadcastSilentInstallStatus({ hostId, agentKind, phase: 'failed', message: composedMsg });
+        failureNotified = true;
         throwIpcError('SSH_INSTALL_FAILED', composedMsg);
       }
       // 装好后标 cache, 后续 ensureRemoteAgentInstalled 短路返回。
@@ -605,12 +650,15 @@ export async function ensureRemoteAgentInstalledOrInstall(
       // 不是安装失败;改写成 SSH_INSTALL_FAILED 会误导调用方走安装重试分支。
       const msg = err instanceof Error ? err.message : String(err);
       const code = (err as { code?: string }).code;
+      // Every started attempt needs a terminal event, including preflight IPC errors.
+      if (!failureNotified) {
+        broadcastSilentInstallStatus({ hostId, agentKind, phase: 'failed', message: msg });
+      }
       if (!code || !isIpcErrorCode(code)) {
         log.error('silent-install: unexpected error', { hostId, agentKind, error: msg });
-        broadcastSilentInstallStatus({ hostId, agentKind, phase: 'failed', message: msg });
         throwIpcError('INTERNAL', msg);
       }
-      // 已有白名单 code (比如上面手动 throwIpcError 走到这) — broadcast 已发, 直接 rethrow
+      // Preserve recognized IPC codes after closing the installation status.
       throw err;
     }
   })();
@@ -627,7 +675,46 @@ function remoteConnectionFieldsChanged(left: HostConfig, right: HostConfig): boo
   return left.hostname !== right.hostname
     || left.port !== right.port
     || left.user !== right.user
+    || left.hostKeyAlias !== right.hostKeyAlias
+    || left.strictHostKeyChecking !== right.strictHostKeyChecking
     || effectiveAuthenticationFingerprint(left) !== effectiveAuthenticationFingerprint(right);
+}
+
+/** A host Cindy keeps for one of the person's own devices (ssh-access/sshAccessController.ts), of any owner. */
+function isDeviceHost(config: HostConfig): boolean {
+  return config.managedByCindy && isDeviceHostKeyAlias(config.hostKeyAlias);
+}
+
+/**
+ * Whether Cindy's host-key store holds a key under each device host's HostKeyAlias, as last read: when the SSH list is
+ * read and whenever a device host is pinned here. Snapshots, status pushes included, use it without reading the file.
+ */
+const pinnedDeviceHostKeys = new Map<string, boolean>();
+
+/**
+ * 「主机指纹已核对」: a host of the person's own devices whose own block requires a known key (StrictHostKeyChecking
+ * yes) and whose HostKeyAlias has a key in Cindy's host-key store, so Cindy's connections accept no other key.
+ */
+function deviceHostKeyPinned(config: HostConfig): boolean {
+  return isDeviceHost(config) && config.strictHostKeyChecking === true
+    && pinnedDeviceHostKeys.get(config.hostKeyAlias!) === true;
+}
+
+/** Reads the store again, from disk as a connection would, for the device hosts in the list. */
+async function refreshPinnedDeviceHostKeys(): Promise<void> {
+  const aliases = new Set(getPool().list().flatMap(({ config }) => (isDeviceHost(config) ? [config.hostKeyAlias!] : [])));
+  if (!aliases.size) return;
+  const store = getSharedHostKeyStore();
+  store.reload();
+  for (const alias of aliases) {
+    let pinned = false;
+    try {
+      pinned = (await store.get(alias)) !== null;
+    } catch {
+      // An unreadable store refuses every connection, so no key counts as pinned.
+    }
+    pinnedDeviceHostKeys.set(alias, pinned);
+  }
 }
 
 /** Compare only fields the Settings form can write before the disk re-read. */
@@ -688,8 +775,9 @@ async function invalidateHostRuntimeState(hostId: string): Promise<void> {
   } catch (error) {
     rememberFailure(error);
   }
+  let mcpInvalidation = Promise.resolve();
   try {
-    invalidateRemoteCodexMcpEndpointState(hostId);
+    mcpInvalidation = invalidateRemoteCodexMcpEndpointState(hostId);
   } catch (error) {
     rememberFailure(error);
   }
@@ -718,6 +806,7 @@ async function invalidateHostRuntimeState(hostId: string): Promise<void> {
 
   const cleanupResults = await Promise.allSettled([
     fileBrowserInvalidation,
+    mcpInvalidation,
     clearAgentProxyTunnelStateAndWait(hostId),
     oldHost?.closeAllRemoteForwards().catch((error) => {
       log.warn('failed to clear remote forwards during endpoint invalidation', {
@@ -817,11 +906,14 @@ type RendererHostConfig = Pick<HostConfig,
   | 'authMethod'
   | 'source'
   | 'managedByCindy'
+  | 'managedAliasConflict'
 > & {
   /** Renderer only needs to know whether an owned identity exists. */
   identityFileConfigured: boolean;
   /** Display-only basename; the absolute local path remains main-only. */
   identityFileName?: string;
+  /** Cindy keeps this host for one of the person's own devices: its connection fields are not edited here. */
+  deviceHost?: true;
 };
 
 export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError'> & {
@@ -832,6 +924,10 @@ export type HostSnapshotWithPrefs = Omit<HostSnapshot, 'config' | 'lastError'> &
   agentProxy: SshHostAgentProxyPref | null;
   /** 隧道实时状态 (仅内存); pref 关闭或无记录 → null。 */
   agentProxyTunnel: AgentProxyTunnelState | null;
+  /** The host belongs to one of the person's own devices (「来自我的设备」) and whether it can be used now. */
+  device?: SshHostDeviceLabel;
+  /** A device host whose key is pinned (「主机指纹已核对」); see deviceHostKeyPinned. */
+  hostKeyPinned?: true;
 };
 
 function portableBasename(value: string): string {
@@ -859,11 +955,14 @@ function toRendererHostConfig(config: HostConfig): RendererHostConfig {
       : {}),
     source: config.source,
     managedByCindy: config.managedByCindy,
+    ...(config.managedAliasConflict ? { managedAliasConflict: true } : {}),
+    ...(isDeviceHost(config) ? { deviceHost: true as const } : {}),
   };
 }
 
 function withPrefs(snapshot: HostSnapshot): HostSnapshotWithPrefs {
   const id = snapshot.config.id;
+  const device = isDeviceHost(snapshot.config) ? deviceHostResolver?.(id) ?? null : null;
   return {
     ...snapshot,
     config: {
@@ -876,7 +975,15 @@ function withPrefs(snapshot: HostSnapshot): HostSnapshotWithPrefs {
     autoConnect: getSshHostAutoConnect(id),
     agentProxy: getSshHostAgentProxy(id),
     agentProxyTunnel: getAgentProxyTunnelState(id),
+    ...(device ? { device } : {}),
+    ...(deviceHostKeyPinned(snapshot.config) ? { hostKeyPinned: true as const } : {}),
   };
+}
+
+/** Settings and Agent readers share the persisted display names. */
+export async function listRemoteSshHostsForAgent() {
+  await ensureHydrated();
+  return getPool().list().map(withPrefs);
 }
 
 function currentRemoteSshListResult(): {
@@ -889,6 +996,11 @@ function currentRemoteSshListResult(): {
     warningCount: sshConfigWarnings.length,
     diagnostic: sshConfigDiagnostic ? { kind: sshConfigDiagnostic.kind } : null,
   };
+}
+
+/** Why the SSH config could not be read last time; null when it could. */
+export function remoteSshConfigProblem(): string | null {
+  return sshConfigDiagnostic ? `SSH_CONFIG_UNREADABLE:${sshConfigDiagnostic.kind}` : null;
 }
 
 function broadcastStatus(snapshot: HostSnapshot): void {
@@ -1014,7 +1126,7 @@ async function assertHostHasNoSessionReferences(
     const refs = await getDbClient().drizzle
       .select({ id: sessions.id })
       .from(sessions)
-      .where(eq(sessions.remoteHostId, id))
+      .where(and(eq(sessions.remoteHostId, id), ne(sessions.status, 'deleted')))
       .limit(1);
     if (refs.length > 0) {
       throwIpcError(
@@ -1107,9 +1219,528 @@ function patchSshHostPrefOrThrow(
   }
 }
 
+/**
+ * Add a Cindy-managed SSH host. Shared by Settings → 远程连接 and the Agent's
+ * `cindy_ssh` `ssh_add_host` tool so both write the same managed config and
+ * refresh the same pool.
+ */
+export async function addRemoteSshHost(rawHost: unknown): Promise<{ host: HostSnapshotWithPrefs }> {
+  const input = normalizeAddInput(rawHost);
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    if (getPool().get(input.id)) {
+      throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
+    }
+    const latest = await readLatestSshConfigOrThrow();
+    if (latest.hosts.some((host) => host.id === input.id)) {
+      throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
+    }
+    const cfg: HostConfig = {
+      id: input.id,
+      hostname: input.hostname,
+      port: input.port ?? 22,
+      user: input.user,
+      authMethod: input.authMethod ?? 'agent',
+      identityFile: input.identityFile,
+      source: 'ssh-config',
+      managedByCindy: true,
+    };
+    let addReceipt: ManagedHostAddReceipt;
+    try {
+      addReceipt = await addManagedHostWithInclude(cfg, sshConfigPath, managedSshConfigPath);
+    } catch (err) {
+      log.warn('failed to write SSH config while adding host', { error: String(err) });
+      if ((err as { code?: string }).code === MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE) {
+        throwIpcError(
+          'SSH_CONFIG_OWNERSHIP_REQUIRED',
+          'The existing Cindy SSH config is not owned by Cindy; add the ownership marker or choose another file.',
+        );
+      }
+      throwIpcError('SSH_CONFIG_IO_FAILED', SSH_CONFIG_WRITE_FAILED_MESSAGE);
+    }
+    let refreshError: unknown;
+    try {
+      // ADD must not disconnect or repoint any existing alias. If an external
+      // editor changed one concurrently, keep the old pool and ask for an
+      // explicit reload. A collision on the newly-added alias is handled
+      // separately and conditionally rolls back Cindy's staged block.
+      await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));
+    } catch (err) {
+      if (err instanceof SshHostOwnershipConflictError) {
+        let rolledBack = false;
+        let rollbackError: unknown;
+        try {
+          rolledBack = await addReceipt.rollback();
+        } catch (error) {
+          rollbackError = error;
+        }
+        log.warn('SSH host ownership changed while adding', {
+          hostId: cfg.id,
+          rolledBack,
+          ...(rollbackError !== undefined
+            ? {
+                rollbackError: rollbackError instanceof Error
+                  ? rollbackError.message
+                  : String(rollbackError),
+              }
+            : {}),
+        });
+        throwIpcError(
+          'PRECONDITION_FAILED',
+          'SSH configuration changed while adding the host; reload it and try again.',
+        );
+      }
+      refreshError = err;
+    }
+    // The managed host is already committed. Persist alias-local fields even
+    // when the in-memory refresh failed so the subsequent reload does not
+    // silently lose the form's display name or Agent Proxy choice.
+    patchSshHostPrefOrThrow(cfg.id, {
+      displayName: input.displayName,
+      ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
+    });
+    if (refreshError !== undefined) {
+      // ADD never disconnects existing aliases. The new host remains on disk
+      // and becomes visible after a successful explicit reload.
+      throwReloadRequired('新主机', refreshError);
+    }
+    const host = getPool().get(cfg.id);
+    if (!host) throwReloadRequired('新主机', new Error('host missing after refresh'));
+    log.info('audit: remote ssh host added', {
+      operation: 'remote_ssh_host_add',
+      hostId: cfg.id,
+      hostname: cfg.hostname,
+      user: cfg.user,
+      port: cfg.port,
+      authMethod: cfg.authMethod,
+    });
+    // Settings 与 Agent 添加共用这条推送：已打开的主机列表会就地插入新主机。
+    broadcastStatus(host.snapshot());
+    return { host: withPrefs(host.snapshot()) };
+  });
+}
+
+/** Re-read ~/.ssh/config into the pool, as Settings' reload button does. */
+export async function reloadRemoteSshConfig(): Promise<ReturnType<typeof currentRemoteSshListResult>> {
+  try {
+    await hydrateRemoteHosts();
+  } catch (err) {
+    log.warn('failed to reload SSH config', { error: String(err) });
+  }
+  await refreshPinnedDeviceHostKeys();
+  return currentRemoteSshListResult();
+}
+
+/** Shared settings operation; caller identity is checked by the UI or Agent adapter. */
+export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: boolean } = {}) {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const raw = requireObject(rawHost, 'host');
+    const id = requireString(raw.id, 'id');
+    const existing = getPool().get(id);
+    if (!existing) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
+    // Partial Agent edits preserve the current connection and private key without
+    // sending its path to the model. Merge inside the same mutation queue as UI edits.
+    const input = normalizeAddInput(options.patch ? {
+      id, hostname: existing.config.hostname, port: existing.config.port,
+      user: existing.config.user, authMethod: existing.config.authMethod,
+      displayName: getSshHostDisplayName(id),
+      ...(existing.config.identityFile && raw.identityFile === undefined ? { identityFileUnchanged: true } : {}),
+      ...raw,
+    } : raw, { allowIdentityFileUnchanged: true });
+    if (input.identityFileUnchanged && !existing.config.identityFile) {
+      throwIpcError('INVALID_PARAMS', 'host has no existing identityFile to preserve');
+    }
+    const cfg: HostConfig = {
+      id: input.id,
+      hostname: input.hostname,
+      port: input.port ?? 22,
+      user: input.user,
+      authMethod: input.authMethod ?? 'agent',
+      identityFile: input.identityFileUnchanged
+        ? existing.config.identityFile
+        : input.identityFile,
+      source: 'ssh-config',
+      managedByCindy: existing.config.managedByCindy,
+    };
+    const connectionFieldsChanged = editableConnectionFieldsChanged(existing.config, cfg);
+    if (connectionFieldsChanged && isDeviceHost(existing.config)) {
+      // The controller keeps the address, user, port and key in line with the device itself.
+      throwIpcError(
+        'PRECONDITION_FAILED',
+        'Cindy keeps this host up to date from your own device; only its display name and proxy can be changed.',
+      );
+    }
+    let managedWriteToken: ManagedConfigWriteToken | undefined;
+    if (connectionFieldsChanged) {
+      const latest = await readLatestSshConfigOrThrow();
+      const latestHost = latest.hosts.find((host) => host.id === input.id);
+      if (!latestHost?.managedByCindy) {
+        throwIpcError(
+          'SSH_CONFIG_OWNERSHIP_REQUIRED',
+          'This SSH host is no longer uniquely managed by Cindy. Reload the SSH configuration before editing.',
+        );
+      }
+      if (remoteConnectionFieldsChanged(existing.config, latestHost)) {
+        throwIpcError(
+          'PRECONDITION_FAILED',
+          `host "${input.id}" changed on disk; reload before editing`,
+        );
+      }
+      managedWriteToken = managedWriteTokenOrThrow(latest);
+      cfg.managedByCindy = true;
+    }
+    if (connectionFieldsChanged) await assertHostHasNoSessionReferences(input.id, '修改');
+
+    if (connectionFieldsChanged) {
+      let refreshError: unknown;
+      try {
+        await updateManagedHostFields(cfg, managedSshConfigPath, managedWriteToken!);
+      } catch (err) {
+        // The live connection remains untouched until the managed write has
+        // committed successfully.
+        throwManagedConfigWriteError('update', err);
+      }
+      try {
+        if (existing.getStatus() === 'ready') {
+          await cleanupRemotePiDaemonsOnHost(existing).catch(() => undefined);
+        }
+        await invalidateHostRuntimeState(input.id);
+        await hydrateRemoteHostsUnqueued(new Set([input.id]));
+      } catch (err) {
+        refreshError = err;
+      }
+      patchSshHostPrefOrThrow(cfg.id, {
+        displayName: input.displayName,
+        ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
+      });
+      if (refreshError !== undefined) throwReloadRequired('主机修改', refreshError);
+    } else {
+      patchSshHostPrefOrThrow(cfg.id, {
+        displayName: input.displayName,
+        ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
+      });
+    }
+    const refreshed = getPool().get(cfg.id);
+    if (!refreshed) throwReloadRequired('主机修改', new Error('host missing after refresh'));
+    if (!connectionFieldsChanged && input.agentProxy !== undefined && refreshed.getStatus() === 'ready') {
+      await applyAgentProxyForHost(refreshed);
+    }
+    broadcastStatus(refreshed.snapshot());
+    log.info('audit: remote ssh host updated', {
+      operation: 'remote_ssh_host_update',
+      hostId: cfg.id,
+      connectionFieldsChanged,
+      hostname: cfg.hostname,
+      user: cfg.user,
+      port: cfg.port,
+      authMethod: cfg.authMethod,
+    });
+    return { host: withPrefs(refreshed.snapshot()) };
+  });
+}
+
+/** Shared settings operation; caller identity is checked by the UI or Agent adapter. */
+export async function removeRemoteSshHost(args: unknown) {
+  const obj = requireObject(args);
+  const id = requireString(obj.id, 'id');
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const host = getPool().get(id);
+    if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
+    const latest = await readLatestSshConfigOrThrow();
+    const latestHost = latest.hosts.find((candidate) => candidate.id === id);
+    if (!latestHost?.managedByCindy) {
+      throwIpcError(
+        'SSH_CONFIG_OWNERSHIP_REQUIRED',
+        'This SSH host is no longer uniquely managed by Cindy. Reload the SSH configuration before removing it.',
+      );
+    }
+    const managedWriteToken = managedWriteTokenOrThrow(latest);
+    await assertHostHasNoSessionReferences(id, '删除');
+    let refreshError: unknown;
+    try {
+      await removeManagedHost(id, managedSshConfigPath, managedWriteToken);
+    } catch (err) {
+      throwManagedConfigWriteError('remove', err);
+    }
+    try {
+      if (host.getStatus() === 'ready') {
+        await softClosePiSessionsForHost(id).catch(() => undefined);
+        await cleanupRemotePiDaemonsOnHost(host).catch(() => undefined);
+      }
+      await invalidateHostRuntimeState(id);
+      await hydrateRemoteHostsUnqueued(new Set([id]));
+    } catch (err) {
+      refreshError = err;
+    }
+    // Disk no longer contains Cindy's alias. Cleanup is alias-scoped and
+    // cannot be retried through REMOVE after the next reload, so always run
+    // every cleanup action before surfacing a refresh failure.
+    for (const cleanup of [
+      () => removeSshHostPref(id),
+      () => clearAgentProxyTunnelState(id),
+      () => removeRemoteMcpForwardPref(id),
+    ]) {
+      try {
+        await cleanup();
+      } catch (error) {
+        log.warn('failed to clean removed SSH host local state', {
+          hostId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    // A host of one of the person's own devices is never added back automatically once they deleted it.
+    for (const listener of hostRemovedListeners) {
+      try { listener(id); } catch { /* the controller logs its own failures */ }
+    }
+    if (refreshError !== undefined) throwReloadRequired('主机删除', refreshError);
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(REMOTE_SSH_PUSH.HOSTS_CHANGED, currentRemoteSshListResult());
+    }
+    log.info('audit: remote ssh host removed', {
+      operation: 'remote_ssh_host_remove',
+      hostId: id,
+    });
+    return { ok: true as const };
+  });
+}
+
+// ─── Hosts for the person's own devices (SSH access controller, ssh-access/sshAccessController.ts) ─────────────
+//
+// Main-only: these never go through the renderer-facing normalizeAddInput. The device's host key, received over the
+// signed device link, is pinned under the host's HostKeyAlias before the alias is published, and the block says
+// StrictHostKeyChecking yes, so neither Cindy's connections nor the terminal ever trust an unpinned key.
+
+let deviceHostResolver: ((hostId: string) => SshHostDeviceLabel | null) | null = null;
+const hostRemovedListeners = new Set<(hostId: string) => void>();
+
+/** The SSH list's 「来自我的设备」 label source (the controller's record). */
+export function setRemoteSshDeviceHostResolver(resolver: ((hostId: string) => SshHostDeviceLabel | null) | null): void {
+  deviceHostResolver = resolver;
+}
+
+/** Called after the person removed a host from the SSH list (Settings or the Agent's SSH tools). */
+export function onRemoteSshHostRemoved(listener: (hostId: string) => void): () => void {
+  hostRemovedListeners.add(listener);
+  return () => { hostRemovedListeners.delete(listener); };
+}
+
+/** Labels changed: open SSH lists read the projected list again. Nothing is sent before anyone listed hosts. */
+export function broadcastRemoteSshHostsChanged(): void {
+  if (!initPromise) return;
+  const payload = currentRemoteSshListResult();
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(REMOTE_SSH_PUSH.HOSTS_CHANGED, payload);
+  }
+}
+
+/** Every alias in the SSH host list, with the HostKeyAlias of hosts pinned in Cindy's own file (else null). */
+export async function listRemoteSshHostAliases(): Promise<Map<string, string | null>> {
+  await ensureHydrated();
+  return new Map(getPool().list().map(({ config }) => [
+    config.id,
+    config.managedByCindy ? config.hostKeyAlias ?? null : null,
+  ]));
+}
+
+export interface PinnedDeviceHostSpec {
+  alias: string;
+  displayName: string;
+  /** The display name Cindy set before; the host's name follows the device only while it still equals this. */
+  previousDisplayName: string | null;
+  hostname: string;
+  port: number;
+  user: string;
+  /** The dedicated private key under Cindy's data directory. */
+  identityFile: string;
+  hostKeyAlias: string;
+  userKnownHostsFile: string;
+  /** `SHA256:…` of the host key Cindy's ssh2 client negotiates first. */
+  hostKeyFingerprint: string;
+}
+
+/** `missing`: expected and absent (the person deleted it). `alias-taken`: the alias is another host's. */
+export type PinnedDeviceHostOutcome = 'created' | 'updated' | 'unchanged' | 'missing' | 'alias-taken';
+
+/**
+ * Adds or updates the host for one of the person's own devices in ~/.ssh/cindy.conf (one block serves Cindy's SSH
+ * list and the terminal alias) with its host key pinned. A host the person deleted is reported as `missing` and
+ * never written again here; an alias that belongs to any other host (theirs, or another device's) is never touched.
+ */
+export async function upsertPinnedDeviceHost(
+  spec: PinnedDeviceHostSpec,
+  options: { expectPresent: boolean },
+): Promise<PinnedDeviceHostOutcome> {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const latest = await readLatestSshConfigOrThrow();
+    const existing = latest.hosts.find((host) => host.id === spec.alias);
+    if (!existing && options.expectPresent) return 'missing';
+    if (existing && (!existing.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias)) return 'alias-taken';
+    const cfg: HostConfig = {
+      id: spec.alias,
+      hostname: spec.hostname,
+      port: spec.port,
+      user: spec.user,
+      authMethod: 'key',
+      identityFile: spec.identityFile,
+      hostKeyAlias: spec.hostKeyAlias,
+      userKnownHostsFile: spec.userKnownHostsFile,
+      strictHostKeyChecking: true,
+      source: 'ssh-config',
+      managedByCindy: true,
+    };
+    // Pinned before the alias is published or moved, so no connection ever meets an unpinned key.
+    await getSharedHostKeyStore().pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
+    let outcome: PinnedDeviceHostOutcome;
+    if (!existing) {
+      const receipt = await addManagedHostWithInclude(cfg, sshConfigPath, managedSshConfigPath);
+      try {
+        await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));
+      } catch (error) {
+        if (error instanceof SshHostOwnershipConflictError) {
+          await receipt.rollback().catch(() => false);
+          return 'alias-taken';
+        }
+        // Written to disk; the next refresh of the list shows it.
+        log.warn('device SSH host added but the list refresh failed', { error: String(error) });
+      }
+      outcome = 'created';
+    } else if (existing.hostname !== cfg.hostname || existing.port !== cfg.port || existing.user !== cfg.user
+      || existing.authMethod !== 'key' || existing.identityFile !== cfg.identityFile || existing.strictHostKeyChecking !== true) {
+      await updateManagedHostFields(cfg, managedSshConfigPath, managedWriteTokenOrThrow(latest));
+      try {
+        // The device itself (same pinned host key) moved: reconnect to the new address on next use.
+        await invalidateHostRuntimeState(cfg.id);
+        await hydrateRemoteHostsUnqueued(new Set([cfg.id]));
+      } catch (error) {
+        log.warn('device SSH host updated but the list refresh failed', { error: String(error) });
+      }
+      outcome = 'updated';
+    } else {
+      outcome = 'unchanged';
+    }
+    const currentName = readSshHostPrefs()[cfg.id]?.displayName;
+    if (spec.displayName !== currentName && (currentName === undefined || currentName === spec.previousDisplayName)) {
+      try {
+        patchSshHostPref(cfg.id, { displayName: spec.displayName });
+      } catch (error) {
+        log.warn('device SSH host name was not saved', { error: String(error) });
+      }
+    }
+    if (outcome !== 'unchanged') {
+      log.info('audit: device ssh host written', {
+        operation: 'remote_ssh_device_host_upsert', hostId: cfg.id, outcome, hostname: cfg.hostname, user: cfg.user, port: cfg.port,
+      });
+    }
+    const host = getPool().get(cfg.id);
+    if (host) broadcastStatus(host.snapshot());
+    return outcome;
+  });
+}
+
+/** `in-use`: remote sessions still name the old alias, so it stays until they are gone (the next sync tries again). */
+export type PinnedDeviceHostRenameOutcome = 'renamed' | 'missing' | 'alias-taken' | 'in-use';
+
+/**
+ * Moves the host of one of the person's own devices to a new alias (the device was renamed in the device list).
+ * One atomic rewrite of its block in ~/.ssh/cindy.conf; the HostKeyAlias and its pin do not change, so the host key
+ * is never checked again. The host's prefs move with it and the old alias's runtime state is dropped. A host that is
+ * gone or no longer this device's is `missing`; an alias any other host uses is `alias-taken`; neither is written.
+ * Never reported to the removal listeners: a rename is not the person deleting the host.
+ */
+export async function renamePinnedDeviceHost(
+  fromAlias: string,
+  spec: PinnedDeviceHostSpec,
+): Promise<PinnedDeviceHostRenameOutcome> {
+  await ensureHydrated();
+  return remoteHostHydrationQueue.run(async () => {
+    const latest = await readLatestSshConfigOrThrow();
+    const existing = latest.hosts.find((host) => host.id === fromAlias);
+    if (!existing?.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias) return 'missing';
+    if (latest.hosts.some((host) => host.id === spec.alias)) return 'alias-taken';
+    try {
+      await assertHostHasNoSessionReferences(fromAlias, '修改');
+    } catch (error) {
+      if ((error as { code?: string }).code === 'PRECONDITION_FAILED') return 'in-use';
+      throw error;
+    }
+    const cfg: HostConfig = {
+      id: spec.alias,
+      hostname: spec.hostname,
+      port: spec.port,
+      user: spec.user,
+      authMethod: 'key',
+      identityFile: spec.identityFile,
+      hostKeyAlias: spec.hostKeyAlias,
+      userKnownHostsFile: spec.userKnownHostsFile,
+      strictHostKeyChecking: true,
+      source: 'ssh-config',
+      managedByCindy: true,
+    };
+    await getSharedHostKeyStore().pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
+    await renameManagedHost(fromAlias, cfg, managedSshConfigPath, managedWriteTokenOrThrow(latest));
+    try {
+      moveSshHostPref(fromAlias, spec.alias);
+    } catch (error) {
+      log.warn('device SSH host prefs did not move with the alias', { error: String(error) });
+    }
+    try {
+      await invalidateHostRuntimeState(fromAlias);
+      await hydrateRemoteHostsUnqueued(new Set([fromAlias]));
+    } catch (error) {
+      log.warn('device SSH host renamed but the list refresh failed', { error: String(error) });
+    }
+    for (const cleanup of [() => clearAgentProxyTunnelState(fromAlias), () => removeRemoteMcpForwardPref(fromAlias)]) {
+      try {
+        await cleanup();
+      } catch (error) {
+        log.warn('failed to clean renamed SSH host local state', { hostId: fromAlias, error: String(error) });
+      }
+    }
+    log.info('audit: device ssh host renamed', {
+      operation: 'remote_ssh_device_host_rename', fromHostId: fromAlias, hostId: cfg.id,
+    });
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(REMOTE_SSH_PUSH.HOSTS_CHANGED, currentRemoteSshListResult());
+    }
+    return 'renamed';
+  });
+}
+
+let stopNetworkRecovery: (() => void) | null = null;
+
+/**
+ * Hosts whose live connection dropped and exhausted the bounded reconnect stay
+ * failed without a background loop. A system network change or wake gives them
+ * one more bounded round (RemoteHost.retryAfterNetworkChange); the next use of
+ * a host always reconnects on its own.
+ */
+function startNetworkRecovery(): void {
+  if (stopNetworkRecovery) return;
+  const retry = (reason: 'network' | 'resume') => {
+    const retried = pool?.retryAfterNetworkChange() ?? [];
+    if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
+  };
+  const stopWatch = watchNetworkChanges(() => retry('network'));
+  const onResume = () => retry('resume');
+  powerMonitor?.on?.('resume', onResume);
+  stopNetworkRecovery = () => {
+    stopWatch();
+    powerMonitor?.off?.('resume', onResume);
+  };
+}
+
 export function registerRemoteSshIpc(): void {
   if (registered) return;
   registered = true;
+  // powerMonitor is only usable after app ready (and absent in non-Electron test runtimes).
+  if (app?.isReady?.()) startNetworkRecovery();
+  else void app?.whenReady?.().then(() => { if (registered) startNetworkRecovery(); });
 
   // Wire pool status → renderer broadcast (once, at registration time).
   // ready 转换时顺带应用 agent-proxy 愿望 (建隧道 + codex env 对账): 这是
@@ -1138,270 +1769,77 @@ export function registerRemoteSshIpc(): void {
       if (host) broadcastStatus(host.snapshot());
     },
     createTunnelHost: (cfg) =>
-      new RemoteHost(cfg, { logger: poolLogger, hostKeys: getSharedHostKeyStore() }),
+      new RemoteHost(cfg, {
+        logger: poolLogger,
+        hostKeys: getSharedHostKeyStore(),
+        formatHostKeyError,
+        formatAgentUnavailableError,
+      }),
     getMainHost: (hostId) => getPool().get(hostId) ?? null,
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.LIST, async (event) => {
     assertTrustedAppRendererEvent(event);
     await ensureHydrated();
+    await refreshPinnedDeviceHostKeys();
     return currentRemoteSshListResult();
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.RELOAD_CONFIG, async (event) => {
     assertTrustedAppRendererEvent(event);
-    try {
-      await hydrateRemoteHosts();
-    } catch (err) {
-      log.warn('failed to reload SSH config', { error: String(err) });
-    }
-    return currentRemoteSshListResult();
+    return reloadRemoteSshConfig();
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.ADD, async (event, rawHost: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const input = normalizeAddInput(rawHost);
-    await ensureHydrated();
-    return remoteHostHydrationQueue.run(async () => {
-      if (getPool().get(input.id)) {
-        throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
-      }
-      const latest = await readLatestSshConfigOrThrow();
-      if (latest.hosts.some((host) => host.id === input.id)) {
-        throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
-      }
-      const cfg: HostConfig = {
-        id: input.id,
-        hostname: input.hostname,
-        port: input.port ?? 22,
-        user: input.user,
-        authMethod: input.authMethod ?? 'agent',
-        identityFile: input.identityFile,
-        source: 'ssh-config',
-        managedByCindy: true,
-      };
-      let addReceipt: ManagedHostAddReceipt;
-      try {
-        addReceipt = await addManagedHostWithInclude(cfg, sshConfigPath, managedSshConfigPath);
-      } catch (err) {
-        log.warn('failed to write SSH config while adding host', { error: String(err) });
-        if ((err as { code?: string }).code === MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE) {
-          throwIpcError(
-            'SSH_CONFIG_OWNERSHIP_REQUIRED',
-            'The existing Cindy SSH config is not owned by Cindy; add the ownership marker or choose another file.',
-          );
-        }
-        throwIpcError('SSH_CONFIG_IO_FAILED', SSH_CONFIG_WRITE_FAILED_MESSAGE);
-      }
-      let refreshError: unknown;
-      try {
-        // ADD must not disconnect or repoint any existing alias. If an external
-        // editor changed one concurrently, keep the old pool and ask for an
-        // explicit reload. A collision on the newly-added alias is handled
-        // separately and conditionally rolls back Cindy's staged block.
-        await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));
-      } catch (err) {
-        if (err instanceof SshHostOwnershipConflictError) {
-          let rolledBack = false;
-          let rollbackError: unknown;
-          try {
-            rolledBack = await addReceipt.rollback();
-          } catch (error) {
-            rollbackError = error;
-          }
-          log.warn('SSH host ownership changed while adding', {
-            hostId: cfg.id,
-            rolledBack,
-            ...(rollbackError !== undefined
-              ? {
-                  rollbackError: rollbackError instanceof Error
-                    ? rollbackError.message
-                    : String(rollbackError),
-                }
-              : {}),
-          });
-          throwIpcError(
-            'PRECONDITION_FAILED',
-            'SSH configuration changed while adding the host; reload it and try again.',
-          );
-        }
-        refreshError = err;
-      }
-      // The managed host is already committed. Persist alias-local fields even
-      // when the in-memory refresh failed so the subsequent reload does not
-      // silently lose the form's display name or Agent Proxy choice.
-      patchSshHostPrefOrThrow(cfg.id, {
-        displayName: input.displayName,
-        ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
-      });
-      if (refreshError !== undefined) {
-        // ADD never disconnects existing aliases. The new host remains on disk
-        // and becomes visible after a successful explicit reload.
-        throwReloadRequired('新主机', refreshError);
-      }
-      const host = getPool().get(cfg.id);
-      if (!host) throwReloadRequired('新主机', new Error('host missing after refresh'));
-      log.info('audit: remote ssh host added', {
-        operation: 'remote_ssh_host_add',
-        hostId: cfg.id,
-        hostname: cfg.hostname,
-        user: cfg.user,
-        port: cfg.port,
-        authMethod: cfg.authMethod,
-      });
-      return { host: withPrefs(host.snapshot()) };
-    });
+    return addRemoteSshHost(rawHost);
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.UPDATE, async (event, rawHost: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const input = normalizeAddInput(rawHost, { allowIdentityFileUnchanged: true });
-    await ensureHydrated();
-    return remoteHostHydrationQueue.run(async () => {
-      const existing = getPool().get(input.id);
-      if (!existing) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${input.id}`);
-      if (input.identityFileUnchanged && !existing.config.identityFile) {
-        throwIpcError('INVALID_PARAMS', 'host has no existing identityFile to preserve');
-      }
-      const cfg: HostConfig = {
-        id: input.id,
-        hostname: input.hostname,
-        port: input.port ?? 22,
-        user: input.user,
-        authMethod: input.authMethod ?? 'agent',
-        identityFile: input.identityFileUnchanged
-          ? existing.config.identityFile
-          : input.identityFile,
-        source: 'ssh-config',
-        managedByCindy: existing.config.managedByCindy,
-      };
-      const connectionFieldsChanged = editableConnectionFieldsChanged(existing.config, cfg);
-      let managedWriteToken: ManagedConfigWriteToken | undefined;
-      if (connectionFieldsChanged) {
-        const latest = await readLatestSshConfigOrThrow();
-        const latestHost = latest.hosts.find((host) => host.id === input.id);
-        if (!latestHost?.managedByCindy) {
-          throwIpcError(
-            'SSH_CONFIG_OWNERSHIP_REQUIRED',
-            'This SSH host is no longer uniquely managed by Cindy. Reload the SSH configuration before editing.',
-          );
-        }
-        if (remoteConnectionFieldsChanged(existing.config, latestHost)) {
-          throwIpcError(
-            'PRECONDITION_FAILED',
-            `host "${input.id}" changed on disk; reload before editing`,
-          );
-        }
-        managedWriteToken = managedWriteTokenOrThrow(latest);
-        cfg.managedByCindy = true;
-      }
-      if (connectionFieldsChanged) await assertHostHasNoSessionReferences(input.id, '修改');
-
-      if (connectionFieldsChanged) {
-        let refreshError: unknown;
-        try {
-          await updateManagedHostFields(cfg, managedSshConfigPath, managedWriteToken!);
-        } catch (err) {
-          // The live connection remains untouched until the managed write has
-          // committed successfully.
-          throwManagedConfigWriteError('update', err);
-        }
-        try {
-          if (existing.getStatus() === 'ready') {
-            await cleanupRemotePiDaemonsOnHost(existing).catch(() => undefined);
-          }
-          await invalidateHostRuntimeState(input.id);
-          await hydrateRemoteHostsUnqueued(new Set([input.id]));
-        } catch (err) {
-          refreshError = err;
-        }
-        patchSshHostPrefOrThrow(cfg.id, {
-          displayName: input.displayName,
-          ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
-        });
-        if (refreshError !== undefined) throwReloadRequired('主机修改', refreshError);
-      } else {
-        patchSshHostPrefOrThrow(cfg.id, {
-          displayName: input.displayName,
-          ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
-        });
-      }
-      const refreshed = getPool().get(cfg.id);
-      if (!refreshed) throwReloadRequired('主机修改', new Error('host missing after refresh'));
-      if (!connectionFieldsChanged && input.agentProxy !== undefined && refreshed.getStatus() === 'ready') {
-        await applyAgentProxyForHost(refreshed);
-      }
-      log.info('audit: remote ssh host updated', {
-        operation: 'remote_ssh_host_update',
-        hostId: cfg.id,
-        connectionFieldsChanged,
-        hostname: cfg.hostname,
-        user: cfg.user,
-        port: cfg.port,
-        authMethod: cfg.authMethod,
-      });
-      return { host: withPrefs(refreshed.snapshot()) };
-    });
+    return updateRemoteSshHost(rawHost);
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.REMOVE, async (event, args: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const obj = requireObject(args);
-    const id = requireString(obj.id, 'id');
-    await ensureHydrated();
-    return remoteHostHydrationQueue.run(async () => {
-      const host = getPool().get(id);
-      if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
-      const latest = await readLatestSshConfigOrThrow();
-      const latestHost = latest.hosts.find((candidate) => candidate.id === id);
-      if (!latestHost?.managedByCindy) {
-        throwIpcError(
-          'SSH_CONFIG_OWNERSHIP_REQUIRED',
-          'This SSH host is no longer uniquely managed by Cindy. Reload the SSH configuration before removing it.',
-        );
-      }
-      const managedWriteToken = managedWriteTokenOrThrow(latest);
-      await assertHostHasNoSessionReferences(id, '删除');
-      let refreshError: unknown;
-      try {
-        await removeManagedHost(id, managedSshConfigPath, managedWriteToken);
-      } catch (err) {
-        throwManagedConfigWriteError('remove', err);
-      }
-      try {
-        if (host.getStatus() === 'ready') {
-          await softClosePiSessionsForHost(id).catch(() => undefined);
-          await cleanupRemotePiDaemonsOnHost(host).catch(() => undefined);
-        }
-        await invalidateHostRuntimeState(id);
-        await hydrateRemoteHostsUnqueued(new Set([id]));
-      } catch (err) {
-        refreshError = err;
-      }
-      // Disk no longer contains Cindy's alias. Cleanup is alias-scoped and
-      // cannot be retried through REMOVE after the next reload, so always run
-      // every cleanup action before surfacing a refresh failure.
-      for (const cleanup of [
-        () => removeSshHostPref(id),
-        () => clearAgentProxyTunnelState(id),
-        () => removeRemoteMcpForwardPref(id),
-      ]) {
-        try {
-          cleanup();
-        } catch (error) {
-          log.warn('failed to clean removed SSH host local state', {
-            hostId: id,
-            error: error instanceof Error ? error.message : String(error),
+    return removeRemoteSshHost(args);
+  });
+
+  // Local UI only: trust changes require a native confirmation with main-owned details.
+  ipcMain.handle('maker:remote-ssh:review-host-key', async (event, args: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = requireString(requireObject(args).id, 'id');
+    const host = getPool().get(id);
+    if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
+    const store = getSharedHostKeyStore();
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    if (!parent) throwIpcError('SSH_CONNECT_FAILED', 'The requesting window is no longer available.');
+    try {
+      const updated = await confirmHostKeyChange({
+        getHost: () => getPool().get(id),
+        store,
+        isWindowAlive: () => !parent.isDestroyed(),
+        confirm: async (mismatch) => {
+          const result = await dialog.showMessageBox(parent, {
+            type: 'warning',
+            title: t('settings.remote.hostKey.title'),
+            message: t('settings.remote.hostKey.explanation').replace('{{host}}', () => mismatch.host),
+            detail: t('settings.remote.hostKey.details')
+              .replace('{{trusted}}', () => mismatch.trusted)
+              .replace('{{presented}}', () => mismatch.presented)
+              .replace('{{file}}', () => store.filePath),
+            buttons: [t('settings.remote.hostKey.cancel'), t('settings.remote.hostKey.trust')],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
           });
-        }
-      }
-      if (refreshError !== undefined) throwReloadRequired('主机删除', refreshError);
-      log.info('audit: remote ssh host removed', {
-        operation: 'remote_ssh_host_remove',
-        hostId: id,
+          return result.response === 1;
+        },
       });
-      return { ok: true as const };
-    });
+      return { updated };
+    } catch {
+      throwIpcError('SSH_CONNECT_FAILED', t('settings.remote.hostKey.updateFailed'));
+    }
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.CONNECT, async (_event, args: unknown) => {
@@ -1703,6 +2141,10 @@ export function registerRemoteSshIpc(): void {
   });
 
   // ── Codex auth sync (Phase B+) ───────────────────────────────────────────
+  ipcMain.handle(REMOTE_SSH_INVOKE.LIST_CODEX_MODELS, async (event, args: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return readSshCodexModelList(args, listSshCodexProviders);
+  });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.CHECK_CODEX_AUTH, async (_event, args: unknown) => {
     const obj = requireObject(args);
@@ -2039,6 +2481,14 @@ export function registerRemoteSshIpc(): void {
   log.info('remote-ssh IPC registered', { home: os.homedir() });
 }
 
+/** Validate an existing Worker directory using the host filesystem, not local fs. */
+export async function probeRemoteWorkingDirectory(hostId: string, inputPath: string): Promise<string> {
+  await ensureRemoteHostReady(hostId);
+  const result = await statRemotePath(requireConnectedHost(hostId), inputPath);
+  if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');
+  return result.resolvedPath;
+}
+
 /**
  * stat-remote-path — POSIX-bash-driven stat that also expands a leading `~`
  * or `~/...` to `$HOME` safely (no `eval`, no command injection).
@@ -2059,6 +2509,7 @@ async function statRemotePath(
   host: RemoteHost,
   inputPath: string,
 ): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }> {
+  if (/[\r\n\0]/.test(inputPath)) throw new Error('Remote path contains unsupported control characters');
   // 归一化为绝对路径:
   // - 存在的目录 → cd && pwd -P (展开 symlink 与相对路径,与 daemon cwd 契约一致)
   // - 存在的文件 → parent cd && pwd -P + basename
@@ -2071,28 +2522,38 @@ case "$1" in
   '~'|'~/'*) p="$HOME${'$'}{1:1}" ;;
   *)         p="$1" ;;
 esac
+case "$p" in
+  *$'\\r'*|*$'\\n'*) exit 64 ;;
+esac
 abs_for() {
   local target="$1"
   if [ -d "$target" ]; then
-    (cd "$target" && pwd -P)
+    (cd -P -- "$target" && printf '%s' "$PWD")
   else
     local parent base
     parent="$(dirname -- "$target")"
     base="$(basename -- "$target")"
     if [ -d "$parent" ]; then
-      printf '%s/%s' "$(cd "$parent" && pwd -P)" "$base"
+      (cd -P -- "$parent" && printf '%s/%s' "$PWD" "$base")
     else
       printf '%s' "$target"
     fi
   fi
 }
 if [ -d "$p" ]; then
-  printf 'dir %s\\n' "$(abs_for "$p")"
+  kind=dir
 elif [ -e "$p" ]; then
-  printf 'file %s\\n' "$(abs_for "$p")"
+  kind=file
 else
-  printf 'missing %s\\n' "$(abs_for "$p")"
+  kind=missing
 fi
+# Preserve trailing newlines until validation, including symlink targets.
+resolved="$(abs_for "$p" && printf '.')" || exit 64
+resolved="${'$'}{resolved%.}"
+case "$resolved" in
+  *$'\\r'*|*$'\\n'*) exit 64 ;;
+esac
+printf '%s %s\\n' "$kind" "$resolved"
 `;
   const result = await host.exec(
     `bash -c ${shellQuoteSh(script)} _ ${shellQuoteSh(inputPath)}`,
@@ -2101,7 +2562,9 @@ fi
   if (result.exitCode !== 0) {
     throw new Error(`bash exit=${result.exitCode}: ${result.stderr.trim().slice(0, 200) || '(no stderr)'}`);
   }
-  const line = result.stdout.trim().split(/\r?\n/).pop() ?? '';
+  // Shell startup can print banners before the final protocol line. Remove
+  // only its terminator: trailing spaces belong to the path, not the framing.
+  const line = result.stdout.replace(/\r?\n$/, '').split(/\r?\n/).pop() ?? '';
   // Allow spaces in the resolved path — only split on the first space.
   const spaceIdx = line.indexOf(' ');
   if (spaceIdx < 0) {
@@ -2274,8 +2737,10 @@ export async function startAutoConnectHostsBackground(): Promise<void> {
  * Find the local Codex auth.json. Preference order:
  *   1. xdt-maker's own copy at userData/codex-home/auth.json — what xdt-maker
  *      uses for its own Codex sessions, kept in sync via the reconcile path.
- *   2. System Codex CLI default at ~/.codex/auth.json — if the user only ever
- *      ran `codex login` outside xdt-maker, this is where the token lives.
+ *   2. System Codex CLI login — `CODEX_HOME/auth.json` when the user set an
+ *      absolute CODEX_HOME, otherwise `~/.codex/auth.json` (#8258). This is
+ *      where the token lives if the user only ever ran `codex login` outside
+ *      xdt-maker.
  *
  * Returns null if neither exists. Callers should surface a "log in first"
  * error rather than pushing nothing.
@@ -2283,7 +2748,7 @@ export async function startAutoConnectHostsBackground(): Promise<void> {
 async function resolveLocalCodexAuthPath(): Promise<string | null> {
   const candidates = [
     path.join(app.getPath('userData'), 'codex-home', 'auth.json'),
-    path.join(os.homedir(), '.codex', 'auth.json'),
+    getCodexCliAuthPath(),
   ];
   for (const candidate of candidates) {
     try {
@@ -2418,6 +2883,8 @@ function shellQuoteSh(s: string): string {
 
 /** Tear down all live connections (含 agent-proxy 隧道专用连接). Hook into onQuit. */
 export async function disposeRemoteSshPool(): Promise<void> {
+  stopNetworkRecovery?.();
+  stopNetworkRecovery = null;
   await disposeAllTunnels().catch(() => undefined);
   if (!pool) return;
   await pool.dispose();

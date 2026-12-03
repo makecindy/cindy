@@ -1,0 +1,1943 @@
+// @vitest-environment jsdom
+import { createElement, act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import {
+  providerShareFavoriteSource,
+  providerShareFavoriteWireKey,
+  type ProviderShareFavoriteSource,
+} from '@cindy/device-link';
+import { resolveStoredModelEntry } from '@cindy/model-providers';
+import {
+  __flushForTest as flushRemoteAgentModelMemory,
+  __resetForTest as resetRemoteAgentModelMemory,
+  hydrateRemoteAgentModelMemory,
+  remoteAgentModelMemoryFor,
+} from '@/session/remoteAgentModelMemory';
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-uuid' }));
+const asyncStore = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => asyncStore.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { asyncStore.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { asyncStore.delete(key); }),
+  },
+}));
+const test = vi.hoisted(() => ({ view: null as any, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
+  // 按传入的目录派生(供应商组用例:每台电脑的供应商各有自己的行与正在用的来源);缺省用上面的固定值。
+  entriesFor: null as null | ((providers: any[]) => any[]), activeSource: null as null | ((input: any) => string | null),
+  // 混合余额用的账号池(键 `<电脑>/<供应商>`，被控电脑自己的电脑一段留空)；缺省一个都读不到，面板照旧按单个账号显示。
+  balancePools: {} as Record<string, any> }));
+vi.mock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: (p:any) => {test.view=p;return null;} }));
+// 读取(被控电脑选路时的读数)换掉，计算仍是生产代码：面板写出来的数和成员就是 buildMobileMixedBalances 算的。
+vi.mock('@/session/useMobileMixedBalances', async () => {
+  const real = await vi.importActual<typeof import('@/session/mobileMixedBalance')>('@/session/mobileMixedBalance');
+  return { useMobileMixedBalances: (options: any) => (options.visible ? real.buildMobileMixedBalances({
+    ...options, nowMs: test.now, poolOf: (device: string | null, id: string) => test.balancePools[`${device ?? ''}/${id}`],
+    routeLeftOf: () => null, isShare: () => false,
+  }) : new Map()) };
+});
+vi.mock('@/session/useMobileModelQuotas',()=>({useMobileModelQuotas:()=>({quotas:test.quotas,pluginEngineQuotas:test.pluginEngineQuotas,now:test.now,quotaOf:(device:string,id:string)=>test.quotas[JSON.stringify([device,id])]})}));
+vi.mock('@/session/mobileModelPreferences', async () => {
+  const {useReducer} = await import('react');
+  return {useMobileModelPreferences:()=>{
+    const [,refresh] = useReducer(value => value + 1, 0);
+    return {ready:true,favoritesReady:test.favoritesReady,error:test.syncError,value:test.prefs,
+      save:async (value:typeof test.prefs)=>{await test.save(value);refresh();}};
+  }};
+});
+vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(input:any)=>({activeSourceId:test.activeSource?test.activeSource(input):'account'})}));
+vi.mock('@/session/draftModelMemory',()=>({useDraftModelMemoryVersion:()=>0}));
+vi.mock('@/session/sessionModelMirror',()=>({useSessionModelMirrorVersion:()=>0}));
+vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
+vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[])=>test.entriesFor?test.entriesFor(providers):test.entries}));
+vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
+  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable` : key})}));
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+let root:ReturnType<typeof createRoot>;
+beforeEach(async ()=>{
+  await flushRemoteAgentModelMemory();
+  asyncStore.clear();
+  resetRemoteAgentModelMemory();
+  test.favoritesReady=true;test.syncError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
+  providerId:'account',modelId:'model',displayName:'Model',candidates:['codex','claude-code'],recommended:'codex',nativeAgent:'codex',
+  capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000},
+  'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
+}];root=createRoot(document.createElement('div'));});
+afterEach(()=>act(()=>root.unmount()));
+async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown>={},options?: {keepInitialFilter?: boolean}) {
+  const onClose=vi.fn();
+  await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
+    visible:true,onClose,providers:[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
+    activeModelId:'codex/model',selectedProviderId:'account',selectedEffort:'medium',selectedFastMode:false,
+    existingSessionRoute:true,modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()},
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect},...extra,
+  } as any)));
+  if (!options?.keepInitialFilter && extra.visible !== false && test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
+  return {onSelect,onClose};
+}
+// Unit: a folded provider must be usable without enabling it. The quick controls stage a
+// single complete selection; a failed write leaves the editable choice on the same sheet.
+it('searches and previews a folded source then applies its complete configuration', async () => {
+  const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
+  test.entries.push(hidden);
+  const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const { onClose } = await mount(onSelect, { providers: [
+    { id: 'account', name: 'Provider', connected: true, models: {} },
+    { id: 'studio', name: 'Studio', connected: true, hidden: true, models: {} },
+  ] });
+  expect(test.view.otherModels).toMatchObject({ count: 1, expanded: false, groups: [] });
+  expect(test.view.filters.map((f: any) => f.id)).not.toContain('studio');
+  await act(async () => test.view.onQuery('Studio'));
+  expect(test.view.otherModels.expanded).toBe(true);
+  await act(async () => test.view.onQuery(''));
+  await act(async () => test.view.otherModels.onToggle());
+  await act(async () => test.view.quick.onToggle());
+  const folded = test.view.otherModels.groups[0].rows[0];
+  await act(async () => test.view.onSelect(folded));
+  await act(async () => test.view.quick.onEffort('high'));
+  await act(async () => test.view.quick.onFast(true));
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => test.view.quick.onApply());
+  expect(onSelect).toHaveBeenLastCalledWith({ ...folded.config, effort: 'high', fast: true }, { deviceId: null });
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(test.save).not.toHaveBeenCalled();
+});
+it('keeps the sheet and preferences unchanged after cancelled selection',async()=>{
+  const {onClose}=await mount(vi.fn(async()=>false));
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onClose).not.toHaveBeenCalled();expect(test.save).not.toHaveBeenCalled();
+});
+it('only closes after selection succeeds and passes the full wire configuration',async()=>{
+  const {onSelect,onClose}=await mount();
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false},{deviceId:null});
+  expect(onClose).toHaveBeenCalledOnce();
+});
+it('shows favorites before recommendations, with selected mark only on the model',async()=>{
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true}];
+  await mount();expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','recommended']);
+  expect(test.view.groups[0].rows[0].selected).toBe(false);
+  expect(test.view.groups[0].rows[0].config).toMatchObject({effort:'high',fast:true});
+  expect(test.view.groups[1].rows[0].selected).toBe(true);
+});
+// 依据：伙伴已选模型组时，手机选择器曾同时给组和它挑出的具体模型打勾，并滚到那个模型（模拟器实测）。
+// 缺口：伙伴设置的选择器单测替身了本组件，看不到行的选中态。最小失败输入：带一个 selected 组行打开。tier: unit。
+it('marks only the chosen model group, not the concrete model it picked',async()=>{
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mount(undefined,{unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),
+    modelGroups:{rows:[{id:'night',title:'Night',subtitle:'2 sources',selected:true}],onSelect:vi.fn(async()=>true)}}});
+  expect(test.view.modelGroups.rows).toEqual([expect.objectContaining({id:'night',selected:true})]);
+  expect(test.view.groups.map((g:any)=>g.key)).not.toContain('recommended');
+  expect(test.view.groups.flatMap((g:any)=>g.rows).some((row:any)=>row.selected)).toBe(false);
+});
+// 依据：2026-12-01 用户反馈——选了合并的 OpenAI 这一个来源，上面仍然冒出模型组「日常主力」，与 Desktop 不同(Desktop 的模型组
+// 只在「全部」、搜索和侧栏的模型组那一格里；选中一个来源时顶上是它自己的收藏)。缺口：模型组的用例只在「全部」下断言，来源
+// 筛选下列什么没有覆盖。最小失败输入：一个组行加一条收藏，依次停在一个来源、模型组那一项，再搜索。tier: unit。
+it('lists model groups only under all, search and their own source entry, and a source keeps its own favorites',async()=>{
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mount(undefined,{unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),
+    modelGroups:{rows:[{id:'night',title:'Night',subtitle:'2 sources'}],onSelect:vi.fn(async()=>true)}}});
+  expect(test.view.filters.map((f:any)=>f.id)).toContain('model-groups');
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+  await act(async()=>test.view.onFilter('account'));
+  expect(test.view.modelGroups).toBeUndefined();
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','account']);
+  await act(async()=>test.view.onFilter('model-groups'));
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+  expect(test.view.groups).toEqual([]);
+  await act(async()=>test.view.onFilter('account'));
+  await act(async()=>test.view.onQuery('Night'));
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+});
+// 依据：2026-11-30 用户裁决——合并后的供应商收在「智能路由」里，原来的供应商照常单独列出；在合并后的那一项里选才交给路由，
+// 在成员自己那一项里选就是只用这一家(2026-12-01 用户在手机上发现合并后原来的供应商不见了)。
+// 缺口：此前没有带合并的供应商挂载这个面板的用例。最小失败输入：一个供应商并进一条合并路由，各点一行。tier: unit。
+it('keeps a merged member listed as its own source and tells a routed row from a member-only row',async()=>{
+  const entry=(providerId:string)=>({providerId,modelId:'codex/model',displayName:'Model',candidates:['codex'],recommended:'codex',nativeAgent:'codex',
+    capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000}}});
+  test.entriesFor=(providers)=>providers.map((provider:any)=>entry(provider.id));
+  const onAttach=vi.fn();
+  const onSelect=vi.fn(async()=>true);
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true}];
+  await mount(undefined,{existingSessionRoute:false,
+    providers:[{id:'account',name:'Provider',agents:['codex'],routing:{codex:{}},connected:true,models:{codex:[{id:'codex/model',name:'Model',efforts:[]}]}}],
+    unified:{scope:'user-device',agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      modelGroups:{rows:[],onSelect:vi.fn(async()=>true),onAttach,sourceRoutesPayload:{groups:[],
+        sourceRoutes:[{id:'auto:account',name:'Account',sources:[{providerId:'account'}]}],
+        expandedRoutes:[{id:'src:model',name:'Model',parent:{id:'auto:account',name:'Account'},candidates:[{agentKind:'codex',providerId:'account',model:'codex/model'}]}]}}}});
+  expect(test.view.filters.map((f:any)=>[f.id,!!f.routeBlock])).toEqual([['all',false],['sroute:auto:account',true],['account',false]]);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','sroute:auto:account','account']);
+  await act(async()=>test.view.onSelect(test.view.groups[2].rows[0]));
+  expect(onAttach).toHaveBeenLastCalledWith(null);
+  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
+  expect(onAttach).toHaveBeenLastCalledWith('src:model');
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  const favorite=test.view.groups.find((group:any)=>group.key==='favorites').rows[0];
+  await act(async()=>test.view.onSelect(favorite));
+  expect(onSelect).toHaveBeenLastCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true},{deviceId:null});
+  expect(onAttach).toHaveBeenLastCalledWith('src:model');
+  expect(test.prefs.favorites[0].providerId).toBe('account');
+});
+it('edits a favorite only through explicit editing and save, without changing the current task',async()=>{
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:false}];
+  const {onSelect}=await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'medium'}));
+  expect(test.save).not.toHaveBeenCalled();
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(onSelect).not.toHaveBeenCalled();expect(test.save).toHaveBeenCalledWith(expect.objectContaining({favorites:[expect.objectContaining({uid:'fav',effort:'medium'})]}));
+});
+it('does not save an engine override when applying the selected row is cancelled',async()=>{
+  await mount(vi.fn(async()=>false));
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,agent:'claude-code',modelId:'model'}));
+  expect(test.save).not.toHaveBeenCalled();
+});
+it('surfaces write errors and leaves the sheet open',async()=>{
+  const {onClose}=await mount(vi.fn(async()=>{throw new Error('offline');}));
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(test.view.error).toBe('models.unified.saveFailed');expect(onClose).not.toHaveBeenCalled();
+});
+it('search spans all sources and clearing preserves the selected filter',async()=>{
+  await mount();
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  expect(test.view.groups).toHaveLength(0);
+  await act(async()=>test.view.onQuery('Model'));expect(test.view.groups).toHaveLength(1);
+  await act(async()=>test.view.onQuery(''));expect(test.view.groups).toHaveLength(0);expect(test.view.subTabs.active).toBe('favorites');
+});
+
+it('preserves remote provider branding in model rows and source choices',async()=>{
+  const customIcon = '<svg/>';
+  await mount(undefined,{providers:[{id:'account',name:'OpenAI · account',models:{},connected:true,logoKind:'openai',customIcon}]});
+  expect(test.view.groups[0].rows[0].providerMark).toMatchObject({providerId:'account',name:'OpenAI · account',logoKind:'openai',customIcon});
+  expect(test.view.filters.find((item:any)=>item.id==='account').providerMark).toMatchObject({logoKind:'openai',customIcon});
+});
+
+it('attaches account remaining quota only to the matching source filter',async()=>{
+  test.quotas={account:{remaining:37,resetsAt:3600},other:{remaining:99,resetsAt:7200}};
+  await mount();
+  expect(test.view.filters.find((item:any)=>item.id==='account').quota).toMatchObject({remaining:37});
+  expect(test.view.filters.filter((item:any)=>item.id==='all'||item.id==='favorites').every((item:any)=>item.quota===undefined)).toBe(true);
+});
+// Unit: one account snapshot must label both the source choice and the model
+// row; equal provider ids on different computers must not share identity/quota.
+it('uses the same account identity in source choices and rows for each computer',async()=>{
+  test.quotas={account:{accountIdentity:'local-second@example.test',remaining:80,source:'claude',raw:{sevenDay:{utilization:20}}},
+    '["device-studio-mac","account"]':{accountIdentity:'remote-second@example.test',remaining:60,source:'claude',raw:{sevenDay:{utilization:40}}}};
+  await mountRemote(null,undefined,{...studioCatalog,providers:[{...studioCatalog.providers[0],subscriptionAccount:{identity:'old-default@example.test'}}]});
+  const local=test.view.groups.flatMap((group:any)=>group.rows).find((row:any)=>!row.remoteDevice);
+  const remote=test.view.groups.flatMap((group:any)=>group.rows).find((row:any)=>row.remoteDevice);
+  expect(local.subtitle).toContain('local-second@example.test');
+  expect(remote.subtitle).toContain('remote-second@example.test');
+  expect(remote.subtitle).not.toContain('old-default');
+  expect(remote.quotaLabel).toBe('60%');
+  expect(test.view.filters.find((item:any)=>item.id==='account').label).toContain('local-second@example.test');
+  expect(test.view.filters.find((item:any)=>item.id===remoteId)).toMatchObject({
+    quota:{remaining:60},remote:{providerLabel:'Studio Provider · remote-second@example.test'},
+  });
+});
+it('a provider with several accounts shows one mixed balance, its members and the quota about to expire unused',async()=>{
+  // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」——账号取最紧的窗口、成员取平均，不写重置时间；
+  // 只为快过期还没用完的额度提醒(小饼图画那份额度还剩多少)，暂停的账号不算。
+  const nowMs=Date.UTC(2026,11,1,12); test.now=nowMs;
+  const week=(used:number,hours:number)=>({claude:{fiveHour:{utilization:10,resetsAt:nowMs/1000+3600},sevenDay:{utilization:used,resetsAt:nowMs/1000+hours*3600}}});
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[]}};
+  test.balancePools={'/account':{accounts:[
+    {id:'a',identity:'first@example.test',usage:week(70,96)},
+    {id:'b',identity:'second@example.test',usage:week(30,5)},
+    {id:'c',identity:'paused@example.test',paused:true,usage:week(0,5)},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:70}});
+  expect(quota.reset).toBeUndefined();
+  expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
+  const lines=test.view.filters.find((item:any)=>item.id==='account').quota.label.split('\n');
+  expect(lines[0]).toBe('session.menu.usage.remaining · models.unified.mixed.expiringShort');
+  expect(lines.slice(1,3)).toEqual(['first@example.test · 30%','second@example.test · 70%']);
+  expect(lines[3]).toBe('models.unified.mixed.expiringTitle');
+  expect(lines[4]).toContain('second@example.test · 70%');
+  expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
+  test.balancePools={}; test.now=0;
+});
+it('opens on the current selection source and maker sub-tab, and lets the user switch freely',async()=>{
+  // 规则：docs/product-rules/model-selector-unified.md §1.6（2026-12-02 用户裁决）：
+  // 每次打开默认定位到当前选中模型所在的那一栏及对应的厂商二级页签；三家以上厂商才分；用户点选其它栏后不再抢回。
+  const entry=(modelId:string)=>({...test.entries[0],modelId,displayName:modelId,
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:modelId}}});
+  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','unknown-model'].map(entry);
+  const unified={scope:JSON.stringify(['user','device']),agents:['codex'] as const,loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),rememberView:true};
+  // 当前选中 account 下的 google/gemini-a：打开即停在 account 来源，并自动选中 google 厂商二级页签。
+  await mount(undefined,{activeModelId:'google/gemini-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
+  expect(test.view.filter).toBe('account');
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
+  expect(test.view.subTabs.active).toBe('google');
+  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
+  // 用户手动切到「全部」→ 收藏页签，不再被拉回。
+  await act(async()=>test.view.onFilter('all'));
+  expect(test.view.filter).toBe('all');
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  expect(test.view.subTabs.active).toBe('favorites');
+  // 关掉再打开且换选 anthropic/claude-a：每次重开按当前选中项定位，不被上次停的「全部→收藏」带偏。
+  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
+  await mount(undefined,{activeModelId:'anthropic/claude-a',selectedProviderId:'account',unified},{keepInitialFilter:true});
+  expect(test.view.filter).toBe('account');
+  expect(test.view.subTabs.active).toBe('anthropic');
+  // 未选中模型时回落「全部」。
+  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
+  await mount(undefined,{activeModelId:'',selectedProviderId:null,unified},{keepInitialFilter:true});
+  expect(test.view.filter).toBe('all');
+});
+it('adjusts effort and speed from the row end without selecting the row or closing the sheet',async()=>{
+  // 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(2026-11-30 用户裁决，2026-12-01 要求手机同样支持)：
+  // 就地调不选中这一行、不收面板；正在用的那一行直接生效，其它行只改那一行的预设；不足两档又不能调速的行、收藏行不给。
+  const other={...test.entries[0],modelId:'other',displayName:'Other',
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:'codex/other',supportsUltrafastMode:true}}};
+  const fixed={...test.entries[0],modelId:'fixed',displayName:'Fixed',
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:'codex/fixed',efforts:['medium'],supportsFastMode:false}}};
+  test.entries=[test.entries[0],other,fixed];
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true}];
+  const setEffort=vi.fn(); const setFast=vi.fn();
+  const {onSelect,onClose}=await mount(undefined,{modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort,setFast}});
+  const rows=test.view.groups.flatMap((group:any)=>group.rows);
+  const row=(modelId:string,favorite=false)=>rows.find((item:any)=>item.entry.modelId===modelId&&!!item.favorite===favorite);
+  expect(test.view.rowQuick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
+  expect(test.view.rowQuick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
+  expect(test.view.rowQuick.optionsOf(row('fixed'))).toBeNull();
+  expect(test.view.rowQuick.optionsOf(row('model',true))).toBeNull();
+  // 别的行：只改那一行的预设，不向任务提交。
+  await act(async()=>test.view.rowQuick.onChange(row('other'),{...row('other').config,effort:'high'}));
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(setEffort).toHaveBeenCalledWith('codex','account','codex/other','high');
+  // 正在用的那一行：直接生效，面板留着。
+  await act(async()=>test.view.rowQuick.onChange(row('model'),{...row('model').config,fast:true}));
+  expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:true});
+  expect(setFast).toHaveBeenCalledWith('codex','account','codex/model',true);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.options).toBeUndefined();
+});
+it('does not show an empty or full quota bar when account quota is unknown',async()=>{
+  await mount();
+  expect(test.view.filters.find((item:any)=>item.id==='account').quota).toBeUndefined();
+});
+it('shows one pool average above models and separate source details',async()=>{
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[
+    {accountIdentity:'first@example.test',source:'claude',raw:{sevenDay:{utilization:66}},remaining:34},
+    {accountIdentity:'second@example.test',source:'claude',raw:{sevenDay:{utilization:20}},remaining:80},
+  ]}};
+  await mount();
+  expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
+  expect(test.view.groups[0].quota).toMatchObject({remaining:57,summary:'models.unified.quotaAverage',resetSoon:false});
+  const source=test.view.filters.find((item:any)=>item.id==='account');
+  expect(source.quota.remaining).toBe(57);
+  expect(source.quota.members.map((member:any)=>member.remaining)).toEqual([34,80]);
+  expect(source.quota.label).toContain('first@example.test');
+  expect(source.quota.label).toContain('second@example.test');
+  expect(source.label).toContain('models.unified.accountCount');
+});
+
+it('silences background favorite sync failures',async()=>{
+  test.syncError=new Error('offline');
+  await mount();
+  expect(test.view.error).toBeNull();
+});
+
+it('puts only a compact countdown and remaining percentage in the model quota line',async()=>{
+  test.quotas={account:{remaining:40,resetsAt:273600,source:'claude',raw:{sevenDay:{utilization:60,resetsAt:273600}}}};
+  await mount();
+  const row=test.view.groups[0].rows[0];
+  expect(row.quotaLabel).toBe('4models.unified.timeUnit.day · 40%');
+  expect(row.effortLabel).toBe('models.options.effortLevels.medium');
+});
+
+it('keeps model selection and settings usable when an old host lacks favorites',async()=>{
+  test.favoritesReady=false;
+  test.syncError=new Error('CHANNEL_NOT_ALLOWED');
+  const {onSelect,onClose}=await mount();
+  expect(test.view.busy).toBe(false);
+  expect(test.view.filters.some((f:any)=>f.id==='favorites')).toBe(false);
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.favoritesDisabled).toBe(true);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.save).not.toHaveBeenCalled();
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({effort:'high'}));
+  await act(async()=>test.view.onSelect(test.view.options.row));
+  expect(onClose).toHaveBeenCalled();
+  expect(test.view.error).toBeNull();
+});
+
+it('preserves search and source filtering when returning from model details', async () => {
+  await mount();
+  await act(async () => test.view.onFilter('account'));
+  await act(async () => test.view.onQuery('Model'));
+  const groups = test.view.groups;
+  await act(async () => test.view.onOptions(groups[0].rows[0]));
+  await act(async () => test.view.onBack());
+  expect(test.view.options).toBeUndefined();
+  expect(test.view.query).toBe('Model');
+  expect(test.view.filter).toBe('account');
+  expect(test.view.groups).toEqual(groups);
+});
+
+it('adds and removes a favorite in place only after saving, without changing the current configuration', async () => {
+  let finishSave!: () => void;
+  test.save.mockImplementation(value => new Promise<void>(resolve => {
+    finishSave = () => {
+      // The host, rather than the phone, assigns the persisted favorite UID.
+      test.prefs = { ...value, favorites: value.favorites.map((item: any) => ({ ...item, uid: 'remote-saved' })) };
+      resolve();
+    };
+  }));
+  const { onSelect, onClose } = await mount(undefined, {selectedEffort:'high', selectedFastMode:true});
+  await act(async () => test.view.onOptions(test.view.groups[0].rows[0]));
+  const source = test.view.options.row;
+  await act(async () => test.view.options.onFavorite());
+  expect(test.view.busy).toBe(true);
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async () => test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalledTimes(1);
+  expect(test.save).toHaveBeenCalledWith(expect.objectContaining({
+    favorites: [expect.objectContaining({ ...source.config, modelId: source.entry.modelId })],
+  }));
+  await act(async () => finishSave());
+  expect(test.view.busy).toBe(false);
+  expect(test.view.options.isFavorite).toBe(true);
+  expect(test.view.options.row).toEqual(source);
+  expect(test.view.groups[0].rows[0].favorite.uid).toBe('remote-saved');
+  await act(async () => test.view.options.onFavorite());
+  expect(test.view.busy).toBe(true);
+  expect(test.view.options.isFavorite).toBe(true);
+  expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({ favorites: [] }));
+  await act(async () => finishSave());
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.view.options.row).toEqual(source);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('preserves favorite state after a failed toggle and allows retry (saved=%s)', async saved => {
+  if (saved) test.prefs.favorites = [{ uid: 'existing', providerId: 'account', modelId: 'model', agent: 'codex', effort: 'medium', fast: false }];
+  test.save.mockRejectedValueOnce(new Error('offline'));
+  await mount();
+  await act(async () => test.view.onOptions(test.view.groups.find((g:any) => g.key === 'recommended').rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.view.error).toBe('models.unified.saveFailed');
+  expect(test.view.busy).toBe(false);
+  expect(test.view.options.isFavorite).toBe(saved);
+  await act(async () => test.view.options.onFavorite());
+  expect(test.view.error).toBeNull();
+  expect(test.view.options.isFavorite).toBe(!saved);
+});
+
+it.each(['model', 'codex/model'])('recognizes an existing favorite with ID %s and removes only the matching configuration', async modelId => {
+  const matching = { uid: 'existing', providerId: 'account', modelId, agent: 'codex', effort: 'medium', fast: false };
+  const others = [
+    { ...matching, uid: 'other-effort', effort: 'high' },
+    { ...matching, uid: 'other-fast', fast: true },
+    { ...matching, uid: 'other-provider', providerId: 'other' },
+    { ...matching, uid: 'other-model', modelId: 'other' },
+    { ...matching, uid: 'other-agent', agent: 'claude-code' },
+    { ...matching, uid: 'unsupported-effort', effort: 'max' },
+  ];
+  test.prefs.favorites = [...others, matching];
+  await mount();
+  await act(async () => test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async () => test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual(others);
+  expect(test.view.options.isFavorite).toBe(false);
+});
+
+it('updates favorite state after changing the displayed effort or Fast without editing existing copies', async () => {
+  const saved = { uid: 'existing', providerId: 'account', modelId: 'model', agent: 'codex', effort: 'high', fast: true };
+  test.prefs.favorites = [saved];
+  await mount();
+  await act(async () => test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.isFavorite).toBe(false);
+  await mount(undefined, { selectedEffort: 'high', selectedFastMode: true });
+  expect(test.view.options.isFavorite).toBe(true);
+  await mount(undefined, { selectedEffort: 'high', selectedFastMode: false });
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async () => test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([saved, expect.objectContaining({ effort: 'high', fast: false })]);
+  expect(test.view.options.isFavorite).toBe(true);
+});
+
+it('reflects persisted favorite state after reopening the source details', async () => {
+  await mount();
+  const source = test.view.groups[0].rows[0];
+  await act(async () => test.view.onOptions(source));
+  await act(async () => test.view.options.onFavorite());
+  await act(async () => test.view.onBack());
+  await act(async () => test.view.onOptions(source));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async () => test.view.options.onFavorite());
+  await act(async () => test.view.onBack());
+  await act(async () => test.view.onOptions(source));
+  expect(test.view.options.isFavorite).toBe(false);
+});
+
+it('removes a favorite copy without applying a fallback and keeps its details open', async () => {
+  const saved = { uid: 'existing', providerId: 'account', modelId: 'model', agent: 'codex', effort: 'high', fast: true };
+  test.prefs.favorites = [saved];
+  const {onSelect} = await mount(vi.fn(async () => false), {selectedEffort:'high', selectedFastMode:true});
+  await act(async () => test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(test.save).toHaveBeenCalledWith(expect.objectContaining({favorites:[]}));
+  expect(test.view.options.row.config).toMatchObject({effort:'high',fast:true});
+  expect(test.view.options.isFavorite).toBe(false);
+});
+
+// X report (2026-11-09), unit: the real sheet must remove the opened copy,
+// including seeded defaults / capability fallbacks. Existing cases only stored
+// fully supported configurations, so display normalization never changed identity.
+it.each([false, true])('removes a seeded favorite by identity after resolving its default effort (remote=%s)', async remote => {
+  const saved = {uid:'seed',providerId:remote ? studioSource : 'account',modelId:'model',agent:'codex',effort:'',fast:false};
+  test.prefs.favorites=[saved];
+  const {onSelect}=remote ? await mountRemote(null) : await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.row.config.effort).toBe('medium');
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([]);
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.view.groups.some((group:any)=>group.key==='favorites')).toBe(false);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('removes the opened stale copy rather than another favorite matching its fallback', async () => {
+  const other = {uid:'other',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false};
+  const saved = {...other,uid:'stale',effort:'retired'};
+  test.prefs.favorites=[other,saved];
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[1]));
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([other]);
+});
+
+// Follow-up to #9591, unit: the model row must recognize a seeded favorite
+// (stored effort null/empty, shown as the catalog default) and unfavorite it.
+// A non-default tier or a retired effort must not match that default. Adjusting
+// the opened copy must say the original is kept, including on another computer.
+const modelRow = (remote: boolean) => test.view.groups.flatMap((group: any) => group.rows)
+  .find((row: any) => !row.favorite && !!row.remoteDevice === remote);
+it.each([
+  [false, ''],
+  [false, null],
+  [true, ''],
+] as const)('unfavorites a seeded default from the model row instead of saving a duplicate (remote=%s, effort=%s)', async (remote, effort) => {
+  const saved = {uid:'seed',providerId:remote ? studioSource : 'account',modelId:'model',agent:'codex',effort,fast:false};
+  test.prefs.favorites=[saved];
+  await (remote ? mountRemote(null) : mount());
+  await act(async()=>test.view.onOptions(modelRow(remote)));
+  expect(test.view.options.row.favorite).toBeUndefined();
+  expect(test.view.options.row.config.effort).toBe('medium');
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([]);
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.view.groups.some((group:any)=>group.key==='favorites')).toBe(false);
+});
+it.each([
+  {effort:'',selected:'high'},
+  {effort:'retired',selected:'medium'},
+])('keeps the star hollow when stored effort $effort is not the displayed $selected row', async ({effort,selected}) => {
+  const saved = {uid:'seed',providerId:'account',modelId:'model',agent:'codex',effort,fast:false};
+  test.prefs.favorites=[saved];
+  await mount(undefined,{selectedEffort:selected});
+  await act(async()=>test.view.onOptions(modelRow(false)));
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.prefs.favorites).toHaveLength(2);
+  expect(test.prefs.favorites[0]).toEqual(saved);
+});
+it.each([false, true])('says the original favorite is kept when a seeded favorite changes parameters (remote=%s)', async remote => {
+  const saved = {uid:'seed',providerId:remote ? studioSource : 'account',modelId:'model',agent:'codex',effort:'',fast:false};
+  test.prefs.favorites=[saved];
+  const {onSelect}=remote ? await mountRemote(null) : await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  expect(test.view.options.notice).toBe('models.unified.originalFavoriteKept');
+  expect(test.prefs.favorites).toEqual([saved]);
+  expect(test.view.options.isFavorite).toBe(false);
+  if (remote) expect(onSelect).not.toHaveBeenCalled();
+});
+it('rejects saving a seeded favorite onto another copy of the same default', async () => {
+  const seed = {uid:'seed',providerId:'account',modelId:'model',agent:'codex',effort:'',fast:false};
+  const explicit = {...seed,uid:'explicit',effort:'medium'};
+  test.prefs.favorites=[seed,explicit];
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.view.error).toBe('models.unified.favoriteExists');
+  expect(test.save).not.toHaveBeenCalled();
+  expect(test.prefs.favorites).toEqual([seed,explicit]);
+});
+
+it('adjusts model preferences from favorite details without overwriting the original copy', async () => {
+  const saved = {uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'high',fast:true};
+  test.prefs.favorites=[saved];
+  const {onSelect}=await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,fast:false}));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({effort:'high',fast:false}));
+  expect(test.prefs.favorites).toEqual([saved]);
+  expect(test.view.options.row.config).toMatchObject({effort:'high',fast:false});
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.view.options.notice).toBe('models.unified.originalFavoriteKept');
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([saved,expect.objectContaining({effort:'high',fast:false})]);
+});
+
+it('cancels explicit editing without saving or changing the active configuration', async () => {
+  const saved={uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false};
+  test.prefs.favorites=[saved];
+  const {onSelect}=await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  expect(test.view.options.editingFavorite).toBe(true);
+  await act(async()=>test.view.onBack());
+  expect(test.view.options.editingFavorite).toBe(false);
+  expect(test.view.options.row.config.effort).toBe('medium');
+  expect(test.prefs.favorites).toEqual([saved]);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(test.save).not.toHaveBeenCalled();
+});
+
+it('keeps explicit edits after failed saving and updates only the favorite when retried', async () => {
+  const saved={uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false};
+  test.prefs.favorites=[saved];
+  const {onSelect}=await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  test.save.mockRejectedValueOnce(new Error('offline'));
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.view.error).toBe('models.unified.saveFailed');
+  expect(test.view.options.editingFavorite).toBe(true);
+  expect(test.view.options.row.config.effort).toBe('high');
+  expect(test.prefs.favorites).toEqual([saved]);
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.view.options.editingFavorite).toBe(false);
+  expect(test.prefs.favorites).toEqual([{...saved,effort:'high'}]);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it.each(['changed','removed'])('rejects a stale edit when the original was %s remotely',async mode=>{
+  const saved={uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false};
+  test.prefs.favorites=[saved];
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  test.prefs={...test.prefs,favorites:mode==='changed'?[{...saved,fast:true}]:[]};
+  await mount();
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.save).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.favoriteChanged');
+  expect(test.view.options.editingFavorite).toBe(true);
+});
+
+it('rejects duplicate configurations during explicit favorite editing',async()=>{
+  const saved={uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false};
+  test.prefs.favorites=[saved,{...saved,uid:'other',modelId:'codex/model',effort:'high'}];
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.save).not.toHaveBeenCalled();
+  expect(test.view.error).toBe('models.unified.favoriteExists');
+});
+
+it('distinguishes recommended settings from explicit overrides with the same values',async()=>{
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.canReset).toBe(false);
+  test.prefs.engines[JSON.stringify(['account','model'])]='codex';
+  await mount();
+  expect(test.view.options.canReset).toBe(true);
+  await act(async()=>test.view.options.onReset());
+  expect(test.view.options.canReset).toBe(false);
+  expect(test.prefs.engines).toEqual({});
+});
+
+it('resets engine, effort and Fast overrides for this model while preserving favorites and other models',async()=>{
+  const effort=new Map([['codex:codex/model','high'],['claude-code:model','high'],['codex:other','high']]);
+  const fast=new Map([['codex:codex/model',true],['claude-code:model',false],['codex:other',true]]);
+  const memory={
+    getEffort:(a:string,_p:string,m:string)=>effort.get(`${a}:${m}`),
+    getFast:(a:string,_p:string,m:string)=>fast.get(`${a}:${m}`),
+    setEffort:vi.fn(),setFast:vi.fn(),
+    clearEffort:vi.fn((a:string,_p:string,m:string)=>{effort.delete(`${a}:${m}`);}),
+    clearFast:vi.fn((a:string,_p:string,m:string)=>{fast.delete(`${a}:${m}`);}),
+  };
+  const saved={uid:'original',providerId:'account',modelId:'model',agent:'codex',effort:'high',fast:true};
+  test.prefs={favorites:[saved],engines:{[JSON.stringify(['account','model'])]:'claude-code',[JSON.stringify(['account','other'])]:'codex'}};
+  const {onSelect}=await mount(undefined,{activeModelId:'other',modelMemory:memory});
+  const source=test.view.groups.flatMap((g:any)=>g.rows).find((r:any)=>!r.favorite);
+  await act(async()=>test.view.onOptions(source));
+  expect(test.view.options.canReset).toBe(true);
+  await act(async()=>test.view.options.onReset());
+  expect(test.view.options.canReset).toBe(false);
+  expect(test.view.options.row.config).toMatchObject({agent:'codex',effort:'medium',fast:false});
+  expect([...effort.entries()]).toEqual([['codex:other','high']]);
+  expect([...fast.entries()]).toEqual([['codex:other',true]]);
+  expect(test.prefs.engines).toEqual({[JSON.stringify(['account','other'])]:'codex'});
+  expect(test.prefs.favorites).toEqual([saved]);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+it('does not clear model memory when restoring the active configuration is cancelled',async()=>{
+  const memory={getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
+  await mount(vi.fn(async()=>false),{selectedEffort:'high',selectedFastMode:true,modelMemory:memory});
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onReset());
+  expect(test.view.options.canReset).toBe(true);
+  expect(test.view.options.row.config).toMatchObject({effort:'high',fast:true});
+  expect(memory.clearEffort).not.toHaveBeenCalled();
+  expect(memory.clearFast).not.toHaveBeenCalled();
+  expect(test.save).not.toHaveBeenCalled();
+});
+
+it('restores session mirrors through the existing value-only remote accessors',async()=>{
+  const {makeSessionMirrorAccessors,clearSessionMirror}=await vi.importActual<typeof import('@/session/sessionModelMirror')>('@/session/sessionModelMirror');
+  const onWrite=vi.fn();
+  const memory=makeSessionMirrorAccessors('restore-test',onWrite);
+  try {
+    memory.setEffort('codex','account','codex/model','high');
+    memory.setFast('codex','account','codex/model',true);
+    onWrite.mockClear();
+    await mount(undefined,{activeModelId:'other',modelMemory:memory});
+    await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+    expect(test.view.options.canReset).toBe(true);
+    await act(async()=>test.view.options.onReset());
+    expect(memory.getEffort('codex','account','codex/model')).toBe('medium');
+    expect(memory.getFast('codex','account','codex/model')).toBe(false);
+    expect(onWrite).toHaveBeenCalledWith('codex','account','codex/model',{effort:'medium'});
+    expect(onWrite).toHaveBeenCalledWith('codex','account','codex/model',{fast:false});
+    expect(test.view.options.canReset).toBe(false);
+  } finally { clearSessionMirror('restore-test'); }
+});
+
+it('rolls back the active configuration if saving a recommendation reset fails',async()=>{
+  const memory={getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
+  const {onSelect}=await mount(undefined,{selectedEffort:'high',selectedFastMode:true,modelMemory:memory});
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  test.save.mockRejectedValueOnce(new Error('disk unavailable'));
+  await act(async()=>test.view.options.onReset());
+  expect(onSelect).toHaveBeenNthCalledWith(1,expect.objectContaining({effort:'medium',fast:false}));
+  expect(onSelect).toHaveBeenNthCalledWith(2,expect.objectContaining({effort:'high',fast:true}));
+  expect(memory.clearEffort).not.toHaveBeenCalled();
+  expect(memory.clearFast).not.toHaveBeenCalled();
+  expect(test.view.options.notice).toBeNull();
+  expect(test.view.error).toBe('models.unified.saveFailed');
+});
+
+it('restores the session-pinned baseline without leaving a reset button', async () => {
+  test.entries[0].nativeAgent = null;
+  test.entries[0].recommended = 'claude-code';
+  const memory = {getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()};
+  await mount(undefined, {activeModelId:'other',modelMemory:memory});
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.canReset).toBe(false);
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,agent:'claude-code',modelId:'model',effort:'high'}));
+  expect(test.view.options.canReset).toBe(true);
+  await act(async()=>test.view.options.onReset());
+  expect(test.view.options.row.config).toMatchObject({agent:'codex',effort:'medium',fast:false});
+  expect(test.view.options.canReset).toBe(false);
+  expect(test.prefs.engines).toEqual({});
+});
+
+it.each(['edit','parameters','favorite','failure'])('ignores late %s UI completion after close and reopen', async (operation) => {
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'model',agent:'codex',effort:'medium',fast:false}];
+  await mount();
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  if (operation === 'edit' || operation === 'failure') {
+    await act(async()=>test.view.options.onEditFavorite());
+    await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  }
+  let finish!:()=>void;
+  const pending=new Promise<void>(resolve=>{finish=resolve;});
+  test.save.mockImplementationOnce(async value=>{await pending;if(operation==='failure') throw new Error('offline');test.prefs=value;});
+  await act(async()=>{
+    if(operation==='parameters') test.view.options.onChange({...test.view.options.row.config,effort:'high'});
+    else if(operation==='favorite') test.view.options.onFavorite();
+    else test.view.options.onSaveEdit();
+  });
+  expect(test.view.busy).toBe(true);
+  await mount(undefined,{visible:false});
+  await mount(undefined,{visible:true});
+  expect(test.view.options).toBeUndefined();
+  expect(test.view.busy).toBe(true);
+  await act(async()=>{finish();await pending;});
+  expect(test.view.options).toBeUndefined();
+  expect(test.view.error).toBeNull();
+  expect(test.view.busy).toBe(false);
+  if(operation==='edit') expect(test.prefs.favorites[0].effort).toBe('high');
+});
+
+it.each(['success', 'cancel', 'save-failure'])('applies ordinary edits of the running favorite while another model is pending: %s', async outcome => {
+  const saved = {uid:'running',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true};
+  test.prefs.favorites = [saved];
+  const onSelect = vi.fn(async () => outcome !== 'cancel');
+  const memory = {getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()};
+  await mount(onSelect, {
+    agentKind:'claude-code',activeModelId:'pending-model',modelMemory:memory,
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      currentSelection:{agentKind:'codex',activeModelId:'codex/model',selectedProviderId:'account',selectedEffort:'high',selectedFastMode:true}},
+  });
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.row.selected).toBe(false);
+  if(outcome === 'save-failure') test.save.mockRejectedValueOnce(new Error('offline'));
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'medium'}));
+  expect(onSelect).toHaveBeenNthCalledWith(1,{providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:true});
+  expect(test.prefs.favorites).toEqual([saved]);
+  if(outcome === 'cancel') {
+    expect(test.save).not.toHaveBeenCalled();
+    expect(memory.setEffort).not.toHaveBeenCalled();
+  } else if(outcome === 'save-failure') {
+    expect(onSelect).toHaveBeenNthCalledWith(2,{providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true});
+    expect(memory.setEffort).not.toHaveBeenCalled();
+    expect(test.view.error).toBe('models.unified.saveFailed');
+  } else {
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(memory.setEffort).toHaveBeenCalledWith('codex','account','codex/model','medium');
+  }
+});
+
+it.each(['closed', 'reopened', 'rebound'])('does not roll back a newer selection after the original panel is %s', async lifecycle => {
+  let rejectSave!: (error: Error) => void;
+  const pending = new Promise<void>((_resolve,reject)=>{rejectSave=reject;});
+  test.save.mockImplementationOnce(()=>pending);
+  const onSelect = vi.fn(async()=>true);
+  await mount(onSelect);
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(test.save).toHaveBeenCalledOnce();
+  if(lifecycle === 'rebound') {
+    await mount(onSelect,{activeModelId:'new-model',unified:{scope:'other-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect}});
+  } else {
+    await mount(onSelect,{visible:false,activeModelId:'new-model'});
+    if(lifecycle === 'reopened') await mount(onSelect,{activeModelId:'new-model'});
+  }
+  await act(async()=>{rejectSave(new Error('stale favorite binding'));});
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(test.view.error).toBeNull();
+  expect(test.view.busy).toBe(false);
+});
+
+it('does not start preference writes after selection completes for a closed panel', async()=>{
+  let finish!: (applied: boolean)=>void;
+  const onSelect = vi.fn(()=>new Promise<boolean>(resolve=>{finish=resolve;}));
+  const memory = {getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()};
+  await mount(onSelect,{modelMemory:memory});
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  await mount(onSelect,{visible:false,modelMemory:memory});
+  await mount(onSelect,{modelMemory:memory});
+  await act(async()=>{finish(true);});
+  expect(test.save).not.toHaveBeenCalled();
+  expect(memory.setEffort).not.toHaveBeenCalled();
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(test.view.options).toBeUndefined();
+  expect(test.view.error).toBeNull();
+});
+
+it('explains a closed current model without changing it and still allows choosing a replacement', async () => {
+  const { onSelect } = await mount(undefined, {
+    providersReady: true,
+    modelVisibilityOverrides: { 'codex:account:codex/model': false },
+  });
+  expect(test.view.error).toBe('session.common.modelHiddenReselect');
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(test.view.busy).toBe(false);
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledOnce();
+});
+
+// 远程 Agent:其他电脑上开放了远程调用的供应商接在被控电脑自己的之后,每个供应商一段、标题带电脑名。
+const studioCatalog = {
+  deviceId:'device-studio-mac', name:'Studio Mac', status:'ready',
+  // A different verified login from the host's: listed on its own (the shared rule folds equal sources).
+  providers:[{id:'account',name:'Studio Provider',models:{},connected:true,logoKind:'anthropic',subscriptionAccountKeys:['studio-login']}],
+};
+const remoteId = 'remote:["device-studio-mac","account"]';
+async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>true),catalog:any=studioCatalog,visible=true) {
+  const onClose=vi.fn();
+  const modelMemory={getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
+  await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
+    visible,onClose,providers:[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
+    activeModelId:'codex/model',selectedProviderId:'account',selectedEffort:'medium',selectedFastMode:false,
+    existingSessionRoute:true,modelMemory,
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      remote:{catalogs:[catalog],selectedDeviceId}},
+  } as any)));
+  if (visible && selectedDeviceId === null && test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
+  return {onSelect,onClose,modelMemory};
+}
+it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
+  await mountRemote(null);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['recommended',remoteId]);
+  expect(test.view.groups[1].title).toBe('models.unified.remoteProvider');
+  const remoteRow = test.view.groups[1].rows[0];
+  expect(remoteRow.remoteDevice).toEqual({deviceId:'device-studio-mac',name:'Studio Mac'});
+  expect(remoteRow.providerMark).toMatchObject({name:'Studio Provider',logoKind:'anthropic'});
+  // 选中态只在 Agent 所在的那份目录里。
+  expect(remoteRow.selected).toBe(false);
+  expect(test.view.groups[0].rows[0].selected).toBe(true);
+  expect(test.view.filters.at(-1)).toMatchObject({
+    id:remoteId,
+    remote:{deviceId:'device-studio-mac',deviceName:'Studio Mac',providerLabel:'Studio Provider'},
+  });
+  // 只看被控电脑的某个供应商 / 收藏时,不夹带其他电脑。
+  await act(async()=>test.view.onFilter('account'));
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['account']);
+  await act(async()=>test.view.onFilter(remoteId));
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual([remoteId]);
+});
+it('passes the computer of the picked row with the selection',async()=>{
+  const {onSelect}=await mountRemote(null);
+  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({providerId:'account',agent:'codex'}),{deviceId:'device-studio-mac'});
+});
+// Unit, 2026-11-18 decision. An unavailable home provider with an equal remote
+// copy must present the reason and keep the task home until the copy is picked.
+// Existing remote rows use different logins and never exercise this fold.
+it('labels an available copy without automatically selecting it', async () => {
+  const onSelect = vi.fn(async () => true);
+  await mount(onSelect, {
+    providers: [{ ...studioCatalog.providers[0], name: 'Home Provider', connected: false }],
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({ hasFastMode: true }), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: null, hostDeviceName: 'Home Mac' },
+    },
+  });
+  const remoteRow = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  const reason = 'Home Provider on Home Mac is unavailable';
+  expect(test.view.filters.find((filter: any) => filter.id === remoteId)?.sourceUnavailableReason).toBe(reason);
+  expect(remoteRow).toMatchObject({ selected: false, sourceUnavailableReason: reason });
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => test.view.onSelect(remoteRow));
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'account' }), { deviceId: studioCatalog.deviceId });
+});
+it.each([false, true])('uses the running provider to explain a third computer’s row (connected: %s)', async connected => {
+  const otherDeviceId = 'office';
+  const other = { ...studioCatalog, deviceId: otherDeviceId, name: 'Office PC' };
+  const running = {
+    ...studioCatalog,
+    providers: [{ ...studioCatalog.providers[0], connected,
+      subscriptionAccountKeys: connected ? ['different-login'] : ['studio-login'] }],
+  };
+  await mount(undefined, {
+    providers: connected ? [{ ...studioCatalog.providers[0], name: 'Home Provider', connected: false }] : [],
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      remote: {
+        catalogs: [running, other], selectedDeviceId: studioCatalog.deviceId, hostDeviceName: 'Home Mac',
+        providerGroup: { bound: null, running: { deviceId: studioCatalog.deviceId, providerId: 'account' } },
+      },
+    },
+  });
+  await act(async () => test.view.onFilter('all'));
+  const remoteRow = test.view.groups.flatMap((group: any) => group.rows)
+    .find((row: any) => row.remoteDevice?.deviceId === otherDeviceId);
+  expect(remoteRow).toBeDefined();
+  expect(remoteRow?.sourceUnavailableReason).toBe(connected ? undefined : 'Studio Provider on Studio Mac is unavailable');
+});
+it('keeps the unavailable-source reason on a pending selection before the move applies', async () => {
+  await mount(undefined, {
+    providers: [{ ...studioCatalog.providers[0], name: 'Home Provider', connected: false }],
+    unified: {
+      scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      remote: {
+        catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceName: 'Home Mac',
+        providerGroup: { bound: null, running: { deviceId: null, providerId: 'account' } },
+      },
+    },
+  });
+  const remoteRow = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(remoteRow).toMatchObject({ selected: true, sourceUnavailableReason: 'Home Provider on Home Mac is unavailable' });
+});
+it('opens on the Agent\'s computer and marks the current model there',async()=>{
+  await mountRemote('device-studio-mac');
+  expect(test.view.filter).toBe(remoteId);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual([remoteId]);
+  expect(test.view.groups[0].rows[0].selected).toBe(true);
+  await act(async()=>test.view.onFilter('all'));
+  expect(test.view.groups.find((g:any)=>g.key==='recommended')?.rows.some((row:any)=>row.selected)??false).toBe(false);
+});
+it('keeps settings of another computer\'s rows out of this phone\'s preferences',async()=>{
+  const {onSelect}=await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  // 收藏照样可用(存到被控电脑,位置编进来源)。档位不写被控电脑的引擎偏好,也不写本机模型记忆。
+  expect(test.view.options.favoritesDisabled).toBe(false);
+  expect(test.view.options.canReset).toBe(false);
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  expect(test.save).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+  // 调好的档位跟着这一行,选中时一并带上。
+  expect(test.view.options.row.config.effort).toBe('high');
+  expect(test.view.options.canReset).toBe(true);
+  await act(async()=>test.view.onBack());
+  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({effort:'high'}),{deviceId:'device-studio-mac'});
+});
+
+// 远程档位以前只活在本次打开的 remoteConfigs 里,关掉选择器或重启就回到推荐档。
+// 生产入口是 UnifiedModelPickerSheet:调另一台电脑上的模型,关掉再打开、以及清掉内存缓存后从
+// AsyncStorage 灌回,行上仍然是 high / Fast;另一台电脑和本机 modelMemory 不受影响;恢复推荐会删掉。
+it('remembers effort and Fast for another computer\'s model across reopen and restart', async () => {
+  const first = await mountRemote(null);
+  const remoteRow = () => test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  await act(async () => test.view.onOptions(remoteRow()));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config, effort: 'high', fast: true }));
+  expect(test.save).not.toHaveBeenCalled();
+  expect(first.modelMemory.setEffort).not.toHaveBeenCalled();
+  expect(first.modelMemory.setFast).not.toHaveBeenCalled();
+  expect(remoteRow().config).toMatchObject({ effort: 'high', fast: true });
+
+  await mountRemote(null, first.onSelect, studioCatalog, false);
+  await mountRemote(null, first.onSelect, studioCatalog, true);
+  expect(remoteRow().config).toMatchObject({ effort: 'high', fast: true });
+
+  await mountRemote(null, first.onSelect, studioCatalog, false);
+  await act(async () => {
+    await flushRemoteAgentModelMemory();
+    resetRemoteAgentModelMemory();
+    await hydrateRemoteAgentModelMemory();
+  });
+  await mountRemote(null, first.onSelect, studioCatalog, true);
+  expect(remoteRow().config).toMatchObject({ effort: 'high', fast: true });
+  expect(remoteAgentModelMemoryFor('device-other').getEffort('codex', 'account', 'codex/model')).toBeUndefined();
+
+  await mountRemote(null, first.onSelect, { ...studioCatalog, deviceId: 'device-other', name: 'Other' }, true);
+  const otherRow = test.view.groups.flatMap((group: any) => group.rows).find((row: any) => row.remoteDevice);
+  expect(otherRow.config).toMatchObject({ effort: 'medium', fast: false });
+
+  await mountRemote(null, first.onSelect, studioCatalog, true);
+  await act(async () => test.view.onOptions(remoteRow()));
+  await act(async () => test.view.options.onReset());
+  expect(test.view.options.row.config).toMatchObject({ effort: 'medium', fast: false });
+  expect(test.view.options.canReset).toBe(false);
+  await mountRemote(null, first.onSelect, studioCatalog, false);
+  await mountRemote(null, first.onSelect, studioCatalog, true);
+  expect(remoteRow().config).toMatchObject({ effort: 'medium', fast: false });
+
+  const selected = await mountRemote('device-studio-mac', first.onSelect);
+  // 前面已经打开过,初始来源定位只发生一次;这里按选中的远程行找,不靠分组下标。
+  const selectedRemote = test.view.groups.flatMap((group: any) => group.rows).find((row: any) => row.selected && row.remoteDevice);
+  await act(async () => test.view.onOptions(selectedRemote));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config, effort: 'high', fast: true }));
+  expect(first.onSelect).toHaveBeenCalledWith(expect.objectContaining({ effort: 'high', fast: true }), { deviceId: 'device-studio-mac' });
+  expect(selected.modelMemory.setEffort).not.toHaveBeenCalled();
+  await mountRemote(null, first.onSelect, studioCatalog, false);
+  await mountRemote(null, first.onSelect, studioCatalog, true);
+  expect(remoteRow().selected).toBe(false);
+  expect(remoteRow().config).toMatchObject({ effort: 'high', fast: true });
+});
+
+// 收藏另一台电脑上的模型:收藏存在被控电脑,来源里编进电脑;和本机收藏排在一起,点开就在那台运行。
+const studioSource = 'agent-device-favorite:["device-studio-mac","account"]';
+it('favorites another computer\'s model with its location and lists it beside local favorites',async()=>{
+  const {onSelect,onClose}=await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalledWith(expect.objectContaining({favorites:[
+    {uid:expect.any(String),providerId:studioSource,modelId:'model',agent:'codex',effort:'medium',fast:false},
+  ]}));
+  expect(test.view.options.isFavorite).toBe(true);
+  expect(test.view.options.notice).toBe('models.unified.favoriteSaved');
+  await act(async()=>test.view.onBack());
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','recommended',remoteId]);
+  const favorite=test.view.groups[0].rows[0];
+  expect(favorite.remoteDevice).toEqual({deviceId:'device-studio-mac',name:'Studio Mac'});
+  expect(favorite.subtitle).toContain('Studio Mac');
+  expect(favorite.providerMark).toMatchObject({name:'Studio Provider'});
+  expect(favorite.selected).toBe(false);
+  // 选中时按那台电脑上的供应商 id 发出,并带上电脑。
+  await act(async()=>test.view.onSelect(favorite));
+  expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false},{deviceId:'device-studio-mac'});
+  expect(onClose).toHaveBeenCalledOnce();
+});
+it('keeps a local favorite and another computer\'s favorite of the same model apart',async()=>{
+  test.prefs.favorites=[{uid:'local',providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups.find((g:any)=>g.key===remoteId).rows[0]));
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async()=>test.view.onBack());
+  test.prefs.favorites=[{uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups.find((g:any)=>g.key==='recommended').rows[0]));
+  expect(test.view.options.isFavorite).toBe(false);
+});
+it('removes and edits another computer\'s favorite without losing its location',async()=>{
+  test.prefs.favorites=[{uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onEditFavorite());
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  await act(async()=>test.view.options.onSaveEdit());
+  expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({favorites:[
+    {uid:'remote',providerId:studioSource,modelId:'model',agent:'codex',effort:'high',fast:false},
+  ]}));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({favorites:[]}));
+});
+it('adjusts parameters from another computer\'s favorite details without changing the copy',async()=>{
+  test.prefs.favorites=[{uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  const {onSelect}=await mountRemote(null);
+  await act(async()=>test.view.onOptions(test.view.groups[0].rows[0]));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.options.onChange({...test.view.options.row.config,effort:'high'}));
+  // 详情跟着调整走,原收藏不变、星标回到空心,并提示原收藏保留。
+  expect(test.view.options.row.config.effort).toBe('high');
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.view.options.notice).toBe('models.unified.originalFavoriteKept');
+  expect(test.view.options.canReset).toBe(true);
+  expect(test.save).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async()=>test.view.options.onReset());
+  expect(test.view.options.row.config.effort).toBe('medium');
+  expect(test.view.options.isFavorite).toBe(true);
+});
+it('hides favorites of a computer that is only listed because the Agent was there and it went offline',async()=>{
+  test.prefs.favorites=[{uid:'remote',providerId:studioSource,modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mountRemote(null,undefined,{...studioCatalog,offline:true});
+  expect(test.view.groups.some((g:any)=>g.key==='favorites')).toBe(false);
+  expect(test.save).not.toHaveBeenCalled();
+});
+it('hides a favorite whose computer is not in the list without deleting it',async()=>{
+  test.prefs.favorites=[{uid:'away',providerId:'agent-device-favorite:["device-offline","account"]',modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mountRemote(null);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['recommended',remoteId]);
+  expect(test.save).not.toHaveBeenCalled();
+});
+// model-selector-unified §1.5：分享收藏与桌面同一键，写在被控电脑收藏里。
+// 旧电脑不带 favoriteSource 时星标保持不可用，不能拿别的成员身份代替。
+it('does not offer favorites for a shared provider whose host did not send an identity',async()=>{
+  const onSelect=vi.fn(async()=>true);
+  await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
+    visible:true,onClose:vi.fn(),providers:[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
+    activeModelId:'codex/model',selectedProviderId:'account',selectedEffort:'medium',selectedFastMode:false,
+    existingSessionRoute:true,modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()},
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      remote:{catalogs:[{...studioCatalog,deviceId:'share:abc',name:'Shared'}],selectedDeviceId:null}},
+  } as any)));
+  await act(async()=>test.view.onFilter('all'));
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.favoritesDisabled).toBe(true);
+});
+const shareFavoriteSource = {
+  shareId:'abc', memberId:'member-1', providerId:'account', owner:{ region:'global' as const },
+};
+const shareFavoriteKey = providerShareFavoriteSource(shareFavoriteSource);
+async function mountShare(favoriteSource: ProviderShareFavoriteSource | undefined = shareFavoriteSource, extra: Record<string, unknown> = {}) {
+  const onSelect=vi.fn(async()=>true);
+  await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
+    visible:true,onClose:vi.fn(),providers:[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
+    activeModelId:'codex/model',selectedProviderId:'account',selectedEffort:'medium',selectedFastMode:false,
+    existingSessionRoute:true,modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()},
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      remote:{catalogs:[{...studioCatalog,deviceId:'share:abc',name:'Shared',...(favoriteSource?{favoriteSource}:{}),...extra}],selectedDeviceId:null}},
+  } as any)));
+  if (test.view?.filter && test.view.filter !== 'all') {
+    await act(async()=>test.view.onFilter('all'));
+  }
+  return {onSelect};
+}
+it('favorites and removes a shared provider model with the desktop share and member key',async()=>{
+  const {onSelect}=await mountShare();
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.favoritesDisabled).toBe(false);
+  expect(test.view.options.isFavorite).toBe(false);
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({favorites:[
+    {uid:expect.any(String),providerId:shareFavoriteKey,modelId:'model',agent:'codex',effort:'medium',fast:false},
+  ]}));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async()=>test.view.onBack());
+  const favorite=test.view.groups.find((group:any)=>group.key==='favorites').rows[0];
+  expect(favorite.remoteDevice).toEqual({deviceId:'share:abc',name:'Shared'});
+  await act(async()=>test.view.onSelect(favorite));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({providerId:'account',modelId:'codex/model'}),{deviceId:'share:abc'});
+  await mountShare();
+  await act(async()=>test.view.onOptions(test.view.groups.find((group:any)=>group.key==='favorites').rows[0]));
+  await act(async()=>test.view.options.onFavorite());
+  expect(test.save).toHaveBeenLastCalledWith(expect.objectContaining({favorites:[]}));
+});
+it('does not treat another membership or an offline share as the saved favorite',async()=>{
+  test.prefs.favorites=[{uid:'share',providerId:shareFavoriteKey,modelId:'model',agent:'codex',effort:'medium',fast:false}];
+  await mountShare({...shareFavoriteSource, memberId:'someone-else'});
+  expect(test.view.groups.some((group:any)=>group.key==='favorites')).toBe(false);
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.save).not.toHaveBeenCalled();
+  await mountShare(shareFavoriteSource,{offline:true});
+  expect(test.view.groups.some((group:any)=>group.key==='favorites')).toBe(false);
+  expect(test.prefs.favorites).toHaveLength(1);
+});
+it('does not offer a star when the share key cannot round-trip on the favorites channel',async()=>{
+  const favoriteSource={
+    shareId:'s'.repeat(240), memberId:'m'.repeat(240), providerId:'account', owner:{region:'global' as const},
+  };
+  expect(providerShareFavoriteWireKey(favoriteSource)).toBeNull();
+  await mountShare(favoriteSource);
+  await act(async()=>test.view.onOptions(test.view.groups[1].rows[0]));
+  expect(test.view.options.favoritesDisabled).toBe(true);
+  expect(test.save).not.toHaveBeenCalled();
+});
+
+// 供应商组(provider-groups.md §10,与桌面同口径):Mac Mini 把 Anthropic 建成了组(Mac Mini 自己 + grok-bot-vm),
+// 任务被组分到 grok-bot-vm 上运行。手机同样把 grok-bot-vm 的 Anthropic 收进组那一项;归组的任务在组那一项里
+// 选模型 = 留在 grok-bot-vm 只换模型,不当成换电脑。
+const groupProvider = (id:string,name:string,extra:Record<string,unknown>={}) =>
+  ({id,name,models:{},connected:true,remoteInvocationEnabled:true,...extra});
+const groupSummary = (owner:string,members:{agentDeviceId:string,providerId:string}[]) => ({group:{strategy:'least',autoSwitch:true,members:[
+  {key:'local',kind:'local',agentDeviceId:null,providerId:owner,paused:false},
+  ...members.map(m=>({key:`device:${m.agentDeviceId}:${m.providerId}`,kind:'device',...m,paused:false})),
+]}});
+const miniCatalog = {deviceId:'mini',name:'Mac Mini',status:'ready',
+  providers:[groupProvider('anthropic','Anthropic',groupSummary('anthropic',[{agentDeviceId:'vm',providerId:'anthropic-9z'}]))]};
+const vmCatalog = {deviceId:'vm',name:'grok-bot-vm',status:'ready',
+  providers:[groupProvider('anthropic-9z','Anthropic'),groupProvider('fp','FP')]};
+const miniGroupId = 'remote:["mini","anthropic"]';
+const vmMemberId = 'remote:["vm","anthropic-9z"]';
+async function mountGroup(options:{bound?:{deviceId:string|null,providerId:string}|null,host?:any[],catalogs?:any[]},onSelect=vi.fn(async()=>true)) {
+  test.entriesFor = providers => providers.map((provider:any)=>({...test.entries[0],providerId:provider.id}));
+  test.activeSource = input => input.providers.some((provider:any)=>provider.id===input.selectedProviderId) ? input.selectedProviderId : null;
+  await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
+    visible:true,onClose:vi.fn(),providers:options.host??[{id:'account',name:'Provider',models:{},connected:true}],agentKind:'codex',capabilities:{hasFastMode:true},
+    activeModelId:'codex/model',selectedProviderId:'anthropic-9z',selectedEffort:'medium',selectedFastMode:false,
+    existingSessionRoute:true,modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn()},
+    unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
+      remote:{catalogs:options.catalogs??[miniCatalog,vmCatalog],selectedDeviceId:'vm',hostDeviceId:'host',
+        providerGroup:{bound:options.bound??null,running:{deviceId:'vm',providerId:'anthropic-9z'}}}},
+  } as any)));
+  return {onSelect};
+}
+it('folds a group member into the group entry and opens there without marking it as in use',async()=>{
+  const {onSelect}=await mountGroup({bound:null});
+  // 组里的那台不单独出现,那台组外的供应商照常列出;组那一项标题带台数。
+  expect(test.view.filters.map((f:any)=>f.id)).not.toContain(vmMemberId);
+  expect(test.view.filters.map((f:any)=>f.id)).toContain('remote:["vm","fp"]');
+  expect(test.view.filters.find((f:any)=>f.id===miniGroupId).remote.providerLabel).toBe('models.unified.providerGroup');
+  // 任务正跑在组员上:打开停在组那一项,但没归组,不显示为正在用。
+  expect(test.view.filter).toBe(miniGroupId);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual([miniGroupId]);
+  expect(test.view.groups[0].title).toBe('models.unified.remoteProviderGroup');
+  expect(test.view.groups[0].rows[0].selected).toBe(false);
+  // 选它照旧是把 Agent 挪到组所在电脑(由调用方确认换电脑)。
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({providerId:'anthropic'}),{deviceId:'mini'});
+});
+it('keeps a task that belongs to the group on the computer it runs on',async()=>{
+  const {onSelect}=await mountGroup({bound:{deviceId:'mini',providerId:'anthropic'}});
+  expect(test.view.filter).toBe(miniGroupId);
+  expect(test.view.groups[0].rows[0].selected).toBe(true);
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({providerId:'anthropic-9z',modelId:'codex/model'}),{deviceId:'vm'});
+});
+it('shows the group entry of the controlled computer itself and stays put inside it',async()=>{
+  const host=[groupProvider('account','Provider',groupSummary('account',[{agentDeviceId:'vm',providerId:'anthropic-9z'}]))];
+  const {onSelect}=await mountGroup({bound:{deviceId:null,providerId:'account'},host,catalogs:[vmCatalog]});
+  expect(test.view.filters.map((f:any)=>f.id)).not.toContain(vmMemberId);
+  expect(test.view.filter).toBe('account');
+  const group=test.view.groups.find((g:any)=>g.key==='account');
+  expect(group.title).toBe('models.unified.providerGroup');
+  expect(group.rows[0].selected).toBe(true);
+  await act(async()=>test.view.onSelect(group.rows[0]));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({providerId:'anthropic-9z'}),{deviceId:'vm'});
+});
+it('lists the member again when the group owner is not in the list',async()=>{
+  await mountGroup({bound:{deviceId:'mini',providerId:'anthropic'},catalogs:[vmCatalog]});
+  expect(test.view.filter).toBe(vmMemberId);
+  expect(test.view.groups[0].rows[0].selected).toBe(true);
+});
+
+it('selects remote Pi using its catalog when the controlled host has no Pi binary', async () => {
+  test.entries = [{ providerId: 'account', modelId: 'pi-model', displayName: 'Pi Model',
+    candidates: ['pi'], recommended: 'pi', nativeAgent: 'pi',
+    capabilities: { pi: { wireModelId: 'pi-model', efforts: ['high'], defaultEffort: 'high', supportsFastMode: true } } }];
+  const onSelect = vi.fn(async () => true);
+  await mount(onSelect, { agentKind: 'pi', capabilities: null, activeModelId: 'pi-model',
+    selectedFastMode: true, unified: { scope: 'no-local-pi', agents: ['pi'],
+      loadCapabilities: async () => { throw new Error('Pi not installed'); }, onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId } } });
+  await act(async () => test.view.onFilter('all'));
+  const local = test.view.groups.find((g:any) => g.key === 'recommended').rows[0];
+  expect(local.disabled).toBe(true);
+  const remote = test.view.groups.find((g:any) => g.key === remoteId).rows[0];
+  expect(remote.disabled).toBe(false);
+  expect(remote.config).toMatchObject({ agent: 'pi', fast: true });
+  await act(async () => test.view.onOptions(remote));
+  expect(test.view.options.fastCapable).toBe(true);
+  await act(async () => test.view.onSelect(remote));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ agent: 'pi', modelId: 'pi-model', fast: true }),
+    { deviceId: studioCatalog.deviceId });
+});
+
+// #8485 unit: Desktop and Mobile share the host's favorites. Gateway shortcuts
+// need exact stored identities, while selecting them still sends the wire ID.
+// Existing picker cases only covered non-gateway aliases and missed collisions.
+function gatewayEntries() {
+  return ['chatgpt/foo', 'foo'].map(id => ({ ...test.entries[0], modelId: id,
+    displayName: id, enginePreferenceId: JSON.stringify(['magpie-route', id]),
+    legacyEnginePreferenceId: undefined,
+    capabilities: { codex: { ...test.entries[0].capabilities.codex, wireModelId: id } },
+    candidates: ['codex'], recommended: 'codex', nativeAgent: 'codex' }));
+}
+it.each([false, true])('restores Desktop gateway favorites and selects the exact wire route (remote=%s)', async remote => {
+  test.entries = gatewayEntries();
+  const providerId = remote ? studioSource : 'account';
+  const modelId = test.entries[0].enginePreferenceId;
+  test.prefs.favorites = [{ uid: 'gateway', providerId, modelId, agent: 'codex', effort: 'medium', fast: false }];
+  const { onSelect } = remote ? await mountRemote(null) : await mount();
+  const favorite = test.view.groups.find((group:any) => group.key === 'favorites')?.rows[0];
+  expect(favorite?.entry.modelId).toBe('chatgpt/foo');
+  await act(async () => test.view.onSelect(favorite));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'chatgpt/foo' }),
+    { deviceId: remote ? studioCatalog.deviceId : null });
+});
+it.each([false, true])('keeps ambiguous legacy gateway favorites stored without restoring or starring a different route (remote=%s)', async remote => {
+  test.entries = gatewayEntries();
+  const original = { uid: 'legacy', providerId: remote ? studioSource : 'account', modelId: 'foo', agent: 'codex', effort: 'medium', fast: false };
+  test.prefs.favorites = [original];
+  if (remote) await mountRemote(null); else await mount();
+  expect(test.view.groups.some((group:any) => group.key === 'favorites')).toBe(false);
+  const bare = test.view.groups.flatMap((group:any) => group.rows).find((row:any) => row.entry.modelId === 'foo' && !!row.remoteDevice === remote);
+  await act(async () => test.view.onOptions(bare));
+  expect(test.view.options.isFavorite).toBe(false);
+  expect(test.prefs.favorites).toEqual([original]);
+});
+it('saves and edits a Mobile gateway shortcut without downgrading its exact stored identity', async () => {
+  test.entries = gatewayEntries();
+  await mount();
+  const bare = test.view.groups.flatMap((group:any) => group.rows).find((row:any) => row.entry.modelId === 'foo');
+  await act(async () => test.view.onOptions(bare));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.prefs.favorites[0].modelId).toBe('["magpie-route","foo"]');
+  const copy = JSON.parse(JSON.stringify(test.prefs.favorites[0]));
+  expect(resolveStoredModelEntry(test.entries, copy.providerId, copy.modelId)?.modelId).toBe('foo');
+  expect(test.view.options.isFavorite).toBe(true);
+  const favorite = test.view.groups.find((group:any) => group.key === 'favorites').rows[0];
+  await act(async () => test.view.onOptions(favorite));
+  await act(async () => test.view.options.onEditFavorite());
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config, effort: 'high' }));
+  await act(async () => test.view.options.onSaveEdit());
+  expect(test.prefs.favorites[0]).toMatchObject({ modelId: '["magpie-route","foo"]', effort: 'high' });
+});
+
+it('keeps a reset warning when another account makes the pool average unknown', async()=>{
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[
+    {accountIdentity:'unknown@example.test',source:'claude',raw:null},
+    {accountIdentity:'soon@example.test',source:'claude',raw:null,remaining:80,resetsAt:21600},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota.remaining).toBeUndefined();
+  expect(quota.summary).toBe('models.unified.quotaUpdating');
+  expect(quota.resetDescription).toBe('models.unified.quotaResetIn · session.menu.usage.remaining');
+  expect(quota.reset).toEqual({remaining:80,time:'6h',level:'crit'});
+  expect(quota.resetSoon).toBe(true);
+  expect(quota.label).toContain('soon@example.test');
+  expect(quota.label).toContain('models.unified.quotaResetSoon');
+  expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
+});
+
+// Unit: phone source rows share desktop's verified account identity, while saved routes survive.
+it('folds own duplicate subscriptions but keeps different workspaces and third-party shares', async () => {
+  const base = { id: 'account', name: 'Primary', connected: true, agents: ['codex'], models: { codex: [{ id: 'model', name: 'Model' }] }, subscriptionAccountKeys: ['verified-a'] };
+  const duplicate = { ...base, id: 'second', name: 'Duplicate' };
+  const other = { ...base, id: 'different', name: 'Other workspace', subscriptionAccountKeys: ['verified-b'] };
+  const entry = test.entries[0];
+  test.entriesFor = providers => providers.map(provider => ({ ...entry, providerId: provider.id }));
+  test.activeSource = input => input.selectedProviderId;
+  await mount(undefined, { providers: [base, duplicate, other], existingSessionRoute: false,
+    unified: { scope: 'user-device', agents: ['codex'], loadCapabilities: async () => ({ hasFastMode: true }), onSelect: vi.fn(),
+      remote: { hostDeviceId: 'host', selectedDeviceId: null, catalogs: [
+        { deviceId: 'peer', name: 'Other computer', status: 'ready', providers: [{ ...duplicate, remoteInvocationEnabled: true }] },
+        { deviceId: 'share:friend', name: 'Friend', status: 'ready', providers: [{ ...duplicate, remoteInvocationEnabled: true }] },
+      ] } } });
+  expect(test.view.filters.map((filter: any) => filter.id)).toContain('account');
+  expect(test.view.filters.map((filter: any) => filter.id)).toContain('different');
+  expect(test.view.filters.map((filter: any) => filter.id)).not.toContain('second');
+  expect(test.view.filters.some((filter: any) => filter.remote?.deviceId === 'peer')).toBe(false);
+  expect(test.view.filters.some((filter: any) => filter.remote?.deviceId === 'share:friend')).toBe(true);
+});
+
+// Gap found on Android Phone (2026-11-23): while the sharer's computer was offline — and for about a
+// minute after it came back, while its provider reconnected — the shared provider read as disconnected
+// with no models, so the share vanished from the phone's Source page and blinked back later. Same rule as
+// the Desktop picker: the listed share keeps its row, and the offline case explains itself.
+it('keeps a listed share in the Source page while it has no models, and explains when the sharer is offline', async () => {
+  const shareFilter = 'remote:["share:friend","xd"]';
+  const catalog = (offline: boolean) => ({
+    deviceId: 'share:friend', name: offline ? 'Friend · Offline' : 'Friend', status: 'ready',
+    shareSource: { providerId: 'xd', providerLabel: 'Cindy AI', offline },
+    providers: [{ id: 'xd', name: 'Cindy AI', models: {}, connected: false, remoteInvocationEnabled: true }],
+  });
+  test.entriesFor = providers => providers.some((provider: any) => provider.id === 'xd') ? [] : test.entries;
+
+  await mountRemote(null, vi.fn(async () => true), catalog(true));
+  expect(test.view.filters.find((filter: any) => filter.id === shareFilter)?.remote)
+    .toMatchObject({ deviceId: 'share:friend', deviceName: 'Friend · Offline' });
+  await act(async () => test.view.onFilter(shareFilter));
+  expect(test.view.groups).toHaveLength(0);
+  expect(test.view.emptyHint).toBe('providerShare.picker.offlineNote');
+
+  await mountRemote(null, vi.fn(async () => true), catalog(false));
+  expect(test.view.filters.some((filter: any) => filter.id === shareFilter)).toBe(true);
+  await act(async () => test.view.onFilter(shareFilter));
+  expect(test.view.emptyHint).toBe('models.picker.noResults');
+});
+
+// 生产入口与可观察结果：UnifiedModelPickerSheet + pluginEngines + mobileModelPreferences；
+// 手机端插件引擎行支持打开配置页收藏、取消收藏与编辑档位，收藏以 wire 兼容的 agent:'claude-code'(cc) 持久化，
+// 在「全部」与「收藏」筛选下均可见且点击直接带档位应用并关闭选择器，隐藏引擎的收藏照常解析。
+// 规则依据：protocol-compatibility/plugin-harnesses.md「插件引擎模型收藏」。
+// 覆盖缺口：此前手机端插件引擎没有配置页与收藏能力。最小失败输入与 tier：unit(jsdom)，点收藏未写入或切到收藏筛选消失。
+it('favorites, edits, selects, and removes plugin engine models in UnifiedModelPickerSheet', async () => {
+  const selectPlugin = vi.fn(async () => true);
+  const pluginEngine = {
+    key: 'dsh-plugin:dsh',
+    providerId: 'acp-plugin:dsh-plugin:dsh',
+    name: 'DeepSeek Harness',
+    availability: { state: 'available' as const },
+    models: [
+      { id: 'pro', displayName: 'Pro', efforts: ['low', 'high', 'max'] as ('low' | 'high' | 'max')[], defaultEffort: 'high' as const },
+    ],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  const { onClose } = await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: { engines: [pluginEngine], active: null, onSelect: selectPlugin },
+    },
+  });
+
+  // Open options for plugin engine row, adjust effort to 'max', and favorite it.
+  const pluginRow = test.view.pluginEngines.groups[0].rows[0];
+  await act(async () => test.view.pluginEngines.onOptions(pluginRow));
+  expect(test.view.pluginEngineOptions.isFavorite).toBe(false);
+  await act(async () => test.view.pluginEngineOptions.onChangeEffort('max'));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  expect(test.prefs.favorites).toEqual([
+    expect.objectContaining({
+      providerId: pluginEngine.providerId,
+      modelId: 'pro',
+      agent: 'claude-code',
+      effort: 'max',
+      fast: false,
+    }),
+  ]);
+  expect(test.view.pluginEngineOptions.isFavorite).toBe(true);
+
+  // Back to list and switch to the 'favorites' sub-tab under All: plugin engine favorite appears and is selectable.
+  await act(async () => test.view.onBack());
+  await act(async () => test.view.subTabs.onSelect('favorites'));
+  const favGroup = test.view.groups.find((g: any) => g.key === 'favorites');
+  expect(favGroup.items).toHaveLength(1);
+  expect(favGroup.items[0]).toMatchObject({
+    kind: 'pluginEngine',
+    row: expect.objectContaining({ providerId: pluginEngine.providerId, modelId: 'pro', effort: 'max' }),
+  });
+
+  // Edit the saved favorite's effort from 'max' to 'low'.
+  await act(async () => test.view.pluginEngines.onOptions(favGroup.items[0].row));
+  await act(async () => test.view.pluginEngineOptions.onEditFavorite());
+  await act(async () => test.view.pluginEngineOptions.onChangeEffort('low'));
+  await act(async () => test.view.pluginEngineOptions.onSaveEdit());
+  expect(test.prefs.favorites[0]).toMatchObject({ providerId: pluginEngine.providerId, modelId: 'pro', effort: 'low' });
+
+  // Selecting the favorite row invokes onSelect with the saved effort and closes the sheet.
+  await act(async () => test.view.onBack());
+  const updatedFavRow = test.view.groups.find((g: any) => g.key === 'favorites').items[0].row;
+  await act(async () => test.view.pluginEngines.onSelect(updatedFavRow));
+  expect(selectPlugin).toHaveBeenCalledWith({
+    providerId: pluginEngine.providerId,
+    modelId: 'pro',
+    effort: 'low',
+  });
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+// 生产入口与可观察结果：UnifiedModelPickerSheet 未选中的插件引擎模型在详情页调整思考深度后，
+// 返回列表保留该档位展示、再次打开详情保持该档位、点击列表行以新档位调用 onSelect；
+// 从匹配当前活跃配置的收藏进入详情改档时立即应用到当前会话且保留原收藏不变。
+// 最小失败输入与 tier：unit(jsdom)，返回列表后点击模型仍传入旧默认档位 'high' 而非 'max'。
+it('retains adjusted effort for unselected plugin engine rows after returning to list and applies live favorite edits', async () => {
+  const selectPlugin = vi.fn(async () => true);
+  const pluginEngine = {
+    key: 'dsh-plugin:dsh',
+    providerId: 'acp-plugin:dsh-plugin:dsh',
+    name: 'DeepSeek Harness',
+    availability: { state: 'available' as const },
+    models: [
+      { id: 'pro', displayName: 'Pro', efforts: ['low', 'high', 'max'] as ('low' | 'high' | 'max')[], defaultEffort: 'high' as const },
+    ],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: { engines: [pluginEngine], active: null, onSelect: selectPlugin },
+    },
+  });
+
+  const initialRow = test.view.pluginEngines.groups[0].rows[0];
+  expect(initialRow.effort).toBe('high');
+  await act(async () => test.view.pluginEngines.onOptions(initialRow));
+  await act(async () => test.view.pluginEngineOptions.onChangeEffort('max'));
+  expect(test.view.pluginEngineOptions.notice).toBe('models.unified.parametersSaved');
+  await act(async () => test.view.onBack());
+
+  // Returning to list preserves the adjusted effort on the row, on reopening options, and on row selection.
+  const updatedRow = test.view.pluginEngines.groups[0].rows[0];
+  expect(updatedRow.effort).toBe('max');
+  await act(async () => test.view.pluginEngines.onOptions(updatedRow));
+  expect(test.view.pluginEngineOptions.effort).toBe('max');
+  await act(async () => test.view.onBack());
+
+  await act(async () => test.view.pluginEngines.onSelect(test.view.pluginEngines.groups[0].rows[0]));
+  expect(selectPlugin).toHaveBeenCalledWith({
+    providerId: pluginEngine.providerId,
+    modelId: 'pro',
+    effort: 'max',
+  });
+
+  // Adjusting effort on an opened favorite that matches the live active selection applies live and keeps the favorite intact.
+  selectPlugin.mockClear();
+  test.prefs.favorites = [
+    { uid: 'fav-live', providerId: pluginEngine.providerId, modelId: 'pro', agent: 'claude-code', effort: 'max', fast: false },
+  ];
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex', 'claude-code'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [pluginEngine],
+        active: { providerId: pluginEngine.providerId, modelId: 'pro', effort: 'max' },
+        onSelect: selectPlugin,
+      },
+    },
+  });
+  const favRow = test.view.groups.find((g: any) => g.key === 'favorites').items[0].row;
+  await act(async () => test.view.pluginEngines.onOptions(favRow));
+  await act(async () => test.view.pluginEngineOptions.onChangeEffort('low'));
+  expect(selectPlugin).toHaveBeenCalledWith({
+    providerId: pluginEngine.providerId,
+    modelId: 'pro',
+    effort: 'low',
+  });
+  expect(test.view.pluginEngineOptions.notice).toBe('models.unified.originalFavoriteKept');
+  expect(test.prefs.favorites[0].effort).toBe('max');
+});
+
+it('lists local and remote plugin engines in Sources, supports shared plugin engine favorites, and uses onConfigure without closing', async () => {
+  const onSelectPlugin = vi.fn(async () => true);
+  const onConfigurePlugin = vi.fn(async () => true);
+  const localEngine = {
+    key: 'dsh:dsh',
+    providerId: 'acp-plugin:dsh:dsh',
+    ghostId: 'dsh',
+    harnessId: 'dsh',
+    name: 'DeepSeek Harness',
+    availability: { state: 'available' as const },
+    models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['low', 'high'] as ('low' | 'high')[], defaultEffort: 'high' as const }],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  const sharedEngine = {
+    ...localEngine,
+    deviceId: 'share:plugin-1',
+    deviceName: 'Alice Share',
+    favoriteSource: { shareId: 'plugin-1', memberId: 'alice', providerId: 'acp-plugin:dsh:dsh', owner: { region: 'global' as const } },
+  };
+  const { onClose } = await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [localEngine, sharedEngine],
+        active: { providerId: 'acp-plugin:dsh:dsh', deviceId: 'share:plugin-1', modelId: 'deepseek-v4', effort: 'high' },
+        onSelect: onSelectPlugin,
+        onConfigure: onConfigurePlugin,
+      },
+    },
+  });
+
+  const pluginFilters = test.view.filters.filter((f: any) => f.pluginEngineMark);
+  expect(pluginFilters).toHaveLength(2);
+  expect(pluginFilters[1].remote).toMatchObject({ deviceId: 'share:plugin-1', deviceName: 'Alice Share' });
+
+  // Filtering by the shared plugin engine keeps only that remote plugin group and hides built-in groups.
+  await act(async () => test.view.onFilter(pluginFilters[1].id));
+  expect(test.view.groups).toEqual([]);
+  expect(test.view.pluginEngines.groups).toHaveLength(1);
+  expect(test.view.pluginEngines.groups[0].deviceId).toBe('share:plugin-1');
+  expect(test.view.pluginEngines.groups[0].rows[0].remoteDevice).toEqual({ deviceId: 'share:plugin-1', name: 'Alice Share' });
+
+  // Open options on the shared plugin engine row and favorite it; favorite persists with share wire key and cc wire agent.
+  const sharedRow = test.view.pluginEngines.groups[0].rows[0];
+  await act(async () => test.view.pluginEngines.onOptions(sharedRow));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  expect(test.prefs.favorites).toEqual([expect.objectContaining({
+    agent: 'claude-code',
+    providerId: 'provider-share-favorite:["plugin-1","alice","acp-plugin:dsh:dsh","global"]',
+    modelId: 'deepseek-v4',
+    effort: 'high',
+    fast: false,
+  })]);
+  await act(async () => test.view.onFilter('all'));
+  const favGroup = test.view.groups.find((g: any) => g.key === 'favorites');
+  expect(favGroup.items).toEqual([expect.objectContaining({
+    kind: 'pluginEngine',
+    row: expect.objectContaining({
+      providerId: 'acp-plugin:dsh:dsh',
+      deviceId: 'share:plugin-1',
+      modelId: 'deepseek-v4',
+      effort: 'high',
+    }),
+  })]);
+
+  // Changing effort on the active plugin engine row uses onConfigure without closing the sheet.
+  await act(async () => test.view.pluginEngineOptions.onChangeEffort('low'));
+  expect(onConfigurePlugin).toHaveBeenCalledWith({
+    providerId: 'acp-plugin:dsh:dsh',
+    deviceId: 'share:plugin-1',
+    modelId: 'deepseek-v4',
+    effort: 'low',
+  });
+  expect(onSelectPlugin).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('calls pluginEngines.onOpen once per open even when re-rendered with a fresh callback reference', async () => {
+  const firstOpen = vi.fn();
+  const secondOpen = vi.fn();
+  const engine = {
+    key: 'dsh:dsh',
+    providerId: 'acp-plugin:dsh:dsh',
+    name: 'DeepSeek Harness',
+    availability: { state: 'available' as const },
+    models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: [] }],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: { engines: [engine], active: null, onSelect: vi.fn(async () => true), onOpen: firstOpen },
+    },
+  });
+  expect(firstOpen).toHaveBeenCalledTimes(1);
+
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: { engines: [engine], active: null, onSelect: vi.fn(async () => true), onOpen: secondOpen },
+    },
+  });
+  expect(firstOpen).toHaveBeenCalledTimes(1);
+  expect(secondOpen).not.toHaveBeenCalled();
+});
+
+// 生产入口与可观察结果：真实 UnifiedModelPickerSheet + formatPluginEnginePickerQuota +
+// formatPluginEngineModelQuota + resolveMobilePluginEngineFavorite；验证移动端插件引擎的
+// 分组标题、来源页进度条与文案、各模型行及收藏行均按内置订阅模型口径展示周配额。
+// 规则依据：model-selector-unified 与 mobile-development 跨端展示一致性。
+// 覆盖缺口：此前无端到端验证多模型分组插件（如 Antigravity 无 models[]）在 UnifiedModelPickerSheet
+// 中向组头、来源页和收藏行输出对齐配额的测试。
+// 最小失败输入与 tier：unit(jsdom)；来源页把 5h 紧缩百分比拼成 "8% · 2h"、或 Gemini 行/收藏行无配额。
+it('aligns plugin engine group header, Sources quota bar/label, model rows, and favorite rows with built-in providers', async () => {
+  const now = 1_700_000_000_000;
+  test.now = now;
+  const agy = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    reportsUsage: true,
+    availability: { state: 'available' as const },
+    models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const, 'max' as const], defaultEffort: 'high' as const },
+      { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7', efforts: ['high' as const], defaultEffort: 'high' as const },
+    ],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  test.pluginEngineQuotas = {
+    [agy.providerId]: {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: now + 7 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 4 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 60, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 8, resetsAt: now + 2 * 3_600_000 },
+      ],
+    },
+  };
+  test.prefs = {
+    favorites: [
+      { uid: 'fav-agy', providerId: agy.providerId, modelId: 'gemini-4-neon', agent: 'claude-code', effort: 'max', fast: false },
+    ],
+    engines: {},
+  };
+
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: { engines: [agy], active: null, onSelect: vi.fn(async () => true) },
+    },
+  });
+
+  // Group header keeps the two pools apart, each on its weekly remaining (not 5h 8%).
+  const agyGroup = test.view.pluginEngines.groups[0];
+  expect(agyGroup.quota).toMatchObject({
+    summary: 'Gemini 95% · Claude & GPT 60%',
+    remaining: 60,
+    isMultiGroup: true,
+  });
+  expect(agyGroup.quota.groups.map((group: any) => [group.label, group.remaining, group.level]))
+    .toEqual([['Gemini', 95, 'normal'], ['Claude & GPT', 60, 'warn']]);
+
+  // Sources filter uses weekly remaining + built-in `[countdown, remaining]` label format.
+  const agyFilter = test.view.filters.find((item: any) => item.pluginEngineMark?.name === 'Antigravity');
+  expect(agyFilter?.quota).toEqual({
+    remaining: 60,
+    label: expect.stringContaining('session.menu.usage.remaining'),
+  });
+  expect(agyFilter?.quota?.label).not.toMatch(/^8%/);
+
+  // Per-model rows receive their own model group's weekly quota.
+  const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
+  const claudeRow = agyGroup.rows.find((row: any) => row.modelId === 'claude-opus-4-7');
+  expect(geminiRow?.quotaLabel).toContain('95%');
+  expect(claudeRow?.quotaLabel).toContain('60%');
+
+  // Plugin engine favorite row also receives Gemini's weekly quota.
+  const favGroup = test.view.groups.find((group: any) => group.key === 'favorites');
+  expect(favGroup?.items?.[0]?.row?.quotaLabel).toContain('95%');
+});
+
+// 回归(2026-11-29)：保存的智能路由选中且预览到插件引擎时，面板只亮路由行，不同时高亮插件引擎行。tier: unit。
+it('clears plugin engine row highlight when a saved model group is selected', async () => {
+  const agy = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    ghostId: 'antigravity',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      modelGroups: {
+        rows: [{ id: 'dashen', title: '大神', subtitle: '2 个来源 · 自动 · 高', selected: true }],
+        managedMeta: { routeName: '大神', isSourceRoute: false },
+        onSelect: vi.fn(async () => true),
+      },
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  }, { keepInitialFilter: true });
+  // 打开时直接停在自定义智能路由那一栏（页签改名为「自动」且隐藏冗余组标题），并只高亮自定义路由行。
+  expect(test.view.filter).toBe('model-groups');
+  expect(test.view.filters.find((f: any) => f.id === 'model-groups')?.label).toBe('models.modelGroups.picker.autoTab');
+  expect(test.view.modelGroups.title).toBeUndefined();
+  expect(test.view.modelGroups.rows[0].selected).toBe(true);
+  // 切到「全部」看插件引擎行：底层挑中的插件引擎行也不再同时打勾，且「全部」下仍显示分组标题。
+  await act(async () => test.view.onFilter('all'));
+  expect(test.view.modelGroups.title).toBe('models.modelGroups.title');
+  const agyGroup = test.view.pluginEngines.groups[0];
+  const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
+  expect(geminiRow?.selected).toBe(false);
+});
+
+// 回归：统一选择器接入合并插件引擎路由（sroute:）、收藏不泄漏 sroute:，且智能路由激活时不误报隐藏模型。tier: unit。
+it('routes merged plugin engine picks, stores concrete favorite identities for sroute entries, and suppresses hidden-model error under smart routing', async () => {
+  const onSelect = vi.fn(async () => true);
+  const onPluginSelect = vi.fn(async () => true);
+  const onAttach = vi.fn();
+  const agyLocal = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const agyShared = { ...agyLocal, deviceId: 'share:s1', deviceName: 'Alice' };
+  const payload = {
+    groups: [],
+    sourceRoutes: [
+      { id: 'auto:account', name: 'Account', sources: [{ providerId: 'account' }] },
+      {
+        id: 'auto:agy',
+        name: 'Antigravity',
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy' },
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+    expandedRoutes: [
+      {
+        id: 'auto:account:codex/model',
+        name: 'Model',
+        parent: { id: 'auto:account', name: 'Account' },
+        candidates: [{ agentKind: 'codex' as const, providerId: 'account', model: 'codex/model' }],
+      },
+      {
+        id: 'auto:agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+  };
+
+  const entry = (providerId: string) => ({
+    providerId,
+    modelId: 'codex/model',
+    displayName: 'Model',
+    candidates: ['codex'],
+    recommended: 'codex',
+    nativeAgent: 'codex',
+    capabilities: {
+      codex: { wireModelId: 'codex/model', efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true, contextWindow: 200000 },
+    },
+  });
+  test.entriesFor = (providers) => providers.map((provider: any) => entry(provider.id));
+
+  await mount(undefined, {
+    existingSessionRoute: false,
+    providersReady: true,
+    providers: [{
+      id: 'account',
+      name: 'Provider',
+      agents: ['codex'],
+      routing: { codex: {} },
+      connected: true,
+      models: { codex: [{ id: 'codex/model', name: 'Model', efforts: ['medium', 'high'] }] },
+    }],
+    modelVisibilityOverrides: { 'codex:account:codex/model': false },
+    activeModelId: 'codex/model',
+    selectedProviderId: 'account',
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [],
+        sourceRoutesPayload: payload,
+        activeRouteId: 'auto:account:codex/model',
+        onSelect: vi.fn(async () => true),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyShared],
+        active: null,
+        onSelect: onPluginSelect,
+      },
+    },
+  });
+
+  // 合并供应商路由已激活时，不因底层具体模型被隐藏而误报 modelHiddenReselect。
+  expect(test.view.error).toBeNull();
+
+  // 合并插件引擎条目收在智能路由区块（routeBlock: true）。
+  const mergedPluginFilter = test.view.filters.find((item: any) => item.routeBlock && String(item.id).includes('sroute:auto:agy'));
+  expect(mergedPluginFilter).toBeTruthy();
+
+  // 收藏合并内置供应商行时，写入具体成员 providerId，绝不写入 sroute:。
+  const mergedGroup = test.view.groups.find((group: any) => group.key === 'sroute:auto:account');
+  expect(mergedGroup?.rows.length).toBeGreaterThan(0);
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalled();
+  const savedBuiltInFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedBuiltInFavs.some((fav: any) => fav.providerId === 'account' && fav.modelId === 'codex/model')).toBe(true);
+  expect(savedBuiltInFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  // 点击合并插件引擎行：派发真实插件引擎成员并附加展开路由 id；收藏该行同样不泄漏 sroute:。
+  const mergedPluginGroup = test.view.pluginEngines.groups.find((group: any) => group.providerId === 'sroute:auto:agy');
+  expect(mergedPluginGroup?.rows[0]).toBeTruthy();
+  await act(async () => test.view.pluginEngines.onOptions(mergedPluginGroup.rows[0]));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  const savedPluginFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedPluginFavs.some((fav: any) => fav.providerId === 'acp-plugin:antigravity:agy' && fav.modelId === 'gemini-4-neon')).toBe(true);
+  expect(savedPluginFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  await act(async () => test.view.pluginEngines.onSelect(mergedPluginGroup.rows[0]));
+  expect(onPluginSelect).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'acp-plugin:antigravity:agy',
+    modelId: 'gemini-4-neon',
+  }));
+  expect(onAttach).toHaveBeenCalledWith('auto:agy:gemini-4-neon');
+
+  // 合并内置供应商行显式保存与推荐值相同的引擎偏好时，恢复推荐按钮仍可见（按真实成员键检查而非 sroute:）。
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config }));
+  expect(test.view.options.canReset).toBe(true);
+});

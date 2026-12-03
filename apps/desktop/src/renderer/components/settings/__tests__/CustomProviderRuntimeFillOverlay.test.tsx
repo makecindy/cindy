@@ -75,6 +75,16 @@ function renderOverlay(value: RuntimeFillDialogState, onClose = vi.fn()) {
 }
 
 describe('CustomProviderRuntimeFillOverlay', () => {
+  it('keeps the dialog open after an outside pointer press', () => {
+    const onClose = vi.fn();
+    renderOverlay(state(), onClose);
+
+    fireEvent.pointerDown(document.body);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('settings.providers.custom.runtimeFill.reviewTitle')).not.toBeNull();
+  });
+
   it('never reflects request-path query credentials into text or title attributes', () => {
     renderOverlay(
       state({
@@ -100,10 +110,10 @@ describe('CustomProviderRuntimeFillOverlay', () => {
 
     const choices = screen.getAllByRole('checkbox');
     expect(choices).toHaveLength(1);
-    expect(choices[0].textContent).toContain(
+    expect(choices[0].closest('label')?.textContent).toContain(
       'settings.providers.custom.runtimeFill.fields.endpointBundle',
     );
-    expect(choices[0].getAttribute('aria-checked')).toBe('true');
+    expect((choices[0] as HTMLInputElement).checked).toBe(true);
   });
 
   it('keeps implicit endpoint clears in the same confirmation checkbox', () => {
@@ -128,7 +138,7 @@ describe('CustomProviderRuntimeFillOverlay', () => {
 
     const choices = screen.getAllByRole('checkbox');
     expect(choices).toHaveLength(1);
-    expect(choices[0].textContent).toContain(
+    expect(choices[0].closest('label')?.textContent).toContain(
       'settings.providers.custom.runtimeFill.fields.endpointBundle',
     );
   });

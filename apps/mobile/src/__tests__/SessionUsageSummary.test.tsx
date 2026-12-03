@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createElement } from 'react';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,11 @@ import type { RemoteSession } from "@/session/types";
 import type { useSessionMenuUsage } from "@/session/useSessionMenuUsage";
 
 const theme = vi.hoisted(() => ({ mode: "light" }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const view =
@@ -95,6 +101,19 @@ const usage: ReturnType<typeof useSessionMenuUsage> = {
   refresh: () => {},
 };
 describe("task menu usage summary", () => {
+  // Renderer: same model on two channels remains two facts; all extra models
+  // appear under one fee category without splitting the collapsed task total.
+  it('shows model and channel rows in the shared detail view', () => {
+    const costs = [{ model: 'same-model', category: 'conversation' as const, billingSource: 'subscription' as const,
+      money: usage.estimate! }, { model: 'same-model', category: 'additional' as const, billingSource: 'cindy-ai' as const,
+      money: { amount: 2, currency: 'USD' as const, approximate: false, kind: 'actual-cost' as const } }];
+    act(() => root.render(<SessionUsageSummary session={session}
+      usage={{ ...usage, costBreakdown: costs }} contextUsage={null} detail />));
+    expect(host.textContent?.match(/same-model/g)).toHaveLength(2);
+    expect(host.textContent).toContain('附加费用');
+    expect(host.textContent).toContain('订阅');
+    expect(host.textContent).toContain('Cindy AI');
+  });
   it.each(["light", "dark"])(
     "shows quota, value and context in the first-level entry with %s tokens",
     (mode) => {
@@ -118,7 +137,35 @@ describe("task menu usage summary", () => {
       expect(onPress).toHaveBeenCalledOnce();
     },
   );
-  it("labels legacy quota as account-only without attributing its plan to the task", () => {
+  it("writes one mixed balance for a routed task, and lists the account in use, expiring quota and sources in details", () => {
+    // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(手机，2026-12-01)：外面只写这条路由一共剩多少和
+    // 「快过期」，不再写任务此刻落在的那个账号；详情里才有正在用的账号、快过期的额度、全部来源。
+    const mixed = {
+      name: "Anthropic",
+      left: 24,
+      members: [
+        { key: "a", name: "Claude Max", left: 8, off: false },
+        { key: "b", name: "Team", left: 40, off: false },
+        { key: "c", name: "Old", left: null, off: true },
+      ],
+      expiring: [{ key: "x", name: "me@example.test", remaining: 65, resetsAt: Date.now() / 1000 + 5 * 3600, level: "crit" as const }],
+    };
+    act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} onPress={() => {}} />));
+    expect(host.textContent).toContain("Anthropic");
+    expect(host.textContent).toContain("剩余 24%");
+    expect(host.textContent).toContain("快过期");
+    expect(host.textContent).not.toContain("剩余 72%");
+    expect(host.textContent).not.toContain("全部来源");
+    act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} detail />));
+    expect(host.textContent).toContain("1 份配额快过期，还没用完");
+    expect(host.textContent).toContain("me@example.test");
+    expect(host.textContent).toContain("正在用");
+    expect(host.textContent).toContain("剩余 72%");
+    expect(host.textContent).toContain("全部来源");
+    expect(host.textContent).toContain("Claude Max8%");
+    expect(host.textContent).toContain("Old：没在用");
+  });
+  it("omits the legacy quota disclaimer without attributing its plan to the task", () => {
     act(() =>
       root.render(
         <SessionUsageSummary
@@ -132,12 +179,24 @@ describe("task menu usage summary", () => {
         />,
       ),
     );
-    expect(host.textContent).toContain("gpt-5 · openai");
-    expect(host.textContent).toContain(
+    expect(host.textContent).toContain("gpt-5");
+    expect(host.textContent).not.toContain("openai");
+    expect(host.textContent).not.toContain(
       "ChatGPT 账号配额，未确认本任务使用此套餐",
     );
+    expect(host.textContent).not.toContain("pro");
     expect(host.textContent).toContain("本任务用量");
     expect(host.textContent).not.toContain("本任务价值");
+    act(() => root.render(
+      <SessionUsageSummary
+        session={{ ...session, providerId: 'openai-05c14cbf' }}
+        providerName="OpenAI"
+        usage={usage}
+        contextUsage={null}
+      />,
+    ));
+    expect(host.textContent).toContain('gpt-5 · OpenAI');
+    expect(host.textContent).not.toContain('openai-05c14cbf');
   });
   it("shows a mixed task breakdown without presenting estimated value as a charge", () => {
     act(() =>

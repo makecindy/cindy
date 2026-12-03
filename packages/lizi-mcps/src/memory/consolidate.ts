@@ -10,7 +10,7 @@
 
 import { z } from 'zod';
 
-import { withStore } from './_shared.js';
+import { shardNameSchema, withStore } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 
@@ -29,22 +29,23 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         .describe('要删除的源分片 filename 列表 (target 自身会被自动跳过)'),
       target: z.object({
         type: z.enum(['user', 'feedback', 'project', 'reference']),
-        name: z
-          .string()
-          .min(1)
-          .max(64)
-          .regex(/^[a-z0-9_-]+$/),
+        name: shardNameSchema,
         title: z.string().min(1).max(100),
         description: z.string().min(1).max(200),
         body: z.string().min(1),
       }),
     },
-    handler: async ({ sources, target }) =>
-      withStore(deps, (store) =>
-        store.consolidate({
-          sources,
-          target: { ...target },
-        }),
-      ),
+    handler: async ({ sources, target }) => {
+      const saved = deps.beginWrite?.(deps.getSessionContext?.());
+      let written: { filename: string } | undefined;
+      const result = await withStore(deps, async (store) => {
+        written = await store.consolidate({ sources, target: { ...target } });
+        return written;
+      });
+      if (!result.isError && written) {
+        saved?.({ key: written.filename, title: target.title, action: 'updated' });
+      }
+      return result;
+    },
   });
 }

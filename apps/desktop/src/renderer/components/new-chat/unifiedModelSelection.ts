@@ -1,6 +1,6 @@
 /**
  * unifiedModelSelection —— 统一模型选择器(模型优先)面板的**纯逻辑层**:行生效配置合成、
- * 收藏/分组陈列、rail 派生、配置浮层定位。规格见
+ * 收藏 / 最近 / 分组陈列、rail 派生、配置浮层定位。规格见
  * `docs/product-rules/model-selector-unified.md` §1.2 / §1.3 / §1.5 / §2。
  *
  * 为什么单独一层:M3 的行三元组(引擎图标 + 推理强度 + Fast)与 M4 浮层里的每一个控件,
@@ -17,13 +17,20 @@
  *      (i18n `effortLevels.*`),绝不把翻译过的文案回灌进配置。
  */
 
-import type { UnifiedAgentCapability, UnifiedModelEntry } from '@cindy/model-providers';
+import type { ProviderView, UnifiedAgentCapability, UnifiedModelEntry } from '@cindy/model-providers';
+import { remoteInvocationModels, resolveStoredModelEntry, displayNameOfStoredModelId } from '@cindy/model-providers';
 
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { SelectableVendor } from '@/lib/agentVendors';
 import type { Effort } from '@/lib/userPreferences.types';
 import { applyProviderOrderIds } from '../../../shared/providerOrder';
+import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConfigCopy';
 import type { ModelFavoriteItem } from '@/state/modelFavorites';
+import type { RecentModelItem } from '@/state/recentModels';
+import type { ResolvedPluginEngineFavorite } from '@/lib/pluginEngineFavorites';
+
+export { resolveStoredModelEntry };
 
 /** 引擎在**选择器 / 草稿链路**里的口径(vendor);catalog / capabilities 侧是 AgentKind。 */
 export type UnifiedEngine = SelectableVendor;
@@ -41,16 +48,22 @@ export function engineOfAgentKind(agent: AgentKind): UnifiedEngine {
 /**
  * 行 / 浮层的锚点(规格 §1.5):模型行按 (来源, 模型) 定位,收藏条目按**独立 uid** 定位。
  * 同模型的多条收藏互不牵连,靠的就是这个 uid —— 选中 / hover / 浮层绑定 / 删除全走锚点。
+ *
+ * 最近条目按**副本身份**(`key`,与 store 的去重身份同一份)定位:同一模型的不同配置
+ * (引擎 / 深度 / Fast)各占一行,选中态只能对着其中一行。
  */
 export type UnifiedAnchor =
   | { kind: 'model'; providerId: string; modelId: string }
-  | { kind: 'fav'; uid: string; providerId: string; modelId: string };
+  | { kind: 'fav'; uid: string; providerId: string; modelId: string }
+  | { kind: 'recent'; key: string; providerId: string; modelId: string };
 
 /** 锚点的字符串键(React key / DOM data 属性 / 相等比较)。 */
 export function anchorKey(anchor: UnifiedAnchor): string {
   return anchor.kind === 'fav'
     ? `fav::${anchor.uid}`
-    : `model::${anchor.providerId}::${anchor.modelId}`;
+    : anchor.kind === 'recent'
+      ? `recent::${anchor.key}`
+      : `model::${anchor.providerId}::${anchor.modelId}`;
 }
 
 export function sameAnchor(a: UnifiedAnchor | null, b: UnifiedAnchor | null): boolean {
@@ -66,6 +79,23 @@ export function wireModelIdOf(entry: UnifiedModelEntry, agent: AgentKind): strin
   return entry.capabilities[agent]?.wireModelId ?? entry.modelId;
 }
 
+/** Every actual member key for one engine; existing bridge rows keep their old single-key path. */
+export function entryWireIds(entry: UnifiedModelEntry, agent: AgentKind): string[] {
+  return [...new Set((entry.aliasEntries ?? [entry]).flatMap((member) =>
+    member.capabilities[agent] ? [member.capabilities[agent]!.wireModelId] : []))];
+}
+
+export function entryModelIds(entry: UnifiedModelEntry): string[] {
+  return [...new Set((entry.aliasEntries ?? [entry]).map((member) => member.modelId))];
+}
+
+/** Single-sided preferences inherit without persisting defaults or choosing a conflict winner. */
+export function readEntryPreference<T>(entry: UnifiedModelEntry, ids: readonly string[],
+  read: (providerId: string, modelId: string) => T | undefined): T | undefined {
+  const values = [...new Set(ids.map((id) => read(entry.providerId, id)).filter((value) => value !== undefined))];
+  return values.length === 1 ? values[0] : undefined;
+}
+
 /**
  * 外部给的 model id 是不是**这一行**。
  *
@@ -78,7 +108,8 @@ export function entryMatchesModelId(
   modelId: string | null | undefined,
 ): boolean {
   if (!modelId) return false;
-  if (entry.modelId === modelId) return true;
+  if (entry.modelId === modelId || entry.enginePreferenceId === modelId) return true;
+  if (entry.aliasEntries?.some((member) => entryMatchesModelId(member, modelId))) return true;
   return Object.values(entry.capabilities).some(
     (capability) => capability?.wireModelId === modelId,
   );
@@ -93,7 +124,7 @@ export interface UnifiedRowConfig {
   /** 生效档位;不可调时为 null。 */
   effort: Effort | null;
   /** 生效的 Fast 开关(不具备能力时恒 false —— 不做假按钮)。 */
-  fast: boolean;
+  fast: boolean | 'ultrafast';
   /** 该 (模型, 引擎) 是否真的支持 Fast(目录能力 × agent 运行时能力)。 */
   fastCapable: boolean;
   /** 用户是否在这一行上留下过与推荐不同的配置(行内三元组提亮 / 浮层底栏三态)。 */
@@ -113,6 +144,8 @@ export interface UnifiedRowConfig {
    * 调用方回落行 id。
    */
   wireModelId: string | null;
+  /** Exact gateway identity for stored configuration copies only; never a request ID. */
+  storedModelId?: string;
 }
 
 export interface ResolveRowConfigArgs {
@@ -122,7 +155,7 @@ export interface ResolveRowConfigArgs {
   /** 该 (agent, 来源, 模型) 的深度记忆(providerModelMemory 既有槽)。 */
   memoryEffort?: (agent: AgentKind) => Effort | undefined;
   /** 该 (agent, 来源, 模型) 的 Fast 记忆(providerModelMemory 既有槽)。 */
-  memoryFast?: (agent: AgentKind) => boolean | undefined;
+  memoryFast?: (agent: AgentKind) => boolean | 'ultrafast' | undefined;
   /** agent 运行时是否具备 Fast 能力(useAgentCapabilities.hasFastMode);缺省视为具备。 */
   agentFastModeCapable?: (agent: AgentKind) => boolean;
   /**
@@ -200,7 +233,8 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
   const effort = pickEffort(capability, memoryEffort?.(agent));
   const fastCapable =
     capability?.supportsFastMode === true && (agentFastModeCapable?.(agent) ?? true);
-  const fast = fastCapable ? (memoryFast?.(agent) ?? false) : false;
+  const requestedFast = memoryFast?.(agent) ?? false;
+  const fast = fastCapable && (requestedFast !== 'ultrafast' || capability?.supportsUltrafastMode) ? requestedFast : false;
   const customized =
     // 「已自定义」是相对**该行此刻的缺省**说的:会话内 pinned 生效时,落在当前引擎上
     // 是缺省而不是自定义(否则会话里几乎每一行都被标成已自定义,提亮就失去信息量)。
@@ -208,7 +242,7 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
     // 用户留过的引擎选择仍应提亮。
     (overrideUsable && engineOverride !== baseline) ||
     (effort !== null && capability?.defaultEffort != null && effort !== capability.defaultEffort) ||
-    fast;
+    !!fast;
   return {
     engine,
     agent,
@@ -219,6 +253,7 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
     customized,
     capability,
     wireModelId: capability?.wireModelId ?? null,
+    ...(entry.enginePreferenceId ? { storedModelId: entry.enginePreferenceId } : {}),
   };
 }
 
@@ -230,10 +265,12 @@ export function resolveUnifiedRowConfig(args: ResolveRowConfigArgs): UnifiedRowC
  */
 export function resolveFavoriteRowConfig(args: {
   entry: UnifiedModelEntry;
-  item: ModelFavoriteItem;
+  /** 配置副本(收藏条目或最近记录)—— *只* 读它自存的引擎 / 深度 / Fast。 */
+  item: ModelConfigCopy;
   agentFastModeCapable?: (agent: AgentKind) => boolean;
 }): UnifiedRowConfig {
-  const { entry, item, agentFastModeCapable } = args;
+  const { item, agentFastModeCapable } = args;
+  const entry = args.entry.aliasEntries?.find((member) => entryMatchesModelId(member, item.modelId)) ?? args.entry;
   const candidateEngines = entry.candidates.map(engineOfAgentKind);
   const engine = candidateEngines.includes(item.agent)
     ? item.agent
@@ -243,7 +280,7 @@ export function resolveFavoriteRowConfig(args: {
   const effort = pickEffort(capability, item.effort);
   const fastCapable =
     capability?.supportsFastMode === true && (agentFastModeCapable?.(agent) ?? true);
-  const fast = fastCapable && item.fast === true;
+  const fast = fastCapable ? (item.fast === 'ultrafast' && capability?.supportsUltrafastMode ? 'ultrafast' : item.fast === true) : false;
   return {
     engine,
     agent,
@@ -255,6 +292,7 @@ export function resolveFavoriteRowConfig(args: {
     customized: false,
     capability,
     wireModelId: capability?.wireModelId ?? null,
+    ...(entry.enginePreferenceId ? { storedModelId: entry.enginePreferenceId } : {}),
   };
 }
 
@@ -265,17 +303,17 @@ export function resolveFavoriteRowConfig(args: {
  */
 export function favoriteMatchesSelection(args: {
   entry: UnifiedModelEntry;
-  item: ModelFavoriteItem;
+  item: ModelConfigCopy;
   selected: { providerId: string | null; modelId: string };
   agent: AgentKind | null | undefined;
   effort: Effort | undefined;
-  fast: boolean;
+  fast: boolean | 'ultrafast';
   agentFastModeCapable?: (agent: AgentKind) => boolean;
 }): boolean {
   const { entry, item, selected, agent } = args;
   if (
     !agent ||
-    item.providerId !== selected.providerId ||
+    entry.providerId !== selected.providerId ||
     !entryMatchesModelId(entry, selected.modelId) ||
     agentKindOfEngine(item.agent) !== agent ||
     !entry.candidates.includes(agent)
@@ -307,28 +345,133 @@ export function isRecommendedFavoriteConfig(
  * `engine` 格只在**会话内**出现(规格 §1.6:图标 = 当前会话引擎,默认选中)。
  */
 export type UnifiedRailItem =
+  | { kind: 'recent' }
   | { kind: 'favorites' }
   | { kind: 'engine'; agent: AgentKind }
   | { kind: 'all' }
-  | { kind: 'provider'; providerId: string };
+  /**
+   * 用户建的模式与路线(模型组)。只在新任务草稿出现，列表内容由调用方提供，不按目录筛选。
+   * `deviceId` = 另一台电脑自己的模式(model-groups.md §6.3)，格位排进那台电脑那一段。
+   */
+  | { kind: 'model-groups'; deviceId?: string }
+  /**
+   * 一个插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)，与供应商格一样每个引擎一格、用插件
+   * 自己的图标。只在新任务草稿出现；列表内容由调用方提供，不按目录筛选。`deviceId` = 引擎在自己的
+   * 另一台电脑上(那台开了「允许被远程调用」)：同一个插件可以装在几台电脑上，引擎标识相同，靠它区分。
+   */
+  | { kind: 'plugin-engine'; providerId: string; deviceId?: string }
+  | { kind: 'provider'; providerId: string }
+  /**
+   * 另一台电脑上的供应商(远程 Agent)。选它 = 列那台电脑这个供应商的模型；选中模型后
+   * Agent 在那台电脑运行。只在新任务草稿出现；列表数据由面板调用方切到那台电脑的目录，
+   * 所以在列表筛选上它与 `provider` 格等价。
+   */
+  | { kind: 'remote-provider'; deviceId: string; providerId: string };
 
 export type UnifiedRailFilter = UnifiedRailItem;
 
+/** 左侧栏一个插件引擎格的展示：引擎名与提供它的插件的图标(没有图标时画通用拼图)。 */
+export interface PluginEngineRailTab {
+  providerId: string;
+  /** 引擎所在的另一台电脑；缺省 = 任务所在电脑。 */
+  deviceId?: string;
+  /** 悬停显示的名字；另一台电脑上的引擎已带上电脑名。 */
+  name: string;
+  iconDataUrl?: string;
+  /** 引擎 key（用于读用量）；缺省时不读用量。 */
+  key?: string;
+  /** 引擎声明了 reportsUsage 且可选，左侧栏与内置订阅供应商一样显示周配额条。 */
+  reportsUsage?: boolean;
+}
+
+/** 这一格所属的另一台电脑(远程供应商格，或另一台电脑上的插件引擎格)；其余格为 null。 */
+export function railItemDeviceId(item: UnifiedRailItem): string | null {
+  if (item.kind === 'remote-provider') return item.deviceId;
+  return item.kind === 'plugin-engine' || item.kind === 'model-groups' ? (item.deviceId ?? null) : null;
+}
+
+/** 左侧栏一台电脑的「模型组」格：那台电脑的 id 与悬停显示的名字。 */
+export interface DeviceModelGroupsRailTab {
+  deviceId: string;
+  name: string;
+}
+
+/**
+ * 把另一台电脑的「模型组」格放进左侧栏：与本机「模型组」紧跟「全部」同理，排在那台电脑那一段的最前面；
+ * 那台没有别的格时在末尾单独成段。
+ */
+export function withRemoteModelGroupRailItems(
+  items: readonly UnifiedRailItem[],
+  tabs: readonly Pick<DeviceModelGroupsRailTab, 'deviceId'>[],
+): UnifiedRailItem[] {
+  const out = [...items];
+  for (const tab of tabs) {
+    const item: UnifiedRailItem = { kind: 'model-groups', deviceId: tab.deviceId };
+    const first = out.findIndex((entry) => railItemDeviceId(entry) === tab.deviceId);
+    if (first < 0) out.push(item);
+    else out.splice(first, 0, item);
+  }
+  return out;
+}
+
+/**
+ * 把另一台电脑上的插件引擎格放进左侧栏：排在那台电脑的供应商格之后；那台没有供应商格时
+ * 在末尾单独成段。本机的引擎格由面板排在「全部」之后，不经过这里。
+ */
+export function withRemotePluginEngineRailItems(
+  items: readonly UnifiedRailItem[],
+  tabs: readonly Pick<PluginEngineRailTab, 'providerId' | 'deviceId'>[],
+): UnifiedRailItem[] {
+  const out = [...items];
+  for (const tab of tabs) {
+    if (!tab.deviceId) continue;
+    const item: UnifiedRailItem = { kind: 'plugin-engine', providerId: tab.providerId, deviceId: tab.deviceId };
+    let last = -1;
+    for (let index = 0; index < out.length; index += 1) {
+      if (railItemDeviceId(out[index]) === tab.deviceId) last = index;
+    }
+    if (last < 0) out.push(item);
+    else out.splice(last + 1, 0, item);
+  }
+  return out;
+}
+
+/**
+ * 远程 Agent 只能用那台电脑开了「允许被远程调用」的供应商。没有该标记(旧数据)按未开放处理；
+ * 远程控制那台电脑时照常列全部，不经过这里。
+ */
+export function remoteAgentProviders(providers: readonly ProviderView[]): ProviderView[] {
+  return providers.filter((provider) => provider.remoteInvocationEnabled === true).map(remoteInvocationModels);
+}
+
+/** 该格按哪个供应商筛选(本机或远程供应商格);其余格不按供应商筛。 */
+export function railProviderFilterId(item: UnifiedRailItem): string | null {
+  return item.kind === 'provider' || item.kind === 'remote-provider' ? item.providerId : null;
+}
+
 export function railItemKey(item: UnifiedRailItem): string {
   if (item.kind === 'provider') return `provider:${item.providerId}`;
+  if (item.kind === 'remote-provider') return `remote:${item.deviceId}:${item.providerId}`;
   if (item.kind === 'engine') return `engine:${item.agent}`;
+  if (item.kind === 'plugin-engine') {
+    return item.deviceId ? `plugin-engine:${item.deviceId}:${item.providerId}` : `plugin-engine:${item.providerId}`;
+  }
+  if (item.kind === 'model-groups' && item.deviceId) return `model-groups:${item.deviceId}`;
   return item.kind;
 }
 
 /**
- * rail 项派生:★收藏(**常驻**) → 同引擎(仅会话内) → 全部 → 各来源供应商
+ * rail 项派生:最近 → ★收藏(**两者常驻**) → 同引擎(仅会话内) → 全部 → 各来源供应商
  * (按行首次出现序,即联合列表的引擎优先序 × catalog 序)。
+ *
+ * 「最近」在 ★ 之上(2026-09-16 裁决):它是面板里最常用的回顾入口,常驻与 ★ 同理 ——
+ * 空列表时点进去看引导空态,不按有无记录隐藏。
  *
  * 「同引擎」格刻意排在 ★ 之下、全部之上(规格 §1.6):它是会话内的**默认视图**,
  * 但收藏仍是用户自己钉的东西,优先级更高。
  *
- * 刻意**不收** favorites:★ 常驻是裁决(见函数体注释),格位与收藏条目多少无关 ——
- * 收着一个不看的参数只会让调用方以为「传了它就会影响 rail」。
+ * 刻意**不收** favorites / recent 数据:两格常驻是裁决(见函数体注释),格位与条目多少
+ * 无关 —— 收着不看的参数只会让调用方以为「传了它就会影响 rail」。
  */
 export function buildUnifiedRail(
   entries: readonly UnifiedModelEntry[],
@@ -336,9 +479,7 @@ export function buildUnifiedRail(
   providerOrder?: readonly string[],
 ): UnifiedRailItem[] {
   const items: UnifiedRailItem[] = [];
-  // ★ 常驻(设计稿 renderRail:collection 永远在第一格,空收藏点进去看空态引导)——
-  // 只在有收藏时出现会让功能不可发现(Chris 2026-08-13 实测:「分类栏直接砍了?」)。
-  items.push({ kind: 'favorites' });
+  // 「最近使用」与「收藏」收进「全部」格里的上方二级页签(2026-12-01 用户裁决)，左栏从「全部」起步。
   if (sessionAgent) items.push({ kind: 'engine', agent: sessionAgent });
   items.push({ kind: 'all' });
   const seen = new Set<string>();
@@ -350,7 +491,8 @@ export function buildUnifiedRail(
   }
   const ordered =
     providerOrder === undefined ? firstSeen : applyProviderOrderIds(firstSeen, providerOrder);
-  for (const providerId of ordered) {
+  // 合并了整个供应商的路由不占左栏：它们收在「智能路由」那一格里(2026-11-30 用户裁决)，成员照常各占一格。
+  for (const providerId of ordered.filter((id) => !isSourceRouteProviderId(id))) {
     items.push({ kind: 'provider', providerId });
   }
   return items;
@@ -359,13 +501,61 @@ export function buildUnifiedRail(
 export interface UnifiedListRow {
   anchor: UnifiedAnchor;
   entry: UnifiedModelEntry;
-  /** 收藏区行才有;模型行为 undefined。 */
+  /** 收藏区行才有;模型行 / 最近行没有。 */
   favorite?: ModelFavoriteItem;
+  /** 最近视图行才有(配置副本 + usedAt);其余行没有。 */
+  recent?: RecentModelItem;
+  /**
+   * 收藏区里「在另一台电脑上运行」的收藏(远程 Agent):entry 来自那台电脑的目录,favorite 的
+   * providerId 已还原成那台的真实 id。没有这个字段 = 本目录的行。
+   */
+  agentDeviceId?: string;
+  /** 那台电脑的目录此刻读不到:行照常列出但不可选(entry 只是按收藏拼出的占位)。 */
+  unavailable?: true;
+  /** 收藏区里插件引擎模型的已解析信息;内置模型行没有。 */
+  pluginEngine?: ResolvedPluginEngineFavorite;
+}
+
+function pluginEngineFavoriteStubEntry(resolved: ResolvedPluginEngineFavorite): UnifiedModelEntry {
+  return {
+    providerId: resolved.engine.providerId,
+    modelId: resolved.row.id,
+    displayName: resolved.row.name ?? resolved.row.id,
+    candidates: ['claude-code'],
+    recommended: 'claude-code',
+    nativeAgent: null,
+    capabilities: {},
+  };
+}
+
+/** 收藏区里本目录之外的那一条:由调用方按那台电脑的目录解析(见 buildUnifiedListSections)。 */
+export interface ForeignFavoriteRow {
+  entry: UnifiedModelEntry;
+  favorite: ModelFavoriteItem;
+  agentDeviceId: string;
+  unavailable?: true;
+}
+
+/**
+ * 另一台电脑的目录还没读到时,按收藏条目拼一个只用来展示的行(名字 = 模型 id,引擎 = 收藏存的那个,
+ * 没有任何能力):行不可选,目录到了自然换成真条目。
+ */
+export function unavailableFavoriteEntry(item: ModelFavoriteItem): UnifiedModelEntry {
+  const agent = agentKindOfEngine(item.agent);
+  return {
+    providerId: item.providerId,
+    modelId: item.modelId,
+    displayName: displayNameOfStoredModelId(item.modelId),
+    candidates: [agent],
+    recommended: agent,
+    nativeAgent: null,
+    capabilities: {},
+  };
 }
 
 export interface UnifiedListSection {
   key: string;
-  kind: 'favorites' | 'recommended' | 'group';
+  kind: 'favorites' | 'recent' | 'recommended' | 'group';
   /**
    * 分组小节的口径 —— **按供应商,不按模型家族**(Chris 2026-08-13 实测裁决:供应商决定
    * 价格,同名模型跨来源混排会让用户没法选)。每个供应商各自成组,标题用
@@ -373,6 +563,11 @@ export interface UnifiedListSection {
    * 合并组 —— 分组名必须直接回答"这是哪家的",不引入第二套口径)。
    */
   group?: { type: 'provider'; providerId: string };
+  /**
+   * 该小节属于「已隐藏」区:用户在设置里从选择器收起的供应商 / 模型。面板把它们排在
+   * 常规小节之后、默认折叠,搜索时自动展开 —— 隐藏只是收起,不是不能选。
+   */
+  hidden?: true;
   rows: UnifiedListRow[];
 }
 
@@ -386,17 +581,17 @@ function matchesQuery(entry: UnifiedModelEntry, q: string): boolean {
 }
 
 /**
- * 行查找的 map key。分隔符用空格而不是裸 NUL:源码里嵌一个 `\0` 会让整个文件被
- * git / rg / grep 判成二进制(diff 只显示 `Bin`、符号一个都搜不到),代价远大于它能防的
- * 那点分隔符冲突 —— provider id 与 model id 都是 slug 形态,不含空格。
+ * 面板「最近」区最多陈列几条(产品口径:最近使用的 5 个模型)。
+ *
+ * 刻意**不**从 recentModels store import:纯逻辑层只 import store 的**类型**
+ * (`import type` 会被编译期抹掉),拖进一个带 React 的模块会破坏「零 IO、可脱离 jsdom 单测」
+ * 的边界(见文件头三条边界)。
  */
-function entryKeyOf(providerId: string, modelId: string): string {
-  return `${providerId} ${modelId}`;
-}
+export const UNIFIED_RECENT_MODELS_LIMIT = 5;
 
 type EnginePreferenceResolver = (
   entry: UnifiedModelEntry,
-  favorite?: ModelFavoriteItem,
+  favorite?: ModelConfigCopy,
 ) => UnifiedEngine;
 
 /**
@@ -427,8 +622,10 @@ function clusterByProvider(
     }
     cluster.push(entry);
   }
-  const ordered =
+  const byOrder =
     providerOrder === undefined ? clusterOrder : applyProviderOrderIds(clusterOrder, providerOrder);
+  // 合并后的供应商排在普通供应商前面(「全部」里同一个模型会出现两次：先是交给路由的那一行，再是只用某一家的)。
+  const ordered = [...byOrder.filter(isSourceRouteProviderId), ...byOrder.filter((id) => !isSourceRouteProviderId(id))];
   return ordered.map((providerId) => ({
     providerId,
     items: [...clusters.get(providerId)!].sort(
@@ -459,7 +656,9 @@ function arrangeEngineRailClusters(
 }
 
 /**
- * 面板列表:**收藏区置顶** → **按供应商分组**。
+ * 面板列表(常规视图):**收藏区** → **推荐区(仅会话)** → **按供应商分组**。
+ * 最近**不**并入常规列表 —— 它是侧栏「最近」格单独的筛选视图(2026-09-16 实测裁决:
+ * 与收藏上下叠放会产生视觉歧义)。
  *
  * 没有「默认」小节(Chris 2026-08-16 裁决:去掉默认小节,简单一点)—— 服务端的默认
  * 推荐改以**种子收藏**交付(见 modelFavorites.seedDefaultFavorite):gateway 用户的
@@ -482,6 +681,12 @@ function arrangeEngineRailClusters(
 export function buildUnifiedListSections(args: {
   entries: readonly UnifiedModelEntry[];
   favorites: readonly ModelFavoriteItem[];
+  /**
+   * 最近使用的模型(store 的原样快照,已按 usedAt 倒序)。只服务 `rail.kind === 'recent'`
+   * 的独立视图;常规视图(全部 / 供应商 / 同引擎)不陈列最近区(2026-09-16 实测裁决),
+   * 因此与收藏、推荐之间的重叠在 UI 上不可见,无需去重。
+   */
+  recentModels?: readonly RecentModelItem[] | undefined;
   query: string;
   matchesQuery?: (entry: UnifiedModelEntry, query: string) => boolean;
   rail: UnifiedRailFilter;
@@ -490,35 +695,130 @@ export function buildUnifiedListSections(args: {
    * (默认 / 用户选过的本引擎在前,仅兼容的在后)以及收藏区过滤。缺省时按原生底座回落。
    * override / pinned / forceEngine 的合成结果由调用方注入,这里不 import store。
    */
-  effectiveEngineOf?: (entry: UnifiedModelEntry, favorite?: ModelFavoriteItem) => UnifiedEngine;
+  effectiveEngineOf?: (entry: UnifiedModelEntry, favorite?: ModelConfigCopy) => UnifiedEngine;
   /** 供应商组间显示顺序(设置页拖动序);缺省 = 入参首见序。 */
   providerOrder?: readonly string[];
   recommendation?: { agent: AgentKind; providerId: string | null; modelId: string };
+  /**
+   * 远程 Agent 浏览任务所在电脑的目录时:收藏里在其他电脑上运行的那几条交给调用方按那台的目录解析。
+   * 返回 null = 本轮不显示(那台的目录里已经没有这个模型 / 不是这类收藏);**不删条目**。
+   * 这些行只出现在 ★ / 全部视图,按本机供应商筛选的视图不列。
+   */
+  resolveForeignFavorite?: (item: ModelFavoriteItem) => ForeignFavoriteRow | null;
+  /**
+   * 收藏里属于插件引擎的条目由调用方按完整插件引擎目录(含已隐藏引擎)解析。
+   * 返回 null = 当前不可用 / 模型不存在或不是插件引擎条目;**不删条目**。
+   * 出现在 ★ / 全部视图，以及对应插件引擎的左侧栏格位里。
+   */
+  resolvePluginEngineFavorite?: (item: ModelFavoriteItem) => ResolvedPluginEngineFavorite | null;
+  matchesPluginEngineFavorite?: (resolved: ResolvedPluginEngineFavorite, query: string) => boolean;
+  /**
+   * 只从模型分组里收起的供应商(同一供应商「运行于」另一台电脑时只列那台的一项)。收藏与最近仍按完整目录解析，
+   * 不因收起而消失。
+   */
+  listHiddenProviderIds?: ReadonlySet<string>;
+  /**
+   * 收藏与最近的解析目录；缺省 = `entries`。`entries` 决定常规分组里列什么，这里决定
+   * 「用户存下来的东西还能不能解析回一行」：被隐藏的模型不进常规分组，但它仍然可调用，
+   * 存过的收藏和最近必须还在。调用方传入「常规清单 ∪ 被隐藏的模型」。
+   */
+  resolveEntries?: readonly UnifiedModelEntry[];
+  /**
+   * 已存收藏 / 最近记录的来源别名解析(如本机成员被并入供应商路由 `sroute:` 后，
+   * 把旧记录里的真实成员映射到合并条目，避免已存收藏与最近消失)。
+   */
+  resolveStoredProviderAlias?: (
+    providerId: string,
+    modelId: string,
+  ) => { providerId: string; modelId: string } | null;
 }): UnifiedListSection[] {
   const { entries, favorites, effectiveEngineOf } = args;
   const q = args.query.trim().toLowerCase();
   const rail: UnifiedRailFilter = q ? { kind: 'all' } : args.rail;
   const matches = args.matchesQuery ?? matchesQuery;
-  const byKey = new Map<string, UnifiedModelEntry>();
-  for (const entry of entries) byKey.set(entryKeyOf(entry.providerId, entry.modelId), entry);
+
+  /**
+   * 把一份「存下来的模型身份」解析回本轮目录里的一行(收藏与最近共用)。
+   *
+   * 旧 Magpie 归一化身份有歧义时不猜测；新记录使用已存在的独立路由身份。
+   * 其它连接继续接受归一化行身份或引擎 wire id。
+   * 解析不到 = 该模型当前不可路由(来源断开 / 目录下架)→ 调用方跳过,**不删条目**:
+   * 连回来就该回来,静默删掉用户存过的东西是不可逆的。
+   */
+  const resolvePool = args.resolveEntries ?? entries;
+  const resolveStoredEntry = (providerId: string, modelId: string) => {
+    // 先看别名：存的成员已并进一条合并的供应商时，这条记录算作交给路由，落在合并后的那一行(成员自己那一行也在列表里，
+    // 不先看别名就会悄悄变成「只用这一家」)。
+    const alias = args.resolveStoredProviderAlias?.(providerId, modelId);
+    const aliased = alias ? resolveStoredModelEntry(resolvePool, alias.providerId, alias.modelId) : null;
+    return aliased ?? resolveStoredModelEntry(resolvePool, providerId, modelId);
+  };
 
   const sections: UnifiedListSection[] = [];
 
   // ── 收藏区 ── 恒置顶,在任何 rail 视图下都显示;按供应商筛选时只留该来源的收藏。
   const favRows: UnifiedListRow[] = [];
   for (const item of favorites) {
-    // 老收藏可能存的是某个引擎的 wire id(合并行之前的行身份就是 wire id):先按归一化 id
-    // 精确命中,失配再按「任一引擎的 wire id」扫一遍 —— 否则升级后老收藏会整条消失。
-    const entry =
-      byKey.get(entryKeyOf(item.providerId, item.modelId)) ??
-      entries.find(
-        (candidate) =>
-          candidate.providerId === item.providerId && entryMatchesModelId(candidate, item.modelId),
-      );
+    const pluginFavorite = args.resolvePluginEngineFavorite?.(item);
+    if (pluginFavorite) {
+      const matchesRail =
+        rail.kind === 'all' ||
+        rail.kind === 'favorites' ||
+        (rail.kind === 'plugin-engine' &&
+          pluginFavorite.engine.providerId === rail.providerId &&
+          (pluginFavorite.engine.deviceId ?? null) === (rail.deviceId ?? null));
+      if (!matchesRail) continue;
+      if (q && args.matchesPluginEngineFavorite && !args.matchesPluginEngineFavorite(pluginFavorite, q)) {
+        continue;
+      }
+      favRows.push({
+        anchor: {
+          kind: 'fav',
+          uid: item.uid,
+          providerId: pluginFavorite.engine.providerId,
+          modelId: pluginFavorite.row.id,
+        },
+        entry: pluginEngineFavoriteStubEntry(pluginFavorite),
+        favorite: item,
+        pluginEngine: pluginFavorite,
+      });
+      continue;
+    }
+    if (rail.kind === 'plugin-engine') continue;
+    const foreign = args.resolveForeignFavorite?.(item);
+    if (foreign) {
+      if (railProviderFilterId(rail) !== null) continue;
+      if (
+        rail.kind === 'engine' &&
+        (effectiveEngineOf
+          ? effectiveEngineOf(foreign.entry, foreign.favorite)
+          : foreign.favorite.agent) !== engineOfAgentKind(rail.agent)
+      )
+        continue;
+      if (!matches(foreign.entry, q)) continue;
+      favRows.push({
+        anchor: {
+          kind: 'fav',
+          uid: item.uid,
+          providerId: foreign.favorite.providerId,
+          modelId: foreign.entry.enginePreferenceId ? foreign.entry.modelId : foreign.favorite.modelId,
+        },
+        entry: foreign.entry,
+        favorite: foreign.favorite,
+        agentDeviceId: foreign.agentDeviceId,
+        ...(foreign.unavailable ? { unavailable: true as const } : {}),
+      });
+      continue;
+    }
+    // 老收藏可能存的是某个引擎的 wire id(合并行之前的行身份就是 wire id):解析口径与最近视图
+    // 共用 resolveStoredEntry（含旧 Magpie 身份的歧义保护）——
+    // 否则升级后老收藏会整条消失。
+    const entry = resolveStoredEntry(item.providerId, item.modelId);
     // 收藏指向的模型已不可路由(来源断开 / 目录下架)→ 本轮不显示;**不删条目**:
     // 连回来就该回来,静默删掉用户存过的配置是不可逆的。
     if (!entry) continue;
-    if (rail.kind === 'provider' && entry.providerId !== rail.providerId) continue;
+    const railProviderId = railProviderFilterId(rail);
+    if (railProviderId !== null && entry.providerId !== railProviderId) continue;
     // 同引擎视图:收藏按**解析后的生效引擎**过滤。收藏是配置快照,不是模型本体 ——
     // 只列点下去仍停在当前引擎的副本。判据只有这一个,不再先按条目自存的 item.agent
     // 硬排除(2026-08-19 review P2):两者在「条目引擎掉出候选」时会分叉 ——
@@ -537,27 +837,66 @@ export function buildUnifiedListSections(args: {
       anchor: {
         kind: 'fav',
         uid: item.uid,
-        providerId: item.providerId,
-        modelId: item.modelId,
+        providerId: entry.providerId,
+        modelId: entry.enginePreferenceId || entry.providerId !== item.providerId ? entry.modelId : item.modelId,
       },
       entry,
       favorite: item,
     });
   }
+  // ★ 视图只陈列收藏:提前返回,不进最近 / 推荐 / 分组。
+  if (rail.kind === 'favorites' || rail.kind === 'plugin-engine') {
+    if (favRows.length > 0) {
+      sections.push({ key: 'favorites', kind: 'favorites', rows: favRows });
+    }
+    return sections;
+  }
+
+  // ── 最近视图 ── **只服务侧栏的「最近」格**(2026-09-16 实测裁决:各供应商 / 全部视图
+  // 不再陈列最近区 —— 它与收藏上下叠放会产生「这两区到底有什么不同」的视觉歧义)。
+  // 因此这里不把最近并入常规列表,而是单独成页:白名单是 store 里最近的 UNIFIED_RECENT_MODELS_LIMIT
+  // 条可路由模型;每行拿的是记录时的**配置副本**(模型 + 引擎 + 深度 + Fast),行身份就是
+  // 这份副本(同一模型不同配置各占一行,锚点 key 即副本身份,见 recentModels 文件头)。
+  if (rail.kind === 'recent') {
+    const recentRows: UnifiedListRow[] = [];
+    for (const item of args.recentModels ?? []) {
+      if (recentRows.length >= UNIFIED_RECENT_MODELS_LIMIT) break;
+      const entry = resolveStoredEntry(item.providerId, item.modelId);
+      if (!entry) continue;
+      if (!matches(entry, q)) continue;
+      recentRows.push({
+        anchor: {
+          kind: 'recent',
+          // 副本身份当锚点:同一模型的不同配置各占一行,选中态只能对着其中一行。
+          key: modelConfigCopyIdentity(item),
+          providerId: entry.providerId,
+          modelId: entry.modelId,
+        },
+        entry,
+        recent: item,
+      });
+    }
+    if (recentRows.length > 0) {
+      sections.push({ key: 'recent', kind: 'recent', rows: recentRows });
+    }
+    return sections;
+  }
+
+  // ── 收藏区 ── 常规视图(全部 / 供应商 / 同引擎)里恒置顶,按供应商筛选时只留该来源。
   if (favRows.length > 0) {
     sections.push({ key: 'favorites', kind: 'favorites', rows: favRows });
   }
-
-  if (rail.kind === 'favorites') return sections;
 
   // ── 分组区 ──
   // 同引擎视图的准入只有一条:候选里有当前引擎。生效引擎是排序优先级,不是隐藏条件
   // (Chris 2026-08-23 纠正 08-19「不显示」裁决):默认 / 用户选过本引擎的在前,其余兼容
   // 行在后。不把兼容行转换成当前引擎 —— 点下去仍按其落点走,落点在别处就走跨引擎确认。
+  const groupProviderId = railProviderFilterId(rail);
   const visible = entries.filter(
     (entry) =>
       matches(entry, q) &&
-      (rail.kind !== 'provider' || entry.providerId === rail.providerId) &&
+      !args.listHiddenProviderIds?.has(entry.providerId) &&
+      (groupProviderId === null || entry.providerId === groupProviderId) &&
       (rail.kind !== 'engine' || entry.candidates.includes(rail.agent)),
   );
   const promoted = new Set<UnifiedModelEntry>();
@@ -723,4 +1062,11 @@ export function priceTierOf(outputPerMtok: number, currency: string): 1 | 2 | 3 
   if (usd <= 3) return 1;
   if (usd <= 15) return 2;
   return 3;
+}
+
+/** A colliding legacy bridge key stays stored but is never guessed onto a gateway route. */
+export function enginePreferenceModelIds(entry: UnifiedModelEntry): string[] {
+  return entry.enginePreferenceId
+    ? [...new Set([entry.enginePreferenceId, ...(entry.legacyEnginePreferenceId ? [entry.legacyEnginePreferenceId] : [])])]
+    : [entry.modelId];
 }

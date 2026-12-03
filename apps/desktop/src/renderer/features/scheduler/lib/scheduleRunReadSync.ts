@@ -16,6 +16,8 @@
  * main 侧广播语义保持不变(仍只在真实更新时发,其他窗口/消费方照旧)。
  */
 
+import { refreshRemoteDeviceSessions } from '../../device-link/refreshRemoteSessions';
+
 type Listener = () => void;
 
 const listeners = new Set<Listener>();
@@ -35,6 +37,7 @@ function emit(): void {
 export interface MarkScheduleRunsReadResult {
   processed: string[];
   failed: string[];
+  /** First write or mirror-refresh error; failed only counts failed run writes. */
   firstError?: string;
 }
 
@@ -46,13 +49,16 @@ export interface MarkScheduleRunsReadResult {
  */
 export async function markScheduleRunsReadAndSync(
   runIds: readonly string[],
+  deviceId?: string,
 ): Promise<MarkScheduleRunsReadResult> {
   const processed: string[] = [];
   const failed: string[] = [];
   let firstError: string | undefined;
   if (runIds.length > 0) {
     const results = await Promise.allSettled(
-      runIds.map((runId) => window.electronAPI.maker.schedule.markRunRead(runId)),
+      runIds.map((runId) => deviceId
+        ? window.electronAPI.deviceLink.invoke(deviceId, 'maker:schedule:mark-run-read', [runId])
+        : window.electronAPI.maker.schedule.markRunRead(runId)),
     );
     results.forEach((result, index) => {
       const runId = runIds[index];
@@ -67,7 +73,16 @@ export async function markScheduleRunsReadAndSync(
       }
     });
   }
-  emit();
+  if (deviceId) {
+    // A successful write (including no-op) is not enough: Done needs a current mirror.
+    // Keep the write counts truthful and report refresh failure through the same error result.
+    try {
+      const refresh = await refreshRemoteDeviceSessions(deviceId, undefined, { scope: 'schedule' });
+      if (refresh !== 'ok') firstError ??= `Remote schedule refresh: ${refresh}`;
+    } catch (error) {
+      firstError ??= error instanceof Error ? error.message : String(error);
+    }
+  } else emit();
   return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
 }
 

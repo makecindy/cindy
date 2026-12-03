@@ -1,29 +1,56 @@
-import { ExternalLink, FolderOpen } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
+import { Eye, ExternalLink, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 export interface OpenInSystemActionsProps {
-  /** Absolute filesystem path of the file to open. */
+  /** Absolute filesystem path of the file to open or reveal. */
   absPath: string;
-  /** Absolute filesystem path of the file's containing folder. */
-  folderPath: string;
   /** Extra classes applied to the outer button row. */
   className?: string;
+  systemPreview?: boolean;
+  primaryOnly?: boolean;
+}
+
+export function canOpenSystemPreview() {
+  return typeof window.electronAPI.openSystemPreview === 'function' &&
+    ['darwin', 'win32'].includes(window.electronAPI.platform);
+}
+
+export async function openSystemPreview(absPath: string, errorMessage: string) {
+  if (!(await window.electronAPI.openSystemPreview(absPath).catch(() => false))) toast.error(errorMessage);
+}
+
+// 在访达 / 资源管理器里选中这个文件。
+export async function revealFileInFolder(absPath: string, t: TFunction) {
+  try {
+    const result = await window.electronAPI.showItemInFolder({ filePath: absPath });
+    if (!result.success) toast.error(result.error || t('ccAgent.common.openFolderFailed'));
+  } catch (err) {
+    toast.error(
+      t('ccAgent.common.openFolderFailedWith', {
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
 }
 
 export function OpenInSystemActions({
   absPath,
-  folderPath,
   className,
+  systemPreview = true,
+  primaryOnly = false,
 }: OpenInSystemActionsProps) {
   const { t } = useTranslation();
 
   const onOpenFile = async () => {
     try {
       const r = await window.electronAPI.openPath(absPath);
-      if (!r.success) toast.error(r.error || t('ccAgent.common.openFailed'));
+      if (shouldShowOpenPathError(r)) toast.error(r.error || t('ccAgent.common.openFailed'));
     } catch (err) {
       toast.error(
         t('ccAgent.common.openFailedWith', {
@@ -33,44 +60,24 @@ export function OpenInSystemActions({
     }
   };
 
-  const onOpenFolder = async () => {
-    try {
-      const r = await window.electronAPI.openPath(folderPath);
-      if (!r.success) toast.error(r.error || t('ccAgent.common.openFolderFailed'));
-    } catch (err) {
-      toast.error(
-        t('ccAgent.common.openFolderFailedWith', {
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    }
-  };
-
   return (
-    <div className={cn('flex items-center gap-2', className)}>
-      <button
-        type="button"
-        onClick={onOpenFile}
-        className={cn(
-          'flex h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-13 font-medium',
-          'bg-[var(--lightbox-cta-bg)] text-[var(--lightbox-cta-fg)] hover:bg-[var(--lightbox-cta-hover)]',
-        )}
-      >
+    <div className={cn('flex flex-wrap items-center justify-center gap-2', className)}>
+      {!primaryOnly && systemPreview && canOpenSystemPreview() && (
+        <Button variant="secondary" size="md" compact type="button"
+          onClick={() => void openSystemPreview(absPath, t('ccAgent.common.openFailed'))}>
+          <Eye size={14} />{t('ccAgent.workdirBrowse.systemPreview')}
+        </Button>
+      )}
+      <Button variant="cta" size="md" compact type="button" onClick={onOpenFile}>
         <ExternalLink size={14} />
         {t('ccAgent.workdirBrowse.unrenderable.openInSystem')}
-      </button>
-      <button
-        type="button"
-        onClick={onOpenFolder}
-        className={cn(
-          'flex h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-13 font-medium',
-          'bg-[var(--settings-menu-bg-hover)] text-foreground hover:bg-[var(--surface-hover)]',
-          'border border-[var(--cmd-palette-border)]',
-        )}
-      >
-        <FolderOpen size={14} />
-        {t('ccAgent.workdirBrowse.unrenderable.revealFolder')}
-      </button>
+      </Button>
+      {!primaryOnly && (
+        <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder(absPath, t)}>
+          <FolderOpen size={14} />
+          {t('ccAgent.workdirBrowse.unrenderable.revealFolder')}
+        </Button>
+      )}
     </div>
   );
 }

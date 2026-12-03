@@ -1,18 +1,34 @@
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
+import { resolveLocalVitestMaxWorkers } from '../../scripts/shared/vitest-local-workers.mjs';
 import { parseVitestCliExclude } from './src/test/vitest/cliExclude';
+import FileTimingReporter, { FILE_TIMINGS_ENV } from './src/test/vitest/fileTimingReporter';
+import { createTimingSequencer } from './src/test/vitest/timingSequencer';
 
 const clientBuildEnv = desktopClientBuildEnv({ allowEnvOverride: false });
 const cliTestExclude = parseVitestCliExclude(process.argv.slice(2));
+const localMaxWorkers = resolveLocalVitestMaxWorkers();
+// CI 设置 XDT_VITEST_FILE_TIMINGS 时额外写出每个测试文件的耗时，供之后按耗时分片。
+// 一旦显式配置 reporters,Vitest 不再自动追加 github-actions,所以这里照原样补回；
+// 未设置时不写 reporters,本地与其余入口保持 Vitest 默认输出。
+const fileTimingReporters = process.env[FILE_TIMINGS_ENV]
+  ? [
+    'default' as const,
+    ...(process.env.GITHUB_ACTIONS === 'true' ? ['github-actions' as const] : []),
+    new FileTimingReporter(),
+  ]
+  : undefined;
 const desktopTestInclude = [
   'src/main/__tests__/**/*.test.ts',
   'src/main/**/__tests__/**/*.test.ts',
-  'src/renderer/__tests__/**/*.test.ts',
-  'src/renderer/**/__tests__/**/*.test.ts',
+  // Renderer tests may live in a feature test directory or beside the
+  // production module (for example src/renderer/lib/*.test.ts). Keep the
+  // pattern broad so a new test cannot silently fall outside the unit gate.
+  'src/renderer/**/*.test.ts',
   // renderer 组件测试(React,tsx):按文件头 `// @vitest-environment jsdom`
-  // 切 DOM 环境;此前 include 只收 .test.ts,tsx 用例根本不会被跑。
-  'src/renderer/**/__tests__/**/*.test.tsx',
+  // 切 DOM 环境；根目录和嵌套目录都由上面的模式覆盖。
+  'src/renderer/**/*.test.tsx',
   'src/preload/__tests__/**/*.test.ts',
   // shared 是 main/renderer 共用的纯函数层;此前漏配导致 src/shared/__tests__
   // 下的测试(如 workingDir.test.ts)从未跑过。
@@ -24,6 +40,7 @@ const desktopTestInclude = [
 const gitIntegrationTestInclude = [
   'src/main/**/*.git-integration.test.ts',
 ];
+const gitSmokeTestInclude = ['src/main/git-review/__tests__/gitReviewSmoke.test.ts'];
 
 export default defineConfig({
   define: {
@@ -53,6 +70,9 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
+      // Browser-only built-in module: mirror its host importmap for hook tests.
+      '@cindy/ext-apps/react': path.resolve(__dirname, 'src/main/mcp-apps/viewStateSdkReact.js'),
+      '@cindy/ext-apps': path.resolve(__dirname, 'src/main/mcp-apps/viewStateSdk.js'),
       // Mirror the renderer alias from tsconfig.json so any test that reaches
       // into renderer code can resolve '@/...' the same way the build does.
       '@': path.resolve(__dirname, 'src/renderer'),
@@ -64,16 +84,28 @@ export default defineConfig({
   },
   test: {
     globals: true,
+    ...(localMaxWorkers !== undefined ? { maxWorkers: localMaxWorkers } : {}),
+    ...(fileTimingReporters ? { reporters: fileTimingReporters } : {}),
+    // CI 的 --shard 按已提交的逐文件耗时切分，片内顺序不变；不分片时完全不受影响。
+    sequence: {
+      sequencer: createTimingSequencer(path.resolve(__dirname, 'src/test/vitest/fileTimings.json')),
+    },
+    setupFiles: [
+      './src/test/vitest/user-data-dir-setup.ts',
+      './src/test/vitest/jsdom-teardown-setup.ts',
+    ],
     // Main-process tests do real IO (loopback HTTP servers, git subprocesses,
     // heavy module imports through the vite-node transform). On Windows those
     // are markedly slower and, under the full desktop suite's worker-pool
-    // contention, light tests intermittently blow past vitest's 5s default and
-    // time out non-deterministically (a different test each run). Give Windows
-    // a wider default so those pass reliably; keep the standard 5s on
-    // Linux/macOS/CI so genuine hangs still surface promptly. Tests that need
-    // even more (multi-step real-git orchestration) still set their own higher
-    // per-file timeout, which overrides this.
-    testTimeout: process.platform === 'win32' ? 20_000 : 5_000,
+    // contention, light tests and their filesystem hooks intermittently blow
+    // past vitest's defaults and time out non-deterministically (a different
+    // test each run). Give Windows a wider 60s default for both so those pass
+    // reliably; keep the standard defaults on Linux/macOS so genuine hangs
+    // still surface promptly. Tests that need even more (multi-step real-git
+    // orchestration) still set their own higher per-file timeout, which
+    // overrides this.
+    testTimeout: process.platform === 'win32' ? 60_000 : 5_000,
+    hookTimeout: process.platform === 'win32' ? 60_000 : 10_000,
     // Node 25 默认开启 webstorage,globalThis.localStorage 变成一个未配
     // --localstorage-file 时方法全缺的残缺对象:node 环境下骗过
     // `typeof localStorage !== 'undefined'` 探测,jsdom 环境下又因 key 已存在
@@ -103,7 +135,23 @@ export default defineConfig({
         test: {
           name: 'standard',
           include: desktopTestInclude,
-          exclude: [...gitIntegrationTestInclude, ...cliTestExclude],
+          exclude: [...gitIntegrationTestInclude, ...gitSmokeTestInclude, ...cliTestExclude],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'git-smoke',
+          include: gitSmokeTestInclude,
+          exclude: cliTestExclude,
+          // Vitest 3 runs single-worker specs after draining the parallel specs
+          // in the same pool. Keep the representative real Git smoke in unit,
+          // without competing with the shard's filesystem-heavy tests. Unlike
+          // groupOrder, this preserves sharding across the full file set.
+          poolOptions: {
+            forks: { singleFork: true },
+            threads: { singleThread: true },
+          },
         },
       },
       {
@@ -112,7 +160,6 @@ export default defineConfig({
           name: 'git-integration',
           include: gitIntegrationTestInclude,
           exclude: cliTestExclude,
-          globalSetup: ['src/test/vitest/desktopTestResourceLock.ts'],
         },
       },
     ],

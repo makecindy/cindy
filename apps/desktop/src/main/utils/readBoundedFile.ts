@@ -38,12 +38,20 @@ export interface ReadBoundedFileOptions {
   rejectHardLinks?: boolean;
   /** 复读同一句柄并比较字节；内容或版本变化时抛出可重试错误。 */
   verifyContentStability?: boolean;
+  /** Optionally lower the size limit using up to 4 KiB from the same verified handle. */
+  maxBytesForPrefix?: (prefix: Buffer) => number;
 }
 
 type ReadBoundedFileNoFollowSyncOptions = Pick<
   ReadBoundedFileOptions,
   'noFollowFlag' | 'containWithin'
->;
+> & {
+  /**
+   * 可选同步缓冲提供器（例如可复用的 scratch buffer），仅限在下次读取前同步消费
+   * 返回切片的调用方使用；返回长度不足时自动回退为独立 Buffer.alloc(size)。
+   */
+  acquireBuffer?: (size: number) => Buffer;
+};
 
 export interface BoundedFileRead {
   bytes: Buffer;
@@ -144,7 +152,7 @@ function sameHandleVersion(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
  * 请求区间,单次读会把合法文件截断成解析失败。EOF 提前时这里只返回实际字节；
  * 调用方随后用句柄版本复核（及可选复读）拒绝并发截断或改写。
  */
-async function readToLength(handle: fs.promises.FileHandle, size: number): Promise<Buffer> {
+export async function readToLength(handle: fs.promises.FileHandle, size: number): Promise<Buffer> {
   const buffer = Buffer.alloc(size);
   let offset = 0;
   while (offset < size) {
@@ -239,6 +247,12 @@ export async function readBoundedFileNoFollowWithStat(
     }
     if (options?.containWithin !== undefined) {
       if (!(await verifyStillWithinRoot(stat, filePath, options.containWithin))) return null;
+    }
+    if (options?.maxBytesForPrefix) {
+      const prefix = await readToLength(handle, Math.min(Number(stat.size), 4096));
+      const limit = options.maxBytesForPrefix(prefix);
+      if (!Number.isFinite(limit) || limit < 0 || Number(stat.size) > Math.min(maxBytes, limit))
+        return null;
     }
     const bytes = await readToLength(handle, Number(stat.size));
     const after = await handle.stat({ bigint: true });
@@ -354,7 +368,8 @@ export function readBoundedFileNoFollowSync(
       if (!verifyStillWithinRootSync(stat, filePath, options.containWithin)) return null;
     }
     const size = Number(stat.size);
-    const buffer = Buffer.alloc(size);
+    const acquired = options?.acquireBuffer?.(size);
+    const buffer = acquired && acquired.byteLength >= size ? acquired : Buffer.alloc(size);
     let offset = 0;
     while (offset < size) {
       const bytesRead = fs.readSync(fd, buffer, offset, size - offset, offset);

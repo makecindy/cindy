@@ -17,6 +17,38 @@
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
+/** Only an absent remote control channel proves that the controlled app needs an update. */
+export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (record?.code === 'CHANNEL_NOT_ALLOWED' || record?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
+  if (record?.code && record.code !== 'IPC_ERROR') return false;
+  const message = typeof record?.message === 'string' ? record.message : '';
+  return /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\](?:\s|$)/.test(message);
+}
+
+/** Legacy desktop refresh markers, also recognized in stop errors after main IPC mapping. */
+export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  'DbClient not ready',
+  'NOT_CONNECTED',
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_TIMEOUT',
+] as const;
+
+const RAW_REMOTE_STOP_UNREACHABLE_CODES = ['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'] as const;
+
+/** Desktop and mobile use the same remote stop failure classification. */
+export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | 'unreachable' | null {
+  if (isRemoteSubagentControlUpdateRequired(error)) return 'unsupported';
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (RAW_REMOTE_STOP_UNREACHABLE_CODES.some(code => record?.code === code)) return 'unreachable';
+  const message = error instanceof Error ? error.message : String(error);
+  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
+  if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
+    || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS
+    .some(marker => record?.code === marker || message.includes(marker)) ? 'unreachable' : null;
+}
+
 export function normalizeAgentTaskTerminalStatus(
   value: unknown,
 ): AgentTaskTerminalStatus | undefined {
@@ -30,6 +62,56 @@ export interface AgentTaskUsage {
   toolUses?: number;
   durationMs?: number;
   costUsd?: number;
+}
+
+export type SubagentToolActivityStatus = 'running' | 'completed' | 'failed';
+
+/** Bounded, redacted recent tool step emitted by a subagent (e.g. Codex child thread). */
+export interface SubagentRecentActivity {
+  id: string;
+  toolName: string;
+  detail?: string;
+  status: SubagentToolActivityStatus;
+  error?: string;
+}
+
+const SUBAGENT_RECENT_ACTIVITIES_MAX = 6;
+const SUBAGENT_ACTIVITY_ID_MAX = 120;
+const SUBAGENT_ACTIVITY_TOOL_MAX = 80;
+const SUBAGENT_ACTIVITY_DETAIL_MAX = 140;
+const SUBAGENT_ACTIVITY_ERROR_MAX = 160;
+const SUBAGENT_LAST_TOOL_SUMMARY_MAX = 160;
+
+export function normalizeSubagentRecentActivities(
+  raw: unknown,
+): SubagentRecentActivity[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SubagentRecentActivity[] = [];
+  for (const item of raw) {
+    if (out.length >= SUBAGENT_RECENT_ACTIVITIES_MAX) break;
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    const id = clampedString(e.id, SUBAGENT_ACTIVITY_ID_MAX);
+    const toolName = clampedString(e.toolName, SUBAGENT_ACTIVITY_TOOL_MAX);
+    const status = e.status === 'running' || e.status === 'completed' || e.status === 'failed'
+      ? e.status
+      : undefined;
+    if (!id || !toolName || !status) continue;
+    const detail = clampedString(e.detail, SUBAGENT_ACTIVITY_DETAIL_MAX);
+    const error = clampedString(e.error, SUBAGENT_ACTIVITY_ERROR_MAX);
+    out.push({
+      id,
+      toolName,
+      ...(detail ? { detail } : {}),
+      status,
+      ...(error ? { error } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function normalizeSubagentLastToolSummary(value: unknown): string | undefined {
+  return clampedString(value, SUBAGENT_LAST_TOOL_SUMMARY_MAX);
 }
 
 /**
@@ -137,8 +219,15 @@ export function normalizeWorkflowProgressEntries(
   return out.length > 0 ? out : undefined;
 }
 
+export type ReportedSubagentActivity = 'unknown' | 'idle' | 'requires_action' | 'observed';
+
+export function reportedSubagentActivity(value: unknown): ReportedSubagentActivity | undefined {
+  return value === 'unknown' || value === 'idle' || value === 'requires_action' || value === 'observed' ? value : undefined;
+}
+
 export interface AgentTaskUpdate {
-  provider: 'claude-code' | 'codex' | 'pi';
+  reportedActivity?: ReportedSubagentActivity;
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   taskId: string;
   parentToolUseId?: string;
   status: AgentTaskStatus;
@@ -148,6 +237,8 @@ export interface AgentTaskUpdate {
   outputFile?: string;
   usage?: AgentTaskUsage;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   taskType?: string;
   workflowName?: string;
   /** `null` is an explicit live-update instruction to clear a stale model badge. */
@@ -167,6 +258,12 @@ export interface AgentTaskUpdate {
  * Derive the visible task status from the live update and its paired tool result.
  * A result is a terminal fact, so it closes a stale `running` update without
  * overriding an explicit failure or stopped state.
+ *
+ * `durableStatus` is the host's `subagent_runs` record for the same task, which
+ * is built from structured lifecycle events rather than result text. A terminal
+ * record is authoritative. A `running` record only proves the paired result is a
+ * launch receipt; the live update still decides whether the task is running, so
+ * a record left behind by a process that died never pins a spinner.
  */
 export function deriveAgentTaskStatus(
   updateStatus: AgentTaskStatus | undefined,
@@ -174,35 +271,165 @@ export function deriveAgentTaskStatus(
   options?: {
     resultIsLaunchReceipt?: boolean;
     persistedStatus?: AgentTaskTerminalStatus;
+
+    resultIsError?: boolean;
+
+    durableStatus?: AgentTaskStatus;
+
   },
 ): AgentTaskStatus {
   const persistedStatus = normalizeAgentTaskTerminalStatus(options?.persistedStatus);
   if (persistedStatus) return persistedStatus;
+  const durableTerminalStatus = normalizeAgentTaskTerminalStatus(options?.durableStatus);
+  if (durableTerminalStatus) return durableTerminalStatus;
+  const resultIsLaunchReceipt =
+    options?.resultIsLaunchReceipt === true || options?.durableStatus === 'running';
   const hasResult = typeof result === 'string' && result.trim().length > 0;
-  if (updateStatus === 'running' && hasResult && !options?.resultIsLaunchReceipt) return 'completed';
+  // resultIsError 只应收口 stale `running` / 缺失 live update 的历史回放;显式
+  // failed / stopped 是用户或系统声明的终态,不得被配对的 tool result 覆盖 ——
+  // live `stopped`(用户中断)配上 SDK 的 <tool_use_error> 回执会被误显示为失败。
+  if (
+    options?.resultIsError
+    && hasResult
+    && (updateStatus === undefined || updateStatus === 'running')
+  ) {
+    return 'failed';
+  }
+  if (updateStatus === 'running' && hasResult && !resultIsLaunchReceipt) return 'completed';
   return updateStatus ?? (hasResult ? 'completed' : 'running');
 }
 
 /**
- * Tool names that spawn a sub-agent task: Claude `Task`/`Agent`, Codex collab agents,
- * PI `subagent`(Cindy 自有扩展注册的工具名,与 pi 社区惯例一致)。
+
+ * 判断子任务工具结果是否以协议级错误收尾(历史回放恢复 failed 的依据)。
  *
- * MCP 工具一律带 `mcp__` 前缀,不会与裸 `subagent` 撞名。
+ * 仅识别 Claude SDK 协议标记 `<tool_use_error>` — 这是 SDK 在 tool call 失败时
+ * 发出的结构化错误格式。不解析任意 JSON 字段或自然语言错误短语,因为子任务结果
+ * 内容是用户工作产物,其中 "errors"/"status"/"stderr" 等字段是数据而非执行信号。
+ *
+ * 调用方约束:此函数仅应在已确认为子任务上下文的调用点使用
+ * (AgentTaskCard / listSessionTasks)。普通工具结果包含 `<tool_use_error>` 时
+ * 不应传入此函数,否则会将非子任务结果误判为失败。
+ *
+ * Authority: Claude protocol `<tool_use_error>` — SDK 在 tool call 失败时发出。
+ */
+export function isSubagentResultError(result: string | undefined): boolean {
+  const text = typeof result === 'string' ? result.trim() : '';
+  if (text.length === 0) return false;
+  // Only trust protocol-level error markers. Subagent result content is arbitrary
+  // user work product -- fields like "errors", "status", "stderr" in JSON output
+  // are data, not execution failure signals. Parsing arbitrary body for
+  // error-looking fields creates false positives that mark successful tasks as
+  // failed after Desktop reload / Mobile reconnect.
+  //
+  // Authority sources:
+  // 1. Claude protocol <tool_use_error> -- emitted by the SDK when a tool call fails
+  // 2. Persisted structured terminal status (agentTaskStatus) -- written by
+  //    messagePersistBroadcaster on terminal observations
+  //
+  // Note: <error> prefix removed -- too generic. A subagent returning
+  // `<error>校验报告</error>` as work output would be misclassified as failure.
+  // Only <tool_use_error> is a reliable protocol-owned error marker.
+  return text.startsWith('<tool_use_error>');
+}
+
+/**
+ * Durable `subagent_runs` status, keyed by every id a spawning tool call or its
+ * live update may carry (parent tool-use id, harness task id, Cindy aliases).
+ */
+export type SubagentRunStatusIndex = ReadonlyMap<string, AgentTaskStatus>;
+
+export interface SubagentRunStatusSource {
+  parentToolUseId?: string;
+  logicalAgentId?: string;
+  identityAliases?: readonly string[];
+  status: string;
+  updatedAt?: number;
+}
+
+/** When several runs claim one alias, the most recently updated run wins. */
+export function buildSubagentRunStatusIndex(
+  runs: readonly SubagentRunStatusSource[],
+): SubagentRunStatusIndex {
+  const index = new Map<string, AgentTaskStatus>();
+  const updatedAtByKey = new Map<string, number>();
+  for (const run of runs) {
+    const status = run.status === 'running' ? 'running' : normalizeAgentTaskTerminalStatus(run.status);
+    if (!status) continue;
+    const updatedAt = typeof run.updatedAt === 'number' ? run.updatedAt : 0;
+    const keys = [run.parentToolUseId, run.logicalAgentId, ...(run.identityAliases ?? [])];
+    for (const key of keys) {
+      if (typeof key !== 'string' || key.length === 0) continue;
+      const previous = updatedAtByKey.get(key);
+      if (previous !== undefined && previous > updatedAt) continue;
+      index.set(key, status);
+      updatedAtByKey.set(key, updatedAt);
+    }
+  }
+  return index;
+}
+
+/** First durable status found under the call's tool-use id or its update's ids. */
+export function lookupSubagentRunStatus(
+  index: SubagentRunStatusIndex | undefined,
+  toolUseId: string | undefined,
+  update?: Pick<AgentTaskUpdate, 'taskId' | 'parentToolUseId'>,
+): AgentTaskStatus | undefined {
+  if (!index || index.size === 0) return undefined;
+  for (const key of [toolUseId, update?.parentToolUseId, update?.taskId]) {
+    if (typeof key !== 'string' || key.length === 0) continue;
+    const status = index.get(key);
+    if (status) return status;
+  }
+  return undefined;
+
+}
+
+const COLLAB_SPAWN_TOOL_RE = /^collab:spawn/i;
+
+/**
+ * Tool names that spawn a sub-agent task: Claude `Task`/`Agent`, Codex collab agents,
+ * PI `subagent` (stable presentation identity; native dispatch is namespaced).
+ *
+ * Runtime names are projected by parseMessageToolUse before card classification.
  */
 export function isSubagentSpawnToolName(toolName: string): boolean {
-  return toolName === 'Agent'
+  return toolName === 'acp:subagent' || toolName === 'Agent'
     || toolName === 'Task'
     || toolName === PI_SUBAGENT_TOOL_NAME
-    || toolName === 'collab:spawn'
-    || toolName === 'collab:spawnAgent';
+    // Codex collab 的 spawn 工具名按版本变化(`collab:spawn` / `collab:spawnAgent`),
+    // 与 translator 的 spawn 判据同口径(前缀),升级后新名字不会静默退化成普通工具行。
+    || COLLAB_SPAWN_TOOL_RE.test(toolName);
 }
 
+/**
+ * Tool names that render as a sub-agent task card: only the calls that actually
+ * launch a child. Codex collab also ships control calls (`collab:wait` /
+ * `collab:sendInput` / `collab:resumeAgent` / `collab:closeAgent`) that address
+ * agents someone else spawned; turning them into task cards showed a phantom
+ * "Subagent wait" card (and a phantom row in the background-task panel) for
+ * every poll. They stay ordinary tool steps (see `describeToolUse` collab kind).
+ */
 export function isAgentTaskToolName(toolName: string): boolean {
-  return isSubagentSpawnToolName(toolName) || toolName.startsWith('collab:');
+  return isSubagentSpawnToolName(toolName);
 }
 
-/** PI 子代理工具名 —— maker-core 的 pi 扩展注册端与本文件的卡片判据共用,不各写字面量。 */
+/**
+ * Claude 子任务工具名（`Agent` / `Task`）。
+ *
+ * `isSubagentResultError` 识别的 `<tool_use_error>` 是 Claude SDK 协议级标记，只对这两个
+ * 工具的结果有意义。后台 Bash、PI subagent 与 Codex `collab:*` 的成功产物可能合法地以该
+ * 前缀开头（例如把该标记当成搜索命中打印出来），无条件按它收口会把成功任务误标成
+ * `failed`。调用方必须先确认工具名属于 Claude 子任务，再把结果交给 `isSubagentResultError`。
+ */
+export function isClaudeSubagentToolName(toolName: string | undefined): boolean {
+  return toolName === 'Agent' || toolName === 'Task';
+}
+
+/** Stable card identity, including persisted calls from before runtime namespacing. */
 export const PI_SUBAGENT_TOOL_NAME = 'subagent';
+/** Pi registration identity: do not claim the generic name used by native user extensions. */
+export const PI_SUBAGENT_RUNTIME_TOOL_NAME = 'cindy_subagent';
 
 /**
  * Validate + shape a raw `agent_task_update` event payload into an `AgentTaskUpdate`.
@@ -210,7 +437,7 @@ export const PI_SUBAGENT_TOOL_NAME = 'subagent';
  */
 export function normalizeAgentTaskUpdate(
   data: unknown,
-  source?: 'claude-code' | 'codex' | 'pi',
+  source?: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): AgentTaskUpdate | null {
   if (!data || typeof data !== 'object') return null;
   const raw = data as Record<string, unknown>;
@@ -225,9 +452,9 @@ export function normalizeAgentTaskUpdate(
     rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'stopped'
       ? rawStatus
       : 'running';
-  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi' || raw.provider === 'acp'
     ? raw.provider
-    : source === 'codex' || source === 'pi'
+    : source === 'codex' || source === 'pi' || source === 'acp'
       ? source
       : 'claude-code';
   const usageRaw = raw.usage && typeof raw.usage === 'object' ? raw.usage as Record<string, unknown> : null;
@@ -240,8 +467,11 @@ export function normalizeAgentTaskUpdate(
       }
     : undefined;
   const workflowProgress = normalizeWorkflowProgressEntries(raw.workflowProgress);
+  const lastToolSummary = normalizeSubagentLastToolSummary(raw.lastToolSummary);
+  const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
+    ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
     status,
@@ -251,6 +481,8 @@ export function normalizeAgentTaskUpdate(
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
+    ...(lastToolSummary ? { lastToolSummary } : {}),
+    ...(recentActivities ? { recentActivities } : {}),
     ...(typeof raw.taskType === 'string' && raw.taskType ? { taskType: raw.taskType } : {}),
     ...(typeof raw.workflowName === 'string' && raw.workflowName ? { workflowName: raw.workflowName } : {}),
     ...(raw.model === null
@@ -271,6 +503,12 @@ export function normalizeAgentTaskUpdate(
 /** Field-wise merge of a newer update over a prior one (newer non-empty fields win). */
 export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: AgentTaskUpdate): AgentTaskUpdate {
   if (!prev) return next;
+  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
+  const lastToolSummary = next.lastToolSummary !== undefined
+    ? next.lastToolSummary
+    : hasNewToolActivity
+      ? undefined
+      : prev.lastToolSummary;
   return {
     ...prev,
     ...next,
@@ -280,6 +518,8 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    lastToolSummary,
+    recentActivities: next.recentActivities ?? prev.recentActivities,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -307,7 +547,7 @@ export function isSameAgentTaskAlias(left: AgentTaskUpdate, right: AgentTaskUpda
 export function applyAgentTaskUpdateEvent(
   prevMap: ReadonlyMap<string, AgentTaskUpdate> | undefined,
   data: unknown,
-  source: 'claude-code' | 'codex' | 'pi' | undefined,
+  source: 'claude-code' | 'codex' | 'pi' | 'acp' | undefined,
   nowIso: string,
 ): Map<string, AgentTaskUpdate> | null {
   const update = normalizeAgentTaskUpdate(data, source);
@@ -361,8 +601,9 @@ export function findAgentTaskUpdate(
  * data only — each client renders status/provider/usage labels in its own locale.
  */
 export interface AgentTaskCardModel {
+  reportedActivity?: ReportedSubagentActivity;
   status: AgentTaskStatus;
-  provider: 'claude-code' | 'codex' | 'pi';
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   /** Best title, or null when nothing usable was found (caller supplies its own fallback). */
   title: string | null;
   description?: string;
@@ -374,6 +615,8 @@ export interface AgentTaskCardModel {
    */
   spawnedAgentName?: string;
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   outputFile?: string;
   totalTokens?: number;
   toolUses?: number;
@@ -417,11 +660,15 @@ export function subagentSpawnResultIndicatesRunning(
     && trimmed === 'Cindy subagent launched. The agent is working in the background.') {
     return true;
   }
+  // Claude Code 2.1.280 appends a notice to the first line (`Async agent
+  // launched successfully. (This tool result is internal metadata …)`) and to
+  // the agentId line, so match the lines by prefix instead of exact text.
   if ((toolName === 'Agent' || toolName === 'Task')
     && (
       trimmed === 'Async agent launched successfully.'
       || (
-        trimmed.startsWith('Async agent launched successfully.\nagentId: ')
+        trimmed.startsWith('Async agent launched successfully.')
+        && /\nagentId: \S/.test(trimmed)
         && trimmed.includes('\nThe agent is working in the background.')
       )
     )) {
@@ -433,31 +680,57 @@ export function subagentSpawnResultIndicatesRunning(
   );
 }
 
+/** Hide Codex's collaboration-tree address in UI only; keep raw IDs for routing. */
+export function formatAgentTaskTitle(
+  provider: AgentTaskUpdate['provider'],
+  title: string | undefined,
+): string | undefined {
+  const text = title?.trim();
+  if (provider === 'codex' && text && /^\/root(?:\/[^/\s]+)+\/?$/.test(text)) {
+    return text.split('/').filter(Boolean).at(-1);
+  }
+  return title;
+}
+
 export function buildAgentTaskCardModel(input: {
   toolName?: string;
   toolInput?: unknown;
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  durableStatus?: AgentTaskStatus;
 }): AgentTaskCardModel {
-  const { toolName, toolInput, update, result, persistedStatus } = input;
-  const status = deriveAgentTaskStatus(update?.status, result, {
-    persistedStatus,
-    resultIsLaunchReceipt:
-      subagentSpawnReceiptName(toolName, toolInput, result) !== undefined
-      || subagentSpawnResultIndicatesRunning(toolName, result),
-  });
-  const provider: 'claude-code' | 'codex' | 'pi' =
+  const { toolName, toolInput, update, result, persistedStatus, durableStatus } = input;
+  // `<tool_use_error>` is only a trustworthy failure witness for Claude
+  // subagent tools (Agent/Task). PI `subagent` / Codex `collab:*` results are
+  // arbitrary work products that may legitimately start with that marker, so
+  // the shared card model narrows by tool name exactly like the desktop
+  // callers (AgentTaskCard / listSessionTasks). With no tool name (history
+  // replay of a legacy update card) fall back to the provider heuristic below,
+  // matching AgentTaskCard's claudeProtocolResult.
+  const providerFallback: 'claude-code' | 'codex' | 'pi' | 'acp' =
     update?.provider
     ?? (toolName?.startsWith('collab:')
       ? 'codex'
-      : toolName === PI_SUBAGENT_TOOL_NAME
+      : toolName === 'acp:subagent' ? 'acp' : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
         : 'claude-code');
+  const claudeProtocolResult = toolName !== undefined
+    ? isClaudeSubagentToolName(toolName)
+    : providerFallback === 'claude-code';
+  const status = deriveAgentTaskStatus(update?.status, result, {
+    persistedStatus,
+    durableStatus,
+    resultIsLaunchReceipt:
+      subagentSpawnReceiptName(toolName, toolInput, result) !== undefined
+      || subagentSpawnResultIndicatesRunning(toolName, result),
+    resultIsError: claudeProtocolResult && isSubagentResultError(result),
+  });
+  const provider = providerFallback;
   const title = compactText(
-    update?.title
+    formatAgentTaskTitle(provider, update?.title
       ?? readInputString(toolInput, ['description', 'task', 'name'])
-      ?? readInputString(toolInput, ['prompt']),
+      ?? readInputString(toolInput, ['prompt'])),
     96,
   );
   const description = compactText(
@@ -468,18 +741,26 @@ export function buildAgentTaskCardModel(input: {
   // title 与运行状态已经表达了同样的信息,再显示「Subagent X 已启动」会让 codex 卡
   // 比 Claude 子代理卡多出一行冗余文案 —— 两者共用同一张卡,形态必须一致。历史回放
   // 拿不到 live update,回执仍是唯一可读摘要,保留原样。
-  const spawnedAgentName = update ? undefined : spawnReceiptName;
+  const spawnedAgentName = update ? undefined : formatAgentTaskTitle(provider, spawnReceiptName);
   // 启动回执命中时 summary 不携带裸路径(路径已在 spawnedAgentName / title 中),
   // 否则手机端会把 agentPath 原样当摘要展示。
-  const summary = spawnReceiptName ? detailText(update?.summary) : detailText(result, update?.summary);
+  // Claude 异步 Agent 的启动回执是写给模型的内部元数据(agentId / output 文件),不当摘要展示。
+  const claudeLaunchReceipt = (toolName === 'Agent' || toolName === 'Task')
+    && subagentSpawnResultIndicatesRunning(toolName, result);
+  const summary = spawnReceiptName || claudeLaunchReceipt
+    ? detailText(update?.summary)
+    : detailText(result, update?.summary);
   return {
     status,
     provider,
+    ...(update?.reportedActivity ? { reportedActivity: update.reportedActivity } : {}),
     title: title ?? null,
     ...(description ? { description } : {}),
     ...(summary ? { summary } : {}),
     ...(spawnedAgentName ? { spawnedAgentName } : {}),
     ...(update?.lastToolName ? { lastToolName: update.lastToolName } : {}),
+    ...(update?.lastToolSummary ? { lastToolSummary: update.lastToolSummary } : {}),
+    ...(update?.recentActivities ? { recentActivities: update.recentActivities } : {}),
     ...(update?.outputFile ? { outputFile: update.outputFile } : {}),
     ...(typeof update?.usage?.totalTokens === 'number' ? { totalTokens: update.usage.totalTokens } : {}),
     ...(typeof update?.usage?.toolUses === 'number' ? { toolUses: update.usage.toolUses } : {}),

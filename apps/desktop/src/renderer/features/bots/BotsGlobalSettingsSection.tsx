@@ -1,65 +1,32 @@
-/** Shared default model chain; individual teammates may override it. */
-import { useEffect, useState } from 'react';
+import { additionalSettings } from '@/components/settings/AdditionalSettings.settings-search';
+import { useSettingDefinition } from '@/components/settings/useSettingDefinition';
 import { useBotTranslation } from './botPronounContext';
-
-import { cn } from '@/lib/utils';
-import {
-  getEffectiveBotModelChain,
-  setBotGlobalModelChain,
-  subscribeBotGlobalModel,
-} from './botStore';
-import { BotModelChainEditor } from './BotModelChainEditor';
-
-const CARD_CLASS = cn(
-  'rounded-xl p-5',
-  'bg-[var(--settings-theme-card-bg)]',
-  'border border-[var(--settings-theme-card-border)]',
-);
-
-const ROW_LABEL_CLASS = 'text-13 font-medium text-[var(--settings-section-sublabel)]';
-const ROW_HINT_CLASS =
-  'text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70';
+import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Switch } from '@/components/ui/switch';
+import { useBotReplyTargetPreference } from './useBotReplyTargetPreference';
 
 export function BotsGlobalSettingsSection() {
   const { t } = useBotTranslation();
-  const [, bumpModelSettings] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => subscribeBotGlobalModel(() => bumpModelSettings((value) => value + 1)), []);
-  const modelChain = getEffectiveBotModelChain();
-
-  const saveModelChain = (next: typeof modelChain) => {
-    setNotice(null);
-    void setBotGlobalModelChain(next).catch((error: unknown) => {
-      setNotice(error instanceof Error ? error.message : String(error));
-    });
-  };
+  const replySetting = useSettingDefinition(additionalSettings.botReplyTarget, t);
+  const replyTarget = useBotReplyTargetPreference();
 
   return (
-    <div className="flex flex-col gap-[14px]">
-      <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-        {t('bots.globalSettings.title')}
-      </h2>
-      <p className="-mt-2 text-12 leading-[1.5] text-[var(--settings-section-sublabel)] opacity-70">
-        {t('bots.globalSettings.description')}
-      </p>
-
-      <div className={cn(CARD_CLASS, 'flex flex-col gap-4')}>
-        <div>
-          <p className={ROW_LABEL_CLASS}>{t('bots.modelLabel')}</p>
-          <p className={cn('mt-1', ROW_HINT_CLASS)}>
-            {t('bots.globalSettings.description')}
-          </p>
-        </div>
-        <BotModelChainEditor value={modelChain} onChange={saveModelChain} />
-        {notice ? (
-          <p className={ROW_HINT_CLASS} role="status">
-            {notice}
-          </p>
-        ) : null}
-      </div>
-
-      <p className={ROW_HINT_CLASS}>{t('bots.globalSettings.rosterNote')}</p>
-    </div>
+    <SettingsSection title={t('bots.globalSettings.title')}>
+      <SettingsCard>
+        <SettingsRow
+          {...replySetting.anchorProps}
+          title={replySetting.title}
+          hint={replySetting.description}
+          trailing={
+            <Switch {...replySetting.controlProps}
+              aria-label={replySetting.title}
+              className="shrink-0"
+              checked={replyTarget.enabled}
+              onCheckedChange={(value) => replyTarget.setEnabled(value === true)}
+            />
+          }
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }

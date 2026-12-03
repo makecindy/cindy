@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 /**
  * BrowserCommentPopover —— 页面评论的宿主侧输入气泡。
  *
@@ -36,6 +37,9 @@ import {
   type BrowserCommentStyleChange,
 } from '../../../../../shared/browserComment';
 import type { BrowserCommentEditorDraft } from './browserCommentEditorDraft';
+import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
+import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
+import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 interface BrowserCommentPopoverProps {
   /** 锚点(slot 内坐标,px)。 */
@@ -120,9 +124,21 @@ export function BrowserCommentPopover({
   const { t } = useTranslation();
   // 展开 / 收起只影响本次挂载的布局；真正的文本与样式草稿由 Host 控制器持有。
   const [showStyles, setShowStyles] = useState(false);
+  const [stoppingVoice, setStoppingVoice] = useState(false);
   const { text, styleEdits, textEdit } = editorDraft;
+  const editorDraftRef = useRef(editorDraft);
+  editorDraftRef.current = editorDraft;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const submittingVoiceRef = useRef(false);
+
+  const voice = useFieldVoiceInput({
+    draftKey: 'browser-comment',
+    inputRef: textareaRef,
+    value: text,
+    onChange: (next) => onEditorDraftChange({ ...editorDraftRef.current, text: next }),
+    disabled: submitting,
+  });
   // 初始按锚点下方摆;useLayoutEffect 量完实际尺寸后 clamp,一次到位。
   const [pos, setPos] = useState<{ left: number; top: number }>({
     left: anchor.x,
@@ -246,18 +262,34 @@ export function BrowserCommentPopover({
   }, [editorDraft, onEditorDraftChange, onResetDesign]);
 
   const changes = buildChanges();
-  const canSubmit = (text.trim().length > 0 || changes.length > 0) && !submitting;
+  const busy = submitting || stoppingVoice;
+  const canSubmit = (voice.displayText.trim().length > 0 || changes.length > 0) && !busy;
 
-  const handleSubmit = () => {
-    if (!canSubmit) return;
-    onSubmit(text, changes.length > 0 ? changes : undefined);
+  const handleSubmit = async () => {
+    if (!canSubmit || submittingVoiceRef.current) return;
+    let finalText = text;
+    if (voice.isBusy) {
+      submittingVoiceRef.current = true;
+      setStoppingVoice(true);
+      try {
+        const stoppedText = await voice.stop();
+        if (stoppedText === null) return;
+        finalText = stoppedText;
+      } finally {
+        submittingVoiceRef.current = false;
+        setStoppingVoice(false);
+      }
+      if (!finalText.trim() && changes.length === 0) return;
+    }
+    onSubmit(finalText, changes.length > 0 ? changes : undefined);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      handleSubmit();
+      void handleSubmit();
     } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+      if (voice.isBusy) return;
       // isComposing 守卫与 Enter 分支同款:CJK 输入法里 Esc 是"取消当前候选词",
       // 不加守卫会连气泡一起关掉,丢已输入文本与 marker(Greptile P1)。
       e.preventDefault();
@@ -266,9 +298,9 @@ export function BrowserCommentPopover({
   };
 
   const inputCls = cn(
-    'w-full rounded-md border border-[var(--border-default)] bg-transparent',
+    'w-full rounded-full border border-[var(--border-default)] bg-transparent',
     'px-2 py-1 text-12 leading-[1.4] text-[var(--text-primary)]',
-    'placeholder:text-[var(--text-tertiary)] outline-none',
+    'placeholder:text-[var(--text-placeholder)] outline-none',
     'focus:border-[var(--focus-ring)] focus:ring-1 focus:ring-[var(--focus-ring-soft)]',
   );
   const styleTweaksLabel = submitting
@@ -284,7 +316,7 @@ export function BrowserCommentPopover({
       onClick={() => setShowStyles((v) => !v)}
       disabled={submitting}
       className={cn(
-        'flex size-6 items-center justify-center rounded-md transition-colors',
+        'flex size-6 items-center justify-center rounded-lg transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         showStyles || changes.length > 0
           ? 'bg-sidebar-item-active text-sidebar-item-active-foreground'
@@ -299,30 +331,41 @@ export function BrowserCommentPopover({
     <div
       ref={rootRef}
       className={cn(
-        'absolute z-20 flex flex-col gap-2 rounded-lg border border-[var(--border-default)]',
-        'bg-[var(--surface-elevated)] p-2.5 shadow-[var(--shadow-menu)]',
+        'absolute z-page-float flex flex-col gap-2 rounded-lg border border-[var(--border-default)]',
+        'bg-[var(--surface-elevated)] p-2.5 shadow-[shadow:var(--shadow-menu)]',
       )}
       style={{ left: pos.left, top: pos.top, width: POPOVER_WIDTH }}
     >
-      <textarea
-        ref={textareaRef}
-        value={text}
-        onChange={(e) => onEditorDraftChange({ ...editorDraft, text: e.target.value })}
-        onKeyDown={handleKeyDown}
-        rows={3}
-        disabled={submitting}
-        placeholder={t('rightSidebar.browser.commentPlaceholder')}
+      <div
         className={cn(
-          'w-full resize-none rounded-md border border-[var(--border-default)] bg-transparent',
-          'px-2 py-1.5 text-12 leading-[1.5] text-[var(--text-primary)]',
-          'placeholder:text-[var(--text-tertiary)] outline-none',
-          'focus:border-[var(--focus-ring)] focus:ring-1 focus:ring-[var(--focus-ring-soft)]',
+          'flex flex-col rounded-lg border border-[var(--border-default)] bg-transparent',
+          'focus-within:border-[var(--focus-ring)] focus-within:ring-1 focus-within:ring-[var(--focus-ring-soft)]',
         )}
-      />
+      >
+        <textarea
+          ref={textareaRef}
+          value={voice.displayText}
+          readOnly={voice.isBusy}
+          onChange={(e) => onEditorDraftChange({ ...editorDraft, text: e.target.value })}
+          onKeyDown={handleKeyDown}
+          rows={2}
+          disabled={submitting}
+          placeholder={t('rightSidebar.browser.commentPlaceholder')}
+          className={cn(
+            'w-full resize-none bg-transparent',
+            'px-2 pt-1.5 pb-1 text-12 leading-[1.5] text-[var(--text-primary)]',
+            'placeholder:text-[var(--text-placeholder)] outline-none',
+          )}
+        />
+        <div className="flex items-center justify-end px-1.5 pb-1.5 pt-0.5">
+          <VoiceInputButton {...voice.buttonProps} testId="browser-comment-voice" tipSide="top" />
+        </div>
+      </div>
+      <FieldVoiceInputNotice {...voice.noticeProps} />
 
       {/* 样式编辑区(Codex styling feedback):仅元素点选且基线可用时提供。 */}
       {designBaseline && showStyles && (
-        <div className="flex flex-col gap-1.5 rounded-md border border-[var(--border-default)] p-2">
+        <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border-default)] p-2">
           {designBaseline.editableText !== null && (
             <label className="flex items-center gap-2 text-11 text-[var(--text-secondary)]">
               <span className="w-[88px] shrink-0 truncate">
@@ -354,7 +397,7 @@ export function BrowserCommentPopover({
                     value={cssColorToHex(value) ?? hexBaseline}
                     onChange={(e) => setStyleEdit(property, e.target.value)}
                     disabled={submitting}
-                    className="h-6 w-10 shrink-0 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5"
+                    className="h-6 w-10 shrink-0 cursor-pointer rounded-[4px] border border-[var(--border-default)] bg-transparent p-0.5"
                   />
                 ) : (
                   <input
@@ -369,17 +412,17 @@ export function BrowserCommentPopover({
             );
           })}
           <div className="flex justify-end">
-            <button
+            <Button
+              variant="secondary"
+              size="xxs"
+              compact
+              tone="quiet"
               type="button"
               onClick={handleResetStyles}
               disabled={submitting}
-              className={cn(
-                'flex h-5 items-center rounded px-1.5 text-11',
-                'text-[var(--text-tertiary)] hover:bg-sidebar-item-active hover:text-sidebar-item-active-foreground',
-              )}
             >
               {t('rightSidebar.browser.styleReset')}
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -394,7 +437,7 @@ export function BrowserCommentPopover({
                 aria-disabled="true"
                 aria-label={styleTweaksLabel}
                 tabIndex={0}
-                className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="inline-flex rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {styleTweaksButton}
               </span>
@@ -406,31 +449,28 @@ export function BrowserCommentPopover({
           <span />
         )}
         <div className="flex items-center gap-1.5">
-          <button
+          <Button
+            variant="secondary"
+            size="xs"
+            compact
+            tone="quiet"
             type="button"
             onClick={onCancel}
-            disabled={submitting}
-            className={cn(
-              'flex h-6 items-center rounded-md px-2 text-12',
-              'text-[var(--text-secondary)] hover:bg-sidebar-item-active hover:text-sidebar-item-active-foreground',
-              submitting && 'opacity-40',
-            )}
+            disabled={busy}
           >
             {t('rightSidebar.browser.commentCancel')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="cta"
+            size="xs"
+            compact
+            loading={busy}
             type="button"
-            onClick={handleSubmit}
+            onClick={() => void handleSubmit()}
             disabled={!canSubmit}
-            className={cn(
-              'flex h-6 items-center rounded-md px-2.5 text-12 font-medium',
-              'bg-[var(--accent-cta-bg)] text-[var(--accent-pure-cta-fg)]',
-              'hover:bg-[var(--accent-hover)]',
-              !canSubmit && 'cursor-not-allowed opacity-40',
-            )}
           >
             {t('rightSidebar.browser.commentSubmit')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

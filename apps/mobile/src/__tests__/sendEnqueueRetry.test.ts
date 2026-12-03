@@ -1,3 +1,4 @@
+// guard: protocol-compatibility.md: a lost in-flight acknowledgement is not proof of non-delivery; both enqueue adapters must preserve the no-duplicate retry boundary.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -29,12 +30,23 @@ describe('send enqueue weak-network retry ordering', () => {
     return loops;
   };
 
-  it('重试门槛必须要求可安全重发的传输错误且非 in-flight(send 与 outbox 两条路径)', () => {
-    expect(source).toContain("import { isInFlightDeviceLinkError } from '@cindy/device-link';");
+  it('重试门槛必须要求可安全重发的传输错误且非 in-flight(兼容直发路径)', () => {
+    expect(source).toMatch(/import \{ isInFlightDeviceLinkError, isSharedTaskPeer(?:, \w+)* \} from '@cindy\/device-link';/);
     expect(source).toContain("code === 'NOT_CONNECTED' || code === 'BACKPRESSURE'");
     expect(source).toContain("formatted.includes('[BACKPRESSURE]')");
     const loops = extractRetryLoops();
-    expect(loops).toHaveLength(2);
+    expect(loops).toHaveLength(1);
+    const delivery = readFileSync(resolve(process.cwd(), 'src/session/durableOutboxDelivery.ts'), 'utf8');
+    expect(delivery).toContain('record.retrySafe && projection.inputDeliveryVersion === 1');
+    const projectionRead = delivery.indexOf('projection = await deps.projection(record);');
+    const recheck = delivery.indexOf("if (retryWithDurableDelivery && await confirmHistory(true, true) === 'handled') return;");
+    const missCheck = delivery.indexOf('await confirmMissing();', recheck);
+    const enqueue = delivery.indexOf('deps.enqueue(record');
+    expect(projectionRead).toBeGreaterThan(-1);
+    expect(recheck).toBeGreaterThan(-1);
+    expect(missCheck).toBeGreaterThan(recheck);
+    expect(enqueue).toBeGreaterThan(projectionRead);
+    expect(enqueue).toBeGreaterThan(missCheck);
     for (const loopBody of loops) {
       expect(loopBody).toContain('|| isInFlightDeviceLinkError(err)');
       expect(loopBody).toContain('|| !isRetryableEnqueueTransportError(err)');

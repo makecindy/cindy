@@ -49,7 +49,27 @@ async function drain(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): Pr
 }
 
 describe('Claude Code translator tool output normalization', () => {
-  it.each([true, false])('propagates tool_result.is_error=%s to the loop-guard callback', (isError) => {
+  it.each(['toolu_child', null, undefined])('preserves tool-result scope %s without inheriting the last assistant', async (parent) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx();
+    ctx.rt.lastAssistantMeta = { uuid: 'root-assistant' };
+    translateSdkMessage({
+      type: 'user',
+      parent_tool_use_id: parent,
+      message: { content: [{
+        type: 'tool_result', tool_use_id: 'image-tool',
+        content: 'xdt-image://fixture/generated.png',
+      }] },
+    }, queue, ctx);
+    const results = (await drain(queue)).filter((event) => event.type === 'tool_result_full');
+    expect(results).toHaveLength(1);
+    expect(results[0].data).toEqual({
+      toolUseId: 'image-tool', fullText: 'xdt-image://fixture/generated.png', isError: false,
+    });
+    expect(results[0].agentMeta).toEqual(parent ? { parentUuid: parent } : undefined);
+  });
+
+  it.each([true, false])('propagates tool_result.is_error=%s to host feedback and loop-guard', async (isError) => {
     const queue = createAsyncQueue<AgentEvent>();
     const onToolResultDone = vi.fn();
     const ctx = { ...createCtx(), onToolResultDone };
@@ -82,6 +102,9 @@ describe('Claude Code translator tool output normalization', () => {
       ctx,
     );
 
+    expect((await drain(queue)).find(event => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: 'toolu_error_flag', isError,
+    });
     expect(onToolResultDone).toHaveBeenCalledWith(
       'toolu_error_flag',
       'The pages must be numbered',
@@ -336,5 +359,19 @@ describe('Claude Code translator tool output normalization', () => {
       },
       source: 'claude-code',
     });
+  });
+});
+
+// Regression: image-only tool results used to disappear from the GUI; unit tier.
+it('retains native image-only results and their tool identity', async () => {
+  const queue = createAsyncQueue<AgentEvent>();
+  translateSdkMessage({ type: 'user', message: { content: [{ type: 'tool_result',
+    tool_use_id: 'read-image', content: [{ type: 'image', source: {
+      type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=',
+    } }],
+  }] } }, queue, createCtx());
+  expect((await drain(queue)).find(e => e.type === 'tool_result_full')?.data).toMatchObject({
+    toolUseId: 'read-image', fullText: '',
+    processMedia: [{ kind: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' }],
   });
 });

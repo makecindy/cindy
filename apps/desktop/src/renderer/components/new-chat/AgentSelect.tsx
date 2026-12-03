@@ -28,6 +28,15 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
+import {
+  COMPOSER_MENU_ROW,
+  MenuHighlightLayer,
+  menuPanelAttrs,
+  menuRowAttrs,
+  useMenuPanel,
+  withMenuLabels,
+} from '@/components/ui/menu-row';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { MakerVendor } from '@/lib/ccAgent.types';
@@ -123,7 +132,12 @@ export function AgentSelect({
   const [open, setOpen] = useState(false);
   /** field 形态每次打开前按上下可用空间定的方向; null = 用调用方给的 side。 */
   const [autoSide, setAutoSide] = useState<'top' | 'bottom' | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  // The panel's glide highlight follows keyboard focus; MorphPopover owns the width.
+  const panelRef = useMenuPanel(listRef, {
+    lockWidth: false,
+    options: { current: currentFocusedRow },
+  });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selectedOptionRef = useRef<HTMLButtonElement>(null);
   const isCreateAgent = visualVariant === 'create-agent';
@@ -237,8 +251,7 @@ export function AgentSelect({
           ? cn('w-full min-w-0 px-3', dense ? 'h-9' : 'h-10')
           : cn(
               'shrink-0',
-              // 工具条高度是 CREATE AGENT 视觉契约锁定值(见
-              // newMakerCreateAgentVisualContract.test.ts), 保持独立字面量。
+              // 工具条高度是 CREATE AGENT 视觉契约锁定值，保持独立字面量。
               'h-[30px]',
               iconOnly ? 'w-[34px] min-w-[34px] justify-center px-0' : 'px-2.5',
             ),
@@ -252,7 +265,7 @@ export function AgentSelect({
               // 字段形态用设置页输入框底色; 工具条形态用 composer pill 底色。
               isField
                 ? 'bg-[var(--settings-input-bg)]'
-                : 'bg-[var(--composer-pill-bg,#FCFCFC)] dark:bg-[var(--composer-pill-bg,#393838)]',
+                : 'bg-[var(--composer-pill-bg)]',
               'text-[var(--text-primary)]',
             ],
         // 交互态按变体取:create-agent 有自己的 hover/pressed token(某些主题下
@@ -295,7 +308,7 @@ export function AgentSelect({
               'shrink-0',
               isCreateAgent
                 ? 'text-[var(--create-agent-control-icon)]'
-                : 'text-[var(--composer-pill-icon,#3C3F43)] dark:text-[var(--composer-pill-icon,#D9D9D9)]',
+                : 'text-[var(--composer-pill-icon)]',
             )}
           />
         </>
@@ -305,13 +318,15 @@ export function AgentSelect({
 
   const optionsList = (
     <div
-      ref={listRef}
+      ref={panelRef}
       role="listbox"
       aria-label={t('newChat.agentSelect.label')}
       onKeyDown={onListKeyDown}
-      className="flex flex-col gap-0.5"
+      {...menuPanelAttrs}
+      className="relative flex flex-col gap-0.5"
     >
-        <div className="px-2.5 pb-2 pt-1.5 text-11 leading-none text-[var(--model-section-label)]">
+        <MenuHighlightLayer />
+        <div className="px-2.5 pb-2 pt-1.5 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta)]">
           {t('newChat.agentSelect.label')}
         </div>
         {visibleOptions.map((opt) => {
@@ -329,19 +344,20 @@ export function AgentSelect({
               data-morph-autofocus={selected ? 'true' : undefined}
               data-testid={`agent-select-option-${opt.vendor}`}
               onClick={() => select(opt.vendor)}
-              className={cn(
-                'flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-left',
-                'transition-colors duration-100 hover:bg-[var(--model-item-hover)]',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                selected && 'bg-[var(--model-item-hover)]',
-              )}
+              {...menuRowAttrs({ checked: selected })}
+              // Shared menu row (DESIGN §4 Composer dropdown rows): the panel's glide
+              // highlight marks the pointer / keyboard-focused row; the chosen row is the
+              // check and 500, no fill.
+              className={cn(COMPOSER_MENU_ROW, 'flex w-full items-center gap-2.5 px-3 py-2 text-left')}
             >
-              <opt.Mark size={14} className="shrink-0 text-[var(--text-secondary)]" />
-              <span className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--model-item-text)]">
-                {opt.label}
-              </span>
-              {selected && (
-                <Check size={15} className="shrink-0 text-[var(--model-item-check)]" />
+              {withMenuLabels(
+                <>
+                  <opt.Mark size={14} className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                  {selected && (
+                    <Check size={15} className="shrink-0 text-[var(--model-item-check)]" />
+                  )}
+                </>,
               )}
             </button>
           );
@@ -361,7 +377,7 @@ export function AgentSelect({
         panelClassName="p-2"
         panelAriaLabel={t('newChat.agentSelect.label')}
         startBg={
-          isCreateAgent ? 'var(--create-agent-control-bg)' : 'var(--composer-pill-bg, #FCFCFC)'
+          isCreateAgent ? 'var(--create-agent-control-bg)' : 'var(--composer-pill-bg)'
         }
         startBorderColor={
           isCreateAgent ? 'var(--create-agent-control-border)' : 'var(--border-default)'
@@ -391,7 +407,7 @@ export function AgentSelect({
         }}
         className={cn(
           isField ? 'w-[var(--radix-popover-trigger-width)]' : 'w-[196px]',
-          'overflow-hidden rounded-[12px] border p-2 shadow-[var(--shadow-menu)]',
+          'overflow-hidden rounded-xl border p-2 shadow-[shadow:var(--shadow-menu)]',
           'border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)]',
           overlayContentClassName,
         )}

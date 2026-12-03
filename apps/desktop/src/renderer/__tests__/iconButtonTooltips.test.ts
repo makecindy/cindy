@@ -10,6 +10,9 @@ const GUARDED_TOOLTIP_ROOTS = [
   'components/sidebar',
   'components/title-bar',
   'features/cc-agent/sidebar',
+  // Organization plugin publishing (#12495, MagicLizi review): new surfaces start guarded.
+  'features/plugin/audience',
+  'features/plugin/team',
   'features/right-sidebar',
 ] as const;
 const WINDOWS_SYSTEM_CONTROL_PATH = 'components/title-bar/WindowControls.tsx';
@@ -230,8 +233,7 @@ function tooltipContractViolations(): string[] {
           const tooltipExemption = jsxAttribute(node, 'data-tooltip-exempt', sourceFile);
           const isWindowsSystemControlException =
             rendererRelativePath === WINDOWS_SYSTEM_CONTROL_PATH &&
-            staticAttributeValue(tooltipExemption) ===
-              WINDOWS_SYSTEM_CONTROL_TOOLTIP_EXEMPTION;
+            staticAttributeValue(tooltipExemption) === WINDOWS_SYSTEM_CONTROL_TOOLTIP_EXEMPTION;
           const isIconControl =
             isInteractiveControl(node, sourceFile) &&
             !isHiddenFromAccessibilityTree &&
@@ -239,9 +241,7 @@ function tooltipContractViolations(): string[] {
 
           if (
             (nativeTitle && isInteractiveControl(node, sourceFile) && !isTruncatedTextException) ||
-            (isIconControl &&
-              !isWindowsSystemControlException &&
-              !hasManagedTip(node, sourceFile))
+            (isIconControl && !isWindowsSystemControlException && !hasManagedTip(node, sourceFile))
           ) {
             const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
             violations.push(`${rendererRelativePath}:${line + 1}`);
@@ -285,10 +285,15 @@ describe('icon-only button tooltip coverage', () => {
     expect(chromeActions).toContain("import { Tip } from '@/components/ui/tooltip';");
     expect(chromeActions).toContain("'contentHeader.expandSidebar'");
     expect(chromeActions).toContain("'contentHeader.collapseSidebar'");
-    expect(chromeActions).toContain('<Tip text={sidebarToggleLabel} side="bottom">');
+    expect(chromeActions).toContain('<Tip text={sidebarToggleLabel} shortcut={sidebarToggleShortcut} side="bottom">');
     expect(chromeActions).toContain('aria-label={sidebarToggleLabel}');
     expect(menuButton).toContain("import { Tip } from '@/components/ui/tooltip';");
     expect(menuButton).toContain("text={t('titleBar.menu')}");
+    expect(menuButton).toContain('const [menuOpen, setMenuOpen] = useState(false)');
+    expect(menuButton).toContain('<DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>');
+    expect(menuButton).toContain(
+      '<Tip text={t(\'titleBar.menu\')} side="bottom" controlledOpen={menuOpen ? false : undefined}>',
+    );
   });
 
   it('keeps Windows system window controls accessible without visible tips', () => {
@@ -299,9 +304,7 @@ describe('icon-only button tooltip coverage', () => {
     );
     expect(windowControls).not.toContain("import { Tip } from '@/components/ui/tooltip';");
     expect(windowControls).not.toContain('<Tip');
-    expect(
-      windowControls.match(/data-tooltip-exempt="windows-system-control"/g),
-    ).toHaveLength(4);
+    expect(windowControls.match(/data-tooltip-exempt="windows-system-control"/g)).toHaveLength(4);
     expect(windowControls).toContain("aria-label={t('titleBar.minimize')}");
     expect(windowControls).toContain("aria-label={t('titleBar.maximizeOrRestore')}");
     expect(windowControls).toContain("aria-label={t('titleBar.close')}");
@@ -322,6 +325,9 @@ describe('icon-only button tooltip coverage', () => {
   it('does not exempt session-row icon actions from visible tips', () => {
     const sessionItem = rendererSource('features/cc-agent/sidebar/SessionItem.tsx');
     const sessionCard = rendererSource('features/cc-agent/sidebar/SessionCard.tsx');
+    const automationButton = rendererSource(
+      'features/cc-agent/sidebar/AutomationSessionButton.tsx',
+    );
     const actionStart = sessionItem.indexOf('function SessionAction(');
     const cardActionStart = sessionCard.indexOf('function CardAction(');
 
@@ -329,8 +335,9 @@ describe('icon-only button tooltip coverage', () => {
     expect(cardActionStart).toBeGreaterThanOrEqual(0);
     expect(sessionItem.slice(actionStart)).toContain('<Tip text={label}');
     expect(sessionCard.slice(cardActionStart)).toContain('<Tip text={label}');
-    expect(sessionItem).toContain("<Tip text={t('ccAgent.sidebar.scheduleBinding.viewTask')}");
-    expect(sessionCard).toContain("<Tip text={t('ccAgent.sidebar.scheduleBinding.viewTask')}");
+    expect(sessionItem).toContain('<AutomationSessionButton');
+    expect(sessionCard).toContain('<AutomationSessionButton');
+    expect(automationButton).toContain("<Tip text={t('ccAgent.sidebar.scheduleBinding.viewTask')}");
     expect(sessionItem).not.toContain("<Tip text={t('ccAgent.sidebar.automationGenerated')}");
     expect(sessionCard).not.toContain("<Tip text={t('ccAgent.sidebar.automationGenerated')}");
     expect(sessionItem).not.toContain('故意不挂 Tip 浮层');
@@ -350,7 +357,7 @@ describe('icon-only button tooltip coverage', () => {
     expect(rail).toContain('text={t(`ccAgent.sidebar.railNav.${key}`)}');
     expect(sessionHeader).toContain("text={t('ccAgent.sessionHeader.moreActions')}");
     expect(tabBar).toContain("text={t('rightSidebar.tabs.addAria')}");
-    expect(tabBar).toContain('<Tip text={closeAriaLabel}>');
+    expect(tabBar).toContain('<Tip text={closeAriaLabel} shortcut={closeShortcut}>');
   });
 
   it('keeps modal tips visible and row details separate from inline action tips', () => {
@@ -359,12 +366,13 @@ describe('icon-only button tooltip coverage', () => {
     const automation = rendererSource('features/cc-agent/sidebar/AutomationSessionGroupItem.tsx');
     const sessionItem = rendererSource('features/cc-agent/sidebar/SessionItem.tsx');
 
-    expect(mobileDownload).toMatch(
-      /text=\{t\('sidebar\.mobileDownload\.close'\)\}[\s\S]*?contentClassName="z-\[10001\]"/,
-    );
-    expect(sessionExport).toMatch(
-      /sessionShare\.export\.(?:hide|show)Password[\s\S]*?contentClassName="z-\[10001\]"/,
-    );
+    // 共享 Tip 默认在 tooltip 层(10011),高于所有弹窗;弹窗里的 Tip 不再手动抬层级
+    // (DESIGN.md §6 层级刻度)。
+    expect(rendererSource('components/ui/tooltip.tsx')).toContain("'z-tooltip select-none");
+    expect(mobileDownload).toContain("text={t('sidebar.mobileDownload.close')}");
+    expect(sessionExport).toMatch(/sessionShare\.export\.(?:hide|show)Password/);
+    expect(mobileDownload).not.toMatch(/contentClassName="z-/);
+    expect(sessionExport).not.toMatch(/contentClassName="z-/);
     expect(automation).toContain('controlledOpen={rowTooltipOpen}');
     expect(automation).toContain('setRowTooltipOpen(!isAutomationGroupInlineAction(event.target))');
     expect(automation).toContain('onPointerLeave={() => setRowTooltipOpen(false)}');

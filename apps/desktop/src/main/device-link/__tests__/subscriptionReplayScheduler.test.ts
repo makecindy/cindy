@@ -20,6 +20,7 @@ describe('subscription replay scheduler', () => {
     let presence: Map<string, boolean>;
     let directoryOnline: Map<string, boolean>;
     let relayOnline: boolean;
+    let retained: Set<string>;
     let unresponsive: boolean;
     let tornDown: boolean;
     let refs: Array<{ deviceId: string; topics: string[] }>;
@@ -31,6 +32,7 @@ describe('subscription replay scheduler', () => {
       presence = new Map();
       directoryOnline = new Map();
       relayOnline = true;
+      retained = new Set();
       unresponsive = false;
       tornDown = false;
       refs = [{ deviceId, topics: ['session:one'] }];
@@ -41,6 +43,7 @@ describe('subscription replay scheduler', () => {
         remoteSubscribe,
         isLinkTornDown: () => tornDown,
         isRelayOnline: () => relayOnline,
+        hasOfflineDirectPath: id => retained.has(id),
         isDeviceUnresponsive: () => unresponsive,
         getPresenceAvailability: (id) => presence.get(id)
           ?? (directoryOnline.get(id) === false ? false : undefined),
@@ -87,6 +90,20 @@ describe('subscription replay scheduler', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(remoteSubscribe).toHaveBeenCalledTimes(++attempts);
       }
+    });
+
+    // Unit: actual scheduler with a retained M and an offline neighbour. Previously
+    // relay/presence gates blocked even the first replay; lease loss must end retries.
+    it('replays only the healthy retained data peer during signaling loss and stops when that proof expires', async () => {
+      relayOnline = false; retained.add(deviceId); presence.set(deviceId, false);
+      refs.push({ deviceId: 'other', topics: ['sessions'] });
+      scheduler.replay('data-recovery');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remoteSubscribe).toHaveBeenCalledExactlyOnceWith(deviceId, ['session:one']);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(remoteSubscribe).toHaveBeenCalledTimes(2);
+      retained.clear(); await vi.advanceTimersByTimeAsync(60_000);
+      expect(remoteSubscribe).toHaveBeenCalledTimes(2);
     });
 
     it('stops on explicit unavailability and resumes on the next online trigger', async () => {
@@ -219,7 +236,7 @@ describe('subscription replay scheduler', () => {
     expect(calls).toEqual([['session:one'], ['session:one', 'session:two']]);
   });
 
-  it('does not let an old request clear a new generation after teardown and reacquire', async () => {
+  it('serializes reacquired work behind the cancelled request without losing the new generation', async () => {
     const deviceId = 'device-a';
     const first = deferred<unknown>();
     const second = deferred<unknown>();
@@ -242,7 +259,7 @@ describe('subscription replay scheduler', () => {
     scheduler.replay('ws-online');
     scheduler.teardown();
     scheduler.replay('ws-online-reacquire');
-    expect(remoteSubscribe).toHaveBeenCalledTimes(2);
+    expect(remoteSubscribe).toHaveBeenCalledTimes(1);
 
     first.resolve(undefined);
     await Promise.resolve();
@@ -253,6 +270,32 @@ describe('subscription replay scheduler', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(remoteSubscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds reconnect replay and rechecks subscriptions when queued peers get a slot', async () => {
+    let refs = Array.from({ length: 8 }, (_, index) => ({ deviceId: `peer-${index}`, topics: ['sessions'] }));
+    const pending = deferred<unknown>();
+    const remoteSubscribe = vi.fn().mockReturnValue(pending.promise);
+    const scheduler = createSubscriptionReplayScheduler({
+      snapshotSubscriptions: (id) => refs.filter((ref) => !id || id === ref.deviceId),
+      remoteSubscribe,
+      isLinkTornDown: () => false,
+      isRelayOnline: () => true,
+      isDeviceUnresponsive: () => false,
+      getPresenceAvailability: () => true,
+      isPermanentError: () => false,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    scheduler.replay('ws-online');
+    expect(remoteSubscribe).toHaveBeenCalledTimes(6);
+    refs = refs.filter((ref) => ref.deviceId !== 'peer-6');
+    refs.find((ref) => ref.deviceId === 'peer-7')!.topics = ['session:new'];
+    pending.resolve(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(remoteSubscribe).toHaveBeenCalledTimes(7);
+    expect(remoteSubscribe).toHaveBeenLastCalledWith('peer-7', ['session:new']);
+    scheduler.teardown();
   });
 
   it('invalidates retry timers from an old generation', async () => {

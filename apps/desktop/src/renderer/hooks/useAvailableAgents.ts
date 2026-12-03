@@ -14,6 +14,8 @@
  * "未加载" 当作 "先别隐藏任何入口"(避免异步 fetch 期间误隐藏合法 agent)。
  */
 import { useEffect, useState } from 'react';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { CONTROLLED_MODEL_CATALOG_CHANGED, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
@@ -78,7 +80,7 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
-    const raw = await dl.invoke(deviceId, 'maker:list-available-agents', []);
+    const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', []);
     return Array.isArray(raw) ? (raw.filter((v): v is RuntimeAgentKind =>
       v === 'claude-code' || v === 'codex' || v === 'pi') as RuntimeAgentKind[]) : [];
   }
@@ -145,15 +147,28 @@ function remoteRosterKeys(): Set<string> {
 }
 
 function notifyRosterChanged(deviceId?: string): void {
-  // Presence includes controller-only phones. Only refresh devices whose roster
-  // was actually requested; reverse capability invokes to an iPhone are rejected
-  // and can tear down the peer link currently serving that phone's requests.
+  if (deviceId && !parseModelCatalogKey(deviceId)) {
+    for (const key of remoteRosterKeys()) {
+      const route = parseModelCatalogKey(key);
+      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) notifyRosterChanged(key);
+    }
+  }
+  // Presence includes controller-only phones. Query only devices whose agent
+  // roster has actually been used; probing phones can reject the reverse link
+  // and interrupt their incoming remote-control connection.
   if (deviceId && !remoteRosterKeys().has(deviceId)) return;
   const key = cacheKeyOf(deviceId);
   if (!invalidateAgentsCache(key)) return;
   if (deviceId) refreshRemoteCapabilitiesOnce(deviceId);
   else refreshLocalCapabilitiesOnce();
   for (const listener of rosterListeners.get(key) ?? []) listener();
+}
+
+/** Refresh only rosters routed through this task host, including locally owned sources. */
+export function refreshControlledAvailableAgents(taskDeviceId: string): void {
+  for (const key of remoteRosterKeys()) {
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) notifyRosterChanged(key);
+  }
 }
 
 function ensureRosterSource(key: string): void {
@@ -170,7 +185,7 @@ function ensureRosterSource(key: string): void {
   if (!dl) return;
   remoteRosterSourceInstalled = true;
   dl.onRemotePush?.((push) => {
-    if (push.channel === 'maker:agents:changed') notifyRosterChanged(push.deviceId);
+    if (push.channel === 'maker:agents:changed' || push.channel === CONTROLLED_MODEL_CATALOG_CHANGED) notifyRosterChanged(push.deviceId);
   });
   dl.onPresenceChanged?.((snapshot) => {
     const wasOnline = deviceOnline.get(snapshot.deviceId);
@@ -228,6 +243,8 @@ export interface UseAvailableAgentsResult {
   availableVendors: ReadonlySet<MakerVendor>;
   /** 首次结果是否已返回。未加载完成时消费方不应据此隐藏任何入口。 */
   loaded: boolean;
+  /** 当前查询是否仍在进行；查询失败后为 false，loaded 仍可为 false。 */
+  loading: boolean;
 }
 
 /**
@@ -241,6 +258,7 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
     () => cached?.vendors ?? new Set(),
   );
   const [loaded, setLoaded] = useState(() => cached !== undefined);
+  const [loading, setLoading] = useState(() => cached === undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -250,6 +268,7 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
     const key = cacheKeyOf(deviceId);
     const run = (): void => {
       const requestGeneration = currentAgentsCacheGeneration(key);
+      setLoading(true);
       loadAvailableAgents(deviceId)
         .then((vendors) => {
           if (cancelled || currentAgentsCacheGeneration(key) !== requestGeneration) return;
@@ -263,10 +282,21 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
           log.warn('listAvailableAgents failed; not gating agent entries this cycle', {
             error: err instanceof Error ? err.message : String(err),
           });
+        })
+        .finally(() => {
+          if (cancelled || currentAgentsCacheGeneration(key) !== requestGeneration) return;
+          setLoading(false);
         });
     };
     run();
-    const offRosterChanged = subscribeRosterChanges(key, run);
+    const offRosterChanged = subscribeRosterChanges(key, () => {
+      // A change push revokes the old roster immediately, including while the
+      // replacement request is pending or fails. Consumers can disable writes
+      // until a current-generation response makes the roster authoritative again.
+      setAvailableVendors(new Set());
+      setLoaded(false);
+      run();
+    });
     // 会话期间 Pi 二进制可能被按需下载补齐:窗口重新聚焦时再拉一次,让入口及时出现。
     // 节流:补齐是分钟级的事,秒级来回切窗口不必反复打 IPC(远程还要过隧道)。
     const onFocus = (): void => {
@@ -282,7 +312,7 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
     };
   }, [deviceId]);
 
-  return { availableVendors, loaded };
+  return { availableVendors, loaded, loading };
 }
 
 /** 测试用 —— 清进程内缓存与在途请求(其它代码不应调用)。 */
@@ -297,4 +327,18 @@ export function __resetAvailableAgentsCacheForTest(): void {
   agentsCache.clear();
   inFlight.clear();
   agentsCacheInvalidationScheduled.clear();
+}
+
+/** Model pickers keep the current Harness visible while excluding unregistered runtimes. */
+export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null): readonly RuntimeAgentKind[] | undefined {
+  const { availableVendors, loaded } = useAvailableAgents(deviceId);
+  if (!loaded) return undefined;
+  return (['claude-code', 'codex', 'pi'] as const).filter(
+    (agent) => agent === current || availableVendors.has(toVendor(agent)),
+  );
+}
+
+/** Synchronous projection of the same runtime roster used by the client picker. */
+export function getCachedAvailableVendors(): ReadonlySet<MakerVendor> | null {
+  return agentsCache.get('')?.vendors ?? null;
 }

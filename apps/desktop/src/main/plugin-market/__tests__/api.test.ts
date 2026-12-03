@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { PluginMarketApi } from '../api';
+import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 
 const logger = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -10,13 +10,64 @@ const serverApi = vi.hoisted(() => ({ serverApiFetch: vi.fn() }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: logger.warn, error: vi.fn() }),
 }));
-vi.mock('../../serverApiClient.js', () => ({ serverApiFetch: serverApi.serverApiFetch }));
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: serverApi.serverApiFetch }));
 vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: () => 'https://plugins.example.com',
 }));
 
 const PLUGIN_A = `c${'a'.repeat(24)}`;
 const PLUGIN_B = `c${'b'.repeat(24)}`;
+
+it('reports only the bounded event contract with explicit auth and rechecks before HTTP serialization', async () => {
+  const guard = vi.fn();
+  const events = [{ eventId: 'event-1', releaseId: 'release-1', occurredAt: '2026-10-12T00:00:00.000Z' }];
+  const fetcher = vi.fn().mockImplementation(async (_path, options) => {
+    expect(options).toMatchObject({ method: 'POST', token: 'test-token', skipAutoRefresh: true, skipSessionInvalidation: true });
+    expect(options.bodyFactory()).toEqual({ events });
+    return { accepted: ['event-1'], duplicate: [], rejected: [] };
+  });
+  expect(await new PluginMarketApi(fetcher).reportUsage('plugin/id', events, { token: 'test-token', assertCurrent: guard }))
+    .toMatchObject({ accepted: ['event-1'] });
+  expect(fetcher.mock.calls[0][0]).toBe('/api/plugins/plugin%2Fid/usage-events');
+  expect(guard).toHaveBeenCalledTimes(3);
+});
+
+const buckets = [{ eventId: 'event-1', releaseId: 'release-1', bucketStart: '2026-10-12T00:10:00.000Z', count: 42 }];
+const acceptedBucket = { eventId: 'event-1', count: 42 };
+const bucketAck = { format: 'usage-buckets-v1', accepted: [acceptedBucket], duplicate: [], rejected: [] };
+
+it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async () => {
+  const assertCurrent = vi.fn();
+  const signal = new AbortController().signal;
+  const fetcher = vi.fn().mockImplementation(async (_path, options) => {
+    expect(options).toMatchObject({ method: 'POST', token: 'test-token', signal,
+      skipAutoRefresh: true, skipSessionInvalidation: true, redirect: 'error' });
+    expect(() => options.beforeHop('https://wrong.example')).toThrow('endpoint changed');
+    options.beforeHop('https://market.example/');
+    expect(options.bodyFactory()).toEqual({ format: 'usage-buckets-v1', buckets });
+    return bucketAck;
+  });
+  const result = await new PluginMarketApi(fetcher).reportUsageBuckets('plugin/id', buckets, {
+    token: 'test-token', serverRoot: 'https://market.example', signal, assertCurrent,
+  });
+  expect(result).toEqual({ accepted: [acceptedBucket], duplicate: [], rejected: [] });
+  expect(fetcher.mock.calls[0][0]).toBe('/api/plugins/plugin%2Fid/usage-buckets');
+  expect(assertCurrent).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  { accepted: ['event-1'], duplicate: [], rejected: [] },
+  { ...bucketAck, accepted: [{ eventId: 'event-1', count: 41 }] },
+  { ...bucketAck, duplicate: [acceptedBucket] },
+  { ...bucketAck, rejected: [{ eventId: 'unknown', code: 'EVENT_ID_CONFLICT' }] },
+])('rejects malformed or mismatched bucket receipts without changing routes', async ack => {
+  const fetcher = vi.fn().mockResolvedValue(ack);
+  await expect(new PluginMarketApi(fetcher).reportUsageBuckets('plugin', buckets, {
+    token: 'test-token', serverRoot: 'https://market.example', signal: new AbortController().signal,
+    assertCurrent: () => {},
+  })).rejects.toThrow('Invalid plugin usage');
+  expect(fetcher).toHaveBeenCalledOnce();
+});
 
 function summary(id: string, ghostId: string) {
   return {
@@ -67,10 +118,204 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
     const opts = serverApi.serverApiFetch.mock.calls[0]?.[1] ?? {};
     expect(opts.redactErrorDetails).toBe(true);
     expect(opts.logLabel).toBe('/api/plugins');
+    expect(opts.allowedRedactedErrorCodes).toEqual([
+      'PLUGIN_NAMESPACE_CLIENT_REQUIRED',
+      'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+      'PLUGIN_NAMESPACE_CONFIG_REQUIRED',
+      'PLUGIN_LIST_CHANGED',
+    ]);
+  });
+});
+
+/** serverApiFetch 抛出的错误形状：脱敏后只剩 HTTP 状态与通用码。 */
+function httpError(status: number) {
+  return Object.assign(new Error(`请求失败 (${status})`), { code: status === 0 ? 'NETWORK_ERROR' : `HTTP_${status}`, statusCode: status });
+}
+
+/** 模拟尚未部署 v7.5 读取接口的旧 plugin-server。 */
+function legacyServer(plugins: unknown[], onUnknown: (path: string) => never = (path) => {
+  throw httpError(path === '/api/plugins/resolve?usage=none' ? 404 : 400);
+}) {
+  const fetcher = vi.fn();
+  fetcher.mockImplementation(async (path: string) => {
+    if (path.startsWith('/api/plugins?')) return { schemaVersion: 2, plugins, nextCursor: null };
+    return onUnknown(path);
+  });
+  return fetcher;
+}
+
+describe('PluginMarketApi 旧服务端兼容', () => {
+  // unit：客户端 62588f5ff0 先于服务端 eb701e0d4 上线；旧服务端把 defaults 当插件 ID（400），没有 resolve（404）。
+  it('reads the full catalog when defaults, resolve and catalog do not exist, and remembers it', async () => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha'), { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' }]);
+    const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => 0);
+    await expect(api.defaults()).rejects.toBeInstanceOf(PluginMarketEndpointUnsupportedError);
+
+    const resolved = await api.resolve([{ key: 'a', pluginId: PLUGIN_A }, { key: 'b', ghostId: 'beta', namespace: null },
+      { key: 'missing', ghostId: 'gamma', namespace: null }]);
+    expect(resolved.results.map(row => [row.key, row.status])).toEqual([['a', 'available'], ['b', 'available'], ['missing', 'unavailable']]);
+
+    const page = await api.catalog({ limit: 1, sort: 'default' });
+    expect(page.sort).toBeUndefined();
+    expect(page.plugins.map(plugin => plugin.id)).toEqual([PLUGIN_A]);
+    expect(page.counts).toMatchObject({ all: 2, public: 2, official: 0, community: 1 });
+    expect((await api.catalog({ limit: 1, cursor: page.nextCursor })).plugins.map(plugin => plugin.id)).toEqual([PLUGIN_B]);
+    // 记住旧服务端后不再逐个撞 404 / 400。
+    expect(fetcher.mock.calls.map(call => String(call[0])).filter(path => !path.startsWith('/api/plugins?')))
+      .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
+  });
+
+  it('falls back when only resolve is missing (404) and probes again after the memo expires', async () => {
+    let now = 0;
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')]);
+    const api = new PluginMarketApi(fetcher, undefined, () => 'https://plugins.example.com', () => now);
+    expect((await api.resolve([{ key: 'a', pluginId: PLUGIN_A }])).results[0]!.status).toBe('available');
+    now = 11 * 60_000;
+    await api.resolve([{ key: 'a', pluginId: PLUGIN_A }]);
+    expect(fetcher.mock.calls.filter(call => call[0] === '/api/plugins/resolve?usage=none')).toHaveLength(2);
+  });
+
+  it('does not match an organization plugin with unknown namespace to a public target', async () => {
+    const org = { ...summary(PLUGIN_A, 'alpha'), scope: 'organization', organizationId: 'org-1' };
+    const api = new PluginMarketApi(legacyServer([org]), undefined, () => 'https://plugins.example.com', () => 0);
+    const resolved = await api.resolve([{ key: 'root', ghostId: 'alpha', namespace: null }]);
+    expect(resolved.results).toEqual([{ key: 'root', status: 'unavailable' }]);
+  });
+
+  it.each([0, 401, 403, 500, 503])('does not fall back on HTTP %i', async (status) => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    await expect(api.defaults()).rejects.toMatchObject({ statusCode: status });
+    await expect(api.resolve([{ key: 'a', pluginId: PLUGIN_A }])).rejects.toMatchObject({ statusCode: status });
+    await expect(api.catalog()).rejects.toMatchObject({ statusCode: status });
+    expect(fetcher.mock.calls.some(call => String(call[0]).startsWith('/api/plugins?'))).toBe(false);
+  });
+
+  it('keeps a catalog 400 as an error when the server does have defaults', async () => {
+    const fetcher = vi.fn();
+    fetcher.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/plugins/defaults')) return { schemaVersion: 2, plugins: [], nextCursor: null };
+      throw httpError(400);
+    });
+    await expect(new PluginMarketApi(fetcher).catalog({ query: 'x' })).rejects.toMatchObject({ statusCode: 400 });
+    expect(fetcher.mock.calls.some(call => String(call[0]).startsWith('/api/plugins?'))).toBe(false);
+  });
+
+  it.each([404, 405, 400])('keeps the absent recommendations route fallback for HTTP %i', async (status) => {
+    const fetcher = legacyServer([], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    await expect(api.recommendations('public')).rejects.toBeInstanceOf(PluginMarketEndpointUnsupportedError);
+    await expect(api.recommendations()).rejects.toBeInstanceOf(PluginMarketEndpointUnsupportedError);
+    expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+      '/api/plugins/recommendations?publishers=public&usage=none',
+      ...(status === 400 ? ['/api/plugins/defaults?limit=100&usage=none'] : []),
+    ]);
   });
 });
 
 describe('PluginMarketApi', () => {
+  // Unit: one HTTP call for either server generation. Verify the existing version
+  // and simulator migration signals survive when the recommendation query opts in.
+  it.each([false, true])('reads recommendations from servers with public opt-in support %s', async (supportsPublic) => {
+    const official = { ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' };
+    const community = { ...summary(PLUGIN_B, 'beta'), publisherKind: 'personal' };
+    const unattributed = { ...summary(`c${'c'.repeat(24)}`, 'gamma'), publisherKind: null };
+    const oldResponse = { plugins: [official], windowStart: '2026-11-08T08:35:00.000Z', windowEnd: '2026-11-09T08:35:00.000Z' };
+    const fetcher = pagedFetcher(oldResponse, supportsPublic ? { ...oldResponse, plugins: [official, community, unattributed] } : oldResponse);
+    const api = new PluginMarketApi(fetcher, () => '1.2.3');
+    expect((await api.recommendations()).plugins.map(plugin => plugin.id)).toEqual([PLUGIN_A]);
+    expect((await api.recommendations('public')).plugins.map(plugin => plugin.id))
+      .toEqual(supportsPublic ? [PLUGIN_A, PLUGIN_B, unattributed.id] : [PLUGIN_A]);
+    expect(fetcher.mock.calls.map(([path, options]) => [path, options.headers])).toEqual([
+      ['/api/plugins/recommendations?usage=none', { 'x-cindy-version': '1.2.3', 'x-cindy-plugin-migrations': 'simulator-id-v1' }],
+      ['/api/plugins/recommendations?publishers=public&usage=none', { 'x-cindy-version': '1.2.3', 'x-cindy-plugin-migrations': 'simulator-id-v1' }],
+    ]);
+  });
+
+  // unit：v7.5 市场必须按页读取；旧 listAll 用例不能证明首屏不会追完整目录。
+  it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
+    const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
+      counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
+    const result = await new PluginMarketApi(fetcher).catalog({ query: 'alpha', limit: 12 });
+    expect(result.plugins).toHaveLength(1);
+    expect(result.counts).toMatchObject({ all: 200, official: 145, community: 53 });
+    expect(result.nextCursor).toBe('next-page');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+  });
+
+  // Unit: the HTTP catalog adapter must preserve the new optional wire value
+  // without treating legacy responses as sorted.
+  it('accepts server-defined sort keys and keeps labels as trimmed text', async () => {
+    const sort = 'region_mix_2';
+    const sorts = [
+      { key: sort, label: '  <b>按地区</b>  ', metric: { kind: 'count', label: '  地区热度  ' } },
+      { key: 'updated', label: '最近更新', metric: { kind: 'future', label: '不可展示' } },
+    ];
+    const fetcher = pagedFetcher(
+      { plugins: [{ ...summary(PLUGIN_A, 'alpha'), sortValue: 286849 }, { ...summary(PLUGIN_B, 'beta'), sortValue: '286849' }],
+        nextCursor: 'sorted-cursor', counts: null, sort, sorts, metric: { kind: 'date', label: '忽略顶层值' } },
+      { plugins: [{ ...summary(PLUGIN_B, 'beta'), sortValue: 0 }], nextCursor: null, counts: null, sort, sorts },
+    );
+    const api = new PluginMarketApi(fetcher);
+    const first = await api.catalog({ sort: 'default', query: 'alpha', counts: false });
+    expect(first.sorts).toEqual([
+      { key: sort, label: '<b>按地区</b>', metric: { kind: 'count', label: '地区热度' } },
+      { key: 'updated', label: '最近更新' },
+    ]);
+    expect(first.sort).toBe(sort);
+    expect(first).not.toHaveProperty('metric');
+    expect(first.plugins.map(plugin => plugin.sortValue)).toEqual([286849, undefined]);
+    const second = await api.catalog({ sort, cursor: first.nextCursor, query: 'alpha', counts: false });
+    expect(second).toMatchObject({ sort, plugins: [{ id: PLUGIN_B, sortValue: 0 }] });
+    const paths = fetcher.mock.calls.map(([value]) => new URL(String(value), 'https://example.test'));
+    expect(paths.map(path => [path.searchParams.get('sort'), path.searchParams.get('cursor')]))
+      .toEqual([['default', null], [sort, 'sorted-cursor']]);
+  });
+
+  // Unit: malformed optional values are omitted before the catalog reaches IPC.
+  it.each([
+    [{ kind: 'count', label: '热度' }, -1, undefined],
+    [{ kind: 'count', label: '热度' }, Number.MAX_SAFE_INTEGER + 1, undefined],
+    [{ kind: 'count', label: '更'.repeat(25) }, 12, undefined],
+    [{ kind: 'unknown', label: '热度' }, 12, undefined],
+    [{ kind: 'date', label: '更新时间' }, '2026-11-20T02:41:00.000Z', '2026-11-20T02:41:00.000Z'],
+    [{ kind: 'date', label: '更新时间' }, '2026-02-30T00:00:00Z', undefined],
+    [{ kind: 'date', label: '更新时间' }, '2026-11-20', undefined],
+  ])('projects only valid row metric values for %j and %j', async (metric, sortValue, expected) => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), sortValue }],
+      nextCursor: null, counts: null, sort: 'rank', sorts: [{ key: 'rank', label: '排序', metric }] });
+    const result = await new PluginMarketApi(fetcher).catalog({ sort: 'default' });
+    expect(result.sorts).toHaveLength(1);
+    expect(result.plugins.map(plugin => plugin.sortValue)).toEqual([expected]);
+  });
+
+  // Unit: bad optional metadata hides sorting while preserving usable market rows.
+  it.each([
+    ['missing', undefined],
+    ['empty', []],
+    ['oversized', Array.from({ length: 21 }, (_, i) => ({ key: i ? `extra_${i}` : 'updated', label: '选项' }))],
+    ['duplicate keys', [{ key: 'updated', label: '更新' }, { key: 'updated', label: '再次更新' }]],
+    ['invalid key', [{ key: 'updated', label: '更新' }, { key: 'INVALID', label: '无效' }]],
+    ['blank label', [{ key: 'updated', label: '   ' }]],
+    ['long label', [{ key: 'updated', label: '更'.repeat(25) }]],
+    ['missing effective key', [{ key: 'trending', label: '最近热门' }]],
+  ])('ignores %s sort options without discarding the catalog', async (_description, sorts) => {
+    const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'cursor',
+      counts: null, sort: 'updated', sorts });
+    const result = await new PluginMarketApi(fetcher).catalog({ sort: 'default', counts: false });
+    expect(result.plugins.map(plugin => plugin.id)).toEqual([PLUGIN_A]);
+    expect(result.sort).toBe('updated');
+    expect(result.sorts).toBeUndefined();
+    expect(result.plugins.map(plugin => plugin.sortValue)).toEqual([undefined]);
+  });
+
+  it('rejects incomplete target responses instead of interpreting them as missing installations', async () => {
+    const fetcher = pagedFetcher({ results: [], currentOrganization: null, removals: [] });
+    await expect(new PluginMarketApi(fetcher).resolve([{ key: 'installed', pluginId: PLUGIN_A }])).rejects.toThrow();
+    expect(fetcher.mock.calls[0]![0]).toBe('/api/plugins/resolve?usage=none');
+  });
+
   it('paginates with opaque cursors and deduplicates repeated ids', async () => {
     const fetcher = pagedFetcher(
       { plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: PLUGIN_A },
@@ -90,6 +335,64 @@ describe('PluginMarketApi', () => {
       headers: { 'x-cindy-version': '1.2.3' },
       timeoutMs: 15_000,
     });
+  });
+
+  it('sends the client version on detail and download unchanged', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({
+        schemaVersion: 2,
+        plugin: {
+          ...summary(PLUGIN_A, 'alpha'),
+          currentRelease: {
+            ...summary(PLUGIN_A, 'alpha').currentRelease,
+            manifest: {
+              schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
+              entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+            },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        url: 'https://downloads.example.test/plugin.cindy',
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 42,
+      });
+    const api = new PluginMarketApi(fetcher, () => '0.0.0-dev');
+    await api.detail(PLUGIN_A);
+    await api.download(PLUGIN_A, 'release-alpha');
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
+    expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
+  });
+
+  // Unit: update history is opt-in; invalid optional entries cannot break the detail.
+  it('keeps validated top-level update history on detail requests that opt in', async () => {
+    const latest = { version: '1.0.0', publishedAt: '2026-07-23T00:00:00.000Z', releaseNotes: '<b>Plain text</b>' };
+    const response = {
+      plugin: {
+        ...summary(PLUGIN_A, 'alpha'),
+        currentRelease: {
+          ...summary(PLUGIN_A, 'alpha').currentRelease,
+          manifest: {
+            schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
+            entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+          },
+        },
+      },
+      updates: [latest, null, { ...latest, publishedAt: 'invalid' }, { ...latest, releaseNotes: ' ' },
+        { ...latest, version: 'a'.repeat(33) }],
+    };
+    const fetcher = pagedFetcher(response, response, { ...response, updates: {} });
+    const api = new PluginMarketApi(fetcher);
+    expect(await api.detail(PLUGIN_A)).not.toHaveProperty('updates');
+    expect(await api.detail(PLUGIN_A, { readmeLocale: 'zh-CN', includeUpdates: true, usage: 'week' })).toMatchObject({ updates: [latest] });
+    expect(await api.detail(PLUGIN_A, { includeUpdates: true })).toMatchObject({ updates: [] });
+    expect(fetcher.mock.calls.map(([request]) => request)).toEqual([
+      `/api/plugins/${PLUGIN_A}?usage=none`,
+      `/api/plugins/${PLUGIN_A}?usage=week&readmeLocale=zh-CN&includeUpdates=true`,
+      `/api/plugins/${PLUGIN_A}?usage=none&includeUpdates=true`,
+    ]);
   });
 
   it('deduplicates removals by pluginId across pages keeping the first-seen notice', async () => {
@@ -205,6 +508,31 @@ describe('PluginMarketApi', () => {
     });
   });
 
+  it('rejects a later page whose organization namespace conflicts with the first-page identity', async () => {
+    const fetcher = pagedFetcher(
+      {
+        plugins: [], nextCursor: PLUGIN_A,
+        currentOrganization: { organizationId: 'org-acme', orgSlug: 'acme', pluginPrefix: 'acme' },
+      },
+      {
+        plugins: [{ ...summary(PLUGIN_B, 'beta'), scope: 'organization',
+          organizationId: 'org-other', namespace: 'other' }],
+        nextCursor: null,
+      },
+    );
+    await expect(new PluginMarketApi(fetcher).listAll()).rejects.toThrow('namespace');
+  });
+
+  it('rejects conflicting organization facts across pages even with empty listings', async () => {
+    const fetcher = pagedFetcher(
+      { plugins: [], nextCursor: PLUGIN_A,
+        currentOrganization: { organizationId: 'org-acme', orgSlug: 'acme', pluginPrefix: 'acme' } },
+      { plugins: [], nextCursor: null,
+        currentOrganization: { organizationId: 'org-other', orgSlug: 'other', pluginPrefix: 'other' } },
+    );
+    await expect(new PluginMarketApi(fetcher).listAll()).rejects.toThrow('currentOrganization');
+  });
+
   it('keeps a null currentOrganization as a personal-identity fact', async () => {
     const fetcher = pagedFetcher({
       plugins: [summary(PLUGIN_A, 'alpha')],
@@ -215,5 +543,101 @@ describe('PluginMarketApi', () => {
     await expect(new PluginMarketApi(fetcher).listAll()).resolves.toMatchObject({
       currentOrganization: null,
     });
+  });
+
+  it('keeps one organization access error across pages and rejects a disagreement', async () => {
+    const organization = { organizationId: 'org-acme', orgSlug: 'acme', pluginPrefix: 'acme' };
+    const accessError = { code: 'PLUGIN_NAMESPACE_CONFIG_REQUIRED', message: '暂不可用' };
+    const consistent = pagedFetcher(
+      {
+        plugins: [summary(PLUGIN_A, 'alpha')],
+        nextCursor: 'cursor-1',
+        currentOrganization: organization,
+        organizationAccessError: accessError,
+      },
+      {
+        plugins: [summary(PLUGIN_B, 'beta')],
+        nextCursor: null,
+        currentOrganization: organization,
+        organizationAccessError: accessError,
+      },
+    );
+    await expect(new PluginMarketApi(consistent).listAll()).resolves.toMatchObject({
+      plugins: [{ id: PLUGIN_A }, { id: PLUGIN_B }],
+      removals: [],
+      organizationAccessError: accessError,
+    });
+
+    const changedReason = pagedFetcher(
+      {
+        plugins: [summary(PLUGIN_A, 'alpha')],
+        nextCursor: 'cursor-1',
+        currentOrganization: organization,
+        organizationAccessError: {
+          code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+          message: '稍后重试',
+        },
+      },
+      {
+        plugins: [summary(PLUGIN_B, 'beta')],
+        nextCursor: null,
+        currentOrganization: organization,
+        organizationAccessError: accessError,
+      },
+    );
+    await expect(new PluginMarketApi(changedReason).listAll()).resolves.toMatchObject({
+      plugins: [{ id: PLUGIN_A }, { id: PLUGIN_B }],
+      organizationAccessError: {
+        code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+        message: '稍后重试',
+      },
+    });
+
+    const disagreed = pagedFetcher(
+      {
+        plugins: [summary(PLUGIN_A, 'alpha')],
+        nextCursor: 'cursor-1',
+        currentOrganization: organization,
+        organizationAccessError: accessError,
+      },
+      {
+        plugins: [summary(PLUGIN_B, 'beta')],
+        nextCursor: null,
+        currentOrganization: organization,
+      },
+    );
+    await expect(new PluginMarketApi(disagreed).listAll()).rejects.toThrow('organizationAccessError');
+  });
+
+  it('restarts the catalog once after PLUGIN_LIST_CHANGED and does not loop', async () => {
+    const changed = Object.assign(new Error('changed'), {
+      code: 'PLUGIN_LIST_CHANGED',
+      statusCode: 409,
+    });
+    const restarted = vi.fn()
+      .mockResolvedValueOnce({
+        schemaVersion: 2,
+        plugins: [summary(PLUGIN_A, 'alpha')],
+        nextCursor: 'cursor-1',
+        currentOrganization: { organizationId: 'org-acme', orgSlug: 'acme', pluginPrefix: 'acme' },
+      })
+      .mockRejectedValueOnce(changed)
+      .mockResolvedValueOnce({
+        schemaVersion: 2,
+        plugins: [summary(PLUGIN_B, 'beta')],
+        nextCursor: null,
+        currentOrganization: { organizationId: 'org-acme', orgSlug: 'acme', pluginPrefix: 'acme' },
+      });
+    await expect(new PluginMarketApi(restarted).listAll()).resolves.toMatchObject({
+      plugins: [{ id: PLUGIN_B }],
+    });
+    expect(restarted).toHaveBeenCalledTimes(3);
+    expect(String(restarted.mock.calls[2]?.[0])).not.toContain('cursor=');
+
+    const stuck = vi.fn().mockRejectedValue(changed);
+    await expect(new PluginMarketApi(stuck).listAll()).rejects.toMatchObject({
+      code: 'PLUGIN_LIST_CHANGED',
+    });
+    expect(stuck).toHaveBeenCalledTimes(2);
   });
 });

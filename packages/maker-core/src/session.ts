@@ -1,3 +1,4 @@
+import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -10,7 +11,17 @@
  * 不持有 LLM client、不做决策、不存任何业务记忆 —— 这些是未来 MetaAgent 的事。
  */
 
+import { appendAutoReviewUserIntent, type AutoReviewUserIntent } from './agents/shared/auto-review-decision.js';
+import { bindSessionSendOwner, readSessionSendTerminalOwner } from './session-send-terminal.js';
+export { markSessionSendTerminal, readSessionSendTerminalStatus } from './session-send-terminal.js';
 import { randomUUID } from 'node:crypto';
+import { ToolLoopGuard } from './agents/shared/loop-guard.js';
+import { AsyncUserQuestions } from './agents/shared/async-user-questions.js';
+import {
+  ToolLoopMonitor,
+  type HardToolLoopVerdict,
+  type ToolLoopReviewer,
+} from './agents/shared/tool-loop-review.js';
 import type { ReviewableAction } from './agents/shared/auto-review.js';
 import type { AutoReviewDecision } from './agents/shared/auto-review-decision.js';
 
@@ -24,6 +35,7 @@ import type {
   Effort,
   PermissionMode,
   AgentKind,
+  EngineKind,
   UserMessage,
 } from './types/common.js';
 import type {
@@ -34,9 +46,9 @@ import type {
   SessionTreeSnapshot,
 } from './types/capabilities.js';
 import { NotSupportedError } from './types/capabilities.js';
-import type { VisionBridgeHook } from './types/vision-bridge.js';
 import type {
   AgentEvent,
+  AskUserQuestionItem,
   InteractionRequest,
   InteractionDecision,
   RewindCommitOptions,
@@ -45,22 +57,33 @@ import type {
   RewindFilesResult,
   SendOrigin,
 } from './types/events.js';
-import { isTerminalAgentErrorEvent, parseToolLoopErrorDetails } from './types/events.js';
+import {
+  isTerminalAgentErrorEvent,
+  isTerminalTurnEvent,
+  parseToolLoopErrorDetails,
+  isTurnWatchdogLivenessEvent,
+} from './types/events.js';
 import type { ContextUsageData } from './types/context-usage.js';
 import type { PiRuntimeCapabilityManifest } from './types/pi-runtime-capabilities.js';
 import type {
+  AgentMcpServerToolsReport,
   AgentSessionHandle,
+  PiModelSwitchPreview,
   AgentSessionTeardownOptions,
   BackgroundTaskSnapshot,
   SendOptions,
+  StartSessionOptions,
   TurnContinuationState,
+  TurnContinuationCancellationReason,
 } from './agents/base-agent.js';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
+  ASYNC_QUESTION_ANSWER,
+  SUPERSEDE_ASYNC_QUESTIONS,
+  AUTO_REVIEW_USER_INTENT,
   TurnDispatchRejectedError,
   TurnDispatchUnconfirmedError,
 } from './agents/base-agent.js';
-import { formatManagedImageReferences } from './agents/shared/managed-image-reference.js';
 import type { Logger } from './interfaces/logger.js';
 
 export type SessionStatus = 'active' | 'aborting' | 'closed' | 'error';
@@ -72,16 +95,17 @@ export interface PermissionModeState {
 
 export type SessionEventListener = (event: AgentEvent) => void;
 export type SessionStatusListener = (status: SessionStatus) => void;
-export type InteractionRequestListener = (req: InteractionRequest) => Promise<InteractionDecision>;
+export type InteractionRequestListener = (req: InteractionRequest, signal?: AbortSignal) => Promise<InteractionDecision>;
 
 /**
- * turn 零事件看门狗阈值(ms)。turn 在跑、却连续这么久**一个事件都没有**,视为整条
+ * turn 零事件看门狗阈值(ms)。turn 在跑、却连续这么久**没有产品进展**,视为整条
  * 链路已死,中断本轮而不是永远转圈。env `XDT_SESSION_TURN_STALL_MS` 覆盖,0 关闭。
  *
  * 与 agent 层 watchdog 的分工:各 agent 内部的 upstream-idle watchdog 只盯"球在上游
  * 却不回话"(claude-code 30min / codex 30min),它们在**工具执行期间刻意不计时** ——
  * 因此工具自己 hang(MCP 卡住、SDK↔子进程 stdio 通道 wedge)时没有任何机制兜底,
- * turn 可以永久挂着。这一层就是兜那个洞:不区分球在谁手里,只看"还有没有动静"。
+ * turn 可以永久挂着。这一层就是兜那个洞:不区分球在谁手里,只看有没有产品进展。
+ * `status` / `account_usage` 是传输层或用量心跳,不算进展(见 isTurnWatchdogLivenessEvent)。
  *
  * 45min 刻意大于 agent 层的 30min,保证正常情况下 agent 自己先自愈、不被抢跑;
  * 只有 agent 层也失灵才轮到这里。
@@ -118,9 +142,55 @@ export const STALL_ABORT_RECOVERY_GRACE_MS = 10_000;
  * 端到端最长不超过 15s(review #944 第十一轮末尾调优)。
  */
 export const MANUAL_ABORT_RECOVERY_GRACE_MS = 15_000;
+/**
+ * 宿主请求的事件流暂停（`holdEventStream`）最长等待。宿主交付生成图要落库、可能经中转
+ * 分块下载，这里给足余量；超时只是放行后续事件，宿主的后台交付照常完成。
+ * abort / close / detach 立即放行，不受这个上限约束（手动 Stop 的复核宽限更短）。
+ */
+export const EVENT_STREAM_HOLD_MS = 20_000;
+/**
+ * The same Codex tool call starting again sooner than this cannot be a new model
+ * response (one sampling takes seconds): it is a script repeating it in a burst.
+ */
+const CODEX_BURST_REPEAT_GAP_MS = 2_000;
 
 /** Shared confirmation budget for provider interrupt ACK and send acceptance. */
 const GRACEFUL_STOP_CONFIRMATION_TIMEOUT_MS = 5_000;
+
+/**
+ * Terminal error message when this host closes a session while its turn is still running.
+ * Hosts match it to tell a local close apart from the agent dying on its own.
+ */
+export const SESSION_CLOSED_MID_TURN_MESSAGE = 'Session closed before the current turn delivered a terminal event';
+
+/**
+ * 运行时已经无法接收新输入。
+ *
+ * 与 `SESSION_RUNNING`（竞态，可排队重试）区分：这里代表这条运行时本身不可再用，宿主
+ * 只能重建会话或明说失败。放在 `code` 上而不是让宿主去解析 message —— 飞书等渠道会把
+ * 派发前失败的原因直接回给用户，解析人话文案既脆弱又会把内部措辞漏出去；固定标识符
+ * 既安全又能进日志。
+ */
+export const SESSION_UNAVAILABLE_CODES = [
+  /** 底层句柄已关闭。 */
+  'SESSION_CLOSED',
+  /** 拆除已开始（含 close 尚未确认完成、以及静默停止后的运行时退场）。 */
+  'SESSION_CLOSING',
+  /** 上一次 close/detach 失败，句柄停在 error 态。 */
+  'SESSION_ERROR',
+] as const;
+
+export type SessionUnavailableCode = (typeof SESSION_UNAVAILABLE_CODES)[number];
+
+/** 带稳定 `code` 的不可用错误；message 保持原有措辞，供本地日志与人读。 */
+export function createSessionUnavailableError(
+  code: SessionUnavailableCode,
+  message: string,
+): Error & { code: SessionUnavailableCode } {
+  const err = new Error(message) as Error & { code: SessionUnavailableCode };
+  err.code = code;
+  return err;
+}
 
 /**
  * turn 零事件看门狗的计时分片长度。额度按片累加,片尾核对真实经过时间,
@@ -143,11 +213,17 @@ function parseTurnStallMs(raw: string | undefined): number {
   return Math.floor(n);
 }
 
+/** Launch-only caller preferences. Live controls and grants have separate authorities. */
+export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
+  'userPrompt' | 'makerMemoryEnabled' | 'displayReasoning'>>;
+
 export interface SessionOptions {
+  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   /** 与 Agent MCP context 同源的本次内存实例代号；省略时由 Session 自铸。 */
   sessionInstanceId?: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   workDir: string;
   handle: AgentSessionHandle;
   capabilities: Capabilities;
@@ -162,16 +238,28 @@ export interface SessionOptions {
    */
   remoteHostId?: string | null;
   /**
+   * 同账号另一台电脑（或 `share:` 分享来源）上运行 Agent 时的设备 id，与 remoteHostId 互斥。
+   * 主进程的发送边界用它判断供应商目录在对端：本机目录不能裁决这类会话的显式来源。
+   */
+  agentDeviceId?: string | null;
+  /**
    * turn 零事件看门狗阈值(ms)。省略 = env / DEFAULT_TURN_STALL_MS；0 = 关闭。
    * 主要供测试注入短阈值，宿主正常不传。
    */
   turnStallMs?: number;
+  /** `holdEventStream` 的最长等待(ms)。省略 = EVENT_STREAM_HOLD_MS；主要供测试注入。 */
+  eventStreamHoldMs?: number;
   /**
-   * 可选：视觉桥钩子（层 B）。host 注入后，session.send 在组装 UserMessage、交给
-   * handle 前调用一次，把用户贴图替换为视觉描述。host 不注入 = 完全跳过，字节级零干扰
-   * （见 docs/vision-bridge-design.md 层 B）。
+   * 宿主整机拆除(Maker.shutdown / 应用退出 / 账号边界切换)是否已开始。
+   * 注入后,Session 用它识别「空闲会话的进程死亡终态错误」并抑制派发;
+   * 缺省 = 永不抑制,与旧行为一致。
    */
-  visionBridge?: VisionBridgeHook;
+  isHostShuttingDown?: () => boolean;
+  /**
+   * 可选：工具循环疑似命中时的辅助模型复核入口（host 注入）。缺省 = 疑似即中断，
+   * 与未接入复核前一致。
+   */
+  toolLoopReviewer?: ToolLoopReviewer;
 }
 
 function redactEventForListeners(event: AgentEvent): AgentEvent {
@@ -252,30 +340,12 @@ function redactNestedStrings(value: unknown, onChange: () => void): unknown {
   return copy;
 }
 
-/**
- * Vision bridging replaces image blocks before the provider adapter sees them.
- * Preserve the Host-managed attachment identities as ordinary per-turn text,
- * without exposing them to the external vision backend or changing image bytes.
- */
-function appendManagedImageReferences(
-  source: UserMessage,
-  bridged: UserMessage,
-): UserMessage {
-  const references = formatManagedImageReferences(source.content);
-  if (!references) return bridged;
-  if (typeof bridged.content === 'string') {
-    return {
-      ...bridged,
-      content: bridged.content ? `${bridged.content}\n${references}` : references,
-    };
-  }
-  return {
-    ...bridged,
-    content: [...bridged.content, { type: 'text', text: references }],
-  };
-}
-
 export interface SessionSendOptions extends SendOptions {
+  /**
+   * Host-owned authorization refresh after all preparation, before vendor dispatch.
+   * Returning undefined preserves the existing intent; an empty intent still clears it.
+   */
+  resolveAutoReviewUserIntent?: () => Promise<AutoReviewUserIntent | undefined>;
   /**
    * Turn reservation 建立后的原子准备钩子。
    *
@@ -298,7 +368,9 @@ export interface SessionSendOptions extends SendOptions {
    * Session 在 active/running 守卫通过、turn reservation 建立后调用；
    * hook 完成后才启动 vendor handle。
    */
-  onAccepted?: () => void | Promise<void>;
+  // Reservation cancellation reaches host preparation (for example Git
+  // snapshots); returning from a cancelled hook never authorizes dispatch.
+  onAccepted?: (signal?: AbortSignal) => void | Promise<void>;
   /** Reservation 建立后立刻回调本轮 turn generation；host 必须用它绑定 leftover，不能等 send 返回后再读最新 generation。 */
   onTurnReserved?: (turnGeneration: number) => void;
   /**
@@ -309,8 +381,12 @@ export interface SessionSendOptions extends SendOptions {
 }
 
 export interface SessionTurnLifecycleObserver {
+  /** A reservation precedes async preparation; it may never reach provider dispatch. */
+  onTurnReserved?(generation: number): ((dispatched: boolean) => void) | void;
+  /** Last synchronous authorization check; no asynchronous work may follow before handle.send. */
+  onDispatching?(): void;
   /** Awaited after option validation and before any provider-owned start hook or send. */
-  beforeProviderStart(turnGeneration: number): void | Promise<void>;
+  beforeProviderStart(turnGeneration: number, signal?: AbortSignal): void | Promise<void>;
   /** Called when a prepared generation never crosses the provider dispatch boundary. */
   onUndispatched(turnGeneration: number): void | Promise<void>;
   /** Called before event listeners for a foreground unclaimed done or terminal error. */
@@ -319,6 +395,14 @@ export interface SessionTurnLifecycleObserver {
     event: AgentEvent;
     isCurrentGeneration: boolean;
   }): void | Promise<void>;
+  /**
+   * Called synchronously, before event listeners see its first event, when the provider starts a
+   * turn on its own: top-level output after this generation's product terminal, with no
+   * `Session.send` reserved and no `Session.steer` carried over (e.g. Claude Code waking itself on a
+   * background task notification). The turn reuses the previous generation and has no turnOrigin.
+   * Claimed continuations never reach here: their `done` is not a product terminal.
+   */
+  onProviderInitiatedTurn?(turnGeneration: number): void;
 }
 
 /**
@@ -331,6 +415,9 @@ export type SessionSendResult =
   | {
       accepted: false;
       reason: 'cancelled-before-dispatch' | 'provider-rejected-before-dispatch';
+      diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      /** 上游拒绝这次派发时的 HTTP 状态（400–599），有界数值。 */
+      upstreamStatus?: number;
     };
 
 export interface SessionTurnControlSnapshot {
@@ -348,11 +435,48 @@ export type SessionGracefulStopResult =
   | { status: 'requested'; turnGeneration: number }
   | { status: 'unconfirmed'; turnGeneration: number; reason: string };
 
+const MAX_STALL_DIAGNOSTIC_TOOLS = 5;
+const SAFE_TOOL_LABEL_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** ACP 规范定义的固定 ToolKind 白名单；ACP 的 toolName 来自展示标题，不能当工具标识符放行。 */
+const ACP_TOOL_KIND_ALLOWLIST: ReadonlySet<string> = new Set([
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'execute',
+  'think',
+  'fetch',
+  'switch_mode',
+  'other',
+]);
+
+/**
+ * 仅保留受控工具标识，供超时告警日志与错误详情使用：
+ * ACP 会话只认固定 ToolKind 白名单，避免标题里的短文件名（如 payroll.csv / .env）或命令进入诊断。
+ */
+function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown>): string | null {
+  if (agentKind === 'acp' || typeof data.acpKind === 'string') {
+    const acpKind = typeof data.acpKind === 'string' ? data.acpKind.trim().toLowerCase() : '';
+    return ACP_TOOL_KIND_ALLOWLIST.has(acpKind) ? acpKind : null;
+  }
+  const toolName = typeof data.toolName === 'string' ? data.toolName.trim() : '';
+  if (toolName && SAFE_TOOL_LABEL_RE.test(toolName)) return toolName;
+  return null;
+}
+
 type TurnControlState = {
   generation: number;
+  toolLoopMonitor: ToolLoopMonitor | null;
+  pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
+  /** 已送达完整结果、尚未送达结果摘要的工具;终态错误必须排在它们的摘要之后。 */
+  awaitingToolResultSummaries: Set<string>;
   activeToolIds: Set<string>;
+  /** 仅保存无用户正文的安全工具标签（短标识符或 ACP kind），供超时诊断使用。 */
+  activeToolLabels: Map<string, string>;
   anonymousActiveTools: number;
-  pendingInteractionToolIds: Map<string, number>;
+  // The null bucket counts blocking requests with no associated tool.
+  pendingInteractionToolIds: Map<string | null, number>;
   gracefulStopState: SessionGracefulStopState;
   gracefulStopPromise: Promise<SessionGracefulStopResult> | null;
 };
@@ -388,32 +512,106 @@ function createSendReservation(generation: number): SendReservation {
   };
 }
 
+/**
+ * Align declared capabilities with the methods actually exposed by a remote
+ * device handle (`agentDeviceId`). A peer may run an older or newer Cindy build
+ * (including after a reconnect), so never advertise a capability whose backing
+ * handle method is absent on this computer.
+ */
+function capabilitiesForRemoteHandle(base: Capabilities, handle: AgentSessionHandle): Capabilities {
+  const overrides: Partial<Capabilities> = {};
+  let changed = false;
+  if (base?.rewind?.supported && typeof handle.commitRewindFiles !== 'function') {
+    overrides.rewind = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to rewind this task',
+    };
+    changed = true;
+  }
+  if (base?.extraDirs?.supported && typeof handle.setExtraDirs !== 'function') {
+    overrides.extraDirs = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to change extra directories',
+    };
+    changed = true;
+  }
+  if (base?.writableDirs?.supported && typeof handle.setWritableDirs !== 'function') {
+    overrides.writableDirs = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to change writable directories',
+    };
+    changed = true;
+  }
+  if (base?.manualCompact?.supported && typeof handle.compactSession !== 'function') {
+    overrides.manualCompact = {
+      supported: false,
+      reason: 'platform-limited',
+      message: 'Update Cindy on the computer running the agent to compact this task',
+    };
+    changed = true;
+  }
+  return changed ? { ...base, ...overrides } : base;
+}
+
 export class Session {
+  /** Caller preferences before generated context; memory-only recovery input. */
+  readonly hostStartupPreferences?: SessionStartupPreferences;
   readonly id: string;
   /** business id 可复用；instanceId 精确标识本次内存 Session incarnation。 */
   readonly instanceId: string;
-  readonly agentKind: AgentKind;
+  readonly agentKind: EngineKind;
+  /** `AgentEvent.source` names built-in engines only; plugin engines leave it unset. */
+  private get eventSource(): AgentKind | undefined {
+    return this.agentKind === 'acp' ? undefined : this.agentKind;
+  }
   readonly workDir: string;
-  readonly capabilities: Capabilities;
+  private readonly initialCapabilities: Capabilities;
+  get capabilities(): Capabilities {
+    const base = this.agentKind === 'acp'
+      ? this.handle.negotiatedCapabilities ?? this.initialCapabilities
+      : this.initialCapabilities;
+    return this.agentDeviceId ? capabilitiesForRemoteHandle(base, this.handle) : base;
+  }
+
+  /** ACP-only command names used when sanitizing host-added wire notes. */
+  getPluginEngineCommandNames(): readonly string[] {
+    return this.handle.getPluginEngineCommandNames?.() ?? [];
+  }
   /** 见 SessionOptions.remoteHostId。 */
   readonly remoteHostId: string | null;
+  /** 见 SessionOptions.agentDeviceId。 */
+  readonly agentDeviceId: string | null;
 
   private readonly handle: AgentSessionHandle;
   private readonly logger: Logger;
-  /** 视觉桥钩子（层 B）。缺省 = 未启用，send 完全跳过。 */
-  private readonly visionBridge: VisionBridgeHook | undefined;
+  private readonly toolLoopReviewer: ToolLoopReviewer | undefined;
+  private toolLoopUserIntent: AutoReviewUserIntent | undefined;
   private permissionModeStateValue: PermissionModeState;
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
+  /** Invalidation only; the provider remains the sole owner of the live Plan flag. */
+  private planModeGeneration = 0;
+  private planModeChangesInFlight = 0;
   /** User/API permission changes, serialized separately so host restores cannot deadlock. */
   private externalPermissionModeChangeChain: Promise<void> = Promise.resolve();
   private externalPermissionModeChangesInFlight = 0;
   /** Host-owned logical turn leases that outlive a vendor's transient idle edge. */
   private readonly hostTurnLeases = new Set<Promise<void>>();
   private readonly eventListeners = new Set<SessionEventListener>();
+  private readonly runtimeRecoveryListeners = new Set<SessionEventListener>();
   private readonly statusListeners = new Set<SessionStatusListener>();
   private interactionListener: InteractionRequestListener | null = null;
   private turnLifecycleObserver: SessionTurnLifecycleObserver | null = null;
+  /** Generation whose turn after the product terminal (no send) is currently open. */
+  private unsolicitedTurnGeneration: number | null = null;
+  /**
+   * Generation that accepted a steer. Claude may run a steer that missed the ending turn as a new
+   * SDK turn without a send; that turn belongs to the steering input, not to the provider.
+   */
+  private steerAcceptedGeneration: number | null = null;
   private status: SessionStatus = 'active';
   /**
    * 同一 Session 的并发 close 共享一次底层关闭过程。renderer 与 main 生命周期钩子可能
@@ -422,6 +620,15 @@ export class Session {
   private closePromise: Promise<void> | null = null;
   /** close/detach 一进入同步入口就置位，早于底层 handle 的异步关闭完成。 */
   private terminationStarted = false;
+  /** 见 SessionOptions.isHostShuttingDown。 */
+  private readonly isHostShuttingDown: () => boolean;
+  /**
+   * The runtime itself began this teardown (dead handle, crashed loop, failed
+   * dispatch, abort / terminal-error recovery). External close()/closeIfIdle()/
+   * detach() callers never set it, so a direct product close is not mistaken
+   * for a self-close even when no Maker close reason was recorded.
+   */
+  private runtimeInitiatedClose = false;
   private eventLoopStarted = false;
   /**
    * 最近一次已观察到的终态事件属于哪个 turn generation；事件迭代器可能在上一轮
@@ -436,6 +643,9 @@ export class Session {
     sdkError?: string;
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
+    outputLimit?: OutputLimitDetails;
+    /** Codex app-server 的结构化错误 tag(如 badRequest / cyberPolicy)。 */
+    codexErrorInfo?: string;
   } | null = null;
   /** Survives N+1 reservation clearing the current snapshot; leftover done must not adopt. */
   private lastObservedTerminalGeneration: number | null = null;
@@ -465,8 +675,28 @@ export class Session {
    * after the handle flips running; leftover N tails must not adopt as N+1.
    */
   private unacceptedSendGeneration: number | null = null;
-  /** True while runEventLoop is blocked in iterator.next(). */
+  /**
+   * True while runEventLoop is blocked on the provider stream: iterator.next(),
+   * including a bounded listener-requested hold that precedes it.
+   */
   private eventLoopAwaiting = false;
+  /** The current-turn event runEventLoop is fanning out; only it may request a hold. */
+  private holdableFanOutEvent: AgentEvent | null = null;
+  /** A hold requested while fanning out `source`, drained before the next provider event. */
+  private pendingEventStreamHold: {
+    source: AgentEvent;
+    followUps: Promise<readonly AgentEvent[]>;
+  } | null = null;
+  /** Ends an in-progress hold early (stop / teardown) without fanning out its follow-ups. */
+  private releaseEventStreamHoldWait: (() => void) | null = null;
+  /**
+   * Fences send admission from the moment a hold is accepted until the loop has
+   * read the event that follows it. The provider may already have marked its
+   * handle idle with `done` queued; without the fence a send could start turn
+   * N+1 before N's terminal is consumed and steal its origin / generation.
+   */
+  private eventStreamHoldFence = false;
+  private readonly eventStreamHoldMs: number;
   /** The blocked next() that was pending when the current send entered handle.send. */
   private inFlightSendOwnsBlockedWait = false;
   /** Last resolve() returned the in-flight send generation. */
@@ -490,6 +720,8 @@ export class Session {
   // ── turn 零事件看门狗（见 DEFAULT_TURN_STALL_MS）────────────────────────
   private readonly turnStallMs: number;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private turnStallDiagnosticState = 'idle';
+  private turnStallLastDiagnosticAt = 0;
   /** 还需要"清醒地"静默多久才判卡死;按分片递减(见 armTurnStallSlice)。 */
   private turnStallRemainingMs = 0;
   /** 当前分片的起始壁钟时刻;片尾据此识别系统挂起。 */
@@ -511,18 +743,33 @@ export class Session {
   private turnGeneration = 0;
   /** 已为哪个 turn 代号排过 abort 复核；同一 turn 上重复 abort 不重复排。 */
   private abortRecoveryScheduledFor: number | null = null;
+  /** Host operations can start new work without creating a user-turn generation. */
+  private abortRecoveryEpoch = 0;
+  /**
+   * 最近一次由真实事件流（非看门狗/宿主合成）观测到终态的 turn 代号。
+   * 用于确认被 abort 的 turn 已经真正收口，从而退役其复核定时器，避免同代际上
+   * 随后启动的 provider-initiated / carried-steer turn 被旧定时器误杀。
+   */
+  private providerTerminalObservedGeneration: number | null = null;
   private lastEventType: string | null = null;
   /** 优雅停止所需的 turn 控制事实；不承担 UI/MCP 会话状态投影。 */
   private turnControlState: TurnControlState | null = null;
+  private readonly asyncUserQuestions: AsyncUserQuestions;
+
+  private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
 
   constructor(opts: SessionOptions) {
+    this.beforeTurn = opts.beforeTurn;
+    this.hostStartupPreferences = opts.hostStartupPreferences
+      ? Object.freeze({ ...opts.hostStartupPreferences }) : undefined;
     this.id = opts.id;
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
     this.handle = opts.handle;
-    this.capabilities = opts.capabilities;
+    this.initialCapabilities = opts.capabilities;
     this.remoteHostId = opts.remoteHostId ?? null;
+    this.agentDeviceId = opts.agentDeviceId ?? null;
     this.logger = opts.logger.child(`s:${this.id}`);
     this.permissionModeStateValue = {
       mode: opts.permissionMode ?? null,
@@ -530,23 +777,77 @@ export class Session {
     };
     this.turnStallMs =
       opts.turnStallMs ?? parseTurnStallMs(process.env.XDT_SESSION_TURN_STALL_MS);
-    this.visionBridge = opts.visionBridge;
+    this.eventStreamHoldMs = opts.eventStreamHoldMs ?? EVENT_STREAM_HOLD_MS;
+    this.isHostShuttingDown = opts.isHostShuttingDown ?? (() => false);
+    this.toolLoopReviewer = opts.toolLoopReviewer;
+    this.asyncUserQuestions = new AsyncUserQuestions({
+      currentOrigin: () => this.currentTurnOrigin,
+      isActive: (generation) => this.status === 'active' && !this.terminationStarted
+        && generation === this.turnGeneration,
+      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
+        || !this.capabilities.sameTurnSteer.supported,
+      resolve: (request) => this.interactionListener!(request),
+      deliver: async (text, signal, requestId, displayText, origin, attachments) => {
+        if (this.asyncQuestionAnswerDispatcher) {
+          return attachments?.length
+            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
+            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
+        }
+        const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
+        const payload: UserMessage | string = attachments?.length
+          ? {
+              type: 'user',
+              content: [
+                ...(text ? [{ type: 'text' as const, text }] : []),
+                ...attachments.map((img) => ({
+                  type: 'image' as const,
+                  path: img.url || img.path,
+                  mimeType: img.mimeType,
+                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+                })),
+              ],
+            }
+          : text;
+        if (this.handle.isTurnRunning?.()) {
+          try { await this.steer(payload, options); return; } catch (error) {
+            // Only a definite idle rejection can start a new turn. Unknown delivery is never replayed.
+            if (!/has no active turn to steer/.test(String(error))) throw error;
+          }
+        }
+        if (signal.aborted) return;
+        const result = await this.send(payload, options);
+        if (!result.accepted) throw new Error('Async question answer was not accepted');
+      },
+      dismiss: (requestId, reason, withdrawalReason) => this.fanOutEvent({
+        type: 'interaction_dismissed', data: { requestId, reason, resolvedAs: 'deny', ...(withdrawalReason ? { withdrawalReason } : {}) }, source: this.eventSource,
+      }),
+      reportError: () => this.fanOutEvent({ type: 'error', source: this.eventSource,
+        data: { message: 'Async question answer delivery failed.', isTerminal: false } }),
+    });
 
     // 注入 InteractionResolver 到底层 handle, 转发到 host 维护的 listener。
     // 没接 listener 时按 kind 给出安全默认: 都视作 deny(host 必须接 listener 才能交互)。
-    this.handle.setInteractionResolver((req) => this.runHostInteraction(req, async () => {
-      if (!this.interactionListener) {
-        this.logger.warn('interaction request received but no listener attached, denying', { kind: req.kind, requestId: req.requestId });
-        if (req.kind === 'ask_user_question') {
-          return { kind: 'ask_user_question', answers: {} };
-        }
-        if (req.kind === 'plan_review') {
-          return { kind: 'plan_review', behavior: 'deny', reason: 'no_listener_attached', dismissed: true };
-        }
-        return { kind: req.kind, behavior: 'deny', reason: 'no_listener_attached' } as InteractionDecision;
+    this.handle.setInteractionResolver((req, signal) => {
+      if (req.kind === 'ask_user_question' && req.delivery === 'async' && this.interactionListener) {
+        // Native Codex emits messages, not pending RPCs. The Session owns their UI lifetime,
+        // just as it owns Claude/Pi questions; do not leave a second adapter continuation.
+        this.asyncUserQuestions.ask(req.questions, this.turnGeneration, req.requestId);
+        return Promise.resolve({ kind: 'ask_user_question' as const, answers: {}, dismissed: true });
       }
-      return await this.interactionListener(req);
-    }));
+      return this.runHostInteraction(req, async () => {
+        if (!this.interactionListener) {
+          this.logger.warn('interaction request received but no listener attached, denying', { kind: req.kind, requestId: req.requestId });
+          if (req.kind === 'ask_user_question') {
+            return { kind: 'ask_user_question', answers: {}, dismissed: true };
+          }
+          if (req.kind === 'plan_review') {
+            return { kind: 'plan_review', behavior: 'deny', reason: 'no_listener_attached', dismissed: true };
+          }
+          return { kind: req.kind, behavior: 'deny', reason: 'no_listener_attached' } as InteractionDecision;
+        }
+        return await (signal ? this.interactionListener(req, signal) : this.interactionListener(req));
+      });
+    });
   }
 
   // ── 公开 API ─────────────────────────────────────────────────────────────
@@ -570,6 +871,8 @@ export class Session {
     sdkError?: string;
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
+    outputLimit?: OutputLimitDetails;
+    codexErrorInfo?: string;
   } {
     if (
       this.turnGeneration <= 0 ||
@@ -597,6 +900,12 @@ export class Session {
         ...(this.terminalEventObservedErrorSignals?.toolLoop
           ? { toolLoop: this.terminalEventObservedErrorSignals.toolLoop }
           : {}),
+        ...(this.terminalEventObservedErrorSignals?.outputLimit
+          ? { outputLimit: this.terminalEventObservedErrorSignals.outputLimit }
+          : {}),
+        ...(this.terminalEventObservedErrorSignals?.codexErrorInfo
+          ? { codexErrorInfo: this.terminalEventObservedErrorSignals.codexErrorInfo }
+          : {}),
       };
     }
     return { kind: 'done', generation: this.turnGeneration };
@@ -609,6 +918,8 @@ export class Session {
       sdkError?: string;
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
+      outputLimit?: OutputLimitDetails;
+      codexErrorInfo?: string;
     } | null;
   } {
     const errorData = (listenerEvent.data ?? null) as {
@@ -617,6 +928,8 @@ export class Session {
       sdkError?: unknown;
       errorStatus?: unknown;
       toolLoop?: unknown;
+      outputLimit?: unknown;
+      codexErrorInfo?: unknown;
     } | null;
     const errorMessage = errorData?.message;
     const signals: {
@@ -624,6 +937,8 @@ export class Session {
       sdkError?: string;
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
+      outputLimit?: OutputLimitDetails;
+      codexErrorInfo?: string;
     } = {};
     if (typeof errorData?.reason === 'string' && errorData.reason.length > 0) {
       signals.reason = errorData.reason;
@@ -636,13 +951,21 @@ export class Session {
     }
     const toolLoop = parseToolLoopErrorDetails(errorData?.toolLoop);
     if (toolLoop) signals.toolLoop = toolLoop;
+    const outputLimit = parseOutputLimitDetails(errorData?.outputLimit);
+    if (outputLimit) signals.outputLimit = outputLimit;
+    // Codex 的结构化 tag 是有界枚举名(translator 只取 tag,不带原文),不需要脱敏。
+    if (typeof errorData?.codexErrorInfo === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(errorData.codexErrorInfo)) {
+      signals.codexErrorInfo = errorData.codexErrorInfo;
+    }
     return {
       message: typeof errorMessage === 'string' && errorMessage.length > 0 ? errorMessage : null,
       signals:
         signals.reason ||
         signals.sdkError ||
         signals.errorStatus !== undefined ||
-        signals.toolLoop
+        signals.toolLoop ||
+        signals.outputLimit ||
+        signals.codexErrorInfo
           ? signals
           : null,
     };
@@ -678,6 +1001,7 @@ export class Session {
       sdkError?: string;
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
+      outputLimit?: OutputLimitDetails;
     } | null;
   } | null {
     const snapshot = this.terminalObservedDuringReservation;
@@ -685,13 +1009,77 @@ export class Session {
     return snapshot;
   }
 
+  private asyncQuestionAnswerDispatcher?: (
+    text: string,
+    signal: AbortSignal,
+    requestId: string,
+    displayText: string,
+    origin: SendOrigin | null,
+    attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+  ) => Promise<void>;
+
+  /**
+   * Hosts with a durable input queue own admission/persistence of question replies.
+   * `text` is the model's copy; `displayText` is what history and queues show.
+   */
+  setAsyncQuestionAnswerDispatcher(
+    dispatch: (
+      text: string,
+      signal: AbortSignal,
+      requestId: string,
+      displayText: string,
+      origin: SendOrigin | null,
+      attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
+    ) => Promise<void>,
+  ): void {
+    this.asyncQuestionAnswerDispatcher = dispatch;
+  }
+
+  submitAsyncQuestionAnswer(requestId: string, decision: InteractionDecision): Promise<boolean> {
+    return this.asyncUserQuestions.submit(requestId, decision);
+  }
+
+  /** Called only after an ordinary user input has been accepted by the host. */
+  dismissAsyncQuestionsForUserInput(): void { this.asyncUserQuestions.expire('superseded'); }
+
+  manageAsyncUserQuestions(input: { action: 'list' } | { action: 'withdraw'; request_ids: string[]; reason: string }) {
+    if (this.getStatus() !== 'active' || this.terminationStarted) throw new Error('No active question session');
+    return input.action === 'list'
+      ? { questions: this.asyncUserQuestions.list() }
+      : { results: this.asyncUserQuestions.withdraw(input.request_ids, input.reason) };
+  }
+
   async send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult> {
+    const pending = this.asyncUserQuestions.snapshot();
+    const result = await this.dispatchSend(message, opts, false);
+    if (result.accepted && opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pending);
+    return result;
+  }
+
+  /**
+   * Host-owned silent-stop continuation. This is the only send admitted while a
+   * retiring runtime has claimed the current generation; ordinary `send()` stays
+   * rejected so queued/user work cannot run on the snapshot being retired.
+   */
+  async sendHostTurnContinuation(
+    message: UserMessage | string,
+    opts?: SessionSendOptions,
+  ): Promise<SessionSendResult> {
+    return this.dispatchSend(message, opts, true);
+  }
+
+  private async dispatchSend(
+    message: UserMessage | string,
+    opts: SessionSendOptions | undefined,
+    allowRetirementContinuation: boolean,
+  ): Promise<SessionSendResult> {
     const {
       afterTurnReserved,
       beforeProviderStart,
       onAccepted,
       onDispatching,
       onTurnReserved,
+      resolveAutoReviewUserIntent,
       ...handleOpts
     } = opts ?? {};
     const cancelledBeforeReservation = (): SessionSendResult | null =>
@@ -708,8 +1096,7 @@ export class Session {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       }
     }
-    // A user/API permission change may have been waiting for the lease above.
-    // Preserve its ordering before admitting the next turn.
+    // Preserve user/API permission change ordering before admitting the next turn.
     while (this.externalPermissionModeChangesInFlight > 0) {
       if (await this.waitForGateOrAbort(this.externalPermissionModeChangeChain, handleOpts.signal)) {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
@@ -723,11 +1110,21 @@ export class Session {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       }
     }
-    let msg: UserMessage = typeof message === 'string'
+    const msg: UserMessage = typeof message === 'string'
       ? { type: 'user', content: message }
       : message;
     this.logger.debug('send', summarizeUserMessage(msg));
     this.ensureActive();
+    // A silent-stop claim keeps this generation alive for Host continuation only.
+    // Any other sender (user, queue, Goal, IM) must not start new work on a
+    // runtime that is already marked to retire after the current product turn.
+    if (this.retirementRequested
+      && (this.retirementContinuationGeneration !== this.turnGeneration
+        || !allowRetirementContinuation)) {
+      throw createSessionUnavailableError(
+        'SESSION_CLOSING', `Session ${this.id} is closing`,
+      );
+    }
     if (this.terminalErrorDrainGeneration !== null) {
       throw this.createSessionRunningError();
     }
@@ -740,9 +1137,8 @@ export class Session {
     if (this.isTurnRunning()) {
       throw this.createSessionRunningError();
     }
-    // 并发 send 守卫：已有一个 pre-dispatch reservation 在飞（视觉桥 await 阶段，
-    // handle 尚未 send → isTurnRunning 仍 false）时，拒绝新 send。否则并发 send 会覆盖
-    // this.sendReservation，让先进入视觉桥的 turn 白调外部视觉后端后才发现被取消。
+    // 并发 send 守卫：前置授权／准备期间 handle 尚未 send，isTurnRunning 仍可能为 false。
+    // 拒绝新 send，防止覆盖已有 reservation，让先进入准备的 turn 失去自己的取消边界。
     if (this.sendReservation !== null) {
       throw this.createSessionRunningError();
     }
@@ -771,7 +1167,7 @@ export class Session {
     this.sendReservation = reservation;
     this.unacceptedSendGeneration = reservedTurnGeneration;
     this.terminalObservedDuringReservation = null;
-    onTurnReserved?.(reservedTurnGeneration);
+    let releaseReservation: ((dispatched: boolean) => void) | void = undefined;
     const cleanupExternalAbort = this.attachExternalCancellation(reservation, handleOpts.signal);
     // originInstalled:已越过 dispatch 边界、把本次 origin 装进 currentTurnOrigin。
     // turnDispatched:handle.send 成功、本次 send 真正成为运行中的 turn。
@@ -784,7 +1180,7 @@ export class Session {
     const turnLifecycleObserver = this.turnLifecycleObserver;
     let turnLifecyclePrepared = false;
     const finishCancelledBeforeDispatch = (): SessionSendResult | null => {
-      if (!reservation.cancelled && this.sendReservation === reservation) return null;
+      if (!reservation.cancelled && !this.terminationStarted && this.sendReservation === reservation) return null;
       if (this.sendReservation === reservation) this.sendReservation = null;
       if (this.unacceptedSendGeneration === reservedTurnGeneration) {
         this.unacceptedSendGeneration = null;
@@ -792,43 +1188,53 @@ export class Session {
       return { accepted: false, reason: 'cancelled-before-dispatch' };
     };
     try {
+      releaseReservation = turnLifecycleObserver?.onTurnReserved?.(reservedTurnGeneration);
+      onTurnReserved?.(reservedTurnGeneration);
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
       if (afterTurnReserved) await afterTurnReserved();
+      if (this.beforeTurn) {
+        try {
+          await this.beforeTurn(this, reservation.abortController.signal);
+        } catch (error) {
+          const cancelled = finishCancelledBeforeDispatch();
+          if (cancelled !== null) return cancelled;
+          throw error;
+        }
+      }
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
-        await turnLifecycleObserver.beforeProviderStart(reservedTurnGeneration);
+        try {
+          await turnLifecycleObserver.beforeProviderStart(
+            reservedTurnGeneration,
+            reservation.abortController.signal,
+          );
+        } catch (error) {
+          // A cancelled readiness wait never reached provider dispatch. Release
+          // its reservation normally, while preserving genuine startup errors.
+          const cancelled = finishCancelledBeforeDispatch();
+          if (cancelled !== null) return cancelled;
+          throw error;
+        }
         turnLifecyclePrepared = true;
       }
+      const cancelledAfterPreparation = finishCancelledBeforeDispatch();
+      if (cancelledAfterPreparation !== null) return cancelledAfterPreparation;
       if (beforeProviderStart) await beforeProviderStart();
       const cancelledBeforeAcceptance = finishCancelledBeforeDispatch();
       if (cancelledBeforeAcceptance !== null) return cancelledBeforeAcceptance;
-      await onAccepted?.();
+      await onAccepted?.(reservation.abortController.signal);
       this.ensureActive();
       const cancelledAfterAcceptance = finishCancelledBeforeDispatch();
       if (cancelledAfterAcceptance !== null) return cancelledAfterAcceptance;
-      // 层 B：用户贴图主动调视觉（视觉桥钩子）。此时 turn guard 已通过、reservation 已
-      // 建立——并发 send 已被 isTurnRunning 挡住，不会在 guard 前浪费视觉调用；取消时
-      // reservation.abortController.signal 可中止视觉请求。钩子失败/未生效 → 原样透传。
-      const autoReviewSourceContent = msg.content;
-      if (this.visionBridge) {
-        // 传入 reservation abort signal：用户 Stop / 外部取消时中止视觉请求，避免浪费
-        // 外部视觉调用（多图最坏 图片数×timeout 才返回）。
-        msg = await this.bridgedVisionMessage(msg, reservation.abortController.signal);
-        // 视觉调用期间可能被外部取消，恢复后必须复查，避免越过取消边界发消息。
-        const cancelledAfterVision = finishCancelledBeforeDispatch();
-        if (cancelledAfterVision !== null) {
-          // 视觉桥对取消静默（不 warn 不 note），此处补一条低噪声 debug 让排障能区分
-          //「用户取消/拆离」与「配置没开/模型不命中」——取消类场景唯一留痕点。
-          this.logger.debug('vision bridge cancelled before dispatch', {
-            sessionId: this.id,
-            reason: 'cancelled-before-dispatch',
-            model: this.handle.model,
-          });
-          return cancelledAfterVision;
-        }
+      const autoReviewSourceContent = handleOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
+      if (resolveAutoReviewUserIntent) {
+        const intent = await resolveAutoReviewUserIntent();
+        if (intent !== undefined) handleOpts[AUTO_REVIEW_USER_INTENT] = intent;
+        const cancelledAfterAuthorization = finishCancelledBeforeDispatch();
+        if (cancelledAfterAuthorization !== null) return cancelledAfterAuthorization;
       }
       reservation.phase = 'dispatching';
       // 越过 dispatch 边界才记 origin — cancelled-before-dispatch 早返回不会到这,
@@ -858,13 +1264,31 @@ export class Session {
       try {
         this.beginTurnControl(reservedTurnGeneration);
         onDispatching?.();
-        this.insideProviderSendSync = true;
         try {
-          await this.handle.send(msg, {
+          turnLifecycleObserver?.onDispatching?.();
+        } catch (error) {
+          // Host authorization rejected synchronously, before handle.send could
+          // create work. Do not fence a later valid send for a nonexistent tail.
+          dispatchConfirmedUndispatched = true;
+          throw error;
+        }
+        this.insideProviderSendSync = true;
+        const previousLoopIntent = this.toolLoopUserIntent;
+        const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
+        try {
+          this.toolLoopUserIntent = loopIntent;
+          await this.handle.send(msg, bindSessionSendOwner({
             ...handleOpts,
             [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
             signal: reservation.abortController.signal,
-          });
+          }, reservedTurnGeneration, () => {
+            if (reservedTurnGeneration !== this.turnGeneration) return undefined;
+            return this.terminalEventObservedGeneration === reservedTurnGeneration
+              && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
+          }));
+        } catch (error) {
+          if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
+          throw error;
         } finally {
           this.insideProviderSendSync = false;
         }
@@ -874,7 +1298,16 @@ export class Session {
           // work. This path is safe to reschedule and must not arm the
           // ambiguous-tail drain used for unknown dispatch failures.
           dispatchConfirmedUndispatched = true;
-          return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+          // A cancelled adapter preflight is also a definite non-dispatch.
+          // Preserve Stop's reason so hosts do not report it as a send failure.
+          return {
+            accepted: false,
+            reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
+            ...(!reservation.cancelled && e.diagnostic ? { diagnostic: e.diagnostic } : {}),
+            ...(!reservation.cancelled && e.upstreamStatus !== undefined
+              ? { upstreamStatus: e.upstreamStatus }
+              : {}),
+          };
         }
         // Cancellation cannot downgrade an explicitly ambiguous provider result
         // into "cancelled before dispatch"; that would skip the mandatory
@@ -896,8 +1329,8 @@ export class Session {
       turnDispatched = true;
       reservation.accepted = true;
       this.unacceptedSendGeneration = null;
-      // turn 真正开始跑 → 起 stall 看门狗。后续每个事件都会重置它，done / 终态
-      // error 会清掉它（见 armTurnStallWatchdog）。
+      // turn 真正开始跑 → 起 stall 看门狗。后续产品进展事件会重置它；status /
+      // account_usage 心跳不算。done / 终态 error 会清掉它（见 armTurnStallWatchdog）。
       this.armTurnStallWatchdog();
       return { accepted: true };
     } catch (e) {
@@ -919,7 +1352,7 @@ export class Session {
           this.pendingPriorGeneration = null;
           originInstalled = false;
         }
-        await this.close();
+        await this.closeFromRuntime();
       }
       throw e;
     } finally {
@@ -991,6 +1424,14 @@ export class Session {
       } else {
         this.terminalObservedDuringReservation = null;
       }
+      try {
+        releaseReservation?.(turnDispatched);
+      } catch (error) {
+        this.logger.warn('turn reservation observer cleanup failed', {
+          turnGeneration: reservedTurnGeneration,
+          error: String(error),
+        });
+      }
       if (turnLifecyclePrepared && !turnDispatched) {
         try {
           await turnLifecycleObserver?.onUndispatched(reservedTurnGeneration);
@@ -1005,40 +1446,18 @@ export class Session {
       reservation.settle(
         turnDispatched ? 'accepted' : dispatchUnconfirmed ? 'unconfirmed' : 'undispatched',
       );
+      this.finishRetirementIfSettled();
     }
   }
 
-  /**
-   * 层 B：若配置了视觉桥，把消息里的图片转成文字描述（send 与 steer 共用）。
-   * 钩子失败/未生效 → 原样透传（零干扰）。signal 可中止视觉请求（steer 通常无 signal）。
-   */
-  private async bridgedVisionMessage(msg: UserMessage, signal?: AbortSignal): Promise<UserMessage> {
-    if (!this.visionBridge) return msg;
-    try {
-      const bridged = await this.visionBridge(msg, {
-        model: this.handle.model,
-        signal,
-        sessionId: this.id,
-      });
-      if (bridged.applied) return appendManagedImageReferences(msg, bridged.message);
-      if (bridged.note) {
-        // 无论 applied 与否，note（fallback 生效 / 视觉桥不可用）都上报，避免静默。
-        this.logger.info('vision bridge note', { sessionId: this.id, note: bridged.note });
-      }
-    } catch (err) {
-      // 防御性兜底：视觉桥抛错绝不阻塞本轮，按未启用处理（host 实现应自吞，这里兜底）。
-      this.logger.warn('vision bridge threw, falling back to passthrough', {
-        sessionId: this.id,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return msg;
-  }
-
-  async steer(message: UserMessage | string, opts?: SendOptions): Promise<void> {
-    let msg: UserMessage = typeof message === 'string'
+  async steer(
+    message: UserMessage | string,
+    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart'>,
+  ): Promise<void> {
+    const msg: UserMessage = typeof message === 'string'
       ? { type: 'user', content: message }
       : message;
+    const pendingQuestions = this.asyncUserQuestions.snapshot();
     this.logger.debug('steer', summarizeUserMessage(msg));
     this.ensureActive();
     if (!this.capabilities.sameTurnSteer.supported) {
@@ -1047,28 +1466,72 @@ export class Session {
     if (!this.handle.isTurnRunning?.()) {
       throw new Error(`Session ${this.id} has no active turn to steer`);
     }
-    // 记录发起时的 turn generation：异步视觉转换期间原 turn 可能结束、同 Session
+    // 记录发起时的 turn generation：异步准备期间原 turn 可能结束、同 Session
     // 又启动新 turn。单看 isTurnRunning 会因新 turn 而通过，把迟到 steer 投给错误
-    // 的 turn（跨 turn 串线）。记录发起时代号，转换后必须「同一 generation 且仍
+    // 的 turn（跨 turn 串线）。记录发起时代号，等待后必须「同一 generation 且仍
     // 在跑」才投递。
     const steerTurnGeneration = this.getTurnGeneration();
-    const autoReviewSourceContent = msg.content;
-    // 层 B：steer 追加图片同样走视觉桥（与 send 一致），否则纯文本模型收到的
-    // 原始 image block 会被后端忽略或拒绝（Greptile P1）。
-    msg = await this.bridgedVisionMessage(msg, opts?.signal);
-    // 异步视觉转换期间 turn 可能已完成/被中止（视觉后端慢、用户已切任务等）：
-    // 转换结果此时已无人接收，必须先复查原 turn 生命周期再调用 handle.steer，
+    const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
+    const { beforeProviderStart, ...handleOpts } = opts ?? {};
+    // Host grants must survive all asynchronous preparation, including steer.
+    // Keep the private authorization hook out of provider options.
+    if (beforeProviderStart) {
+      await beforeProviderStart();
+      this.ensureActive();
+    }
+    // 异步授权期间 turn 可能已完成/被中止：
+    // 必须先复查原 turn 生命周期再调用 handle.steer，
     // 否则底层以「No active turn to steer」拒绝或 Pi 把迟到消息交给已结束的 turn。
     if (this.getTurnGeneration() !== steerTurnGeneration || !this.handle.isTurnRunning?.()) {
       throw new Error(`Session ${this.id} has no active turn to steer`);
     }
     this.startEventLoopIfNeeded();
-    await this.handle.steer(msg, { ...opts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+    // Mark before dispatch: the provider may start the steer's own turn as soon as it accepts it.
+    const previousSteerGeneration = this.steerAcceptedGeneration;
+    this.steerAcceptedGeneration = steerTurnGeneration;
+    const previousLoopIntent = this.toolLoopUserIntent;
+    const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
+    try {
+      this.toolLoopUserIntent = loopIntent;
+      await this.handle.steer(msg, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
+    } catch (error) {
+      if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
+        this.toolLoopUserIntent = previousLoopIntent;
+      }
+      if (this.steerAcceptedGeneration === steerTurnGeneration) {
+        this.steerAcceptedGeneration = previousSteerGeneration;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Cancel a send that is still in the pre-dispatch (`accepting`) phase without
+   * turning the whole session into `aborting`. Hosts that withdraw one queued
+   * routine send use this instead of abort(): abort is user-Stop semantics and
+   * arms the manual-abort recovery watchdog.
+   *
+   * Returns true when a pre-dispatch reservation was cancelled. False means there
+   * is no such reservation (the turn already crossed the vendor boundary, was
+   * accepted, or no send is pending), so callers that need to stop a running turn
+   * should use abort().
+   */
+  cancelPendingSend(): boolean {
+    const reservation = this.sendReservation;
+    if (!reservation || reservation.accepted || reservation.phase !== 'accepting') return false;
+    this.cancelSendReservation(reservation);
+    return true;
   }
 
   async abort(): Promise<void> {
     if (this.status === 'closed') return;
     if (this.status === 'error') return;
+    // Stop ends execution, not unanswered questions.
+    // The provider's terminal must not wait for a host hold: the manual-abort
+    // recovery grace is shorter than EVENT_STREAM_HOLD_MS.
+    this.releaseEventStreamHold();
+    const abortGeneration = this.turnGeneration;
     this.cancelSendReservation(this.sendReservation);
     // 中断已在进行:不再计 stall 额度(下一个 turn 的 send 会重新起表)。
     this.clearTurnStallWatchdog();
@@ -1084,12 +1547,25 @@ export class Session {
     this.scheduleAbortRecoveryCheck(MANUAL_ABORT_RECOVERY_GRACE_MS, 'manual-abort');
     this.setStatus('aborting');
     try {
-      await this.handle.abort();
+      const aborting = this.handle.abort();
+      // Stop revokes Host continuation immediately. The RPC may never settle;
+      // do not let its acknowledgement own an already-settled turn's retirement.
+      this.settleHostTurnContinuation(abortGeneration);
+      await aborting;
     } finally {
       this.releaseSendReservationIfObserved();
       if (this.status === 'aborting') {
         this.setStatus('active');
       }
+      if (
+        this.turnGeneration === abortGeneration &&
+        this.providerTerminalObservedGeneration === abortGeneration &&
+        !this.isTurnRunning() &&
+        !this.hasUnsettledTurn()
+      ) {
+        this.retireAbortRecoveryForGeneration(abortGeneration);
+      }
+      this.settleHostTurnContinuation(abortGeneration);
     }
   }
 
@@ -1115,6 +1591,7 @@ export class Session {
   }
 
   async requestGracefulStop(): Promise<SessionGracefulStopResult> {
+    // Stop ends execution, not unanswered questions.
     const reservation = this.sendReservation;
     if (reservation) return this.requestGracefulStopForReservation(reservation);
     const control = this.turnControlState;
@@ -1230,14 +1707,15 @@ export class Session {
     await this.handle.stopBackgroundTask(taskId);
   }
 
-  async resumeBackgroundTask(taskId: string, message: string, childId?: string): Promise<void> {
+  async resumeBackgroundTask(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void> {
     if (this.status === 'closed' || this.status === 'error') {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
     if (!this.handle.resumeBackgroundTask) {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.resumeBackgroundTask(taskId, message, childId);
+    await this.handle.resumeBackgroundTask(taskId, message, childId, assertWriteAuthority);
   }
 
   /**
@@ -1250,7 +1728,43 @@ export class Session {
   }
 
   /**
-   * 「任务已终态、wake turn 尚未启动或仍在跑」的 continuation claim 数。
+   * 宿主发起的独占 RPC 操作(手动压缩 / rewind / 切模等)在途。这类操作不预约
+   * turn,关闭会把它们拦腰截断；空闲回收据此拒绝关闭。会话已关闭 → false。
+   */
+  hasPendingHostOperation(): boolean {
+    if (this.status === 'closed' || this.status === 'error') return false;
+    return this.handle.hasPendingHostOperation?.() ?? false;
+  }
+
+  /**
+   * Whether closing this runtime keeps the conversation (see
+   * AgentSessionHandle.canResumeAfterClose). A plugin engine that does not say
+   * so counts as unable: reclamation must never strand a conversation.
+   */
+  canResumeAfterClose(): boolean {
+    return this.handle.canResumeAfterClose?.() ?? this.agentKind !== 'acp';
+  }
+
+  /**
+   * Provider work that outlives a turn but is not listed as a background task
+   * (see AgentSessionHandle.hasLiveBackgroundWork). Closed runtimes have none.
+   * A throwing probe counts as busy: reclamation must never guess "idle".
+   */
+  async hasLiveBackgroundWork(): Promise<boolean> {
+    if (this.status === 'closed' || this.status === 'error') return false;
+    const probe = this.handle.hasLiveBackgroundWork;
+    if (!probe) return false;
+    try {
+      return await probe.call(this.handle);
+    } catch (error) {
+      this.logger.warn('hasLiveBackgroundWork probe failed; treating runtime as busy', { error: String(error) });
+      return true;
+    }
+  }
+
+  /**
+   * Pending native follow-ups, including bounded background Bash completion
+   * retention. This read-only probe does not claim or extend a product turn.
    * 会话已关闭 / agent 不支持 → 0(此时不会再有 wake turn,0 即事实)。
    */
   countPendingWakeContinuations(): number {
@@ -1272,9 +1786,31 @@ export class Session {
 
   /** Subscribe to provider-owned continuation lifecycle transitions. */
   onTurnContinuationChange(
-    listener: (continuationId: number, state: TurnContinuationState) => void,
+    listener: (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void,
   ): () => void {
     return this.handle.onTurnContinuationChange?.(listener) ?? (() => undefined);
+  }
+
+  /** Read only the cause belonging to this exact retained continuation claim. */
+  getTurnContinuationCancellationReason(continuationId: number): TurnContinuationCancellationReason | undefined {
+    if (this.status === 'closed' || this.status === 'error') return undefined;
+    return this.handle.getTurnContinuationCancellationReason?.(continuationId);
+  }
+
+  /** True once teardown has started, including an unconfirmed failed close. */
+  hasStartedClosing(): boolean {
+    return this.terminationStarted;
+  }
+
+  /** True when this runtime, not an external caller, started its own teardown. */
+  wasClosedByRuntime(): boolean {
+    return this.runtimeInitiatedClose;
+  }
+
+  /** Self-close: only claims the cause when no teardown has started yet. */
+  private closeFromRuntime(crashMessage?: string): Promise<void> {
+    if (!this.terminationStarted && this.status !== 'closed') this.runtimeInitiatedClose = true;
+    return this.beginClose({ reason: 'navigation' }, crashMessage);
   }
 
   /**
@@ -1283,43 +1819,159 @@ export class Session {
    * Account boundaries go through `detach({ reason: 'account-boundary' })`.
    */
   close(opts?: AgentSessionTeardownOptions): Promise<void> {
+    return this.beginClose(opts ?? { reason: 'navigation' });
+  }
+
+  private beginClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
     if (this.closePromise) return this.closePromise;
     if (this.status === 'closed') return Promise.resolve();
 
     this.terminationStarted = true;
-    this.closePromise = this.performClose(opts ?? { reason: 'navigation' });
-    return this.closePromise;
+    this.asyncUserQuestions.expire('session_closed');
+    this.releaseEventStreamHold();
+    // 拆除开始即作废进行中的工具循环复核,迟到结论不得再中断。
+    this.turnControlState?.toolLoopMonitor?.dispose();
+    // Reserve before synchronous terminal listeners run, but begin transport
+    // shutdown now: a pending send must see its cancellation in this tick.
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const closing = new Promise<void>((onResolve, onReject) => {
+      resolve = onResolve;
+      reject = onReject;
+    });
+    this.closePromise = closing;
+    void this.performClose(teardown, crashMessage).then(resolve, reject);
+    return closing;
+  }
+
+  /** Retire this runtime at its product terminal boundary, without replaying work. */
+  async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent }): Promise<'closed' | 'deferred'> {
+    this.retirementRequested = true;
+    if (!this.retirementFailureEvent && opts?.failureEvent) {
+      const createEvent = opts.failureEvent;
+      const generation = this.turnGeneration;
+      this.retirementFailureEvent = () => ({
+        ...createEvent(),
+        runtimeRecovery: true,
+        sessionInstanceId: this.instanceId,
+        sessionTurnGeneration: generation,
+      });
+    }
+    if (this.hasUnsettledTurn() || this.sendReservation !== null
+      || this.hostTurnLeases.size > 0
+      || this.retirementContinuationGeneration === this.turnGeneration) {
+      return 'deferred';
+    }
+    await this.close();
+    return 'closed';
+  }
+
+  private retirementRequested = false;
+  private retirementContinuationGeneration: number | null = null;
+  private retirementFailureEvent: (() => AgentEvent) | undefined;
+
+  /** The Host has actually scheduled bounded continuation for this terminal. */
+  claimHostTurnContinuation(generation: number): void {
+    if (this.terminationStarted || generation !== this.turnGeneration
+      || this.terminalEventObservedGeneration !== generation) return;
+    this.retirementContinuationGeneration = generation;
+  }
+
+  /** The Host declined/exhausted continuation or released its observer ownership. */
+  settleHostTurnContinuation(generation: number): void {
+    if (generation !== this.turnGeneration || this.retirementContinuationGeneration !== generation) return;
+    this.retirementContinuationGeneration = null;
+    this.finishRetirementIfSettled();
+  }
+
+  /** Provider idle/exit is not evidence that the product terminal was delivered. */
+  private hasUnsettledTurn(): boolean {
+    return this.turnControlState?.generation === this.turnGeneration
+      && this.terminalEventObservedGeneration !== this.turnGeneration;
+  }
+
+  private finishRetirementIfSettled(): void {
+    if (this.terminationStarted || !this.retirementRequested || this.hasUnsettledTurn()
+      || this.sendReservation !== null || this.hostTurnLeases.size > 0
+      || this.retirementContinuationGeneration === this.turnGeneration) return;
+    void this.close().catch((error) => {
+      this.logger.warn('runtime retirement close failed', { error: String(error) });
+    });
   }
 
   /**
-   * Close only when no send reservation or agent turn is active. The check and
-   * close reservation are synchronous, so a concurrent send either wins first
-   * and keeps the session open, or observes closePromise and is rejected.
+   * Close only when no send reservation, agent turn, or host-initiated exclusive
+   * RPC operation (manual compact / rewind / model switch), tracked background
+   * task or wake continuation is active. Provider-only asynchronous probes must
+   * run in the caller before this final synchronous check. The check
+   * and close reservation are synchronous, so a concurrent send either wins
+   * first and keeps the session open, or observes closePromise and is rejected.
    */
   closeIfIdle(): Promise<boolean> {
-    if (this.status !== 'active' || this.closePromise || this.isTurnRunning()) {
-      return Promise.resolve(false);
-    }
-    this.terminationStarted = true;
-    this.closePromise = this.performClose({ reason: 'navigation' });
-    return this.closePromise.then(() => true);
+    if (!this.isIdleForRuntimeRecycling()) return Promise.resolve(false);
+    return this.close().then(() => true);
   }
 
-  private async performClose(teardown: AgentSessionTeardownOptions): Promise<void> {
+  /** Shared synchronous predicate for automatic idle and resource-drift teardown. */
+  private isIdleForRuntimeRecycling(): boolean {
+    if (this.status !== 'active' || this.closePromise || this.isTurnRunning() || this.hasUnsettledTurn()
+      || this.retirementContinuationGeneration === this.turnGeneration
+      || this.hasPendingHostOperation()) {
+      return false;
+    }
+    try {
+      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
+        return false;
+      }
+    } catch {
+      // A missing snapshot cannot establish that destructive teardown is safe.
+      return false;
+    }
+    return true;
+  }
+
+  private async performClose(teardown: AgentSessionTeardownOptions, crashMessage?: string): Promise<void> {
     let closeSucceeded = false;
     try {
+      // close() fences late provider events before entering here. Settle the
+      // owned product turn ourselves before listeners and its claim are lost.
+      // Never retry: tools may already have performed external side effects.
+      const interruptedCompaction = teardown.reason === 'navigation' && this.handle.isCompactingDeliveredReply?.();
+      if (crashMessage !== undefined) {
+        // A crash before the first send also belongs to this runtime. Publish
+        // once, under the close fence, before cancelling the send reservation.
+        if (this.terminalEventObservedGeneration !== this.turnGeneration) {
+          this.emitUnfinishedTurn(crashMessage, 'session_event_loop_crashed', interruptedCompaction);
+        }
+      } else {
+        this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn', interruptedCompaction);
+      }
       this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
       this.cancelSendReservation(this.sendReservation);
       await this.handle.close(teardown);
       closeSucceeded = true;
+    } catch (error) {
+      const failureEvent = this.retirementFailureEvent;
+      this.retirementFailureEvent = undefined;
+      if (failureEvent) {
+        // The provider queue is already fenced. Dispatch the Host's recovery
+        // receipt on the dedicated channel before clearing listeners, without
+        // changing a successful turn or re-entering product listeners.
+        try { this.dispatchRuntimeRecovery(failureEvent()); } catch (notificationError) {
+          this.logger.warn('runtime retirement recovery receipt failed', { error: String(notificationError) });
+        }
+      }
+      throw error;
     } finally {
       this.sendReservation = null;
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.turnControlState?.toolLoopMonitor?.dispose();
       this.turnControlState = null;
       this.eventListeners.clear();
+      this.runtimeRecoveryListeners.clear();
       this.interactionListener = null;
       if (closeSucceeded) {
         this.setStatus('closed');
@@ -1333,6 +1985,38 @@ export class Session {
     }
   }
 
+  private settleUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
+    if (!this.hasUnsettledTurn()) return;
+    this.emitUnfinishedTurn(message, reason, interruptedCompaction);
+  }
+
+  private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
+    const usage = this.handle.getPendingTurnUsage?.();
+    if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
+      this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
+    } else {
+      this.fanOutEvent({ type: 'error', data: {
+        message, isTerminal: true, reason,
+        ...(usage ? { usage } : {}),
+      }, source: this.eventSource, sessionTurnGeneration: this.turnGeneration });
+    }
+  }
+
+  /**
+   * Fence an intentional app exit before the host kills process trees. This
+   * must not close/abort the transport: Windows still needs the live parent
+   * to discover and reap its descendants. detach() owns actual cleanup later.
+   */
+  prepareForHostShutdown(): void {
+    if (this.terminationStarted || this.status === 'closed') return;
+    this.terminationStarted = true;
+    this.turnControlState?.toolLoopMonitor?.dispose();
+    this.clearTurnStallWatchdog();
+    this.clearTerminalErrorDrain();
+    // No callbacks or AbortSignal here: an in-flight send can wire its signal
+    // directly to the SDK process. detach() cancels it after the tree sweep.
+  }
+
   /**
    * Shutdown-path teardown. The reason is *not* optional in practice: Maker
    * fails closed to `account-boundary` when its caller did not identify the
@@ -1342,16 +2026,33 @@ export class Session {
   async detach(opts?: AgentSessionTeardownOptions): Promise<void> {
     const teardown: AgentSessionTeardownOptions = opts ?? { reason: 'account-boundary' };
     if (this.status === 'closed') return;
+    if (teardown.reason === 'app-quit') this.prepareForHostShutdown();
     this.terminationStarted = true;
+    this.asyncUserQuestions.expire('session_closed');
+    this.releaseEventStreamHold();
+    // 拆除开始即作废进行中的工具循环复核,迟到结论不得再中断。
+    this.turnControlState?.toolLoopMonitor?.dispose();
     // 与 performClose() 对齐：进入拆离立即 abort 未完成的 pre-dispatch reservation
-    // （vision bridge 等前置 hook 的 fetch），而不是等 handle.detach()/视觉通道超时——
-    // 否则 handle.detach() 慢/挂起时，in-flight 视觉请求会继续拖住退出链。
+    // （前置准备与授权等待），而不是等 handle.detach() 完成——
+    // 否则 handle.detach() 慢/挂起时，在途准备会继续拖住退出链。
     this.cancelSendReservation(this.sendReservation);
     let detachSucceeded = false;
     try {
+      // Emit only in the async teardown phase: terminal listeners may themselves
+      // close transports, so they must not run before the host's sync tree sweep.
+      // Claude and Pi are interrupted by this explicit host exit, not a model
+      // failure. Settle before Pi's close fallback can synthesize a crash, while
+      // retaining usage and leaving the other adapters' detach contracts alone.
+      if (teardown.reason === 'app-quit'
+        && (this.agentKind === 'claude-code' || this.agentKind === 'pi') && this.hasUnsettledTurn()) {
+        const usage = this.handle.getPendingTurnUsage?.();
+        this.fanOutEvent({ type: 'done', source: this.agentKind,
+          data: { status: 'cancelled', ...(usage ? { usage } : {}) } });
+      }
       if (this.handle.detach) {
         await this.handle.detach(teardown);
       } else {
+        if (this.handle.getPendingTurnUsage) this.settleUnfinishedTurn(SESSION_CLOSED_MID_TURN_MESSAGE, 'session_closed_mid_turn');
         await this.handle.close(teardown);
       }
       detachSucceeded = true;
@@ -1360,9 +2061,11 @@ export class Session {
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.turnControlState?.toolLoopMonitor?.dispose();
       this.turnControlState = null;
       this.clearTerminalErrorDrain();
       this.eventListeners.clear();
+      this.runtimeRecoveryListeners.clear();
       this.interactionListener = null;
       if (detachSucceeded) {
         this.setStatus('closed');
@@ -1383,9 +2086,17 @@ export class Session {
     return this.handle.getUsageSnapshot();
   }
 
+  retryFailedRuntimeCapabilityCapture(): void {
+    this.handle.retryFailedRuntimeCapabilityCapture?.();
+  }
+
   /** Return the current per-session Pi runtime capability snapshot, if exposed. */
   getRuntimeCapabilities(): PiRuntimeCapabilityManifest | undefined {
     return this.handle.getRuntimeCapabilities?.();
+  }
+
+  getDisabledSkillPaths(): readonly string[] | undefined {
+    return this.handle.disabledSkillPaths;
   }
 
   /** Subscribe to replacement of the current per-session Pi runtime catalog. */
@@ -1395,12 +2106,34 @@ export class Session {
     return this.handle.onRuntimeCapabilitiesChange?.(listener) ?? (() => undefined);
   }
 
+  /** Subscribe to per-session negotiated capability changes (plugin ACP engines). */
+  onCapabilitiesChange(listener: (capabilities: Capabilities) => void): () => void {
+    return this.handle.onCapabilitiesChange?.((next) => {
+      listener(this.agentDeviceId ? capabilitiesForRemoteHandle(next, this.handle) : next);
+    }) ?? (() => undefined);
+  }
+
   async getContextUsage(): Promise<ContextUsageData> {
     this.ensureActive();
     if (!this.handle.getContextUsage) {
       throw new NotSupportedError('contextUsage', { supported: false, reason: 'not-implemented' });
     }
     return this.handle.getContextUsage();
+  }
+
+  /**
+   * The engine's own view of one MCP server in this session. Null when the
+   * engine has no per-session MCP status entry; never starts or calls a server.
+   */
+  async readMcpServerTools(serverName: string): Promise<AgentMcpServerToolsReport | null> {
+    this.ensureActive();
+    return await this.handle.readMcpServerTools?.(serverName) ?? null;
+  }
+
+  async callNativeToolCatalog(method: string, args: unknown[]): Promise<unknown> {
+    this.ensureActive();
+    if (!this.handle.callNativeToolCatalog) throw new Error('UNSUPPORTED_CAPABILITY');
+    return this.handle.callNativeToolCatalog(method, args);
   }
 
   /**
@@ -1418,17 +2151,26 @@ export class Session {
   }
 
   /**
-   * 底层 agent handle 的会话 id —— cc = SDK session id(也是出站请求的 `x-claude-code-session-id`
-   * header 值);SDK 尚未回填时为 '<pending>'。只读、不触发任何行为,供 host 把 loopback proxy
-   * 看到的请求归属回本会话做 per-session 路由(见 maker-host/anthropic-compat-proxy-host.ts)。
+   * Native identity safe to persist for resume. An unaccepted fork retains its source.
+   * Request routing uses requestSessionId, which may already identify the destination.
    */
   get sdkSessionId(): string {
     return this.handle.id;
   }
 
+  /** Live request identity, which may precede a fork's durable resume identity. */
+  get requestSessionId(): string {
+    return this.handle.requestSessionId ?? this.handle.id;
+  }
+
   /** 当前运行时模型。底层 handle 的 getter 会随 setModel 成功更新。 */
   get model(): string {
     return this.handle.model;
+  }
+
+  /** Codex-only: 当前会话实际绑定的本地 host 身份。 */
+  get codexHostKey(): string | undefined {
+    return this.handle.codexHostKey;
   }
 
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
@@ -1472,10 +2214,32 @@ export class Session {
     return this.permissionModeState;
   }
 
+  /** Host side effects must not use an unknown or in-flight Plan state. */
+  get stablePlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    const enabled = this.capabilities.planMode?.supported
+      ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
+      : false;
+    return enabled === null ? null : { enabled, generation: this.planModeGeneration };
+  }
+
+  /** Native ownership covers harness tool calls, never independently initiated Host work. */
+  get autoReviewOwner(): 'native' | 'cindy' {
+    return this.stablePermissionModeState?.mode === 'auto'
+      && this.stablePlanModeState?.enabled === false
+      ? this.handle.getAutoReviewOwner?.() ?? 'cindy'
+      : 'cindy';
+  }
+
   /** Review a Host-side tool step without reconstructing or persisting another copy of user intent. */
   async reviewHostPermissionAction(action: ReviewableAction): Promise<AutoReviewDecision> {
     const permission = this.stablePermissionModeState;
     if (!permission) return { verdict: 'block', reason: 'Session permissions are changing or the task has closed.' };
+    const plan = this.stablePlanModeState;
+    if (!plan || plan.enabled || permission.mode === 'plan') {
+      return { verdict: 'block', reason: 'Plan mode is active or changing; Host side effects are not allowed.' };
+    }
+    if (permission.mode === 'bypassPermissions') return { verdict: 'allow' };
     if (permission.mode !== 'auto') return { verdict: 'ask' };
     // Host steps can belong to a still-active descendant after the foreground
     // turn finishes. Guard Session authority here; root-turn generation is not
@@ -1495,7 +2259,9 @@ export class Session {
       unsubscribe();
     }
     const current = this.stablePermissionModeState;
+    const currentPlan = this.stablePlanModeState;
     if (invalidated || !current || current.generation !== permission.generation
+      || !currentPlan || currentPlan.enabled || currentPlan.generation !== plan.generation
       || (turnControl?.gracefulStopState ?? 'none') !== gracefulStop
       || (this.turnControlState?.gracefulStopState ?? 'none') !== gracefulStop) {
       return { verdict: 'block', reason: 'Task or permissions changed; retry with the current scope.' };
@@ -1519,12 +2285,16 @@ export class Session {
       released = true;
       this.hostTurnLeases.delete(gate);
       resolveGate();
+      this.finishRetirementIfSettled();
     };
   }
 
   // ── 运行时切换 ─────────────────────────────────────────────────────────────
 
-  async setModel(model: string, opts?: { providerId?: string | null; effort?: Effort }): Promise<void> {
+  async setModel(
+    model: string,
+    opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1],
+  ): Promise<void> {
     if (!this.capabilities.switchModel.supported) {
       throw new NotSupportedError('switchModel', this.capabilities.switchModel);
     }
@@ -1534,9 +2304,16 @@ export class Session {
     await this.handle.setModel(model, opts);
   }
 
+  async previewModelSwitch(
+    model: string,
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+  ): Promise<PiModelSwitchPreview | undefined> {
+    return this.handle.previewModelSwitch?.(model, opts);
+  }
+
   async requiresModelSwitchRebuild(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1],
   ): Promise<boolean> {
     return await this.handle.requiresModelSwitchRebuild?.(model, opts) ?? false;
   }
@@ -1555,16 +2332,8 @@ export class Session {
     this.assertPermissionModeSupported(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
-      if (this.isTurnPermissionPolicyUnsafe(mode)) {
-        // Official group turns hold a host lease until background continuations
-        // and the temporary safe-mode restore have both settled. Do not let an
-        // external Full access / accept-edits switch weaken that active turn.
-        // Host-owned temporary switches use setPermissionModeTracked and remain
-        // able to restore while this operation waits, avoiding a lease deadlock.
-        while (this.hostTurnLeases.size > 0) {
-          await Promise.all([...this.hostTurnLeases]);
-        }
-      }
+      // The owner's live permission choice applies equally to IM and Desktop
+      // turns. Host leases fence new sends/retirement, not permission changes.
       await this.setPermissionModeTracked(mode);
     });
     const tracked = operation.finally(() => {
@@ -1618,9 +2387,8 @@ export class Session {
     mode: PermissionMode,
   ): Promise<boolean> {
     this.assertPermissionModeSupported(mode);
-    // An external request is newer user intent even when an unsafe target is
-    // still waiting for a host turn lease. Never restore over it, and never
-    // wait here: that request may need this restore path to release the lease.
+    // An external request is newer user intent, including while its runtime
+    // update is still in flight. Never restore over it.
     if (this.externalPermissionModeChangesInFlight > 0) return false;
     this.permissionModeChangesInFlight += 1;
     const operation = this.permissionModeChangeChain.catch(() => undefined).then(async () => {
@@ -1665,11 +2433,7 @@ export class Session {
     }
   }
 
-  private isTurnPermissionPolicyUnsafe(mode: PermissionMode): boolean {
-    return this.capabilities.turnPermissionPolicy?.unsupportedPermissionModes.includes(mode) === true;
-  }
-
-  async setFastMode(enabled: boolean): Promise<void> {
+  async setFastMode(enabled: boolean | 'ultrafast'): Promise<void> {
     this.ensureActive();
     if (!this.handle.setFastMode) {
       throw new NotSupportedError('fastMode', { supported: false, reason: 'not-implemented' });
@@ -1692,7 +2456,16 @@ export class Session {
     if (!this.handle.setPlanMode) {
       throw new NotSupportedError('planMode', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setPlanMode(enabled);
+    if (this.planModeChangesInFlight === 0 && this.getPlanMode() === enabled) return;
+    // Invalidate before awaiting the provider (Pi may queue its RPC). A switch
+    // back, or a failed switch, must not revive an earlier Host approval.
+    this.planModeGeneration += 1;
+    this.planModeChangesInFlight += 1;
+    try {
+      await this.handle.setPlanMode(enabled);
+    } finally {
+      this.planModeChangesInFlight -= 1;
+    }
   }
 
   getPlanMode(): boolean | null {
@@ -1715,9 +2488,14 @@ export class Session {
   }
 
   /** 手动压缩会话上下文(capability 见 Capabilities.manualCompact)。 */
-  async compactSession(instructions?: string): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
     this.ensureActive();
-    if (!this.capabilities.manualCompact?.supported) {
+    if (this.agentKind === 'codex' && (this.sendReservation !== null || this.hostTurnLeases.size > 0)) {
+      throw new Error('Cannot compact while a Codex send is reserved');
+    }
+    // A plugin engine's command list can arrive just after a resume: AcpSession.compactSession
+    // waits for it, then refuses with NotSupportedError itself when `/compact` is not offered.
+    if (this.agentKind !== 'acp' && !this.capabilities.manualCompact?.supported) {
       throw new NotSupportedError(
         'manualCompact',
         this.capabilities.manualCompact ?? { supported: false, reason: 'not-implemented' },
@@ -1726,7 +2504,19 @@ export class Session {
     if (!this.handle.compactSession) {
       throw new NotSupportedError('manualCompact', { supported: false, reason: 'not-implemented' });
     }
-    return this.handle.compactSession(instructions);
+    // The agent's `/compact` is a turn of its own; it must not overlap a reserved or running send.
+    if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
+    if (this.agentKind === 'codex') {
+      // Only a fully settled prior turn may yield to native compaction. Retire
+      // its Stop check without inventing a new user turn; a Stop on the compact
+      // itself must still get a fresh, bounded recovery check.
+      if (this.isTurnRunning() || this.hasUnsettledTurn()) {
+        throw this.createSessionRunningError();
+      }
+      this.abortRecoveryEpoch += 1;
+      this.abortRecoveryScheduledFor = null;
+    }
+    return this.handle.compactSession(instructions, beforeDispatch);
   }
 
   async getSessionTree(): Promise<SessionTreeSnapshot> {
@@ -1757,7 +2547,7 @@ export class Session {
     return this.handle.navigateSessionTree(entryId, options);
   }
 
-  getFastMode(): boolean | null {
+  getFastMode(): boolean | 'ultrafast' | null {
     return this.handle.getFastMode?.() ?? null;
   }
 
@@ -1788,7 +2578,12 @@ export class Session {
    * 不写 DB —— 持久化由调用方 (main IPC 协调 local-db:sessions:update) 负责,
    * 跟 setModel/setEffort 双 IPC 协调先例一致。
    */
-  async setExtraDirs(dirs: string[]): Promise<void> {
+  async setExtraDirs(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    ...options: [options?: { rollback: true }]
+  ): Promise<void> {
     this.ensureActive();
     if (!this.capabilities.extraDirs.supported) {
       throw new NotSupportedError('extraDirs', this.capabilities.extraDirs);
@@ -1796,13 +2591,21 @@ export class Session {
     if (!this.handle.setExtraDirs) {
       throw new NotSupportedError('extraDirs', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setExtraDirs(dirs);
+    await this.handle.setExtraDirs(dirs, libraryRoot, remote, ...options);
+  }
+
+  /**
+   * 附加只读目录变更后是否需要回收并重建运行时；仅对真正把 `extraDirs` 冻结在
+   * 建连握手期的适配器返回 true，避免无谓重启靠 prompt 注入热更新的会话。
+   */
+  requiresRuntimeRecycleForExtraDirs(): boolean {
+    return this.handle.requiresRuntimeRecycleForExtraDirs?.() === true;
   }
 
   /**
    * 运行时覆盖附加可读写目录。不写 DB；持久化由 host 与 setExtraDirs 相同地协调。
    */
-  async setWritableDirs(dirs: string[]): Promise<void> {
+  async setWritableDirs(dirs: string[], remote?: { hostId: string; directories: string[] }): Promise<void> {
     this.ensureActive();
     const capability = this.capabilities.writableDirs;
     if (!capability?.supported) {
@@ -1814,12 +2617,16 @@ export class Session {
     if (!this.handle.setWritableDirs) {
       throw new NotSupportedError('writableDirs', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.setWritableDirs(dirs);
+    await this.handle.setWritableDirs(dirs, remote);
   }
 
   // ── Rewind (Stage 2 C2) ────────────────────────────────────────────────────
   // Claude 走 SDK checkpoint；Codex 走 thread/rollback 裁剪对话。
   // 业务层 (desktop agentRewind.ts) 通过这个委托对外暴露。
+
+  hasReclaimedSharedRun(): boolean {
+    return this.getStatus() === 'active' && this.handle.hasReclaimedSharedRun?.() === true;
+  }
 
   /**
    * 当前是否有 turn 在跑 (rewind preview/commit 业务前置守卫用)。
@@ -1828,14 +2635,36 @@ export class Session {
   isTurnRunning(): boolean {
     return (
       this.sendReservation !== null ||
+      this.eventStreamHoldFence ||
       this.hostTurnLeases.size > 0 ||
       this.permissionModeChangesInFlight > 0 ||
       this.isHandleTurnRunning()
     );
   }
 
+  /**
+   * 项目资源漂移且满足回收空闲口径时返回 true(仅 pi 本地根任务实现,其余 agent
+   * 恒 false)。只判定不执行 close:close 必须由持有 Maker 的调用方走
+   * closeSessionIfCurrent(session, 'runtime-refresh'),让 session:closed 带上 Maker
+   * 认识的刷新原因 —— 直接 Session.close 绕过 Maker 的 closeReasons 登记,IM
+   * runner 会按 unexpected 清掉排队中的回合、丢失已接受的派发。空闲口径与
+   * closeIfIdle 一致:turn 运行中、结束未收口的 turn、换代续接、手动压缩 /
+   * rewind 等宿主排他操作、后台任务及待续报 continuation 存续时绝不回收。
+   * 回收后由既有 lazy bootstrap 在下次
+   * 发送时重扫项目资源、重算 argv。
+   */
+  hasRecyclableProjectResourceDrift(): boolean {
+    if (!this.isIdleForRuntimeRecycling()) return false;
+    return this.handle.hasProjectResourceDrift?.() === true;
+  }
+
   getCurrentTurnId(): string | null {
     return this.handle.getCurrentTurnId?.() ?? null;
+  }
+
+  /** Product origin of the dispatched turn; Host owner-only actions refuse automated turns. */
+  getCurrentTurnOrigin(): SendOrigin | null {
+    return this.currentTurnOrigin;
   }
 
   /**
@@ -1891,6 +2720,34 @@ export class Session {
     return () => this.eventListeners.delete(listener);
   }
 
+  /**
+   * 宿主监听方在处理当前事件时请求暂停事件流：`followUps` settle 之前不读下一条
+   * provider 事件，之后把 followUps 作为 `hostProjection` 事件发给全部监听方，
+   * 再继续读流。用于宿主把 provider 产物（如 Codex 原生生成图）落库后，让 IM / hook 等
+   * 订阅方在同一 turn 的 `done` 之前看到它。
+   *
+   * 只接受 runEventLoop 正在派发的当前 turn 非终态事件，且同一事件只接受一次；
+   * 其余情况返回 false，调用方的工作照常在后台完成。followUps 沿用来源事件的
+   * turn 标记，不进 turn 控制、工具循环与看门狗记账；暂停至多 eventStreamHoldMs，
+   * abort / close / detach 立即放行并丢弃尚未发出的 followUps。
+   */
+  holdEventStream(followUps: Promise<readonly AgentEvent[]>): boolean {
+    const source = this.holdableFanOutEvent;
+    if (!source || this.pendingEventStreamHold || this.terminationStarted) return false;
+    this.pendingEventStreamHold = { source, followUps };
+    this.eventStreamHoldFence = true;
+    return true;
+  }
+
+  /**
+   * Host-only post-terminal recovery. Persistent product listeners (Orca, Learn,
+   * Goal, IM turn text) must not observe these as a new turn.
+   */
+  onRuntimeRecovery(listener: SessionEventListener): () => void {
+    this.runtimeRecoveryListeners.add(listener);
+    return () => this.runtimeRecoveryListeners.delete(listener);
+  }
+
   onStatusChange(listener: SessionStatusListener): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
@@ -1901,9 +2758,12 @@ export class Session {
     request: InteractionRequest,
     resolve: () => Promise<InteractionDecision>,
   ): Promise<InteractionDecision> {
+    // Native async questions use the same card resolver, but never suspend turn
+    // protection or register a waiting interaction with the lifecycle observer.
+    if (request.kind === 'ask_user_question' && request.delivery === 'async') return resolve();
     this.pendingInteractions += 1;
     const runtime = this.observeInteractionStarted(request);
-    this.clearTurnStallWatchdog();
+    this.armTurnStallWatchdog();
     try {
       return await resolve();
     } finally {
@@ -1917,7 +2777,23 @@ export class Session {
     this.interactionListener = listener;
   }
 
+  /** Display independent questions immediately; answers use the current or next turn. */
+  askUserQuestionAsync(questions: AskUserQuestionItem[]) {
+    // Use the live Session identity, even if a stale MCP context claims another
+    // harness. Codex's native adapter is its sole async question owner.
+    if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
+    this.ensureActive();
+    if (!this.interactionListener) throw new Error('Question UI is unavailable');
+    // A host input queue can admit an answer for the next turn even when the
+    // provider cannot steer. Standalone sessions need their direct delivery path.
+    if (!this.asyncQuestionAnswerDispatcher && !this.capabilities.sameTurnSteer.supported) {
+      throw new NotSupportedError('sameTurnSteer', this.capabilities.sameTurnSteer);
+    }
+    return this.asyncUserQuestions.ask(questions, this.turnGeneration);
+  }
+
   setTurnLifecycleObserver(observer: SessionTurnLifecycleObserver | null): void {
+    if (this.turnLifecycleObserver !== observer) this.settleHostTurnContinuation(this.turnGeneration);
     this.turnLifecycleObserver = observer;
   }
 
@@ -1925,13 +2801,21 @@ export class Session {
 
   private ensureActive(): void {
     if (this.status === 'closed') {
-      throw new Error(`Session ${this.id} is closed`);
+      throw createSessionUnavailableError(
+        'SESSION_CLOSED', `Session ${this.id} is closed`,
+      );
     }
-    if (this.closePromise) {
-      throw new Error(`Session ${this.id} is closing`);
-    }
+    // 先认 error：上一次 close/detach 已经失败、teardown 也已经开始，此时「正在关闭」会
+    // 掩盖真正的事实（拆除放弃了，需要重建），宿主拿到的 code 也就失去了分类价值。
     if (this.status === 'error') {
-      throw new Error(`Session ${this.id} is in error state`);
+      throw createSessionUnavailableError(
+        'SESSION_ERROR', `Session ${this.id} is in error state`,
+      );
+    }
+    if (this.closePromise || this.terminationStarted) {
+      throw createSessionUnavailableError(
+        'SESSION_CLOSING', `Session ${this.id} is closing`,
+      );
     }
   }
 
@@ -1950,9 +2834,35 @@ export class Session {
   }
 
   private beginTurnControl(generation: number): void {
+    this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = {
       generation,
+      // Claude owns per-sidechain guards before translation. Pi/Codex share
+      // the same detector here, paired with this product turn's lifecycle.
+      // Plugin (ACP) engines own their agent loop; Cindy's tool-loop guard stays built-in only.
+      toolLoopMonitor: this.agentKind === 'claude-code' || this.agentKind === 'acp' ? null : new ToolLoopMonitor(new ToolLoopGuard({
+        // These normalized events do not identify model-response batches.
+        // Distinct malformed calls can belong to one parallel attempt, so do
+        // not enable the retry-count rule without that evidence. Claude also
+        // disables category-only retries; repetition rules stay active.
+        contractConsecutiveLimit: Number.POSITIVE_INFINITY,
+        // Codex code mode: a background script's calls carry no ownership marker;
+        // see ToolLoopGuardOptions.burstRepeatGapMs.
+        ...(this.agentKind === 'codex' ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
+      }), {
+        reviewer: this.toolLoopReviewer,
+        context: () => ({
+          // The monitor exists for built-in engines only (see the guard above).
+          sessionId: this.id, agentKind: this.agentKind as AgentKind, model: this.handle.model,
+          userIntent: this.toolLoopUserIntent,
+        }),
+        onReviewedStop: (verdict) => this.interruptReviewedToolLoop(verdict, generation),
+        logger: this.logger,
+      }),
+      pendingToolLoop: null,
+      awaitingToolResultSummaries: new Set(),
       activeToolIds: new Set(),
+      activeToolLabels: new Map(),
       anonymousActiveTools: 0,
       pendingInteractionToolIds: new Map(),
       gracefulStopState: 'none',
@@ -1962,7 +2872,9 @@ export class Session {
   }
 
   private clearTurnControl(generation: number): void {
-    if (this.turnControlState?.generation === generation) this.turnControlState = null;
+    if (this.turnControlState?.generation !== generation) return;
+    this.turnControlState.toolLoopMonitor?.dispose();
+    this.turnControlState = null;
   }
 
   /**
@@ -1976,12 +2888,10 @@ export class Session {
     const control = this.turnControlState;
     if (!control || control.generation !== this.turnGeneration) return null;
     const toolUseId = request.toolUseId?.trim() || null;
-    if (toolUseId) {
-      control.pendingInteractionToolIds.set(
-        toolUseId,
-        (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
-      );
-    }
+    control.pendingInteractionToolIds.set(
+      toolUseId,
+      (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
+    );
     if (
       control.gracefulStopState === 'waiting-for-safe-point' &&
       this.isGracefulStopSafePoint(control)
@@ -1996,11 +2906,9 @@ export class Session {
   ): void {
     if (!observation || this.turnControlState !== observation.control) return;
     const { control, toolUseId } = observation;
-    if (toolUseId) {
-      const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
-      if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
-      else control.pendingInteractionToolIds.delete(toolUseId);
-    }
+    const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
+    if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
+    else control.pendingInteractionToolIds.delete(toolUseId);
   }
 
   private isGracefulStopSafePoint(control: TurnControlState): boolean {
@@ -2074,8 +2982,14 @@ export class Session {
       if (data.runtimeActivity === 'snapshot') {
         return;
       }
-      if (toolUseId) control.activeToolIds.add(toolUseId);
-      else control.anonymousActiveTools += 1;
+      if (toolUseId) {
+        control.activeToolIds.add(toolUseId);
+        const label = safeActiveToolLabel(this.agentKind, data);
+        if (label) control.activeToolLabels.set(toolUseId, label);
+        else control.activeToolLabels.delete(toolUseId);
+      } else {
+        control.anonymousActiveTools += 1;
+      }
       return;
     }
     if (event.type === 'tool_result_full' || event.type === 'tool_result') {
@@ -2085,7 +2999,10 @@ export class Session {
           ? data.toolUseIds.filter((id): id is string => typeof id === 'string')
           : []),
       ];
-      for (const id of ids) control.activeToolIds.delete(id);
+      for (const id of ids) {
+        control.activeToolIds.delete(id);
+        control.activeToolLabels.delete(id);
+      }
       if (ids.length === 0 && control.anonymousActiveTools > 0) {
         control.anonymousActiveTools -= 1;
       }
@@ -2142,6 +3059,47 @@ export class Session {
     );
   }
 
+  /**
+   * First top-level output after this generation's product terminal while no send is reserved:
+   * the provider started a turn by itself. Subagent output (live `agentMeta.parentUuid`) is the
+   * background work, not the wake-up. A steer carried over from the ended turn owns the first
+   * such turn instead. Returns true only for the opening event of a provider-initiated turn.
+   */
+  private isProviderInitiatedTurnStart(
+    event: AgentEvent,
+    isBackgroundEvent: boolean,
+    isCurrentGeneration: boolean,
+  ): boolean {
+    // Claude knows a top-level automatic turn started even when the first
+    // response is only an API-error envelope. Ordinary running/child statuses
+    // are not evidence: they can be leftover activity from the preceding turn.
+    const providerStart = event.source === 'claude-code' && event.type === 'status' &&
+      (event.data as { isRunning?: unknown; providerInitiatedTurn?: unknown } | null)?.isRunning === true &&
+      (event.data as { providerInitiatedTurn?: unknown } | null)?.providerInitiatedTurn === true;
+    if (isBackgroundEvent || !isCurrentGeneration || (!providerStart && !this.isNewTurnProgressEvent(event))) return false;
+    const parentUuid = event.agentMeta?.parentUuid;
+    if (typeof parentUuid === 'string' && parentUuid.length > 0) return false;
+    const generation = this.turnGeneration;
+    if (
+      generation <= 0 ||
+      this.terminalEventObservedGeneration !== generation ||
+      this.sendReservation !== null ||
+      this.isUnacceptedCurrentSend() ||
+      this.retirementContinuationGeneration === generation ||
+      this.unsolicitedTurnGeneration === generation
+    ) {
+      return false;
+    }
+    if (this.providerTerminalObservedGeneration === generation && this.status !== 'aborting') {
+      this.retireAbortRecoveryForGeneration(generation);
+    }
+    this.providerTerminalObservedGeneration = null;
+    this.unsolicitedTurnGeneration = generation;
+    const carriedSteer = this.steerAcceptedGeneration === generation;
+    this.steerAcceptedGeneration = null;
+    return !carriedSteer;
+  }
+
   private resolveSessionTurnGeneration(
     waitStartGeneration: number,
     observedGeneration: number,
@@ -2157,6 +3115,21 @@ export class Session {
       }
       return generation;
     };
+    if (this.isPreDispatchReservation()) {
+      // handle.send() has not started for this reservation yet, so no provider
+      // event can belong to this.turnGeneration (including across subsequent
+      // event-loop iterations while onAccepted / beforeProviderStart awaits).
+      const priorGeneration = Math.max(0, this.turnGeneration - 1);
+      if (this.pendingPriorGeneration === priorGeneration) {
+        if (event.type === 'done' || isTerminalAgentErrorEvent(event)) {
+          this.pendingPriorGeneration = null;
+          this.staleTerminalQueuedGeneration = null;
+        } else if (this.isIdleStatusEvent(event)) {
+          this.staleTerminalQueuedGeneration = priorGeneration;
+        }
+      }
+      return attributed(priorGeneration);
+    }
     const inFlightGeneration =
       this.sendReservation?.generation ??
       (this.isUnacceptedCurrentSend() ? this.unacceptedSendGeneration : null);
@@ -2284,17 +3257,41 @@ export class Session {
     return attributed(waitStartGeneration);
   }
 
+  private dispatchRuntimeRecovery(event: AgentEvent): void {
+    if (event.sessionInstanceId === undefined) {
+      event.sessionInstanceId = this.instanceId;
+    }
+    if (event.sessionTurnGeneration === undefined) {
+      event.sessionTurnGeneration = this.turnGeneration;
+    }
+    const listenerEvent = redactEventForListeners(event);
+    for (const listener of this.runtimeRecoveryListeners) {
+      try { listener(listenerEvent); } catch (e) {
+        this.logger.error('runtime recovery listener threw', { error: String(e) });
+      }
+    }
+  }
+
   private fanOutEvent(
     event: AgentEvent,
     observedGeneration = this.turnGeneration,
     queuedGeneration = observedGeneration,
+    fromEventLoop = false,
   ): void {
+    if (event.runtimeRecovery) {
+      this.dispatchRuntimeRecovery(event);
+      return;
+    }
     const isBackgroundEvent = event.turnScope === 'background';
-    if (!isBackgroundEvent) this.lastEventAt = Date.now();
     this.lastEventType = event.type;
     if (event.sessionInstanceId === undefined) {
       event.sessionInstanceId = this.instanceId;
     }
+    const preDispatchReservation = this.isPreDispatchReservation();
+    const unsettledPriorDuringPreDispatch =
+      preDispatchReservation &&
+      this.pendingPriorGeneration !== null &&
+      this.pendingPriorGeneration === this.turnGeneration - 1;
     this.lastResolvedInFlightSend = false;
     if (event.sessionTurnGeneration === undefined) {
       event.sessionTurnGeneration = this.resolveSessionTurnGeneration(
@@ -2304,13 +3301,23 @@ export class Session {
       );
     }
     const resolvedGeneration = event.sessionTurnGeneration ?? observedGeneration;
+    const settlesUnsettledPriorDuringPreDispatch =
+      unsettledPriorDuringPreDispatch &&
+      resolvedGeneration === this.turnGeneration - 1;
     // Both the source stamp and the dequeued wait must name this turn.
     // A leftover tail can be stamped N while next() recaptures N+1, or the
     // reverse when an in-flight start-failure adopts the new generation from
-    // an older wait. Current-turn cleanup requires agreement.
+    // an older wait. Current-turn cleanup requires agreement, and a reservation
+    // still awaiting pre-dispatch hooks can never own a provider event.
     const isCurrentGeneration =
+      !preDispatchReservation &&
       resolvedGeneration === this.turnGeneration &&
       observedGeneration === this.turnGeneration;
+    // leftover / 旧 generation 的产品事件不能把当前 turn 的 stall 日志时钟往前拨。
+    // 心跳与非产品事件同样不算（见 isTurnWatchdogLivenessEvent）。
+    if (!isBackgroundEvent && isCurrentGeneration && isTurnWatchdogLivenessEvent(event)) {
+      this.lastEventAt = Date.now();
+    }
     // In-flight start-failure is stamped N+1 from an older wait. Snapshot and
     // probe must still settle the current send even when observed stays on N.
     const settleAsCurrentGeneration =
@@ -2349,11 +3356,11 @@ export class Session {
     const hasPendingContinuation = continuationState !== null;
     const isTerminal =
       (event.type === 'done' && !hasPendingContinuation) || isTerminalAgentErrorEvent(event);
+    // Async questions remain available after completion/failure, independently of this generation.
     // A dispatching send is not enough evidence that a terminal event belongs
     // to it: Codex can enqueue the previous turn's terminal error after flipping
     // its handle idle. Only runEventLoop's generation adoption may transfer
     // ownership to the new attempt.
-    const preDispatchReservation = this.isPreDispatchReservation();
     const sameGenerationError =
       this.terminalEventObservedGeneration === this.turnGeneration &&
       this.terminalEventObservedKind === 'error';
@@ -2362,10 +3369,14 @@ export class Session {
       this.terminalEventObservedKind === 'done';
     // A late leftover error must not replace N+1's result-only success,
     // nor fan-out as a current-generation failure to lifecycle / IPC listeners.
-    const lateErrorAfterDoneSnapshot = event.type === 'error' && sameGenerationDone;
+    // A provider-initiated turn reuses the generation whose done was already
+    // seen: its own terminal error is not a leftover of that done.
+    const lateErrorAfterDoneSnapshot =
+      event.type === 'error' && sameGenerationDone && this.unsolicitedTurnGeneration !== this.turnGeneration;
     const reservationWindowLeftover =
       isTerminal &&
       !isBackgroundEvent &&
+      !settlesUnsettledPriorDuringPreDispatch &&
       this.isUnacceptedCurrentSend() &&
       resolvedGeneration !== this.turnGeneration &&
       (
@@ -2386,6 +3397,9 @@ export class Session {
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
       this.terminalEventObservedGeneration = this.turnGeneration;
+      if (fromEventLoop) {
+        this.providerTerminalObservedGeneration = this.turnGeneration;
+      }
       this.lastObservedTerminalGeneration = this.turnGeneration;
       this.lastObservedTerminalKind = event.type === 'error' ? 'error' : 'done';
       if (event.type === 'error') {
@@ -2422,6 +3436,16 @@ export class Session {
       // Rolled-back / leftover paired done still belongs to the promoted error.
       this.clearTerminalErrorDrain();
     }
+    if (this.isProviderInitiatedTurnStart(event, isBackgroundEvent, isCurrentGeneration)) {
+      try {
+        this.turnLifecycleObserver?.onProviderInitiatedTurn?.(resolvedGeneration);
+      } catch (error) {
+        this.logger.warn('provider-initiated turn observer failed', {
+          turnGeneration: resolvedGeneration,
+          error: String(error),
+        });
+      }
+    }
     const listenerEvent = redactEventForListeners(event);
     if (
       terminalBoundaryObserved &&
@@ -2443,12 +3467,21 @@ export class Session {
       this.rememberReservationWindowPriorTerminal(event, listenerEvent);
     }
     if (isCurrentGeneration && isTerminal && !isBackgroundEvent && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
+      if (!this.isSilentStopDoneEvent(event)) this.retirementContinuationGeneration = null;
+      this.unsolicitedTurnGeneration = null;
       this.clearTurnControl(resolvedGeneration);
     }
+    // A prior turn whose own terminal had not arrived before the next send was
+    // reserved (`phase === 'accepting'`) must still finish settling (usage,
+    // leases, listeners) on its prior generation while the next send has not
+    // yet crossed into `dispatching`. Unsolicited pre-first-turn terminals
+    // (`pendingPriorGeneration === null`) and duplicate tails remain fenced.
     const isLeftoverProductTerminal =
       !isBackgroundEvent &&
+      !settlesUnsettledPriorDuringPreDispatch &&
       (
         resolvedGeneration < this.turnGeneration ||
+        preDispatchReservation ||
         lateErrorAfterDoneSnapshot ||
         reservationWindowLeftover
       ) &&
@@ -2476,8 +3509,18 @@ export class Session {
       }
     }
     if (!isLeftoverProductTerminal) {
-      for (const listener of this.eventListeners) {
-        try { listener(listenerEvent); } catch (e) { this.logger.error('event listener threw', { error: String(e) }); }
+      // Only a provider event of the current turn may hold the stream: watchdog
+      // synthesized, background, leftover, idle-status and terminal events never wait.
+      this.holdableFanOutEvent =
+        fromEventLoop && isCurrentGeneration && !isBackgroundEvent && !isTerminalTurnEvent(event)
+          ? event
+          : null;
+      try {
+        for (const listener of this.eventListeners) {
+          try { listener(listenerEvent); } catch (e) { this.logger.error('event listener threw', { error: String(e) }); }
+        }
+      } finally {
+        this.holdableFanOutEvent = null;
       }
     }
     // A late child update belongs to the completed parent turn. It remains
@@ -2502,18 +3545,131 @@ export class Session {
       this.currentTurnAttemptToken = null;
       // 终态之后不再计 stall 额度。
       this.clearTurnStallWatchdog();
-    } else if (isCurrentGeneration) {
+      if (
+        fromEventLoop &&
+        this.status !== 'aborting' &&
+        !this.isTurnRunning() &&
+        !this.hasUnsettledTurn()
+      ) {
+        this.retireAbortRecoveryForGeneration(this.turnGeneration);
+      }
+      // Only an actual Host claim keeps the executor available for bounded
+      // silent-stop continuation; an unowned terminal can retire normally.
+      this.finishRetirementIfSettled();
+    } else if (isCurrentGeneration && isTurnWatchdogLivenessEvent(event)) {
       this.armTurnStallWatchdog();
+    }
+    // Deliver the completed tool result before the loop error; never discard
+    // evidence or count both full and summary projections of the same result.
+    if (isCurrentGeneration) this.observeToolLoop(event, resolvedGeneration);
+  }
+
+  /**
+   * 工具循环检测与中断的唯一会话级前提:同步观察与后台复核结论共用,避免两处判据分叉。
+   * 同一 turn、会话仍活跃且未进入拆除、没有等人确认、没有优雅停止。
+   */
+  private toolLoopControlFor(generation: number): TurnControlState | null {
+    const control = this.turnControlState;
+    if (!control?.toolLoopMonitor || control.generation !== generation ||
+      generation !== this.turnGeneration || this.status !== 'active' || this.closePromise ||
+      this.terminationStarted || this.pendingInteractions > 0 ||
+      control.gracefulStopState !== 'none') return null;
+    return control;
+  }
+
+  private observeToolLoop(event: AgentEvent, generation: number): void {
+    if (event.type !== 'text' && event.type !== 'tool_use' && event.type !== 'tool_result_full' && event.type !== 'tool_result') return;
+    if (event.turnScope === 'background' || event.sessionInstanceId !== this.instanceId) return;
+    const data = event.data && typeof event.data === 'object'
+      ? event.data as Record<string, unknown> : {};
+    if (data.runtimeActivity === 'snapshot') return;
+    // 摘要配对记账不受检测暂停(等人确认等)影响,否则复核终态可能等一个早已送达的摘要。
+    this.trackToolResultSummaries(event, data, generation);
+    const control = this.toolLoopControlFor(generation);
+    if (!control?.toolLoopMonitor) return;
+    if (event.type === 'text') {
+      if (typeof data.text === 'string') control.toolLoopMonitor.onAssistantText(data.text, data.isFinal === true);
+      return;
+    }
+    if (event.type === 'tool_result') {
+      const pending = control.pendingToolLoop;
+      if (!pending || !Array.isArray(data.toolUseIds) || !data.toolUseIds.includes(pending.toolUseId)) return;
+      control.pendingToolLoop = null;
+      this.interruptToolLoop(pending.verdict, generation);
+      return;
+    }
+    if (typeof data.toolUseId !== 'string' || control.pendingToolLoop) return;
+    if (event.type === 'tool_use') {
+      control.toolLoopMonitor.onToolUse(data.toolUseId, data.toolName, data.input);
+      return;
+    }
+    if (event.type !== 'tool_result_full' || typeof data.fullText !== 'string') return;
+    const verdict = control.toolLoopMonitor.onToolResult(
+      data.toolUseId, data.outputOmitted === 'oversized' ? null : data.fullText, data.isError === true,
+    );
+    if (verdict.kind !== 'hard') return;
+    // Both translators enqueue full text before its summary. Let listeners
+    // consume both projections before terminal cleanup clears their pairing.
+    // This belongs to TurnControlState so termination/takeover discards it.
+    control.pendingToolLoop = { toolUseId: data.toolUseId, verdict };
+  }
+
+  private trackToolResultSummaries(event: AgentEvent, data: Record<string, unknown>, generation: number): void {
+    const control = this.turnControlState;
+    if (!control || control.generation !== generation) return;
+    if (event.type === 'tool_result_full' && typeof data.toolUseId === 'string') {
+      control.awaitingToolResultSummaries.add(data.toolUseId);
+    } else if (event.type === 'tool_result' && Array.isArray(data.toolUseIds)) {
+      for (const id of data.toolUseIds) if (typeof id === 'string') control.awaitingToolResultSummaries.delete(id);
     }
   }
 
-  private clearTurnStallWatchdog(): void {
+  /**
+   * 后台复核判定 stop 时,结果可能晚于 turn 结束、接管或关闭到达。只有同一 turn
+   * 仍满足 observeToolLoop 的全部前提时才中断;否则丢弃。
+   */
+  private interruptReviewedToolLoop(verdict: HardToolLoopVerdict, generation: number): void {
+    const control = this.toolLoopControlFor(generation);
+    if (!control || control.pendingToolLoop) return;
+    // 与同步判定同一顺序约束:还有完整结果未配上摘要时,等最后一个摘要送达再发终态。
+    const awaiting = [...control.awaitingToolResultSummaries].at(-1);
+    if (awaiting !== undefined) {
+      control.pendingToolLoop = { toolUseId: awaiting, verdict };
+      return;
+    }
+    this.interruptToolLoop(verdict, generation);
+  }
+
+  private interruptToolLoop(verdict: HardToolLoopVerdict, generation: number): void {
+    this.fanOutEvent({
+      type: 'error',
+      data: {
+        message: `Repeated tool calls (${verdict.count}) indicate a tool loop; this turn was interrupted. You can send the next message to continue.`,
+        isTerminal: true,
+        reason: 'tool_use_loop_detected',
+        toolLoop: { kind: verdict.reason, count: verdict.count },
+      },
+      source: this.eventSource,
+    });
+    // A listener can synchronously take over. Never interrupt its replacement.
+    if (generation !== this.turnGeneration) return;
+    // abort() already owns confirmation/rebuild fallback; no second watchdog.
+    void this.abort().catch((error) => {
+      this.logger.warn('tool loop interrupt failed', { error: String(error) });
+    });
+  }
+
+  private clearTurnStallWatchdog(refresh = false): void {
     if (this.turnStallTimer) {
       clearTimeout(this.turnStallTimer);
       this.turnStallTimer = null;
     }
     this.turnStallRemainingMs = 0;
     this.turnStallSliceStartedAt = 0;
+    if (!refresh && this.turnStallDiagnosticState === 'armed') {
+      this.logger.info('turn stall watchdog disarmed', { status: this.status });
+      this.turnStallDiagnosticState = 'idle';
+    }
   }
 
   private clearTerminalErrorDrain(): void {
@@ -2534,7 +3690,7 @@ export class Session {
         generation,
         graceMs: TERMINAL_ERROR_DRAIN_GRACE_MS,
       });
-      void this.close().catch((error) => {
+      void this.closeFromRuntime().catch((error) => {
         this.logger.warn('terminal error drain close failed', { error: String(error) });
       });
     }, TERMINAL_ERROR_DRAIN_GRACE_MS);
@@ -2552,14 +3708,33 @@ export class Session {
    * 后两条是误杀防护(见 DEFAULT_TURN_STALL_MS)。
    */
   private armTurnStallWatchdog(): void {
-    this.clearTurnStallWatchdog();
-    if (this.turnStallMs <= 0) return;
-    if (this.status !== 'active') return;
-    if (this.closePromise) return;
-    if (!this.isTurnRunning()) return;
-    if (this.pendingInteractions > 0) return;
-    if (this.hasRunningBackgroundTasks()) return;
+    this.clearTurnStallWatchdog(true);
+    const reason = this.turnStallMs <= 0 ? 'disabled'
+      : this.status !== 'active' ? this.status
+      : this.closePromise ? 'closing'
+      : !this.isTurnRunning() && !this.hasUnsettledTurn() ? 'no-active-turn'
+      : this.pendingInteractions > 0 ? 'pending-interaction'
+      : this.hasRunningBackgroundTasks() ? 'background-task' : null;
+    if (reason) {
+      if (this.turnStallDiagnosticState !== reason) {
+        this.logger.info('turn stall watchdog suspended', { reason });
+        this.turnStallDiagnosticState = reason;
+      }
+      return;
+    }
     this.turnStallRemainingMs = this.turnStallMs;
+    const now = Date.now();
+    // Bound refresh diagnostics to once per minute, independent of token volume.
+    if (this.turnStallDiagnosticState !== 'armed' || now - this.turnStallLastDiagnosticAt >= 60_000) {
+      this.logger.info(this.turnStallDiagnosticState !== 'armed'
+        ? 'turn stall watchdog armed' : 'turn stall watchdog refreshed', {
+        timeoutMs: this.turnStallMs,
+        lastActivityAt: now,
+        deadlineWithoutSuspendAt: now + this.turnStallMs,
+      });
+      this.turnStallLastDiagnosticAt = now;
+    }
+    this.turnStallDiagnosticState = 'armed';
     this.armTurnStallSlice();
   }
 
@@ -2627,17 +3802,41 @@ export class Session {
   private onTurnStallTimeout(): void {
     // 触发前复核:定时器排上队之后可能已经收到事件 / turn 已结束 / 冒出交互等待。
     if (this.status !== 'active' || this.closePromise) return;
-    if (!this.isTurnRunning()) return;
+    if (!this.isTurnRunning() && !this.hasUnsettledTurn()) return;
     if (this.pendingInteractions > 0) return;
     if (this.hasRunningBackgroundTasks()) return;
     const now = Date.now();
     const msSinceLastEvent = this.lastEventAt > 0 ? now - this.lastEventAt : null;
-    this.logger.warn('turn stall watchdog tripped — no events at all, interrupting turn', {
+    const control =
+      this.turnControlState?.generation === this.turnGeneration
+        ? this.turnControlState
+        : null;
+    const activeToolCount = control
+      ? control.activeToolIds.size + control.anonymousActiveTools
+      : 0;
+    const activeToolIds = control
+      ? [...control.activeToolIds].slice(0, MAX_STALL_DIAGNOSTIC_TOOLS)
+      : [];
+    const activeTools = control
+      ? activeToolIds.map((id) => {
+          const label = control.activeToolLabels.get(id);
+          return label ? `${label}/${id}` : id;
+        })
+      : [];
+    this.logger.warn('turn stall watchdog tripped — no product activity, interrupting turn', {
       turnStallMs: this.turnStallMs,
       lastEventType: this.lastEventType,
       msSinceLastEvent,
+      ...(activeToolCount > 0 ? { activeToolCount } : {}),
+      ...(activeTools.length > 0 ? { activeTools } : {}),
     });
     const minutes = Math.round(this.turnStallMs / 60_000);
+    const activeToolDetail = activeTools.length > 0
+      ? `: ${activeTools.join(', ')}${activeToolCount > activeTools.length ? `, +${activeToolCount - activeTools.length} more` : ''}`
+      : '';
+    const stallCause = activeToolCount > 0
+      ? `${activeToolCount} unfinished tool call${activeToolCount === 1 ? '' : 's'} still pending${activeToolDetail}`
+      : 'upstream, tools and the agent subprocess were all silent';
     this.fanOutEvent({
       type: 'error',
       data: {
@@ -2645,15 +3844,19 @@ export class Session {
         // message 仅作非 renderer 消费方(IM / orca / 日志)的英文兜底。
         message:
           `This turn produced no activity at all for ${minutes} minutes ` +
-          '(upstream, tools and the agent subprocess were all silent); ' +
+          `(${stallCause}); ` +
           'it was interrupted automatically. You can send the next message to continue.',
         isTerminal: true,
-        reason: 'turn_no_event_timeout',
+        reason: this.handle.isPreparingUserTurn?.()
+          ? 'bridge_turn_no_event_timeout'
+          : 'turn_no_event_timeout',
         turnStallMs: this.turnStallMs,
         lastEventType: this.lastEventType,
         msSinceLastEvent,
+        ...(activeToolCount > 0 ? { activeToolCount } : {}),
+        ...(activeToolIds.length > 0 ? { activeToolIds } : {}),
       },
-      source: this.agentKind,
+      source: this.eventSource,
     } as AgentEvent);
     // 复核定时器**先于** abort 排定,且不挂在 abort 的 promise 上。
     // 曾经写在 .finally() 里,但 abort 走的正是"已经哑火"的那条链路:agent 的
@@ -2667,6 +3870,12 @@ export class Session {
     void this.abort().catch((e) => {
       this.logger.warn('turn stall watchdog abort failed', { error: String(e) });
     });
+  }
+
+  private retireAbortRecoveryForGeneration(generation: number): void {
+    if (this.abortRecoveryScheduledFor !== generation) return;
+    this.abortRecoveryEpoch += 1;
+    this.abortRecoveryScheduledFor = null;
   }
 
   /**
@@ -2684,7 +3893,7 @@ export class Session {
     // 复核于是关掉一条其实还响应得动的会话(第十八轮 P1)。与 armTurnStallSlice、codex 的
     // armUpstreamIdleSlice、claude-code 的 armUpstreamResponseIdleSlice、scheduler 的
     // absorbSuspendGap、排队派发的 QUEUED_DISPATCH_SUSPEND_GAP_MS 同源:壁钟差 ≠ 清醒时间。
-    this.armAbortRecoverySlice(generation, graceMs, graceMs, trigger);
+    this.armAbortRecoverySlice(generation, graceMs, graceMs, trigger, ++this.abortRecoveryEpoch);
   }
 
   /** 宽限的分片计时:片尾核对壁钟,发现被冻结过就把那一片作废重开(额度不扣)。 */
@@ -2693,10 +3902,12 @@ export class Session {
     remainingMs: number,
     graceMs: number,
     trigger: 'stall-watchdog' | 'manual-abort',
+    recoveryEpoch: number,
   ): void {
     const slice = Math.min(remainingMs, TURN_STALL_SLICE_MS);
     const startedAt = Date.now();
     const timer = setTimeout(() => {
+      if (recoveryEpoch !== this.abortRecoveryEpoch) return;
       const elapsed = Date.now() - startedAt;
       if (elapsed > slice + TURN_STALL_SUSPEND_GAP_MS) {
         this.logger.info('abort recovery skipped a suspended slice', {
@@ -2704,12 +3915,12 @@ export class Session {
           sliceMs: slice,
           elapsedMs: elapsed,
         });
-        this.armAbortRecoverySlice(generation, remainingMs, graceMs, trigger);
+        this.armAbortRecoverySlice(generation, remainingMs, graceMs, trigger, recoveryEpoch);
         return;
       }
       const left = remainingMs - Math.max(0, elapsed);
       if (left > 0) {
-        this.armAbortRecoverySlice(generation, left, graceMs, trigger);
+        this.armAbortRecoverySlice(generation, left, graceMs, trigger, recoveryEpoch);
         return;
       }
       // 把真正生效的宽限与触发来源带进复核:两条路径的宽限不同(手动 60s / 看门狗 10s),
@@ -2740,15 +3951,89 @@ export class Session {
       });
       return;
     }
-    if (!this.isTurnRunning()) return; // abort 生效了,会话仍可用,什么都不做
+    if (!this.isTurnRunning() && !this.hasUnsettledTurn()) {
+      // Watchdog may already have synthesized the missing terminal, which clears
+      // turnControlState. If abort() never returns, status stays aborting and a
+      // naive idle check would no-op — bypassing bounded recovery. Keep that
+      // in-flight abort as evidence this diagnosed generation must close.
+      if (this.status !== 'aborting' || this.abortRecoveryScheduledFor !== stalledGeneration) {
+        return;
+      }
+    }
     this.logger.error(
       'turn still running after abort — closing session so the next send can rebuild it',
       { trigger: ctx.trigger, graceMs: ctx.graceMs },
     );
     try {
-      await this.close();
+      await this.closeFromRuntime();
     } catch (e) {
       this.logger.warn('abort recovery close failed', { trigger: ctx.trigger, error: String(e) });
+    }
+  }
+
+  /** Stop / teardown never waits on a host hold, whether or not draining has begun. */
+  private releaseEventStreamHold(): void {
+    this.eventStreamHoldFence = false;
+    if (this.releaseEventStreamHoldWait) this.releaseEventStreamHoldWait();
+    else this.pendingEventStreamHold = null;
+  }
+
+  private async drainEventStreamHold(): Promise<void> {
+    const hold = this.pendingEventStreamHold;
+    if (!hold) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let outcome: readonly AgentEvent[] | 'released' | 'timeout' | null;
+    try {
+      outcome = await Promise.race([
+        hold.followUps.catch((error: unknown) => {
+          this.logger.warn('event stream hold follow-ups failed', { error: String(error) });
+          return null;
+        }),
+        new Promise<'released'>((resolve) => {
+          this.releaseEventStreamHoldWait = () => resolve('released');
+        }),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), this.eventStreamHoldMs);
+          (timer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.pendingEventStreamHold = null;
+      this.releaseEventStreamHoldWait = null;
+    }
+    if (outcome === 'timeout') {
+      this.logger.warn('event stream hold timed out', {
+        sourceType: hold.source.type,
+        timeoutMs: this.eventStreamHoldMs,
+      });
+    }
+    if (!Array.isArray(outcome) || this.terminationStarted) return;
+    for (const followUp of outcome) {
+      // A hold never ends the turn: the provider's own terminal follows it.
+      if (isTerminalTurnEvent(followUp)) continue;
+      this.fanOutHostProjection(followUp, hold.source);
+    }
+  }
+
+  /**
+   * Listener-only delivery: the follow-up keeps the source event's turn
+   * attribution and bypasses turn control, tool-loop and watchdog bookkeeping.
+   */
+  private fanOutHostProjection(followUp: AgentEvent, source: AgentEvent): void {
+    const event: AgentEvent = {
+      ...followUp,
+      source: source.source ?? followUp.source,
+      hostProjection: true,
+      sessionInstanceId: source.sessionInstanceId,
+      sessionTurnGeneration: source.sessionTurnGeneration,
+    };
+    if (source.turnOrigin !== undefined) event.turnOrigin = source.turnOrigin;
+    if (source.turnAttemptToken !== undefined) event.turnAttemptToken = source.turnAttemptToken;
+    if (source.turnScope !== undefined) event.turnScope = source.turnScope;
+    const listenerEvent = redactEventForListeners(event);
+    for (const listener of this.eventListeners) {
+      try { listener(listenerEvent); } catch (e) { this.logger.error('event listener threw', { error: String(e) }); }
     }
   }
 
@@ -2756,16 +4041,33 @@ export class Session {
     try {
       const iterator = this.handle.events()[Symbol.asyncIterator]();
       while (true) {
-        const awaitingGeneration = this.turnGeneration;
+        // While a send reservation is still in pre-dispatch (`accepting`),
+        // `this.turnGeneration` has been reserved ahead of `handle.send()`.
+        // Anchor `awaitingGeneration` to the prior generation across multi-event
+        // bursts so follow-up events cannot adopt `turnGeneration` early. Once
+        // the prior turn has settled (`pendingPriorGeneration === null`), the
+        // parked wait may adopt `turnGeneration` as soon as dispatch begins.
+        const preDispatch = this.isPreDispatchReservation();
+        const awaitingGeneration = preDispatch
+          ? Math.max(0, this.turnGeneration - 1)
+          : this.turnGeneration;
         const awaitingCanAdoptNextGeneration =
           awaitingGeneration === 0 ||
-          this.terminalEventObservedGeneration === awaitingGeneration;
+          this.terminalEventObservedGeneration === awaitingGeneration ||
+          (preDispatch && this.pendingPriorGeneration === null);
         this.eventLoopAwaiting = true;
         let result: IteratorResult<AgentEvent>;
         try {
+          // A hold is part of waiting for the provider: awaitingGeneration was
+          // captured above, so a send during the hold is handled exactly like a
+          // send while blocked in next().
+          if (this.pendingEventStreamHold) await this.drainEventStreamHold();
           result = await iterator.next();
         } finally {
           this.eventLoopAwaiting = false;
+          // The event after a hold (normally the provider's done) is read: from
+          // here it is fanned out under the ordinary admission rules.
+          this.eventStreamHoldFence = false;
         }
         if (result.done) break;
         const event = result.value;
@@ -2790,31 +4092,40 @@ export class Session {
           // belong to this send.
           observedGeneration = this.turnGeneration;
         }
+        // Adapter-owned transport terminals name the actual send, even when
+        // next() was waiting on an older turn. Provider fields cannot mint this.
+        const terminalOwner = readSessionSendTerminalOwner(event);
+        if (terminalOwner === this.turnGeneration) {
+          event.sessionTurnGeneration = terminalOwner;
+          observedGeneration = terminalOwner;
+        }
         if (this.terminationStarted) continue;
+        // 宿主整机拆除已开始时,空闲会话收到的子进程死亡终态错误不属于任何轮次;
+        // 照常派发会落一条伪造的「上轮失败」记录(#8831)。有在跑/未收口轮次时
+        // 仍照常派发,不吞真实失败。
+        if (
+          this.isHostShuttingDown() &&
+          isTerminalAgentErrorEvent(event) &&
+          !this.isTurnRunning() &&
+          !this.hasUnsettledTurn()
+        ) {
+          continue;
+        }
         // origin 打标与终态清理都收在 fanOutEvent 里（看门狗合成的事件共用同一语义，
         // 见那里的注释）。关闭门一旦占住，旧 handle 的迟到事件不得再改写业务状态。
-        this.fanOutEvent(event, observedGeneration, awaitingGeneration);
+        this.fanOutEvent(event, observedGeneration, awaitingGeneration, true);
       }
     } catch (e) {
-      this.logger.error('event loop crashed', { error: String(e) });
-      if (this.closePromise || this.status === 'closed') return;
-      // 先占住 closing gate，避免 terminal error listener 在死掉的 iterator 上重新 send。
-      this.closePromise = this.performClose({ reason: 'navigation' });
-      if (this.terminalEventObservedGeneration !== this.turnGeneration) {
-        this.fanOutEvent({
-          type: 'error',
-          data: {
-            message: `Session event loop stopped unexpectedly: ${String(e)}`,
-            isTerminal: true,
-            reason: 'session_event_loop_crashed',
-          },
-          source: this.agentKind,
-        });
-      }
+      if (this.terminationStarted || this.status === 'closed') return;
+      const detail = redactSensitiveText(String(e));
+      this.logger.error('event loop crashed', {
+        error: detail,
+        ...(e instanceof Error && e.stack ? { stack: redactSensitiveText(e.stack) } : {}),
+      });
       try {
-        await this.closePromise;
+        await this.closeFromRuntime(`Session event loop stopped unexpectedly: ${detail}`);
       } catch (closeError) {
-        this.logger.warn('event-loop crash handle close failed', { error: String(closeError) });
+        this.logger.warn('event-loop crash handle close failed', { error: redactSensitiveText(String(closeError)) });
       }
       return;
     }
@@ -2834,32 +4145,47 @@ export class Session {
     // 仅当当前 status 还是 'active' 时切 — 'closed' / 'error' 已经表达终态, 不覆盖。
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
-      this.status === 'active' &&
-      this.isTurnRunning() &&
-      this.terminalEventObservedGeneration !== this.turnGeneration;
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+      this.hasUnsettledTurn();
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
+    this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
-    if (unfinishedTurn) {
-      this.fanOutEvent({
-        type: 'error',
-        data: {
-          message: 'Session event loop stopped unexpectedly without a terminal event',
-          isTerminal: true,
-          reason: 'session_event_loop_crashed',
-        },
-        source: this.agentKind,
-      });
-    }
+    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;
     this.unacceptedSendGeneration = null;
     this.currentTurnOrigin = null;
     this.currentTurnAttemptToken = null;
+    this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = null;
     this.setStatus('closed');
     this.eventListeners.clear();
+    this.runtimeRecoveryListeners.clear();
     this.statusListeners.clear();
     this.interactionListener = null;
   }
@@ -2926,9 +4252,17 @@ export class Session {
   ): boolean {
     // Only a wait that already saw N's terminal can mis-adopt leftover done as N+1.
     if (awaitingGeneration <= 0) return false;
-    if (this.lastObservedTerminalGeneration !== awaitingGeneration) return false;
     // Only an error-then-paired-done leftover can look like N+1 success.
-    if (this.lastObservedTerminalKind !== 'error') return false;
+    const priorObservedError =
+      (
+        this.lastObservedTerminalGeneration === awaitingGeneration &&
+        this.lastObservedTerminalKind === 'error'
+      ) ||
+      (
+        this.terminalObservedDuringReservation?.kind === 'error' &&
+        awaitingGeneration === this.turnGeneration - 1
+      );
+    if (!priorObservedError) return false;
     if (this.isNewTurnProgressEvent(event) || this.isForegroundRunningStatus(event)) {
       return false;
     }

@@ -1,9 +1,11 @@
+import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Puzzle, RefreshCw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type {
   PiPackageMutationAction,
+  PiPackageMutationResult,
   PiPackageResourceKind,
   PiPackageResourceView,
   PiPackageRuntimeRequirement,
@@ -15,6 +17,7 @@ import { Switch } from '@/components/ui/switch';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
+import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsTextInput } from './SettingsTextInput';
 
 const CARD_CLASS = cn(
@@ -23,20 +26,55 @@ const CARD_CLASS = cn(
   'border border-[var(--settings-theme-card-border)]',
 );
 
-const ACTION_CLASS = cn(
-  'inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-12 font-medium',
-  'border border-[var(--settings-theme-card-border)]',
-  'text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover',
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-  'disabled:cursor-not-allowed disabled:opacity-50',
-);
-
 const ICON_ACTION_CLASS = cn(
   'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
   'text-[var(--settings-section-desc)] transition-colors hover:bg-sidebar-item-hover',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
   'disabled:cursor-not-allowed disabled:opacity-50',
 );
+
+const PACKAGE_RECOVERY_KEYS = {
+  'check-credentials': 'settings.piPackages.recovery.check-credentials',
+  'check-permissions': 'settings.piPackages.recovery.check-permissions',
+  'check-network': 'settings.piPackages.recovery.check-network',
+  'check-source': 'settings.piPackages.recovery.check-source',
+  'check-version': 'settings.piPackages.recovery.check-version',
+  'check-runtime': 'settings.piPackages.recovery.check-runtime',
+  'free-disk-space': 'settings.piPackages.recovery.free-disk-space',
+  'check-build-dependencies': 'settings.piPackages.recovery.check-build-dependencies',
+  'refresh-package-state': 'settings.piPackages.recovery.refresh-package-state',
+  'inspect-state-before-retry': 'settings.piPackages.recovery.inspect-state-before-retry',
+} as const satisfies Record<NonNullable<PiPackageMutationResult['diagnostics']>[number]['recovery'], string>;
+
+function packageRecoveryKey(recovery: unknown) {
+  return typeof recovery === 'string' && Object.prototype.hasOwnProperty.call(PACKAGE_RECOVERY_KEYS, recovery)
+    ? PACKAGE_RECOVERY_KEYS[recovery as keyof typeof PACKAGE_RECOVERY_KEYS]
+    : PACKAGE_RECOVERY_KEYS['inspect-state-before-retry'];
+}
+
+function packageFailureMessage(message: string, t: ReturnType<typeof useTranslation>['t']): string {
+  // Electron preserves only code/message. Decode the existing optional suffix
+  // here; keep legacy plain messages, but never render machine diagnostic JSON.
+  const offset = message.lastIndexOf(' {');
+  if (offset < 0) return message;
+  try {
+    const diagnostic = JSON.parse(message.slice(offset + 1));
+    if (!diagnostic || !['prepare', 'native-command'].includes(diagnostic.phase)
+      || !['failed', 'timed-out', 'unknown'].includes(diagnostic.outcome)) {
+      return t('settings.piPackages.operationFailed');
+    }
+    const statusKey = diagnostic.outcome === 'timed-out'
+      ? 'settings.piPackages.failure.commandTimedOut'
+      : diagnostic.outcome === 'unknown'
+        ? 'settings.piPackages.failure.commandUnknown'
+        : diagnostic.phase === 'prepare'
+          ? 'settings.piPackages.failure.commandNotStarted'
+          : 'settings.piPackages.failure.commandFailed';
+    return `${t(statusKey)} ${t(packageRecoveryKey(diagnostic.recovery))}`;
+  } catch {
+    return t('settings.piPackages.operationFailed');
+  }
+}
 
 type PiPackagesLoadState = 'loading' | 'ready' | 'error';
 
@@ -201,10 +239,11 @@ export function PiPackagesSection() {
         }
         if (action === 'install' && result.affectedPackage?.enabled) setSource('');
       }
-      // Installation success means installed and enabled. Keep this Renderer
-      // assertion even though Main enforces the same invariant so an older or
-      // malformed receipt can never produce a false success toast.
-      if (action === 'install' && result.affectedPackage?.enabled !== true) {
+      // A confirmed native success survives a missing Cindy projection. Older
+      // receipts still need their enabled-package evidence; changed alone is
+      // not proof that installation succeeded.
+      if (action === 'install' && result.nativeCommandSucceeded !== true
+        && result.affectedPackage?.enabled !== true) {
         toast.error(t('settings.piPackages.operationFailed'));
         return false;
       }
@@ -226,12 +265,20 @@ export function PiPackagesSection() {
       if (result.projectionUnavailable) {
         toast.error(t('settings.piPackages.failure.stateUnavailable'));
       }
+      const diagnostic = result.diagnostics?.find((entry) => entry.phase === 'cindy-analysis');
+      if (diagnostic) {
+        // Projection failure must not hide the host's recovery decision.
+        // Timeout/unknown outcomes may require checking state before retrying.
+        const recoveryKey = packageRecoveryKey(diagnostic.recovery);
+        toast.error(`${t('settings.piPackages.warning.analysisIncomplete')} ${t(recoveryKey)}`);
+      }
       return true;
     } catch (error) {
       const ipcError = extractIpcError(error);
+      if (ipcError?.code === 'MUTATION_CANCELLED') return false;
       toast.error(
         ipcError?.code === 'PI_PACKAGE_MUTATION_FAILED'
-          ? ipcError.message
+          ? packageFailureMessage(ipcError.message, t)
           : t('settings.piPackages.operationFailed'),
       );
       return false;
@@ -255,30 +302,20 @@ export function PiPackagesSection() {
     });
   };
   return (
-    <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.piPackages.title')}
-        </h2>
-        <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-          {t('settings.piPackages.description')}
-        </p>
-      </div>
+    <SettingsSection
+      variant="page"
+      title={t('settings.piPackages.title')}
+      description={t('settings.piPackages.description')}
+    >
 
-      <section className="flex flex-col gap-3" aria-labelledby="pi-extension-install-title">
-        <div className="flex flex-col gap-1">
-          <h3
-            id="pi-extension-install-title"
-            className="text-14 font-medium text-[var(--settings-section-sublabel)]"
-          >
-            {t('settings.piPackages.installSectionTitle')}
-          </h3>
-          <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-            {t('settings.piPackages.installSectionDescription')}
-          </p>
-        </div>
-        <div className={CARD_CLASS}>
-          <div className="flex items-center gap-2 px-4 py-4">
+      <SettingsSection
+        aria-labelledby="pi-extension-install-title"
+        titleId="pi-extension-install-title"
+        title={t('settings.piPackages.installSectionTitle')}
+        description={t('settings.piPackages.installSectionDescription')}
+      >
+        <SettingsCard>
+          <SettingsBlock className="flex items-center gap-2">
             <SettingsTextInput
               value={source}
               onChange={setSource}
@@ -287,7 +324,11 @@ export function PiPackagesSection() {
               mono
               className="min-w-0 flex-1"
             />
-            <button
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              loading={busy?.action === 'install'}
               type="button"
               disabled={loadState === 'loading' || !available || !installSource || Boolean(busy)}
               onClick={() => {
@@ -298,26 +339,24 @@ export function PiPackagesSection() {
                 void runMutation('install', installSource);
               }}
               aria-busy={busy?.action === 'install'}
-              className={cn(ACTION_CLASS, 'shrink-0')}
             >
               {busy?.action === 'install' ? <Spinner size={14} /> : <Puzzle size={14} />}
               {t('settings.piPackages.install')}
-            </button>
-          </div>
-          <div className="mx-4 h-px bg-[var(--settings-theme-card-border)]" />
-          <p className="px-4 py-3 text-12 leading-[1.45] text-[var(--settings-section-desc)]">
-            {t('settings.piPackages.inspectionHint')}
-          </p>
-        </div>
-      </section>
+            </Button>
+          </SettingsBlock>
+          <SettingsBlock>
+            <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
+              {t('settings.piPackages.inspectionHint')}
+            </p>
+          </SettingsBlock>
+        </SettingsCard>
+      </SettingsSection>
 
-      <section className="flex flex-col gap-3" aria-labelledby="pi-extension-installed-title">
-        <h3
-          id="pi-extension-installed-title"
-          className="text-14 font-medium text-[var(--settings-section-sublabel)]"
-        >
-          {t('settings.piPackages.installedSectionTitle')}
-        </h3>
+      <SettingsSection
+        aria-labelledby="pi-extension-installed-title"
+        titleId="pi-extension-installed-title"
+        title={t('settings.piPackages.installedSectionTitle')}
+      >
 
         {loadState === 'loading' && (
           <div
@@ -337,10 +376,10 @@ export function PiPackagesSection() {
             <p className="text-12 leading-[1.45] text-[var(--settings-section-desc)]">
               {t('settings.piPackages.loadFailed')}
             </p>
-            <button type="button" onClick={() => void load()} className={ACTION_CLASS}>
+            <Button variant="secondary" size="md" compact type="button" onClick={() => void load()}>
               <RefreshCw size={14} />
               {t('settings.piPackages.retry')}
-            </button>
+            </Button>
           </div>
         )}
 
@@ -472,7 +511,7 @@ export function PiPackagesSection() {
                 </div>
 
                 {expanded && (
-                  <div className="flex flex-col gap-2 border-t border-[var(--settings-theme-card-border)] bg-[var(--surface-subtle)] px-4 py-3">
+                  <div className="flex flex-col gap-2 border-t border-[var(--settings-theme-card-border)] bg-[var(--surface-elevated-soft)] px-4 py-3">
                     <p className="break-all font-mono text-11 text-[var(--settings-section-desc)]">
                       {pkg.source}
                     </p>
@@ -499,7 +538,7 @@ export function PiPackagesSection() {
             );
           })}
         </div>
-      </section>
-    </div>
+      </SettingsSection>
+    </SettingsSection>
   );
 }

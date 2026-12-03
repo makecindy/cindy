@@ -1,0 +1,310 @@
+/**
+ * 运行设备侧：承接另一台电脑上协同 Lead 派来的 Worker 任务。
+ *
+ * 只接受 device-link 同账号调用(来源电脑取 server 盖章的 src)。新建的是一条普通任务，
+ * 带 sessions.orca_remote_lead 标记：侧栏照常显示并标注来源，不能再开启协同(见
+ * register.ts assertLeadCollabProjectEnabled)、不能复制到其他电脑。派活、停止与回报复用
+ * 现有会话通道，本模块不涉及。
+ */
+import {
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
+  ORCA_REMOTE_WORKER_CAPS_CHANNEL,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  ORCA_REMOTE_WORKER_OPEN_CHANNEL,
+  ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
+  ORCA_REMOTE_WORKER_VERSION,
+  parseOrcaRemoteWorkerOpenRequest,
+  parseOrcaRemoteWorkerModelsRequest,
+  parseOrcaRemoteWorkerReleaseRequest,
+  type OrcaRemoteWorkerCaps,
+  type OrcaRemoteWorkerOpenRequest,
+  type OrcaRemoteWorkerOpenResult,
+  type OrcaRemoteWorkerModelsRequest,
+  type OrcaRemoteWorkerModelsResult,
+} from '@cindy/device-link';
+import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+
+import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
+import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
+import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
+
+/** 先以同一 INSERT 保存任务和来源，再启动 Agent；启动失败也保留可幂等核对的身份。 */
+export function createOrcaRemoteWorkerSessionOpener(deps: {
+  openSession: typeof openSession;
+  insertSession(row: OpenedSessionRow): Promise<void>;
+  bootstrapSession(row: OpenedSessionRow, assertCurrent: () => void, modelGroupStart?: string): Promise<unknown>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
+  broadcastSessionCreated(sessionId: string): void;
+  isSelfDeviceId?(deviceId: string): boolean;
+  resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
+  captureOwner?(): () => void;
+  onPersistenceStarted?(): void;
+  deferGitInit?: boolean;
+}): OrcaRemoteWorkerHostDeps['openSession'] {
+  return async (request, lead) => {
+    const assertOwner = deps.captureOwner?.() ?? (() => {});
+    assertOwner();
+    if (request.modelGroup && request.agentKind === 'acp') fail('INVALID_PARAMS', 'Plugin engines do not support model groups');
+    if (request.modelGroup && !deps.modelGroupStart) fail('UNSUPPORTED_CAPABILITY', 'Worker model groups are unavailable');
+    const group = request.modelGroup ? await deps.modelGroupStart!.prepare(request.modelGroup, {
+      keptModelName: request.model ?? '',
+    }) : null;
+    assertOwner();
+    if (group?.route) {
+      const route = group.route;
+      request = {
+        ...request,
+        agentKind: route.agentKind === 'cc' ? 'claude-code' : route.agentKind,
+        providerId: route.providerId,
+        model: route.model,
+        effort: route.effort,
+        fastMode: false,
+        agentDeviceId: route.agentDeviceId,
+      };
+    }
+    if (request.agentDeviceId && deps.isSelfDeviceId?.(request.agentDeviceId)) {
+      request = { ...request, agentDeviceId: null };
+    }
+    if (request.agentDeviceId || request.agentKind === 'acp') {
+      if (!deps.resolveAgentSelection) fail('UNSUPPORTED_CAPABILITY', 'remote Worker Agent selection is unavailable');
+      request = await deps.resolveAgentSelection(request);
+      assertOwner();
+    }
+    const { row } = await deps.openSession({
+      id: request.sessionId,
+      assertCurrent: assertOwner,
+      onPersistenceStarted: deps.onPersistenceStarted,
+      deferGitInit: deps.deferGitInit,
+      body: {
+        title: request.title,
+        agentKind: request.agentKind === 'claude-code' ? 'cc' : request.agentKind,
+        model: request.model,
+        providerId: request.providerId,
+        ...(request.agentDeviceId !== undefined ? { agentDeviceId: request.agentDeviceId } : {}),
+        effort: request.effort,
+        fastMode: request.fastMode,
+        permissionMode: request.permissionMode,
+        workspaceKind: request.workingDir ? 'project' : 'dialogue',
+        workingDir: request.workingDir,
+        orcaRemoteLead: lead,
+      },
+    }, async (opened, assertCurrent) => {
+      assertCurrent();
+      await deps.insertSession(opened);
+      assertCurrent();
+      if (group) await deps.bootstrapSession(opened, assertCurrent, group.token);
+      else await deps.bootstrapSession(opened, assertCurrent);
+    });
+    deps.broadcastSessionCreated(row.id);
+    const agentKind = dbToMakerEngineKind(row.agentKind);
+    return { workingDir: row.workingDir ?? '', model: row.model, agentKind, effort: row.effort, fastMode: row.fastMode,
+      ...(request.modelGroup || request.agentDeviceId !== undefined || agentKind === 'acp'
+        ? { agentDeviceId: row.agentDeviceId ?? null, providerId: row.providerId ?? null } : {}) };
+  };
+}
+
+export interface OrcaRemoteWorkerCaller {
+  controllerDeviceId: string;
+  controllerName?: string;
+  /** 共享任务访客不得使用；dispatch 已按清单拒绝，这里再兜一层。 */
+  sharedTask?: unknown;
+}
+
+export interface OrcaRemoteWorkerExistingSession {
+  status: 'active' | 'archived' | 'deleted';
+  orcaRemoteLead: OrcaRemoteLead | null;
+  workingDir: string | null;
+  model: string;
+  agentKind: OrcaRemoteWorkerOpenResult['agentKind'];
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+  agentDeviceId?: string | null;
+  providerId?: string | null;
+}
+
+export interface OrcaRemoteWorkerHostDeps {
+  getCaller(): OrcaRemoteWorkerCaller | null;
+  supportsAgentDevice?: boolean;
+  supportsModelGroup?: boolean;
+  supportsPluginEngines?: boolean;
+  readSession(sessionId: string): Promise<OrcaRemoteWorkerExistingSession | null>;
+  readModels?(request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult>;
+  /**
+   * 任务与远端 Worker 标记一起落库，再启动 Agent(复用普通开任务与模型准入)并广播。
+   * 未给 workingDir 时由本机按自身设置分配任务目录。
+   */
+  openSession(
+    request: OrcaRemoteWorkerOpenRequest,
+    lead: OrcaRemoteLead,
+  ): Promise<{
+    workingDir: string;
+    model: string;
+    agentKind: OrcaRemoteWorkerOpenResult['agentKind'];
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string | null;
+    providerId?: string | null;
+  }>;
+  /** null = live local handle; undefined = consult the persisted execution route. */
+  liveAgentDeviceId?(sessionId: string): string | null | undefined;
+  closeRuntime?(sessionId: string): Promise<void>;
+  captureOwner?(): () => void;
+  writeRemoteLead(sessionId: string, lead: OrcaRemoteLead): Promise<void>;
+  /** 同一任务 id 的 open / release 串行。 */
+  withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
+  onMutationStarted?(): void;
+  now(): number;
+}
+
+function fail(code: string, message: string): never {
+  throw new Error(`[${code}] ${message}`);
+}
+
+function requireCaller(caller: OrcaRemoteWorkerCaller | null): OrcaRemoteWorkerCaller {
+  if (!caller || !caller.controllerDeviceId) {
+    fail('PRECONDITION_FAILED', 'remote worker requests must come from another device');
+  }
+  if (caller.sharedTask) fail('PERMISSION_DENIED', 'shared task guests cannot open remote workers');
+  return caller;
+}
+
+export function createRemoteWorkerModelsHandler(
+  deps: Pick<OrcaRemoteWorkerHostDeps, 'getCaller' | 'readModels'>,
+) {
+  return async (raw: unknown): Promise<OrcaRemoteWorkerModelsResult> => {
+    requireCaller(deps.getCaller());
+    if (!deps.readModels) fail('UNSUPPORTED_CAPABILITY', 'remote Worker model discovery is unavailable');
+    return deps.readModels(parseOrcaRemoteWorkerModelsRequest(raw));
+  };
+}
+
+export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
+  return {
+    caps(): OrcaRemoteWorkerCaps {
+      requireCaller(deps.getCaller());
+      return {
+        version: ORCA_REMOTE_WORKER_VERSION,
+        workerBridge: true,
+        ...(deps.readModels && deps.supportsAgentDevice !== false ? { agentDevice: true } : {}),
+        ...(deps.supportsModelGroup ? { modelGroup: true } : {}),
+        ...(deps.supportsPluginEngines ? { pluginEngines: true } : {}),
+      };
+    },
+
+    models: createRemoteWorkerModelsHandler(deps),
+
+    async open(raw: unknown): Promise<OrcaRemoteWorkerOpenResult> {
+      const caller = requireCaller(deps.getCaller());
+      const request = parseOrcaRemoteWorkerOpenRequest(raw);
+      const assertOwner = deps.captureOwner?.();
+      return deps.withSessionLock(request.sessionId, async () => {
+        assertOwner?.();
+        const existing = await deps.readSession(request.sessionId);
+        assertOwner?.();
+        if (existing) {
+          const lead = existing.orcaRemoteLead;
+          // 幂等：同一来源电脑、同一 Lead 重复 open(例如超时后重试)只返回仍活跃的任务。
+          if (
+            lead &&
+            lead.leadDeviceId === caller.controllerDeviceId &&
+            lead.leadSessionId === request.lead.leadSessionId &&
+            lead.releasedAt === undefined
+          ) {
+            if (existing.status !== 'active') {
+              fail('PRECONDITION_FAILED', 'remote worker task is no longer active');
+            }
+            return {
+              sessionId: request.sessionId,
+              workingDir: existing.workingDir ?? '',
+              model: existing.model,
+              agentKind: existing.agentKind,
+              effort: existing.effort,
+              fastMode: existing.fastMode,
+              ...(request.modelGroup || request.agentDeviceId !== undefined || existing.agentKind === 'acp'
+                ? { agentDeviceId: existing.agentDeviceId ?? null, providerId: existing.providerId ?? null } : {}),
+            };
+          }
+          fail('ALREADY_EXISTS', 'a different task already uses this id');
+        }
+        const lead: OrcaRemoteLead = {
+          leadDeviceId: caller.controllerDeviceId,
+          leadDeviceName: caller.controllerName ?? '',
+          leadSessionId: request.lead.leadSessionId,
+          leadTitle: request.lead.leadTitle,
+          workerLabel: request.lead.workerLabel,
+        };
+        const opened = await deps.openSession(request, lead);
+        assertOwner?.();
+        return { sessionId: request.sessionId, ...opened };
+      });
+    },
+
+    async archive(raw: unknown): Promise<{ runtimeClosed: true }> {
+      const caller = requireCaller(deps.getCaller());
+      const assertOwner = deps.captureOwner?.();
+      const { sessionId } = parseOrcaRemoteWorkerReleaseRequest(raw);
+      return deps.withSessionLock(sessionId, async () => {
+        assertOwner?.();
+        const session = await deps.readSession(sessionId);
+        assertOwner?.();
+        if (!session) return { runtimeClosed: true };
+        const lead = session.orcaRemoteLead;
+        if (!lead || lead.leadDeviceId !== caller.controllerDeviceId) {
+          fail('NOT_FOUND', 'no remote worker from this device');
+        }
+        if (lead.releasedAt !== undefined) {
+          if (!lead.runtimeClosed) fail('PRECONDITION_FAILED', 'Worker was already released without a stop receipt');
+          return { runtimeClosed: true };
+        }
+        const liveDevice = deps.liveAgentDeviceId?.(sessionId);
+        const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
+        if (agentDevice) {
+          fail('UNSUPPORTED_CAPABILITY', 'Worker 使用另一台电脑上的 Agent，当前无法确认该电脑已停止 Agent。Worker 已保留，稍后可重试归档。');
+        }
+        if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
+        deps.onMutationStarted?.();
+        await deps.closeRuntime(sessionId);
+        assertOwner?.();
+        await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true });
+        return { runtimeClosed: true };
+      });
+    },
+
+    async release(raw: unknown): Promise<{ released: boolean }> {
+      const caller = requireCaller(deps.getCaller());
+      const { sessionId } = parseOrcaRemoteWorkerReleaseRequest(raw);
+      const assertOwner = deps.captureOwner?.();
+      return deps.withSessionLock(sessionId, async () => {
+        assertOwner?.();
+        const existing = await deps.readSession(sessionId);
+        assertOwner?.();
+        // 任务已被本机用户删除：视为已结束，派活电脑不必再重试。
+        if (!existing) return { released: true };
+        const lead = existing.orcaRemoteLead;
+        if (!lead || lead.leadDeviceId !== caller.controllerDeviceId) {
+          fail('NOT_FOUND', 'no remote worker from this device');
+        }
+        if (lead.releasedAt === undefined) {
+          deps.onMutationStarted?.();
+          await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now() });
+          assertOwner?.();
+        }
+        return { released: true };
+      });
+    },
+  };
+}
+
+export type OrcaRemoteWorkerHost = ReturnType<typeof createOrcaRemoteWorkerHost>;
+
+export function registerOrcaRemoteWorkerHandlers(
+  registry: IpcHandlerRegistry,
+  host: OrcaRemoteWorkerHost,
+): void {
+  registry.handle(ORCA_REMOTE_WORKER_CAPS_CHANNEL, () => host.caps());
+  registry.handle(ORCA_REMOTE_WORKER_MODELS_CHANNEL, (_event, raw) => host.models(raw));
+  registry.handle(ORCA_REMOTE_WORKER_OPEN_CHANNEL, (_event, raw) => host.open(raw));
+  registry.handle(ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, (_event, raw) => host.archive(raw));
+  registry.handle(ORCA_REMOTE_WORKER_RELEASE_CHANNEL, (_event, raw) => host.release(raw));
+}

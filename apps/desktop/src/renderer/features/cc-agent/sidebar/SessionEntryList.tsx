@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 
 import { cn } from '@/lib/utils';
 import type { Session } from '@/lib/ccAgent.types';
@@ -21,6 +21,7 @@ import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopov
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
+import { sessionRowKey } from './sessionRowKey';
 
 /** 条目是否为当前激活会话(group 命中其下任一会话)。 */
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
@@ -39,6 +40,9 @@ function entryHasAttention(
 
 export interface SessionEntryListProps {
   sessions: readonly Session[];
+  inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  hideInboxActions?: boolean;
   activeSessionId?: string;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
@@ -46,13 +50,12 @@ export interface SessionEntryListProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | 'handled' | Promise<void | 'marked-read' | 'handled'>;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
-  indented?: boolean;
   matchMap?: ReadonlyMap<string, readonly number[]>;
   /**
    * 会话行 hover 时右侧展示的"项目来源"标签映射(sessionId → displayName/"对话")。
@@ -65,6 +68,13 @@ export interface SessionEntryListProps {
   collapseLimit?: number;
   /** collapsible 时临时禁用(如按内容搜索/筛选中,应展开全部命中)。 */
   disableCollapse?: boolean;
+  /**
+   * 折叠豁免的追加会话集合(只影响折叠,不影响行内视觉)。基础豁免 =
+   * notifications ∪ runningSessionIds;展开态父层用它并入 device-link 远程
+   * 活动镜像(远程 running/未读不在上面两个本地集合里),保证上层聚合灯
+   * 点亮的会话不被折进「显示全部」。
+   */
+  foldExemptSessionIds?: ReadonlySet<string>;
   /** 父级 SectionCollapse 的折叠态;用于收起动画结束后复位「显示全部」。 */
   sectionCollapsed?: boolean;
   /** 项目置顶到列表模式时，项目内会话复用满宽列表卡片；其它场景保持紧凑文字行。 */
@@ -89,6 +99,9 @@ export interface SessionEntryRowsProps extends Omit<
 
 export function SessionEntryRows({
   entries,
+  inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   activeSessionId,
   runningSessionIds,
   attachedSessionIds,
@@ -101,13 +114,13 @@ export function SessionEntryRows({
   onMoveSession,
   projectOptions,
   onScheduleAction,
-  indented = false,
   matchMap,
   sourceLabelMap,
   sessionVariant = 'text',
   showFirstDivider = true,
   automationGroupCollapsed,
   onAutomationGroupCollapsedChange,
+  foldExemptSessionIds,
 }: SessionEntryRowsProps) {
   return (
     <>
@@ -120,6 +133,9 @@ export function SessionEntryRows({
               (selectedSessionIds?.has(nextEntry.session.id) ?? false));
           const commonProps = {
             session: entry.session,
+            inboxMode,
+            inboxRemoteRank,
+            hideInboxActions,
             isActive: entry.session.id === activeSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
             isAttached: attachedSessionIds.has(entry.session.id),
@@ -131,13 +147,12 @@ export function SessionEntryRows({
             onTogglePin,
             onMoveSession,
             projectOptions,
-            indented,
             matchIndices: matchMap?.get(entry.session.id),
           };
 
           return sessionVariant === 'list' ? (
             <SessionCard
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               variant="list"
               isFirst={showFirstDivider && index === 0}
@@ -146,7 +161,7 @@ export function SessionEntryRows({
             />
           ) : (
             <SessionItem
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               sourceLabel={sourceLabelMap?.get(entry.session.id)}
             />
@@ -157,6 +172,8 @@ export function SessionEntryRows({
           <AutomationSessionGroupItem
             key={entry.group.id}
             group={entry.group}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
@@ -170,12 +187,12 @@ export function SessionEntryRows({
             projectOptions={projectOptions}
             onScheduleAction={onScheduleAction}
             collapsed={automationGroupCollapsed?.(entry.group.id)}
+            foldExemptSessionIds={foldExemptSessionIds}
             onCollapsedChange={
               onAutomationGroupCollapsedChange
                 ? (collapsed) => onAutomationGroupCollapsedChange(entry.group.id, collapsed)
                 : undefined
             }
-            indented={indented}
             matchMap={matchMap}
             sourceLabelMap={sourceLabelMap}
             sessionVariant={sessionVariant}
@@ -194,6 +211,7 @@ export function SessionEntryList({
   collapseLimit,
   disableCollapse = false,
   sectionCollapsed = false,
+  foldExemptSessionIds,
   ...props
 }: SessionEntryListProps) {
   const { t } = useTranslation();
@@ -204,11 +222,21 @@ export function SessionEntryList({
   );
 
   if (!collapsible) {
-    return <SessionEntryRows entries={entries} notifications={notifications} {...props} />;
+    return (
+      <SessionEntryRows
+        entries={entries}
+        notifications={notifications}
+        foldExemptSessionIds={foldExemptSessionIds}
+        {...props}
+      />
+    );
   }
 
   // 对话段与项目内会话共用这套折叠:默认前 N 条 + 永远保留 24h 内活动 /
-  // 需关注 / 当前打开的会话;超出收起,底部「显示全部 N 个」一次展开。
+  // 需关注 / 运行中 / 当前打开的会话;超出收起,底部「显示全部 N 个」一次展开。
+  // running 豁免与上层聚合灯同口径(Greptile P1):项目行/设备段头的呼吸灯为
+  // running 会话点亮,该会话就不能折进「显示全部」——灯亮进去必须找得到行。
+  // foldExemptSessionIds 供父层追加口径(如展开态并入 device-link 远程镜像)。
   const { visibleEntries, isOverflowing, totalCount } = getSessionListCollapseView({
     entries,
     minVisibleCount: collapseLimit,
@@ -218,12 +246,20 @@ export function SessionEntryList({
     nowMs: Date.now(),
     getActivityMs: getEntryActivityMs,
     isActiveEntry: (entry) => entryIsActive(entry, props.activeSessionId),
-    hasAttentionEntry: (entry) => entryHasAttention(entry, notifications),
+    hasAttentionEntry: (entry) =>
+      entryHasAttention(entry, notifications) ||
+      entryHasAttention(entry, props.runningSessionIds) ||
+      (foldExemptSessionIds != null && entryHasAttention(entry, foldExemptSessionIds)),
   });
 
   return (
     <>
-      <SessionEntryRows entries={visibleEntries} notifications={notifications} {...props} />
+      <SessionEntryRows
+        entries={visibleEntries}
+        notifications={notifications}
+        foldExemptSessionIds={foldExemptSessionIds}
+        {...props}
+      />
       {isOverflowing && (
         <button
           type="button"

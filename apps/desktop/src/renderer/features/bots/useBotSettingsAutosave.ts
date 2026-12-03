@@ -11,10 +11,12 @@
  * 保存载荷与 IPC 与手动保存时**完全一致**,主进程零改动。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 
 import {
   createBotSettingsAutosave,
+  botSettingsSaveErrorKey,
   normalizeBotSettingsPayload,
   type BotAutosaveStatus,
   type BotAutosaveTrigger,
@@ -33,14 +35,19 @@ export interface UseBotSettingsAutosaveOptions {
   fallbackName: string;
   /** 是否允许写入。归档 bot 等只读场景传 false,连脏检查都不做。 */
   enabled: boolean;
-  /** 真正提交。成功 resolve;失败 reject。基线由本 hook 在成功后推进。 */
-  commit: (payload: BotSettingsPayload) => Promise<void>;
+  /** Shared with profile reconciliation and patch generation; only confirmed saves advance it. */
+  baseline: { current: BotSettingsPayload };
+  /** 真正提交。成功 resolve 并推进基线;失败 reject。 */
+  commit: (payload: BotSettingsPayload, modelSelection?: boolean) => Promise<void>;
   textDelayMs?: number;
   instantDelayMs?: number;
 }
 
 export interface BotSettingsAutosaveController {
   status: BotAutosaveStatus;
+  /** Whether the held success receipt came from a confirmed model selection. */
+  modelSelectionSaved: boolean;
+  errorKey: string | null;
   /** 字段变化:文本走防抖,离散选择走即时合并窗口。 */
   onEdit: (trigger: BotAutosaveTrigger) => void;
   /** blur / 返回聊天等显式边界的冲刷。 */
@@ -49,6 +56,14 @@ export interface BotSettingsAutosaveController {
   retry: () => Promise<void>;
   /** 是否有已改但未落库的内容。 */
   isDirty: () => boolean;
+  hasPendingModelSelection: () => boolean;
+  /** Only after the user explicitly discards unsaved changes. Prevent unmount flush. */
+  discard: () => void;
+  /** 挂到文本框上:输入法组合中的拼音不是已完成的编辑,上屏后再进入防抖。 */
+  composition: {
+    onCompositionStart: () => void;
+    onCompositionEnd: () => void;
+  };
 }
 
 export function useBotSettingsAutosave(
@@ -61,30 +76,52 @@ export function useBotSettingsAutosave(
   const payload = normalizeBotSettingsPayload(draft, fallbackName);
   const payloadRef = useRef(payload);
   payloadRef.current = payload;
+  // 输入法组合中的拼音不是已完成的编辑:组合期间所有提交路径(防抖、离散选择、
+  // blur/离开冲刷、在途续存)都只看组合开始前的快照,上屏后再追上最新值。
+  const composingRef = useRef(false);
+  const committablePayloadRef = useRef(payload);
+  if (!composingRef.current) committablePayloadRef.current = payload;
 
   // 基线 = 上次成功落库的快照。用与当前值同一个归一化函数产生,否则挂载瞬间就会
   // 因为 trim 差异被判成脏。
-  const baselineRef = useRef(payload);
+  const baselineRef = options.baseline;
   const commitRef = useRef(commit);
   commitRef.current = commit;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const formOwner = useRef(getDataOwnerGeneration()).current;
+  const intentOwnerRef = useRef(formOwner);
+  // Only an explicit edit/retry can renew intent after a same-owner runtime
+  // refresh. A late receipt or unmount must not renew old work by itself.
+  const captureIntentOwner = useCallback(() => {
+    if (!isDataOwnerIdCurrent(formOwner)) return false;
+    intentOwnerRef.current = getDataOwnerGeneration();
+    return true;
+  }, [formOwner]);
 
   const [status, setStatus] = useState<BotAutosaveStatus>('idle');
+  const [modelSelectionSaved, setModelSelectionSaved] = useState(false);
+  const completedModelSelectionRef = useRef(false);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
-  const handleStatus = useCallback((next: BotAutosaveStatus) => {
+  const handleStatus = useCallback((next: BotAutosaveStatus, error?: unknown) => {
     if (!mountedRef.current) return;
     if (savedTimerRef.current !== null) {
       clearTimeout(savedTimerRef.current);
       savedTimerRef.current = null;
     }
     setStatus(next);
+    setModelSelectionSaved(next === 'saved' && completedModelSelectionRef.current);
+    setErrorKey(next === 'error' ? botSettingsSaveErrorKey(error) : null);
     if (next !== 'saved') return;
     savedTimerRef.current = setTimeout(() => {
       savedTimerRef.current = null;
-      if (mountedRef.current) setStatus('idle');
+      if (mountedRef.current) {
+        setStatus('idle');
+        setModelSelectionSaved(false);
+      }
     }, SAVED_HOLD_MS);
   }, []);
 
@@ -93,13 +130,17 @@ export function useBotSettingsAutosave(
     autosaveRef.current = createBotSettingsAutosave({
       textDelayMs,
       instantDelayMs,
-      readPayload: () => payloadRef.current,
+      readPayload: () => committablePayloadRef.current,
       readBaseline: () => baselineRef.current,
-      commit: async (next) => {
+      commit: async (next, modelSelection) => {
         if (!enabledRef.current) return;
-        await commitRef.current(next);
-        // 只有落库成功才推进基线;失败后基线不动,脏仍然是脏,重试才有意义。
-        baselineRef.current = next;
+        const owner = intentOwnerRef.current;
+        if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Settings owner changed');
+        await commitRef.current(next, modelSelection);
+        if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Settings owner changed');
+        // Tag only the real completed commit, never the current page or a newer
+        // pending choice. The scheduler emits its receipt after this resolves.
+        completedModelSelectionRef.current = modelSelection === true;
       },
       onStatusChange: handleStatus,
     });
@@ -122,9 +163,24 @@ export function useBotSettingsAutosave(
   const onEdit = useCallback(
     (trigger: BotAutosaveTrigger) => {
       if (!enabledRef.current) return;
+      if (trigger === 'text' && composingRef.current) return;
+      if (!captureIntentOwner()) return;
       autosave.schedule(trigger);
     },
-    [autosave],
+    [autosave, captureIntentOwner],
+  );
+  const composition = useMemo(
+    () => ({
+      onCompositionStart: () => {
+        composingRef.current = true;
+      },
+      onCompositionEnd: () => {
+        composingRef.current = false;
+        committablePayloadRef.current = payloadRef.current;
+        if (enabledRef.current && captureIntentOwner()) autosave.schedule('text');
+      },
+    }),
+    [autosave, captureIntentOwner],
   );
 
   const flush = useCallback(() => {
@@ -133,11 +189,18 @@ export function useBotSettingsAutosave(
   }, [autosave]);
 
   const retry = useCallback(() => {
-    if (!enabledRef.current) return Promise.resolve();
+    if (!enabledRef.current || !captureIntentOwner()) return Promise.resolve();
     return autosave.retry();
-  }, [autosave]);
+  }, [autosave, captureIntentOwner]);
 
   const isDirty = useCallback(() => enabledRef.current && autosave.isDirty(), [autosave]);
 
-  return { status, onEdit, flush, retry, isDirty };
+  const discard = useCallback(() => {
+    autosave.discard();
+    payloadRef.current = baselineRef.current;
+    committablePayloadRef.current = baselineRef.current;
+    handleStatus('idle');
+  }, [autosave, baselineRef, handleStatus]);
+
+  return { status, modelSelectionSaved, errorKey, onEdit, flush, retry, isDirty, discard, hasPendingModelSelection: autosave.hasPendingModelSelection, composition };
 }

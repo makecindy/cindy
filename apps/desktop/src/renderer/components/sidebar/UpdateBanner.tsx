@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 /**
  * UpdateBanner — F4: Sidebar update notification banner.
  * ---------------------------------------------------------------------------
@@ -28,8 +29,8 @@
  *   - 只在 ready 态出现。superseding 态顶部刻意不显示版本号(新版还在下),没有可信的
  *     版本可查,confirming 态则要保持中断警告的干净,两者都不给入口。
  *   - CDN 上没有该版本公告(或内容不可渲染)时不显示入口 —— 用挂载时的 fetch 探测,
- *     宁可没有入口,也不给一个点了报错的链接。探测结果被 release-notes 双层缓存复用,
- *     真正点开时不会再打一次网。
+ *     宁可没有入口,也不给一个点了报错的链接。重新展开提示时重试失败的探测；成功结果
+ *     和在途请求由 release-notes 复用，真正点开时不会再打一次网。
  *   - 收起 / rail 态放不下文字链,因此**没有入口**;那两态里 UserInfoSection 的火焰按钮
  *     也只能看 <= 当前已装版本的历史,看不到待装版本。这是本方案已知的取舍。
  *
@@ -56,6 +57,11 @@ import { useLocale } from '@/hooks/useLocale';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Tip } from '@/components/ui/tooltip';
 import { fetchReleaseNotes } from '@/release-notes';
+import {
+  formatRelaunchActivityHint,
+  normalizeRelaunchActivitySummary,
+  type RelaunchActivitySummary,
+} from '../../../shared/relaunchActivitySummary';
 
 // 运行期端点清单(dev/packaged 都在启动阻断后有真值,烘焙兜底已退役)
 const websiteUrl = () => window.electronAPI.clientEndpoints.websiteUrl;
@@ -68,9 +74,22 @@ interface UpdateBannerProps {
    * 提供;未传时文字链整体不渲染。
    */
   onOpenVersionNotice?: (version: string) => void;
+  /**
+   * 状态进入安装前置条件错误时是否自动弹出提示。侧栏实例负责自动弹出；
+   * 浮窗副本关闭它，避免同一个提示叠开两次（点击操作触发的弹窗不受影响）。
+   */
+  autoOpenPrerequisiteDialogs?: boolean;
 }
 
-export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerProps) {
+// 状态写法与 Button 的 variant 相同的修饰符才能替换它；只写 enabled:hover 优先级更低，不生效。
+export const UPDATE_BUTTON_TREATMENT =
+  '[--button-face-bg:var(--update-btn-bg)] [--button-face-border:var(--update-btn-border)] text-[var(--update-btn-text)] enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--update-btn-hover)] enabled:[&:not([aria-disabled=true])]:hover:[--button-face-border:var(--update-btn-border)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--update-btn-pressed)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-border:var(--update-btn-border)]';
+
+export function UpdateBanner({
+  isCollapsed,
+  onOpenVersionNotice,
+  autoOpenPrerequisiteDialogs = true,
+}: UpdateBannerProps) {
   const { status, version, errorCode } = useUpdateStatus();
   const { effectiveLocale } = useLocale();
   // 用户主动关闭态(仅本次进程内存,由 UserInfoSection 的火焰按钮唤回)。
@@ -79,6 +98,8 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   const hideUntilBusyDecision = useDeferUpdateBannerWhileBusy(status, version);
   // 就地中断警告态:只在点击入口时探到「有任务在跑」才进入。
   const [confirming, setConfirming] = useState(false);
+  // 只有全部类别都读出来才替换通用警告。null = 沿用原来那句。
+  const [activitySummary, setActivitySummary] = useState<RelaunchActivitySummary | null>(null);
   // 入口点击的 busy 探针在飞标记 —— 防重入。探针是一次 IPC round trip(毫秒级),所以
   // 刻意不给 loading UI(几毫秒的 spinner 只会闪一下),只用 ref 挡住连点导致的
   // 重复探针 / 重复重启。与 WindowControls 的关窗入口保持同样的「无 loading 态」处理。
@@ -108,6 +129,7 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   const restoreFocusRef = useRef(false);
   const [showTranslocatedDialog, setShowTranslocatedDialog] = useState(false);
   const [showWindowsRuntimeDialog, setShowWindowsRuntimeDialog] = useState(false);
+  const [showLinuxInstallationDialog, setShowLinuxInstallationDialog] = useState(false);
   const { t } = useTranslation();
 
   const [showSpawnFailedDialog, setShowSpawnFailedDialog] = useState(false);
@@ -120,28 +142,35 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   const isSpawnFailed = status === 'error' && errorCode === 'updater_spawn_failed';
   const isWindowsRuntimeMissing =
     status === 'ready' && errorCode === 'windows_vc_runtime_missing';
+  const isLinuxInstallationUnsupported =
+    status === 'ready' && errorCode === 'linux_installation_unsupported';
   const isPreparing = status === 'superseding';
 
   useEffect(() => {
-    if (isWindowsRuntimeMissing) setShowWindowsRuntimeDialog(true);
-  }, [isWindowsRuntimeMissing]);
+    if (autoOpenPrerequisiteDialogs && isLinuxInstallationUnsupported) setShowLinuxInstallationDialog(true);
+  }, [autoOpenPrerequisiteDialogs, isLinuxInstallationUnsupported]);
 
   useEffect(() => {
-    if (isSpawnFailed) setShowSpawnFailedDialog(true);
-  }, [isSpawnFailed]);
+    if (autoOpenPrerequisiteDialogs && isWindowsRuntimeMissing) setShowWindowsRuntimeDialog(true);
+  }, [autoOpenPrerequisiteDialogs, isWindowsRuntimeMissing]);
 
   useEffect(() => {
-    if (isTranslocated) setShowTranslocatedDialog(true);
-  }, [isTranslocated]);
+    if (autoOpenPrerequisiteDialogs && isSpawnFailed) setShowSpawnFailedDialog(true);
+  }, [autoOpenPrerequisiteDialogs, isSpawnFailed]);
+
+  useEffect(() => {
+    if (autoOpenPrerequisiteDialogs && isTranslocated) setShowTranslocatedDialog(true);
+  }, [autoOpenPrerequisiteDialogs, isTranslocated]);
 
   // 一旦不再是 ready(如被 superseding 顶掉 / 出错),复位确认态,避免残留一个
   // 指向旧补丁的「仍要重启」;同时作废在飞的探针 —— 它的结论建立在「当前补丁可装」之上。
   useEffect(() => {
-    if (status !== 'ready' || isWindowsRuntimeMissing) {
+    if (status !== 'ready' || isWindowsRuntimeMissing || isLinuxInstallationUnsupported) {
       relaunchEpochRef.current += 1;
+      setActivitySummary(null);
       setConfirming(false);
     }
-  }, [status, isWindowsRuntimeMissing]);
+  }, [status, isWindowsRuntimeMissing, isLinuxInstallationUnsupported]);
 
   // 卸载时同样作废在飞的探针。卸载后 setConfirming 只是一次无效更新,但 handleRelaunch
   // 会真的把 app 重启掉 —— 这条 cleanup 不是防 React 警告,是防意外重启。
@@ -171,20 +200,26 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   //     让探测跟着弹窗开关反复重跑。
   const canOpenNotice = Boolean(onOpenVersionNotice);
   useEffect(() => {
-    if (status !== 'ready' || !version || !canOpenNotice || isCollapsed) {
+    // 同版本就绪 = 换装 Apple 芯片包，不展示公告链接，也就不必探测。
+    const nativeBuildSwitch = version === window.electronAPI?.appVersion;
+    if (status !== 'ready' || !version || !canOpenNotice || isCollapsed || nativeBuildSwitch) {
       setHasNotes(false);
       return;
     }
+    // 关闭提示不发请求；火焰唤回时重新探测，以恢复此前 404 / 网络失败的公告入口。
+    // 成功结果与在途请求由 fetchReleaseNotes 复用，反复开关不重复联网。
+    if (dismissed) return;
     let cancelled = false;
     fetchReleaseNotes(version, effectiveLocale)
       .then((notes) => { if (!cancelled) setHasNotes(notes !== null); })
       .catch(() => { if (!cancelled) setHasNotes(false); });
     return () => { cancelled = true; };
-  }, [status, version, canOpenNotice, isCollapsed, effectiveLocale]);
+  }, [status, version, canOpenNotice, isCollapsed, effectiveLocale, dismissed]);
 
   // 取消:先打标记再复位,让上面的 effect 在入口按钮重新挂载后把焦点还回去。
   const handleCancelConfirm = () => {
     restoreFocusRef.current = true;
+    setActivitySummary(null);
     setConfirming(false);
   };
 
@@ -196,6 +231,7 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   // 的探针结论不能反过来推翻它(否则轻则 confirming 残留、重则直接重启)。
   const handleDismiss = () => {
     relaunchEpochRef.current += 1;
+    setActivitySummary(null);
     setConfirming(false);
     dismiss(status, version ?? null);
   };
@@ -212,6 +248,13 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
     || (dismissed && (status === 'ready' || isPreparing));
 
   const handleRelaunch = () => {
+    // Main may emit exactly the same prerequisite error again. Keep the
+    // prompt visible without relying on a false -> true error transition.
+    if (isLinuxInstallationUnsupported) {
+      setActivitySummary(null);
+      setConfirming(false);
+      setShowLinuxInstallationDialog(true);
+    }
     const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
     window.electronAPI.relaunchToUpdate(theme);
   };
@@ -236,19 +279,44 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   // 卸载、已就绪补丁可能被 superseding 顶掉。少了它们,「点了稍后却重启」「装回旧补丁」
   // 「confirming 残留到下次唤回」三种都会真实发生。
   const handleRelaunchClick = async (): Promise<void> => {
+    if (isLinuxInstallationUnsupported) {
+      setShowLinuxInstallationDialog(true);
+      return;
+    }
     if (isWindowsRuntimeMissing) {
       setShowWindowsRuntimeDialog(true);
       return;
     }
+    await probeBeforeRelaunch();
+  };
+
+  const probeBeforeRelaunch = async (): Promise<void> => {
     if (relaunchProbeRef.current) return;
     relaunchProbeRef.current = true;
     const epoch = relaunchEpochRef.current;
-    // 初值取 true:探针没给出可信答案的任何路径(reject、桥同步 throw)都落在保守的那一侧。
+    // 初值取 true:探针没给出可信答案的任何路径(reject、桥同步 throw、形状不对)都落在保守的那一侧。
+    // 是否确认只看 busy 布尔。不能把返回对象当成 true,否则 busy 为 false 的对象也会被拦下。
     let hasInFlight = true;
+    let summary: RelaunchActivitySummary | null = null;
     try {
-      hasInFlight = await window.electronAPI.anyActivityBlockingRelaunch();
+      const describe = window.electronAPI.describeRelaunchBlockingActivity;
+      if (describe) {
+        const normalized = normalizeRelaunchActivitySummary(await describe());
+        if (!normalized) {
+          hasInFlight = true;
+        } else {
+          hasInFlight = normalized.busy;
+          summary = normalized.busy && normalized.categories.length > 0
+            ? { categories: normalized.categories, companionNames: normalized.companionNames }
+            : null;
+        }
+      } else {
+        const busy = await window.electronAPI.anyActivityBlockingRelaunch();
+        hasInFlight = busy === true ? true : busy === false ? false : true;
+      }
     } catch {
       hasInFlight = true;
+      summary = null;
     } finally {
       relaunchProbeRef.current = false;
     }
@@ -257,8 +325,11 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
     // status 变化的作废由上面那个 effect 打点,但 effect 会晚一拍;这里直接读最新值,
     // 关掉「已 setState 未跑 effect」的那段窗口。两道判定针对同一不变量的不同触发路径。
     if (statusRef.current !== 'ready') return;
-    if (hasInFlight) setConfirming(true);
-    else handleRelaunch();
+    if (hasInFlight) {
+      setShowLinuxInstallationDialog(false);
+      setActivitySummary(summary);
+      setConfirming(true);
+    } else handleRelaunch();
   };
 
   const handleMoveToApplications = () => {
@@ -281,16 +352,27 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
     void window.electronAPI.openExternal(WINDOWS_VC_RUNTIME_DOWNLOAD_URL);
   };
 
-  const handleWindowsRuntimeRetry = () => {
+  const handlePrerequisiteRetry = () => {
     const theme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
     window.electronAPI.relaunchToUpdate(theme);
+  };
+
+  const handleLinuxDialogOpenChange = (open: boolean) => {
+    if (!open) relaunchEpochRef.current += 1;
+    setShowLinuxInstallationDialog(open);
   };
 
   // 文字链要显示的版本 —— undefined 即不显示。ready 态之外(superseding / error)没有
   // 可信版本号,confirming 态则刻意让位给两步确认。hasNotes 已经蕴含「ready + 该版本
   // 公告可渲染」,这里再显式列出条件,读代码时不必回溯 effect。
+  // 版本号不变却已就绪 = Rosetta 下的 Intel 包换装 Apple 芯片原生包（主进程只在这种情况
+  // 放行同版本补丁）。「已更新到 当前版本」会让人困惑，改说换装；也没有新的更新公告可看。
+  const isNativeBuildSwitch = status === 'ready' && !!version
+    && version === window.electronAPI?.appVersion;
   const notesVersion =
-    status === 'ready' && !confirming && hasNotes && version ? version : undefined;
+    status === 'ready' && !confirming && hasNotes && version && !isNativeBuildSwitch
+      ? version
+      : undefined;
 
   const versionSuffix = version ? ` (v${version})` : '';
   const versionForAria = version ?? 'latest';
@@ -301,8 +383,28 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   // nothing because the patch has already been cleared).
   const isErrorOnly = isTranslocated || isSpawnFailed;
 
-  const withWindowsRuntimeDialog = (content: ReactNode) => (
+  const withPrerequisiteDialogs = (content: ReactNode) => (
     <>
+      {isLinuxInstallationUnsupported && (
+        <ConfirmDialog
+          open={showLinuxInstallationDialog}
+          onOpenChange={handleLinuxDialogOpenChange}
+          title={t('update.linuxInstallation.title')}
+          description={t('update.linuxInstallation.description')}
+          confirmText={t('update.linuxInstallation.guide')}
+          tertiaryText={t('update.linuxInstallation.retry')}
+          cancelText={t('update.linuxInstallation.later')}
+          autoFocusConfirm
+          onConfirm={() => {
+            handleLinuxDialogOpenChange(false);
+            void window.electronAPI.openExternal('https://github.com/makecindy/cindy/blob/main/docs/linux.md');
+          }}
+          onCancel={() => handleLinuxDialogOpenChange(false)}
+          onTertiary={() => {
+            void probeBeforeRelaunch();
+          }}
+        />
+      )}
       {isWindowsRuntimeMissing && (
         <ConfirmDialog
           open={showWindowsRuntimeDialog}
@@ -314,7 +416,7 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
           cancelText={t('update.windowsRuntimeMissing.later')}
           autoFocusConfirm
           onConfirm={handleWindowsRuntimeDownload}
-          onTertiary={handleWindowsRuntimeRetry}
+          onTertiary={handlePrerequisiteRetry}
           onCancel={() => setShowWindowsRuntimeDialog(false)}
         />
       )}
@@ -362,10 +464,11 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
 
   // The prerequisite dialog must not be suppressed by the normal busy/dismiss
   // rules. After the user chooses "later", the usual banner visibility rules
-  // resume and clicking the update entry opens this dialog again.
-  if (!isCollapsed && hideExpandedBanner) return withWindowsRuntimeDialog(null);
-  if (isCollapsed && dismissed && reason === 'user' && (status === 'ready' || isPreparing)) {
-    return withWindowsRuntimeDialog(null);
+  // resume and clicking the update entry opens this dialog again. Explicit
+  // retry confirmation also remains visible when the banner was busy-deferred.
+  if (!isCollapsed && hideExpandedBanner && !confirming) return withPrerequisiteDialogs(null);
+  if (isCollapsed && dismissed && reason === 'user' && !confirming && (status === 'ready' || isPreparing)) {
+    return withPrerequisiteDialogs(null);
   }
 
   // ── Collapsed state: icon only ──
@@ -373,9 +476,9 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
     // 确认态(仅在有任务在跑时出现):上方 ✓(仍要重启,占据原 Flame 图标位置,鼠标零位移),
     // 下方 ✕(取消)。收起态没有文案位置,「会打断进行中的任务」只能落在 ✓ 的 tooltip 上。
     if (confirming && !isPreparing) {
-      return withWindowsRuntimeDialog(
+      return withPrerequisiteDialogs(
         <div className="flex flex-col items-center gap-0.5 border-t border-sidebar-border py-1.5">
-          <Tip text={t('update.banner.confirmTooltip')} side="right">
+          <Tip text={formatRelaunchActivityHint((key, vars) => t(key, vars), activitySummary) ?? t('update.banner.confirmTooltip')} side="right">
             <button
               onClick={handleRelaunch}
               aria-label={t('update.banner.confirmAria')}
@@ -406,7 +509,7 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
       );
     }
 
-    return withWindowsRuntimeDialog(
+    return withPrerequisiteDialogs(
       <div className="flex flex-col items-center border-t border-sidebar-border">
         <Tip
           text={isPreparing
@@ -442,9 +545,9 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
   }
 
   // ── Expanded state: full banner ──
-  return withWindowsRuntimeDialog(
+  return withPrerequisiteDialogs(
     <div className="flex select-none flex-col border-t border-sidebar-border">
-      <div className="relative flex flex-col items-center gap-[10px] px-4 py-3">
+      <div className="relative flex flex-col items-center gap-2.5 px-4 py-3">
         {/* X dismiss —— 右上角。error 态 body 本就隐藏,superseding 允许 dismiss。
             hover 前 muted、hover 后主色,不抢主视觉;绝对定位保证不影响居中主内容。 */}
         <Tip text={t('update.banner.dismiss')} side="left">
@@ -467,12 +570,14 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
         }
 
         {/* Title */}
-        <p className="text-sm font-semibold text-foreground">
+        <p className="text-sm font-medium text-foreground">
           {isPreparing
             ? t('update.banner.preparingTitle')
             : confirming
               ? t('update.banner.confirmTitle')
-              : t('update.banner.title', { version: version ?? '…' })}
+              : isNativeBuildSwitch
+                ? t('update.banner.nativeBuildTitle')
+                : t('update.banner.title', { version: version ?? '…' })}
         </p>
 
         {/* Subtitle + 「查看更新公告」文字链 —— 同一视觉组(gap-1),所以链接读作副标题的
@@ -491,8 +596,10 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
             {isPreparing
               ? t('update.banner.preparingSubtitle')
               : confirming
-                ? t('update.banner.confirmBusyHint')
-                : t('update.banner.subtitle')}
+                ? (formatRelaunchActivityHint((key, vars) => t(key, vars), activitySummary) ?? t('update.banner.confirmBusyHint'))
+                : isNativeBuildSwitch
+                  ? t('update.banner.nativeBuildSubtitle')
+                  : t('update.banner.subtitle')}
           </p>
           {notesVersion && (
             <button
@@ -508,69 +615,82 @@ export function UpdateBanner({ isCollapsed, onOpenVersionNotice }: UpdateBannerP
           )}
         </div>
 
-        {/* Actions.
-            - superseding: disabled pill + spinner.
-            - confirming:  竖排 —— 主按钮「仍要重启」占入口按钮原位(鼠标零位移),
-                           「取消」在其下,次级 ghost,需刻意移动 → 打断任务前的最后一道闸。
-            - ready:       单个「立即重启」入口 pill,点击后按 busy 探针决定直接重启还是
-                           先进中断警告态。 */}
+        {/* X dismiss —— 右上角。error 态 body 本就隐藏,superseding 允许 dismiss。
+            hover 前 muted、hover 后主色,不抢主视觉;绝对定位保证不影响居中主内容。 */}
         {isPreparing ? (
-          <button
+          <Button
+            variant="cta"
+            size="md"
+            compact
+            loading={true}
             disabled
             aria-label={t('update.banner.preparingAria')}
-            className={cn(
-              'flex w-full items-center justify-center gap-2 rounded-full border py-2',
-              'text-13 font-medium',
-              'bg-[var(--update-btn-bg)] border-[var(--update-btn-border)] text-[var(--update-btn-text)]',
-              'cursor-default opacity-70',
-            )}
+            className={cn('w-full', UPDATE_BUTTON_TREATMENT)}
           >
-            <Spinner size={14} />
             {t('update.banner.preparingButton')}
-          </button>
+          </Button>
         ) : confirming ? (
           <div className="flex w-full flex-col gap-2">
-            <button
+            <Button
+              variant="cta"
+              size="md"
+              compact
               onClick={handleRelaunch}
               aria-label={t('update.banner.confirmAria')}
-              className={cn(
-                'flex w-full items-center justify-center gap-2 rounded-full border py-2',
-                'text-13 font-medium transition-colors',
-                'bg-[var(--update-btn-bg)] border-[var(--update-btn-border)] text-[var(--update-btn-text)]',
-                'hover:bg-[var(--update-btn-hover)]',
-              )}
+              className={cn('w-full', UPDATE_BUTTON_TREATMENT)}
             >
               {t('update.banner.confirmButton')}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              tone="quiet"
+              compact
               ref={cancelBtnRef}
               onClick={handleCancelConfirm}
               aria-label={t('update.banner.cancelAria')}
-              className={cn(
-                'flex w-full items-center justify-center rounded-full py-1.5',
-                'text-13 font-medium text-sidebar-muted transition-colors',
-                'hover:bg-sidebar-item-hover',
-              )}
+              className="w-full"
             >
               {t('update.banner.cancel')}
-            </button>
+            </Button>
           </div>
         ) : (
-          <button
+          <Button
+            variant="cta"
+            size="md"
+            compact
             ref={relaunchTriggerRef}
             onClick={() => { void handleRelaunchClick(); }}
             aria-label={t('update.banner.ariaExpanded', { version: version ?? '' })}
-            className={cn(
-              'flex w-full items-center justify-center gap-2 rounded-full border py-2',
-              'text-13 font-medium transition-colors',
-              'bg-[var(--update-btn-bg)] border-[var(--update-btn-border)] text-[var(--update-btn-text)]',
-              'hover:bg-[var(--update-btn-hover)]',
-            )}
+            className={cn('w-full', UPDATE_BUTTON_TREATMENT)}
           >
             {t('update.banner.button')}
-          </button>
+          </Button>
         )}
       </div>
     </div>,
+  );
+}
+
+/** 原侧栏不可见时，显式请求的更新提醒仍在窗口左下角显示。 */
+export function FloatingUpdateBanner({
+  enabled,
+  ownsPrerequisiteDialogs = false,
+  onOpenVersionNotice,
+}: {
+  enabled: boolean;
+  /** 没有侧栏实例（设置页）时由浮窗负责自动弹出安装提示；否则交给侧栏，避免叠开两次。 */
+  ownsPrerequisiteDialogs?: boolean;
+} & Pick<UpdateBannerProps, 'onOpenVersionNotice'>) {
+  const { revealRequested, pinnedByUser, dismissed } = useUpdateBannerDismiss();
+  if (!enabled || (!revealRequested && (!pinnedByUser || dismissed))) return null;
+  return (
+    <div className="fixed bottom-4 left-4 z-float w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-sidebar-border bg-sidebar empty:hidden">
+      <UpdateBanner
+        isCollapsed={false}
+        onOpenVersionNotice={onOpenVersionNotice}
+        autoOpenPrerequisiteDialogs={ownsPrerequisiteDialogs}
+      />
+    </div>
   );
 }

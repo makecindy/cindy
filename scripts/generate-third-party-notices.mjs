@@ -6,7 +6,7 @@
  *
  * 范围:根目录及所有 pnpm workspace 包的生产依赖闭包(dependencies +
  * optionalDependencies,递归;workspace 内部包只穿透不收录),外加产品分发的
- * 非 npm 资产(安装包内的 ripgrep / Electron，以及运行时下载的 Codex CLI /
+ * 非 npm 资产(安装包内的 ripgrep / Electron / Skill 资源，以及运行时下载的 Codex CLI /
  * pi coding agent，另含
  * Android Platform-Tools / vendored 代码)的手工条目。
  *
@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import parseSpdxExpression from "spdx-expression-parse";
+import yaml from "js-yaml";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -33,6 +34,11 @@ const MOBILE_DIR = path.join(REPO_ROOT, "apps", "mobile");
 const NOTICES_DIR = path.join(REPO_ROOT, "docs", "legal", "notices");
 const SBOM_DIR = path.join(NOTICES_DIR, "sbom");
 const CARGO_MANIFESTS = [
+  path.join(DESKTOP_DIR, "native", "windows-taskbar", "Cargo.toml"),
+  path.join(DESKTOP_DIR, "native", "xbox-gamepad", "windows-gamepad-helper", "Cargo.toml"),
+  path.join(DESKTOP_DIR, "native", "worklouder", "windows-micro-helper", "Cargo.toml"),
+  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-input", "Cargo.toml"),
+  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-host", "Cargo.toml"),
   path.join(DESKTOP_DIR, "cindy-updater", "src-tauri", "Cargo.toml"),
   path.join(
     DESKTOP_DIR,
@@ -92,6 +98,26 @@ const PACKAGE_POLICIES = {
     category: "proprietary",
     license: "LicenseRef-Anthropic-Commercial-Terms",
   },
+  // SDK >= 0.2.113 distributes native CLI packages under the same Anthropic
+  // commercial terms (their LICENSE.md is identical to the parent SDK's).
+  ...Object.fromEntries(
+    [
+      "darwin-arm64",
+      "darwin-x64",
+      "linux-arm64",
+      "linux-arm64-musl",
+      "linux-x64",
+      "linux-x64-musl",
+      "win32-arm64",
+      "win32-x64",
+    ].map((platform) => [
+      `@anthropic-ai/claude-agent-sdk-${platform}`,
+      {
+        category: "proprietary",
+        license: "LicenseRef-Anthropic-Commercial-Terms",
+      },
+    ]),
+  ),
 };
 
 /** 商业发行明确禁止进入生产依赖闭包的包。 */
@@ -444,7 +470,7 @@ function mergeClosures(...closures) {
 }
 
 /**
- * 由根 package.json 的 `pnpm.supportedArchitectures` 叉乘出的目标平台集合。
+ * 由 pnpm-workspace.yaml 的 supportedArchitectures 叉乘出的目标平台集合。
  *
  * 覆盖「本仓声明支持的全部架构」而非单一发行产物的闭包必须逐个 target 收集再合并：
  * collectClosure() 判断一个平台可选依赖是否存在只看 `node_modules` 里有没有对应目录，
@@ -453,19 +479,19 @@ function mergeClosures(...closures) {
  * 架构。
  */
 function readSupportedTargets() {
-  const declared = readJson(path.join(REPO_ROOT, "package.json")).pnpm
+  const declared = yaml.load(fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
     ?.supportedArchitectures;
   for (const axis of ["os", "cpu", "libc"]) {
     const values = declared?.[axis];
     if (!Array.isArray(values) || values.length === 0) {
       throw new Error(
-        `pnpm.supportedArchitectures.${axis} must list explicit values in the root package.json`,
+        `supportedArchitectures.${axis} must list explicit values in pnpm-workspace.yaml`,
       );
     }
     // pnpm 支持 "current" 表示生成机器自身的架构，那会把机器差异重新带回产物。
     if (values.includes("current")) {
       throw new Error(
-        `pnpm.supportedArchitectures.${axis} must not use "current": license notices would depend on the generating machine`,
+        `supportedArchitectures.${axis} must not use "current": license notices would depend on the generating machine`,
       );
     }
   }
@@ -648,6 +674,13 @@ function buildProviderBrandingEntries() {
       url: "https://github.com/BerriAI/litellm-docs/blob/main/static/img/logo.svg",
       licenseText: MIT_TEXT("MIT License\n\nCopyright (c) 2026 Berri AI"),
     }),
+    bundledComponent({
+      name: "Magpie SVG mark (adapted)",
+      version: "adapted",
+      license: "MIT",
+      url: "https://github.com/yetone/magpie/blob/main/site/public/img/magpie-small.svg",
+      licenseText: MIT_TEXT("MIT License\n\nCopyright (c) 2026 yetone"),
+    }),
   ];
   return entries.sort(
     (a, b) =>
@@ -662,6 +695,35 @@ function readBundledLicense(relativePath) {
   );
 }
 
+function buildSpeakerModelEntries(apacheText) {
+  return [
+    bundledComponent({
+      name: "Silero VAD (runtime-downloaded model)",
+      version: "sha256:9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      license: "MIT",
+      url: "https://github.com/snakers4/silero-vad",
+      licenseText: MIT_TEXT("Copyright (c) 2020-present Silero Team"),
+    }),
+    bundledComponent({
+      name: "3D-Speaker CAM++ zh-en advanced (runtime-downloaded model)",
+      version: "sha256:aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
+      license: "Apache-2.0",
+      url: "https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced",
+      licenseText: apacheText,
+    }),
+  ];
+}
+
+function onnxRuntimeEntry(version) {
+  return bundledComponent({
+    name: "ONNX Runtime (native inference library)",
+    version,
+    license: "MIT",
+    url: "https://github.com/microsoft/onnxruntime",
+    licenseText: MIT_TEXT("Copyright (c) Microsoft Corporation"),
+  });
+}
+
 /**
  * 桌面三平台共有的非 npm 分发组件声明（含安装包内资产与运行时受管下载资产）。
  *
@@ -671,7 +733,34 @@ function readBundledLicense(relativePath) {
  *   的 productName 同样是 x64/arm64 但目前只传 arm64,属既存缺口,记在 issue #452。
  */
 function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
-  const entries = [];
+  const entries = [
+    ...buildSpeakerModelEntries(apacheText),
+    onnxRuntimeEntry("bundled with sherpa-onnx-node 1.13.8"),
+    bundledComponent({
+      name: "JetBrains Mono fonts",
+      version: "bundled",
+      license: "OFL-1.1",
+      url: "https://github.com/JetBrains/JetBrainsMono",
+      licenseText: readBundledLicense(
+        "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-OFL.txt",
+      ),
+    }),
+    bundledComponent({
+      name: "Microsoft Fluent Emoji Animated (reaction artwork)",
+      version: "daa0365c09795789ed2bc6e8b228c97736cb6669",
+      license: "MIT",
+      url: "https://github.com/microsoft/fluentui-emoji-animated",
+      licenseText: readBundledLicense("apps/desktop/src/renderer/assets/chat-reactions/LICENSE"),
+    }),
+    // This repository-owned core and its wasm wrapper have no third-party crates.
+    bundledComponent({
+      name: "Cindy agent-net WebAssembly core",
+      version: `sha256:${JSON.parse(readBundledLicense("packages/agent-net-core/prebuilt/manifest.json")).binaryDigest}`,
+      license: "Apache-2.0",
+      url: "https://github.com/makecindy/cindy/tree/main/packages/agent-net-core",
+      licenseText: readBundledLicense("LICENSE"),
+    }),
+  ];
 
   // ripgrep — 随包分发的搜索二进制
   entries.push(
@@ -697,6 +786,32 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
         (apacheText ||
           "Apache License 2.0 — full text: https://www.apache.org/licenses/LICENSE-2.0") +
         "\n\nCopyright (c) OpenAI",
+    }),
+  );
+
+  // Cindy adapts Codex's skill-creator source and ships it as cindy-skill-creator.
+  entries.push(
+    bundledComponent({
+      name: "OpenAI Codex skill-creator (adapted)",
+      version: "977193486dfe7a88c4dab24abeafe9b754f5b13f",
+      license: "Apache-2.0",
+      url: "https://github.com/openai/codex/tree/977193486dfe7a88c4dab24abeafe9b754f5b13f/codex-rs/skills/src/assets/samples/skill-creator",
+      licenseText: readBundledLicense(
+        "apps/desktop/resources/system-skills/cindy-skill-creator/license.txt",
+      ),
+    }),
+  );
+
+  // PyYAML — vendored pure-Python parser used by the bundled Skill tools.
+  entries.push(
+    bundledComponent({
+      name: "PyYAML (vendored pure-Python runtime)",
+      version: "6.0.3",
+      license: "MIT",
+      url: "https://github.com/yaml/pyyaml/tree/6.0.3",
+      licenseText: readBundledLicense(
+        "apps/desktop/resources/system-skills/cindy-skill-creator/scripts/_vendor/PyYAML-LICENSE.txt",
+      ),
     }),
   );
 
@@ -867,6 +982,29 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
     }),
   );
 
+  // Workspace packages are skipped by npm closure discovery. The vendored
+  // OpenCodex helpers are also bundled into Desktop main, not only the SSH proxy.
+  const opencli = readJson(path.join(REPO_ROOT, "packages/opencli-vendor/UPSTREAM.json"));
+  entries.push(
+    bundledComponent({
+      name: "OpenCLI browser recipes (adapted)",
+      version: opencli.revision,
+      license: "Apache-2.0",
+      url: `${opencli.repository}/tree/${opencli.revision}`,
+      licenseText: readBundledLicense("packages/opencli-vendor/LICENSE"),
+    }),
+  );
+  const opencodex = readJson(path.join(REPO_ROOT, "packages/model-compat/UPSTREAM.json"));
+  entries.push(
+    bundledComponent({
+      name: "OpenCodex compatibility sources (vendored)",
+      version: opencodex.commit,
+      license: "MIT",
+      url: `${opencodex.repository}/tree/${opencodex.commit}`,
+      licenseText: readBundledLicense("packages/model-compat/LICENSE.opencodex"),
+    }),
+  );
+
   // Tencent's public iLink client is the pinned protocol reference for the
   // Cindy-owned, host-agnostic implementation under packages/wechat-ilink.
   entries.push(
@@ -887,8 +1025,19 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
   return entries;
 }
 
+function remoteCredentialSwiftEntry() {
+  return bundledComponent({
+    name: "JOSESwift",
+    version: "3.0.0",
+    license: "Apache-2.0",
+    url: "https://github.com/airsidemobile/JOSESwift/tree/3.0.0",
+    licenseText: readBundledLicense("packages/remote-credentials-native/LICENSE.JOSESwift"),
+  });
+}
+
 function buildMacEntries() {
   return [
+    remoteCredentialSwiftEntry(),
     // agent-island Swift helper 中的 NotchShape 轮廓与 SpriteMascotConfig 皮肤
     // 参数改编自 Code Island(见 macos-agent-island-helper.swift 内注释)。
     bundledComponent({
@@ -897,6 +1046,16 @@ function buildMacEntries() {
       license: "MIT",
       url: "https://github.com/wxtsky/CodeIsland",
       licenseText: MIT_TEXT("MIT License\n\nCopyright (c) 2026 wxtsky"),
+    }),
+    // 菜单栏余量面板的数字字体，随 menubar helper 一起分发。
+    bundledComponent({
+      name: "Barlow Condensed fonts",
+      version: "bundled",
+      license: "OFL-1.1",
+      url: "https://github.com/jpt/barlow",
+      licenseText: readBundledLicense(
+        "apps/desktop/native/menubar/BarlowCondensed-OFL.txt",
+      ),
     }),
   ];
 }
@@ -917,6 +1076,8 @@ function buildWindowsEntries() {
 
 function buildMobileEntries(apacheText, platform) {
   const entries = [
+    ...buildSpeakerModelEntries(apacheText),
+    onnxRuntimeEntry("1.30.0"),
     ...buildProviderBrandingEntries(),
     bundledComponent({
       name: "JetBrains Mono fonts",
@@ -930,6 +1091,7 @@ function buildMobileEntries(apacheText, platform) {
   ];
   if (platform === "ios") {
     entries.push(
+      remoteCredentialSwiftEntry(),
       bundledComponent({
         name: "TapTapSDK/Core",
         version: "4.10.5",
@@ -940,6 +1102,20 @@ function buildMobileEntries(apacheText, platform) {
     );
   } else {
     entries.push(
+      bundledComponent({
+        name: "com.nimbusds:nimbus-jose-jwt",
+        version: "10.9.1",
+        license: "Apache-2.0",
+        url: "https://bitbucket.org/connect2id/nimbus-jose-jwt",
+        licenseText: apacheText,
+      }),
+      bundledComponent({
+        name: "androidx.biometric:biometric",
+        version: "1.1.0",
+        license: "Apache-2.0",
+        url: "https://developer.android.com/jetpack/androidx/releases/biometric",
+        licenseText: apacheText,
+      }),
       bundledComponent({
         name: "com.taptap.sdk:tap-core and declared TapTap modules",
         version: "4.10.5",
@@ -1384,12 +1560,16 @@ function assertTrackedBinariesRegistered() {
     "apps/android-platform-tools-bin/",
     "apps/desktop/native/sqlite-vec/",
     "apps/mobile/assets/fonts/JetBrainsMono-",
+    "apps/desktop/native/menubar/BarlowCondensed-",
   ];
   // Windows updater 内置 VC++ Runtime 按精确文件登记(披露条目见
   // restrictedManualEntries):目录内新增其它二进制时这里会重新拦下要求补披露。
   const registeredFiles = new Set([
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
+    // Disclosed by buildDesktopCommonEntries; keep these registrations exact.
+    "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",
+    "packages/agent-net-core/prebuilt/core.wasm",
   ]);
   const files = execFileSync("git", ["ls-files", "-z"], {
     cwd: REPO_ROOT,
@@ -1562,6 +1742,17 @@ const restrictedManualEntries = [
     license: "LicenseRef-Anthropic-Commercial-Terms",
     category: "proprietary",
     url: "https://www.anthropic.com/legal/commercial-terms",
+    artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
+  },
+  {
+    ecosystem: "bundled",
+    name: "SenseVoice-Small int8 by FunAudioLLM (runtime-downloaded model)",
+    version: "sha256:c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    license: "LicenseRef-FunASR-Model-License-1.1",
+    category: "restricted-review-required",
+    url: "https://github.com/FunAudioLLM/SenseVoice",
+    note: "离线语音识别模型，不随安装包分发，用户开启后从 Cindy CDN 下载。FunASR 模型许可 v1.1 要求保留模型名并注明来源（设置页与帮助文档已注明）；其第 3 条「仅供参考和学习」是否限制商用尚待许可方确认（https://github.com/QwenAudio/SenseVoice/issues/334）。",
+    licenseText: readBundledLicense("apps/desktop/src/main/voice-input/local-asr/FUNASR-MODEL-LICENSE.txt"),
     artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
   },
   {

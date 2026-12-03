@@ -33,12 +33,14 @@ import {
 } from '@/auth/loginSkinLayout';
 import { parseLegalSegments } from '@/auth/legalText';
 import { Text, TextInput } from '@/components/AppText';
+import { hasNativeLoginButtons, LoginNativeButton } from './LoginNativeButton';
 import { useTheme, useThemedStyles } from '@/theme';
-import { fontWeight, loginSizes, radius, type ThemeColors } from '@/theme/tokens';
+import { fontWeight, loginSizes, motionDuration, radius, type ThemeColors } from '@/theme/tokens';
 
 /**
- * LoginSkinControls —— 移动端登录皮肤组件库(figma-component-spec §4 RN 重建,
- * PR4a Step 5 WHAT2;与桌面 LoginControls.tsx 同参数源对齐)。
+ * LoginSkinControls —— 登录布局与跨平台入口。iOS 按钮交给 LoginNativeButton，
+ * 共用应用的原生玻璃样式、SwiftUI 点击反馈与 ProgressView；以下手绘态系仅为
+ * 非 iOS 回退。输入框、协议勾选与内联法律链接仍沿用 RN 实现。
  *
  * 态系(design.md §2,移动无 hover):
  *  - pressed = 叠遮罩不改布局:主钮/圆钮亮色叠黑 50% / 暗色叠黑 10%(figma
@@ -126,7 +128,11 @@ function LegalStatementText({
             // eslint-disable-next-line react/no-array-index-key
             key={index}
             accessibilityRole="link"
-            onPress={segment.kind === 'terms' ? onOpenTerms : onOpenPrivacy}
+            onPress={(event) => {
+              event?.stopPropagation?.();
+              if (segment.kind === 'terms') onOpenTerms();
+              else onOpenPrivacy();
+            }}
             suppressHighlighting
             style={[
               base,
@@ -163,6 +169,11 @@ function ConsentCheckGlyph({ color }: { color: string }) {
  * radio 四态双模式反色(选中 = 对勾),文字 20 Regular controlText 双态,
  * 「服务条款」「隐私协议」为 Bold underline 内联链接。radio 态切换只变圈色
  * (仓规 7:无布局跳变、无常驻动画)。
+ *
+ * 整行热区(对齐桌面 2026-07-29 拍板):680×88 整行可点(上扩 22 贴齐社交行底、下扩 26
+ * 围绕视觉圈体居中),点勾选框、周边空白或非链接正文均切换勾选;「服务条款」「隐私协议」
+ * 链接独立拦截只开浏览器不切勾选。外层 Pressable 设 accessible={false},读屏焦点保持
+ * 在唯一 checkbox 节点与两个链接上。
  */
 export function LoginConsentRow({
   checked,
@@ -179,16 +190,15 @@ export function LoginConsentRow({
 }) {
   const { colors } = useTheme();
   const login = colors.login;
-  const { radio } = LOGIN_CONSENT_ROW;
-  // 行容器向上扩出 pressSize-height(48 设计px)容纳放大的命中区:行底 622 不变,
-  // paddingTop 把文字/视觉内容压回原 40 高内容带(582..622),视觉零变化
-  const pressExpand = radio.pressSize - LOGIN_CONSENT_ROW.height;
+  const { radio, pressTopExpand, pressBottomExpand } = LOGIN_CONSENT_ROW;
   // 读屏标签 = 协议声明整行纯文本(剥掉 <terms>/<privacy> 标记;五语随 i18n;codex P1)
   const statementLabel = parseLegalSegments(statement)
     .map((segment) => segment.text)
     .join('');
   return (
-    <View
+    <Pressable
+      accessible={false}
+      onPress={onToggle}
       style={{
         alignItems: 'center',
         flexDirection: 'row',
@@ -196,30 +206,35 @@ export function LoginConsentRow({
         height: radio.pressSize,
         justifyContent: 'center',
         left: 0,
-        paddingTop: pressExpand,
+        paddingBottom: pressBottomExpand,
+        paddingTop: pressTopExpand,
         position: 'absolute',
-        top: LOGIN_CONSENT_ROW.y - pressExpand,
+        top: LOGIN_CONSENT_ROW.y - pressTopExpand,
         width: LOGIN_CONSENT_ROW.width,
       }}
       testID="login.consentRow"
     >
       {/* 命中区 88×88 设计px(≈44 物理pt,codex P1),不加 hitSlop(父 bounds 裁剪、
-          Android 界外不派发——历史结论)。右下锚定:右缘 = 视觉 24 槽位右缘(不越 gap 6.5
-          侵入协议链接命中区,ja 句首即链接)、底缘 = 行底 622(不越父容器 bounds);
-          布局占位仍 24(marginLeft 负回收),视觉圆圈位置与 24×24 时代逐像素一致 */}
+          Android 界外不派发——历史结论)。垂直居中围绕视觉圈体(上 32 / 下 36 设计px),
+          不侵入上方社交圆钮(top=560)与右侧协议链接(右缘对齐 24 槽位右缘);
+          布局占位仍 24×40(负 margin 回收),视觉圆圈与文字位置逐像素不变 */}
       <Pressable
         accessibilityLabel={statementLabel}
         accessibilityRole="checkbox"
         accessibilityState={{ checked }}
-        onPress={onToggle}
+        onPress={(event) => {
+          event?.stopPropagation?.();
+          onToggle();
+        }}
         style={{
           alignItems: 'flex-end',
-          alignSelf: 'flex-end',
           height: radio.pressSize,
-          justifyContent: 'flex-end',
+          justifyContent: 'flex-start',
+          marginBottom: -pressBottomExpand,
           marginLeft: -(radio.pressSize - radio.hitSize),
-          paddingBottom: (LOGIN_CONSENT_ROW.height - radio.ringSize) / 2,
+          marginTop: -pressTopExpand,
           paddingRight: (radio.hitSize - radio.ringSize) / 2,
+          paddingTop: pressTopExpand + (LOGIN_CONSENT_ROW.height - radio.ringSize) / 2,
           width: radio.pressSize,
         }}
         testID="login.consentRadio"
@@ -248,7 +263,7 @@ export function LoginConsentRow({
         statement={statement}
         testIDPrefix="login.consent"
       />
-    </View>
+    </Pressable>
   );
 }
 
@@ -271,6 +286,10 @@ function ConsentDialogButton({
   const B = LOGIN_CONSENT_DIALOG.button;
   const [pressed, setPressed] = useState(false);
   const primary = kind === 'primary';
+  if (hasNativeLoginButtons) return <LoginNativeButton label={label} onPress={onPress}
+    testID={testID} variant={primary ? 'primary' : 'secondary'}
+    width={B.width} height={B.height} fontSize={B.font}
+    style={{ position: 'absolute', left: x, top: B.y }} />;
   return (
     <Pressable
       accessibilityRole="button"
@@ -598,6 +617,10 @@ export function LoginSsoOrgHistoryList({
       >
         {entries.map((entry, index) => {
           const selected = entry.toLowerCase() === selectedKey;
+          if (hasNativeLoginButtons) return <LoginNativeButton key={entry.toLowerCase()}
+            label={entry} onPress={() => onSelect(entry)} selected={selected} variant="text"
+            width={LOGIN_SSO_ORG_HISTORY.width} height={LOGIN_SSO_ORG_HISTORY.rowMinHeight}
+            fontSize={LOGIN_SSO_ORG_HISTORY.font} testID={`login.ssoOrgHistoryOption.${index}`} />;
           return (
             <Pressable
               accessibilityRole="menuitem"
@@ -738,7 +761,7 @@ function SpinBox({ box, children }: { box: number; children: ReactNode }) {
   useEffect(() => {
     const loop = Animated.loop(
       Animated.timing(spin, {
-        duration: 900,
+        duration: motionDuration.spinnerCycle,
         easing: Easing.linear,
         toValue: 1,
         useNativeDriver: true,
@@ -781,6 +804,10 @@ export function LoginPrimaryButton({
   const inert = disabled || busy;
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  if (hasNativeLoginButtons) return <LoginNativeButton label={label} onPress={onPress}
+    disabled={disabled} busy={busy} testID={testID} variant="primary"
+    width={LOGIN_CONTROL.width} height={LOGIN_CONTROL.height} fontSize={LOGIN_CONTROL.font}
+    style={{ position: 'absolute', left: LOGIN_CONTROL.x, top }} />;
   return (
     <Pressable
       accessibilityRole="button"
@@ -885,6 +912,7 @@ export function LoginSocialButton({
    * 圆钮无 disabled 视觉态(§10 拍板 2026-07-21 移除 loading/disabled 态),视觉/交互态不变;
    * 交互 guard 由调用方 onPress 闭包兜(login.tsx SC-SOC-7:`if (disabled) return`),
    * 与本组件对称的桌面 LoginSocialButton `aria-disabled` 语义一致。
+   * iOS 原生路径同时禁用 Button，阻止飞行中的重复激活，保留品牌图标。
    */
   busy?: boolean;
   /** 'apple' = ADR 官方配色圆钮(纯黑/白底 appleCircleBg、无描边 borderWidth 0);
@@ -895,6 +923,10 @@ export function LoginSocialButton({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const isApple = variant === 'apple';
+  if (hasNativeLoginButtons) return <LoginNativeButton label={label} onPress={onPress}
+    disabled={busy} testID={testID} variant="circle"
+    width={LOGIN_SOCIAL.size} height={LOGIN_SOCIAL.size} fontSize={LOGIN_CONTROL.font}
+    artworkSize={LOGIN_SOCIAL.icon}>{children}</LoginNativeButton>;
   return (
     <Pressable
       accessibilityLabel={label}
@@ -942,6 +974,14 @@ export function LoginBackButton({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  if (hasNativeLoginButtons) return <LoginNativeButton label={label} onPress={onPress}
+    disabled={disabled} testID={testID} width={LOGIN_BACK.size} height={LOGIN_BACK.size}
+    fontSize={LOGIN_BACK.icon} artworkSize={LOGIN_BACK.icon}
+    style={{ position: 'absolute', left: LOGIN_BACK.x, top: LOGIN_BACK.y, zIndex: 2 }}>
+    <Svg width={LOGIN_BACK.icon} height={LOGIN_BACK.icon} viewBox="0 0 24 24" fill="none" aria-hidden>
+      <Path d="M14.5 5.5 8 12l6.5 6.5" stroke={colors.textPrimary} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  </LoginNativeButton>;
   return (
     <Pressable
       accessibilityLabel={label}
@@ -1025,11 +1065,34 @@ export function LoginMethodRow({
   subtitle?: string;
   onPress: () => void;
   disabled?: boolean;
-  icon?: 'enterprise' | 'person';
+  icon?: 'enterprise' | 'person' | 'person-add' | 'scan' | 'switch' | 'back';
   testID?: string;
   accessibilityLabel?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const rowContent = <View
+    pointerEvents="none"
+    style={[StyleSheet.absoluteFill, disabled && styles.disabledText]}
+  >
+    <View style={icon === 'person' ? styles.methodRowPersonIcon : styles.methodRowLeftIcon}>
+      {icon === 'person' ? <PersonIcon /> : icon === 'enterprise' ? <EnterpriseIcon /> : <MethodRowLineIcon kind={icon} />}
+    </View>
+    <View style={styles.methodRowTextBox}>
+      <Text
+        numberOfLines={1}
+        style={[styles.methodRowTitle, disabled && styles.methodRowDisabledTitle]}
+      >
+        {title}
+      </Text>
+      {subtitle != null ? <Text numberOfLines={1} style={styles.methodRowSubtitle}>{subtitle}</Text> : null}
+    </View>
+    <View style={styles.methodRowRightIcon}><ShareIcon /></View>
+  </View>;
+  if (hasNativeLoginButtons) return <LoginNativeButton label={title}
+    accessibilityLabel={accessibilityLabel} content={rowContent}
+    onPress={onPress} disabled={disabled} testID={testID}
+    width={LOGIN_METHOD_ROW.width} height={LOGIN_METHOD_ROW.height} fontSize={LOGIN_METHOD_ROW.titleFont}
+    style={{ position: 'absolute', left: LOGIN_METHOD_ROW.x, top }} />;
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel ?? title}
@@ -1042,28 +1105,7 @@ export function LoginMethodRow({
     >
       {({ pressed }) => (
         <>
-          <View
-            style={
-              icon === 'person'
-                ? styles.methodRowPersonIcon
-                : styles.methodRowLeftIcon
-            }
-          >
-            {icon === 'person' ? <PersonIcon /> : <EnterpriseIcon />}
-          </View>
-          <View style={styles.methodRowTextBox}>
-            <Text numberOfLines={1} style={styles.methodRowTitle}>
-              {title}
-            </Text>
-            {subtitle != null ? (
-              <Text numberOfLines={1} style={styles.methodRowSubtitle}>
-                {subtitle}
-              </Text>
-            ) : null}
-          </View>
-          <View style={styles.methodRowRightIcon}>
-            <ShareIcon />
-          </View>
+          {rowContent}
           <StateOverlay
             cornerRadius={LOGIN_METHOD_ROW.radius}
             pressed={pressed && !disabled}
@@ -1117,7 +1159,7 @@ export function LoginLoadingRing({ y, label }: { y: number; label: string }) {
 
 /**
  * 验证码重发倒计时链接(figma §4.7 + Step 3a 契约:@(70,238) 540×50 20;
- * 倒计时中 = controlPlaceholder 无下划线「{n} 秒后可重新发送」(42 起,首帧 42);
+ * 倒计时中 = controlPlaceholder 无下划线「{n} 秒后可重新发送」(60 起,首帧 60);
  * 归零 = controlText 带下划线「重新发送验证码」可点)。
  * 绝对 deadline 模型:渲染每 tick 用 Date.now() 重算剩余秒(非递减计数,
  * 系统休眠/挂起恢复自校正);deadline 变化(重发成功重置)即重启 tick;
@@ -1195,6 +1237,10 @@ export function LoginTextAction({
   top?: number;
 }) {
   const styles = useThemedStyles(makeStyles);
+  if (hasNativeLoginButtons) return <LoginNativeButton label={label} onPress={onPress}
+    disabled={disabled} testID={testID} variant="text"
+    width={LOGIN_TEXT_LINK.width} height={LOGIN_TEXT_LINK.height} fontSize={LOGIN_TEXT_LINK.font}
+    style={{ position: 'absolute', left: LOGIN_TEXT_LINK.x, top: top ?? LOGIN_TEXT_LINK.y }} />;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1378,6 +1424,40 @@ function PersonIcon() {
         d="M9 10C11.76 10 14 7.76 14 5C14 2.24 11.76 0 9 0C6.24 0 4 2.24 4 5C4 7.76 6.24 10 9 10ZM9 2C10.65 2 12 3.35 12 5C12 6.65 10.65 8 9 8C7.35 8 6 6.65 6 5C6 3.35 7.35 2 9 2ZM1 20H17C17.55 20 18 19.55 18 19V18C18 14.14 14.86 11 11 11H7C3.14 11 0 14.14 0 18V19C0 19.55 0.45 20 1 20ZM7 13H11C13.76 13 16 15.24 16 18H2C2 15.24 4.24 13 7 13Z"
         fill={colors.login.controlText}
       />
+    </Svg>
+  );
+}
+
+/** 方式行左 icon:注册前确认 / 扫码登录 / 切换版本 / 不切换(24 box 线性图标)。 */
+function MethodRowLineIcon({ kind }: { kind: 'person-add' | 'scan' | 'switch' | 'back' }) {
+  const { colors } = useTheme();
+  const stroke = {
+    stroke: colors.login.controlText,
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  };
+  return (
+    <Svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" aria-hidden>
+      {kind === 'person-add' ? (
+        <>
+          <Circle cx="9" cy="8" r="4" {...stroke} />
+          <Path d="M2 21c0-3.9 3.1-7 7-7s7 3.1 7 7" {...stroke} />
+          <Path d="M19 8v6M16 11h6" {...stroke} />
+        </>
+      ) : kind === 'scan' ? (
+        <>
+          <Path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3" {...stroke} />
+          <Path d="M7 12h10" {...stroke} />
+        </>
+      ) : kind === 'switch' ? (
+        <>
+          <Path d="M4 8h14M14 4l4 4-4 4" {...stroke} />
+          <Path d="M20 16H6M10 12l-4 4 4 4" {...stroke} />
+        </>
+      ) : (
+        <Path d="M15 5l-7 7 7 7" {...stroke} />
+      )}
     </Svg>
   );
 }
@@ -1619,6 +1699,9 @@ const makeStyles = (colors: ThemeColors) =>
     color: colors.login.controlText,
     fontSize: LOGIN_METHOD_ROW.titleFont,
     fontWeight: fontWeight.bold,
+  },
+  methodRowDisabledTitle: {
+    color: colors.login.secondaryText,
   },
   methodRowSubtitle: {
     color: colors.login.secondaryText,

@@ -98,11 +98,11 @@ describe('shared composer palette model', () => {
   });
 
   it('serializes directory and quoted @ references like the desktop composer expects', () => {
-    expect(serializeAtResource({ type: 'dir', name: 'routes', relPath: 'apps/server/src/routes' }))
+    expect(serializeAtResource({ type: 'dir', relPath: 'apps/server/src/routes' }))
       .toBe('@apps/server/src/routes/');
-    expect(serializeAtResource({ type: 'agent', name: 'reviewer', relPath: '.claude/agents/reviewer.md' }))
+    expect(serializeAtResource({ type: 'agent', relPath: '.claude/agents/reviewer.md' }))
       .toBe('@.claude/agents/reviewer.md');
-    expect(serializeAtResource({ type: 'file', name: 'design notes.md', relPath: 'docs/design notes.md' }))
+    expect(serializeAtResource({ type: 'file', relPath: 'docs/design notes.md' }))
       .toBe('@"docs/design notes.md"');
   });
 
@@ -205,6 +205,28 @@ describe('shared composer palette model', () => {
       slashCommandRuntimePrefixLength('/git', {
         name: 'git',
         runtimeCommandName: 'skill:git',
+      }),
+    ).toBe(0);
+  });
+
+  it('projects Claude Code managed Skill namespaces to the human slash label', () => {
+    const wire = '/cindy-plugin-cindy-github:pr 跟进';
+    const range = [{ start: 0, end: '/cindy-plugin-cindy-github:pr'.length }];
+    expect(projectSlashCommandsInText(wire, range)).toBe('/pr 跟进');
+    expect(slashCommandDisplayLabel('/cindy:learn')).toBe('/learn');
+    expect(slashCommandDisplayLabel('/cindy-plugin-cindy-github:')).toBe('/cindy-plugin-cindy-github:');
+    expect(restoreSlashCommandRuntimeAlias(wire, '/pr 再看看', range)).toBe(
+      '/cindy-plugin-cindy-github:pr 再看看',
+    );
+    const plugin = { name: 'pr', runtimeCommandName: 'cindy-plugin-cindy-github:pr' };
+    expect(slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', plugin)).toBe(
+      'cindy-plugin-cindy-github:'.length,
+    );
+    // Same-named Skills are listed by their namespaced name; keep it visible.
+    expect(
+      slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', {
+        name: 'cindy-plugin-cindy-github:pr',
+        runtimeCommandName: 'cindy-plugin-cindy-github:pr',
       }),
     ).toBe(0);
   });

@@ -1,8 +1,14 @@
 import type { InteractionRequest } from '@cindy/maker-core';
 import type { IMMessageEvent, IMStatus, WecomIM } from '@cindy/im';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { formatWecomInteractionPrompt, WecomTextInteractions } from '../textInteractions';
+import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
+import { setMainLocale } from '../../../i18n.desktop';
+
+// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 function permissionRequest(
   input: Record<string, unknown>,
@@ -18,7 +24,55 @@ function permissionRequest(
   };
 }
 
+it('Desktop confirmation clears the text reply waiter and sends the same result', async () => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  const sendText = vi.fn(async () => ({ messageId: 'result' }));
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: vi.fn(),
+    sendMarkdownText: vi.fn(async () => ({ messageId: 'prompt' })),
+    sendText,
+  } as unknown as WecomIM;
+  const interactions = new WecomTextInteractions(im);
+  const sharedPermission = createSharedPermission();
+  const result = interactions.handle('owner', permissionRequest({ command: 'ls' }), { sharedPermission });
+  sharedPermission.decide({ kind: 'permission', behavior: 'allow' });
+  await expect(result).resolves.toMatchObject({ behavior: 'allow' });
+  expect(intercept({ senderId: 'owner', text: '拒绝' } as IMMessageEvent)).toBe(false);
+  await vi.waitFor(() => expect(sendText).toHaveBeenCalledWith('owner', expect.stringContaining('已允许')));
+});
+
 describe('formatWecomInteractionPrompt', () => {
+  it.each([
+    { behavior: 'allow' as const, reason: undefined, outcome: '已允许' },
+    { behavior: 'deny' as const, reason: 'user_denied', outcome: '已拒绝' },
+    { behavior: 'deny' as const, reason: 'session_aborted', outcome: '已失效' },
+  ])('only acknowledges a paused choice until the Host settles $outcome', async ({ behavior, reason, outcome }) => {
+    let intercept!: (event: IMMessageEvent) => boolean;
+    const sendText = vi.fn(async () => ({ messageId: 'result' }));
+    const im = {
+      onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+      onStatusChange: vi.fn(),
+      sendMarkdownText: vi.fn(async () => ({ messageId: 'prompt' })),
+      sendText,
+    } as unknown as WecomIM;
+    const interactions = new WecomTextInteractions(im);
+    const sharedPermission = createSharedPermission();
+    // The Host accepts the proposal but holds execution while paused.
+    sharedPermission.decide = vi.fn(() => true);
+    const result = interactions.handle('owner', permissionRequest({}), { sharedPermission });
+    await Promise.resolve();
+    expect(intercept({ senderId: 'owner', text: '允许' } as IMMessageEvent)).toBe(true);
+    await Promise.resolve();
+    expect(sharedPermission.decide).toHaveBeenCalledWith({ kind: 'permission', behavior: 'allow' });
+    expect(sharedPermission.decision).toBeUndefined();
+    expect(sendText.mock.calls).toEqual([['owner', '已收到你的选择。']]);
+    sharedPermission.settle({ kind: 'permission', behavior, ...(reason ? { reason } : {}) });
+    await expect(result).resolves.toMatchObject({ behavior });
+    await vi.waitFor(() => expect(sendText).toHaveBeenLastCalledWith('owner', expect.stringContaining(outcome)));
+    expect(sendText).toHaveBeenCalledTimes(2);
+  });
+
   it('在允许用户审批前展示工具参数', () => {
     const prompt = formatWecomInteractionPrompt(
       permissionRequest({
@@ -28,8 +82,8 @@ describe('formatWecomInteractionPrompt', () => {
     );
 
     expect(prompt).toContain('需要确认工具“运行命令”');
-    expect(prompt).toContain('"command": "pnpm test"');
-    expect(prompt).toContain('"path": "D:\\\\workspace\\\\cindy"');
+    // Shell tools show the command itself, not a JSON envelope.
+    expect(prompt).toContain('操作：\n```\npnpm test\n```');
     expect(prompt).toContain('回复“允许”执行一次');
     expect(prompt).not.toContain('自动审批没完成');
   });
@@ -163,4 +217,27 @@ describe('formatWecomInteractionPrompt', () => {
         reason: 'wecom_interaction_send_failed',
       });
   });
+});
+
+it.each([
+  ['permission', 'erlauben', 'allow'], ['permission', 'ablehnen', 'deny'],
+  ['plan_review', 'genehmigen', 'allow'], ['plan_review', 'ablehnen', 'deny'],
+] as const)('keeps pending %s reply %s valid after a language change', async (kind, reply, behavior) => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: vi.fn(),
+    sendMarkdownText: vi.fn(async (_user: string, prompt: string) => { expect(prompt).toContain(reply); }),
+    sendText: vi.fn(async () => ({})),
+  } as unknown as WecomIM;
+  const interactions = new WecomTextInteractions(im);
+  setMainLocale('de');
+  const request: InteractionRequest = kind === 'permission' ? permissionRequest({})
+    : { kind, requestId: 'switch', plan: 'Plan' };
+  const result = interactions.handle('user', request);
+  setMainLocale('en');
+  intercept({ senderId: 'user', text: 'unrelated' } as IMMessageEvent);
+  expect(im.sendText).toHaveBeenCalledWith('user', expect.stringContaining('erlauben'));
+  intercept({ senderId: 'user', text: reply } as IMMessageEvent);
+  await expect(result).resolves.toMatchObject({ kind, behavior });
 });

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { InstalledGhost } from '../../shared/ghost';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 
 /**
  * 已装意识清单—— renderer 窗口级单例缓存。
@@ -81,8 +82,15 @@ export function __resetInstalledGhostsStoreForTest(): void {
  * 已装意识清单:设置页导航子项 / 意识总览 / 单意识页 / 聊天动作行共用,
  * 所有消费者永远看到同一份清单(同一引用)。
  */
-export function useInstalledGhosts(): InstalledGhost[] {
-  return useSyncExternalStore(subscribeInstalledGhosts, getInstalledGhostsSnapshot);
+const EMPTY_GHOSTS: InstalledGhost[] = [];
+const emptySnapshot = () => EMPTY_GHOSTS;
+const noSubscription = () => () => {};
+
+export function useInstalledGhosts(enabled = true): InstalledGhost[] {
+  return useSyncExternalStore(
+    enabled ? subscribeInstalledGhosts : noSubscription,
+    enabled ? getInstalledGhostsSnapshot : emptySnapshot,
+  );
 }
 
 /**
@@ -91,6 +99,21 @@ export function useInstalledGhosts(): InstalledGhost[] {
  */
 export function readInstalledGhostsSnapshot(): InstalledGhost[] {
   return ensureLoaded();
+}
+
+let indexedRoster: InstalledGhost[] | undefined;
+let rosterByInstance = new Map<string, InstalledGhost>();
+
+export function useInstalledGhostByInstance(instanceId?: string): InstalledGhost | undefined {
+  return useSyncExternalStore(instanceId ? subscribeInstalledGhosts : noSubscription, () => {
+    if (!instanceId) return;
+    const roster = getInstalledGhostsSnapshot();
+    if (roster !== indexedRoster) {
+      indexedRoster = roster;
+      rosterByInstance = new Map(roster.map(ghost => [installedGhostStoragePart(ghost), ghost]));
+    }
+    return rosterByInstance.get(instanceId);
+  }, () => undefined);
 }
 
 if (import.meta.hot) {

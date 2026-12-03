@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUNDLED_CATALOG, type ModelRegistry } from "../index.js";
 import { parseModelRegistry } from "../modelAccessValidator.js";
-import { resolveModelNativeApi } from "../modelRegistry.js";
+import { resolveCatalogModelNativeApi, resolveModelNativeApi } from "../modelRegistry.js";
 
 const registry = (): ModelRegistry => ({
   schemaVersion: 3,
@@ -16,10 +16,86 @@ const registry = (): ModelRegistry => ({
   ],
 });
 
+describe('native declarations for verified catalog identities', () => {
+  it.each([
+    ['google/gemini-3.8-flash', 'google-generative-ai'],
+    ['gemini-3.8-flash', 'google-generative-ai'],
+    ['anthropic/claude-fable-5', 'anthropic-messages'],
+    ['claude-fable-5', 'anthropic-messages'],
+    ['openai/gpt-6-astra', 'openai-responses'],
+    ['gpt-6-astra', 'openai-responses'],
+    ['qwen3.7-plus', 'openai-completions'],
+    ['deepseek-v4.1-flash', 'openai-completions'],
+  ])('reuses maintained model declarations for %s', (id, api) => {
+    expect(resolveCatalogModelNativeApi(BUNDLED_CATALOG.modelRegistry, id)).toBe(api);
+  });
+  it.each(['unknown/gemini-99', 'google/gemini-99/other', 'aion-labs/aion-3.0-mini'])('does not guess undeclared names or namespaces: %s', id => {
+    expect(resolveCatalogModelNativeApi(registry(), id)).toBeUndefined();
+  });
+  it('keeps explicit unknown, retirement and conflicting declarations ahead of family defaults', () => {
+    const r = registry();
+    r.models = [{ id: 'google/gemini-99', name: 'Gemini', nativeApi: null, routes: [] }];
+    expect(resolveCatalogModelNativeApi(r, 'google/gemini-99')).toBeNull();
+    r.models[0].nativeApi = 'google-generative-ai';
+    r.models[0].status = 'retired';
+    expect(resolveCatalogModelNativeApi(r, 'google/gemini-99')).toBeNull();
+    delete r.models[0].status;
+    r.models.push({ ...r.models[0], nativeApi: 'openai-responses' });
+    expect(resolveCatalogModelNativeApi(r, 'google/gemini-99')).toBeNull();
+  });
+  it('does not let a retired sibling suppress the active catalog identity', () => {
+    const r = registry();
+    r.baseModels = [{ id: 'gemini-99', defaults: { name: 'Gemini 99' }, aliases: [] }];
+    r.models = [
+      { id: 'google/gemini-99', name: 'Gemini', modelRef: 'gemini-99', nativeApi: 'google-generative-ai', routes: [] },
+      { id: 'google/gemini-99-preview', name: 'Gemini preview', modelRef: 'gemini-99', status: 'retired', nativeApi: 'google-generative-ai', routes: [] },
+    ];
+    expect(resolveCatalogModelNativeApi(r, 'google/gemini-99')).toBe('google-generative-ai');
+    expect(resolveCatalogModelNativeApi(r, 'google/gemini-99-preview')).toBeNull();
+  });
+  it('does not let a native declaration manufacture endpoint or capability data', () => {
+    const r = registry();
+    expect(resolveCatalogModelNativeApi(r, 'gemini-99')).toBe('google-generative-ai');
+    expect(r.models).toEqual([]);
+    expect(resolveModelNativeApi(r, 'custom-account', 'gemini-99')).toBeUndefined();
+    expect(resolveCatalogModelNativeApi({ ...r, schemaVersion: 2 }, 'gemini-99')).toBeUndefined();
+  });
+});
+
 describe("canonical model APIs in registry v3", () => {
   it("covers every maintained model route without relying on Pi runtime data", () => {
     const bundled = BUNDLED_CATALOG.modelRegistry!;
-    for (const entry of bundled.models) {
+    const priceRoutes = bundled.models.filter(
+      (entry) =>
+        entry.nativeApi === undefined &&
+        entry.nativeApis === undefined &&
+        entry.routes.length === 1 &&
+        entry.routes.every(
+          (route) =>
+            ["volcengine-api", "tokenrhythm"].includes(route.providerId) &&
+            route.referencePrices?.length &&
+            entry.id === `${route.providerId}/${route.modelId}`,
+        ),
+    );
+    const beforePriceSync = {
+      ...bundled,
+      models: bundled.models.filter((entry) => !priceRoutes.includes(entry)),
+    };
+    for (const entry of priceRoutes) {
+      const [route] = entry.routes;
+      const resolvedBefore = resolveModelNativeApi(
+        beforePriceSync, route.providerId, route.modelId,
+      );
+      expect(
+        resolveModelNativeApi(bundled, route.providerId, route.modelId),
+        entry.id,
+      ).toBe(resolvedBefore);
+      expect(
+        resolveCatalogModelNativeApi(bundled, entry.id),
+        entry.id,
+      ).toBe(resolveCatalogModelNativeApi(beforePriceSync, entry.id));
+    }
+    for (const entry of beforePriceSync.models) {
       if (entry.status === "retired") continue;
       expect(entry.nativeApi, entry.id).toBeTruthy();
       for (const route of entry.routes) {
@@ -71,8 +147,11 @@ describe("canonical model APIs in registry v3", () => {
     ["z-ai/glm-99", "openai-completions"],
     ["tencent/hy99-preview", "openai-completions"],
     ["meta/muse-spark-99", "openai-responses"],
+    ["meta/muse-wonder-99", "openai-responses"],
     ["x-ai/grok-99", "openai-responses"],
     ["minimax/MiniMax-M99", "anthropic-messages"],
+    ["openai-codex/gpt-99", "openai-responses"],
+    ["codex/gpt-99", "openai-responses"],
   ])(
     "declares the native API of future family member %s locally",
     (id, api) => {

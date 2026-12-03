@@ -1,3 +1,23 @@
+import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
+import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
+import { registerSessionToolCatalogTools, type SessionToolCatalogCallbacks } from './xdt-helper/session_tool_catalog.js';
+import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/terminal.js';
+import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
+import { registerStorageTools, type StorageToolCallbacks } from './xdt-helper/storage.js';
+import { registerHostServiceTools, type HostServicesToolCallbacks } from './xdt-helper/host_services.js';
+import { registerHostDiagnosticsTools, type HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';
+import { createControlReader } from './xdt-helper/control-catalog.js';
+import { registerAppModelsTools, type AppModelsCallbacks } from './xdt-helper/app_models.js';
+import { registerProviderReadTools, type ProviderReadCallbacks } from './xdt-helper/provider_reads.js';
+import { registerProviderSharingTools, type ProviderSharingCallbacks } from './xdt-helper/provider_sharing.js';
+import { registerSubscriptionUsageTools, type SubscriptionUsageCallbacks } from './xdt-helper/subscription_usage.js';
+import { registerAppSettingsTools, type AppSettingsCallbacks } from './xdt-helper/app_settings.js';
+import { registerThemePackageTool, type ThemePackageCallbacks } from './xdt-helper/theme_packages.js';
+import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/github.js';
+import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
+import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
+import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 /**
  * lizi_xdtHelperMcpServer.ts
  * ---------------------------------------------------------------------------
@@ -5,15 +25,18 @@
  *
  * 设计:
  *  - server name = `cindy_helper`,essential(常开,不可被用户关闭)
- *  - 所有工具走 `list_tools` / `call_tool` 两个入口,渐进式发现,分五类:
+ *  - 通用工具走 `list_tools` / `call_tool` 两个入口,渐进式发现:
+ *    提问与代输入使用各自独立入口，以便 harness 验证根代理身份。
  *    - 'cindy'   : 只读自省 (get_capabilities / get_current_session_id)
+ *    - 'auth'    : 独立代输入 request_input_handoff、MCP 设置表单与 Grok 设备码登录、状态及取消
  *    - 'history' : 只读查询本地数据库聊天历史与输入队列 (list_workdirs /
  *                  list_sessions / list_session_queue / get_chat_history /
- *                  search_chat_history)
+ *                  search_chat_history / get_task_digest)
  *    - 'control' : 会话状态控制 (set_current_session_title / rename_sessions /
- *                  archive_sessions / unarchive_sessions)
+ *                  archive_sessions / unarchive_sessions / snooze_sessions)
  *    - 'feedback': 官方反馈提交 (submit_github_issue)
  *    - 'handoff' : session 间 handoff 原语 (send_to_session),供 skill 跨会话路由
+ *    - 'skills'  : Cindy 宿主管理的 Skill 工作流
  *  - send_to_session 曾经直接顶层注册;现归入 handoff 类目走 call_tool,与改名工具
  *    隔离(不同 category),避免 LLM 在"改 session 名"意图下误选它(见 issue #287)。
  *  - 协同 team 工具(start_team / create_worker / …)已拆到独立的 `cindy_orca` server
@@ -26,47 +49,106 @@
  */
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
+import { registerListTeammatesTool } from './xdt-helper/list_teammates.js';
+import { registerReadSessionAttachmentTool } from './xdt-helper/read_session_attachment.js';
+import { registerDeleteSessionTool, type DeleteSessionCallback } from './xdt-helper/delete_session.js';
+import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-helper/session_history_control.js';
+import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
+import { sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { registerGrokLoginTools, type GrokLoginCallbacks } from './xdt-helper/grok_login.js';
+import { INPUT_HANDOFF_TOOL_NAME, registerInputHandoffTool, type InputHandoffCallbacks } from './xdt-helper/input_handoff.js';
 import { jsonObjectArg } from './json-object-arg.js';
+import {
+  registerAsyncQuestionTool,
+  registerManageUserQuestionsTool,
+  type ManageUserQuestionsCallback,
+  supportsAsyncQuestionTool,
+  type AskUserQuestionAsyncCallback,
+} from './xdt-helper/ask_user_question_async.js';
+import { stringArrayParam } from './xdt-helper/_array-param.js';
 
 import { XdtHelperToolRegistry } from './lizi_xdtHelperToolRegistry.js';
+import { registerCreateProjectTool, type CreateProjectCallback } from './xdt-helper/create_project.js';
+import { registerMoveSessionTool, type MoveSessionCallback } from './xdt-helper/move_session.js';
+import {
+  registerCreateTaskWorktreeTool,
+  type CreateTaskWorktreeCallback,
+} from './xdt-helper/create_task_worktree.js';
+import { registerProjectManagementTools, type ProjectManagementCallbacks } from './xdt-helper/project_management.js';
 import {
   registerGetCapabilitiesTool,
+  registerAppUpdateTools,
   registerGetCurrentSessionIdTool,
   registerSetCurrentSessionTitleTool,
   registerRenameSessionsTool,
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
+  registerPinSessionsTools,
+  registerSnoozeSessionsTool,
   registerSendToSessionTool,
   registerListWorkdirsTool,
+  registerHistoryDevicesTool,
   registerListSessionsTool,
   registerListSessionQueueTool,
   registerUpdateSessionQueuedMessageTool,
+  registerSteerSessionQueuedMessageTool,
+  registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerCancelSessionQueuedMessageTool,
   registerSteerSessionTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
   registerGetChatHistoryTool,
+  registerGetTaskDigestTool,
   registerSearchChatHistoryTool,
   registerSubmitGithubIssueTool,
+  registerStartSkillLearningTool,
+  registerSkillhubTools,
 } from './xdt-helper/index.js';
 import type { SubmitGithubIssueDeps } from './xdt-helper/submit_github_issue.js';
+import type { AppUpdateCallbacks } from './xdt-helper/app_update.js';
+import type { SkillhubAgentCallback } from './xdt-helper/skillhub.js';
 import type { SetCurrentSessionTitleDeps } from './xdt-helper/set_current_session_title.js';
 import type { RenameSessionsDeps } from './xdt-helper/rename_sessions.js';
-import type { ArchiveSessionsDeps } from './xdt-helper/archive_sessions.js';
-import type { SendToSessionCallback } from './xdt-helper/send_to_session.js';
+import type { ArchiveSessionsDeps, PinSessionsDeps, SnoozeSessionsDeps } from './xdt-helper/archive_sessions.js';
+import { registerSessionImportTools, type SessionImportCallbacks } from './xdt-helper/session_import.js';
+import { projectMembershipNote, type SendToRemoteSessionCallback, type SendToSessionCallback, type SendToSessionDeps } from './xdt-helper/send_to_session.js';
+import type {
+  AuthorizeSkillLearningCallback,
+  StartSkillLearningCallback,
+} from './xdt-helper/start_skill_learning.js';
 import {
   registerBotSkillTools,
   type BotSkillCallbacks,
 } from './xdt-helper/bot_skills.js';
+import {
+  registerTeammateProjectTools,
+  type TeammateProjectsCallback,
+} from './xdt-helper/teammate_projects.js';
+import { registerRemoteControlRequestTool, registerListMachinesTool, type ListMachinesCallbacks } from './xdt-helper/list_machines.js';
+import { registerTeammateHomeTools, type TeammateHomeCallbacks } from './xdt-helper/teammate_home.js';
+import { registerWorkspaceMigrationTool, type WorkspaceMigrationCallbacks } from './xdt-helper/workspace_migration.js';
+import {
+  registerBotCapabilityTools,
+  registerAppDefaultModelTools,
+  withCindyGatedBotToolDescriptions,
+  type BotCapabilityCallbacks,
+} from './xdt-helper/bot_capabilities.js';
+import { registerTeammateSkillReader } from './xdt-helper/teammate_skills.js';
 import type { XdtHelperHistoryDeps } from './xdt-helper/_history_types.js';
 import type { SessionQueueDeps } from './xdt-helper/list_session_queue.js';
 import type { SessionControlDeps } from './xdt-helper/session_control.js';
+import { registerControlSessionTool } from './xdt-helper/session_control.js';
 import type { ControlResult, LiziMcpLogger } from './types.js';
 import { resolveLiziMcpSessionContext } from './session-context.js';
 import { logToolResultErrorCode } from './tool-error-telemetry.js';
+import { withToolCallAuthority, type ToolCallAuthorizer } from './tool-call-authority.js';
 import { errorPayload, okPayload } from './xdt-helper/_payload.js';
 import {
   registerCreateTeammateTool,
@@ -80,91 +162,191 @@ export type {
   ControlErrResult,
   ControlResult,
   ControlWorkerAgent,
+  ControlWorkerEngine,
 } from './types.js';
 
 // ── Entry-tool descriptions ─────────────────────────────────────────────────
 
 const D_LIST_TOOLS =
-  `探索当前任务获准使用的 ${BRAND_NAME} 辅助能力。` +
-  '不传 category 先取得可用类目；只在确有需要时查看一个类目，再用 call_tool 执行。';
+  'Cindy 设置/控制入口：query 搜索壁纸、模型、伙伴、自动化、设备等；key 读单项说明；name 读已发现工具的参数。例：list_tools({query:"伙伴模型"})。' +
+  `探索当前任务获准的 ${BRAND_NAME} 能力。登录、保密输入或扫码用 request_input_handoff；提问用各自的提问工具；连接 Grok 在 auth 类目，插件账号用 cindy 的 connect_account；` +
+  'github 类目用于定时追踪 PR/CI/评审变化、按 PR 查找任务及管理关联；查询不会建立任务关联。其它先不传 category 查看用途与本机/跨电脑范围，再按类目发现工具，用 call_tool 执行。';
 
 const D_CALL_TOOL =
-  '调用 list_tools 为当前任务返回的一个具体工具。不要猜工具名，也不要把它当成通用命令入口。';
+  '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
+
+const LIST_TOOLS_INPUT = {
+  query: z.string().trim().min(1).max(200).optional().describe('自然语言查 Cindy 控制能力，直接返回下一步调用。'),
+  key: z.string().min(1).max(160).optional().describe('搜索返回的能力 key，读取具体说明。'),
+  name: z.string().min(1).max(160).optional().describe('已发现工具名，只读返回完整参数 schema。'),
+  category: z.string().optional().describe('要查看的类目；不传则取当前任务的可用类目概览。'),
+};
+const CALL_TOOL_INPUT = {
+  name: z.string().describe('工具名,从 list_tools 获取(如 get_capabilities)'),
+  args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
+};
 
 // list_tools 入口类目: cindy(自省) / control(会话控制面) / history(聊天历史) / feedback(官方反馈提交) / handoff(session 间 handoff)。
 // 协同 team 工具已拆到独立 cindy_orca server(插件开关 gate)。
-const CATEGORY_ENUM = ['cindy', 'control', 'history', 'feedback', 'handoff', 'bots'] as const;
+const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'groups', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage'] as const;
 
-interface SessionTaskCallbacks {
-  startSessionTask(params: {
-    callerSessionId: string;
-    objective: string;
-    contextRefs?: string[];
-    title?: string;
-    workingDir?: string;
-    timeoutMs?: number;
-  }): Promise<ControlResult<Record<string, unknown>, string>>;
-  messageSessionTask(params: {
-    callerSessionId: string;
-    taskId: string;
-    reply:
-      | { kind: 'approve' }
-      | { kind: 'deny'; reason?: string }
-      | { kind: 'answer'; answers: Record<string, string> }
-      | { kind: 'message'; text: string; idempotencyKey?: string };
-  }): Promise<ControlResult<Record<string, unknown>, string>>;
-  getSessionTask(params: {
-    callerSessionId: string;
-    taskId: string;
-  }): Promise<ControlResult<{ task: unknown }, string>>;
-  stopSessionTask(params: {
-    callerSessionId: string;
-    taskId: string;
-  }): Promise<ControlResult<Record<string, unknown>, string>>;
-}
+/**
+ * 类目概览里每个类目的一句话用途 + 作用范围(本机 / 可跨电脑)。只陈述事实:模型在概览
+ * 阶段就要能判断「这件事有没有工具、管不管得到另一台电脑」,不能等点进某个工具的参数
+ * 说明才发现。改工具的作用范围时同步改这里(测试按类目全集守护)。
+ *
+ * 一句一行再拼接:每个类目的说明 30 天里被改四十多次,写成一整行时,任意两个改同一类目的
+ * PR 都会冲突。新增内容单独起一行,放在语义相关的句子旁边,不要接在已有句子后面。
+ */
+export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number], string> = {
+  cindy: [
+    `${BRAND_NAME} 能力说明、界面操作帮助（get_capabilities scope=help）与当前任务信息；`,
+    `get_capabilities({key:"self-management"}) 是管理自己的任务、定时任务、项目、伙伴的工具索引；`,
+    `get_capabilities({key:"computer-use"}) 说明如何核实任务的桌面工具状态并定位自动操作电脑设置；`,
+    `只读宿主诊断（get_plugin_runtime_status / read_host_logs）默认查本机，可传 device 查同账号在线电脑（插件运行态与脱敏主日志）。`,
+  ].join(''),
+  settings: [
+    '管理 Cindy 的全局设置、默认模型与 API 供应商连接（添加、安全填写密钥、发现型号、测试连接），普通任务和伙伴共用。',
+    '供应商分享成员管理可用 device 指定同账号已授权电脑；其它操作按工具说明作用于运行任务的本机。',
+    '先查询当前值和可选项，再修改或恢复默认。',
+    '密钥通过电脑或手机的加密代输入卡交给宿主。',
+    'SSH 主机编辑使用 cindy_ssh。',
+  ].join(''),
+  auth: [
+    '本机窗口登录、保密输入与截图扫码（request_input_handoff）；',
+    'MCP 设置表单（request_mcp_setup）；',
+    'Grok 设备码登录、状态查询与取消（支持远程任务）。',
+  ].join(''),
+  control: [
+    'list_projects(device)、create_project、get_project_info、update_project_info 支持本机及同账号跨电脑：按名称分配目录、导入 GitHub/GitLab 仓库、读写名称/图标/多个项目目录；创建与目录授权走任务权限流程。',
+    '管理任务与项目：当前任务的原生共享邀请/状态（create_shared_task_invitation / get_shared_task_state）在任务宿主执行，支持手机或同账号另一台电脑控制当前任务，不接受其他任务目标；',
+    '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
+    '排队消息控制（update/cancel/steer/move_session_queued_message）、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session：暂停/恢复/重试/压缩）、运行探针与运行设置（get_session_runtime / set_session_runtime，含权限档）支持本机与同账号跨电脑（deviceId::sessionId）；',
+    '原生任务包导入（import_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；加密包与未指定目录的项目包交原生向导完成；',
+    '改名、移动、标签、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
+  ].join(''),
+  github: [
+    '读取 PR、CI、评审变化与详情，按 PR 查找关联任务，明确管理任务关联。',
+    '本机与同账号跨电脑；',
+    '查询不会关联任务或启动跟进。',
+  ].join(''),
+  history: [
+    '按话题查找跨渠道聊天，支持伙伴归属（teammate_id）、最近活动时间与真实来源；',
+    '不要默认限制当前工作目录或创建日期。',
+    'list_teammates 枚举伙伴及已保存的任务关系（含隐藏与暂停），list_sessions 包含隐藏任务并返回 hiddenAt。',
+    '查询任务、工作目录、聊天记录、任务摘要与输入队列；',
+    '任务结果附带可直接引用的 sessionUrl，已知 id 要链接用 get_task_digest。',
+    '分析或跟进同事共享给你的任务，用 get_shared_task_progress 传入复制的完整任务链接，每次查询最新进展。',
+    '伙伴目录、任务列表、搜索、读取聊天记录、任务摘要（get_task_digest）与输入队列（list_session_queue）可跨电脑（device 参数 / deviceId::sessionId）；',
+    '任务附件（read_session_attachment）仅支持已有宿主授权的本机媒体和交接引用，历史文件路径与跨电脑附件返回 UNSUPPORTED_CAPABILITY，只返回分块字节和引用，不返回宿主路径。',
+    '原生任务包导出（export_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在设置 → 存储空间中设定的导出位置（不覆盖同名文件），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 output_path。插件只收到本实例 attachment_ref。',
+    '搜索还能查到主力电脑离线的伙伴的云端对话；',
+    '其余本机。',
+  ].join(''),
+  terminal: '启动、列举、输入、续读和停止当前调用方的宿主终端与后台作业。仅执行电脑本机，作业独立于读取连接；SSH 工作区不在本机代跑远程命令。',
+  files: '通过同一宿主文件服务访问真实任务工作目录或用户亲选的插件目录；读、写、列举、删除与有界监听。',
+  storage: '插件自身 KV、私有文件、作品库、媒体与交接文件的统一调用接口；跨插件快照分享每次经宿主确认，仅同账号本机和同一组织范围。',
+  discovery: '只读发现执行宿主实际提供的服务与本插件的批准事实；仅本机，不安装、启停或撤销其他插件。',
+  usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_subscription_usage、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
+  feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
+  handoff: [
+    '用于跨任务发消息，或为独立业务工作流新建用户侧边栏可见的普通任务（只服务当前任务的临时检查、复核或子步骤优先用引擎原生 subagent，多 worker 协同用 cindy_orca）。',
+    '新建普通任务默认在本机；宿主支持跨电脑新建时，可用 device 指定任务和文件所在电脑。',
+    '新建可指定 title；',
+    '本机省略 project_path 继承来源归属（来源不绑项目时按执行目录所在的已登记可见项目归属），传已有项目路径切换项目，传 null 创建不绑项目的任务。',
+    '执行目录不隐式创建项目。',
+    'provider_device_id 单独选择模型供应商位置（兼容 agent_device_id）；',
+    '项目和模型先用同一 device 查询。',
+  ].join(''),
+  skills: [
+    'Skill 的搜索、发布与学习。',
+    '本机与 SkillHub。',
+  ].join(''),
+  app_update: [
+    `检查与安装本机的 ${BRAND_NAME} 更新。`,
+    `本机。`,
+  ].join(''),
+  bots: [
+    '伙伴：资料、能力、关联项目（list_teammate_projects / set_teammate_project，仅自身）、发现伙伴与主力电脑，以及本机工作区迁移（teammate_workspace_migration）。',
+    '发现伙伴（list_agents，返回伙伴主对话的 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
+    '其余本机。',
+  ].join(''),
+  groups: [
+    '群聊消息读、查、写（以当前登录人类用户本人身份操作）：列出与查看已加入的群（list_groups / get_group）、在云端权威消息库中单群或跨群检索消息并带回上下文（search_group_messages）、按序号或围绕消息精确读取上下文与话题楼层（read_group_messages / list_group_threads）、在主群发言或引用回复（send_group_message）、围绕消息生成新话题或回复已有话题（reply_group_thread）、添加或移除消息 emoji 表情（set_group_reaction）。',
+    '群内任务可省略 group_id；普通任务、伙伴私聊、Subagent、Worker 及远程任务共用宿主云端群聊连接。',
+  ].join(''),
+};
 
 interface BotMessagingCallbacks {
-  messageAgent(params: {
-    callerSessionId: string;
-    targetBotId: string;
-    message: string;
+  sendToUser?(params: { callerSessionId: string; message: string; idempotencyKey: string }): Promise<
+    { ok: true; messageId: string; targetSessionId: string; delivered: boolean }
+    | { ok: false; errorCode: string; message: string }>;
+  listAgents?(params: { callerSessionId: string;
   }): Promise<
-    | {
-        ok: true;
-        targetBotId: string;
-        targetBotName: string;
-        targetSessionId: string;
-        wakeKind: 'resumed' | 'already-active' | 'created' | 'queued';
-      }
-    | {
-        ok: false;
-        errorCode: string;
-        message: string;
-        availableBots?: Array<{ id: string; name: string }>;
-      }
-  >;
+    | { ok: true; agents: unknown[]; unavailableDevices: unknown[] }
+    | { ok: false; errorCode: string; message: string }>;
 }
 
 // ── Entry tool registration ──────────────────────────────────────────────────
 
+function cindyAvailableForSession(sessionCtx: XdtHelperMcpSessionCtx): boolean {
+  const ctx = resolveLiziMcpSessionContext(sessionCtx);
+  // Match helper / remoteBotOnly: cindy is missing only for remote Claude/Codex.
+  // Remote Pi tunnels the in-process cindy gateway over the MCP bridge.
+  return !ctx.remoteHostId || ctx.agentKind === 'pi';
+}
+
+interface HelperSurfaceAllow {
+  /** null means every registered category. An empty set means none. */
+  categories: ReadonlySet<string> | null;
+  tools?: ReadonlySet<string>;
+}
+
+function toolAllowed(
+  allow: HelperSurfaceAllow,
+  tool: { name: string; category: string },
+): boolean {
+  if (!allow.categories) return true;
+  return allow.categories.has(tool.category) || allow.tools?.has(tool.name) === true;
+}
+
 function registerListToolsEntry(
   server: McpServer,
   registry: XdtHelperToolRegistry,
-  allowedCategories: () => Promise<ReadonlySet<string> | null>,
+  allowedSurface: () => Promise<HelperSurfaceAllow>,
+  sessionCtx: XdtHelperMcpSessionCtx,
+  sendToSessionScope: string,
 ): void {
   server.tool(
     'list_tools',
     D_LIST_TOOLS,
-    {
-      category: z.string().optional().describe('list_tools 上一步返回的类目；不传则先取类目概览。'),
-    },
-    async ({ category }) => {
-      const allowed = await allowedCategories();
+    LIST_TOOLS_INPUT,
+    async ({ category, query, key, name }) => {
+      const allowed = await allowedSurface();
+      if ([query, key, name, category].filter(value => value !== undefined).length > 1)
+        return errorPayload('INVALID_ARGS', 'query、key、name、category 只能选一种查询。');
+      if (query || key) {
+        const tool = registry.get('get_capabilities');
+        if (!tool || !toolAllowed(allowed, tool)) return errorPayload('CAPABILITY_NOT_AVAILABLE', '当前任务不可查询控制目录。');
+        return registry.call('get_capabilities', { scope: 'control', ...(category ? { category } : {}), ...(query ? { toolQuery: query } : { key }) });
+      }
+      if (name) {
+        const tool = registry.get(name);
+        if (!tool || tool.hidden || !toolAllowed(allowed, tool)) return errorPayload('CAPABILITY_NOT_AVAILABLE', '工具未注册或不属于当前任务。');
+        return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, tool: {
+          name: tool.name, description: tool.description, inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)),
+        } }) }] };
+      }
       if (category) {
-        if (allowed && !allowed.has(category)) {
+        const tools = withCindyGatedBotToolDescriptions(
+          registry
+            .list(category as (typeof CATEGORY_ENUM)[number])
+            .filter((tool) => toolAllowed(allowed, tool)),
+          cindyAvailableForSession(sessionCtx),
+        );
+        if (tools.length === 0 && allowed.categories && !allowed.categories.has(category)) {
           return errorPayload('CAPABILITY_NOT_AVAILABLE', '这个类目不属于当前任务的能力面。');
         }
-        const tools = registry.list(category as (typeof CATEGORY_ENUM)[number]);
         return {
           content: [
             {
@@ -175,7 +357,7 @@ function registerListToolsEntry(
                 tools: tools.map((t) => ({
                   name: t.name,
                   description: t.description,
-                  ...(t.category === 'bots' ? {
+                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'groups' || t.category === 'skills' || t.category === 'auth' ? {
                     inputSchema: z.toJSONSchema(z.strictObject(registry.get(t.name)!.inputShape)),
                   } : {}),
                 })),
@@ -186,7 +368,7 @@ function registerListToolsEntry(
         };
       }
       const counts: Record<string, number> = {};
-      const visibleTools = registry.list().filter((tool) => !allowed || allowed.has(tool.category));
+      const visibleTools = registry.list().filter((tool) => toolAllowed(allowed, tool));
       for (const t of visibleTools) {
         counts[t.category] = (counts[t.category] ?? 0) + 1;
       }
@@ -196,9 +378,10 @@ function registerListToolsEntry(
             type: 'text' as const,
             text: JSON.stringify({
               ok: true,
-              categories: registry.listCategories().filter((c) => !allowed || allowed.has(c)).map((c) => ({
+              categories: registry.listCategories().filter((c) => (counts[c] ?? 0) > 0).map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
+                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -215,271 +398,73 @@ function registerCallToolEntry(
   telemetry: {
     logger?: LiziMcpLogger;
     getSessionId: () => string | undefined;
+    getHostCaller: () => import('./types.js').LiziMcpSessionContext['hostCaller'];
+    authorizeCall?: ToolCallAuthorizer;
   },
-  allowedCategories: () => Promise<ReadonlySet<string> | null>,
-): void {
-  server.tool(
-    'call_tool',
-    D_CALL_TOOL,
-    {
-      name: z
-        .string()
-        .describe('工具名,从 list_tools 获取(如 get_capabilities)'),
-      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
-    },
-    async ({ name, args }) => {
-      const allowed = await allowedCategories();
-      const definition = registry.get(name);
-      if (allowed && definition && !allowed.has(definition.category)) {
-        return errorPayload(
-          'CAPABILITY_NOT_AVAILABLE',
-          '这个工具不属于当前任务的能力面；请重新调用 list_tools。',
-        );
-      }
-      const result = definition
-        ? await registry.call(name, args)
-        : errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
-            available: registry.list().filter((tool) => !allowed || allowed.has(tool.category)).map((tool) => tool.name),
-          });
-      // errorCode 遥测:UNKNOWN_TOOL / INVALID_ARGS / 业务 errorCode 返回给模型自纠
-      // 之前在这里落一条日志,否则 agent 犯错→自纠 的事件在日志里完全不存在。
-      logToolResultErrorCode({
-        logger: telemetry.logger,
-        server: 'cindy_helper',
-        tool: name,
-        result,
-        sessionId: telemetry.getSessionId(),
-      });
-      return result;
-    },
-  );
+  allowedSurface: () => Promise<HelperSurfaceAllow>,
+): HostToolRuntime['call'] {
+  const call: HostToolRuntime['call'] = async (name, args, signal) => {
+    const allowed = await allowedSurface();
+    const definition = registry.get(name);
+    if (definition && !toolAllowed(allowed, definition)) {
+      return errorPayload(
+        'CAPABILITY_NOT_AVAILABLE',
+        '这个工具不属于当前任务的能力面；请重新调用 list_tools。',
+      );
+    }
+    const result = definition
+      ? await withToolCallAuthority(
+        telemetry.authorizeCall,
+        { sessionId: telemetry.getSessionId(), server: 'cindy_helper', tool: name, args,
+          ...(telemetry.getHostCaller() ? { caller: telemetry.getHostCaller() } : {}) },
+        () => registry.call(name, args, signal),
+      )
+      : errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
+          available: registry.list().filter((tool) => toolAllowed(allowed, tool)).map((tool) => tool.name),
+        });
+    // errorCode 遥测:UNKNOWN_TOOL / INVALID_ARGS / 业务 errorCode 返回给模型自纠
+    // 之前在这里落一条日志,否则 agent 犯错→自纠 的事件在日志里完全不存在。
+    logToolResultErrorCode({
+      logger: telemetry.logger,
+      server: 'cindy_helper',
+      tool: name,
+      result,
+      sessionId: telemetry.getSessionId(),
+    });
+    return result;
+  };
+  server.tool('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, ({ name, args }, extra) => call(name, args, extra?.signal));
+  return call;
 }
 
-/**
- * Start a real Cindy Session task. This is deliberately a separate model-facing
- * tool from teammate messaging: a Bot named "Cindy" is still a teammate, not a
- * substitute for an independent task in the user's task list.
- */
-function registerStartSessionTaskEntry(
-  registry: XdtHelperToolRegistry,
-  deps: XdtHelperMcpDeps,
-  sessionCtx: XdtHelperMcpSessionCtx,
-): void {
-  if (!deps.sessionTasks) return;
-  registry.register({
-    name: 'start_session_task',
-    category: 'bots',
-    description: [
-      'Start one real independent Cindy Session task in the background.',
-      'Proactively use this for coding implementation and medium or large work: reading/modifying a project and running checks, multi-source research, multi-file processing, or complex analysis and deliverables. Do not wait for the user to request delegation or ask permission merely to start a task. Handle short simple questions, code explanations, small snippets, and single-step work yourself unless the user explicitly requests a separate task. Respect an explicit request to work inline.',
-      'Pass the objective, constraints, known facts, relevant files, completed actions, and acceptance criteria in instruction; the task does not automatically inherit this chat. Do not duplicate its work. Review the returned result and follow up on the same task if needed.',
-      "This never calls a Cindy Bot or any other teammate. Use send_to_agent for a bounded message to a named teammate.",
-      "The task appears in the user's task list and returns its completion automatically. Start it once and use check_session_task, message_session_task, or stop_session_task only when there is a concrete reason.",
-    ].join('\n'),
-    inputShape: {
-      instruction: z.string().min(1).max(12_000),
-      title: z.string().min(1).max(120).optional(),
-      working_dir: z.string().min(1).max(1_024).optional(),
-      context_refs: z.array(z.string().max(512)).max(32).optional(),
-      timeout_ms: z.number().int().min(1_000).max(86_400_000).optional(),
-    },
-    handler: async ({ instruction, title, working_dir, context_refs, timeout_ms }) => {
-      const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
-      if (!callerSessionId) {
-        return errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定 Cindy 伙伴任务。');
-      }
-      const result = await deps.sessionTasks!.startSessionTask({
-        callerSessionId,
-        objective: instruction.trim(),
-        contextRefs: context_refs,
-        title,
-        workingDir: working_dir,
-        timeoutMs: timeout_ms,
-      });
-      return result.ok
-        ? okPayload({
-            action: 'start_session_task',
-            task_id: result.delegationId,
-            session_id: result.childSessionId,
-            status: result.status,
-            deadline_at: result.deadlineAt,
-            expects_result: true,
-            guidance:
-              "The Session task is tracked and will return its result automatically. Do not start it again.",
-          })
-        : errorPayload(result.errorCode, result.message);
-    },
-  });
-}
-
-/** One bounded, asynchronous message between two persistent teammates. */
-function registerSendToAgentEntry(
+/** Teammate discovery and a group lane's private message to its owner. */
+function registerBotMessagingEntries(
   registry: XdtHelperToolRegistry,
   deps: XdtHelperMcpDeps,
   sessionCtx: XdtHelperMcpSessionCtx,
 ): void {
   if (!deps.botMessaging) return;
-  registry.register({
-    name: 'send_to_agent',
-    category: 'bots',
-    description: [
-      'Send one asynchronous message to a named Cindy Bot teammate.',
-      'Use it for a brief question, discussion, or information transfer. It does not create a task, status, progress, cancellation, or a completion contract.',
-      "The message remains visible in both teammates' timelines. The recipient may answer in a later turn. Do not poll or send acknowledgement-only replies.",
-      'For independently tracked development or deliverable work, use start_session_task instead.',
-      'When a structured @Bot reference is present, use its Bot ID directly. Do not list the roster first.',
-    ].join('\n'),
-    inputShape: {
-      target_id: z.string().min(1).max(128),
-      message: z.string().min(1).max(12_000),
-    },
-    handler: async ({ target_id, message }) => {
+  if (deps.botMessaging.sendToUser) registry.register({
+    name: 'send_to_user', category: 'bots',
+    description: 'From a group, send a private message to the account user in this same buddy’s main chat. Use when that user explicitly asks for a private reply. The host resolves the recipient; this does not call yourself, wake another model, or message an arbitrary group member. Other members’ group tool grants do not authorize this action. In the main private chat, reply normally. Reuse idempotency_key when retrying the same message. A saved receipt does not mean the user has read it.',
+    inputShape: { message: z.string().trim().min(1).max(16000), idempotency_key: z.string().regex(/^[\w-]{8,100}$/) },
+    handler: async ({ message, idempotency_key }) => {
       const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
-      if (!callerSessionId) {
-        return errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定 Cindy 伙伴任务。');
-      }
-      const result = await deps.botMessaging!.messageAgent({
-        callerSessionId,
-        targetBotId: target_id,
-        message: message.trim(),
-      });
-      if (!result.ok) {
-        return errorPayload(result.errorCode, result.message, {
-          ...(result.availableBots
-            ? { available_agents: result.availableBots }
-            : {}),
-        });
-      }
-      return okPayload({
-        action: 'send_to_agent',
-        delivered: true,
-        target_id: result.targetBotId,
-        target_name: result.targetBotName,
-        wake_kind: result.wakeKind,
-        guidance:
-          'Delivery is confirmed. End this turn without polling; a useful reply may arrive in a later turn.',
-      });
+      if (!callerSessionId) return errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定伙伴任务。');
+      const result = await deps.botMessaging!.sendToUser!({ callerSessionId, message, idempotencyKey: idempotency_key });
+      return result.ok ? okPayload({ action: 'send_to_user', message_id: result.messageId, session_id: result.targetSessionId,
+        delivered: result.delivered, read: null }) : errorPayload(result.errorCode, result.message);
     },
   });
-}
-
-function registerSessionTaskControlEntries(
-  registry: XdtHelperToolRegistry,
-  deps: XdtHelperMcpDeps,
-  sessionCtx: XdtHelperMcpSessionCtx,
-): void {
-  if (!deps.sessionTasks) return;
-  const callerSessionId = () => resolveLiziMcpSessionContext(sessionCtx).sessionId;
-  const requireCaller = () =>
-    callerSessionId()
-      ? null
-      : errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定 Cindy 伙伴任务。');
-
-  registry.register({
-    name: 'check_session_task',
-    category: 'bots',
-    description: 'Read the current state and result of one Session task. Use only when the user asks for progress or the automatic completion return appears to be missing.',
-    inputShape: { task_id: z.string().min(1).max(128) },
-    handler: async ({ task_id }) => {
-      const callerError = requireCaller();
-      if (callerError) return callerError;
-      const result = await deps.sessionTasks!.getSessionTask({
-        callerSessionId: callerSessionId()!,
-        taskId: task_id,
-      });
-      return result.ok
-        ? okPayload({
-            action: 'check_session_task',
-            task_id,
-            task: result.task,
-          })
-        : errorPayload(result.errorCode, result.message);
-    },
-  });
-
-  registry.register({
-    name: 'message_session_task',
-    category: 'bots',
-    description: [
-      'Send a follow-up to one Session task without starting another task.',
-      'Use message to add or correct instructions. Use decision or answers only when the task is waiting for that exact response.',
-      'A completed task resumes in a fresh execution of the same tracked task.',
-    ].join('\n'),
-    inputShape: {
-      task_id: z.string().min(1).max(128),
-      message: z.string().min(1).max(4_000).optional(),
-      decision: z.enum(['approve', 'deny']).optional(),
-      answers: z.record(z.string(), z.string()).optional(),
-      reason: z.string().max(4_000).optional(),
-      idempotency_key: z.string().min(1).max(128).optional(),
-    },
-    handler: async ({
-      task_id,
-      message,
-      decision,
-      answers,
-      reason,
-      idempotency_key,
-    }) => {
-      const callerError = requireCaller();
-      if (callerError) return callerError;
-      const choices =
-        Number(Boolean(message?.trim())) +
-        Number(Boolean(decision)) +
-        Number(Boolean(answers));
-      if (choices !== 1) {
-        return errorPayload(
-          'INVALID_ARGS',
-          'Provide exactly one of message, decision, or answers.',
-        );
-      }
-      const reply = message?.trim()
-        ? {
-            kind: 'message' as const,
-            text: message.trim(),
-            idempotencyKey: idempotency_key,
-          }
-        : decision === 'approve'
-          ? { kind: 'approve' as const }
-          : decision === 'deny'
-            ? { kind: 'deny' as const, reason }
-            : { kind: 'answer' as const, answers: answers! };
-      const result = await deps.sessionTasks!.messageSessionTask({
-        callerSessionId: callerSessionId()!,
-        taskId: task_id,
-        reply,
-      });
-      return result.ok
-        ? okPayload({
-            action: 'message_session_task',
-            task_id,
-            session_id: result.childSessionId,
-            resumed: result.resumed,
-            ...(result.queued === undefined ? {} : { queued: result.queued }),
-          })
-        : errorPayload(result.errorCode, result.message);
-    },
-  });
-
-  registry.register({
-    name: 'stop_session_task',
-    category: 'bots',
-    description: 'Stop one running Session task and its child tasks. Use only when the user asks to stop it or continuing would be unsafe.',
-    inputShape: { task_id: z.string().min(1).max(128) },
-    handler: async ({ task_id }) => {
-      const callerError = requireCaller();
-      if (callerError) return callerError;
-      const result = await deps.sessionTasks!.stopSessionTask({
-        callerSessionId: callerSessionId()!,
-        taskId: task_id,
-      });
-      return result.ok
-        ? okPayload({
-            action: 'stop_session_task',
-            task_id,
-            session_id: result.childSessionId,
-          })
-        : errorPayload(result.errorCode, result.message);
+  if (deps.botMessaging.listAgents) registry.register({
+    name: 'list_agents', category: 'bots',
+    description: 'Discover buddies on this device and other authorized devices. To talk to one, pass its session_id (its main chat; deviceId::sessionId on another computer) to send_to_session. Device names distinguish namesakes; unavailableDevices explains incomplete discovery. Do not guess IDs or poll.',
+    inputShape: {},
+    handler: async () => {
+      const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
+      if (!callerSessionId) return errorPayload('NOT_A_BOT_SESSION', 'An active Cindy task is required');
+      const result = await deps.botMessaging!.listAgents!({ callerSessionId });
+      return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
     },
   });
 }
@@ -513,11 +498,35 @@ export type ControlDispatchOutcome =
 // ── Factory ────────────────────────────────────────────────────────────────
 
 export interface XdtHelperMcpDeps {
+  terminal?: TerminalToolCallbacks;
+  files?: FileToolCallbacks;
+  storage?: StorageToolCallbacks;
+  hostServices?: HostServicesToolCallbacks;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
+  subscriptionUsage?: SubscriptionUsageCallbacks;
+  github?: GithubToolCallbacks;
+  getSessionProject?: import('./xdt-helper/get_current_session_id.js').GetCurrentSessionIdDeps['getSessionProject'];
   logger?: LiziMcpLogger;
-  /** Host-owned runtime classification used to keep Bot tasks on a narrow surface. */
+  appUpdate?: AppUpdateCallbacks;
+  grokLogin?: GrokLoginCallbacks;
+  /** 代输入: hand an on-screen step to the owner; values stay on the host. */
+  inputHandoff?: InputHandoffCallbacks;
+  /**
+   * Host-owned runtime classification. `bot-main` is a local Bot's main task: it sees
+   * the ordinary task surface plus Bot tools, and every call is judged by `authorizeCall`.
+   * Companions add self-management to the ordinary tool surface for their execution location.
+   */
   resolveSurface?: (input: {
     sessionId: string;
-  }) => Promise<'default' | 'bot' | 'restricted'>;
+  }) => Promise<'default' | 'bot' | 'bot-main' | 'restricted'>;
+  /** Live caller/account check for all tasks; the tool list itself never changes mid-session. */
+  authorizeCall?: ToolCallAuthorizer;
+  runtimeCapabilities?: (
+    context: import('./types.js').LiziMcpSessionContext,
+    query: import('./xdt-helper/get_capabilities.js').RuntimeCapabilityQuery,
+  ) => Promise<unknown>;
+  /** 产品帮助文档(设置页帮助助手同一份),供 get_capabilities scope=help 读取;不注入则该 scope 返回 HELP_UNAVAILABLE。 */
+  productHelpDocs?: readonly import('./xdt-helper/get_capabilities.js').ProductHelpDoc[];
   /**
    * 历史聊天数据查询的回调集合(读本地 SQLite 的 sessions / messages 表)。host
    * 注入后, history 类工具(list_workdirs / list_sessions / get_chat_history /
@@ -531,14 +540,33 @@ export interface XdtHelperMcpDeps {
   sessionQueue?: SessionQueueDeps;
   /** 本机 session 的统一控制面；host 注入后注册队列编辑/撤回、插话、停止与运行探针。 */
   sessionControl?: Omit<SessionControlDeps, 'getSessionContext'>;
+  sessionToolCatalog?: SessionToolCatalogCallbacks;
   /**
    * Session handoff 回调。host 注入后, send_to_session 工具注册到 handoff 类目(走
    * call_tool);不注入则工具不出现。此工具是 skill(如 maker-github-issue)做跨会话
    * 路由的原语, 放在 essential 的 cindy_helper 下常开保证 skill 永不断。
    */
   sendToSession?: SendToSessionCallback;
-  /** Cindy Bot-only background Session-task controls. Host validates the caller Session. */
-  sessionTasks?: SessionTaskCallbacks;
+  /** Host-built task link; accepts local ids or deviceId::sessionId. Falls back to history.sessionUrl. */
+  sessionUrl?: (sessionId: string) => string;
+  /** Read-only catalog shared with ordinary task creation; does not enable collaboration. */
+  listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
+  /** 另一台电脑上的既有任务(send_to_session 的 deviceId::sessionId 目标)。 */
+  sendToRemoteSession?: SendToRemoteSessionCallback;
+  sendToSharedTask?: SendToSessionDeps['sendToSharedTask'];
+  /** Cindy-managed Learn flow; registered in the skills category when supplied by the host. */
+  skillLearning?: StartSkillLearningCallback;
+  /** Search catalogs and publish the current user's Skills through the host's SkillHub service. */
+  skillhub?: SkillhubAgentCallback;
+  /** Host-owned, one-shot authorization for the current direct Learn invocation. */
+  authorizeSkillLearning?: AuthorizeSkillLearningCallback;
+  /** Register an existing local directory as a Cindy project without starting a task. */
+  createProject?: CreateProjectCallback;
+  moveSession?: MoveSessionCallback;
+  /** Create a Cindy-managed worktree for the calling task and bind it, without moving the task. */
+  createTaskWorktree?: CreateTaskWorktreeCallback;
+  sessionTags?: SessionTagsCallback;
+  projectManagement?: ProjectManagementCallbacks;
   /** Direct Bot-to-Bot messages over each partner's canonical Cindy Session. */
   botMessaging?: BotMessagingCallbacks;
   /** Direct lightweight Bot creation for a Bot-bound session. */
@@ -549,16 +577,35 @@ export interface XdtHelperMcpDeps {
    * the caller Session.
    */
   botSkills?: BotSkillCallbacks;
+  /** The calling teammate's linked projects; the host resolves the teammate from the caller Session. */
+  teammateProjects?: TeammateProjectsCallback;
+  appSettings?: AppSettingsCallbacks;
+  themePackages?: ThemePackageCallbacks;
+  piRuntime?: PiRuntimeCallbacks;
+  modelSettings?: AppModelsCallbacks;
+  providerReads?: ProviderReadCallbacks;
+  providerSharing?: ProviderSharingCallbacks;
+  appModels?: Pick<BotCapabilityCallbacks, 'models' | 'setDefaultModel'>;
+  botCapabilities?: BotCapabilityCallbacks;
+  /** Which computer runs a teammate, and moving it to another (cloud companions). */
+  teammateHome?: TeammateHomeCallbacks;
+  workspaceMigration?: WorkspaceMigrationCallbacks;
+  /** What machines this account has and their live resources. */
+  machines?: ListMachinesCallbacks;
   /**
    * 官方反馈 issue 提交回调(弹确认卡片 → 用户确认 → POST server)。host 注入后,
    * feedback 类工具 submit_github_issue 会被注册; 不注入则不出现在 list_tools 里。
    */
   githubIssue?: SubmitGithubIssueDeps['submit'];
+  mcpSetup?: McpSetupCallback;
+  sharedTask?: SharedTaskToolCallback;
   /**
    * 当前 session 标题更新回调。host 注入后, control 类工具
    * set_current_session_title 会被注册; 不注入则不出现在 list_tools 里。
    */
   setCurrentSessionTitle?: SetCurrentSessionTitleDeps['setCurrentSessionTitle'];
+  askUserQuestionAsync?: AskUserQuestionAsyncCallback;
+  manageUserQuestions?: ManageUserQuestionsCallback;
   /**
    * 批量 session 标题更新回调。host 注入后, control 类工具 rename_sessions 会被注册。
    * 工具层负责 dry-run token 护栏; host 负责读取当前标题、校验前置条件和写库。
@@ -569,6 +616,24 @@ export interface XdtHelperMcpDeps {
    * unarchive_sessions 会被注册。host 负责存在性校验(全有才写)、写库并广播 sessions:patched。
    */
   setSessionsStatus?: ArchiveSessionsDeps['setSessionsStatus'];
+  deleteSession?: DeleteSessionCallback;
+  sessionHistory?: SessionHistoryCallback;
+  sessionShare?: SessionShareCallbacks;
+  setRemoteSessionsStatus?: ArchiveSessionsDeps['setRemoteSessionsStatus'];
+  setSessionsPinned?: PinSessionsDeps['setSessionsPinned'];
+  /**
+   * 稍后处理 / 取回回调。host 注入后, control 类工具 snooze_sessions 会被注册;
+   * 与收件箱同一写入口(snoozedUntil),host 负责校验、写库并广播 sessions:patched。
+   */
+  setSessionsSnooze?: SnoozeSessionsDeps['setSessionsSnooze'];
+  setRemoteSessionsSnooze?: SnoozeSessionsDeps['setRemoteSessionsSnooze'];
+  /**
+   * 任务导入（与设置 → 任务导入同一实现）。host 注入后, control 类工具
+   * scan_importable_sessions / import_sessions / get_session_import_status 会被注册。
+   */
+  sessionImport?: SessionImportCallbacks;
+  /** Cloud group chat read/search/write primitives acting as the human account owner. */
+  groupChat?: GroupChatToolCallbacks;
 }
 
 /**
@@ -578,43 +643,119 @@ export interface XdtHelperMcpDeps {
 export interface XdtHelperMcpSessionCtx {
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
+  remoteHostId?: string;
   getSessionContext?: () => import('./types.js').LiziMcpSessionContext | undefined;
   sessionId?: string;
   vendorOptions?: Record<string, unknown>;
+  hostCaller?: import('./types.js').LiziMcpSessionContext['hostCaller'];
 }
 
 export function createXdtHelperMcpServer(
   deps: XdtHelperMcpDeps,
   sessionCtx: XdtHelperMcpSessionCtx,
-): McpServer {
+): HostToolMcpServer {
   const server = new McpServer({
     name: 'cindy_helper',
     version: '1.0.0',
   });
 
   const registry = new XdtHelperToolRegistry();
-  const allowedCategories = async (): Promise<ReadonlySet<string> | null> => {
-    const sessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
+  const none: HelperSurfaceAllow = { categories: new Set() };
+  const allowedSurface = async (): Promise<HelperSurfaceAllow> => {
+    const context = resolveLiziMcpSessionContext(sessionCtx);
+    const sessionId = context.sessionId;
+    const remoteBotOnly = !!context.remoteHostId && context.agentKind !== 'pi';
     const defaultCategories = new Set(CATEGORY_ENUM.filter((category) => category !== 'bots'));
-    if (!sessionId || !deps.resolveSurface) return defaultCategories;
+    // Remote Pi retains the regular helper surface, but a remote task cannot
+    // check the local desktop updater; keep that unavailable tool undiscoverable.
+    if (context.remoteHostId) {
+      defaultCategories.delete('app_update');
+      defaultCategories.delete('settings');
+      defaultCategories.delete('usage');
+    }
+    const allow = (categories: ReadonlySet<string>): HelperSurfaceAllow => ({
+      categories,
+      ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
+    });
+    if (!sessionId) return allow(remoteBotOnly ? new Set() : defaultCategories);
+    if (!deps.resolveSurface) return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
-    // Bot-specific memory, Skills, messaging, delegation and durable notes all
-    // live in this single category. Cindy-wide history/control/feedback/handoff
-    // stay out of the Bot's discovery loop.
-    if (surface === 'bot') return new Set(['bots']);
-    return surface === 'restricted' ? new Set() : defaultCategories;
+    if (surface === 'bot' || surface === 'bot-main') {
+      // Companion identity adds self-management, not a narrower ordinary tool surface.
+      const categories = remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories;
+      return allow(new Set([...categories, 'bots']));
+    }
+    if (surface === 'restricted') return none;
+    return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
   };
 
+  if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
+
   // 'cindy' 类: 自省 (无 host 依赖, 始终注册)。
-  registerGetCapabilitiesTool(registry);
+  registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
+    ? (query) => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query)
+    : undefined, deps.productHelpDocs, createControlReader({
+      registry,
+      allowedNames: async () => { const allow = await allowedSurface(); return new Set(registry.list().filter(tool => toolAllowed(allow, tool)).map(tool => tool.name)); },
+      local: () => !resolveLiziMcpSessionContext(sessionCtx).remoteHostId,
+      scopeKey: () => { const ctx = resolveLiziMcpSessionContext(sessionCtx); return `${ctx.sessionId ?? ''}:${ctx.getSessionContext?.()?.sessionInstanceId ?? ''}:${ctx.agentKind ?? ''}`; },
+      readRuntime: deps.runtimeCapabilities ? query => deps.runtimeCapabilities!(resolveLiziMcpSessionContext(sessionCtx), query) : undefined,
+    }));
+  if (deps.appUpdate) {
+    registerAppUpdateTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.appUpdate,
+    });
+  }
+  if (deps.grokLogin)
+    registerGrokLoginTools(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.grokLogin);
+  if (deps.inputHandoff)
+    registerInputHandoffTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.inputHandoff);
   registerGetCurrentSessionIdTool(registry, {
     getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+    getSessionProject: deps.getSessionProject,
   });
 
+  if (deps.sessionTags)
+    registerSessionTagTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      execute: deps.sessionTags,
+    });
   if (deps.setCurrentSessionTitle) {
     registerSetCurrentSessionTitleTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       setCurrentSessionTitle: deps.setCurrentSessionTitle,
+    });
+  }
+  if (deps.createProject) {
+    registerCreateProjectTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      createProject: deps.createProject,
+    });
+  }
+  if (deps.projectManagement) {
+    registerProjectManagementTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.projectManagement,
+    });
+  }
+  if (deps.moveSession) {
+    registerMoveSessionTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      moveSession: deps.moveSession,
+    });
+  }
+  if (deps.createTaskWorktree) {
+    registerCreateTaskWorktreeTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      createTaskWorktree: deps.createTaskWorktree,
     });
   }
   if (deps.renameSessions) {
@@ -627,27 +768,67 @@ export function createXdtHelperMcpServer(
     const archiveDeps = {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       setSessionsStatus: deps.setSessionsStatus,
+      setRemoteSessionsStatus: deps.setRemoteSessionsStatus,
     };
     registerArchiveSessionsTool(registry, archiveDeps);
     registerUnarchiveSessionsTool(registry, archiveDeps);
   }
+  if (deps.setSessionsPinned) {
+    registerPinSessionsTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      setSessionsPinned: deps.setSessionsPinned,
+    });
+  }
+  if (deps.setSessionsSnooze) {
+    registerSnoozeSessionsTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      setSessionsSnooze: deps.setSessionsSnooze,
+      setRemoteSessionsSnooze: deps.setRemoteSessionsSnooze,
+    });
+  }
+  if (deps.deleteSession) registerDeleteSessionTool(registry, {
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), deleteSession: deps.deleteSession,
+  });
+  if (deps.sessionHistory) registerSessionHistoryTools(registry, {
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), call: deps.sessionHistory,
+  });
+  if (deps.sessionImport) {
+    registerSessionImportTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.sessionImport,
+    });
+  }
+
+  if (deps.sessionShare) registerSessionShareTools(registry, {
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.sessionShare, history: deps.history,
+  });
+
+  const sessionUrl = deps.sessionUrl ?? deps.history?.sessionUrl;
 
   // History 类工具: 仅 host 注入了 history 回调时注册。
   if (deps.history) {
+    const history = sessionUrl && !deps.history.sessionUrl
+      ? { ...deps.history, sessionUrl }
+      : deps.history;
+    registerReadSessionAttachmentTool(registry, { history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
+    registerListTeammatesTool(registry, { history, getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx) });
     const historyDeps = {
-      history: deps.history,
+      history,
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
     };
+    registerHistoryDevicesTool(registry, historyDeps);
     registerListWorkdirsTool(registry, historyDeps);
     registerListSessionsTool(registry, {
       ...historyDeps,
       ...(deps.sessionQueue ? { sessionQueue: deps.sessionQueue } : {}),
     });
     registerGetChatHistoryTool(registry, historyDeps);
+    registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
+    registerGetTaskDigestTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
-    registerListSessionQueueTool(registry, deps.sessionQueue);
+    registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
   }
   if (deps.sessionControl) {
     const controlDeps: SessionControlDeps = {
@@ -656,11 +837,19 @@ export function createXdtHelperMcpServer(
     };
     registerUpdateSessionQueuedMessageTool(registry, controlDeps);
     registerCancelSessionQueuedMessageTool(registry, controlDeps);
+    registerSteerSessionQueuedMessageTool(registry, controlDeps);
+    registerMoveSessionQueuedMessageTool(registry, controlDeps);
+    registerHoldSessionQueuedMessageTool(registry, controlDeps);
+    registerReleaseSessionQueueHoldTool(registry, controlDeps);
     registerSteerSessionTool(registry, controlDeps);
     registerStopSessionTurnTool(registry, controlDeps);
     registerGetSessionRuntimeTool(registry, controlDeps);
     registerSetSessionRuntimeTool(registry, controlDeps);
+    registerControlSessionTool(registry, controlDeps);
   }
+
+  if (deps.mcpSetup) registerMcpSetupTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.mcpSetup);
+  if (deps.sharedTask) registerSharedTaskTools(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.sharedTask);
 
   // Feedback 类工具: 仅 host 注入了 githubIssue 回调时注册。
   if (deps.githubIssue) {
@@ -670,11 +859,32 @@ export function createXdtHelperMcpServer(
     });
   }
 
+  if (deps.listAvailableModels) registerListAvailableModelsTool(registry, {
+    listAvailableModels: deps.listAvailableModels,
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+  });
+
   // send_to_session: 仅 host 注入了 sendToSession 回调时注册到 handoff 类目(走 call_tool)。
   if (deps.sendToSession) {
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
+      ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
+      ...(sessionUrl ? { sessionUrl } : {}),
+    });
+  }
+  if (deps.skillLearning && deps.authorizeSkillLearning) {
+    registerStartSkillLearningTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      authorizeSkillLearning: deps.authorizeSkillLearning,
+      startSkillLearning: deps.skillLearning,
+    });
+  }
+  if (deps.skillhub) {
+    registerSkillhubTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      execute: deps.skillhub,
     });
   }
   // 伙伴消息与 Session 任务控制统一进入 bots 类目，由调用时的任务身份限制发现与执行。
@@ -684,23 +894,217 @@ export function createXdtHelperMcpServer(
       callbacks: deps.botSkills,
     });
   }
+  if (deps.teammateProjects) {
+    registerTeammateProjectTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      projects: deps.teammateProjects,
+    });
+  }
 
-  registerStartSessionTaskEntry(registry, deps, sessionCtx);
-  registerSendToAgentEntry(registry, deps, sessionCtx);
-  registerSessionTaskControlEntries(registry, deps, sessionCtx);
+  if (deps.teammateHome) {
+    registerTeammateHomeTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.teammateHome,
+    });
+  }
+  if (deps.workspaceMigration) registerWorkspaceMigrationTool(registry, {
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.workspaceMigration,
+  });
+  if (deps.modelSettings) registerAppModelsTools(registry, deps.modelSettings, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.providerReads) registerProviderReadTools(registry, deps.providerReads, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.providerSharing) registerProviderSharingTools(registry, deps.providerSharing, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.piRuntime) registerPiRuntimeTools(registry, deps.piRuntime, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.sessionToolCatalog) registerSessionToolCatalogTools(registry, deps.sessionToolCatalog, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.appSettings) registerAppSettingsTools(registry, deps.appSettings, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.themePackages) registerThemePackageTool(registry, deps.themePackages, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.appModels && !sessionCtx.remoteHostId) registerAppDefaultModelTools(registry, {
+    getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+    callbacks: deps.appModels, category: 'settings',
+  });
+  if (deps.botCapabilities) {
+    registerBotCapabilityTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.appModels && !sessionCtx.remoteHostId ? { ...deps.botCapabilities, models: undefined, setDefaultModel: undefined } : deps.botCapabilities,
+    });
+    registerTeammateSkillReader(registry);
+  }
+
+  registerBotMessagingEntries(registry, deps, sessionCtx);
   if (deps.botProfiles) {
     registerCreateTeammateTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       callbacks: deps.botProfiles,
     });
   }
-  registerListToolsEntry(server, registry, allowedCategories);
-  registerCallToolEntry(server, registry, {
+  const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
+  const sendToSession = registry.get('send_to_session');
+  registerListToolsEntry(server, registry, allowedSurface, sessionCtx, sendToSessionScope);
+  const call = registerCallToolEntry(server, registry, {
     logger: deps.logger,
     // per-call 解析:codex HTTP bridge 的 server factory 阶段 ctx 是空的,
     // tool-call 阶段由 AsyncLocalStorage 恢复,所以 sessionId 必须调用时再取。
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
-  }, allowedCategories);
+    getHostCaller: () => resolveLiziMcpSessionContext(sessionCtx).hostCaller,
+    ...(deps.authorizeCall ? { authorizeCall: deps.authorizeCall } : {}),
+  }, allowedSurface);
 
-  return server;
+  // Input handoff is independently discoverable; it never replaces question tools.
+  const handoffDefinition = registry.get(INPUT_HANDOFF_TOOL_NAME);
+  const handoffAvailable = async () => !!handoffDefinition
+    && toolAllowed(await allowedSurface(), handoffDefinition)
+    && !resolveLiziMcpSessionContext(sessionCtx).remoteHostId;
+  if (handoffDefinition) {
+    server.registerTool(handoffDefinition.name, {
+      description: handoffDefinition.description,
+      inputSchema: z.strictObject(handoffDefinition.inputShape),
+    }, async (args) => {
+      if (!await handoffAvailable())
+        return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Input handoff is not available in this task.');
+      return withToolCallAuthority(deps.authorizeCall, {
+        sessionId: resolveLiziMcpSessionContext(sessionCtx).sessionId,
+        server: 'cindy_helper', tool: handoffDefinition.name, args,
+      }, () => registry.call(handoffDefinition.name, args));
+    });
+  }
+  const handoffListing = async (): Promise<Tool[]> => await handoffAvailable() ? [{
+    name: handoffDefinition!.name,
+    description: handoffDefinition!.description,
+    inputSchema: z.toJSONSchema(z.strictObject(handoffDefinition!.inputShape)) as Tool['inputSchema'],
+  }] : [];
+
+  // A dedicated identity preserves root-only provenance; no generic call_tool alias.
+  const questions = new XdtHelperToolRegistry();
+  if (deps.askUserQuestionAsync) {
+    registerAsyncQuestionTool(questions, () => resolveLiziMcpSessionContext(sessionCtx),
+      deps.askUserQuestionAsync, async () => (await allowedSurface()).categories);
+    const definition = questions.get('ask_user_question_async')!;
+    server.registerTool(definition.name, {
+      description: definition.description, inputSchema: z.strictObject(definition.inputShape),
+    }, async (args) => questions.call(definition.name, args));
+  }
+  if (deps.manageUserQuestions) {
+    registerManageUserQuestionsTool(questions, () => resolveLiziMcpSessionContext(sessionCtx),
+      deps.manageUserQuestions, async () => (await allowedSurface()).categories);
+    const definition = questions.get('manage_user_questions')!;
+    server.registerTool(definition.name, {
+      description: definition.description, inputSchema: z.strictObject(definition.inputShape),
+    }, async (args) => questions.call(definition.name, args));
+  }
+  const asyncQuestionListing = async (): Promise<Tool[]> => {
+    const allowed = await allowedSurface();
+    const context = resolveLiziMcpSessionContext(sessionCtx);
+    if (allowed.categories && !allowed.categories.has('cindy')) return [];
+    return ['ask_user_question_async', 'manage_user_questions'].flatMap((name) => {
+      const definition = questions.get(name);
+      if (!definition || (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
+        : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? ''))) return [];
+      return [{ name, description: definition.description,
+        inputSchema: z.toJSONSchema(z.strictObject(definition.inputShape)) as Tool['inputSchema'] }];
+    });
+  };
+
+  // list_machines: the first step of any work across computers, so it is listed
+  // directly. Behind list_tools an agent that does not think to look never finds it.
+  const machineTools = new XdtHelperToolRegistry();
+  if (deps.machines) {
+    registerListMachinesTool(machineTools, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.machines,
+    });
+    registerRemoteControlRequestTool(machineTools, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+    registerRemoteControlRequestTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx), callbacks: deps.machines,
+    });
+    for (const summary of machineTools.list('cindy')) {
+      const definition = machineTools.get(summary.name)!;
+      server.registerTool(definition.name, {
+        description: definition.description, inputSchema: z.strictObject(definition.inputShape),
+      }, async (args) => {
+        const allowed = await allowedSurface();
+        if (!allowed.categories?.has('cindy')) {
+          return errorPayload('CAPABILITY_NOT_AVAILABLE', '这个工具不属于当前任务的能力面。');
+        }
+        return withToolCallAuthority(
+          deps.authorizeCall,
+          { sessionId: resolveLiziMcpSessionContext(sessionCtx).sessionId, server: 'cindy_helper', tool: definition.name, args },
+          () => machineTools.call(definition.name, args),
+        );
+      });
+    }
+  }
+  const machineListing = async (): Promise<Tool[]> => {
+    if (!(await allowedSurface()).categories?.has('cindy')) return [];
+    return machineTools.list('cindy').map(summary => {
+      const definition = machineTools.get(summary.name)!;
+      return { name: definition.name, description: definition.description, inputSchema: z.toJSONSchema(z.strictObject(definition.inputShape)) as Tool['inputSchema'] };
+    });
+  };
+
+  // Pi already provides direct Bot tools through its native bridge. CC and Codex
+  // consume MCP tools/list instead; expose the same registered definitions there.
+  // Pi keeps the SDK entry definition stable for saved tool disclosures.
+  // Resolve identity per request: Codex's HTTP server is shared across sessions.
+  if (sessionCtx.agentKind !== 'pi') {
+    const listToolsWithSendDiscovery = `发消息给另一个任务会话（含伙伴主对话，${sendToSessionScope}）时，` +
+      '先用 list_tools({name:"send_to_session"}) 查参数，再用 call_tool 传 target_session_id 和 message。' +
+      D_LIST_TOOLS;
+    const directTools = registry.list('bots').map((summary) => registry.get(summary.name)!);
+    for (const definition of directTools) {
+      server.registerTool(definition.name, {
+        description: definition.description, inputSchema: z.strictObject(definition.inputShape),
+      }, async (args) => {
+        const allowed = await allowedSurface();
+        if (!allowed.categories?.has('bots') || !toolAllowed(allowed, definition)) {
+          return errorPayload('CAPABILITY_NOT_AVAILABLE', '这个工具不属于当前任务的能力面。');
+        }
+        const sessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
+        const result = await withToolCallAuthority(
+          deps.authorizeCall,
+          { sessionId, server: 'cindy_helper', tool: definition.name, args },
+          () => registry.call(definition.name, args),
+        );
+        logToolResultErrorCode({
+          logger: deps.logger, server: 'cindy_helper', tool: definition.name, result,
+          sessionId: resolveLiziMcpSessionContext(sessionCtx).sessionId,
+        });
+        return result;
+      });
+    }
+    const schema = (shape: z.ZodRawShape): Tool['inputSchema'] =>
+      z.toJSONSchema(z.strictObject(shape)) as Tool['inputSchema'];
+    const entryTools: Tool[] = [
+      { name: 'list_tools', description: D_LIST_TOOLS, inputSchema: schema(LIST_TOOLS_INPUT) },
+      { name: 'call_tool', description: D_CALL_TOOL, inputSchema: schema(CALL_TOOL_INPUT) },
+    ];
+    const botTools: Tool[] = directTools.map((definition) => ({
+      name: definition.name, description: definition.description, inputSchema: schema(definition.inputShape),
+    }));
+    // Codex/remote Claude share one helper factory; rewrite ghost guidance from
+    // the request-time session, not the empty factory ctx.
+    server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const allowed = await allowedSurface();
+      const entries = sendToSession && toolAllowed(allowed, sendToSession)
+        ? [{ ...entryTools[0], description: listToolsWithSendDiscovery }, entryTools[1]]
+        : entryTools;
+      return { tools: [
+        ...entries,
+        ...(await asyncQuestionListing()),
+        ...(await handoffListing()),
+        ...(await machineListing()),
+        ...(allowed.categories?.has('bots')
+          ? withCindyGatedBotToolDescriptions(botTools, cindyAvailableForSession(sessionCtx)) : []),
+      ] };
+    });
+  }
+  return Object.assign(server, { hostTools: {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe(name: string) {
+      const tool = registry.get(name);
+      return tool ? { name: tool.name, category: tool.category } : undefined;
+    },
+    call,
+    close: () => server.close(),
+  } });
 }

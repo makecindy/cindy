@@ -1,22 +1,36 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderUI, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
+import type { ReactElement } from 'react';
+import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+
+function render(ui: ReactElement) {
+  return renderUI(ui, { wrapper: ConfirmDialogProvider });
+}
+
+import { mergeClaudeSubscriptionUsageSnapshot, parseClaudeSdkRateLimitInfo, type ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
 import type { XaiSubscriptionUsageSnapshot } from '../../../../shared/xaiSubscriptionUsage';
 import type { ClaudeAccountUsageSnapshot } from '@/hooks/useClaudeAccountUsage';
-import type { RegionalMoney } from '../../../../shared/regionalMoney';
+import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../../shared/regionalMoney';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ModelAccessCreditUsage } from '../../../../shared/modelAccess';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 
 const mocks = vi.hoisted(() => ({
   claudeSnapshot: null as ClaudeSubscriptionUsageSnapshot | null,
   codexSnapshot: null as RateLimitSnapshot | null,
   xaiSnapshot: null as XaiSubscriptionUsageSnapshot | null,
   gatewaySnapshot: null as ClaudeAccountUsageSnapshot | null,
+  creditSnapshot: null as ModelAccessCreditUsage | null,
   sessionTokens: null as number | null,
   codexAuthInjection: null as string | null,
+  providers: [] as ProviderView[],
+  accountSnapshots: {} as Record<string, RateLimitSnapshot>,
   displaySnapshot: {
     messages: [] as Array<Record<string, unknown>>,
   },
@@ -27,6 +41,11 @@ const mocks = vi.hoisted(() => ({
   } as SessionUsageMoney,
   openExternal: vi.fn(() => Promise.resolve()),
   refreshCodexRateLimits: vi.fn(),
+  resetSnapshot: null as MobileCodexRateLimitsResult | null,
+  consumeReset: vi.fn(),
+  fetchProviderAccountUsage: vi.fn(),
+  codexQuotaReadFailed: false,
+  codexQuotaRefreshing: false,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -35,6 +54,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options: Record<string, string | number> = {}) => {
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
+        'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
         'quotaCard.speedLabel': '速度',
@@ -42,6 +62,9 @@ vi.mock('react-i18next', () => ({
         'todaySpend.openClaudeUsage': '打开 Claude 用量页面',
         'todaySpend.openCodexUsage': '打开 Codex 用量页面',
         'todaySpend.claude.weeklyLabel': '周限',
+        'todaySpend.claude.totalWeeklyLabel': '总周',
+        'todaySpend.claude.temporarilyLimited': '暂时受限',
+        'quotaCard.limitRejected': '已触发套餐限额',
         'todaySpend.claude.modelWeeklyLabel': '{{model}} 周限',
         'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
         'todaySpend.codex.weekWindow': '周限',
@@ -49,6 +72,9 @@ vi.mock('react-i18next', () => ({
         'todaySpend.codex.daysWindow': '{{days}}天',
         'todaySpend.codex.windowSegment': '{{label}} 剩余 {{remaining}}',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
+        'todaySpend.creditLabel': '{{used}}/{{total}}',
+        'todaySpend.tooltip.creditUsed': '账号已用 {{used}} · 总额 {{total}}',
+        'quotaCard.balanceLabel': '余额',
         'todaySpend.tooltip.sessionUsed': '本任务已用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.unit.day': '天',
@@ -62,6 +88,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.usedPercent': '已用 {{percent}}%',
         'quotaCard.remainingPercent': '剩余 {{percent}}%',
         'quotaCard.resetAt': '{{at}} 重置',
+        'quotaCard.resetIn': '{{duration}}后重置',
         'quotaCard.turnCostUnavailable': '本轮费用暂无法估算',
         'quotaCard.tokenLabel': 'Token',
         'quotaCard.tokenBreakdown': '（输入 {{input}} · 输出 {{output}}）',
@@ -94,6 +121,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/hooks/useApiKey', () => ({
   useApiKey: () => ({ hasSavedKey: false, isReconciling: false }),
 }));
+vi.mock('@/hooks/useProviders', () => ({
+  useProviders: () => ({ providers: mocks.providers }),
+}));
 vi.mock('@/hooks/useClaudeOAuthConnected', () => ({
   useClaudeOAuthConnected: () => true,
 }));
@@ -106,12 +136,20 @@ vi.mock('@/hooks/useSessionUsageMoney', () => ({
 vi.mock('@/hooks/useSessionTokens', () => ({ useSessionTokens: () => mocks.sessionTokens }));
 vi.mock('@/hooks/useAccountUsage', () => ({
   requestCodexAccountRefresh: vi.fn(),
-  useAccountUsage: (_: unknown, kind: unknown) => (kind ? mocks.codexSnapshot : null),
+  useAccountUsage: (
+    _: unknown,
+    kind: unknown,
+    _source: unknown,
+    _model: unknown,
+    providerId: string,
+  ) => (kind ? (mocks.accountSnapshots[providerId] ?? mocks.codexSnapshot) : null),
 }));
 vi.mock('@/hooks/useClaudeAccountUsage', () => ({
   useClaudeAccountUsage: (enabled: boolean) => (enabled ? mocks.gatewaySnapshot : null),
 }));
-vi.mock('@/hooks/useModelAccessCreditUsage', () => ({ useModelAccessCreditUsage: () => null }));
+vi.mock('@/hooks/useModelAccessCreditUsage', () => ({
+  useModelAccessCreditUsage: (enabled: boolean) => (enabled ? mocks.creditSnapshot : null),
+}));
 vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({
   requestClaudeSubscriptionRefresh: vi.fn(),
   useClaudeSubscriptionUsage: () => mocks.claudeSnapshot,
@@ -121,9 +159,31 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
 }));
 vi.mock('@/hooks/useCodexRateLimits', () => ({
   useCodexRateLimits: () => ({
-    snapshot: null,
+    snapshot: mocks.resetSnapshot,
     refresh: mocks.refreshCodexRateLimits,
+    failed: mocks.codexQuotaReadFailed,
+    refreshing: mocks.codexQuotaRefreshing,
   }),
+}));
+// device-link 远程会话读被控端镜像 hook(#3789);本文件不铺隧道 API,镜像一律返回 null →
+// 远程会话只显示任务用量(与「不混入本机配额」的既有断言同义)。
+vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
+  useRemoteCodexAccountUsage: () => null,
+  useRemoteCodexRefreshState: () => ({ failed: false, refreshing: false }),
+  requestRemoteCodexLiveRefresh: () => undefined,
+  requestRemoteCodexAccountRefresh: () => undefined,
+  useRemoteClaudeAccountUsage: () => null,
+  useRemoteXaiSubscriptionUsage: () => null,
+  requestRemoteXaiSubscriptionRefresh: () => undefined,
+  useRemoteXaiRateLimit: () => null,
+  selectRemoteCodexAccountUsage: () => null,
+}));
+vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
+  useRemoteClaudeSubscriptionUsage: () => null,
+  requestRemoteClaudeSubscriptionRefresh: () => undefined,
+}));
+vi.mock('@/hooks/useRemoteClaudeSessionRoute', () => ({
+  useRemoteClaudeSessionRoute: () => null,
 }));
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({
   useXaiSubscriptionUsage: (enabled: boolean) => (enabled ? mocks.xaiSnapshot : null),
@@ -144,6 +204,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 }));
 
 import { TodaySpendChip } from '../TodaySpendChip';
+import { QuotaFullCelebrations, quotaFullCelebrations } from '../quotaFullCelebrations';
 
 const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 const TURN_USAGE_DETAILS = {
@@ -194,13 +255,15 @@ function renderClaudeSubscriptionChip() {
 }
 
 function openCardFromHover() {
-  const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+  const trigger = screen.getByTestId('task-usage-trigger');
   fireEvent.mouseEnter(trigger);
   act(() => vi.advanceTimersByTime(300));
   return { trigger, card: screen.getByTestId('quota-hover-card') };
 }
 
 beforeEach(() => {
+  const history = new QuotaFullCelebrations();
+  vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
   setLatestUsageMessage();
   mocks.sessionUsage = {
@@ -214,24 +277,240 @@ beforeEach(() => {
     sevenDay: { utilization: 34, resetsAt: Date.now() / 1000 + 86_400 },
   };
   mocks.codexSnapshot = null;
+  mocks.resetSnapshot = null;
+  mocks.consumeReset.mockReset();
+  mocks.codexQuotaReadFailed = false;
+  mocks.codexQuotaRefreshing = false;
   mocks.xaiSnapshot = null;
   mocks.gatewaySnapshot = null;
+  mocks.creditSnapshot = null;
   mocks.sessionTokens = null;
   mocks.codexAuthInjection = null;
+  mocks.providers = [];
+  mocks.accountSnapshots = {};
+  mocks.fetchProviderAccountUsage.mockReset();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    value: { openExternal: mocks.openExternal },
+    value: { openExternal: mocks.openExternal, maker: { fetchProviderAccountUsage: mocks.fetchProviderAccountUsage, usage: { consumeCodexRateLimitReset: mocks.consumeReset } } },
   });
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  // Drain React work while jsdom is still alive; synchronous cleanup can leave
+  // scheduler callbacks accessing window after Vitest tears the environment down.
+  await act(async () => {
+    cleanup();
+  });
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
 
+// PR #7031: replace the brittle three-route source regex with actual navigation.
+// Unit/jsdom: each selected provider has its own observable URL; gateway stays local.
+it.each<{
+  vendorKey: 'cc' | 'codex' | 'pi';
+  providerId: string;
+  upstream?: string;
+  label: string;
+  url: string | null;
+}>([
+  { vendorKey: 'cc', providerId: 'anthropic', label: '打开 Claude 用量页面', url: 'https://claude.ai/settings/usage' },
+  { vendorKey: 'codex', providerId: 'openai', label: '打开 Codex 用量页面', url: 'https://chatgpt.com/settings/usage' },
+  { vendorKey: 'pi', providerId: 'xai', label: '打开 Grok 用量页面', url: 'https://grok.com' },
+  { vendorKey: 'pi', providerId: 'deepseek', upstream: 'https://api.deepseek.com', label: 'providerAccountUsage.openDashboard', url: 'https://platform.deepseek.com/usage' },
+  { vendorKey: 'pi', providerId: 'glm', upstream: 'https://open.bigmodel.cn/api/coding/paas/v4', label: 'providerAccountUsage.zhipuCodingPlan.usage', url: 'https://www.bigmodel.cn/coding-plan/personal/usage' },
+  { vendorKey: 'pi', providerId: 'zai', upstream: 'https://api.z.ai/api/coding/paas/v4', label: 'providerAccountUsage.zhipuCodingPlan.usage', url: 'https://z.ai/manage-apikey/coding-plan/personal/my-plan' },
+  { vendorKey: 'cc', providerId: 'xd', label: '用量明细', url: null },
+])('opens details and keeps the selected $providerId dashboard inside the panel', async ({ vendorKey, providerId, upstream, label, url }) => {
+  if (upstream) {
+    mocks.providers = [{
+      id: providerId, auth: { method: 'apiKey' },
+      routing: { pi: { upstream, authStrategy: 'api-key-header' } },
+    } as ProviderView];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({ status: 'unavailable', error: 'auth', dashboardUrl: url });
+  }
+  render(<TodaySpendChip vendorKey={vendorKey} providerId={providerId} sessionId="session-1" />);
+  await act(async () => {});
+  fireEvent.click(screen.getByTestId('task-usage-trigger'));
+  expect(mocks.openExternal).not.toHaveBeenCalled();
+  const card = screen.getByTestId('quota-hover-card');
+  if (url) {
+    fireEvent.click(within(card).getByRole('button', { name: label }));
+    expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith(url);
+  }
+});
+
+// PR #7031: service error mapping alone does not verify the real chip's visible
+// result. Unit/jsdom, no saved snapshot + an auth/network failure must end waiting.
+it.each(['auth', 'network'])('shows API account %s errors instead of waiting forever', async (error) => {
+  mocks.providers = [{
+    id: 'deepseek', auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({ status: 'unavailable', error });
+  render(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-1" />);
+  await act(async () => {});
+  act(() => screen.getByTestId('task-usage-trigger').focus());
+  const card = screen.getByTestId('quota-hover-card');
+  expect(within(card).getByText(`providerAccountUsage.error.${error}`)).toBeTruthy();
+  expect(within(card).queryByText('等待额度数据')).toBeNull();
+});
+
+// #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied
+// the personal balance observation time. Unit/jsdom: stale balance 60 is sufficient.
+describe('TodaySpendChip credit snapshot time', () => {
+  function creditSnapshot(observedAt: string): ModelAccessCreditUsage {
+    return {
+      available: '60',
+      plan: { remaining: '60', used: '40', total: '100' },
+      purchased: { remaining: '0', used: '0', total: '0' },
+      promotional: { remaining: '0', used: '0', total: '0' },
+      promotionalGrants: [],
+      promotionalGrantsComplete: true,
+      promotionalGrantConsistency: 'OBSERVED',
+      ledgerUpdatedAt: null,
+      scale: 9,
+      observedAt,
+    };
+  }
+
+  function gatewayChip() {
+    return <TodaySpendChip vendorKey="cc" providerId="xd" sessionId="session-1" />;
+  }
+
+  function openUsageCard() {
+    act(() => screen.getByRole('button', { name: '用量明细' }).focus());
+    return screen.getByTestId('quota-hover-card');
+  }
+
+  // Unit regression: the rendered chip and card must distinguish a disabled
+  // enterprise daily limit from a failed daily read; omitted flags retain legacy behavior.
+  it.each([
+    { dailyLimitEnabled: true, todaySpend: 3, daily: true, warning: false },
+    { dailyLimitEnabled: true, todaySpend: null, daily: false, warning: true },
+    { dailyLimitEnabled: false, todaySpend: null, daily: false, warning: false },
+    { dailyLimitEnabled: false, todaySpend: 3, daily: false, warning: false },
+    { dailyLimitEnabled: undefined, todaySpend: 3, daily: true, warning: false },
+    { dailyLimitEnabled: undefined, todaySpend: null, daily: false, warning: true },
+  ])('respects the daily limit state %j', ({ dailyLimitEnabled, todaySpend, daily, warning }) => {
+    mocks.gatewaySnapshot = {
+      spend: 40, maxBudget: 100, currency: 'CNY', fetchedAt: Date.now(),
+      todaySpend, ...(dailyLimitEnabled === undefined ? {} : { dailyLimitEnabled }),
+    };
+    render(gatewayChip());
+    expect(screen.getByRole('button', { name: '用量明细' }).textContent?.includes('todaySpend.dailyLimitLabel')).toBe(daily);
+    const card = openUsageCard();
+    expect(Boolean(within(card).queryByText('quotaCard.dailyLabel'))).toBe(daily);
+    expect(Boolean(within(card).queryByText('todaySpend.tooltip.dailyUnavailable'))).toBe(warning);
+    expect(within(card).getByText('quotaCard.monthlyLabel')).toBeTruthy();
+  });
+
+  it('shows the exact used amount instead of rounding sub-unit usage up to a whole unit', () => {
+    // #13698：2.48/3.00 的余额，真实已用 0.52；按整数取整会显示成 1（之前一轮显示 0）。
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()),
+      available: '2.48',
+      plan: { remaining: '2.48', used: '0.52', total: '3' },
+    };
+    render(gatewayChip());
+    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    const trigger = screen.getByRole('button', { name: '用量明细' });
+    expect(trigger.textContent).toContain(`${symbol}0.52/${symbol}3`);
+    // 余额用量卡片里的「账号已用」与账单页同口径：小于一个货币单位也保留到分。
+    const card = openUsageCard();
+    expect(within(card).getByText(`账号已用 ${symbol}0.52 · 总额 ${symbol}3`)).toBeTruthy();
+  });
+
+  it('rounds half-cent ledger amounts the same way as the billing page', () => {
+    // 账本支持 9 位小数；2.675 在半分边界上应进位到 2.68（账单页按十进制字符串四舍五入）。
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()),
+      available: '0.325',
+      plan: { remaining: '0.325', used: '2.675', total: '3' },
+    };
+    render(gatewayChip());
+    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    expect(screen.getByRole('button', { name: '用量明细' }).textContent).toContain(
+      `${symbol}2.68/${symbol}3`,
+    );
+  });
+
+  it('shows the retained balance observation time and clears it after a fresh snapshot', () => {
+    mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
+    const view = render(gatewayChip());
+    const card = openUsageCard();
+    expect(within(card).getByText('数据更新于 10 分钟前')).toBeTruthy();
+    const balance = within(card).getByRole('progressbar');
+    expect(balance.getAttribute('aria-valuenow')).toBe('60');
+    const balanceText = card.textContent;
+
+    mocks.creditSnapshot = { ...mocks.creditSnapshot, observedAt: new Date().toISOString() };
+    view.rerender(gatewayChip());
+    expect(within(card).queryByText(/数据更新于/)).toBeNull();
+    expect(card.textContent).toBe(balanceText?.replace('数据更新于 10 分钟前', ''));
+  });
+
+  it.each([null, '', 'invalid-time'])(
+    'does not invent a snapshot time for missing or invalid observations (%s)',
+    (observedAt) => {
+      mocks.creditSnapshot = observedAt === null ? null : creditSnapshot(observedAt);
+      render(gatewayChip());
+      expect(within(openUsageCard()).queryByText(/数据更新于/)).toBeNull();
+    },
+  );
+
+  it('keeps the enterprise quota fetchedAt when a credit snapshot is also present', () => {
+    mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
+    mocks.gatewaySnapshot = {
+      spend: 40, maxBudget: 100, currency: 'CNY', todaySpend: 3,
+      fetchedAt: Date.now() - 20 * 60_000,
+    };
+    render(gatewayChip());
+    expect(within(openUsageCard()).getByText('数据更新于 20 分钟前')).toBeTruthy();
+  });
+
+  it.each([
+    { providerId: 'custom-api' },
+    { providerId: 'xd', remoteHostId: 'ssh-host' },
+    { providerId: 'xd', deviceLinkDeviceId: 'remote-device' },
+  ])('does not borrow local balance or observation time for %j', (route) => {
+    mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
+    render(<TodaySpendChip vendorKey="cc" sessionId="session-1" {...route} />);
+    const card = openUsageCard();
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    expect(within(card).queryByText(/数据更新于/)).toBeNull();
+  });
+});
+
 describe('TodaySpendChip Claude subscription popover', () => {
+  // F13 unit: exercise the task entry, where quota data and read details come
+  // from separate hooks. A detail read failure must keep the available meter.
+  it('keeps task quota visible and connects its failed-read retry action', () => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.codexQuotaReadFailed = true;
+    mocks.codexSnapshot = {
+      source: 'codex-app-server',
+      primary: { usedPercent: 25, windowMinutes: 300 },
+    };
+    const props = { vendorKey: 'codex' as const, providerId: 'openai', sessionId: 'f13-codex' };
+    const view = render(<TodaySpendChip {...props} />);
+    fireEvent.mouseEnter(screen.getByRole('button', { name: '用量明细' }));
+    act(() => vi.advanceTimersByTime(300));
+    const card = screen.getByTestId('quota-hover-card');
+    expect(within(card).getByRole('status').textContent).toContain('quotaCard.codexRefreshFailed');
+    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('75');
+    mocks.refreshCodexRateLimits.mockClear();
+    const retryButton = within(card).getByRole('button', { name: 'quotaCard.retryQuota' });
+    fireEvent.focus(retryButton);
+    expect(mocks.refreshCodexRateLimits).not.toHaveBeenCalled();
+    fireEvent.click(retryButton);
+    expect(mocks.refreshCodexRateLimits).toHaveBeenCalledTimes(1);
+    mocks.codexQuotaReadFailed = false;
+    view.rerender(<TodaySpendChip {...props} />);
+    expect(within(card).queryByRole('status')).toBeNull();
+  });
+
   it.each(['accountId', 'source', 'limitId'] as const)(
     'does not celebrate a Codex %s switch as a reset',
     (field) => {
@@ -250,7 +529,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
         primary: { usedPercent: 2, windowMinutes: 300, resetsAt: Date.now() / 1000 + 18_000 },
       };
       view.rerender(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="codex" />);
-      expect(screen.getByRole('button', { name: '打开 Codex 用量页面' }).textContent).toContain(
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
         '98%',
       );
       expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
@@ -258,7 +537,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
   );
 
   it.each([false, true])(
-    'only celebrates a Claude reset for the same account (changed: %s)',
+    'does not throw confetti for a partial Claude recovery (account changed: %s)',
     (changed) => {
       mocks.claudeSnapshot = {
         accountFingerprint: 'account-a',
@@ -279,14 +558,78 @@ describe('TodaySpendChip Claude subscription popover', () => {
           sessionId="session-1"
         />,
       );
-      expect(screen.queryByTestId('quota-reset-confetti') !== null).toBe(!changed);
+      expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
       if (changed) {
-        expect(screen.getByRole('button', { name: '打开 Claude 用量页面' }).textContent).toContain(
+        expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
           '98%',
         );
       }
     },
   );
+
+  it('celebrates first 100% once across task switches and remounts', () => {
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 0 } };
+    const view = renderClaudeSubscriptionChip();
+    expect(screen.queryByTestId('quota-reset-confetti')).not.toBeNull();
+    view.unmount();
+    const next = render(
+      <TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-2" />,
+    );
+    expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 30 } };
+    next.rerender(<TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-2" />);
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 0 } };
+    next.rerender(<TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-2" />);
+    expect(screen.queryByTestId('quota-reset-confetti')).not.toBeNull();
+  });
+
+  it('celebrates an official extra reset without changing the deadline and ignores old task snapshots', () => {
+    const resetsAt = Date.now() / 1000 + 18_000;
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      updatedAt: 1000,
+      fiveHour: { utilization: 0, resetsAt },
+    };
+    const first = renderClaudeSubscriptionChip();
+    expect(screen.queryByTestId('quota-reset-confetti')).not.toBeNull();
+    first.unmount();
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      updatedAt: 2000,
+      fiveHour: { utilization: 40, resetsAt },
+    };
+    const next = renderClaudeSubscriptionChip();
+    expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      updatedAt: 3000,
+      fiveHour: { utilization: 0, resetsAt },
+    };
+    next.rerender(<TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-2" />);
+    expect(screen.queryByTestId('quota-reset-confetti')).not.toBeNull();
+    next.unmount();
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      updatedAt: 2000,
+      fiveHour: { utilization: 40, resetsAt },
+    };
+    const stale = renderClaudeSubscriptionChip();
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      updatedAt: 3000,
+      fiveHour: { utilization: 0, resetsAt },
+    };
+    stale.rerender(<TodaySpendChip vendorKey="cc" providerId="anthropic" sessionId="session-2" />);
+    expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
+  });
+
+  it('skips full-quota confetti under reduced motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 0 } };
+    renderClaudeSubscriptionChip();
+    expect(screen.queryByTestId('quota-reset-confetti')).toBeNull();
+    vi.unstubAllGlobals();
+  });
 
   it('完整渲染 Claude 的 5h 与当前模型周窗口', () => {
     mocks.claudeSnapshot = {
@@ -298,9 +641,226 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     renderClaudeSubscriptionChip();
 
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
     expect(trigger.textContent).toContain('5h 剩余 88%');
     expect(trigger.textContent).toContain('Opus 周限 剩余 66%');
+  });
+
+  it('只给达到条件的窗口的剩余百分比上色（剩 ≤30% 黄、≤10% 红），其余段与任务价值保持常色', () => {
+    const estimatedValueMoney = usdMoney(7.82, 'value-estimate');
+    mocks.sessionUsage = {
+      actualMoney: null,
+      estimatedValueMoney,
+      totalMoney: estimatedValueMoney,
+    };
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      fiveHour: { utilization: 88, severity: 'warning' },
+      sevenDay: { utilization: 20 },
+    };
+
+    renderClaudeSubscriptionChip();
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.className).not.toContain('error-fg');
+    const yellow = Array.from(trigger.querySelectorAll('[class*="quota-bar-warn"]'));
+    expect(yellow.map((el) => el.textContent)).toEqual(['12%']);
+    expect(trigger.querySelector('[class*="quota-bar-crit"]')).toBeNull();
+    expect(trigger.textContent).toContain('5h 剩余 12%');
+    expect(trigger.textContent).toContain('周限 剩余 80%');
+    expect(trigger.textContent).toContain('本任务价值 $7.82');
+  });
+
+  it('服务端拒绝单独标红，额度按自身水位上色且任务价值保持常色', () => {
+    mocks.claudeSnapshot = {
+      source: 'unified-headers',
+      rateLimitStatus: 'rejected',
+      fiveHour: { utilization: 75 },
+      sevenDay: { utilization: 20 },
+    };
+
+    renderClaudeSubscriptionChip();
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.className).not.toContain('error-fg');
+    expect(trigger.querySelector('[class*="error-fg"]')?.textContent).toBe('暂时受限');
+    expect(trigger.querySelector('[class*="quota-bar-warn"]')?.textContent).toBe('25%');
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('已触发套餐限额')).toBeTruthy();
+  });
+
+  // Regression: an account-wide rejection caused by Fable must not label an Opus task limited.
+  // Existing coverage only exercised allowed_warning; this uses the real chip (unit/jsdom).
+  it.each(['five_hour', 'seven_day'])('旧 %s 事件后分模型拒绝仍跟随当前模型', (oldClaim) => {
+    const now = Date.now();
+    const endpoint: ClaudeSubscriptionUsageSnapshot = {
+      source: 'oauth-endpoint', updatedAt: now,
+      fiveHour: { utilization: 52 }, sevenDay: { utilization: 61 },
+      scoped: [{ modelDisplayName: 'Fable', utilization: 100 }],
+    };
+    const previous = mergeClaudeSubscriptionUsageSnapshot(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: oldClaim, utilization: oldClaim === 'five_hour' ? 0.52 : 0.61,
+    }, now + 1)!);
+    mocks.claudeSnapshot = mergeClaudeSubscriptionUsageSnapshot(previous, parseClaudeSdkRateLimitInfo({
+      status: 'rejected', rateLimitType: 'seven_day_overage_included',
+    }, now + 2)!);
+    const props = { vendorKey: 'cc' as const, providerId: 'anthropic', sessionId: 'session-1' };
+    const { rerender } = render(<TodaySpendChip {...props} modelId="claude-opus-5-5" />);
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).not.toContain('暂时受限');
+    expect(trigger.textContent).toContain('5h 剩余 48%');
+    expect(trigger.textContent).toContain('周限 剩余 39%');
+    rerender(<TodaySpendChip {...props} modelId="claude-fable-5[1m]" />);
+    expect(trigger.textContent).toContain('暂时受限');
+    rerender(<TodaySpendChip {...props} modelId="claude-opus-5-5" />);
+    expect(trigger.textContent).not.toContain('暂时受限');
+  });
+
+  it.each([
+    { fiveHour: { utilization: 100 } },
+    { sevenDay: { utilization: 100 } },
+    { representativeClaim: 'five_hour' },
+    { representativeClaim: 'seven_day' },
+  ])('其它模型用满时仍显示公共窗口的拒绝：%j', (sharedLimit) => {
+    mocks.claudeSnapshot = {
+      source: 'unified-headers', rateLimitStatus: 'rejected',
+      fiveHour: { utilization: 52 }, sevenDay: { utilization: 61 },
+      scoped: [{ modelDisplayName: 'Fable', utilization: 100 }],
+      ...sharedLimit,
+    };
+    renderClaudeSubscriptionChip();
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('暂时受限');
+  });
+
+  it('显示吃紧的总周额度，恢复后收起，分模型额度和价值不继承颜色', () => {
+    const money = usdMoney(8.15, 'value-estimate');
+    mocks.sessionUsage = { actualMoney: null, estimatedValueMoney: money, totalMoney: money };
+    mocks.claudeSnapshot = {
+      source: 'oauth-endpoint',
+      fiveHour: { utilization: 25 },
+      sevenDay: { utilization: 76, severity: 'warning' },
+      scoped: [{ modelDisplayName: 'Fable', utilization: 10, severity: 'normal' }],
+    };
+    const props = { vendorKey: 'cc' as const, providerId: 'anthropic', modelId: 'claude-fable-5-2', sessionId: 'session-1' };
+    const { rerender } = render(<TodaySpendChip {...props} />);
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('Fable 周限 剩余 90%');
+    expect(trigger.textContent).toContain('总周 剩余 24%');
+    expect(trigger.textContent).toContain('本任务价值 $8.15');
+    expect(trigger.className).not.toContain('error-fg');
+    expect(Array.from(trigger.querySelectorAll('[class*="quota-bar-warn"]')).map(el => el.textContent)).toEqual(['24%']);
+    expect(trigger.querySelector('[class*="error-fg"]')).toBeNull();
+    mocks.claudeSnapshot = { ...mocks.claudeSnapshot, sevenDay: { utilization: 20, severity: 'normal' } };
+    rerender(<TodaySpendChip {...props} />);
+    expect(trigger.textContent).not.toContain('总周');
+    expect(trigger.textContent).toContain('Fable 周限');
+  });
+
+  it('没有分模型窗口时不重复总周额度；其它模型的预警不影响当前任务', () => {
+    mocks.claudeSnapshot = {
+      source: 'unified-headers', rateLimitStatus: 'allowed_warning',
+      fiveHour: { utilization: 25 }, sevenDay: { utilization: 76 },
+      scoped: [{ modelDisplayName: 'Fable', utilization: 100, severity: 'critical' }],
+    };
+    renderClaudeSubscriptionChip(); // Opus
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).not.toContain('总周');
+    expect(trigger.textContent).not.toContain('暂时受限');
+    expect(trigger.className).not.toContain('error-fg');
+    expect(trigger.querySelector('[class*="quota-bar-warn"]')?.textContent).toBe('24%');
+  });
+
+  it.each([true, false])('returns focus after reset confirmation accepted=%s', async accepted => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.codexSnapshot = { primary: { usedPercent: 100, windowMinutes: 300 } };
+    mocks.resetSnapshot = {
+      account: { email: 'te***@example.test', accountId: '…123456', planType: 'plus' },
+      rateLimits: { primary: { usedPercent: 100 } }, rateLimitsByLimitId: null,
+      rateLimitResetCredits: { availableCount: 2, credits: null },
+      resetOffer: { idempotencyKey: '00000000-0000-4000-8000-000000000001', expiresAt: null, validUntil: Date.now() + 60_000 },
+    };
+    mocks.consumeReset.mockResolvedValue({ outcome: 'reset', rateLimits: null });
+    render(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="reset" />);
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.queryByRole('button', { name: 'codexResets.useReset' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'codexResets.title' }));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'codexResets.useReset' }));
+    expect(mocks.consumeReset).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: accepted ? 'codexResets.consumeOnce' : 'commonUi.confirmDialog.cancel' })));
+    act(() => vi.advanceTimersByTime(250));
+    expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    if (accepted) {
+      expect(mocks.consumeReset).toHaveBeenCalledExactlyOnceWith(mocks.resetSnapshot.resetOffer!.idempotencyKey, 'openai');
+      expect(mocks.refreshCodexRateLimits).toHaveBeenCalled();
+    } else {
+      expect(mocks.consumeReset).not.toHaveBeenCalled();
+    }
+  });
+
+  it('closes the reset list with X and restores focus without reopening the quota card', async () => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.codexSnapshot = { primary: { usedPercent: 100, windowMinutes: 300 } };
+    mocks.resetSnapshot = {
+      account: { email: 'te***@example.test', accountId: '…123456', planType: 'plus' },
+      rateLimits: { primary: { usedPercent: 100 } }, rateLimitsByLimitId: null,
+      rateLimitResetCredits: { availableCount: 2, credits: null },
+      resetOffer: { idempotencyKey: '00000000-0000-4000-8000-000000000001', expiresAt: null, validUntil: Date.now() + 60_000 },
+    };
+    mocks.consumeReset.mockResolvedValue({ outcome: 'reset', rateLimits: null });
+    render(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="reset" />);
+    const trigger = screen.getByTestId('task-usage-trigger');
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.queryByRole('button', { name: 'codexResets.useReset' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'codexResets.title' }));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'common.dismiss' }));
+    act(() => vi.advanceTimersByTime(0));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(mocks.consumeReset).not.toHaveBeenCalled();
+  });
+
+  it('uses the clicked reset row and closes the list before confirming', async () => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.codexSnapshot = { primary: { usedPercent: 100, windowMinutes: 300 } };
+    mocks.resetSnapshot = {
+      account: { email: 'te***@example.test', accountId: '…123456', planType: 'plus' },
+      rateLimits: { primary: { usedPercent: 100 } }, rateLimitsByLimitId: null,
+      rateLimitResetCredits: { availableCount: 2, credits: [
+        { status: 'available', resetType: 'codexRateLimits', grantedAt: 1, expiresAt: Date.now() / 1000 + 100_000,
+          title: 'Later', description: null, resetOffer: { idempotencyKey: '00000000-0000-4000-8000-000000000002', expiresAt: null, validUntil: Date.now() + 60_000 } },
+        { status: 'available', resetType: 'codexRateLimits', grantedAt: 1, expiresAt: Date.now() / 1000 + 50_000,
+          title: 'Earlier', description: null, resetOffer: { idempotencyKey: '00000000-0000-4000-8000-000000000001', expiresAt: null, validUntil: Date.now() + 60_000 } },
+      ] },
+      resetOffer: { idempotencyKey: '00000000-0000-4000-8000-000000000001', expiresAt: null, validUntil: Date.now() + 60_000 },
+    };
+    mocks.consumeReset.mockResolvedValue({ outcome: 'reset', rateLimits: null });
+    render(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="reset" />);
+    fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.queryByRole('button', { name: 'codexResets.useReset' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'codexResets.title' }));
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.dismiss' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'codexResets.useReset' })[1]);
+    expect(mocks.consumeReset).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'codexResets.consumeOnce' })));
+    expect(mocks.consumeReset).toHaveBeenCalledExactlyOnceWith(mocks.resetSnapshot.rateLimitResetCredits!.credits![0].resetOffer!.idempotencyKey, 'openai');
+    expect(mocks.refreshCodexRateLimits).toHaveBeenCalled();
   });
 
   it('完整渲染 Codex app-server 的两个权威窗口', () => {
@@ -321,14 +881,31 @@ describe('TodaySpendChip Claude subscription popover', () => {
       />,
     );
 
-    const trigger = screen.getByRole('button', { name: '打开 Codex 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
     expect(trigger.textContent).toContain('5h 剩余 88%');
     expect(trigger.textContent).toContain('7天 剩余 66%');
   });
 
+  // Regression: Codex windows never colored on the chip, however little was left.
+  it('Codex 窗口也按共用规则上色：剩 ≤10% 红、≤30% 黄', () => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.codexSnapshot = {
+      source: 'codex-app-server',
+      limitId: 'codex',
+      primary: { usedPercent: 95, windowMinutes: 300 },
+      secondary: { usedPercent: 75, windowMinutes: 10_080 },
+    };
+
+    render(<TodaySpendChip vendorKey="codex" providerId="openai" modelId="gpt-5.6-sol" sessionId="session-codex" />);
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(Array.from(trigger.querySelectorAll('[class*="quota-bar-crit"]')).map((el) => el.textContent)).toEqual(['5%']);
+    expect(Array.from(trigger.querySelectorAll('[class*="quota-bar-warn"]')).map((el) => el.textContent)).toEqual(['25%']);
+  });
+
   it('悬停约 300ms 后显示额度卡片', () => {
     renderClaudeSubscriptionChip();
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
 
     fireEvent.mouseEnter(trigger);
     act(() => vi.advanceTimersByTime(299));
@@ -396,7 +973,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
   it('键盘聚焦打开时把焦点移入卡片，关闭后归还 trigger', () => {
     renderClaudeSubscriptionChip();
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
     const card = screen.getByTestId('quota-hover-card');
@@ -427,7 +1004,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
   it('卡片内保持键盘焦点时，鼠标移入再移出不会关闭', () => {
     renderClaudeSubscriptionChip();
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
     const card = screen.getByTestId('quota-hover-card');
@@ -444,7 +1021,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
   it('切出 Claude 订阅形态时关闭卡片、清理定时器并归还焦点', () => {
     const { rerender } = renderClaudeSubscriptionChip();
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
     const dashboardButton = within(screen.getByTestId('quota-hover-card')).getByRole('button', {
@@ -492,7 +1069,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
         <button type="button">下一控件</button>
       </>,
     );
-    const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+    const trigger = screen.getByTestId('task-usage-trigger');
 
     act(() => trigger.focus());
     const dashboardButton = within(screen.getByTestId('quota-hover-card')).getByRole('button', {
@@ -542,7 +1119,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     try {
       const { unmount } = renderClaudeSubscriptionChip();
-      const trigger = screen.getByRole('button', { name: '打开 Claude 用量页面' });
+      const trigger = screen.getByTestId('task-usage-trigger');
 
       fireEvent.mouseEnter(trigger);
       unmount();
@@ -555,10 +1132,12 @@ describe('TodaySpendChip Claude subscription popover', () => {
     }
   });
 
-  it('点击 chip 仍只打开一次 Claude 看板', () => {
+  it('点击 chip 固定明细，只有面板内的看板按钮才打开外部页面', () => {
     renderClaudeSubscriptionChip();
 
-    fireEvent.click(screen.getByRole('button', { name: '打开 Claude 用量页面' }));
+    fireEvent.click(screen.getByTestId('task-usage-trigger'));
+    expect(mocks.openExternal).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByTestId('quota-hover-card')).getByRole('button', { name: '打开 Claude 用量页面' }));
     expect(mocks.openExternal).toHaveBeenCalledTimes(1);
     expect(mocks.openExternal).toHaveBeenCalledWith(CLAUDE_USAGE_URL);
   });
@@ -606,6 +1185,24 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.getByText('本轮消耗：$0.46')).toBeTruthy();
   });
 
+  it('异币种费用与订阅估值在状态栏和卡片分别显示，无 token 时也保留金额', () => {
+    mocks.sessionUsage = {
+      actualMoney: { ...usdMoney(1), currency: 'CNY' },
+      estimatedValueMoney: usdMoney(0.5, 'value-estimate'),
+      totalMoney: null,
+    };
+    mocks.sessionTokens = null;
+    renderClaudeSubscriptionChip();
+    const chip = screen.getByTestId('task-usage-trigger');
+    expect(chip.textContent).toContain('本任务已用 ¥1.00');
+    expect(chip.textContent).toContain('本任务价值 $0.50');
+    const { card } = openCardFromHover();
+    const section = within(card).getByTestId('quota-session-usage');
+    expect(within(section).getByText('本任务已用 ¥1.00')).toBeTruthy();
+    expect(within(section).getByText('本任务价值 $0.50')).toBeTruthy();
+    expect(section.textContent).not.toContain('1.50');
+  });
+
   it('第三方参考价的近似实际费用仍标为本任务已用', () => {
     const approximateActualMoney: RegionalMoney = {
       ...usdMoney(0.25),
@@ -635,6 +1232,9 @@ describe('TodaySpendChip Claude subscription popover', () => {
     };
 
     renderClaudeSubscriptionChip();
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+      '本任务价值 $0.50',
+    );
     const { card } = openCardFromHover();
     const sessionSection = within(card).getByTestId('quota-session-usage');
 
@@ -765,12 +1365,12 @@ describe('TodaySpendChip Claude subscription popover', () => {
   });
 
   it.each([
-    ['codex', 'openai', 'gpt-5.6-sol', '打开 Codex 用量页面'],
-    ['cc', 'openai', 'chatgpt/gpt-5.6-sol', '打开 Codex 用量页面'],
-    ['pi', 'xai', 'grok-4.6', '打开 Grok 用量页面'],
-    ['cc', 'xd', 'claude-opus-5', '用量明细'],
-    ['codex', 'custom', 'custom-model', '用量明细'],
-  ] as const)('共用卡片和本轮明细：%s / %s', (vendorKey, providerId, modelId, label) => {
+    ['codex', 'openai', 'gpt-5.6-sol'],
+    ['cc', 'openai', 'chatgpt/gpt-5.6-sol'],
+    ['pi', 'xai', 'grok-4.6'],
+    ['cc', 'xd', 'claude-opus-5'],
+    ['codex', 'custom', 'custom-model'],
+  ] as const)('共用卡片和本轮明细：%s / %s', (vendorKey, providerId, modelId) => {
     mocks.codexAuthInjection = 'oauth-bearer';
     render(
       <TodaySpendChip
@@ -780,7 +1380,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
         sessionId="session-1"
       />,
     );
-    const trigger = screen.getByRole('button', { name: label });
+    const trigger = screen.getByTestId('task-usage-trigger');
     fireEvent.mouseEnter(trigger);
     act(() => vi.advanceTimersByTime(300));
     const card = screen.getByTestId('quota-hover-card');
@@ -792,6 +1392,113 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
   });
 
+  it.each(['env-key', 'provider-oauth', null])(
+    '所选独立账号显示自己的额度，不依赖本机 Codex 路由 %s',
+    (route) => {
+      mocks.codexAuthInjection = route;
+      // 本机 openai 连接已删除；两份独立账号仍能使用自己的订阅。
+      mocks.providers = ['account-a', 'account-b'].map(
+        (id) =>
+          ({
+            id,
+            auth: { method: 'oauth', native: 'codex' },
+            openAiAccount: { source: 'oauth', identity: `${id}@example.com` },
+          }) as ProviderView,
+      );
+      mocks.accountSnapshots = {
+        'account-a': { planType: 'pro', primary: { usedPercent: 16, windowMinutes: 10080 } },
+        'account-b': { planType: 'plus', primary: { usedPercent: 61, windowMinutes: 10080 } },
+      };
+      const view = render(
+        <TodaySpendChip
+          vendorKey="codex"
+          providerId="account-a"
+          modelId="gpt-6-astra"
+          sessionId="session-1"
+        />,
+      );
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+        '84%',
+      );
+      act(() => screen.getByTestId('task-usage-trigger').focus());
+      expect(within(screen.getByTestId('quota-hover-card')).getByText('Pro')).toBeTruthy();
+      expect(screen.getByText('account-a@example.com')).toBeTruthy();
+      expect(screen.queryByText('account-b@example.com')).toBeNull();
+
+      view.rerender(
+        <TodaySpendChip
+          vendorKey="codex"
+          providerId="account-b"
+          modelId="gpt-6-astra"
+          sessionId="session-1"
+        />,
+      );
+      expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+        '39%',
+      );
+      expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+
+      fireEvent.mouseEnter(screen.getByTestId('task-usage-trigger'));
+      act(() => vi.advanceTimersByTime(300));
+      expect(screen.getByText('account-b@example.com')).toBeTruthy();
+      expect(screen.queryByText('account-a@example.com')).toBeNull();
+
+      view.rerender(
+        <TodaySpendChip
+          vendorKey="codex"
+          providerId="custom-api"
+          modelId="gpt-6-astra"
+          sessionId="session-1"
+        />,
+      );
+      expect(screen.queryByRole('button', { name: '打开 Codex 用量页面' })).toBeNull();
+      expect(screen.getByRole('button', { name: '用量明细' }).textContent).not.toContain('%');
+    },
+  );
+
+  it('未指定账号仍按运行路由判断，XD 折扣模型与自定义 API 不展示订阅额度', () => {
+    mocks.codexSnapshot = { primary: { usedPercent: 16, windowMinutes: 10080 } };
+    mocks.codexAuthInjection = 'env-key';
+    const view = render(<TodaySpendChip vendorKey="codex" modelId="gpt-6-astra" />);
+    expect(screen.queryByRole('button', { name: '打开 Codex 用量页面' })).toBeNull();
+    mocks.codexAuthInjection = 'oauth-bearer';
+    view.rerender(<TodaySpendChip vendorKey="codex" modelId="gpt-6-astra" />);
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
+      '84%',
+    );
+    for (const providerId of [undefined, 'xd', 'custom-api']) {
+      view.rerender(
+        <TodaySpendChip vendorKey="codex" providerId={providerId} modelId="codex/gpt-6-astra" />,
+      );
+      expect(screen.queryByRole('button', { name: '打开 Codex 用量页面' })).toBeNull();
+    }
+  });
+
+  it.each([
+    ['codex', 'openai', 'gpt-6-astra', 'openAiAccount'],
+    ['cc', 'anthropic', 'claude-opus-5', 'subscriptionAccount'],
+    ['pi', 'xai', 'xai/grok-4.6', 'subscriptionAccount'],
+  ] as const)('默认 %s 订阅显示对应账号身份', (vendorKey, id, modelId, accountField) => {
+    mocks.codexAuthInjection = 'oauth-bearer';
+    mocks.providers = [
+      {
+        id,
+        name: id,
+        source: 'builtin',
+        connected: true,
+        agents: [],
+        auth: { method: 'oauth' },
+        routing: {},
+        models: {},
+        [accountField]: { source: 'oauth', identity: `${id}@example.com` },
+      },
+    ];
+    render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} />);
+    fireEvent.mouseEnter(screen.getByRole('button'));
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.getByText(`${id}@example.com`)).toBeTruthy();
+  });
+
   it('ChatGPT 动态窗口和套餐渲染为与 Claude 相同的进度条', () => {
     mocks.codexAuthInjection = 'oauth-bearer';
     mocks.codexSnapshot = {
@@ -800,7 +1507,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
       secondary: { usedPercent: 48, windowMinutes: 10080 },
     };
     render(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="session-1" />);
-    act(() => screen.getByRole('button', { name: '打开 Codex 用量页面' }).focus());
+    act(() => screen.getByTestId('task-usage-trigger').focus());
     const card = screen.getByTestId('quota-hover-card');
     expect(within(card).getByText('ChatGPT')).toBeTruthy();
     expect(within(card).getByText('Plus')).toBeTruthy();
@@ -809,11 +1516,11 @@ describe('TodaySpendChip Claude subscription popover', () => {
       within(card)
         .getAllByRole('progressbar')
         .map((bar) => bar.getAttribute('aria-valuenow')),
-    ).toEqual(['22', '52']);
+    ).toEqual(['78', '52']);
     expect(within(card).getByText('剩余 52%')).toBeTruthy();
   });
 
-  it('Grok 产品用量属于周限明细，不重复进度条或重置时间，过期后移除旧百分比', () => {
+  it('Grok 共享池只显示真实剩余周限，不将产品贡献伪装成独立额度，过期后移除旧百分比', () => {
     mocks.xaiSnapshot = {
       planLabel: 'SuperGrok Heavy',
       creditUsagePercent: 8,
@@ -824,11 +1531,9 @@ describe('TodaySpendChip Claude subscription popover', () => {
     const view = render(
       <TodaySpendChip vendorKey="pi" providerId="xai" modelId="grok-4.6" sessionId="session-1" />,
     );
-    act(() => screen.getByRole('button', { name: '打开 Grok 用量页面' }).focus());
+    act(() => screen.getByTestId('task-usage-trigger').focus());
     expect(screen.getAllByRole('progressbar')).toHaveLength(1);
-    const breakdown = screen.getByTestId('quota-window-breakdown');
-    expect(within(breakdown).getByText('其中 Grok Build')).toBeTruthy();
-    expect(within(breakdown).getByText('已用 8%')).toBeTruthy();
+    expect(screen.queryByTestId('quota-window-breakdown')).toBeNull();
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('92');
     expect(screen.getByText('剩余 92%')).toBeTruthy();
     expect(screen.getAllByText(/重置$/)).toHaveLength(1);
@@ -885,6 +1590,71 @@ describe('TodaySpendChip Claude subscription popover', () => {
     act(() => screen.getByRole('button', { name: '用量明细' }).focus());
     expect(
       screen.getAllByRole('progressbar').map((bar) => bar.getAttribute('aria-valuenow')),
-    ).toEqual(['20', '40']);
+    ).toEqual(['80', '60']);
+  });
+});
+
+// 2026-11-30 用户裁决：任务选的是一条路由(或有几个账号的供应商)时，右下角只写这条路由一共「剩余 N%」——不写「平均」、不写
+// 重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、不提醒，只在有额度快过期还没用完时多一个沙漏。
+// 悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额，再是全部来源。
+// 真实入口：TodaySpendChip 的 mixedBalance(余额由任务视图读好交进来，算法另有 routeBalances.test.tsx 约束)。
+// 覆盖缺口：此前指示器只会写单个账号的窗口。最小失败输入：一个 5 小时窗口已用完(被拒)的 Claude 账号 + 一份混合余额；
+// 再换成没给、读不到数的。失效后果：路由还有余量时指示器仍标红「暂时受限」，悬停看不到正在用的是哪个账号，
+// 或没有混合余额可写时把账号自己的窗口也弄丢。Tier: unit。
+describe('TodaySpendChip mixed balance', () => {
+  const exhausted: ClaudeSubscriptionUsageSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 100 },
+    sevenDay: { utilization: 25 },
+    rateLimitStatus: 'rejected',
+    representativeClaim: 'five_hour',
+  };
+  const balance: RouteBalance = {
+    name: 'Anthropic', left: 42,
+    usageCard: { title: 'Anthropic', windows: [
+      { key: 'a', title: 'ada@example.com', showRemaining: true, window: { utilization: 20 } },
+      { key: 'b', title: 'lin@example.com', showRemaining: true, window: { utilization: 96 } },
+    ] },
+    resetSoon: [{ key: 'a', name: 'ada@example.com', level: 'warn', remaining: 80, resetsAt: Math.floor(Date.now() / 1000) + 20 * 3_600 }],
+  };
+  const props = { vendorKey: 'cc' as const, providerId: 'anthropic', modelId: 'claude-opus-5[1m]', sessionId: 'session-1' };
+
+  it('states what the route has left instead of the one account the task is on, and marks only quota about to expire unused', () => {
+    mocks.claudeSnapshot = exhausted;
+    render(<TodaySpendChip {...props} mixedBalance={balance} />);
+
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(within(trigger).getByTestId('task-usage-mixed').getAttribute('data-mixed-remaining')).toBe('42');
+    // 只写「剩余 N%」：不写「平均」，不写重置时间。
+    expect(within(trigger).getByTestId('task-usage-mixed').textContent).toBe('剩余 42%');
+    expect(within(trigger).getByTestId('task-usage-expiring').textContent).toBe('modelGroups.balance.expiringShort');
+    // 这个账号自己的窗口和「暂时受限」都不写在外面：换账号是路由的事。
+    expect(trigger.textContent).not.toContain('5h');
+    expect(trigger.textContent).not.toContain('todaySpend.claude.temporarilyLimited');
+    expect(trigger.querySelector('[class*="error-fg"]')).toBeNull();
+
+    const { card } = openCardFromHover();
+    // 最上面：路由的名字和一共剩多少，紧跟着快过期的那一份。
+    expect(within(card).getByTestId('mixed-balance-header').textContent).toContain('Anthropic');
+    expect(within(card).getByTestId('quota-expiring').textContent).toContain('ada@example.com');
+    // 正在用的这个账号照样写它自己的窗口(悬停要看得到是它用完了)。
+    expect(card.textContent).toContain('modelGroups.balance.current');
+    expect(within(card).getAllByRole('progressbar').length).toBeGreaterThanOrEqual(2);
+    // 全部来源各剩多少。
+    const members = within(card).getByTestId('mixed-balance-members');
+    expect(members.textContent).toContain('ada@example.com');
+    expect(members.textContent).toContain('lin@example.com');
+    expect(members.textContent).toContain('4%');
+  });
+
+  it('keeps the account view when there is no mix to state', () => {
+    mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 12 }, sevenDay: { utilization: 25 } };
+    const view = render(<TodaySpendChip {...props} />);
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
+    // 读不到数的混合余额不算：照旧写这个账号的窗口。
+    view.rerender(<TodaySpendChip {...props} mixedBalance={{ ...balance, left: null }} />);
+    expect(screen.queryByTestId('task-usage-mixed')).toBeNull();
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('5h 剩余 88%');
+    expect(openCardFromHover().card.querySelector('[data-testid="mixed-balance-header"]')).toBeNull();
   });
 });

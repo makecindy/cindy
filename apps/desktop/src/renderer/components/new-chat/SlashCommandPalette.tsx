@@ -15,13 +15,30 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { ArrowUpRight } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { MENU_CURRENT_ROW_ATTR, currentMarkedRow } from '@/components/ui/dropdown-menu-highlight';
+import {
+  COMPOSER_MENU_ROW,
+  MenuHighlightLayer,
+  menuPanelAttrs,
+  menuRowAttrs,
+  useMenuPanel,
+  withMenuLabels,
+} from '@/components/ui/menu-row';
 
 import { cn } from '@/lib/utils';
 import {
+  buddySkillLabel,
   filterSlashCommands,
+  isCindyOfficialSlashCommand,
   isSlashCommandUnavailable,
+  type SlashCommandBuddy,
   type UnifiedCommand,
 } from '@/lib/slashCommands';
+import { builtInSkillDescriptionKey } from '@/features/skillhub/lib/builtInSkillPresentation';
+import { OfficialSkillBadge } from '@/features/skillhub/components/OfficialSkillBadge';
 
 const TOOLTIP_W = 280;
 const TOOLTIP_GAP = 8;
@@ -38,6 +55,9 @@ interface SlashCommandPaletteProps {
   query: string;
   /** Merged list of available commands (desktop + agent-builtin + agent-skill). */
   commands: UnifiedCommand[];
+  additionalCommands?: UnifiedCommand[];
+  showBuddyNewHint?: boolean;
+  buddy?: SlashCommandBuddy;
   /** Currently focused row index within the filtered list. */
   focusedIndex: number;
   onFocusedIndexChange: (i: number) => void;
@@ -45,6 +65,10 @@ interface SlashCommandPaletteProps {
   onSelect: (command: UnifiedCommand) => void;
   /** Called when user presses Esc or clicks outside. ChatInput owns close. */
   onClose: () => void;
+  /** Opens the backing local Skill from the hover information panel. */
+  onOpenSkillDetails?: (command: UnifiedCommand) => void;
+  /** Draft projects are not yet in SkillHub's Main-owned project scan. */
+  allowProjectSkillDetails?: boolean;
   /** Reports hover state for the portaled tooltip so ChatInput's blur guard treats it as part of the palette. */
   onTooltipHoverChange?: (hovered: boolean) => void;
   /** Panel max-height in px. Defaults to 400 (chat view); NewMaker passes a smaller value so the popover doesn't cover the logo. */
@@ -52,27 +76,53 @@ interface SlashCommandPaletteProps {
 }
 
 /** 右侧小标签文案 —— skill 显示 source(user/skill), agent-builtin 显示 'agent-cmd'
- * (避免和"agent 本身"混淆), desktop 不打标签(内置默认)。 */
+ * (避免和"agent 本身"混淆), desktop 保留注册表的 Cindy 或插件自己的来源。 */
 function metaLabel(cmd: UnifiedCommand): string | null {
   if (cmd.kind === 'agent-skill') return cmd.source; // 'user' | 'skill'
   if (cmd.kind === 'agent-builtin') return 'agent-cmd';
-  return null; // 'desktop' 不显示标签 (内置默认)
+  return cmd.meta ?? null; // 'desktop' 默认不显示标签,插件同名时显示来源
+}
+
+function displayName(cmd: UnifiedCommand, buddy?: SlashCommandBuddy): string {
+  return buddySkillLabel(cmd, buddy) ?? (cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name);
+}
+
+/** 同名插件的两行显示名相同,读屏要连同「团队共享」标签一起报出才能区分。 */
+function accessibleName(cmd: UnifiedCommand, label: string): string {
+  return cmd.kind === 'desktop' && cmd.meta ? `${label} ${cmd.meta}` : label;
 }
 
 export function SlashCommandPalette({
   query,
   commands,
+  additionalCommands,
+  showBuddyNewHint,
+  buddy,
   focusedIndex,
   onFocusedIndexChange,
   onSelect,
   onClose,
+  onOpenSkillDetails,
+  allowProjectSkillDetails = true,
   onTooltipHoverChange,
   maxHeight = 400,
 }: SlashCommandPaletteProps) {
   const { t } = useTranslation();
-  const filtered = useMemo(() => filterSlashCommands(commands, query), [commands, query]);
+  const filtered = useMemo(() => {
+    const original = filterSlashCommands(commands, query, undefined, buddy);
+    return additionalCommands?.length ? [...original, ...additionalCommands] : original;
+  }, [commands, query, additionalCommands, buddy]);
   const rootRef = useRef<HTMLDivElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // Glide highlight on the focused index; arrow keys are pressed in the editor.
+  const highlightPanelRef = useMenuPanel(panelRef, {
+    lockWidth: false,
+    options: {
+      current: currentMarkedRow,
+      currentAttributes: [MENU_CURRENT_ROW_ATTR],
+      keyboardSource: document,
+    },
+  });
   const tooltipRef = useRef<HTMLDivElement>(null);
   // Track panel scroll so the tooltip follows the focused row's visual position.
   const [panelScroll, setPanelScroll] = useState(0);
@@ -117,8 +167,14 @@ export function SlashCommandPalette({
   }, [focusedIndex]);
 
   const focusedCmd = filtered[focusedIndex];
+  const focusedDescriptionKey = focusedCmd?.kind === 'agent-skill'
+    ? builtInSkillDescriptionKey(focusedCmd)
+    : undefined;
+  const focusedDescription = focusedDescriptionKey
+    ? t(focusedDescriptionKey)
+    : focusedCmd?.description;
   const tooltipKey = focusedCmd
-    ? `${focusedCmd.kind}:${focusedCmd.name}:${focusedCmd.description ?? ''}`
+    ? `${focusedCmd.kind}:${focusedCmd.name}:${focusedDescription ?? ''}`
     : null;
   const tooltipHeight = tooltipMeasure.key === tooltipKey
     ? tooltipMeasure.height
@@ -199,25 +255,35 @@ export function SlashCommandPalette({
     <div
       ref={rootRef}
       className={cn(
-        'pointer-events-auto absolute left-0 bottom-full mb-2 z-50',
+        'pointer-events-auto absolute left-0 bottom-full mb-2 z-float',
       )}
     >
       {/* Panel */}
       <div
-        ref={panelRef}
+        ref={highlightPanelRef}
         onScroll={(e) => setPanelScroll(e.currentTarget.scrollTop)}
+        {...menuPanelAttrs}
         className={cn(
-          'w-[320px] overflow-y-auto',
-          'rounded-[12px] border p-[6px]',
+          'relative w-[320px] overflow-y-auto',
+          'rounded-xl border p-1.5',
           'bg-[var(--cmd-palette-bg)]',
           'border-[var(--cmd-palette-border)]',
           // mount-only 入场:面板锚在输入框上方,从左下角轻长出(DESIGN.md
           // §14.4 轻浮层原型);输入过滤只重渲不重挂,动画不会重放。
           'origin-bottom-left animate-float-in',
         )}
-        style={{ boxShadow: 'var(--cmd-palette-shadow)', maxHeight }}
+        // Registered floating-layer shadow, as on the shared menus (DESIGN §4 / §6).
+        style={{ boxShadow: 'var(--shadow-menu)', maxHeight }}
       >
-        {filtered.length === 0 ? (
+        <MenuHighlightLayer />
+        {filtered.length === 0 ? showBuddyNewHint ? (
+          <p role="status" className="px-2.5 py-2 text-13 leading-normal text-[var(--cmd-palette-tooltip-body)]">
+            {t('commandPalette.buddyNewHint', {
+              restart: t('bots.lifecycle.restart'),
+              startTopic: t('bots.groupChat.server.startTopic'),
+            })}
+          </p>
+        ) : (
           <div
             className={cn(
               'flex items-center justify-center',
@@ -231,13 +297,16 @@ export function SlashCommandPalette({
           filtered.map((cmd, idx) => {
             const focused = idx === focusedIndex;
             const unavailable = isSlashCommandUnavailable(cmd);
+            const official = isCindyOfficialSlashCommand(cmd);
+            const label = displayName(cmd, buddy);
+            const rowAccessibleName = accessibleName(cmd, label);
             return (
               <button
                 key={cmd.name}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 aria-disabled={unavailable}
-                aria-label={unavailable ? `${cmd.name}: ${t('commandPalette.projectSkillNotLoaded')}` : cmd.name}
+                aria-label={unavailable ? `${rowAccessibleName}: ${t('commandPalette.projectSkillNotLoaded')}` : rowAccessibleName}
                 title={unavailable ? t('commandPalette.projectSkillNotLoaded') : undefined}
                 // `onMouseDown` instead of `onClick` so the textarea
                 // keeps focus — click would fire after blur.
@@ -247,18 +316,20 @@ export function SlashCommandPalette({
                   onSelect(cmd);
                 }}
                 onMouseEnter={() => onFocusedIndexChange(idx)}
+                // Shared menu row: the panel's glide highlight follows the focused index
+                // (focus stays in the editor), no own fill.
+                {...menuRowAttrs({ current: focused, disabled: unavailable })}
                 className={cn(
+                  COMPOSER_MENU_ROW,
                   'flex w-full items-center justify-between',
-                  'h-[36px] px-[10px] rounded-[6px]',
-                  'text-left text-14 font-medium',
-                  'text-[var(--cmd-palette-item-text)]',
-                  'outline-none transition-colors',
-                  focused && 'bg-[var(--cmd-palette-item-hover)]',
+                  'h-[36px] px-2.5 text-left',
                   unavailable && 'cursor-not-allowed opacity-50',
                 )}
               >
-                <span className="truncate">{cmd.name}</span>
-                {metaLabel(cmd) && (
+                {withMenuLabels(<span className="truncate">{label}</span>)}
+                {official ? (
+                  <OfficialSkillBadge />
+                ) : metaLabel(cmd) && (
                   <span className="shrink-0 text-12 font-normal text-[var(--cmd-palette-item-meta)]">
                     {metaLabel(cmd)}
                   </span>
@@ -279,7 +350,7 @@ export function SlashCommandPalette({
           onMouseLeave={() => onTooltipHoverChange?.(false)}
           onMouseDown={() => onTooltipHoverChange?.(true)}
           className={cn(
-            'fixed z-[60] w-[280px] overflow-y-auto rounded-[12px] border p-[14px]',
+            'fixed z-float-top w-[280px] overflow-y-auto rounded-xl border p-3.5',
             'bg-[var(--cmd-palette-bg)]',
             'border-[var(--cmd-palette-border)]',
           )}
@@ -290,13 +361,30 @@ export function SlashCommandPalette({
             maxHeight: tooltipPos.maxHeight,
           }}
         >
-          <div className="text-14 font-medium text-[var(--cmd-palette-item-text)]">
-            {focusedCmd.name}
+          <div className="flex items-center gap-1 text-14 font-medium text-[var(--cmd-palette-item-text)]">
+            <span className="min-w-0 truncate">{displayName(focusedCmd, buddy)}</span>
+            {onOpenSkillDetails && focusedCmd.kind === 'agent-skill'
+              && focusedCmd.source === 'skill' && focusedCmd.path && focusedCmd.origin !== 'package'
+              && (allowProjectSkillDetails || focusedCmd.scope === 'global' || focusedCmd.scope === 'user') && (
+              <Tip text={t('commandPalette.viewSkillDetails')}>
+                <Button variant="secondary" pressFeedback={false}
+                  className="w-8 [--button-face-border:transparent] [--button-face-bg:transparent] p-0 text-[var(--cmd-palette-item-meta)]"
+                  aria-label={t('commandPalette.viewSkillDetails')}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenSkillDetails(focusedCmd);
+                    onClose();
+                  }}>
+                  <ArrowUpRight size={14} aria-hidden />
+                </Button>
+              </Tip>
+            )}
           </div>
-          <div className="mt-[8px] text-13 leading-[1.5] text-[var(--cmd-palette-tooltip-body)]">
+          <div className="mt-2 text-13 leading-[1.5] text-[var(--cmd-palette-tooltip-body)]">
             {isSlashCommandUnavailable(focusedCmd)
               ? t('commandPalette.projectSkillNotLoaded')
-              : focusedCmd.description}
+              : focusedDescription}
           </div>
         </div>,
         document.body,

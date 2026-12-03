@@ -39,6 +39,25 @@ describe('buildSelectableMarkdownHtml 渲染态行定位', () => {
   });
 });
 
+describe('buildSelectableMarkdownHtml 移动阅读视口', () => {
+  const css = () => buildSelectableMarkdownHtml('# 标题');
+
+  it('正文沿用文件预览的左右安全边距且根视口不横向滚动', () => {
+    expect(css()).toMatch(/body \{[^}]*box-sizing:\s*border-box[^}]*padding:\s*0 16px[^}]*overflow-x:\s*hidden[^}]*touch-action:\s*auto/s);
+    expect(buildSelectableMarkdownHtml('# 标题', { horizontalPadding: 12 })).toContain('padding: 0 12px;');
+    expect(css()).toMatch(/html \{[^}]*overflow-x:\s*hidden[^}]*overscroll-behavior-x:\s*none[^}]*touch-action:\s*auto/s);
+    expect(css()).toMatch(/#xdt-content \{[^}]*max-width:\s*100%[^}]*min-width:\s*0[^}]*width:\s*100%/s);
+  });
+
+  it('表格适应视口，宽公式保留独立横向滚动且不撑宽文档', () => {
+    expect(css()).toMatch(/table \{[^}]*table-layout:\s*fixed[^}]*width:\s*100%/s);
+    expect(css()).toMatch(/th, td \{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere[^}]*word-break:\s*break-word/s);
+    expect(css()).toMatch(/\.xdt-math-block \{[^}]*max-width:\s*100%[^}]*min-width:\s*0[^}]*overflow-x:\s*auto/s);
+    expect(css()).toMatch(/\.xdt-math-inline \{[^}]*display:\s*inline-block[^}]*max-width:\s*100%[^}]*overflow-x:\s*auto/s);
+    expect(css()).not.toMatch(/touch-action:\s*pan-x/);
+  });
+});
+
 /**
  * 代码块语法着色的 WebView 输出。
  *
@@ -146,6 +165,15 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
     expect(html).toContain('<a href="https://example.com/a.ts">站点</a>');
   });
 
+  it('加粗 / 删除线里的 http(s) 链接仍是可点 <a>,外层套强调标签', () => {
+    expect(buildSelectableMarkdownHtml('打开 **https://example.com/a** 看')).toContain(
+      '<strong><a href="https://example.com/a">https://example.com/a</a></strong>',
+    );
+    expect(buildSelectableMarkdownHtml('**~~https://example.com/b~~**')).toContain(
+      '<strong><del><a href="https://example.com/b">https://example.com/b</a></del></strong>',
+    );
+  });
+
   it('会话深链渲染成不可点的 chip:保留 chip 观感,但不是 <a>、也不带 href', () => {
     const html = buildSelectableMarkdownHtml('[某会话](cindy://session/abc123)');
     expect(html).toContain('xdt-session-chip');
@@ -154,6 +182,13 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
     // 不该是锚点,更不该把 cindy:// 暴露成 href(PR #1144 review 实捉)。
     expect(html).not.toContain('cindy://session/abc123');
     expect(html).not.toMatch(/<a[^>]*xdt-session-chip/);
+  });
+
+  it('查不到标题的会话深链显示中性文字,不露内部任务 ID', () => {
+    const html = buildSelectableMarkdownHtml('cindy://session/03e0c22d-19db-4ac5-814f-1ea04040b471');
+    expect(html).toContain('xdt-session-chip');
+    expect(html).not.toContain('03e0c22d');
+    expect(html).not.toContain('b471');
   });
 });
 
@@ -203,5 +238,68 @@ describe('阅读器里「有下划线 = 可点」不得出现反例(DESIGN.md §
       .not.toMatch(/<a[^>]*README/);
     expect(buildSelectableMarkdownHtml('[联系](mailto:a@b.com)'))
       .not.toContain('<a href="mailto:');
+  });
+});
+
+describe('buildSelectableMarkdownHtml remote images', () => {
+  it('does not expose remote image URLs when an explicit empty image allowlist is supplied', () => {
+    const html = buildSelectableMarkdownHtml(
+      '![tracking pixel](https://tracker.example.test/pixel.png)',
+      { imageSources: new Map() },
+    );
+    expect(html).not.toContain('https://tracker.example.test/pixel.png');
+    expect(html).toContain('<span class="xdt-image-chip">tracking pixel</span>');
+  });
+});
+
+// #8603 / unit: inspect the actual HTML product consumed by the file reader.
+it('preserves nested list rows and source-line locations in the file reader', () => {
+  const html = buildSelectableMarkdownHtml('- A\n  - B\n    2. C', { targetLine: 3 });
+  expect(html).toContain('<div class="list-row" style="margin-left:1em"><span class="list-marker">◦</span>');
+  expect(html).toContain('<div data-src-line="2"><div class="list-row" style="margin-left:2em">');
+  expect(html).toContain('<span class="list-marker">2.</span>');
+});
+
+describe('buildSelectableMarkdownHtml carousel & interactive images', () => {
+  // Value: Markdown document preview on Mobile renders ````carousel blocks and
+  // progressive image slots with tap-to-open bridge, while preserving strict
+  // imageSources allowlists and default non-interactive HTML contracts.
+  it('renders carousel blocks with slide switcher and interactive image slots when interactiveImages is enabled', () => {
+    const md = [
+      '````carousel',
+      '![Dark](/tmp/01-dark.png)',
+      '<!-- slide -->',
+      '![Light](/tmp/01-light.png)',
+      '````',
+      '',
+      '![Web](https://example.com/pic.png)',
+    ].join('\n');
+
+    const html = buildSelectableMarkdownHtml(md, { interactiveImages: true });
+    expect(html).toContain('data-xdt-carousel="1"');
+    expect(html).toContain('data-xdt-slide="0"');
+    expect(html).toContain('data-xdt-slide="1"');
+    expect(html).toContain('1 / 2');
+    expect(html).toContain('data-xdt-img-index="0"');
+    expect(html).toContain('data-xdt-img-index="1"');
+    expect(html).toContain('data-xdt-img-index="2"');
+    expect(html).toContain('window.__cindyUpdateMarkdownImage');
+    expect(html).toContain("markdown-image:open:");
+    expect(html).toContain("status==='deferred'");
+    expect(html).toContain('xdt-md-img-deferred');
+    // Only truly unresolvable slots (`xdt-md-img-error`) block click-to-open;
+    // deferred slots remain tappable to open full-res ImageLightbox on demand.
+    expect(html).toContain("host.classList.contains('xdt-md-img-error')");
+    expect(html).not.toContain("host.classList.contains('xdt-md-img-deferred')");
+  });
+
+  it('keeps explicit empty imageSources allowlist sealed even if interactiveImages is set', () => {
+    const html = buildSelectableMarkdownHtml('![secret](https://evil.test/x.png)', {
+      imageSources: new Map(),
+      interactiveImages: true,
+    });
+    expect(html).not.toContain('https://evil.test/x.png');
+    expect(html).not.toContain('__cindyUpdateMarkdownImage');
+    expect(html).toContain('<span class="xdt-image-chip">secret</span>');
   });
 });

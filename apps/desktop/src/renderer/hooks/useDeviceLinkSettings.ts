@@ -18,7 +18,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { renameDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
+import { renameDeviceLinkDevice, removeDeviceLinkDevice } from '@/features/device-link/useDeviceLinkDeviceList';
 
 const log = createLogger('useDeviceLinkSettings');
 
@@ -61,15 +61,23 @@ export interface DeviceLinkSettings {
   restore: (deviceId: string) => Promise<void>;
   /** 控制端本地偏好:是否允许本机主动控制某个目标设备。 */
   setDeviceControlEnabled: (deviceId: string, enabled: boolean) => Promise<void>;
+  /** 本机被移除后「重新加入」进行中。 */
+  rejoining: boolean;
+  /** 本机被移除后「重新加入」(官方网络;结果与失败原因已内部 toast)。 */
+  rejoin: () => Promise<void>;
 }
 
 const POLL_INTERVAL_MS = 30_000;
+/** 删除被拒后补拉列表的最长等待:列表请求没有截止时间,不能让删除弹窗一直停在「删除中」。 */
+const REJECTED_DELETE_REFRESH_TIMEOUT_MS = 5_000;
 
 export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const { t } = useTranslation();
   const [enabled, setEnabledState] = useState(false);
   const [linkStatus, setLinkStatus] = useState<DeviceLinkLinkStatus>('stopped');
-  const [connectionIssue, setConnectionIssue] = useState<DeviceLinkConnectionIssuePayload | null>(null);
+  const [connectionIssue, setConnectionIssue] = useState<DeviceLinkConnectionIssuePayload | null>(
+    null,
+  );
   const [standby, setStandby] = useState(false);
   const [devices, setDevices] = useState<DeviceLinkDeviceView[] | null>(null);
   const [controlledBy, setControlledBy] = useState<ActiveController[]>([]);
@@ -77,35 +85,52 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const [disabledControlDeviceIds, setDisabledControlDeviceIds] = useState<string[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [rejoining, setRejoining] = useState(false);
   const mounted = useRef(true);
+  const refreshGeneration = useRef(0);
+  // 最近一次已返回（成功或失败）的刷新代次；与 refreshGeneration 不同说明还有刷新在途。
+  const settledRefreshGeneration = useRef(0);
   const disabledControlDeviceIdsRef = useRef<string[]>([]);
   // getState() 与 ownership push 可能乱序返回;事件版本推进后,旧快照不得覆盖新事实。
   const ownershipEventVersion = useRef(0);
+  const enabledEventVersion = useRef(0);
+  // 界面此刻展示的列表。删除被拒时要按它选提示:异步调用里读闭包的 devices 会拿到发起删除
+  // 那一刻的旧列表;ok 记录最近一次拉取是否成功(失败时界面显示错误块,不再显示设备行)。
+  const latestList = useRef<{ devices: DeviceLinkDeviceView[] | null; ok: boolean }>({
+    devices: null,
+    ok: false,
+  });
 
   const applyDisabledControlDeviceIds = useCallback((ids: string[]) => {
     disabledControlDeviceIdsRef.current = ids;
     setDisabledControlDeviceIds(ids);
     const disabled = new Set(ids);
-    setDevices((current) =>
-      current?.map((device) => ({
-        ...device,
-        controlEnabled: !disabled.has(device.deviceId),
-      })) ?? current,
+    setDevices(
+      (current) =>
+        current?.map((device) => ({
+          ...device,
+          controlEnabled: !disabled.has(device.deviceId),
+        })) ?? current,
     );
   }, []);
 
   const refresh = useCallback(
     async (showSpinner = false) => {
       if (!active) return;
+      const generation = ++refreshGeneration.current;
       if (showSpinner) setRefreshing(true);
       try {
         const { devices: list } = await window.electronAPI.deviceLink.listDevices();
-        if (!mounted.current) return;
+        if (!mounted.current || generation !== refreshGeneration.current) return;
+        settledRefreshGeneration.current = generation;
+        latestList.current = { devices: list, ok: true };
         setDevices(list);
         setListError(null);
       } catch (err) {
         log.warn('listDevices failed', err);
-        if (!mounted.current) return;
+        if (!mounted.current || generation !== refreshGeneration.current) return;
+        settledRefreshGeneration.current = generation;
+        latestList.current = { ...latestList.current, ok: false };
         const ipcErr = extractIpcError(err);
         setListError(
           ipcErr?.code === 'DEVICE_LINK_UNAVAILABLE'
@@ -132,17 +157,28 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       setStandby(p.standby === true);
     });
     const ownershipVersionAtGetState = ownershipEventVersion.current;
+    const enabledVersionAtGetState = enabledEventVersion.current;
+    const offEnabled = window.electronAPI.deviceLink.onControlEnabledChanged?.((p) => {
+      enabledEventVersion.current++;
+      setEnabledState(p.remoteControlEnabled);
+    });
+    let controllerRevision = 0;
+    let disposed = false;
+    const offControlled = window.electronAPI.deviceLink.onControlledState((p) => {
+      controllerRevision++;
+      setControlledBy(p.controllers ?? []);
+    });
     void window.electronAPI.deviceLink
       .getState()
       .then((s) => {
-        if (!mounted.current) return;
-        setEnabledState(s.remoteControlEnabled);
+        if (disposed || !mounted.current) return;
+        if (enabledEventVersion.current === enabledVersionAtGetState) setEnabledState(s.remoteControlEnabled);
         setLinkStatus(s.linkStatus);
         setConnectionIssue(s.connectionIssue ?? null);
         if (ownershipEventVersion.current === ownershipVersionAtGetState) {
           setStandby(s.standby === true);
         }
-        setControlledBy(s.controlledBy ?? []);
+        if (controllerRevision === 0) setControlledBy(s.controlledBy ?? []);
         setRevokedControllers(s.revokedControllers ?? []);
         applyDisabledControlDeviceIds(s.disabledControlDeviceIds ?? []);
       })
@@ -159,19 +195,18 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     const offIssue = window.electronAPI.deviceLink.onConnectionIssue((p) => {
       setConnectionIssue(p.issue);
     });
-    const offControlled = window.electronAPI.deviceLink.onControlledState((p) => {
-      setControlledBy(p.controllers ?? []);
-    });
     const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged((p) => {
       applyDisabledControlDeviceIds(p.disabledControlDeviceIds ?? []);
     });
     const timer = setInterval(() => void refresh(), POLL_INTERVAL_MS);
     return () => {
+      disposed = true;
       mounted.current = false;
       offPresence();
       offStatus();
       offIssue();
       offOwnership();
+      offEnabled?.();
       offControlled();
       offControlTarget();
       clearInterval(timer);
@@ -181,13 +216,16 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const setEnabled = useCallback(
     async (next: boolean) => {
       const prev = enabled;
+      const version = ++enabledEventVersion.current;
       setEnabledState(next);
       try {
         await window.electronAPI.deviceLink.setEnabled(next);
-        toast.success(t(next ? 'settings.devices.toast.enabled' : 'settings.devices.toast.disabled'));
+        toast.success(
+          t(next ? 'settings.devices.toast.enabled' : 'settings.devices.toast.disabled'),
+        );
       } catch (err) {
         log.warn('setEnabled failed', err);
-        setEnabledState(prev);
+        if (version === enabledEventVersion.current) setEnabledState(prev);
         toast.error(t('settings.devices.toast.toggleFailed'));
       }
     },
@@ -210,6 +248,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       } catch (err) {
         log.warn('renameDevice failed', err);
         toast.error(t('settings.devices.toast.renameFailed'));
+        if (mounted.current) void refresh();
       }
     },
     [refresh, t],
@@ -218,17 +257,67 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const remove = useCallback(
     async (deviceId: string): Promise<boolean> => {
       try {
-        await window.electronAPI.deviceLink.deleteDevice(deviceId);
+        const result = await window.electronAPI.deviceLink.deleteDevice(deviceId);
+        if (!result.deleted || result.deviceId !== deviceId) {
+          toast.error(t('settings.devices.toast.deleteFailed'));
+          return false;
+        }
+        refreshGeneration.current += 1;
+        setDevices((current) => current?.filter((device) => device.deviceId !== deviceId) ?? current);
+        remoteProjectsStore.removeDevice(deviceId);
+        removeDeviceLinkDevice(deviceId);
         void refresh();
         toast.success(t('settings.devices.toast.deleted'));
         return true;
       } catch (err) {
         log.warn('deleteDevice failed', err);
         const ipcErr = extractIpcError(err);
+        if (ipcErr?.code !== 'ALREADY_EXISTS') {
+          toast.error(t('settings.devices.toast.deleteFailed'));
+          // Either directory may have committed before the other failed. Keep
+          // the failed result and local sessions, but reconcile the visible list.
+          if (mounted.current) void refresh();
+          return false;
+        }
+        // 服务端以「设备在线」拒绝删除，删除没有发生。先刷新一次列表与服务端对齐(最多等一会儿)，
+        // 再按此刻界面上的列表选提示：仍显示离线(含刷新超时、界面仍是原列表)说明两边的在线判断
+        // 不一致，不能再提示「尚不支持移除在线设备」让用户误以为设备真在线；显示在线或刷新失败
+        // (界面换成错误块、看不到设备行)时沿用原提示；列表里暂时没有这台设备时只报删除失败——
+        // 在线设备可能被单次列表偶发漏掉，没有服务端的删除确认就不能推断已删除。
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        const refreshing = refresh();
+        const rejectedRefreshGeneration = refreshGeneration.current;
+        await Promise.race([
+          refreshing,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, REJECTED_DELETE_REFRESH_TIMEOUT_MS);
+          }),
+        ]);
+        clearTimeout(timer);
+        // 超时后才返回的这次补拉作废：提示与返回值按此刻的列表给出，迟到结果不能再改动设备行，
+        // 否则保持打开的确认框会指向一个已经消失的设备。期间若已有更新的刷新发起，它不受影响；
+        // 它还没返回时列表的在线状态未定，提示不引用在线状态。
+        const newerPending =
+          timedOut &&
+          refreshGeneration.current !== rejectedRefreshGeneration &&
+          refreshGeneration.current !== settledRefreshGeneration.current;
+        if (timedOut && refreshGeneration.current === rejectedRefreshGeneration) {
+          refreshGeneration.current += 1;
+        }
+        const { devices: listed, ok } = latestList.current;
+        const target = ok ? listed?.find((device) => device.deviceId === deviceId) : undefined;
         toast.error(
-          ipcErr?.code === 'ALREADY_EXISTS'
-            ? t('settings.devices.toast.deleteOnline')
-            : t('settings.devices.toast.deleteFailed'),
+          t(
+            newerPending || (ok && listed && !target)
+              ? 'settings.devices.toast.deleteFailed'
+              : target && !target.online
+                ? 'settings.devices.toast.deleteRejectedWhileOffline'
+                : 'settings.devices.toast.deleteOnline',
+          ),
         );
         return false;
       }
@@ -292,7 +381,11 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
         const result = await window.electronAPI.deviceLink.setDeviceControlEnabled(deviceId, next);
         applyDisabledControlDeviceIds(result.disabledControlDeviceIds);
         toast.success(
-          t(next ? 'settings.devices.toast.controlEnabled' : 'settings.devices.toast.controlDisabled'),
+          t(
+            next
+              ? 'settings.devices.toast.controlEnabled'
+              : 'settings.devices.toast.controlDisabled',
+          ),
         );
       } catch (err) {
         log.warn('setDeviceControlEnabled failed', err);
@@ -309,6 +402,35 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     },
     [applyDisabledControlDeviceIds, t],
   );
+
+  const rejoinInFlight = useRef(false);
+  const rejoin = useCallback(async () => {
+    if (rejoinInFlight.current) return;
+    rejoinInFlight.current = true;
+    setRejoining(true);
+    try {
+      const result = await window.electronAPI.deviceLink.rejoin();
+      toast.success(
+        t(result.agentNet === 'failed' ? 'settings.devices.rejoin.doneWithoutAgentNet' : 'settings.devices.rejoin.done'),
+      );
+      if (mounted.current) void refresh();
+    } catch (err) {
+      log.warn('rejoin failed', err);
+      const code = extractIpcError(err)?.code;
+      toast.error(
+        t(
+          code === 'NOT_FOUND'
+            ? 'settings.devices.rejoin.unsupported'
+            : code === 'PRECONDITION_FAILED'
+              ? 'settings.devices.rejoin.agentNetFailed'
+              : 'settings.devices.rejoin.failed',
+        ),
+      );
+    } finally {
+      rejoinInFlight.current = false;
+      if (mounted.current) setRejoining(false);
+    }
+  }, [refresh, t]);
 
   return {
     enabled,
@@ -329,5 +451,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     revoke,
     restore,
     setDeviceControlEnabled,
+    rejoining,
+    rejoin,
   };
 }

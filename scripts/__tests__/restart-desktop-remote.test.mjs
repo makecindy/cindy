@@ -15,26 +15,45 @@ import {
 	defaultIsolatedUserDataDir,
 	desktopDevCacheDirs,
 	devEnvPrefix,
+	darwinStaleDevEnvUnset,
+	hasInteractiveTty,
 	hasIsolationIntent,
+	shouldLaunchInSystemTerminal,
+	stripNonInteractiveAgentEnv,
 	isTrustedIsolatedAuthUserDataDir,
 	ISOLATED_AUTH_LAUNCH_PROOF_FILE,
 	isOfficialProductionUserDataDir,
 	isRepositoryDesktopDevProcess,
 	officialProductionUserDataDirs,
 	resolveRestartTargetUserDataDir,
+	retainHostClientTargetForIsolated,
 	sanitizeIsolationName,
 	canonicalizeUserDataDir,
 	formatDesktopStartupFailure,
 	inspectSharedUserDataRegion,
 	partitionDesktopDevProcesses,
+	assertNoRestartTargets,
+	commandBelongsToCheckout,
+	darwinTerminalLoggedCommand,
+	desktopDevTerminalLogPath,
+	readDesktopDevLogTail,
 	productionUserDataDir,
 	readDesktopStartupStatus,
 	parseWorktreePaths,
+	scanRestartProcessTable,
 	osascriptLaunchDarwinTerminalArgs,
+	writeDarwinTerminalLaunchScript,
+	darwinTerminalSourceCommand,
+	prepareDarwinTerminalLaunch,
+	currentDarwinTerminal,
+	resolveDesktopLaunchPolicy,
 	waitForDesktopStartup,
 	shouldRefuseHostedRestart,
 	commandContainsPath,
 	inheritedUserDataBlocksNamedIsolation,
+	requestWindowsDesktopQuit,
+	stopWindowsDesktopDevProcesses,
+	stopHandoffDesktop,
 } from "../restart-desktop-remote.mjs";
 import {
 	DESKTOP_DEV_VERDICT_PREFIX,
@@ -42,6 +61,7 @@ import {
 	WORKTREE_ISOLATED_ARG,
 	SHARED_USERDATA_ARG,
 	DEFAULT_ISOLATED_ARG,
+	UI_MOCK_ISOLATED_ARG,
 	buildDesktopDevVerdictFromFailure,
 	buildDesktopDevVerdictFromWhoami,
 	desktopRestartArgvConflictMessage,
@@ -55,10 +75,13 @@ import {
 	shouldSuggestIsolatedNext,
 } from "../desktop-dev-verdict.mjs";
 import {
+	applyLinuxRendererEvidence,
 	collectDesktopWhoamiReport,
 	identifyDesktopProcesses,
 	mergeDesktopInstanceRecords,
+	parsePosixProcessTable,
 	parseWorktreeEntries,
+	scanProcessTable,
 } from "../desktop-whoami.mjs";
 import {
 	assertDesktopRestartStepSucceeded,
@@ -66,6 +89,56 @@ import {
 	DesktopRestartStepError,
 	runDesktopRestart,
 } from "../desktop-restart-runner.mjs";
+
+// P2-1: the standard restart tests do not exercise the handoff's pinned
+// --kill-only identity. A replaced PID must receive no signal. Keep this in
+// the unit tier with an in-memory process table, signal recorder and clock.
+// A cold build can outlive a failed readiness verdict without a browser PID;
+// --kill-only must not authorize profile deletion in that state.
+test("handoff final cleanup signals only the pinned browser through TERM and KILL", async (t) => {
+	const checkout = path.resolve("fixture", "checkout");
+	const profile = path.resolve("fixture", "private profile");
+	const launchId = "70645baa-639e-4f79-ae31-54222445c53f";
+	const binary = path.join(checkout, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
+	const command = binary + " --use-mock-keychain --user-data-dir=" + profile + " --host-handoff-instance=" + launchId;
+	const original = { pid: 900001, started: "Thu Dec  3 20:12:01 2026", command };
+	const reused = { ...original, started: "Thu Dec  3 20:13:01 2026" };
+	const successor = { ...reused, pid: 900002 };
+	const runner = { pid: 900003, command: "node " + path.join(checkout, "scripts", "desktop-dev-runner.mjs") };
+	for (const scenario of [
+		{ name: "same PID reused before TERM", first: reused, expected: [], error: /identity changed/ },
+		{ name: "direct stop already refused", first: original, refused: true, expected: [], error: /direct stop/ },
+		{ name: "new PID appears after TERM", first: original, afterTerm: successor, expected: ["SIGTERM"], error: /unconfirmed process/ },
+		{ name: "same PID reused after TERM", first: original, afterTerm: reused, expected: ["SIGTERM"], error: /identity changed/ },
+		{ name: "original exits after TERM", first: original, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "original already exited before final cleanup", first: null, expected: [] },
+		{ name: "original survives TERM", first: original, afterTerm: original, expected: ["SIGTERM", "SIGKILL"] },
+		{ name: "ready before attach without a pinned browser", first: original, unattached: true, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "startup failed with ambiguous ownership", first: original, extra: successor, unattached: true, ready: false, expected: [], error: /multiple matching/ },
+		{ name: "cold build timed out with a live runner and no browser", first: null, extra: runner, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "cold build exit was not confirmed", first: null, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "startup failed with a uniquely owned browser", first: original, unattached: true, ready: false, afterTerm: null, expected: ["SIGTERM"], error: /startup chain.*profile was preserved/ },
+	]) {
+		await t.test(scenario.name, async () => {
+			let live = scenario.first;
+			const signals = [];
+			const outcome = stopHandoffDesktop(checkout, profile, launchId,
+				{ identity: scenario.unattached ? null : original, refused: scenario.refused ?? false, ready: scenario.ready ?? true }, {
+					readProcess: pid => live?.pid === pid ? live : null,
+					scanProcesses: () => [live, scenario.extra].filter(Boolean),
+					sendSignal: (pid, signal) => {
+						assert.equal(pid, original.pid);
+						signals.push(signal);
+						live = signal === "SIGTERM" ? scenario.afterTerm : null;
+					},
+					waitForExit: async (_timeout, isAlive) => !isAlive(),
+				});
+			if (scenario.error) await assert.rejects(outcome, scenario.error);
+			else await outcome;
+			assert.deepEqual(signals, scenario.expected);
+		});
+	}
+});
 
 function appleScriptLines(args) {
 	const lines = [];
@@ -80,6 +153,67 @@ function appleScriptLines(args) {
 // macOS / Windows 上都与生产实际所见一致——硬编码 POSIX 字面量只在 *nix 成立。
 const stepScript = (root, name) => path.join(root, "scripts", name);
 
+// Unit: Windows restart must let Electron persist its clean exit before killing
+// any launcher/renderer. Existing tests only covered process selection, not stop order.
+test("Windows stop waits for main disposal, then kills only surviving original targets", async () => {
+	const root = path.resolve("sandbox-repo");
+	const targets = [
+		{ pid: 10, ppid: 0, command: `node "${stepScript(root, "desktop-dev-runner.mjs")}" remote` },
+		{ pid: 11, ppid: 10, command: `"${path.join(root, "node_modules", "electron", "dist", "electron.exe")}" .` },
+		{ pid: 13, ppid: 11, command: `electron --type=crashpad-handler --user-data-dir=${path.join(root, "profile")} /prefetch:4 --no-rate-limit --monitor-self-annotation=ptype=crashpad-handler` },
+		{ pid: 12, ppid: 11, command: `electron --type=renderer --user-data-dir="${path.join(root, "profile")}"` },
+	];
+	for (const outcome of ["clean", "timeout", "legacy"]) {
+		const calls = [];
+		await stopWindowsDesktopDevProcesses(targets, root, {
+			requestQuit: instance => {
+				assert.equal(instance.pid, 11);
+				assert.equal(instance.userDataDir, path.join(root, "profile"));
+				calls.push("request");
+				return outcome === "legacy" ? null : () => calls.push("cleanup");
+			},
+			waitForExit: async (timeout, filter) => {
+				assert.ok(timeout > 20_000);
+				assert.deepEqual(targets.filter(filter).map(p => p.pid), [11]);
+				assert.deepEqual(calls, ["request"]);
+				calls.push("wait");
+			},
+			listProcesses: () => [
+				...(outcome === "clean" ? [targets[0]] : targets),
+				{ pid: 99, ppid: 0, command: "other checkout" },
+			],
+			forceKill: pid => calls.push(`kill:${pid}`), log: () => {},
+		});
+		assert.deepEqual(calls, outcome === "clean"
+			? ["request", "wait", "kill:10", "cleanup"]
+			: outcome === "timeout" ? ["request", "wait", "kill:10", "kill:11", "kill:13", "kill:12", "cleanup"]
+			: ["request", "kill:10", "kill:11", "kill:13", "kill:12"]);
+	}
+});
+
+test("Windows quit request requires matching supported provenance and uses its generation", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-quit-"));
+	try {
+		const records = path.join(dir, ".dev-instances");
+		fs.mkdirSync(records);
+		const instance = { pid: 123, userDataDir: dir, rootDir: path.join(dir, "repo") };
+		const record = { ...instance, quitRequestProtocol: 1, instanceId: "12345678-1234-1234-1234-123456789abc" };
+		for (const invalid of [{ ...record, quitRequestProtocol: undefined }, { ...record, pid: 456 },
+			{ ...record, rootDir: path.join(dir, "another-repo") }, { ...record, instanceId: "../bad" }]) {
+			fs.writeFileSync(path.join(records, "123.json"), JSON.stringify(invalid));
+			assert.equal(requestWindowsDesktopQuit(instance, 100), null);
+		}
+		fs.writeFileSync(path.join(records, "123.json"), JSON.stringify(record));
+		const cleanup = requestWindowsDesktopQuit(instance, 100);
+		const request = path.join(records, `123-${record.instanceId}.quit`);
+		assert.deepEqual(JSON.parse(fs.readFileSync(request, "utf8")), {
+			action: "quit", pid: 123, instanceId: record.instanceId, expiresAt: 30100,
+		});
+		cleanup();
+		assert.equal(fs.existsSync(request), false);
+	} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("macOS Terminal launch runs command before activating Terminal", () => {
 	const lines = appleScriptLines(osascriptLaunchDarwinTerminalArgs("echo test"));
 	const doScriptIndex = lines.indexOf("set targetTab to do script devCommand");
@@ -91,6 +225,42 @@ test("macOS Terminal launch runs command before activating Terminal", () => {
 		doScriptIndex < activateIndex,
 		"do script must run before activate to avoid Terminal creating an empty default window",
 	);
+});
+
+test("macOS Terminal launch sends a short source command for long dev commands", {
+	skip: process.platform === "win32",
+}, () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-launch-"));
+	const marker = path.join(dir, "ran.txt");
+	// 超过 tty canonical 行上限 1024 字节,模拟长 worktree 路径 + 大量 unset 的真实命令。
+	const command = `PADDING='${"x".repeat(1600)}'; echo "ok $PADDING" > '${marker}'`;
+	const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
+	const sourceCommand = darwinTerminalSourceCommand(scriptPath);
+
+	assert.ok(sourceCommand.length < 1024, "Terminal input must stay under MAX_CANON");
+	assert.equal(fs.statSync(scriptPath).mode & 0o777, 0o600);
+
+	const result = spawnSync("/bin/sh", ["-c", sourceCommand], { encoding: "utf8" });
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(fs.readFileSync(marker, "utf8").trim(), `ok ${"x".repeat(1600)}`);
+	assert.equal(fs.existsSync(scriptPath), false, "launch script removes itself once sourced");
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("macOS Terminal launch passes only the short source command to do script", {
+	skip: process.platform === "win32",
+}, () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-args-"));
+	const command = `echo '${"y".repeat(1600)}'`;
+	const { scriptPath, args } = prepareDarwinTerminalLaunch(command, dir);
+	const devCommand = args.at(-1);
+
+	assert.ok(appleScriptLines(args).includes("set targetTab to do script devCommand"));
+	assert.equal(devCommand, darwinTerminalSourceCommand(scriptPath));
+	assert.ok(devCommand.length < 1024, "Terminal input must stay under MAX_CANON");
+	assert.ok(!args.some((arg) => arg.includes("y".repeat(1600))), "long command must not reach do script");
+	assert.ok(fs.readFileSync(scriptPath, "utf8").includes(command));
+	fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("desktop restart no longer depends on the retired Feishu build app id", () => {
@@ -193,6 +363,101 @@ test("restart kill scope only targets the checkout that runs the script", () => 
 	assert.deepEqual(preserved.map((proc) => proc.pid), [2]);
 });
 
+// 借用的 node / pnpm 必须是真实文件：含空格路径与「长得像启动器的目录名」只能靠文件系统区分。
+function makeLauncherFixture(ownDirName = "cindy-src") {
+	const base = fs.mkdtempSync(path.join(os.tmpdir(), "restart-launcher-"));
+	const ownRoot = path.join(base, ownDirName);
+	const otherRoot = path.join(base, "cindy-personal");
+	const binDir = path.join(ownRoot, ".tooling/node-v22/bin");
+	fs.mkdirSync(binDir, { recursive: true });
+	const borrowedNode = path.join(binDir, "node");
+	const borrowedPnpm = path.join(binDir, "pnpm");
+	fs.writeFileSync(borrowedNode, "");
+	fs.writeFileSync(borrowedPnpm, "");
+	const forge = (root) => path.join(root, "node_modules/@electron-forge/cli/dist/electron-forge-start.js");
+	return { base, ownRoot, otherRoot, borrowedNode, borrowedPnpm, forge, checkoutPaths: [ownRoot, otherRoot] };
+}
+
+test("restart kill scope ignores a node runtime borrowed from this checkout by another checkout", () => {
+	// 2026-11-06：另一份 checkout 用本 checkout 的 node 启动 dev，本 checkout restart 把它整组杀掉。
+	const fx = makeLauncherFixture();
+	try {
+		const processes = [
+			{ pid: 1, command: `${fx.borrowedNode} /home/u/.cache/corepack/pnpm/10/bin/pnpm.cjs dev:desktop:remote` },
+			{ pid: 2, command: `node ${fx.borrowedPnpm} --filter desktop dev:remote` },
+			{ pid: 3, command: `${fx.borrowedNode} ${fx.forge(fx.otherRoot)}` },
+			{ pid: 4, command: `${fx.borrowedNode} ${fx.forge(fx.ownRoot)}` },
+			{ pid: 5, command: `${path.join(fx.ownRoot, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")} .` },
+		];
+		const devProcesses = processes.filter((proc) => isRepositoryDesktopDevProcess(proc, fx.checkoutPaths, 999));
+
+		const { targets } = partitionDesktopDevProcesses(devProcesses, fx.ownRoot, fx.checkoutPaths);
+		assert.deepEqual(targets.map((proc) => proc.pid), [4, 5]);
+		assert.equal(commandBelongsToCheckout(processes[2].command, fx.otherRoot, fx.checkoutPaths), true);
+	} finally {
+		fs.rmSync(fx.base, { recursive: true, force: true });
+	}
+});
+
+for (const ownDirName of ["cindy src", "cindy src - old"]) {
+	test(`restart kill scope strips a borrowed node whose unquoted path contains spaces (${ownDirName})`, () => {
+		// `ps` 不给带空格的参数补引号：借用的 node 路径含空格（含「空格 + 横线」）时仍要整段剥掉。
+		const fx = makeLauncherFixture(ownDirName);
+		try {
+			const processes = [
+				{ pid: 1, command: `${fx.borrowedNode} ${fx.forge(fx.otherRoot)}` },
+				{ pid: 2, command: `${fx.borrowedNode} ${fx.forge(fx.ownRoot)}` },
+				{ pid: 3, command: `"${fx.borrowedNode}" ${fx.forge(fx.otherRoot)}` },
+			];
+			const { targets } = partitionDesktopDevProcesses(processes, fx.ownRoot, fx.checkoutPaths);
+			assert.deepEqual(targets.map((proc) => proc.pid), [2]);
+		} finally {
+			fs.rmSync(fx.base, { recursive: true, force: true });
+		}
+	});
+}
+
+test("restart kill scope keeps a checkout whose directory name looks like a launcher", () => {
+	// /…/node workspace/cindy 里的 `/…/node` 只是目录名前缀，不是启动器。
+	const base = fs.mkdtempSync(path.join(os.tmpdir(), "restart-launcher-"));
+	try {
+		const ownRoot = path.join(base, "node workspace", "cindy");
+		const electron = path.join(ownRoot, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+		fs.mkdirSync(path.dirname(electron), { recursive: true });
+		const command = `${electron} .`;
+
+		assert.equal(commandContainsPath(command, ownRoot), true);
+		assert.equal(isRepositoryDesktopDevProcess({ pid: 1, command }, [ownRoot], 999), true);
+	} finally {
+		fs.rmSync(base, { recursive: true, force: true });
+	}
+});
+
+test("restart from the main checkout keeps dev instances of nested managed worktrees", () => {
+	const mainRoot = path.resolve("/repo/cindy-src");
+	const nestedRoot = path.join(mainRoot, ".cindy-worktrees", "fierce-newton");
+	const checkoutPaths = [mainRoot, nestedRoot];
+	const processes = [
+		{ pid: 1, command: `${path.join(mainRoot, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")} .` },
+		{ pid: 2, command: `${path.join(nestedRoot, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")} .` },
+	];
+
+	const fromMain = partitionDesktopDevProcesses(processes, mainRoot, checkoutPaths);
+	assert.deepEqual(fromMain.targets.map((proc) => proc.pid), [1]);
+	assert.deepEqual(fromMain.preserved.map((proc) => proc.pid), [2]);
+	const fromNested = partitionDesktopDevProcesses(processes, nestedRoot, checkoutPaths);
+	assert.deepEqual(fromNested.targets.map((proc) => proc.pid), [2]);
+	assert.equal(commandBelongsToCheckout(processes[1].command, mainRoot, checkoutPaths), false);
+	assert.equal(
+		shouldRefuseHostedRestart(processes[1], { ownRootDir: mainRoot, isolated: true, checkoutPaths }),
+		false,
+	);
+	assert.equal(
+		shouldRefuseHostedRestart(processes[0], { ownRootDir: mainRoot, isolated: true, checkoutPaths }),
+		true,
+	);
+});
+
 test("userData conflict detection matches exact sandbox dirs only", () => {
 	const helper =
 		"/repo/cindy-pi-sandbox/node_modules/electron/dist/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper (Renderer) " +
@@ -280,6 +545,22 @@ test("--shared conflicts with explicit or ambient isolation", () => {
 		"--shared cannot be combined with --isolated or XDT_ISOLATED=1",
 	);
 	assert.equal(desktopRestartArgvConflictMessage(["--shared"], {}), null);
+});
+
+// --mock writes demo tasks (docs/dev-rules/ui-mock-data.md): it gets its own sandbox
+// by default and must never reach the shared official profile.
+test("--mock defaults to the ui-mock sandbox and refuses shared userData", () => {
+	assert.deepEqual(normalizeDesktopRestartArgv(["--mock"], {}), ["--mock", UI_MOCK_ISOLATED_ARG]);
+	assert.deepEqual(
+		normalizeDesktopRestartArgv(["--mock", "--isolated=review"], {}),
+		["--mock", "--isolated=review"],
+	);
+	for (const shared of [SHARED_USERDATA_ARG, "--preserve-running"]) {
+		assert.match(
+			desktopRestartArgvConflictMessage(normalizeDesktopRestartArgv(["--mock", shared], {}), {}),
+			/--mock .* isolated sandbox/,
+		);
+	}
 });
 
 test("isOfficialProductionUserDataDir matches every official region profile", () => {
@@ -572,19 +853,21 @@ test("preserve-running only shares a target with live records from the same regi
 test("desktop restart runner forwards user args (incl. --isolated) into the kill stage", () => {
 	const root = "/repo/cindy";
 	const steps = buildDesktopRestartSteps(
-		["--region=global", "--isolated=tgbot-review", "--wait-ready"],
+		["--region=global", "--isolated=tgbot-review", "--reuse-terminal", "--wait-ready"],
 		root,
 	);
 	assert.deepEqual(steps[0].args, [
 		stepScript(root, "restart-desktop-remote.mjs"),
 		"--region=global",
 		"--isolated=tgbot-review",
+		"--reuse-terminal",
 		"--kill-only",
 	]);
 	assert.deepEqual(steps[steps.length - 1].args, [
 		stepScript(root, "restart-desktop-remote.mjs"),
 		"--region=global",
 		"--isolated=tgbot-review",
+		"--reuse-terminal",
 		"--wait-ready",
 	]);
 });
@@ -597,6 +880,23 @@ test("desktop restart runner keeps the kill-before-deps order by default", () =>
 		[stepScript(root, "ensure-deps.mjs")],
 		[stepScript(root, "ensure-dev-runtime-assets.mjs")],
 		[stepScript(root, "restart-desktop-remote.mjs"), "--wait-ready"],
+	]);
+});
+
+test("desktop restart reports each real step before running it and stops progress on failure", () => {
+	const events = [];
+	const run = (step) => {
+		events.push('run:' + step.progress);
+		if (step.progress === 'assets') throw new Error('missing runtime');
+	};
+	assert.throws(() => runDesktopRestart(
+		['--isolated=progress-test'], '/repo/cindy', run,
+		(step) => events.push('step:' + step),
+	), /missing runtime/);
+	assert.deepEqual(events, [
+		'step:stopping', 'run:stopping',
+		'step:dependencies', 'run:dependencies',
+		'step:assets', 'run:assets',
 	]);
 });
 
@@ -722,6 +1022,52 @@ test("local restart keeps --local on both process-control stages", () => {
 	]);
 });
 
+// Exercise the flags and redirected output of the supervisor, which differ from an interactive smoke.
+const supervisedEnv = { CINDY_PERSONAL_FIXED_APP: '/fixture/Cindy.app',
+	CINDY_PERSONAL_GENERATION: 'test', CINDY_PERSONAL_MONITOR_DIR: '/fixture/launch' };
+const sharedArgs = ['--shared', '--wait-ready', '--reuse-terminal'];
+const sharedPolicy = resolveDesktopLaunchPolicy(sharedArgs, { env: supervisedEnv, platform: 'darwin', stdoutIsTTY: false });
+
+test('only a supervised fixed app with redirected output gives Forge a separate Terminal', () => {
+	assert.deepEqual(sharedPolicy, { reuseTerminal: false, coldBuildTimeoutMs: 600_000 });
+	const resolve = (args, env, stdoutIsTTY = false) =>
+		resolveDesktopLaunchPolicy(args, { env, platform: 'darwin', stdoutIsTTY });
+	assert.equal(resolve(sharedArgs, supervisedEnv, true).reuseTerminal, true);
+	assert.deepEqual(resolve(sharedArgs, {}), { reuseTerminal: true, coldBuildTimeoutMs: null });
+	assert.deepEqual(resolve(['--isolated=smoke', '--mock', '--reuse-terminal'], supervisedEnv),
+		{ reuseTerminal: true, coldBuildTimeoutMs: 600_000 });
+	assert.deepEqual(resolve(['--shared'], supervisedEnv), { reuseTerminal: false, coldBuildTimeoutMs: null });
+});
+
+test('cold start waits for Forge, then bounds auth/database from the first window', async t => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-cold-start-'));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const file = path.join(dir, 'status.json');
+	// Use real status files with a virtual clock; polling must neither repeat the window
+	// extension nor discard a concrete failure reported during a slow build.
+	async function simulate(events, policy = sharedPolicy) {
+		let time = 0;
+		const write = status => fs.writeFileSync(file, JSON.stringify(status));
+		write({ state: 'pending' });
+		return waitForDesktopStartup(file, 180_000, { ...policy, now: () => time, wait: async () => {
+			const next = events.shift();
+			assert.ok(next, 'waiter outlived its deadline');
+			time = next.at;
+			if (next.state) write(next);
+		} });
+	}
+	const window = { at: 570_000, state: 'window-ready' };
+	const ready = { at: 720_000, state: 'ready', pid: 123 };
+	assert.deepEqual(await simulate([{ at: 200_000 }, window, ready]), ready);
+	await assert.rejects(simulate([window, { at: 700_000 }, { at: 750_000 }]), /after window-ready within 180s/);
+	assert.deepEqual(readDesktopStartupStatus(file), { state: 'abandoned', at: 750_000 });
+	await assert.rejects(simulate([{ at: 600_000 }]), /cold build and first window within 600s/);
+	await assert.rejects(simulate([{ at: 200_000, state: 'failed', code: 'MIGRATE_FAILED', message: 'fixture' }]),
+		error => error.startupStatus?.code === 'MIGRATE_FAILED');
+	assert.equal(fs.existsSync(file), false);
+	await assert.rejects(simulate([{ at: 180_000 }], { coldBuildTimeoutMs: null }), /window\/auth\/database startup within 180s/);
+});
+
 test("desktop readiness status is parsed only after an atomic status file appears", () => {
 	const statusPath = new URL(`./startup-${process.pid}.json`, import.meta.url);
 	try {
@@ -787,6 +1133,26 @@ test("structured startup failures keep their actionable reason", () => {
 		}),
 		"[SINGLE_INSTANCE_OWNED] Another Cindy instance owns the primary slot. (userDataDir=/tmp/Cindy)",
 	);
+});
+
+// Test value: identifyDesktopProcesses must return the actual profile so whoami
+// can load its ready/source record. Windows Crashpad's /prefetch:4 was included
+// in that path, producing WHOAMI_MISMATCH for a running dev instance. Existing
+// fixtures only used --switch boundaries; the minimum missing input is an
+// unquoted profile path followed by /prefetch:4. Unit tier, in-memory process facts.
+test("desktop whoami excludes Windows prefetch from the Crashpad userData path", () => {
+	const sourceRoot = path.join(os.tmpdir(), "whoami-source");
+	const userData = path.join(os.tmpdir(), "Application Support", "CindyGlobal-dev");
+	const electron = path.join(sourceRoot, "node_modules", "electron", "dist", "electron.exe");
+	const appPath = path.join(sourceRoot, "apps", "desktop");
+	const instances = identifyDesktopProcesses([
+		{ pid: 10, ppid: 9, command: `"${electron}" .` },
+		{ pid: 11, ppid: 10, command: `"${electron}" --type=crashpad-handler --user-data-dir=${userData} /prefetch:4 --no-rate-limit --database=unused` },
+		{ pid: 12, ppid: 10, command: `"${electron}" --type=renderer --app-path="${appPath}" --enable-sandbox` },
+	], [{ rootDir: sourceRoot, branch: null }]);
+
+	assert.equal(instances.length, 1);
+	assert.equal(instances[0].userDataDir, userData);
 });
 
 test("desktop whoami identifies multiple passive previews sharing one userData", () => {
@@ -934,8 +1300,55 @@ test("devEnvPrefix passes harness envs through on Windows cmd with quote strippi
 	);
 });
 
+test("CINDY_HOST_API reaches the desktop only for an isolated restart", () => {
+	const target = "http://127.0.0.1:3456";
+	const isolated = { CINDY_HOST_API: target };
+	assert.equal(retainHostClientTargetForIsolated(isolated, true), "kept");
+	assert.ok(devEnvPrefix(isolated, "darwin").includes(`CINDY_HOST_API='${target}'`));
+	assert.ok(devEnvPrefix(isolated, "win32").includes(`set "CINDY_HOST_API=${target}"`));
+
+	// A shared/production restart drops it from every launch path: the spawned
+	// runner inherits process.env, and a reused macOS Terminal gets it unset.
+	const shared = { CINDY_HOST_API: target };
+	assert.equal(retainHostClientTargetForIsolated(shared, false), "dropped");
+	assert.equal(shared.CINDY_HOST_API, undefined);
+	assert.ok(!devEnvPrefix(shared, "darwin").includes("CINDY_HOST_API"));
+	assert.ok(darwinStaleDevEnvUnset(shared).includes("CINDY_HOST_API"));
+	assert.equal(retainHostClientTargetForIsolated({}, false), "absent");
+});
+
+test("devEnvPrefix forwards only the requested local relay override and unsets stale macOS values", () => {
+	const env = { XDT_DEVICE_LINK_LOCAL_URL: "http://127.0.0.1:33355", XDT_DEVICE_LINK_CN_LOCAL_URL: "http://127.0.0.1:33355", XDT_DEVICE_LINK_GLOBAL_LOCAL_URL: "http://127.0.0.1:33356" };
+	assert.ok(devEnvPrefix(env, "darwin").includes("XDT_DEVICE_LINK_LOCAL_URL='http://127.0.0.1:33355'"));
+	assert.ok(devEnvPrefix(env, "win32").includes('set "XDT_DEVICE_LINK_LOCAL_URL=http://127.0.0.1:33355"'));
+	assert.ok(darwinStaleDevEnvUnset({}).includes("XDT_DEVICE_LINK_LOCAL_URL"));
+	assert.ok(devEnvPrefix(env, "darwin").includes("XDT_DEVICE_LINK_GLOBAL_LOCAL_URL='http://127.0.0.1:33356'"));
+	assert.ok(devEnvPrefix(env, "win32").includes('set "XDT_DEVICE_LINK_CN_LOCAL_URL=http://127.0.0.1:33355"'));
+	assert.ok(darwinStaleDevEnvUnset({}).includes("XDT_DEVICE_LINK_GLOBAL_LOCAL_URL"));
+});
+
+test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {
+	assert.equal(
+		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "darwin"),
+		"XDT_CINDY_MAKE_TEST='1' CINDY_CUA_SMOKE='0' ",
+	);
+	assert.equal(
+		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "win32"),
+		'set "XDT_CINDY_MAKE_TEST=1" && set "CINDY_CUA_SMOKE=0" && ',
+	);
+});
+
 test("devEnvPrefix overrides a stale Computer Use smoke flag in the target shell", () => {
-	for (const value of [undefined, "", "0", "1"]) {
+	for (const value of [
+		undefined,
+		"",
+		"0",
+		"1",
+		"cursor-goal",
+		"desktop-pointer",
+		"folder-picker",
+		"invalid",
+	]) {
 		const env = value === undefined ? {} : { CINDY_CUA_SMOKE: value };
 		const node = process.platform === "win32" ? "%CINDY_TEST_NODE%" : "$CINDY_TEST_NODE";
 		const result = spawnSync(
@@ -948,12 +1361,32 @@ test("devEnvPrefix overrides a stale Computer Use smoke flag in the target shell
 			},
 		);
 		assert.equal(result.status, 0, result.stderr);
-		assert.equal(result.stdout.trim(), value === "1" ? "1" : "0", `caller value: ${value}`);
+		assert.equal(result.stdout.trim(), [
+			"1",
+			"cursor-goal",
+			"desktop-pointer",
+			"folder-picker",
+		].includes(value) ? value : "0", `caller value: ${value}`);
 	}
 });
 
 test("devEnvPrefix omits harness envs when unset (whitelist stays opt-in)", () => {
 	assert.equal(devEnvPrefix({}, "darwin"), "CINDY_CUA_SMOKE='0' ");
+});
+
+// Regression: an Agent PTY now opens a fresh Terminal.app, which does not inherit
+// an explicit NODE_OPTIONS override from the invoking shell. The real launcher
+// must pass it to the runner, and clear a stale value when the caller did not set it.
+// Minimal input: NODE_OPTIONS=--max-old-space-size=12288. Tier: unit.
+test("macOS detached dev launch preserves explicit NODE_OPTIONS and clears a stale override", () => {
+	const options = "--max-old-space-size=12288 --trace-warnings";
+	const env = { NODE_OPTIONS: options };
+	assert.ok(devEnvPrefix(env, "darwin").includes(`NODE_OPTIONS='${options}'`));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(env)).includes("NODE_OPTIONS"));
+	assert.ok(unsetKeys(darwinStaleDevEnvUnset({})).includes("NODE_OPTIONS"));
+	// Windows cmd.exe already inherits NODE_OPTIONS through Start-Process. Do not
+	// re-encode it with cmd's quote stripping, which can damage quoted arguments.
+	assert.ok(!devEnvPrefix(env, "win32").includes("NODE_OPTIONS"));
 });
 
 test("devEnvPrefix passes the explicit isolated OAuth write escape hatch", () => {
@@ -984,19 +1417,6 @@ test("devEnvPrefix passes explicit model catalog test controls to Desktop", () =
 		prefix,
 		"CINDY_CUA_SMOKE='0' XDT_MODELS_URL='http://127.0.0.1:43181/api/model-catalog/catalog' " +
 			"XDT_MODELS_PATH='/tmp/model catalog.json' XDT_DISABLE_MODELS_FETCH='1' ",
-	);
-});
-
-test("devEnvPrefix passes native iOS dev switches to Electron", () => {
-	assert.equal(
-		devEnvPrefix(
-			{
-				CINDY_IOS_SIMULATOR_NATIVE_H264: "1",
-				CINDY_IOS_SIMULATOR_NATIVE_HID: "1",
-			},
-			"darwin",
-		),
-		"CINDY_CUA_SMOKE='0' CINDY_IOS_SIMULATOR_NATIVE_H264='1' CINDY_IOS_SIMULATOR_NATIVE_HID='1' ",
 	);
 });
 
@@ -1137,6 +1557,32 @@ test("whoami mismatch on shared start suggests isolated retry", () => {
 	assert.equal(verdict.next, ISOLATED_RESTART_NEXT);
 });
 
+test("an unreadable process table is unavailable, not a mismatch", () => {
+	const root = path.resolve("/repo/cindy-preview");
+	const verdict = buildDesktopDevVerdictFromWhoami({
+		match: false,
+		expected: { rootDir: root, commit: "abc123" },
+		processScan: { ok: false, code: "ENOBUFS", message: "spawnSync ps ENOBUFS" },
+		instances: [],
+	}, { isolated: false });
+	assert.equal(verdict.state, "failed");
+	assert.equal(verdict.code, "WHOAMI_UNAVAILABLE");
+	assert.match(verdict.message, /ENOBUFS/);
+	// 重开沙箱解决不了「读不到进程表」，不要再建议重启。
+	assert.equal(verdict.next, undefined);
+});
+
+test("a readable process table keeps the mismatch verdict", () => {
+	const root = path.resolve("/repo/cindy-preview");
+	const verdict = buildDesktopDevVerdictFromWhoami({
+		match: false,
+		expected: { rootDir: root, commit: "abc123" },
+		processScan: { ok: true },
+		instances: [],
+	}, { isolated: false });
+	assert.equal(verdict.code, "WHOAMI_MISMATCH");
+});
+
 test("shared migration policy failure keeps an isolated next command", () => {
 	const verdict = buildDesktopDevVerdictFromFailure(
 		new Error("Shared Cindy userData cannot run migration artifacts that are not canonical on origin/main."),
@@ -1159,6 +1605,26 @@ test("isolated failures do not suggest another isolated start", () => {
 	assert.equal(verdict.code, "MIGRATE_FAILED");
 	assert.equal(verdict.next, undefined);
 	assert.equal(verdict.mode, "isolated");
+});
+
+test("userData conflicts in the shared dev sandbox suggest a per-worktree sandbox", () => {
+	const verdict = buildDesktopDevVerdictFromFailure(
+		new Error("Target userData is already in use by another checkout's dev instance: /x"),
+		{ isolated: true, sandbox: "dev", code: "USERDATA_IN_USE" },
+	);
+	assert.equal(verdict.code, "USERDATA_IN_USE");
+	assert.equal(verdict.next, ISOLATED_RESTART_NEXT);
+});
+
+test("failure verdict carries the dev terminal log path", () => {
+	const verdict = buildDesktopDevVerdictFromFailure(new Error("boom"), {
+		isolated: true,
+		log: "/repo/cindy-feature/apps/desktop/logs/dev-terminal.log",
+	});
+	assert.match(
+		formatDesktopDevVerdict(verdict),
+		/^log=\/repo\/cindy-feature\/apps\/desktop\/logs\/dev-terminal\.log$/m,
+	);
 });
 
 test("inferDesktopDevFailureCode reads tagged startup failures", () => {
@@ -1206,7 +1672,107 @@ test("collectDesktopWhoamiReport can be built from injected process facts", () =
 		}],
 	});
 	assert.equal(report.match, true);
+	assert.deepEqual(report.processScan, { ok: true });
 	assert.equal(buildDesktopDevVerdictFromWhoami(report).state, "ready");
+});
+
+test("process scans report ENOBUFS instead of an empty process table", () => {
+	// Node spawnSync 默认 maxBuffer 是 1 MiB；大进程表上 ps 会 ENOBUFS，status 为 null，
+	// stdout 只有半截。旧实现 return []，等于告诉调用方「系统里一个进程都没有」。
+	const enobufs = {
+		status: null,
+		error: Object.assign(new Error("spawnSync ps ENOBUFS"), { code: "ENOBUFS" }),
+		stdout: "1 0 s001 /sbin/launchd\n",
+	};
+	const runCommand = () => enobufs;
+
+	const posix = scanProcessTable({ platform: "darwin", runCommand });
+	assert.deepEqual(posix.processes, []);
+	assert.equal(posix.error.code, "ENOBUFS");
+	assert.match(posix.error.message, /ENOBUFS/);
+
+	const win32 = scanProcessTable({ platform: "win32", runCommand });
+	assert.equal(win32.error.code, "ENOBUFS");
+
+	assert.throws(
+		() => scanRestartProcessTable({ platform: "darwin", runCommand }),
+		/\[PROCESS_SCAN_FAILED\].*ENOBUFS/,
+	);
+	assert.throws(
+		() => scanRestartProcessTable({ platform: "win32", runCommand }),
+		/\[PROCESS_SCAN_FAILED\].*ENOBUFS/,
+	);
+});
+
+test("restart scan failure gets its own verdict code", () => {
+	assert.equal(
+		inferDesktopDevFailureCode("[PROCESS_SCAN_FAILED] Could not read the process table (ENOBUFS)"),
+		"PROCESS_SCAN_FAILED",
+	);
+	const verdict = buildDesktopDevVerdictFromFailure(
+		new Error("[PROCESS_SCAN_FAILED] Could not read the process table (ENOBUFS)"),
+		{ isolated: false, rootDir: "/repo/cindy-feature" },
+	);
+	assert.equal(verdict.code, "PROCESS_SCAN_FAILED");
+	assert.equal(verdict.next, undefined);
+});
+
+test("process scans ask ps for more than the 1 MiB spawnSync default", () => {
+	const output = [
+		"  501     1 s001 /sbin/launchd",
+		"  777   501 s002 /repo/cindy/node_modules/electron/Electron.app/Contents/MacOS/Electron .",
+	].join("\n");
+	const calls = [];
+	const runCommand = (command, args, options) => {
+		calls.push({ command, args, options });
+		return { status: 0, stdout: output };
+	};
+
+	const whoamiScan = scanProcessTable({ platform: "darwin", runCommand });
+	assert.equal(whoamiScan.error, null);
+	assert.deepEqual(whoamiScan.processes.map((proc) => proc.pid), [501, 777]);
+
+	const restartScan = scanRestartProcessTable({ platform: "darwin", runCommand });
+	assert.equal(restartScan[1].pid, 777);
+	assert.equal(restartScan[1].ppid, 501);
+	assert.equal(restartScan[1].tty, "s002");
+	assert.match(restartScan[1].command, /node_modules\/electron\//);
+
+	assert.deepEqual(calls.map((call) => call.command), ["ps", "ps"]);
+	for (const call of calls) assert.ok(call.options.maxBuffer >= 4 * 1024 * 1024);
+});
+
+test("Windows scans read process tables larger than the spawnSync default", () => {
+	// #6537 / review P1: the existing buffer regression only covered ps. Exercise
+	// both production scanners with >1 MiB JSON; a fake spawn boundary reproduces
+	// ENOBUFS without a real subprocess in the default runner tier.
+	const commandLine = `node ${"x".repeat(1024 * 1024)}`;
+	const stdout = JSON.stringify({ ProcessId: 777, ParentProcessId: 501, CommandLine: commandLine });
+	const runCommand = (command, _args, options = {}) => {
+		assert.equal(command, "powershell.exe");
+		if (Buffer.byteLength(stdout) > (options.maxBuffer ?? 1024 * 1024)) {
+			return {
+				status: null, stdout: "",
+				error: Object.assign(new Error("spawnSync powershell.exe ENOBUFS"), { code: "ENOBUFS" }),
+			};
+		}
+		return { status: 0, stdout };
+	};
+	const expected = [{ pid: 777, ppid: 501, command: commandLine }];
+	const whoami = scanProcessTable({ platform: "win32", runCommand });
+	assert.equal(whoami.error, null);
+	assert.deepEqual(whoami.processes, expected);
+	assert.deepEqual(scanRestartProcessTable({ platform: "win32", runCommand }), expected);
+});
+
+test("posix process rows parse the pid/ppid/command columns", () => {
+	assert.deepEqual(
+		parsePosixProcessTable("  501     1 /sbin/launchd\n   12 501 node script.mjs\n"),
+		[
+			{ pid: 501, ppid: 1, command: "/sbin/launchd" },
+			{ pid: 12, ppid: 501, command: "node script.mjs" },
+		],
+	);
 });
 
 test("isolatedRestartNextCommand keeps region and local mode", () => {
@@ -1328,4 +1894,325 @@ test("assertDesktopRestartStepSucceeded throws so runner can print a verdict", (
 		),
 		(error) => error instanceof DesktopRestartStepError && error.alreadyHasVerdict === true,
 	);
+});
+
+test('Linux readiness binds the reported renderer to a live descendant in the same checkout', () => {
+  const rootDir = path.resolve('/repo/cindy');
+  const executable = path.join(rootDir, 'node_modules', 'electron', 'dist', 'electron');
+  const scanned = [{ pid: 10, rootDir, ready: false, state: 'starting' }];
+  const records = [{ pid: 10, rootDir, state: 'ready', rendererPid: 12 }];
+  const processes = [
+    { pid: 10, ppid: 1, command: `${executable} .` },
+    { pid: 11, ppid: 10, command: `${executable} --type=zygote` },
+    { pid: 12, ppid: 11, command: `${executable} --type=zygote` },
+  ];
+  assert.equal(applyLinuxRendererEvidence(scanned, records, processes, 'linux')[0].ready, true);
+  for (const recordsVariant of [[], [{ ...records[0], rendererPid: 99 }],
+    [{ ...records[0], rootDir: path.resolve('/other') }], [{ ...records[0], state: 'starting' }]]) {
+    assert.equal(applyLinuxRendererEvidence(scanned, recordsVariant, processes, 'linux')[0].ready, false);
+  }
+  for (const replacement of [
+    { ...processes[2], ppid: 99 },
+    { ...processes[2], command: '/other/electron --type=zygote' },
+    { ...processes[2], command: `${executable} --type=utility` },
+  ]) {
+    assert.equal(applyLinuxRendererEvidence(scanned, records, [...processes.slice(0, 2), replacement], 'linux')[0].ready, false);
+  }
+  assert.equal(applyLinuxRendererEvidence(scanned, records, processes, 'darwin')[0].ready, false);
+  assert.equal(applyLinuxRendererEvidence(scanned, records, processes, 'win32')[0].ready, false);
+});
+
+function unsetKeys(prefix) {
+	const match = /^unset ([^;]+); $/.exec(prefix);
+	return match ? match[1].split(" ") : [];
+}
+
+test("darwinStaleDevEnvUnset clears every forwarded variable this launch did not set", () => {
+	const keys = unsetKeys(darwinStaleDevEnvUnset({}));
+	// 身份与数据目录类:Terminal 残留会让预览落进别的沙箱或认领错误钥匙串身份。
+	for (const key of [
+		"XDT_ISOLATED",
+		"XDT_ISOLATED_NAME",
+		"XDT_USER_DATA_DIR",
+		"XDT_USER_DATA_DIR_EPOCH",
+		"XDT_DEVICE_ID_OVERRIDE",
+		"XDT_SCHEDULER_PASSIVE",
+		"XDT_ISOLATED_AUTH",
+		"XDT_ISOLATED_AUTH_PROOF",
+	]) {
+		assert.ok(keys.includes(key), `${key} should be unset`);
+	}
+	// CINDY_CUA_SMOKE 总由 devEnvPrefix 显式赋值,不需要也不应被清。
+	assert.ok(!keys.includes("CINDY_CUA_SMOKE"));
+});
+
+test("darwinStaleDevEnvUnset keeps variables this launch forwards (isolated without isolated-auth)", () => {
+	const env = {
+		XDT_ISOLATED: "1",
+		XDT_ISOLATED_NAME: "src-feature-1a2b3c",
+		XDT_USER_DATA_DIR: "/tmp/CindyGlobal-dev2-src-feature-1a2b3c",
+	};
+	const keys = unsetKeys(darwinStaleDevEnvUnset(env));
+	for (const key of Object.keys(env)) assert.ok(!keys.includes(key), `${key} must not be unset`);
+	for (const key of ["XDT_USER_DATA_DIR_EPOCH", "XDT_ISOLATED_AUTH", "XDT_ISOLATED_AUTH_PROOF"]) {
+		assert.ok(keys.includes(key), `${key} should be unset`);
+	}
+	// 被转发的值与被清除的键互不重叠:同一次命令里不会先赋值再 unset。
+	const forwarded = devEnvPrefix(env, "darwin");
+	for (const key of keys) assert.ok(!forwarded.includes(`${key}=`), `${key} both forwarded and unset`);
+});
+
+test("darwin dev terminal output is recorded through script(1) under the checkout logs without placing a FIFO in logs", () => {
+	const logPath = desktopDevTerminalLogPath("/repo/cindy feature");
+	assert.equal(logPath, path.join("/repo/cindy feature", "apps", "desktop", "logs", "dev-terminal.log"));
+	const fifoDir = path.join(os.tmpdir(), "cindy-fifo-root");
+	const command = darwinTerminalLoggedCommand("'node' 'runner.mjs' 'remote'", logPath, {
+		envPrefix: "XDT_ISOLATED='1' ",
+		maxBytes: 1024,
+		fifoDir,
+	});
+	assert.match(command, /^\{ /);
+	assert.ok(command.includes(`head -c 1024 > '${logPath}'`), command);
+	// FIFO 必须建在临时目录而不是 apps/desktop/logs/ 下，避免 dev 运行时递归 grep 阻塞在活跃 FIFO 上。
+	assert.ok(command.includes(`mktemp -d '${path.join(fifoDir, "cindy-dev-term.XXXXXX")}'`), command);
+	assert.ok(!command.includes(`${logPath}.fifo`), command);
+	// 环境变量前缀必须紧贴 script，才能传给 dev 进程。
+	assert.match(command, /&& XDT_ISOLATED='1' \/usr\/bin\/script -q -F "\$cindyDevFifo" 'node' 'runner\.mjs' 'remote'; /);
+	assert.match(command, /\(exit \$cindyDevExit\); \}$/);
+});
+
+test("logged terminal command keeps the child exit code, caps the log size, and keeps FIFOs out of the log dir", {
+	skip: process.platform !== "darwin" ? "script(1) flags differ outside macOS" : false,
+}, () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-term-"));
+	const fifoDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-term-fifo-"));
+	try {
+		const logPath = path.join(dir, "dev-terminal.log");
+		const probePath = path.join(dir, "running-entries.txt");
+		const child = `sh -c 'ls -A "${dir}" > "${probePath}"; i=0; while [ $i -lt 2000 ]; do echo line-$i-$CINDY_PROBE; i=$((i+1)); done; exit 4'`;
+		const logged = darwinTerminalLoggedCommand(child, logPath, {
+			envPrefix: "CINDY_PROBE='ok' ",
+			maxBytes: 64,
+			fifoDir,
+		});
+		const result = spawnSync("/bin/sh", ["-c", `cd / && ${logged}; echo exit=$?`], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		assert.match(result.stdout, /exit=4\s*$/);
+		assert.equal(fs.statSync(logPath).size, 64);
+		assert.match(fs.readFileSync(logPath, "utf8"), /line-0-ok/);
+		// 运行期间日志目录下不能出现任何 .fifo，退出后临时目录也被清理。
+		assert.doesNotMatch(fs.readFileSync(probePath, "utf8"), /\.fifo\b/);
+		assert.equal(fs.existsSync(`${logPath}.fifo`), false);
+		assert.deepEqual(fs.readdirSync(fifoDir), []);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+		fs.rmSync(fifoDir, { recursive: true, force: true });
+	}
+});
+
+test("reusing a terminal refuses headless input instead of opening a window", () => {
+	if (process.platform !== "darwin" || !process.stdin.isTTY) {
+		assert.throws(() => currentDarwinTerminal(), /requires a live macOS terminal/);
+	}
+});
+
+test("explicit terminal reuse drains redirected output after ready", {
+	skip: process.platform !== "darwin", timeout: 30_000,
+}, (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-one-terminal-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const module = new URL("../restart-desktop-remote.mjs", import.meta.url).href;
+	const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+	const app = path.join(dir, "app with 'quotes.mjs");
+	fs.writeFileSync(app, `
+import fs from 'node:fs';
+if (!process.stdin.isTTY || !process.stdout.isTTY) process.exit(91);
+console.log('fixture-ready');
+setTimeout(() => {
+  for (let i = 0; i < 144; i++) fs.writeSync(1, 'x'.repeat(65536));
+  console.log('fixture-after-log-cap');
+  process.exit(7);
+}, 150);
+`);
+	const coordinator = path.join(dir, "coordinator.mjs");
+	fs.writeFileSync(coordinator, `
+import fs from 'node:fs';
+import { currentDarwinTerminal, launchDarwinDevInCurrentTerminal } from ${JSON.stringify(module)};
+if (!process.stdin.isTTY || process.stdout.isTTY) process.exit(92);
+const tty = currentDarwinTerminal();
+const child = launchDarwinDevInCurrentTerminal(${JSON.stringify(`${quote(process.execPath)} ${quote(app)}`)}, ${JSON.stringify(path.join(dir, "dev.log"))});
+child.on('error', error => { throw error; });
+child.on('exit', code => { console.log(JSON.stringify({code, tty})); process.exit(code); });
+`);
+	const supervisor = path.join(dir, "supervisor.mjs");
+	fs.writeFileSync(supervisor, `
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const output = fs.openSync(${JSON.stringify(path.join(dir, "coordinator.log"))}, 'w');
+const result = spawnSync(process.execPath, [${JSON.stringify(coordinator)}], {
+  detached: true, stdio: ['inherit', output, output], timeout: 20000,
+});
+fs.closeSync(output);
+process.exit(result.status ?? 93);
+`);
+	const display = fs.openSync(path.join(dir, "terminal.log"), "w");
+	let result;
+	try {
+		// A test PTY stands in for an existing Terminal window. The production
+		// coordinator receives its stdin while its stdout is redirected to a file.
+		result = spawnSync("/usr/bin/script", ["-q", "/dev/null", process.execPath, supervisor], {
+			stdio: ["ignore", display, display], timeout: 25000,
+		});
+	} finally { fs.closeSync(display); }
+	assert.equal(result.error, undefined);
+	assert.equal(result.status, 7, fs.readFileSync(path.join(dir, "coordinator.log"), "utf8"));
+	const receipt = JSON.parse(fs.readFileSync(path.join(dir, "coordinator.log"), "utf8"));
+	assert.match(receipt.tty, /^\/dev\/tty/);
+	assert.equal(receipt.code, 7);
+	assert.equal(fs.statSync(path.join(dir, "dev.log")).size, 8 * 1024 * 1024);
+	assert.match(fs.readFileSync(path.join(dir, "dev.log"), "utf8").slice(0, 100), /fixture-ready/);
+	assert.match(fs.readFileSync(path.join(dir, "terminal.log"), "utf8").slice(-200), /fixture-after-log-cap/);
+	assert.equal(fs.existsSync(path.join(dir, "dev.log.fifo")), false);
+});
+
+test("readDesktopDevLogTail strips terminal control sequences and keeps the last lines", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-log-"));
+	try {
+		const logPath = path.join(dir, "dev-terminal.log");
+		fs.writeFileSync(
+			logPath,
+			"\x04\b\bstart\r\n\x1b[32mvite ready\x1b[0m\r\nprogress 1\rprogress 2\r\n\r\nError: boom\r\n",
+		);
+		assert.deepEqual(readDesktopDevLogTail(logPath), ["start", "vite ready", "progress 2", "Error: boom"]);
+		assert.deepEqual(readDesktopDevLogTail(logPath, 2), ["progress 2", "Error: boom"]);
+		assert.deepEqual(readDesktopDevLogTail(path.join(dir, "missing.log")), []);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// Shared signed runtimes must still identify each release/profile independently;
+// otherwise an upgrade can overlook a running instance or claim another release ready.
+// Minimal input: two releases sharing one binary; only one has a live renderer. Tier: unit + temp receipt.
+// PR #10066 regression: the existing no-argument input missed whitespace after
+// apps/desktop; one trailing --user-data-dir argument made both instances vanish.
+// Production identifyDesktopProcesses must retain checkout ownership/readiness
+// without accepting desktop-other. Unit fixture; full file runs in about 1 second.
+test('whoami attributes a shared personal shell to its business checkout', { skip: process.platform !== 'darwin' && 'macOS-only fixed app runtime' }, () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'shared-shell-whoami-'));
+ try {
+  const roots=['first','second'].map(n=>path.join(dir,n)), runtime=path.join(dir,'runtime');
+  for(const root of roots){const resources=path.join(root,'apps/desktop/resources');fs.mkdirSync(resources,{recursive:true});
+   fs.writeFileSync(path.join(resources,'personal-native.json'),JSON.stringify({runtime:{directory:runtime,key:'runtime-fixture',digest:'fixture-digest'}}));}
+  const fixed=path.join(dir,'Cindy Personal.app');
+  fs.writeFileSync(fixed+'.personal-install.json',JSON.stringify({key:'runtime-fixture',digest:'fixture-digest'}));
+  const binary=path.join(runtime,'Cindy.app/Contents/MacOS/Electron');
+  const processes=[{pid:11,ppid:1,command:`${binary} ${roots[0]}/apps/desktop`},
+   {pid:12,ppid:11,command:`helper --type=renderer --app-path=${roots[0]}/apps/desktop --user-data-dir=${dir}/sandbox`},
+   {pid:21,ppid:1,command:`${fixed}/Contents/MacOS/Electron ${roots[1]}/apps/desktop`}];
+  for (const separator of ['', ' ', '\t']) {
+   const suffix = separator ? `${separator}--user-data-dir=${dir}/sandbox --enable-logging` : '';
+   const candidates = processes.map(proc => ({ ...proc, command: proc.command + suffix }));
+   candidates.push(
+    {pid:31,ppid:1,command:`${binary} ${roots[0]}/apps/desktop-other${suffix}`},
+    {pid:41,ppid:1,command:`${fixed}/Contents/MacOS/Electron ${roots[1]}/apps/desktop-other${suffix}`},
+   );
+   const found=identifyDesktopProcesses(candidates,roots.map(rootDir=>({rootDir,branch:null})));
+   assert.deepEqual(found.map(i=>[i.pid,i.rootDir,i.ready]),[[11,roots[0],true],[21,roots[1],false]],
+    `shared and fixed runtimes with separator ${JSON.stringify(separator)}`);
+  }
+  assert.equal(isRepositoryDesktopDevProcess(processes[0],[roots[0]],999),true);
+  assert.equal(isRepositoryDesktopDevProcess(processes[0],[roots[1]],999),false);
+  assert.equal(isRepositoryDesktopDevProcess(processes[2],[roots[1]],999),true);
+  assert.ok(devEnvPrefix({CINDY_PERSONAL_FIXED_APP:fixed},'darwin').includes(`CINDY_PERSONAL_FIXED_APP='${fixed}'`));
+  assert.ok(darwinStaleDevEnvUnset({}).includes('CINDY_PERSONAL_FIXED_APP'));
+  fs.unlinkSync(fixed+'.personal-install.json');
+  assert.equal(identifyDesktopProcesses(processes,roots.map(rootDir=>({rootDir,branch:null}))).length,1);
+ } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+// Real kill partition: changing userData never makes a shared instance in this checkout safe
+// to restart. This is the missing regression behind personal manual-check's unsafe rehearsal.
+test('isolated preview refuses a shared instance in its checkout before stopping or clearing caches', () => {
+ const root='/tmp/fixture-personal-baseline';
+ const processes=[{pid:42,ppid:1,command:`/Users/fixture/Applications/Cindy Personal.app/Contents/MacOS/Electron ${root}/apps/desktop --user-data-dir=/tmp/shared`}];
+ const dev=processes.filter(p=>isRepositoryDesktopDevProcess(p,[root]));
+ assert.equal(dev.length,1);
+ assert.throws(()=>assertNoRestartTargets(dev,root,[root]),/occupied checkout/);
+ assert.doesNotThrow(()=>assertNoRestartTargets(processes,'/tmp/another-candidate',[root,'/tmp/another-candidate']));
+});
+
+// An ambiguous endpoint source must not stop the currently running dev client.
+test("desktop restart rejects conflicting private endpoint flags before process control", () => {
+  const steps = [];
+  assert.throws(() => runDesktopRestart(
+    ["--region=cn", "--endpoints-file=/private/cloud test/endpoint.json", "--endpoints-cdn"],
+    "/repo/cindy", (step) => steps.push(step), () => {},
+  ), /cannot be combined/);
+  assert.deepEqual(steps, []);
+});
+
+// Regression: Antigravity (`agy`) and PTY-backed agent harnesses allocate a real PTY
+// (stdin.isTTY && stdout.isTTY === true) with TERM=dumb and/or agent env markers.
+// Treating that PTY as an interactive human terminal keeps desktop-dev-runner attached
+// to the agent command forever after DESKTOP_DEV_VERDICT=ready, blocking the ACP turn.
+// Minimal input: PTY flags true + TERM=dumb or agent markers. Tier: unit.
+test("agent PTYs launch desktop dev in an independent system terminal instead of hanging the command", () => {
+  const pty = { stdinIsTTY: true, stdoutIsTTY: true };
+
+  // Human interactive terminals keep inline launch on both macOS and Windows (where TERM is unset).
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "xterm-256color" } }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: {} }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: { ANTIGRAVITY_AGENT: "0", CLAUDECODE: "false" } }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env: { TERM: "xterm-256color" } }), false);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env: {} }), false);
+
+  // Dumb PTYs and agent-hosted PTYs must detach into Terminal.app / cmd.exe.
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "dumb" } }), false);
+  assert.equal(hasInteractiveTty({ ...pty, env: { Term: " DUMB " } }), false);
+  for (const env of [
+    { TERM: "xterm-256color", ANTIGRAVITY_AGENT: "1" },
+    { TERM: "xterm-256color", CLAUDECODE: "1" },
+    { TERM: "xterm-256color", CODEX_CI: "1" },
+    { TERM: "xterm-256color", CODEX_THREAD_ID: "thread-123" },
+    { TERM: "xterm-256color", CINDY_GHOST_ID: "_root__cindy-antigravity-acp" },
+    { antigravity_agent: "1" },
+  ]) {
+    assert.equal(hasInteractiveTty({ ...pty, env }), false, `expected non-interactive for ${JSON.stringify(env)}`);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "linux", env }), false);
+  }
+
+  // Explicit --reuse-terminal still owns the current terminal instead of opening another window.
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      reuseTerminal: true,
+      platform: "darwin",
+      env: { TERM: "dumb", ANTIGRAVITY_AGENT: "1" },
+    }),
+    false,
+  );
+
+  // Detached Windows cmd.exe must not inherit caller agent markers or TERM=dumb.
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      TERM: "dumb",
+      ANTIGRAVITY_AGENT: "1",
+      claudecode: "1",
+      CODEX_CI: "1",
+      CODEX_THREAD_ID: "t-1",
+      CINDY_GHOST_ID: "_root__cindy-antigravity-acp",
+      XDT_ISOLATED: "1",
+    }),
+    { PATH: "/usr/bin", XDT_ISOLATED: "1" },
+  );
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
+    { TERM: "xterm-256color", FOO: "bar" },
+  );
 });

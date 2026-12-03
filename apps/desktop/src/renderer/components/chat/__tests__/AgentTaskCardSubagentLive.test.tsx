@@ -25,6 +25,10 @@ vi.mock('@/lib/makerTransport', () => ({
   getWorkflowProgressFor: vi.fn(async () => null),
   isRemoteSessionSticky: () => false,
 }));
+vi.mock('@/lib/backgroundTaskStop', () => ({
+  canManageBackgroundTasks: () => true,
+  stopBackgroundTask: vi.fn(async () => {}),
+}));
 
 vi.mock('@/features/right-sidebar/lib/openBackgroundTasksTab', () => ({
   openBackgroundTasksTab: vi.fn(),
@@ -39,7 +43,7 @@ vi.mock('@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip', 
 }));
 
 vi.mock('@/features/cc-agent/embeddedSessionNavigation', () => ({
-  useSidebarPanelReachable: () => false,
+  useSidebarPanelReachable: () => true,
 }));
 
 vi.mock('@/components/ui/collapse', () => ({
@@ -96,14 +100,16 @@ describe('AgentTaskCard codex subagent live state', () => {
 
     // 冗余文案:title 与运行状态已经表达了「已启动」,Claude 卡在运行中也没有这行。
     expect(text).not.toContain('chat.agentTask.subagentStarted');
-    // 标题仍是子代理名(agentPath),但不得作为 summary 再出现一次。
-    expect(text.match(/\/root\/scout/g) ?? []).toHaveLength(1);
+    expect(text).not.toContain('/root/');
+    expect(text).toContain('scout');
+    expect(text).toContain('rightSidebar.tabs.kinds.subagents');
   });
 
   it('keeps the localized receipt for history replay (no live update)', () => {
     // 历史回放拿不到 live update(agent_task_update 不落库),回执是唯一可读摘要。
     const { container } = render(<AgentTaskCard toolCall={spawnToolCall()} result="/root/scout" />);
     expect(container.textContent ?? '').toContain('chat.agentTask.subagentStarted');
+    expect(container.textContent ?? '').not.toContain('/root/');
   });
 
   it('renders terminal codex subagent state instead of staying stuck on running', () => {
@@ -117,5 +123,57 @@ describe('AgentTaskCard codex subagent live state', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('chat.agentTask.status.completed');
     expect(text).not.toContain('chat.agentTask.status.running');
+  });
+
+  it('surfaces live tool activity on running codex cards and recent steps inline with a direct link to the selected run', () => {
+    const { container } = render(
+      <AgentTaskCard
+        sessionId="s-1"
+        sessionAgentKind="codex"
+        toolCall={spawnToolCall()}
+        result="/root/scout"
+        update={{
+          ...liveCodexUpdate,
+          lastToolName: 'exec',
+          lastToolSummary: 'pnpm --filter @cindy/maker-core test',
+          recentActivities: [
+            {
+              id: 'a-1',
+              toolName: 'file_change',
+              detail: 'translator.ts',
+              status: 'completed',
+            },
+            {
+              id: 'a-2',
+              toolName: 'mcp:cindy_docs:read_sheet',
+              detail: 'metrics.xlsx',
+              status: 'failed',
+              error: 'Permission denied',
+            },
+            {
+              id: 'a-3',
+              toolName: 'exec',
+              detail: 'pnpm --filter @cindy/maker-core test',
+              status: 'running',
+            },
+          ],
+        }}
+      />,
+    );
+
+    // Live activity line shows the active running command directly on the card.
+    const liveLine = container.querySelector('[data-agent-task-live-activity="true"]');
+    expect(liveLine?.textContent).toContain('pnpm --filter @cindy/maker-core test');
+
+    // Expanded inline area shows recent steps + error summary.
+    const steps = container.querySelector('[data-agent-task-recent-activities="true"]');
+    expect(steps?.textContent).toContain('chat.agentTask.recentActivity');
+    expect(steps?.textContent).toContain('translator.ts');
+    expect(steps?.textContent).toContain('cindy_docs · read sheet');
+    expect(steps?.textContent).toContain('Permission denied');
+    expect(steps?.textContent).toContain('pnpm --filter @cindy/maker-core test');
+
+    // A reachable sidebar opens the Codex run directly from its live card.
+    expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeTruthy();
   });
 });

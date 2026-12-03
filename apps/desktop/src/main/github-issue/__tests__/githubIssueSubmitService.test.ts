@@ -9,6 +9,7 @@ import {
   submitGithubIssueWithConfirm,
   type GithubIssueSubmitServiceDeps,
 } from '../githubIssueSubmitService';
+import { getIssueOsInfo } from '../issueOsInfo';
 import type { IssueConfirmDecision } from '../issueConfirmBridge';
 
 const REQ = {
@@ -47,10 +48,28 @@ function makeDeps(over: Partial<GithubIssueSubmitServiceDeps> = {}) {
     getSubmitterName: () => 'Carol',
     ...over,
   };
-  return { deps, confirm, postIssue };
+  return { deps, confirm: deps.confirm as typeof confirm, postIssue };
 }
 
 describe('submitGithubIssueWithConfirm', () => {
+  it.each([
+    ['darwin', 'arm64', '27.0.0', '27.0.1', 'macOS', '27.0.1 · Darwin 27.0.0'],
+    ['darwin', 'arm64', '27.0.0', '', 'macOS', 'Darwin 27.0.0'],
+    ['win32', 'x64', '10.0.26300', undefined, 'win32', '10.0.26300'],
+  ] as const)(
+    'uses the same %s system version in confirmation and the submitted issue',
+    async (platform, arch, kernel, product, label, version) => {
+      const { deps, confirm, postIssue } = makeDeps({
+        getOsInfo: () => getIssueOsInfo(platform, arch, kernel, product),
+      });
+
+      await expect(submitGithubIssueWithConfirm(deps, REQ)).resolves.toMatchObject({ ok: true });
+
+      expect(confirm.mock.calls[0]?.[2]).toMatchObject({ platform: label, arch, osVersion: version });
+      expect(postIssue.mock.calls[0]?.[1]().description).toContain(`**OS**: ${label} ${arch} (${version})`);
+    },
+  );
+
   it('确认门: cancelled / timeout 时 postIssue 零调用', async () => {
     for (const [reason, errorCode] of [
       ['cancelled', 'USER_CANCELLED'],
@@ -65,6 +84,63 @@ describe('submitGithubIssueWithConfirm', () => {
       expect(res).toMatchObject({ ok: false, errorCode });
       expect(postIssue).not.toHaveBeenCalled();
     }
+  });
+
+  it('用户同意后把安全相关日志作为独立模块放进确认稿和最终正文', async () => {
+    const collectRelatedLogs = vi.fn(async () => ({
+      recordCount: 1,
+      section: '\n---\n## 相关日志\n\n- 2026-09-15T12:00:00+08:00 [main/network] token=<redacted>',
+    }));
+    const { deps, confirm, postIssue } = makeDeps({
+      collectRelatedLogs,
+      confirm: vi.fn(async (_sessionId, draft) => ({
+        confirmed: true as const,
+        ...draft,
+        publicName: 'Carol',
+        uiLanguage: 'zh-CN',
+      })),
+    });
+
+    await expect(
+      submitGithubIssueWithConfirm(deps, { ...REQ, includeRelatedLogs: true }),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(collectRelatedLogs).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]![1].body).toContain('## 相关日志');
+    expect(postIssue.mock.calls[0]![1]().description).toContain('## 相关日志');
+  });
+
+  it('未明确同意时不读取本地相关日志', async () => {
+    const collectRelatedLogs = vi.fn(async () => ({ section: '\n## 相关日志\nsecret', recordCount: 1 }));
+    const { deps } = makeDeps({ collectRelatedLogs });
+
+    await expect(submitGithubIssueWithConfirm(deps, REQ)).resolves.toMatchObject({ ok: true });
+
+    expect(collectRelatedLogs).not.toHaveBeenCalled();
+  });
+
+  it('正文超长时仍保留相关日志模块', async () => {
+    const collectRelatedLogs = vi.fn(async () => ({
+      recordCount: 1,
+      section: '\n---\n## 相关日志\n\n- safe diagnostic record',
+    }));
+    const { deps, postIssue } = makeDeps({
+      collectRelatedLogs,
+      confirm: vi.fn(async (_sessionId, draft) => ({
+        confirmed: true as const,
+        ...draft,
+        publicName: 'Carol',
+        uiLanguage: 'zh-CN',
+      })),
+    });
+
+    await submitGithubIssueWithConfirm(deps, {
+      ...REQ,
+      body: '正文'.repeat(3000),
+      includeRelatedLogs: true,
+    });
+
+    expect(postIssue.mock.calls[0]![1]().description).toContain('## 相关日志');
   });
 
   it('confirm 收到 agent 草稿 + env;confirmed 后 postIssue 收到用户编辑版', async () => {
@@ -133,6 +209,22 @@ describe('submitGithubIssueWithConfirm', () => {
       expect(confirm.mock.calls[0]![2]).toMatchObject({ harness });
       expect(postIssue.mock.calls[0]![1]().description).toContain(`**Harness**: ${harness}`);
     }
+  });
+
+  // #13146, unit: ACP and Pi share the same tool context. Only live metadata for
+  // the requested task distinguishes them in the confirmation and public body.
+  it.each([
+    ['sess-1', 'ACP'],
+    ['another-session', 'Pi'],
+  ])('uses live ACP identity only for the feedback task (%s)', async (acpSessionId, harness) => {
+    const modelId = 'fixture-neon';
+    const isAcpSession = vi.fn((sessionId: string) => sessionId === acpSessionId);
+    const { deps, confirm, postIssue } = makeDeps({ isAcpSession, getTurnModelId: async () => modelId });
+
+    await expect(submitGithubIssueWithConfirm(deps, { ...REQ, agentKind: 'pi' })).resolves.toMatchObject({ ok: true });
+    expect(isAcpSession).toHaveBeenCalledExactlyOnceWith(REQ.sessionId);
+    expect(confirm.mock.calls[0]![2]).toMatchObject({ harness, modelId });
+    expect(postIssue.mock.calls[0]![1]().description).toContain(`**Harness**: ${harness}\n**Model ID**: \` ${modelId} \``);
   });
 
   it('在确认卡出现前锁定本轮模型 ID，之后切换 session 模型不会改写提交值', async () => {

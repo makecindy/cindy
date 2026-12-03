@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useFeishuBot, type FeishuBotStatus } from '../useFeishuBot';
+import { toast } from '@/lib/toast';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -40,6 +42,7 @@ type RegistrationListener = (payload: {
 
 type FeishuState = {
   status: FeishuBotStatus;
+  error?: string;
   appId: string | null;
   appSecret: string | null;
   hasSecret: boolean;
@@ -82,15 +85,90 @@ function installFeishuApi() {
   return { api, statusListeners, registrationListeners };
 }
 
-let useFeishuBot: typeof import('../useFeishuBot').useFeishuBot;
-
 describe('useFeishuBot', () => {
-  beforeEach(async () => {
-    vi.resetModules();
+  beforeEach(() => {
     vi.clearAllMocks();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
-    ({ useFeishuBot } = await import('../useFeishuBot'));
   });
+
+  // Unit: a failed lifecycle write had no visible failure outcome. Drive the
+  // real settings hook using the status already confirmed by Main.
+  it('keeps the Feishu lifecycle setting when a new value is refused', async () => {
+    const { api } = installFeishuApi();
+    const { result } = renderHook(() => useFeishuBot());
+    await waitFor(() => expect(result.current.hasLoadedState).toBe(true));
+    api.setLifecycleAnnouncement.mockRejectedValueOnce(new Error('fixture save failed'));
+    await act(async () => result.current.setLifecycleAnnouncement(false));
+    expect(api.setLifecycleAnnouncement).toHaveBeenCalledExactlyOnceWith(false);
+    expect(result.current.lifecycleAnnouncement).toBe(true);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('ipcError.INTERNAL');
+  });
+
+  // Unit regression: reconnect previously overwrote newer transport status and
+  // only toasted failures. These cases drive the real hook through the IPC API;
+  // existing coverage only checks initial hydration and registration races.
+  it.each(['error', 'connected'] as const)(
+    'uses the latest %s state and reason after a failed reconnect verdict',
+    async (status) => {
+      const { api } = installFeishuApi();
+      const hook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(hook.result.current.hasLoadedState).toBe(true));
+      api.reconnect.mockResolvedValueOnce({ verdict: 'error' });
+      api.getState.mockResolvedValueOnce({
+        status,
+        error: status === 'error' ? 'connect ETIMEDOUT' : undefined,
+        appId: 'cli_test',
+        appSecret: null,
+        hasSecret: true,
+        ownerOpenId: null,
+        lifecycleAnnouncement: true,
+      });
+      await act(async () => {
+        await hook.result.current.reconnect();
+      });
+      expect(hook.result.current.status).toBe(status);
+      expect(hook.result.current.errorMessage).toBe(
+        status === 'error' ? 'connect ETIMEDOUT' : null,
+      );
+      expect(hook.result.current.hasSavedCreds).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    'keeps a rejected reconnect visible (connecting push: %s)',
+    async (pushConnecting) => {
+      const { api, statusListeners } = installFeishuApi();
+      const hook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(hook.result.current.hasLoadedState).toBe(true));
+      api.reconnect.mockImplementationOnce(async () => {
+        if (pushConnecting) {
+          for (const listener of statusListeners)
+            listener({
+              status: 'testing',
+              botAppId: 'cli_test',
+              ownerOpenId: null,
+            });
+        }
+        throw new Error('connection failed');
+      });
+      await act(async () => {
+        await hook.result.current.reconnect();
+      });
+      expect(hook.result.current.status).toBe('error');
+      expect(hook.result.current.errorMessage).toBe('logic.toasts.feishuBotReconnectFailed');
+      expect(hook.result.current.isReconnecting).toBe(false);
+      act(() => {
+        for (const listener of statusListeners)
+          listener({
+            status: 'connected',
+            botAppId: 'cli_test',
+            ownerOpenId: null,
+          });
+      });
+      expect(hook.result.current.status).toBe('connected');
+      expect(hook.result.current.errorMessage).toBeNull();
+    },
+  );
 
   it('updates the live owner and module cache when main claims the first sender', async () => {
     const { api, statusListeners } = installFeishuApi();
@@ -125,7 +203,9 @@ describe('useFeishuBot', () => {
     expect(second.result.current.ownerOpenId).toBe('ou_new_owner');
   });
 
-  it('hydrates and saves the selected Lark service', async () => {
+  // Unit: settings accepted a non-hex App ID that the Lark SDK cannot connect.
+  // Exercise the save hook and verify the existing validation feedback before IPC.
+  it('rejects an invalid App ID before saving the selected Lark service', async () => {
     const { api } = installFeishuApi();
     api.getState.mockResolvedValueOnce({
       status: 'idle',
@@ -140,16 +220,24 @@ describe('useFeishuBot', () => {
     const hook = renderHook(() => useFeishuBot());
 
     await waitFor(() => expect(hook.result.current.service).toBe('lark'));
+    expect(hook.result.current.hasLoadedState).toBe(true);
     act(() => {
-      hook.result.current.setAppId('cli_1234567890');
+      hook.result.current.setAppId('cli_0123456789AbCdEz');
       hook.result.current.setAppSecret('sec_test');
     });
+    await act(async () => {
+      expect(await hook.result.current.save()).toBe(false);
+    });
+    expect(hook.result.current.validationError).toBe('logic.validation.feishuAppIdFormat');
+    expect(api.save).not.toHaveBeenCalled();
+
+    act(() => hook.result.current.setAppId('cli_0123456789AbCdEf'));
     await act(async () => {
       await hook.result.current.save();
     });
 
-    expect(api.save).toHaveBeenCalledWith({
-      appId: 'cli_1234567890',
+    expect(api.save).toHaveBeenCalledExactlyOnceWith({
+      appId: 'cli_0123456789AbCdEf',
       appSecret: 'sec_test',
       service: 'lark',
     });

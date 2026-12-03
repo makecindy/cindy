@@ -2,17 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
-import { Spinner } from '@/components/ui/spinner';
-import type { LocalRuntimeInstallProgress } from '../../../shared/localModelRuntime';
-import { DownloadMeter } from './DownloadMeter';
+import type { DownloadProgress } from '../../../shared/downloadProgress';
+import {
+  installDownloadProgress,
+  type LocalRuntimeInstallProgress,
+} from '../../../shared/localModelRuntime';
+import { LocalRuntimeInstallView } from './LocalModelDownloadUI';
 
-/** Mac / Windows 上，本机还没 Ollama 时默认给出 Cindy 内安装；主进程明确拒绝才藏。 */
-export function offersManagedOllamaInstall(
-  platform: string,
-  canInstallRuntime?: boolean,
-): boolean {
-  if (platform !== 'darwin' && platform !== 'win32') return false;
+/** Mac / Windows / Linux 上，本机还没 Ollama 时默认给出 Cindy 内安装；主进程明确拒绝才藏。 */
+export function offersManagedOllamaInstall(platform: string, canInstallRuntime?: boolean): boolean {
+  if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux') return false;
   return canInstallRuntime !== false;
+}
+
+export function managedOllamaInstallSizeHint(platform: string): string {
+  if (platform === 'win32') return '1.4GB';
+  if (platform === 'linux') return '1.7GB';
+  return '150MB';
 }
 
 const DETECT_INTERVAL_MS = 2_000;
@@ -26,11 +32,13 @@ export function LocalOllamaInstall({
 }) {
   const { t } = useTranslation();
   const [progress, setProgress] = useState<LocalRuntimeInstallProgress | null>(null);
+  // Steps after the archive (starting, result) carry no bytes; keep the last ones shown.
+  const [download, setDownload] = useState<DownloadProgress | null>(null);
   const installing = Boolean(
     progress &&
-      progress.phase !== 'cancelled' &&
-      progress.phase !== 'error' &&
-      (!progress.done || progress.phase === 'success'),
+    progress.phase !== 'cancelled' &&
+    progress.phase !== 'error' &&
+    (!progress.done || progress.phase === 'success'),
   );
   const onReadyRef = useRef(onReady);
   const connectingRef = useRef(false);
@@ -48,7 +56,9 @@ export function LocalOllamaInstall({
 
   useEffect(() => {
     return window.electronAPI.maker.onLocalModelInstallProgress((next) => {
-      setProgress(next as LocalRuntimeInstallProgress);
+      const install = next as LocalRuntimeInstallProgress;
+      setProgress(install);
+      setDownload((last) => installDownloadProgress(install, last));
     });
   }, []);
 
@@ -89,6 +99,7 @@ export function LocalOllamaInstall({
 
   const handleInstall = async () => {
     setProgress({ phase: 'resolving', done: false });
+    setDownload(installDownloadProgress({ phase: 'resolving', done: false }));
     try {
       const result = await window.electronAPI.maker.localModelInstall({ consent: true });
       if (result.stopped === 'cancel') {
@@ -113,56 +124,30 @@ export function LocalOllamaInstall({
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-13 leading-[1.5]" style={{ color: 'var(--text-secondary)' }}>
-        {canInstall
+    <LocalRuntimeInstallView
+      description={
+        canInstall
           ? t('settings.providers.local.installConsent', {
-              size: window.electronAPI.platform === 'win32' ? '1.4GB' : '150MB',
+              size: managedOllamaInstallSizeHint(window.electronAPI.platform),
             })
-          : t('settings.providers.local.onboardingBody')}
-      </p>
-      {progress && (
-        <DownloadMeter
-          progress={{
-            label: t(`settings.providers.local.installPhase.${progress.phase}`),
-            percent: progress.percent,
-            completed: progress.completed,
-            total: progress.total,
-            bytesPerSecond: progress.bytesPerSecond,
-            error: progress.phase === 'error',
-          }}
-        />
-      )}
-      <div className="flex flex-wrap gap-2">
-        {canInstall && (
-          <button
-            type="button"
-            disabled={installing}
-            onClick={() => void handleInstall()}
-            className="flex h-9 items-center justify-center gap-2 rounded-full px-4 text-13 font-medium"
-            style={{
-              backgroundColor: 'var(--accent-cta-bg)',
-              color: 'var(--surface-on-card)',
-            }}
-          >
-            {installing && <Spinner size={13} />}
-            {t('settings.providers.local.installInCindy')}
-          </button>
-        )}
-        {installing && (
-          <button
-            type="button"
-            onClick={() => void window.electronAPI.maker.localModelInstallAbort()}
-            className="flex h-9 items-center justify-center rounded-full border px-4 text-13 font-medium"
-            style={{
-              borderColor: 'var(--settings-btn-secondary-border)',
-              color: 'var(--settings-btn-secondary-text)',
-            }}
-          >
-            {t('settings.providers.local.installCancel')}
-          </button>
-        )}
-      </div>
-    </div>
+          : t('settings.providers.local.onboardingBody')
+      }
+      download={
+        progress
+          ? {
+              label: 'Ollama',
+              progress: installDownloadProgress(progress, download),
+              error:
+                progress.phase === 'error'
+                  ? t('settings.providers.local.installPhase.error')
+                  : null,
+            }
+          : undefined
+      }
+      canInstall={canInstall}
+      installing={installing}
+      onInstall={() => void handleInstall()}
+      onCancel={() => void window.electronAPI.maker.localModelInstallAbort()}
+    />
   );
 }

@@ -7,7 +7,14 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { MAKER_PUSH } from '../../maker-ipc/channels';
+import {
+  RSB_WINDOW_COMMAND_CHANNEL,
+  RSB_WINDOW_CONTEXT_CHANGED_CHANNEL,
+  RSB_WINDOW_STATE_CHANGED_CHANNEL,
+} from '../../../shared/rightSidebarWindow';
 
 const PRELOAD_PATH = path.resolve(
   process.cwd().toLowerCase().endsWith((path.sep + 'apps' + path.sep + 'desktop').toLowerCase())
@@ -15,6 +22,39 @@ const PRELOAD_PATH = path.resolve(
     : path.join(process.cwd(), 'apps', 'desktop'),
   'src/preload/sidebarWindowPreload.ts',
 );
+
+const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: bridge.expose },
+  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
+  webUtils: { getPathForFile: vi.fn() },
+}));
+
+// #11392: the detached window uses its own preload. Exercise its public methods,
+// since checking the main preload alone misses a disabled preview and missing thumbnails.
+it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const filePath = path.resolve('report.pdf');
+  const thumbnail = { dataUrl: null, byteSize: 64 };
+  bridge.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(thumbnail);
+  expect(await api.openSystemPreview(filePath)).toBe(true);
+  expect(await api.getFileThumbnail({ path: filePath, size: 128 })).toBe(thumbnail);
+  expect(bridge.invoke.mock.calls).toEqual([
+    ['file:system-preview', filePath], ['file:thumbnail', { path: filePath, size: 128 }],
+  ]);
+});
+
+// Unit: the actual detached model picker preload admits a catalog retry and still rejects share mutations.
+it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const retry = { action: 'retry-model-catalog', agentDeviceId: 'share:s1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true });
+  await expect(api.providerShare.command(retry)).resolves.toEqual({ ok: true });
+  await expect(api.providerShare.command({ action: 'leave', memberId: 'm1' })).rejects.toThrow('Unsupported model catalog operation');
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('provider-share:command', retry);
+});
 
 let source = '';
 try {
@@ -35,6 +75,22 @@ function exposedNestedKeys(src: string, parent: string): string[] {
   const body = extractBlock(src, parent);
   return body === null ? [] : objectKeys(body);
 }
+
+// Electron 边界 §4/5：同一个 App/Host 组件也挂在分离侧栏，须提供同一组用途受限的桥。
+// 纯跨窗口协议契约（guard）；缺口是无插件时 Host 订阅也会调用缺失方法，具名页面无法打开。
+it('exposes the same bound plugin App operations to the detached renderer', () => {
+  expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
+});
+
+// Guard the real detached preload: this is the same panel that renders CreateWorkerPopover.
+it('derives Worker preference scope through the detached preload', async () => {
+  bridge.sendSync.mockImplementation(channel => channel === 'worker-prefs:owner-scope-key' ? 'a'.repeat(20) : null);
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
+  expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
+  expect(topLevel).toContain('workerPrefsOwnerScopeKey');
+});
 
 function extractBlock(src: string, key: string): string | null {
   const re = new RegExp(`(?:^|\\n)[ \\t]*${key}[ \\t]*:[ \\t]*\\{`, 'm');
@@ -114,7 +170,6 @@ const subagentRunsKeys = exposedNestedKeys(localDbBody, 'subagentRuns');
 const orcaWorkflowKeys = exposedNestedKeys(localDbBody, 'orcaWorkflows');
 const gitReviewKeys = exposedNestedKeys(source, 'gitReview');
 const makerKeys = exposedNestedKeys(source, 'maker');
-const iosSimulatorKeys = exposedNestedKeys(source, 'iosSimulator');
 const fileBrowserKeys = exposedNestedKeys(source, 'fileBrowser');
 const terminalKeys = exposedNestedKeys(source, 'terminal');
 const processMonitorKeys = exposedNestedKeys(source, 'processMonitor');
@@ -188,7 +243,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(fileBrowserKeys).toEqual(expect.arrayContaining([
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
-      'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatStat',
+      'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
+      'chatCancel', 'chatStat',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',
@@ -224,7 +280,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     }
     for (const key of [
       'install', 'uninstall', 'inspect', 'devRuntime', 'devCall',
-      'approve', 'revokeApproval', 'setCindyPref', 'listCardsBySession',
+      'approve', 'revokeApproval', 'setErrandConfig', 'listCardsBySession',
     ]) {
       expect(ghostKeys).not.toEqual(expect.arrayContaining([key]));
     }
@@ -304,20 +360,49 @@ describe('sidebar nested namespace contract', () => {
     expect(orcaWorkflowKeys).toEqual(expect.arrayContaining([
       'getByLeadSession', 'getByWorkerSession', 'listWorkersByLead', 'listWorkersByLeads',
       'createWorker', 'switchFocus', 'idleWorker', 'archiveWorker', 'endTeam',
-      'getCollaborationSettings', 'onOrcaWorkerChanged',
+      'getCollaborationSettings', 'listExecutionDevices', 'onOrcaWorkerChanged',
     ]));
   });
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions',
-      'iosSimulator',
     ]));
-    expect(iosSimulatorKeys).toEqual(expect.arrayContaining([
-      'requestAccess', 'status', 'call', 'setAgentControl', 'setMutationControl',
-      'setViewerVisibility', 'retryNativeRoute', 'latestFrame', 'copyScreenshot',
-      'setStreamProfile', 'liveTouch',
-      'onH264Frame', 'onRouteStatus', 'onFocusRequest',
-    ]));
+    expect(makerKeys).not.toContain('iosSimulator');
+  });
+});
+
+/**
+ * 通道名一致性回归（2026-10-20）：
+ * 子窗口 preload 曾经按不存在的 `maker:push:rsb-window:*` 订阅，而 main 端
+ * MAKER_PUSH.RSB_WINDOW_* 发的是 `maker:rsb-window:*`，导致主窗转发过来的
+ * open-web-browser 命令（链接触发 / 插件预览 / 文件审查）静默丢失，
+ * 分离侧栏表现为“点了没反应、页签不出现”(#3390 / #4403)。这里锁定两侧同源。
+ */
+describe('RSB 子窗口通道名与 main 推送一致', () => {
+  it('preload 的订阅调用使用 main 实际发送的 state/context/command 通道', () => {
+    // 断言的是真实的 onPayload(...) 调用点,而不是"文件里出现过常量名" ——
+    // 后者只靠 import 就能满足,订阅写错(如 maker:rsb-window:commad)时不会失败。
+    const rightSidebarWindowBody = extractBlock(source, 'rightSidebarWindow') ?? '';
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_STATE_CHANGED_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb)');
+    expect(rightSidebarWindowBody).not.toMatch(/onPayload\(\s*['"`]/);
+    expect(MAKER_PUSH.RSB_WINDOW_STATE_CHANGED).toBe(RSB_WINDOW_STATE_CHANGED_CHANNEL);
+    expect(MAKER_PUSH.RSB_WINDOW_CONTEXT_CHANGED).toBe(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
+    expect(MAKER_PUSH.RSB_WINDOW_COMMAND).toBe(RSB_WINDOW_COMMAND_CHANNEL);
+  });
+
+  it('不再出现不存在的 maker:push:* 通道名', () => {
+    expect(source).not.toContain('maker:push:');
+  });
+
+  it('guest 浏览器快捷键命令与 main 端常量一致', () => {
+    expect(source).toContain("onPayload('rsb:browser-command'");
+    const securitySource = readFileSync(
+      path.join(path.dirname(PRELOAD_PATH), '..', 'main', 'webview-security.ts'),
+      'utf-8',
+    );
+    expect(securitySource).toContain("RSB_BROWSER_COMMAND_CHANNEL = 'rsb:browser-command'");
   });
 });

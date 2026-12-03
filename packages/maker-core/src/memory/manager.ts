@@ -27,18 +27,22 @@ import * as fsSync from 'node:fs';
 import type Database from 'better-sqlite3';
 
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
+import { parseBotMemoryScopeKey } from './storage.js';
 import {
   MemoryError,
   type MemoryConfig,
   type WriteOptions,
 } from './types.js';
-import type { BaseAgent } from '../agents/base-agent.js';
+import type { BaseAgent, OneShotOptions } from '../agents/base-agent.js';
 import { NotSupportedError } from '../types/capabilities.js';
 import type { AgentKind } from '../types/common.js';
 import type { Logger } from '../interfaces/logger.js';
 
 /** 工厂函数: 给一个绝对文件路径, 返回 better-sqlite3 Database 实例。host 注入。 */
 export type SqliteFactory = (filePath: string) => Database.Database;
+
+/** review 一次性调用预算: 一段 ≤200 词的建议, 给足 60s(LLM 冷启 + 长 dump)。 */
+const REVIEW_ONE_SHOT_OPTS = { maxTokens: 800, timeoutMs: 60_000 } as const;
 
 export interface MakerMemoryManagerDeps {
   /** Maker memory 文件根目录, host 注入 (e.g. <electron userData>/maker-memory) */
@@ -93,6 +97,21 @@ export interface MakerMemoryManagerDeps {
    * 缺席 = 不裁决(未接入停用设置的宿主)。
    */
   isOneShotRouteDisabled?: (agent: AgentKind) => Promise<boolean>;
+  /**
+   * memory_review 的一次性文本调用(host 注入)。返回 null / 空串 = 链上没产出,
+   * manager 不再回退 reviewAgent 的默认 oneShot 路由(那是本账号无权模型的死路),
+   * 直接以可读原因 fail-closed。
+   *
+   * desktop 注入的实现走共享辅助模型链: review agent 的默认模型(claude-haiku-4-5)
+   * 在部分供应商网关上不在账号可用清单内(403 user_model_access_denied), 硬编码
+   * 默认路由会让 memory_review 对这些账号 100% 失败(2026-10-14 实测)。
+   */
+  reviewOneShot?: (
+    prompt: string,
+    opts: { maxTokens: number; timeoutMs: number },
+  ) => Promise<string | null>;
+  /** Meter the legacy agent route without changing auxiliary-chain fallback semantics. */
+  reviewAgentOneShot?: (agent: AgentKind, prompt: string, opts: OneShotOptions) => Promise<string>;
   logger: Logger;
   /** 配置覆盖 */
   config?: Partial<MemoryConfig>;
@@ -126,7 +145,32 @@ interface PooledEntry {
 
 const MEMORY_SUBDIR = 'maker-memory';
 const FTS_DB_FILENAME = 'fts.db';
-const STORAGE_MIGRATION_RECEIPT = '.cindy-memory-migration-v1.json';
+/**
+ * Written in a host-resolved store once the shards of its historical `<owner>/maker-memory/<scope>`
+ * folder were copied in; a host that moves them itself writes it too, so they are copied once.
+ */
+export const MEMORY_STORAGE_MIGRATION_RECEIPT = '.cindy-memory-migration-v1.json';
+const STORAGE_MIGRATION_RECEIPT = MEMORY_STORAGE_MIGRATION_RECEIPT;
+// This shape is only a candidate: sanitized project paths can match it too.
+const LEGACY_BOT_MEMORY_DIR = /^bot-.{0,24}-[a-f0-9]{16}$/;
+
+async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
+  const name = path.basename(dir);
+  if (!LEGACY_BOT_MEMORY_DIR.test(name)) return false;
+  try {
+    const meta: unknown = JSON.parse(await fsSync.promises.readFile(path.join(dir, 'meta.json'), 'utf8'));
+    const scope = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
+    // Validate both identity and its mapping to this directory. A matching
+    // project scope must be cleared even if its directory looks like a Bot's.
+    if (typeof scope === 'string' && scope && memoryScopeDirName(scope) === name) {
+      return parseBotMemoryScopeKey(scope) !== null;
+    }
+  } catch {
+    // Missing/damaged metadata cannot prove either ownership. Preserve the
+    // ambiguous data, but never report a successful global clear.
+  }
+  throw new MemoryError('not-ready', `cannot determine memory scope for ${name}; reset incomplete, data preserved`);
+}
 
 function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void {
   fsSync.mkdirSync(targetDir, { recursive: true });
@@ -138,11 +182,36 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
     const source = path.join(sourceDir, entry.name);
     if (fsSync.lstatSync(source).isSymbolicLink()) continue;
     const target = path.join(targetDir, entry.name);
-    if (!fsSync.existsSync(target)) fsSync.copyFileSync(source, target);
+    // Exclusive: an existing file (or a link planted there) is never written through.
+    try {
+      fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+}
+
+/** fts.db and its journals are derived: a link in their place is removed, never opened through. */
+function removeLinkedDatabaseFilesSync(dbPath: string): void {
+  for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
+    try {
+      if (fsSync.lstatSync(file).isSymbolicLink()) fsSync.unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 }
 
 export class MakerMemoryManager {
+  /** Discover a project-local store without opening SQLite or creating any files. */
+  getProjectMemoryDirectory(scopeKey: string): string | undefined {
+    this.ensureOwnerScope();
+    if (!path.isAbsolute(scopeKey)) return undefined;
+    const dir = this.deps.resolveStorageDir?.(scopeKey, this.resolvedBasePath!);
+    if (!dir) return undefined;
+    const relative = path.relative(scopeKey, dir);
+    return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? dir : undefined;
+  }
   private enabled: boolean;
   private readonly stores = new Map<string, PooledEntry>();
   private readonly logger: Logger;
@@ -384,14 +453,15 @@ export class MakerMemoryManager {
     };
   }
 
-  isEnabled(): boolean {
+  /** No scope queries the global switch; host-owned independent scopes opt out. */
+  isEnabled(scopeKey?: string): boolean {
     // 读取前同步 scope (review #2388 Codex 11th P1): rebindEnabled 只在
     // ensureOwnerScope/syncOwnerScope 里跑, 先读 isEnabled() 的路径 (withStore
     // 短路、session/remote option backfills) 会停留在旧 owner 的 flag —
     // owner A false→B true 时不得继续短路, B false→A true 时不得漏暴露。
     // 纯查询语义, 不抛 (owner 缺失由 getStore fail-closed)。
     this.syncOwnerScope();
-    return this.enabled;
+    return this.enabled || (scopeKey !== undefined && this.deps.isIndependentScope?.(scopeKey) === true);
   }
 
   /**
@@ -567,10 +637,11 @@ export class MakerMemoryManager {
         copyLegacyMemoryShardsSync(legacyStorageDir, storageDir);
         const receipt = path.join(storageDir, STORAGE_MIGRATION_RECEIPT);
         const receiptTmp = `${receipt}.tmp-${process.pid}`;
+        fs.rmSync(receiptTmp, { force: true });
         fs.writeFileSync(
           receiptTmp,
           `${JSON.stringify({ schemaVersion: 1, migratedAt: new Date().toISOString() })}\n`,
-          'utf8',
+          { encoding: 'utf8', flag: 'wx' },
         );
         fs.renameSync(receiptTmp, receipt);
       } catch (error) {
@@ -578,6 +649,7 @@ export class MakerMemoryManager {
       }
     }
     fs.mkdirSync(storageDir, { recursive: true });
+    removeLinkedDatabaseFilesSync(dbPath);
 
     const db = this.deps.sqliteFactory(dbPath);
     // 注册 in-flight 打开的 db (review #2388 Codex 26th P1): init 完成前不在
@@ -586,6 +658,7 @@ export class MakerMemoryManager {
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir,
+      nativeFileEdits: this.getProjectMemoryDirectory(absWorkdir) !== undefined,
       db,
       logger: this.logger.child(`memory:${sanitized}`),
       ...(this.deps.config ? { config: this.deps.config } : {}),
@@ -748,6 +821,9 @@ export class MakerMemoryManager {
       } catch {
         continue;
       }
+      const botOwned = await isLegacyBotMemoryDir(dir);
+      this.assertScopeUnchanged(scopeAtEntry);
+      if (botOwned) continue;
       for (const filename of filenames) {
         if (parseFilename(filename)?.type !== 'digest') continue;
         try {
@@ -806,7 +882,6 @@ export class MakerMemoryManager {
         // 先复核 scope (review #2388 Greptile 23rd P1): readdir await 期间边界
         // 可能发生 — 不得把跨边界的 reset 误判为成功。
         this.assertScopeUnchanged(scopeAtEntry);
-        this.poolGeneration += 1;
         return { removedCount: 0 };
       }
       for (const entry of entries) {
@@ -814,7 +889,9 @@ export class MakerMemoryManager {
         try {
           const stat = await fs.stat(dir);
           if (!stat.isDirectory()) continue;
+          const botOwned = await isLegacyBotMemoryDir(dir);
           this.assertScopeUnchanged(scopeAtEntry);
+          if (botOwned) continue;
           await fs.rm(dir, { recursive: true, force: true });
           total += 1;
         } catch (e) {
@@ -837,11 +914,11 @@ export class MakerMemoryManager {
           'owner scope changed during resetAll; result is partial and must not be trusted',
         );
       }
-      // 池世代兜底失效 (review #2388 Greptile 13th/16th): 即使有漏网旧条目,
-      // getStore 命中旧世代也会 close + 重建, 不残留指向已删目录的条目。
-      this.poolGeneration += 1;
       return { removedCount: total };
     } finally {
+      // closeResettableStores invalidates its handles even if ambiguous
+      // ownership aborts the reset. Retained callers must reopen their store.
+      this.poolGeneration += 1;
       this.resetInFlight -= 1;
     }
   }
@@ -866,10 +943,6 @@ export class MakerMemoryManager {
       return { suggestions: 'No memories in this workdir yet.' };
     }
     const reviewAgentKind = this.deps.reviewAgent ?? 'claude-code';
-    const agent = this.deps.agents[reviewAgentKind];
-    if (!agent) {
-      throw new Error(`runReview: review agent '${reviewAgentKind}' not registered`);
-    }
     if (await this.deps.isOneShotRouteDisabled?.(reviewAgentKind)) {
       throw new Error(
         `runReview: one-shot route for '${reviewAgentKind}' is disabled in settings`,
@@ -878,20 +951,67 @@ export class MakerMemoryManager {
     // 发送前复核: 边界已切换则丢弃旧 owner 的 records, fail-closed。
     this.assertScopeUnchanged(scopeAtEntry);
 
-    const summary = records
-      .map((r) => `### ${r.filename}\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`)
-      .join('\n\n---\n\n');
+    // Cap dump size so large memory stores (including a single 56 KB note) cannot overflow context.
+    const REVIEW_DUMP_MAX_CHARS = 48_000;
+    const TRUNCATION_NOTICE = '\n\n_(entry truncated due to review size budget)_';
+    const sorted = [...records].sort((a, b) => b.frontmatter.updatedAt.localeCompare(a.frontmatter.updatedAt));
+    const chunks: string[] = [];
+    let usedChars = 0;
+    for (const r of sorted) {
+      const entry = `### ${r.filename}\n- title: ${r.frontmatter.title}\n- description: ${r.frontmatter.description}\n- updatedAt: ${r.frontmatter.updatedAt}\n\n${r.body}`;
+      const sepLen = chunks.length > 0 ? 7 : 0;
+      if (usedChars + sepLen + entry.length > REVIEW_DUMP_MAX_CHARS) {
+        if (chunks.length === 0) {
+          const allowed = Math.max(0, REVIEW_DUMP_MAX_CHARS - TRUNCATION_NOTICE.length);
+          chunks.push(entry.slice(0, allowed) + TRUNCATION_NOTICE);
+          usedChars = chunks[0].length;
+        }
+        break;
+      }
+      chunks.push(entry);
+      usedChars += sepLen + entry.length;
+    }
+    const omitted = sorted.length - chunks.length;
+    const summary = chunks.join('\n\n---\n\n')
+      + (omitted > 0 ? `\n\n---\n\n_(${omitted} older entries omitted due to review size budget)_` : '');
     const prompt = [
       'You are reviewing a memory store for consistency.',
       'For each potential issue, classify as: contradiction / outdated / duplicate / fine.',
       'Output a concise plan (<= 200 words) listing which files to delete or merge and why.',
       '',
-      `Memory dump (${records.length} entries):`,
+      `Memory dump (${chunks.length}/${records.length} entries):`,
       '',
       summary,
     ].join('\n');
 
-    const suggestions = await agent.oneShot(prompt, { maxTokens: 800, timeoutMs: 60_000 });
+    // host 注入的自定义一次性调用优先(共享辅助模型链); agent 查找推迟到这里: 注入链
+    // 缺席时未注册 review agent 才该把 review 硬拦死。
+    const injectedChain = this.deps.reviewOneShot !== undefined;
+    const custom = injectedChain
+      ? await this.deps.reviewOneShot!(prompt, REVIEW_ONE_SHOT_OPTS)
+      : null;
+    // 辅助链的 await 可能横跨账号边界(链因此中止并返回 null)。此时旧 owner 的
+    // dump 一条都不能再发: 回落默认路由会读新账号凭据, 而末尾复核只能挡住返回,
+    // 撤不回已发出的 prompt。任一分支出发前必须重新复核, fail-closed 抛出。
+    this.assertScopeUnchanged(scopeAtEntry);
+    if (custom && custom.trim().length > 0) {
+      return { suggestions: custom };
+    }
+    // 宿主注入了链 = 用户显式指定了本次审查的路由。链上没产出时再回退 review agent
+    // 默认路由, 只会落到硬编码的 claude-haiku-4-5, 对没有 Anthropic 权限的账号必然
+    // 403, 用户看到的是与真实原因无关的死路(2026-10-14 实测)。改成一句可读原因。
+    if (injectedChain) {
+      throw new Error(
+        'runReview: auxiliary model chain produced no text; configure an available auxiliary model in Settings',
+      );
+    }
+    const agent = this.deps.agents[reviewAgentKind];
+    if (!agent) {
+      throw new Error(`runReview: review agent '${reviewAgentKind}' not registered`);
+    }
+    const suggestions = this.deps.reviewAgentOneShot
+      ? await this.deps.reviewAgentOneShot(reviewAgentKind, prompt, REVIEW_ONE_SHOT_OPTS)
+      : await agent.oneShot(prompt, REVIEW_ONE_SHOT_OPTS);
     // oneShot await 后、返回前复核 (review #2388 Codex 21st P1): 边界在 LLM
     // 调用期间发生则建议文本基于旧 owner 数据 — 不得向当前 session 报 ok。
     this.assertScopeUnchanged(scopeAtEntry);

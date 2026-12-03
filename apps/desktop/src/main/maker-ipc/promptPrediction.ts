@@ -8,16 +8,21 @@
 import type { AgentKind } from '@cindy/maker-core';
 
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
-import { getResolvedMainLocale } from '../i18n.js';
+import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { getMaker } from '../maker-host/index.js';
 import { validateTitleOutput } from '../maker-host/title-output-validation.js';
-import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { requestUtilityText, type UtilityTextRequestOptions } from '../utility-model/oneShotCandidates.js';
+import type { UtilityTextFailure } from '../../shared/utilityTextResult.js';
 import { readAuxiliaryModelSettings } from '../utility-model/auxiliary-model-settings-store.js';
 import { eq } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
-import { wasPromptPredictionSessionStopped } from './promptPredictionStopLedger.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import {
+  wasPromptPredictionSessionCancelled,
+  wasPromptPredictionSessionStopped,
+} from './promptPredictionStopLedger.js';
 
 const log = createLogger('maker-ipc/prompt-prediction');
 
@@ -28,6 +33,18 @@ const PREDICTION_USER_MSG_MAX = 400;
 const PREDICTION_ASSISTANT_MSG_MAX = 600;
 /** 最近 N 轮 user↔assistant 配对数。 */
 const PREDICTION_RECENT_PAIRS = 3;
+const PREDICTION_RETRY_DELAY_MS = 1_500;
+
+function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
+  const failures = result.attempts.filter((attempt) => attempt.status === 'failed');
+  // 补试会重跑整条链，只有实际失败全部为临时错误时才允许，避免重复明确失败的请求。
+  return failures.length > 0 && failures.every((attempt) => (
+    attempt.reason === 'timeout' ||
+    attempt.reason === 'request_failed' ||
+    attempt.reason === 'empty_response' ||
+    (attempt.reason === 'http_error' && (attempt.httpStatus === 429 || attempt.httpStatus >= 500))
+  ));
+}
 
 type SlimMessage = { role: string; content: string };
 
@@ -108,7 +125,16 @@ function buildPredictionPrompt(
     en: "Match the user's language. The user types in English.",
     ja: "Match the user's language. The user types in Japanese.",
     ko: "Match the user's language. The user types in Korean.",
-  };
+
+  "es": "Match the user's language. The user types in Spanish.",
+  "fr": "Match the user's language. The user types in French.",
+  "de": "Match the user's language. The user types in German.",
+  "pt-PT": "Match the user's language. The user types in European Portuguese.",
+  "pt-BR": "Match the user's language. The user types in Brazilian Portuguese.",
+  "id": "Match the user's language. The user types in Indonesian.",
+  "zh-Hant-x-lzh": "Match the user's language. The user types in Traditional Chinese.",
+  "zh-Hans-x-lzh": "Match the user's language. The user types in Simplified Chinese.",
+};
   const wdLine = workingDir
     ? `Current working directory: ${escapeReferenceData(workingDir)}`
     : null;
@@ -151,7 +177,10 @@ function sessionStillEligibleForPrediction(
   if (!row || row.status === 'deleted' || row.source === 'review' || row.remoteHostId) {
     return false;
   }
-  if (dbToMakerAgentKind(row.agentKind) !== params.agentKind) return false;
+  // Plugin engine tasks (agent_kind 'acp') are predicted by the auxiliary chain like any task; they
+  // keep their own kind so a switch to or from a built-in engine still invalidates the request.
+  const rowKind = row.agentKind === 'acp' ? 'acp' : dbToMakerAgentKind(row.agentKind);
+  if (rowKind !== params.agentKind) return false;
   if (row.lastTurnEndedAt !== params.completionRevision) return false;
   if (
     row.activeTurnStartedAt != null
@@ -164,7 +193,8 @@ function sessionStillEligibleForPrediction(
 
 export interface PromptPredictionParams {
   sessionId: string;
-  agentKind: AgentKind;
+  /** 'acp' = plugin-engine task (the auxiliary chain is engine-independent). */
+  agentKind: AgentKind | 'acp';
   messages: SlimMessage[];
   workingDir?: string;
   /** 本次预测对应的 sessions.lastTurnEndedAt，provider 派发紧前再次复核。 */
@@ -182,6 +212,10 @@ export interface PromptPredictionParams {
 export async function generatePromptPrediction(
   params: PromptPredictionParams,
 ): Promise<string | null> {
+  const requestOwnerScopeKey = activeOwnerScopeKey();
+  const isCancelled = () => wasPromptPredictionSessionCancelled(
+    params.sessionId, params.completionRevision, requestOwnerScopeKey,
+  );
   const context = buildConversationContext(params.messages, PREDICTION_RECENT_PAIRS);
   if (!context) {
     log.debug('prompt prediction skipped: no conversational context');
@@ -226,7 +260,8 @@ export async function generatePromptPrediction(
 
   const modelsSnapshot = JSON.stringify(readAuxiliaryModelSettings().models);
 
-  const result = await requestUtilityText(getMaker(), truncated, {
+  const requestOptions: UtilityTextRequestOptions = {
+    source: 'prompt-prediction', sessionId: params.sessionId,
     maxTokens: 96,
     timeoutMs: 12_000,
     disableReasoning: true,
@@ -236,6 +271,10 @@ export async function generatePromptPrediction(
       'Output only the predicted next user message — no quotes, markdown, or commentary.',
     beforeDispatch: async () => {
       try {
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== requestOwnerScopeKey) {
+          return false;
+        }
+        if (isCancelled()) return false;
         if (JSON.stringify(readAuxiliaryModelSettings().models) !== modelsSnapshot) {
           return false;
         }
@@ -257,16 +296,35 @@ export async function generatePromptPrediction(
           beforeDispatchDrainUpdatedAt
           && finalRow.updatedAt !== beforeDispatchDrainUpdatedAt
         ) return false;
-        return JSON.stringify(readAuxiliaryModelSettings().models) === modelsSnapshot;
+        return !isAppSessionBoundaryPending()
+          && !isCancelled()
+          && activeOwnerScopeKey() === requestOwnerScopeKey
+          && JSON.stringify(readAuxiliaryModelSettings().models) === modelsSnapshot;
       } catch {
         return false;
       }
     },
-  });
+  };
+
+  // 重试包含在 Main 已去重的同一笔 Promise 内：跨窗口、远程读取不会各自重试。
+  // 只补试一次临时传输失败；无可用模型、鉴权失败、输出格式不合格不重试。
+  let result = await requestUtilityText(getMaker(), truncated, requestOptions);
+  if (!result.ok && isTransientPredictionFailure(result)) {
+    await new Promise<void>((resolve) => setTimeout(resolve, PREDICTION_RETRY_DELAY_MS));
+    // beforeDispatch 保留首次 owner，并复核配置、Stop、完成代次及素材。
+    if (!isCancelled()) {
+      result = await requestUtilityText(getMaker(), truncated, requestOptions);
+    }
+  }
 
   // HTTP 已经发出后仍可能收到其它窗口 / Device Link 的 Stop。费用无法撤回，但返回值
   // 必须丢弃，不能在用户明确停止后把推荐重新显示到输入框。
-  if (wasPromptPredictionSessionStopped(params.sessionId)) return null;
+  if (
+    wasPromptPredictionSessionStopped(params.sessionId) ||
+    isCancelled() ||
+    isAppSessionBoundaryPending() ||
+    activeOwnerScopeKey() !== requestOwnerScopeKey
+  ) return null;
   if (!result.ok) return null;
   const normalized = validateTitleOutput(result.text, 512);
   return normalized ? Array.from(normalized).slice(0, 140).join('') : null;

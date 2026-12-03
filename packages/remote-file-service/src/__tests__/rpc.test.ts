@@ -6,7 +6,7 @@
  */
 
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, rm, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -83,9 +83,52 @@ describe('remote-file-service RPC end-to-end', () => {
     expect(names).toContain('README.md');
     // 文件树不吃 VCS ignore(honorVcsIgnore: false):真实存在的目录要可见。
     expect(names).toContain('ignored-dir');
-    // 内置大目录屏蔽不受开关影响。
+    // 内置大目录默认隐藏(hideMetaFiles 与 showIgnoredDirs 是两个独立开关,
+    // 后者默认关 = 保持历史行为)。
     expect(names).not.toContain('node_modules');
     expect(entries[0]?.type).toBe('directory');
+  });
+
+  it('listDir 带 showIgnoredDirs 时列出内置隐藏目录', async () => {
+    await client.connect();
+    const { entries } = await client.request('listDir', { workdir, showIgnoredDirs: true });
+    expect(entries.map((e) => e.name)).toContain('node_modules');
+  });
+
+  it('listDir can return complete entries over the same RPC', async () => {
+    await client.connect();
+    const { entries } = await client.request('listDir', { workdir, includeIgnored: true, docMode: true });
+    expect(entries.map((e) => e.name)).toEqual(expect.arrayContaining(['node_modules', '.gitignore', 'blob.bin']));
+    await expect(client.request('listDir', { workdir, includeIgnored: true, maxEntries: 1 })).rejects.toThrow('DIRECTORY_TOO_LARGE');
+  });
+
+  // #10863: the RPC must preserve presentation versus transfer enumeration,
+  // including alias-relative paths. Unit tier; one real internal junction is
+  // the smallest input absent from existing list/read RPC coverage.
+  // #10882, unit RPC contract: optional target identity must reach the actual
+  // writer; direct scanner coverage alone cannot detect a dropped wire field.
+  it('rejects stale link targets through RPC while accepting a fresh read target', async () => {
+    await client.connect();
+    const data = await client.request('readFile', { workdir, relPath: 'src/a.ts' });
+    await expect(client.request('writeFile', { workdir, relPath: 'src/a.ts',
+      content: 'lost', expectedResolvedPath: 'other/a.ts' })).rejects.toThrow('FILE_TARGET_CHANGED');
+    expect(await fsReadFile(path.join(workdir, 'src/a.ts'), 'utf8')).toBe(data.content);
+    await client.request('writeFile', { workdir, relPath: 'src/a.ts',
+      content: 'safe', expectedResolvedPath: data.resolvedPath });
+    expect(await fsReadFile(path.join(workdir, 'src/a.ts'), 'utf8')).toBe('safe');
+  });
+
+  it('browses internal directory links over RPC without following them in complete enumeration', async () => {
+    await symlink(path.join(workdir, 'src'), path.join(workdir, 'alias'), 'junction');
+    await client.connect();
+    const { entries } = await client.request('listDir', { workdir });
+    expect(entries).toContainEqual(expect.objectContaining({ relPath: 'alias', type: 'directory', symlinkTarget: 'src' }));
+    const children = await client.request('listDir', { workdir, relPath: 'alias' });
+    expect(children.entries).toContainEqual(expect.objectContaining({ relPath: 'alias/a.ts' }));
+    expect(await client.request('readFile', { workdir, relPath: 'alias/a.ts' }))
+      .toMatchObject({ content: 'export const a = 1;\n' });
+    const complete = await client.request('listDir', { workdir, includeIgnored: true });
+    expect(complete.entries.some(entry => entry.name === 'alias')).toBe(false);
   });
 
   it('readFile returns content and BINARY_FILE for binaries', async () => {
@@ -218,6 +261,7 @@ describe('remote-file-service RPC end-to-end', () => {
     expect(events.filter((e) => e.relPath.startsWith('node_modules/'))).toEqual([]);
     await client.request('watchStop', { workdir });
   });
+
 
   it('channel close rejects pending requests and marks client dead', async () => {
     await client.connect();

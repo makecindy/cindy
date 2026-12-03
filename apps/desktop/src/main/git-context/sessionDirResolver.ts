@@ -1,3 +1,4 @@
+import type { WorkerProjectInfo } from '../../shared/orca-worker-project';
 /**
  * sessionDirResolver — 推断「一个对话当前实际在哪个 git 工作目录干活」。
  *
@@ -10,14 +11,15 @@
  * 信号(按 agent):
  *   - Codex exec:每条命令 content.input.cwd = agent 当前 shell 目录,直接可信
  *     (实测:agent `cd` 进 worktree 后,后续每条命令的 cwd 都跟着变)。
- *   - Claude Code:Bash 不带 cwd;改用 Edit/Write/MultiEdit/NotebookEdit 的
+ *   - Claude Code:Bash 的字面量开头 cd 或 Edit/Write/MultiEdit/NotebookEdit 的
  *     input.file_path 绝对路径,取其所在目录(Read 不算——读文件 ≠ 在此工作)。
  *
  * 取「最近一条产出候选目录的 tool-use」(= 对话此刻在哪),用 readGitHead 校验:
  *   - 是 git 目录 → 采用,source='telemetry'(可信);
  *   - 该目录已不存在(worktree 删了)→ **不往回翻**(避免翻出更早的主 checkout
  *     冒充),直接落到 fallback,让 PR 分支兜底。
- * 拿不到遥测候选时回退 app 托管 worktree(live 路径)→ session.working_dir(低信任)。
+ * 会话当前选择的 linked worktree / app 托管 worktree 优先于旧工具记录；普通项目
+ * 目录仍可从遥测推断 agent 后续进入的 worktree。
  *
  * 纯函数 extractDirCandidate 不碰 IO,便于单测;IO 编排走注入依赖 / live 包装。
  */
@@ -30,7 +32,7 @@ import { getDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
 import { createLogger } from '../logger.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { readGitHead, type GitHeadInfo } from './headReader.js';
+import { mayBeInsideLinkedWorktree, readGitHead, type GitHeadInfo } from './headReader.js';
 
 const log = createLogger('git-context/session-dir');
 
@@ -69,10 +71,29 @@ export interface SessionGitDirResult {
 }
 
 /**
+ * A shell command's literal leading `cd <abs> &&` directory. Variables,
+ * substitutions, relative paths and later directory switches are not signals.
+ */
+export function extractLeadingCdDir(
+  command: string,
+  pathPlatform: NodeJS.Platform = process.platform,
+): string | null {
+  const match = /^\s*cd\s+(?:--\s+)?(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|]+))\s*&&/.exec(command);
+  const dir = match?.[1] ?? match?.[2] ?? match?.[3];
+  const remaining = match ? command.slice(match[0].length) : '';
+  const hasLaterDirectorySwitch = /(?:^|[\s;&|()'"])(?:cd|pushd|popd)(?=[\s;&|()'"]|$)/.test(remaining);
+  // eslint-disable-next-line no-control-regex -- Reject control bytes in shell-derived directories.
+  if (dir && !hasLaterDirectorySwitch && !/[\x00-\x1f$`\\*?{}]/.test(dir) && path.isAbsolute(dir)) {
+    return posixDriveToWin32(dir, pathPlatform);
+  }
+  return null;
+}
+
+/**
  * 从一条 tool-use 消息 content(已是 JSON 文本)解析候选工作目录:
  *   - input.cwd 是绝对路径(Codex exec)→ 直接用;
  *   - toolName ∈ 编辑类 且 input.file_path 是绝对路径 → 取 path.dirname;
- *   - 其它(Read / 普通 Bash / 脏 JSON / 相对路径)→ null。
+ *   - 其它(Read / 无字面量 cd 的 Bash / 脏 JSON / 相对路径)→ null。
  * 纯函数,不碰 IO。
  */
 export function extractDirCandidate(
@@ -103,6 +124,16 @@ export function extractDirCandidate(
     }
   }
 
+  // Claude's Bash tool does not report cwd. A literal leading `cd ... &&`
+  // identifies where this command ran; ordinary Bash/Read remain non-signals.
+  // Do not evaluate variables, substitutions or relative paths. If another
+  // directory switch appears later, the leading directory is not a reliable
+  // signal; leave the actual directory to other telemetry or explicit selection.
+  if (toolName === 'Bash' && typeof (input as { command?: unknown }).command === 'string') {
+    const dir = extractLeadingCdDir((input as { command: string }).command, pathPlatform);
+    if (dir) return dir;
+  }
+
   // cc 编辑类:先归一 POSIX 盘符路径(Windows 上 cc 常发 `/e/...`)再取 dirname。
   if (EDIT_TOOL_NAMES.has(toolName)) {
     const fp = (input as { file_path?: unknown }).file_path;
@@ -119,6 +150,8 @@ export interface ResolveSessionGitDirDeps {
   recentToolUseContents: (sessionId: string) => Promise<string[]>;
   /** 读目录 HEAD(= readGitHead);非 git 目录 / 不存在返回 null。 */
   probeGitDir: (dir: string) => Promise<GitHeadInfo | null>;
+  /** Whether the session's selected directory belongs to a linked worktree. */
+  isLinkedWorktree?: (dir: string) => Promise<boolean>;
 }
 
 export interface FindLiveLinkedWorktreeDeps {
@@ -151,6 +184,134 @@ export function collectUniqueTelemetryDirs(
   return dirs;
 }
 
+/** A directory a task worked in, and whether it edited files there. */
+export interface TouchedDir {
+  dir: string;
+  /** A file-edit tool targeted this directory; command cwd alone only proves reading. */
+  edited: boolean;
+  /** Earliest tool-use time seen for this directory, when the row carried one. */
+  firstSeenAt: number | null;
+}
+
+const PI_EDIT_TOOL_NAMES = new Set(['edit', 'write']);
+
+/**
+ * Every directory a task worked in, newest first: command cwd / leading `cd`
+ * (Codex `exec`, Claude `Bash`, Pi `bash`), and file-edit targets (Claude
+ * Edit/Write, Codex `file_change`, Pi `edit`/`write`). Review uses this to find
+ * all repositories a deliverable spans; unlike the sidebar resolver it keeps
+ * older directories, and it records whether the task edited there, because a
+ * checkout the task only read must not be reviewed as its work.
+ */
+export function collectTouchedDirs(
+  rows: ReadonlyArray<{ content: string; createdAt?: number }>,
+  pathPlatform: NodeJS.Platform = process.platform,
+): TouchedDir[] {
+  const byDir = new Map<string, TouchedDir>();
+  const add = (candidate: string | null, edited: boolean, createdAt: number | undefined) => {
+    if (!candidate) return;
+    let resolved: string;
+    try {
+      resolved = path.resolve(candidate);
+    } catch {
+      return;
+    }
+    const at = typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : null;
+    const existing = byDir.get(resolved);
+    if (!existing) {
+      byDir.set(resolved, { dir: resolved, edited, firstSeenAt: at });
+      return;
+    }
+    existing.edited ||= edited;
+    if (at !== null && (existing.firstSeenAt === null || at < existing.firstSeenAt)) {
+      existing.firstSeenAt = at;
+    }
+  };
+  for (const row of rows) {
+    const touch = extractTouch(row.content, pathPlatform);
+    add(touch.commandDir, false, row.createdAt);
+    for (const filePath of touch.editedFiles) add(path.dirname(filePath), true, row.createdAt);
+  }
+  return [...byDir.values()];
+}
+
+function extractTouch(
+  content: string,
+  pathPlatform: NodeJS.Platform,
+): { commandDir: string | null; editedFiles: string[] } {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(content);
+  } catch {
+    return { commandDir: null, editedFiles: [] };
+  }
+  if (!obj || typeof obj !== 'object') return { commandDir: null, editedFiles: [] };
+  const toolName = (obj as { toolName?: unknown }).toolName;
+  const input = (obj as { input?: unknown }).input as Record<string, unknown> | null | undefined;
+  if (typeof toolName !== 'string' || !input || typeof input !== 'object') {
+    return { commandDir: null, editedFiles: [] };
+  }
+  const absolute = (value: unknown): string | null =>
+    typeof value === 'string' && path.isAbsolute(value) ? posixDriveToWin32(value, pathPlatform) : null;
+
+  if (EDIT_TOOL_NAMES.has(toolName)) {
+    const filePath = absolute(input.file_path);
+    return { commandDir: null, editedFiles: filePath ? [filePath] : [] };
+  }
+  if (PI_EDIT_TOOL_NAMES.has(toolName)) {
+    // Pi stores edit/write targets in `path`; relative paths stay in the task directory.
+    const filePath = absolute(input.path);
+    return { commandDir: null, editedFiles: filePath ? [filePath] : [] };
+  }
+  if (toolName === 'file_change') {
+    const changes = Array.isArray(input.changes) ? input.changes : [];
+    return {
+      commandDir: null,
+      editedFiles: changes.flatMap((change) => {
+        const filePath = absolute((change as { path?: unknown } | null)?.path);
+        return filePath ? [filePath] : [];
+      }),
+    };
+  }
+  // Pi's lowercase `bash` has the same command shape as Claude's `Bash`.
+  if (toolName === 'bash') {
+    return {
+      commandDir: typeof input.command === 'string' ? extractLeadingCdDir(input.command, pathPlatform) : null,
+      editedFiles: [],
+    };
+  }
+  return { commandDir: extractDirCandidate(content, pathPlatform), editedFiles: [] };
+}
+
+async function queryTouchedDirTelemetryRows(
+  sessionId: string,
+): Promise<Array<{ content: string; createdAt: number }>> {
+  const rows: Array<{ content: string; createdAt: number }> = [];
+  let before: { createdAt: number; rowid: number } | undefined;
+  while (rows.length < MAX_LINKED_WORKTREE_SCAN) {
+    const page = await queryRecentToolUseContentRows(sessionId, { limit: SCAN_LIMIT, before });
+    if (page.length === 0) break;
+    for (const row of page) rows.push({ content: row.content, createdAt: row.createdAt });
+    const last = page[page.length - 1];
+    before = { createdAt: last.createdAt, rowid: last.rowid };
+    if (page.length < SCAN_LIMIT) break;
+  }
+  return rows;
+}
+
+/** Live wrapper for {@link collectTouchedDirs}. Never throws: no telemetry is an empty list. */
+export async function listSessionTouchedDirsLive(sessionId: string): Promise<TouchedDir[]> {
+  try {
+    return collectTouchedDirs(await queryTouchedDirTelemetryRows(sessionId));
+  } catch (err) {
+    log.warn('query touched dirs failed (no telemetry)', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return [];
+  }
+}
+
 /**
  * 侧栏 worktree 徽标专用:在遥测目录里找**仍然活着的 linked worktree**。
  * 与 resolveSessionGitDir 不同——后者只看最近一次 git 目录、删了不往回翻(防主仓冒充)。
@@ -173,14 +334,14 @@ export async function findLiveLinkedWorktree(
   return null;
 }
 
-/**
- * 编排解析逻辑(纯依赖注入,可单测)。优先级:遥测 → app worktree → working_dir。
- */
+/** Resolve the current worktree binding before historical tool-use telemetry. */
 export async function resolveSessionGitDir(
   input: {
     sessionId: string;
     fallbackWorktreePath: string | null;
     fallbackWorkingDir: string | null;
+    /** Worker inheritance follows the Agent's latest tool directory. */
+    preferSelectedWorktree?: boolean;
   },
   deps: ResolveSessionGitDirDeps,
 ): Promise<SessionGitDirResult> {
@@ -194,6 +355,32 @@ export async function resolveSessionGitDir(
       break;
     }
   }
+  const preferSelectedWorktree = input.preferSelectedWorktree !== false;
+  // A persisted worktree path can outlive its checkout. readGitHead alone may
+  // resolve an ancestor repository, so verify the linked worktree first.
+  const liveWorktreePath = input.fallbackWorktreePath &&
+    (!deps.isLinkedWorktree || await deps.isLinkedWorktree(input.fallbackWorktreePath).catch(() => false))
+    ? input.fallbackWorktreePath : null;
+  // The selected linked worktree is authoritative when tool history has no
+  // directory or still points to another checkout. Matching telemetry already
+  // provides a trusted branch, so it does not need another worktree probe.
+  if (preferSelectedWorktree && input.fallbackWorkingDir &&
+      (!candidate || path.resolve(candidate) !== path.resolve(input.fallbackWorkingDir)) && deps.isLinkedWorktree &&
+      await deps.isLinkedWorktree(input.fallbackWorkingDir).catch(() => false)) {
+    const head = await deps.probeGitDir(input.fallbackWorkingDir);
+    if (head !== null) {
+      return { workdir: path.resolve(input.fallbackWorkingDir), head, source: 'worktree' };
+    }
+  }
+
+  // An app-managed worktree is likewise a live binding, not a telemetry fallback.
+  if (preferSelectedWorktree && liveWorktreePath) {
+    const head = await deps.probeGitDir(liveWorktreePath);
+    if (head !== null) {
+      return { workdir: path.resolve(liveWorktreePath), head, source: 'worktree' };
+    }
+  }
+
   if (candidate) {
     const head = await deps.probeGitDir(candidate);
     if (head !== null) {
@@ -202,15 +389,12 @@ export async function resolveSessionGitDir(
     // 最近的工作目录已不存在(worktree 删了)→ 不往回翻更早候选,落 fallback。
   }
 
-  // 2) app 托管 worktree 的 live 路径。
-  if (input.fallbackWorktreePath) {
-    const head = await deps.probeGitDir(input.fallbackWorktreePath);
-    if (head !== null) {
-      return { workdir: path.resolve(input.fallbackWorktreePath), head, source: 'worktree' };
-    }
+  if (!preferSelectedWorktree && liveWorktreePath) {
+    const head = await deps.probeGitDir(liveWorktreePath);
+    if (head !== null) return { workdir: path.resolve(liveWorktreePath), head, source: 'worktree' };
   }
 
-  // 3) 兜底 session.working_dir(低信任,徽标优先让位 PR 分支)。
+  // Ordinary project directory: tool-use can still identify a checkout entered via cd.
   if (input.fallbackWorkingDir) {
     const head = await deps.probeGitDir(input.fallbackWorkingDir);
     if (head !== null) {
@@ -317,6 +501,7 @@ export async function resolveSessionGitDirLive(input: {
   sessionId: string;
   fallbackWorktreePath: string | null;
   fallbackWorkingDir: string | null;
+  preferSelectedWorktree?: boolean;
 }): Promise<SessionGitDirResult> {
   return resolveSessionGitDir(input, {
     recentToolUseContents: async (sid) => {
@@ -331,6 +516,15 @@ export async function resolveSessionGitDirLive(input: {
       }
     },
     probeGitDir: (dir) => readGitHead(dir),
+    isLinkedWorktree: async (dir) => {
+      try {
+        if (!(await mayBeInsideLinkedWorktree(dir))) return false;
+        const result = await detectCwd(dir);
+        return result.isGitRepo && result.isInsideWorktree;
+      } catch {
+        return false;
+      }
+    },
   });
 }
 
@@ -349,6 +543,7 @@ export async function findLiveLinkedWorktreeLive(
       },
       resolveLinkedWorktreeRoot: async (dir) => {
         try {
+          if (!(await mayBeInsideLinkedWorktree(dir))) return null;
           const detected = await detectCwd(dir);
           if (!detected.isInsideWorktree) return null;
           return detected.repoRoot ?? path.resolve(dir);
@@ -365,4 +560,73 @@ export async function findLiveLinkedWorktreeLive(
     });
     return null;
   }
+}
+
+/** Canonical identities for inheritance; directory preserves the caller's spelling. */
+export interface WorkerProjectProbe extends WorkerProjectInfo {
+  commonDir: string | null;
+  checkoutRoot: string | null;
+  realDirectory: string | null;
+}
+
+/** PR2 can reuse this same-repository gate without changing MCP defaults in PR1. */
+export async function resolveWorkerInheritedDirectory(
+  lead: { id: string; workingDir: string | null; worktreePath?: string | null },
+  deps: {
+    infer: typeof resolveSessionGitDirLive;
+    probe: (dir: string) => Promise<WorkerProjectProbe>;
+  },
+): Promise<WorkerProjectProbe> {
+  const recorded = await deps.probe(lead.workingDir ?? '');
+  let inferred: SessionGitDirResult;
+  try {
+    inferred = await deps.infer({
+      sessionId: lead.id,
+      fallbackWorkingDir: lead.workingDir,
+      fallbackWorktreePath: lead.worktreePath ?? null,
+      preferSelectedWorktree: false,
+    });
+  } catch {
+    return recorded;
+  }
+  if (
+    inferred.source !== 'telemetry' ||
+    !inferred.workdir ||
+    inferred.workdir === recorded.directory ||
+    !recorded.commonDir ||
+    !recorded.checkoutRoot
+  )
+    return recorded;
+  const samePath = (a: string, b: string) =>
+    process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const candidate = await deps.probe(inferred.workdir);
+  if (
+    !candidate.exists ||
+    !candidate.commonDir ||
+    !candidate.checkoutRoot ||
+    !samePath(candidate.commonDir, recorded.commonDir) ||
+    samePath(candidate.checkoutRoot, recorded.checkoutRoot)
+  )
+    return recorded;
+
+  // Editing src/file.ts is evidence for its checkout, not a request to start in src.
+  const checkout = { ...candidate, directory: candidate.checkoutRoot, realDirectory: candidate.checkoutRoot };
+  if (!recorded.realDirectory) return checkout;
+  const relative = path.relative(recorded.checkoutRoot, recorded.realDirectory);
+  if (
+    !relative ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  )
+    return checkout;
+  const corresponding = await deps.probe(path.join(candidate.checkoutRoot, relative));
+  // Keep a monorepo subproject when present, without crossing into a nested repository.
+  return corresponding.exists &&
+    corresponding.checkoutRoot &&
+    corresponding.commonDir &&
+    samePath(corresponding.checkoutRoot, candidate.checkoutRoot) &&
+    samePath(corresponding.commonDir, candidate.commonDir)
+    ? corresponding
+    : checkout;
 }

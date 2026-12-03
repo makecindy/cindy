@@ -2,22 +2,66 @@ import { messageContentToPreview } from './messageNormalize.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
-import type { RemoteSchedule, RemoteScheduleRun, RemoteScheduleRunStatus } from './scheduleTypes.js';
-import { toMillis } from './scheduleModel.js';
+import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionInterruptionState } from './sessionActivity.js';
+import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
+import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
 import { sessionCollaborationLabel, sessionWorktreeLabel } from './sessionIdentity.js';
 import { isDefaultDraftSessionTitle } from './sessionTitle.js';
 import { getSessionListCollapseView } from './sessionListCollapse.js';
-import { collapseWorktreeDirForGrouping } from './worktreePaths.js';
+import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from './worktreePaths.js';
+import { normalizeProjectOrderPath } from './projectOrderSync.js';
+import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from './projectAliasSync.js';
 
-export interface RemoteSessionListSessionLike {
+let sessionListCollator: Intl.Collator | undefined;
+/** Call when the host resumes after system locale/region preferences may change. */
+export function clearSessionListCollator(): void {
+  sessionListCollator = undefined;
+}
+
+/** Same default-locale ordering as localeCompare, without constructing an ICU
+ * collator for every comparison on Android/Hermes. */
+export function compareSessionListStrings(left: string, right: string): number {
+  sessionListCollator ??= new Intl.Collator();
+  return sessionListCollator.compare(left, right);
+}
+
+export interface RemoteSessionListSessionLike extends SessionInterruptionState {
+  pluginSession?: import('./mcpApps.js').PluginSessionSource;
+  pluginPageActivityPhase?: RemoteSessionLiveActivityPhase | 'idle';
+  snoozedUntil?: string | null;
+  snoozedAt?: string | null;
+  archivedAt?: string | null;
+  tags?: import('./taskTags').TaskTag[];
   _count?: { messages?: number } | null;
   agentKind: 'cc' | 'codex' | string;
+  /**
+   * 远程 Agent:非空 = Agent 在同账号另一台电脑上运行(desktop sessions.agent_device_id),
+   * 任务仍在被控电脑;null / 缺省 = Agent 就在被控电脑(含旧被控端)。
+   */
+  agentDeviceId?: string | null;
   createdAt: string;
   effort?: string | null;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   id: string;
   model: string;
   orcaRole?: 'lead' | 'worker' | string | null;
+  orcaRemoteLead?: {
+    leadDeviceId: string;
+    leadDeviceName: string;
+    leadSessionId: string;
+    leadTitle: string;
+    workerLabel: string;
+    releasedAt?: number;
+  } | null;
+  createdBySession?: {
+    kind: 'session';
+    sessionId: string;
+    title?: string;
+    deviceId?: string;
+    deviceName?: string;
+    botId?: string;
+    botName?: string;
+  } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
   source?: string | null;
@@ -26,13 +70,24 @@ export interface RemoteSessionListSessionLike {
   updatedAt: string;
   userId?: string;
   userSendAt?: string | null;
+  lastActivityAt?: string | null;
   workspaceKind?: 'project' | 'dialogue' | string | null;
   workingDir: string | null;
+  projectDir?: string | null;
+  companion?: {
+    id?: string;
+    role?: string;
+    routineId?: string;
+    taskProjectDir?: string | null;
+  } | null;
+  remoteHostId?: string | null;
+  deviceLinkDeviceId?: string | null;
   worktreePath?: string | null;
   // device-link 会话列表(local-db:sessions:list)带的最近一条 user/assistant 消息纯文本预览,
   // 由桌面 sessionToCamel 产出(已处理 clearedAt / rewind / 角色过滤);idle 会话直接显示,
   // 无需 load 完整消息。sessionRowMessagePreview 会读取它。
   preview?: string | null;
+  summary?: string | null;
 }
 
 export interface RemoteSessionListMessageLike {
@@ -52,11 +107,29 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+}
+
+/** Use the providing Session's reported phase, with unread still owned by the ordinary activity ledger. */
+export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveActivity, 'phase' | 'attention'> | null | undefined>(
+  session: Pick<RemoteSessionListSessionLike, 'id' | 'source' | 'preview' | 'pluginPageActivityPhase'>,
+  live: T,
+): T | RemoteSessionLiveActivity {
+  const phase = session.pluginPageActivityPhase;
+  if (session.source !== 'plugin-page' || !phase || phase === 'idle' ||
+      (live?.phase === 'error' && live.attention === true)) return live;
+  return {
+    sessionId: session.id,
+    phase,
+    compactDetail: session.preview ?? '',
+    // A reported error by itself must not turn an earlier completion receipt into a new alert.
+    attention: phase !== 'error' && live?.attention === true,
+  };
 }
 
 type RemoteSession = RemoteSessionListSessionLike;
@@ -109,9 +182,15 @@ export interface RemoteSessionScheduleInfo {
   scheduleId: string;
   scheduleName: string;
   scheduleStatus?: RemoteSchedule['status'];
+  /** 该 schedule 的下次自动运行时间(毫秒,宿主时钟);手动、已停止或运行中被清空时缺失。 */
+  nextFireAt?: number;
   /** 同一会话的所有已知 schedule 绑定都已 paused / expired 时为 true；缺失按 false。 */
   allSchedulesStopped?: boolean;
+  /** An active PR follow-up currently targets this task, including between runs. */
+  hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
+  hasUnreadFailedRun?: boolean;
+  latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
   running: boolean;
   latestRunAt: number;
@@ -145,6 +224,9 @@ export interface RemoteSessionListContext {
 export type RemoteSessionStatusFilter = 'active' | 'waiting' | 'automation' | 'archived' | 'all';
 
 export interface RemoteSessionListOptions {
+  projectAliases?: ProjectAliasDisplayIndex;
+  /** A single-device detail view may have rows without controller-local device metadata. */
+  projectAliasDeviceId?: string;
   statusFilter?: RemoteSessionStatusFilter;
   messagePreviewIndex?: ReadonlyMap<string, string>;
   liveActivityIndex?: ReadonlyMap<string, RemoteSessionLiveActivity>;
@@ -203,7 +285,7 @@ export function buildRemoteSessionSections(
     sections.push({ key: 'pinned', title: '置顶', data: pinned });
   }
 
-  sections.push(...buildProjectSections(rest, now, groupAutomations, options.localizer));
+  sections.push(...buildProjectSections(rest, now, groupAutomations, options.localizer, options, sessions));
 
   return sections;
 }
@@ -227,7 +309,8 @@ export function summarizeRemoteSessionOverview(
     if (session.pinnedAt) pinned += 1;
     // 与 buildProjectSections 同一把折叠口径:worktree 会话算进它所属主仓,
     // 否则概览里的项目数会比列表里的项目分区多出来。
-    if (session.workingDir) projects.add(collapseWorktreeDirForGrouping(session.workingDir));
+    const projectDir = sessionTaskProjectDirectory(session);
+    if (projectDir) projects.add(normalizeProjectOrderPath(projectDir));
     if ((pendingInteractionIndex.get(session.id) ?? 0) > 0) waiting += 1;
     if (isAutomationSession(session, scheduleIndex)) automation += 1;
   }
@@ -356,17 +439,40 @@ function remoteSessionListHint(statusFilter: RemoteSessionStatusFilter, searchQu
   if (searchQuery) return '搜索范围包含标题、项目路径、模型、自动化名称和消息预览。';
   if (statusFilter === 'waiting') return '这里集中显示需要在手机端确认的权限、计划和问题。';
   if (statusFilter === 'automation') return '自动化生成的任务会按计划聚合，展开后可以进入单次运行。';
-  if (statusFilter === 'archived') return '长按归档任务可进入批量选择，然后恢复或删除。';
+  if (statusFilter === 'archived') return '长按归档任务可进入批量选择，然后取消归档或删除。';
   if (statusFilter === 'all') return '活跃、归档和自动化生成的任务会一起显示，适合快速查找。';
   return '点开任务继续控制，长按任务进入批量选择。';
+}
+
+/**
+ * 项目分区的分组键。与首页 projectGroupKey、项目顺序表、conversationSearch 同一套归一化:
+ * Windows 盘符 / UNC 路径统一正斜杠并小写,worktree 折到 base repo。只折 worktree 会让
+ * `C:\Repo\App` 与 `c:/repo/app` 落成两个分区，概览的 projectCount 也会重复计数。
+ */
+function projectGroupKey(session: RemoteSession): string {
+  return normalizeProjectOrderPath(sessionTaskProjectDirectory(session) ?? 'unknown');
 }
 
 function buildProjectSections(
   items: readonly RemoteSessionListItem[],
   now: number,
-  groupAutomations = true,
-  localizer?: PresentationLocalizer,
+  groupAutomations: boolean,
+  localizer: PresentationLocalizer | undefined,
+  options: RemoteSessionListOptions,
+  allSessions: readonly RemoteSession[],
 ): RemoteSessionSection[] {
+  // Use the same group key as displayed rows, but retain membership before any
+  // search/status/pinning filter so a mixed local/SSH project cannot change names.
+  const projectMembers = new Map<string, RemoteSession[]>();
+  if (options.projectAliases) {
+    for (const session of allSessions) {
+      if (session.status === 'deleted' || isDialogueSession(session)) continue;
+      const key = projectGroupKey(session);
+      const members = projectMembers.get(key) ?? [];
+      members.push(session);
+      projectMembers.set(key, members);
+    }
+  }
   const dialogue = groupAutomationListItems(items.filter((item) => isDialogueSession(item.session)), now, groupAutomations, undefined, localizer);
   const sections: RemoteSessionSection[] = [];
   if (dialogue.length > 0) {
@@ -378,15 +484,20 @@ function buildProjectSections(
     if (isDialogueSession(item.session)) continue;
     // worktree 会话按 base repo 归组(与首页 projectGroupKey、桌面侧栏同一口径),
     // 否则每个 worktree 会单独成一个随机名分区。
-    const key = item.session.workingDir ? collapseWorktreeDirForGrouping(item.session.workingDir) : 'unknown';
+    const key = projectGroupKey(item.session);
     const list = projectGroups.get(key) ?? [];
     list.push(item);
     projectGroups.set(key, list);
   }
-  for (const [workingDir, data] of [...projectGroups].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [workingDir, data] of [...projectGroups].sort(([a], [b]) => compareSessionListStrings(a, b))) {
+    // 标题用组内首条会话的原始目录(只折 worktree),保留用户自己的大小写与分隔符风格。
+    // 折叠前先去掉外围空白:分组键按 trim 后的路径归一,若标题仍用原串,
+    // ` /repo/app/ ` 这种受支持的输入会让 projectTitle() 只剩一个空格,分区标题变成空白。
+    const displayDir = collapseWorktreeDirForGrouping((sessionTaskProjectDirectory(data[0].session) ?? workingDir).trim());
     sections.push({
       key: `project:${workingDir}`,
-      title: projectTitle(workingDir),
+      title: resolveProjectAliasForSessions(projectMembers.get(workingDir) ?? [], options.projectAliases, options.projectAliasDeviceId)
+        ?? projectTitle(displayDir),
       data: groupAutomationListItems(data, now, groupAutomations, undefined, localizer),
     });
   }
@@ -408,6 +519,7 @@ function buildProjectSections(
  * 空标题(非哨兵)保持既有兜底链 workingDir → 「未命名任务」不变。
  */
 export function remoteSessionDisplayTitle(session: RemoteSession, unnamedLabel?: string): string {
+  if (session.source === 'plugin-page' && session.title.trim()) return session.title;
   if (isDefaultDraftSessionTitle(session.title)) {
     // 调用方给了**已解析的 i18n 文案**就用它;没给则按「无标题」走既有兜底链
     // (workingDir → '未命名任务'),即本 PR 之前的行为 —— 但无论如何都不把英文哨兵
@@ -429,7 +541,7 @@ export function toRemoteSessionListItem(
   unnamedLabel?: string,
   localizer?: PresentationLocalizer,
 ): RemoteSessionListItem {
-  const lastActivityAt = session.userSendAt ?? session.updatedAt ?? session.createdAt;
+  const lastActivityAt = getSessionListActivityAt(session) ?? session.createdAt;
   const scheduleInfo = scheduleIndex?.get(session.id) ?? fallbackScheduleInfo(session);
   const worktreeLabel = sessionWorktreeLabel(session);
   return {
@@ -438,7 +550,7 @@ export function toRemoteSessionListItem(
     subtitle: [
       sessionCollaborationLabel(session),
       worktreeLabel,
-      agentLabel(session.agentKind),
+      session.source === 'plugin-page' ? session.pluginSession?.name : agentLabel(session.agentKind, localizer),
       session.model,
       isDialogueSession(session) ? 'dialogue' : null,
     ].filter(Boolean).join(' · '),
@@ -451,7 +563,7 @@ export function toRemoteSessionListItem(
       messageCountLabel(session._count?.messages),
     ].filter(Boolean).join(' · '),
     messagePreview,
-    liveActivity,
+    liveActivity: resolvePluginPageListActivity(session, liveActivity),
     lastActivityAt,
     pendingInteractionCount,
     scheduleInfo,
@@ -517,10 +629,14 @@ function remoteSessionListItemExemptFromCollapse(
 
 /** 需关注:等待处理交互 / 自动化未读 run / live activity 请求关注。 */
 function remoteSessionListItemNeedsAttention(item: RemoteSessionListItem): boolean {
+  if (hasPendingSessionInterruption(item.session)) return true;
   if (item.pendingInteractionCount > 0) return true;
   if ((item.scheduleInfo?.unreadCount ?? 0) > 0) return true;
   const live = item.liveActivity;
-  return !!live && (live.attention === true || live.phase === 'needs-interaction' || live.phase === 'error');
+  return (
+    !!live &&
+    (live.attention === true || live.phase === 'needs-interaction' || live.phase === 'error')
+  );
 }
 
 function remoteSessionListItemIsRunning(
@@ -601,6 +717,7 @@ export function buildSessionScheduleIndex(
   const schedulesById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
   const scheduleIdsBySession = new Map<string, Set<string>>();
   const index = new Map<string, RemoteSessionScheduleInfo>();
+  const activeFailures = activeScheduleFailures([...runsBySchedule.values()].flat());
   const recordScheduleBinding = (sessionId: string, scheduleId: string) => {
     const scheduleIds = scheduleIdsBySession.get(sessionId) ?? new Set<string>();
     scheduleIds.add(scheduleId);
@@ -614,6 +731,7 @@ export function buildSessionScheduleIndex(
         scheduleId: schedule.id,
         scheduleName: schedule.name || schedule.id,
         scheduleStatus: schedule.status,
+        ...nextFireAtField(schedule),
         allSchedulesStopped: false,
         unreadRunIds: [],
         unreadCount: 0,
@@ -633,16 +751,35 @@ export function buildSessionScheduleIndex(
       const firedAt = toMillis(run.firedAt);
       const existing = index.get(run.sessionId);
       const unreadRunIds = existing ? [...existing.unreadRunIds] : [];
-      if (isUnreadRunStatus(run.status) && !run.readAt) unreadRunIds.push(run.id);
+      // A recovered failure remains in history, but no longer represents an
+      // unread task result. Use the same recovery set as the in-task notice.
+      const isUnreadFailure = activeFailures.has(run.id) && isUnreadFailedScheduleRun(run);
+      if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
+        unreadRunIds.push(run.id);
+      }
+      const candidate = activeFailures.has(run.id) ? {
+        runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
+        failureKind: classifyScheduleFailure(run),
+        ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
+        errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
+        prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis ?? run.preRunHookResult?.prCheckDiagnosis) : undefined,
+        missingPlugin: run.status === 'failed' ? scheduleRunMissingPlugin(run) : undefined,
+      } : undefined;
+      const latestFailedRun = candidate && (!existing?.latestFailedRun || compareFailedScheduleRuns(candidate, existing.latestFailedRun) > 0)
+        ? candidate : existing?.latestFailedRun;
       const running = (existing?.running ?? false) || run.status === 'running';
       const isLatest = !existing || firedAt >= existing.latestRunAt;
       index.set(run.sessionId, {
         scheduleId: isLatest ? scheduleId : existing.scheduleId,
-        scheduleName: isLatest ? (schedule?.name || scheduleId) : existing.scheduleName,
+        scheduleName: isLatest ? schedule?.name || scheduleId : existing.scheduleName,
         scheduleStatus: isLatest ? schedule?.status : existing.scheduleStatus,
+        ...(isLatest ? nextFireAtField(schedule) : existing.nextFireAt !== undefined ? { nextFireAt: existing.nextFireAt } : {}),
         allSchedulesStopped: false,
         unreadRunIds,
         unreadCount: unreadRunIds.length,
+        latestFailedRun,
+        hasUnreadFailedRun: existing?.hasUnreadFailedRun === true || isUnreadFailure,
         running,
         latestRunAt: Math.max(existing?.latestRunAt ?? 0, firedAt),
       });
@@ -654,9 +791,18 @@ export function buildSessionScheduleIndex(
       const status = schedulesById.get(scheduleId)?.status;
       return status === 'paused' || status === 'expired';
     });
-    index.set(sessionId, { ...info, allSchedulesStopped });
+    const hasActiveFollowUp = Array.from(scheduleIds).some((scheduleId) => {
+      const schedule = schedulesById.get(scheduleId);
+      return schedule?.status === 'active' && schedule.targetSessionId === sessionId;
+    });
+    index.set(sessionId, { ...info, allSchedulesStopped, hasActiveFollowUp });
   }
   return index;
+}
+
+function nextFireAtField(schedule: RemoteSchedule | undefined): { nextFireAt?: number } {
+  const nextFireAt = schedule ? toMillis(schedule.nextFireAt) : 0;
+  return nextFireAt > 0 ? { nextFireAt } : {};
 }
 
 export function buildSessionMessagePreviewIndex(
@@ -678,7 +824,9 @@ function matchesStatusFilter(
 ): boolean {
   if (filter === 'all') return session.status !== 'deleted';
   if (filter === 'waiting') {
-    return session.status !== 'deleted' && (options.pendingInteractionIndex?.get(session.id) ?? 0) > 0;
+    return (
+      session.status !== 'deleted' && (options.pendingInteractionIndex?.get(session.id) ?? 0) > 0
+    );
   }
   if (filter === 'automation') {
     return session.status !== 'deleted' && isAutomationSession(session, options.scheduleIndex);
@@ -706,6 +854,7 @@ export function matchesSearchQuery(
     // 不显示这个词的行(PR #1031 review P1)。副作用:`[Schedule] ` 这个**不显示**的
     // 内部前缀不再可搜,自动化任务名另有 scheduleInfo.scheduleName 那条覆盖。
     remoteSessionDisplayTitle(session, options.unnamedLabel),
+    session.pluginSession?.name,
     session.workingDir,
     session.model,
     session.agentKind,
@@ -737,7 +886,7 @@ function normalizeInlinePreview(value: string): string | null {
 function compareSessions(a: RemoteSession, b: RemoteSession): number {
   const pinnedDiff = Number(!!b.pinnedAt) - Number(!!a.pinnedAt);
   if (pinnedDiff !== 0) return pinnedDiff;
-  return lastActivity(b).localeCompare(lastActivity(a));
+  return compareSessionListStrings(lastActivity(b), lastActivity(a));
 }
 
 function normalizeSearchQuery(value: string | undefined): string {
@@ -745,11 +894,11 @@ function normalizeSearchQuery(value: string | undefined): string {
 }
 
 function isDialogueSession(session: RemoteSession): boolean {
-  return session.workspaceKind === 'dialogue' || !session.workingDir;
+  return !session.companion?.taskProjectDir && (session.workspaceKind === 'dialogue' || !session.workingDir);
 }
 
 function lastActivity(session: RemoteSession): string {
-  return session.userSendAt ?? session.updatedAt ?? session.createdAt;
+  return getSessionListActivityAt(session) ?? session.createdAt;
 }
 
 function projectTitle(workingDir: string): string {
@@ -761,7 +910,8 @@ function projectTitle(workingDir: string): string {
 const SCHEDULE_PREFIX = '[Schedule] ';
 
 function isAutomationGeneratedSession(session: RemoteSession): boolean {
-  return session.source === 'scheduler' || session.title.startsWith(SCHEDULE_PREFIX);
+  return session.source === 'scheduler'
+    || (typeof session.title === 'string' && session.title.startsWith(SCHEDULE_PREFIX));
 }
 
 function isAutomationSession(
@@ -772,10 +922,11 @@ function isAutomationSession(
 }
 
 function automationDisplayTitle(session: RemoteSession): string {
-  if (!isAutomationGeneratedSession(session)) return session.title || '';
-  return session.title.startsWith(SCHEDULE_PREFIX)
-    ? session.title.slice(SCHEDULE_PREFIX.length)
-    : session.title || '';
+  const title = typeof session.title === 'string' ? session.title : '';
+  if (!isAutomationGeneratedSession(session)) return title;
+  return title.startsWith(SCHEDULE_PREFIX)
+    ? title.slice(SCHEDULE_PREFIX.length)
+    : title;
 }
 
 function fallbackScheduleInfo(session: RemoteSession): RemoteSessionScheduleInfo | null {
@@ -836,16 +987,47 @@ export function groupAutomationListItems(
   return next;
 }
 
+/** 伙伴例行任务 Session（含旧主机不带 routineId 的行），供自动化筛选与归组共用。 */
+export function isTeammateRoutineSession(session: RemoteSessionListItem['session']): boolean {
+  const like = session as {
+    source?: unknown;
+    orcaRole?: unknown;
+    companion?: { role?: unknown } | null;
+  };
+  return like.source === 'bot' && like.orcaRole !== 'worker' && like.companion?.role === 'routine';
+}
+
 /**
- * 单条列表项的自动化组键(不含 scopeKey 前缀):`schedule:<id>`,或无 run 记录的 legacy 会话
- * 兜底 `fallback:...`。导出给「自动化任务作用域」页用同一算法反查某任务的全部运行。
+ * 列表自动化任务统一判定（分组与「隐藏自动化任务」筛选共用）：
+ * 覆盖定时自动化（`source === 'scheduler'` 及历史 `[Schedule] ` 标题前缀）与伙伴例行任务。
+ */
+export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
+  return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
+}
+
+/**
+ * 旧伙伴例行任务专线(`source='bot'`、`companion.role='routine'`)按例行规则归组,与桌面
+ * getAutomationSidebarGroupInfo 同口径;旧主机不带 routineId 时返回 null,维持逐条显示。
+ */
+function teammateRoutineGroupKey(session: RemoteSessionListItem['session']): string | null {
+  if (!isTeammateRoutineSession(session)) return null;
+  const companion = (session as { companion?: { id?: string | null; routineId?: string | null } | null }).companion;
+  if (!companion?.id || !companion.routineId) return null;
+  return `routine:${companion.id}:${companion.routineId}`;
+}
+
+/**
+ * 单条列表项的自动化组键(不含 scopeKey 前缀):`schedule:<id>`、旧伙伴例行任务 `routine:<伙伴>:<规则>`,
+ * 或无 run 记录的 legacy 会话兜底 `fallback:...`。导出给「自动化任务作用域」页用同一算法反查某任务的全部运行。
  */
 export function automationGroupKey(item: RemoteSessionListItem): string | null {
+  const routineKey = teammateRoutineGroupKey(item.session);
+  if (routineKey) return routineKey;
   if (!isAutomationGeneratedSession(item.session)) return null;
   const scheduleInfo = item.scheduleInfo;
   if (scheduleInfo?.scheduleId) return `schedule:${scheduleInfo.scheduleId}`;
   const workspace = item.session.workspaceKind ?? 'project';
-  const dir = item.session.workingDir ?? '__no_working_dir__';
+  const dir = sessionTaskProjectDirectory(item.session) ?? '__no_working_dir__';
   return `fallback:${workspace}:${dir}:${item.title}`;
 }
 
@@ -862,7 +1044,8 @@ function toAutomationGroupListItem(
   // 组行的活动时间取组内最新一条,不跟随 primary —— primary 可能是较旧的未读 / 运行中 run,
   // 用它的时间会让上游(首页项目卡 latestActivityAt、日期分桶、行右侧时间)把整组排成旧活动。
   const latestActivityAt = group.reduce(
-    (latest, item) => (item.lastActivityAt.localeCompare(latest) > 0 ? item.lastActivityAt : latest),
+    (latest, item) =>
+      compareSessionListStrings(item.lastActivityAt, latest) > 0 ? item.lastActivityAt : latest,
     primary.lastActivityAt,
   );
   return {
@@ -873,7 +1056,7 @@ function toAutomationGroupListItem(
       '自动化',
       `${group.length} 个任务`,
       primary.worktreeLabel,
-      agentLabel(primary.session.agentKind),
+      agentLabel(primary.session.agentKind, localizer),
       primary.session.model,
     ].filter(Boolean).join(' · '),
     detail: [
@@ -908,14 +1091,17 @@ function toAutomationGroupListItem(
 
 /**
  * 组的 primary(收起组"点行直开"的目标,也是组行的图标 / 预览来源):
- * 待处理交互 > 运行中 > 有未读 > 最新。待处理交互最优先 —— 它在等用户行动才能推进,
- * 组行的红点也来自它,点行必须落在这条上,否则用户要的确认被藏进展开列表。
+ * 与桌面折叠组一致：未读失败优先，其余打开最新运行；等待交互仍在展开子行显示。
  */
 function pickAutomationPrimaryItem(group: readonly RemoteSessionListItem[]): RemoteSessionListItem {
-  return group.find((item) => item.pendingInteractionCount > 0)
-    ?? group.find((item) => item.scheduleInfo?.running)
-    ?? group.find((item) => (item.scheduleInfo?.unreadCount ?? 0) > 0)
-    ?? group[0];
+  return (
+    group.find(
+      (item) =>
+        hasPendingSessionInterruption(item.session) ||
+        item.scheduleInfo?.hasUnreadFailedRun ||
+        (item.liveActivity?.phase === 'error' && item.liveActivity.attention),
+    ) ?? group.reduce((a, b) => (lastActivity(b.session) > lastActivity(a.session) ? b : a))
+  );
 }
 
 function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessionScheduleInfo | null {
@@ -925,20 +1111,26 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   const unreadRunIds = Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadRunIds ?? [])));
   return {
     ...base,
+    hasActiveFollowUp: group.some((item) => item.scheduleInfo?.hasActiveFollowUp === true),
     allSchedulesStopped: group.every((item) => item.scheduleInfo?.allSchedulesStopped === true),
     unreadRunIds,
     unreadCount: unreadRunIds.length,
+    hasUnreadFailedRun: group.some((item) => item.scheduleInfo?.hasUnreadFailedRun === true),
     running: group.some((item) => item.scheduleInfo?.running),
     latestRunAt: Math.max(...group.map((item) => item.scheduleInfo?.latestRunAt ?? 0)),
   };
 }
 
-function isUnreadRunStatus(status: RemoteScheduleRunStatus): boolean {
-  return status === 'success' || status === 'failed' || status === 'aborted' || status === 'interrupted';
-}
-
-function agentLabel(agentKind: RemoteSession['agentKind']): string {
-  return agentKind === 'codex' ? 'Codex' : agentKind === 'pi' ? 'Pi' : 'Claude Code';
+function agentLabel(
+  agentKind: RemoteSession['agentKind'],
+  localizer?: PresentationLocalizer,
+): string {
+  if (agentKind === 'codex') return 'Codex';
+  if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'acp') {
+    return presentationText(localizer, 'models.pluginEngines.genericName', '插件引擎');
+  }
+  return 'Claude Code';
 }
 
 function sessionStatusLabel(status: RemoteSession['status']): string {
@@ -971,11 +1163,13 @@ function isSearchablePreviewMessage(message: RemoteMessage): boolean {
   // 消息流渲染成「已自动继续」分隔卡,预览同样不能把它当用户消息展示——按文本
   // 过滤不可行(用户真发「继续」是合法消息),只认落库标记。
   if (message.role === 'user' && message.agentMeta?.autoResume === true) return false;
-  return message.role === 'user'
-    || message.role === 'assistant'
-    || message.role === 'system'
-    || message.role === 'ask_user'
-    || message.role === 'plan_review';
+  return (
+    message.role === 'user' ||
+    message.role === 'assistant' ||
+    message.role === 'system' ||
+    message.role === 'ask_user' ||
+    message.role === 'plan_review'
+  );
 }
 
 export function sessionRowMessagePreview(session: RemoteSession): string | null {
@@ -1074,7 +1268,7 @@ function contentRefName(value: unknown): string | null {
   const record = value as Record<string, unknown>;
   for (const key of ['name', 'originalName', 'fileName', 'path', 'url']) {
     const item = record[key];
-    if (typeof item === 'string' && item.trim()) return item.trim().split('/').pop() ?? item.trim();
+    if (typeof item === 'string' && item.trim()) return item.trim().split(/[\\/]/).pop() ?? item.trim();
   }
   return null;
 }

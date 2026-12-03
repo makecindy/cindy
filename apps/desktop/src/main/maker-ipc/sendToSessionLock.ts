@@ -1,6 +1,20 @@
 import { createLogger } from '../logger.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const log = createLogger('maker-ipc:send-to-session-lock');
+
+// 当前异步链已持有的锁记录。ALS 沿 await/回调自动传播，用于识别同链重入：
+// 锁临界区内部再触发一次取同把锁的调用（如 orca 派发排水队列时
+// drain → sendToAgentAccepted）若照常排队，会等自己释放 = 自锁到 300s bail。
+// 记录随临界区生命周期失效：未 await 的后台任务会继承 ALS 上下文，但外层
+// 释放（或条目被 bail 结算）后 active=false，它必须重新排队而不是绕过新持有者。
+interface HeldLockRecord {
+  /** 本次获取实际安装的锁条目；仅用于在条目结算时标记失效，不用于判断归属。 */
+  entry: Promise<unknown>;
+  active: boolean;
+}
+
+const heldLockKeys = new AsyncLocalStorage<ReadonlyMap<string, HeldLockRecord>>();
 
 /**
  * Per-session send/route serialization. Every local send path (maker:send,
@@ -23,8 +37,76 @@ const log = createLogger('maker-ipc:send-to-session-lock');
  * tolerate lock-external UI sends. Every bail escalates via `log.warn` with
  * the holder's stage so the original hang point (getSessionMeta /
  * getSessionRowSnapshot / ensureQueueRestored / …) is identifiable from logs.
+ * Exception: an acquired explicit restart never bails while native close is
+ * unresolved; its fence rejects later work until the real operation settles.
  */
 export const sendToSessionLocks = new Map<string, Promise<unknown>>();
+
+// A native close cannot be cancelled by a Promise timeout. Until it settles,
+// reject new work rather than allowing the ordinary stale-lock watchdog to
+// overlap a new runtime with that close. Only this session is fenced.
+const restarts = new Map<string, { token: symbol; acquired: boolean }>();
+const lockWaiters = new Map<string, Set<(error: Error) => void>>();
+
+export class SessionRestartInProgressError extends Error {}
+
+export function assertSessionNotRestarting(sessionId: string, token?: symbol): void {
+  const restart = restarts.get(sessionId);
+  if (restart && restart.token !== token) {
+    throw new SessionRestartInProgressError(
+      'Session restart is still in progress; retry after the previous runtime closes',
+    );
+  }
+}
+
+export async function waitForSendToSessionLock(
+  sessionId: string,
+  previous: Promise<unknown> | undefined,
+  token?: symbol,
+  signal?: AbortSignal,
+): Promise<void> {
+  assertSessionNotRestarting(sessionId, token);
+  signal?.throwIfAborted();
+  const waiters = lockWaiters.get(sessionId) ?? new Set<(error: Error) => void>();
+  lockWaiters.set(sessionId, waiters);
+  let rejectWait!: (error: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    rejectWait = reject;
+  });
+  waiters.add(rejectWait);
+  const onAbort = () => rejectWait(signal!.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    await Promise.race([Promise.resolve(previous).catch(() => undefined), interrupted]);
+    signal?.throwIfAborted();
+    assertSessionNotRestarting(sessionId, token);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    waiters.delete(rejectWait);
+    if (waiters.size === 0 && lockWaiters.get(sessionId) === waiters) lockWaiters.delete(sessionId);
+  }
+}
+
+export async function withSessionRestartLock<T>(
+  sessionId: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  assertSessionNotRestarting(sessionId);
+  const restart = { token: Symbol(sessionId), acquired: false };
+  restarts.set(sessionId, restart);
+  for (const reject of lockWaiters.get(sessionId) ?? []) {
+    reject(new SessionRestartInProgressError('Session restart is in progress'));
+  }
+  let release: (() => void) | undefined;
+  try {
+    release = await acquireSendToSessionLock(sessionId, restart.token);
+    restart.acquired = true;
+    return await task();
+  } finally {
+    restarts.delete(sessionId);
+    release?.();
+  }
+}
 
 const SEND_LOCK_WARN_MS = 30_000;
 const SEND_LOCK_BAIL_MS = 5 * 60_000;
@@ -37,6 +119,10 @@ export function hasSendToSessionLock(sessionId: string): boolean {
  * Install `run` as the session's current lock entry and return a promise that
  * mirrors `run`'s real settlement for the caller. The stored map entry settles
  * when `run` settles OR when the bail timeout fires, whichever comes first.
+ *
+ * Returns the **entry** this call installed (not the map tail): a later waiter's
+ * `install` overwrites the map immediately, so ownership checks must use the
+ * entry captured here instead of re-reading `sendToSessionLocks`.
  */
 function installSendToSessionLockEntry(
   sessionId: string,
@@ -67,6 +153,7 @@ function installSendToSessionLockEntry(
       }, SEND_LOCK_WARN_MS);
       warnTimer.unref?.();
       bailTimer = setTimeout(() => {
+        if (restarts.get(sessionId)?.acquired) return;
         log.warn(
           'sendToSession lock bailed out; later senders proceed while the stuck holder finishes',
           {
@@ -83,10 +170,7 @@ function installSendToSessionLockEntry(
   // only as a legacy guard, and a rejecting entry would surface as an unhandled
   // rejection once the bail gate races it.
   const entry = Promise.race([
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+    Promise.all([Promise.resolve(previous).catch(() => undefined), run.catch(() => undefined)]),
     bailGate,
   ]);
   void entry.finally(() => {
@@ -98,7 +182,7 @@ function installSendToSessionLockEntry(
     }
   });
   sendToSessionLocks.set(sessionId, entry);
-  return run;
+  return entry;
 }
 
 /**
@@ -106,9 +190,21 @@ function installSendToSessionLockEntry(
  *
  * Direct-send callers need this lease form because applying a deferred agent switch,
  * refreshing the resulting live Session, and calling Session.send happen in different
- * modules but must remain one atomic route decision.
+ * modules but must remain one atomic route decision. `getStage` is sampled when
+ * a watchdog fires, so callers can identify the current await without logging
+ * task content. Keep the getter alive until release, including lease handoffs.
+ * `signal` cancels admission only. Once acquired, the caller must finish its
+ * operation/cleanup and release the lease; abort cannot safely unlock a live write.
  */
-export async function acquireSendToSessionLock(sessionId: string): Promise<() => void> {
+/** Lease form plus the entry this acquisition actually installed. */
+async function acquireSendToSessionLockEntry(
+  sessionId: string,
+  restartToken?: symbol,
+  getStage?: () => string | undefined,
+  signal?: AbortSignal,
+): Promise<{ release: () => void; entry: Promise<unknown> }> {
+  assertSessionNotRestarting(sessionId, restartToken);
+  signal?.throwIfAborted();
   const previous = sendToSessionLocks.get(sessionId);
   const waitPrevious = previous ? previous.catch(() => undefined) : Promise.resolve();
   let releaseGate!: () => void;
@@ -116,25 +212,77 @@ export async function acquireSendToSessionLock(sessionId: string): Promise<() =>
     releaseGate = resolve;
   });
   const run = waitPrevious.then(() => gate);
-  installSendToSessionLockEntry(sessionId, run);
-  await waitPrevious;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
+  const entry = installSendToSessionLockEntry(sessionId, run, getStage);
+  try {
+    await waitForSendToSessionLock(sessionId, previous, restartToken, signal);
+  } catch (error) {
+    // Cancel this waiter, but its queue entry still waits for its predecessor.
     releaseGate();
+    throw error;
+  }
+  let released = false;
+  return {
+    entry,
+    release: () => {
+      if (released) return;
+      released = true;
+      releaseGate();
+    },
   };
+}
+
+export async function acquireSendToSessionLock(
+  sessionId: string,
+  restartToken?: symbol,
+  getStage?: () => string | undefined,
+  signal?: AbortSignal,
+): Promise<() => void> {
+  const { release } = await acquireSendToSessionLockEntry(sessionId, restartToken, getStage, signal);
+  return release;
+}
+
+/** A recovery wait must not retain an outer, reentrant send fence. */
+export function isSendToSessionLockHeldByCurrentCall(sessionId: string): boolean {
+  return heldLockKeys.getStore()?.get(sessionId)?.active === true;
 }
 
 /** Serialize every local send / runtime release / route mutation for one session. */
 export async function withSendToSessionLock<T>(
   sessionId: string,
   task: () => Promise<T>,
+  getStage?: () => string | undefined,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const release = await acquireSendToSessionLock(sessionId);
+  signal?.throwIfAborted();
+  // 同异步链重入直接放行：同一条链是天然串行的，与自身不存在竞争；
+  // 不放行则嵌套获取会等自己持有的条目结算，自锁到 bail。跨链互斥不变。
+  // 归属只看「本链临界区是否仍在进行」：外层 finally / 条目结算（含 300s
+  // bail 强制结算）都把记录置为失效，继承上下文的后台任务因此落回正常排队。
+  // 不能用 `sendToSessionLocks.get(sessionId)` 判断归属——那是队尾，后来的
+  // 等待者一排队就会换掉它（会让持锁者的嵌套调用排到等待者后面，又成自锁）。
+  const held = heldLockKeys.getStore()?.get(sessionId);
+  if (held?.active) {
+    // 重入放行仍要过重启栅栏：withSessionRestartLock 会先登记重启标记再排队，
+    // 所以“重启已在等待”是一个与持锁无关的状态；跳过它会让嵌套发送在重启
+    // 开始后继续执行，违反“重启开始后拒绝新工作”。
+    assertSessionNotRestarting(sessionId);
+    return task();
+  }
+  const { release, entry } = await acquireSendToSessionLockEntry(sessionId, undefined, getStage, signal);
+  const record: HeldLockRecord = { entry, active: true };
+  // 条目结算（含 bail 强制结算）即视为不再持有：此时嵌套调用必须重新排队。
+  void entry.then(() => {
+    record.active = false;
+  }, () => {
+    record.active = false;
+  });
+  const nextHeld = new Map(heldLockKeys.getStore() ?? []);
+  nextHeld.set(sessionId, record);
   try {
-    return await task();
+    signal?.throwIfAborted();
+    return await heldLockKeys.run(nextHeld, task);
   } finally {
+    record.active = false;
     release();
   }
 }
@@ -153,4 +301,14 @@ export function trackSendToSessionLockRun<T>(
 ): Promise<T> {
   installSendToSessionLockEntry(sessionId, run as Promise<unknown>, getStage);
   return run;
+}
+
+// A request may start before rewind and acquire the write lock only afterwards.
+// Capture this generation before async preparation and validate inside the lock.
+const rewindGenerations = new Map<string, number>();
+export function getSessionRewindGeneration(sessionId: string): number {
+  return rewindGenerations.get(sessionId) ?? 0;
+}
+export function advanceSessionRewindGeneration(sessionId: string): void {
+  rewindGenerations.set(sessionId, getSessionRewindGeneration(sessionId) + 1);
 }

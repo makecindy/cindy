@@ -13,15 +13,33 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { LedgerDb } from '../ledger';
-import type { MediaRefCompensationScope } from '../refCompensationJournal';
+import type { MediaRefCompensationScope } from '../refCompensationJournal.desktop';
 import { fileSymlinkFixture } from './fileSymlinkFixture';
+import { dataOwnerStorageKey } from '../../dataOwnerPath';
 
 let tmpUserData = '';
 const OWNER_ID = 'owner-a';
-const OWNER_KEY = 'a'.repeat(20);
+const OWNER_KEY = dataOwnerStorageKey(OWNER_ID);
 const OWNER_SCOPE_KEY = 'cloud:owner-a:1';
+
+const symlinkSupported = (() => {
+  const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-symlink-probe-'));
+  const target = path.join(probeRoot, 'target');
+  const link = path.join(probeRoot, 'link');
+  try {
+    fs.writeFileSync(target, 'probe');
+    fs.symlinkSync(target, link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(probeRoot, { recursive: true, force: true });
+  }
+})();
+
+const symlinkIt = symlinkSupported ? it : it.skip;
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpUserData },
@@ -37,7 +55,7 @@ vi.mock('../../appSessionState', () => ({
 const schema = await import('../../localDb/schema');
 const ledger = await import('../ledger');
 const ingest = await import('../ingest');
-const refCompensation = await import('../refCompensationJournal');
+const refCompensation = await import('../refCompensationJournal.desktop');
 
 const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
 const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
@@ -61,8 +79,9 @@ function freshDb(): LedgerDb {
 
 let db: LedgerDb;
 
-beforeAll(() => {
-  tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-test-'));
+beforeAll(async () => {
+  // Use the store's native realpath so injected attacks also match Windows 8.3 aliases.
+  tmpUserData = await fsp.realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-test-')));
 });
 
 afterAll(() => {
@@ -269,7 +288,7 @@ describe('ingestMedia(全局去重)', () => {
     expect(db.select().from(schema.mediaRefs).all()).toHaveLength(1);
   });
 
-  it('symlink 拒绝后账本零副作用,不追随链接改仓外文件', async () => {
+  symlinkIt('symlink 拒绝后账本零副作用,不追随链接改仓外文件', async () => {
     const dest = blobPathOf(PNG_HASH, '.png');
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-ingest-outside-'));
     const outside = path.join(outsideDir, 'leave-me-alone.bin');
@@ -680,4 +699,22 @@ describe('ingestMedia(白名单外拒绝)', () => {
     expect(ingest.supportedMime('image/png')).toBe(true);
     expect(ingest.supportedMime('application/zip')).toBe(false);
   });
+});
+
+it('compensates an entire recovery larger than one journal shard when its final write fails', async () => {
+  const refIds = Array.from({ length: 300 }, () => randomUUID());
+  const scope = compensationScope();
+  await ingest.ingestMedia({ buffer: PNG_BYTES, mimeType: 'image/png', refs: [] }, db);
+  await expect(refCompensation.withMediaRefCompensation({
+    scope, refIds,
+    perform: async () => {
+      for (const id of refIds) await ledger.addRef({ id, hash: PNG_HASH, refKind: 'session-attachment', refId: 'batch-session' }, db);
+      const markers = fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.pending.json'));
+      expect(markers).toHaveLength(2);
+      throw new Error('last attachment failed');
+    },
+    compensate: id => ledger.removeRefById(id, db),
+  })).rejects.toThrow('last attachment failed');
+  expect(await db.select().from(schema.mediaRefs)).toEqual([]);
+  expect(fs.readdirSync(scope.journalDir).filter(name => name.endsWith('.json'))).toEqual([]);
 });

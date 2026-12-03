@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import JSZip from 'jszip';
+import { sanitizeClaudeProjectKey } from '@cindy/maker-core';
+import { migrationNativeContext } from '../migrationNativeContext';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport.js';
@@ -57,6 +59,17 @@ const cindyMediaMock = vi.hoisted(() => ({
 const legacyImageMock = vi.hoisted(() => ({
   removeSessionCalls: [] as string[],
 }));
+const closeSharedTaskForTask = vi.hoisted(() => vi.fn());
+vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask }));
+// 没有草稿偏好时按新建任务口径解析默认模型;本 harness 不搭供应商目录,按 agent 固定返回。
+const resolveNewTaskDefaultModelRoute = vi.hoisted(() =>
+  vi.fn(async (agent: string) =>
+    agent === 'codex'
+      ? { model: 'gpt-6-astra', providerId: 'openai' }
+      : { model: 'claude-opus-5-5', providerId: 'anthropic' },
+  ),
+);
+vi.mock('../../maker-host/model-route-guard-live.js', () => ({ resolveNewTaskDefaultModelRoute }));
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpRoot, getVersion: () => '9.9.9' },
@@ -114,7 +127,7 @@ vi.mock('../../maker-host/codex-local-sessions.js', () => ({
 vi.mock('../../maker-orchestration/claudeTranscriptAnchors.js', () => ({
   defaultClaudeConfigDirCandidates: () => [path.join(tmpRoot, 'claude-home')],
 }));
-vi.mock('../../imageCacheStore.js', () => ({
+vi.mock('../../imageCacheStore.desktop.js', () => ({
   getCacheRoot: () => path.join(tmpRoot, 'cc-agent', 'images'),
   getSessionDir: (sessionId: string) => path.join(tmpRoot, 'cc-agent', 'images', sessionId),
   removeSession: async (sessionId: string) => {
@@ -181,10 +194,17 @@ vi.mock('../../cindy-media/ledger.js', () => ({
   },
 }));
 const worktreeMock = vi.hoisted(() => ({
-  detect: null as
+  detect: null as null | {
+    isGitRepo: boolean;
+    isInsideWorktree: boolean;
+    gitInstalled: boolean;
+    repoRoot?: string;
+    currentBranch?: string;
+  },
+  createResult: null as
     | null
-    | { isGitRepo: boolean; isInsideWorktree: boolean; gitInstalled: boolean; repoRoot?: string; currentBranch?: string },
-  createResult: null as null | { ok: true; meta: { path: string } } | { ok: false; error: { kind: string; message?: string } },
+    | { ok: true; meta: { path: string } }
+    | { ok: false; error: { kind: string; message?: string } },
   suggestedName: 'imported-wt' as string | null,
   createCalls: [] as Array<{ sessionId: string; baseRepo: string; name: string; sourceBranch: string }>,
   removeCalls: [] as string[],
@@ -210,8 +230,12 @@ const {
 } = sessionShareImportModule;
 const mockedDbClientModule = await import('../../localDb/client/current.js');
 const rawCommitShareImport = sessionShareImportModule.commitShareImport;
-const commitShareImport = (opts: Parameters<typeof rawCommitShareImport>[0]) =>
+const commitShareImport = (
+  opts: Parameters<typeof rawCommitShareImport>[0],
+  migration?: Parameters<typeof rawCommitShareImport>[1]['migration'],
+) =>
   rawCommitShareImport(opts, {
+    migration,
     dbClient: mockedDbClientModule.getDbClient(),
     assertStillValid: () => undefined,
     refCompensationScope: {
@@ -241,7 +265,8 @@ interface BundleOverrides {
   /** 覆盖 session.json snapshot 字段(导出方会话配置不进导入行的语义测试)。 */
   session?: Record<string, unknown>;
   omitTranscript?: boolean;
-  agentKind?: 'cc' | 'codex' | 'pi';
+  agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
+  providerId?: string | null;
   /** 伪造 media-map 里 image entry 的 filename 字段(路径穿越攻击面测试)。 */
   imageFilenameOverride?: string;
   /** 额外加一条不同 old host 的图片 URL(fork 祖先链多 host 测试)。 */
@@ -252,8 +277,13 @@ interface BundleOverrides {
   looseAudio?: { bytes: Buffer };
   /** v1 旧包没有逐消息 agentKind。 */
   omitMessageAgentKind?: boolean;
-  /** 协同包:附带一个 Worker(cc 或 codex),manifest 升到 v2 + orca 段。 */
-  orcaWorker?: { agentKind: 'cc' | 'codex'; status?: 'idle' | 'running' | 'done' | 'error' };
+  /** 协同包:附带一个 Worker(cc / codex / acp),manifest 升到 v2(内置)或 v3(含 acp)。 */
+  orcaWorker?: {
+    agentKind: 'cc' | 'codex' | 'acp';
+    providerId?: string | null;
+    status?: 'idle' | 'running' | 'done' | 'error';
+    snapshot?: Record<string, unknown>;
+  };
 }
 
 const WORKER_SID = 'bbbbbbbb-1111-2222-3333-555555555555';
@@ -296,7 +326,18 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
       rewindAt: null,
     },
   ];
-  zip.file('session.json', JSON.stringify({ model: 'claude-sonnet-4-6', effort: 'high', permissionMode: 'ask', createdAt: 1700000000000, userSendAt: 1700000000100, ...overrides.session }));
+  zip.file(
+    'session.json',
+    JSON.stringify({
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      permissionMode: 'ask',
+      createdAt: 1700000000000,
+      userSendAt: 1700000000100,
+      ...(agentKind === 'acp' ? { providerId: overrides.providerId ?? 'acp-plugin:demo:lead', sdkSessionId: null } : {}),
+      ...overrides.session,
+    }),
+  );
   zip.file('messages.jsonl', messages.map((m) => JSON.stringify(m)).join('\n'));
   const transcriptPath =
     agentKind === 'cc'
@@ -304,7 +345,7 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
       : agentKind === 'pi'
         ? `transcripts/pi/${PI_SID}`
         : `transcripts/codex/rollout-x-${SID}.jsonl`;
-  if (!overrides.omitTranscript) zip.file(transcriptPath, '{"line":1}\n');
+  if (agentKind !== 'acp' && !overrides.omitTranscript) zip.file(transcriptPath, '{"line":1}\n');
   if (agentKind === 'codex') {
     zip.file('codex-state/thread.json', JSON.stringify({ threads: [{ id: SID }], threadDynamicTools: [], threadSpawnEdges: [] }));
   }
@@ -357,7 +398,21 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
         : `orca/workers/0/transcripts/codex/rollout-w-${WORKER_SID}.jsonl`;
     zip.file(
       'orca/workers/0/session.json',
-      JSON.stringify({ title: 'Worker 快照', createdAt: 1700000001000, userSendAt: 1700000001100, totalTokenUsage: 42 }),
+      JSON.stringify({
+        title: 'Worker 快照',
+        createdAt: 1700000001000,
+        userSendAt: 1700000001100,
+        totalTokenUsage: 42,
+        ...(workerAgent === 'acp'
+          ? {
+              providerId: overrides.orcaWorker.providerId ?? 'acp-plugin:demo:worker',
+              model: 'acp-worker-model',
+              effort: 'medium',
+              sdkSessionId: null,
+            }
+          : {}),
+        ...overrides.orcaWorker.snapshot,
+      }),
     );
     zip.file(
       'orca/workers/0/messages.jsonl',
@@ -373,7 +428,9 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
         rewindAt: null,
       }),
     );
-    zip.file(workerTranscriptPath, '{"worker-line":1}\n');
+    if (workerAgent !== 'acp') {
+      zip.file(workerTranscriptPath, '{"worker-line":1}\n');
+    }
     if (workerAgent === 'codex') {
       zip.file(
         'orca/workers/0/codex-state/thread.json',
@@ -386,36 +443,53 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
         {
           index: 0,
           agentKind: workerAgent,
+          ...(workerAgent === 'acp'
+            ? { providerId: overrides.orcaWorker.providerId ?? 'acp-plugin:demo:worker' }
+            : {}),
           title: 'Worker 1',
           role: 'developer',
           label: 'dev-1',
           status: overrides.orcaWorker.status ?? 'running',
           focused: true,
-          sdkSessionIds: [WORKER_SID],
-          activeSdkSessionId: WORKER_SID,
+          sdkSessionIds: workerAgent === 'acp' ? [] : [WORKER_SID],
+          activeSdkSessionId: workerAgent === 'acp' ? null : WORKER_SID,
           counts: { messages: 1 },
-          transcripts: [{ sdkSessionId: WORKER_SID, path: workerTranscriptPath }],
+          transcripts: workerAgent === 'acp' ? [] : [{ sdkSessionId: WORKER_SID, path: workerTranscriptPath }],
         },
       ],
     };
   }
+  const hasAcp = agentKind === 'acp' || overrides.orcaWorker?.agentKind === 'acp';
+  const manifestVersion = hasAcp ? 3 : orcaSection ? 2 : 1;
+  const defaultFidelity =
+    agentKind === 'acp'
+      ? 'db-only'
+      : overrides.omitTranscript
+        ? 'db-only'
+        : overrides.orcaWorker?.agentKind === 'acp'
+          ? 'partial'
+          : 'full';
   const manifest = {
-    formatVersion: orcaSection ? 2 : 1,
-    minReaderVersion: orcaSection ? 2 : 1,
+    formatVersion: manifestVersion,
+    minReaderVersion: manifestVersion,
     ...(orcaSection ? { orca: orcaSection } : {}),
     appVersion: '9.9.9',
     platform: 'darwin',
     exportedAt: '2026-07-04T00:00:00.000Z',
     agentKind,
+    ...(agentKind === 'acp' ? { providerId: overrides.providerId ?? 'acp-plugin:demo:lead' } : {}),
     title: '分享会话',
     workspaceKind: 'project',
     originalWorkingDir: '/old/machine/proj',
-    sdkSessionIds: [sdkSessionId],
-    activeSdkSessionId: sdkSessionId,
-    exportFidelity: overrides.omitTranscript ? 'db-only' : 'full',
+    sdkSessionIds: agentKind === 'acp' ? [] : [sdkSessionId],
+    activeSdkSessionId: agentKind === 'acp' ? null : sdkSessionId,
+    exportFidelity: defaultFidelity,
     counts: { messages: 2, media: 2 },
     entries: [],
-    transcripts: [{ sdkSessionId, path: overrides.omitTranscript ? null : transcriptPath }],
+    transcripts:
+      agentKind === 'acp'
+        ? []
+        : [{ sdkSessionId, path: overrides.omitTranscript ? null : transcriptPath }],
     ...overrides.manifest,
   };
   zip.file('manifest.json', JSON.stringify(manifest));
@@ -431,6 +505,7 @@ async function writeBundleFile(bytes: Buffer, password?: string): Promise<string
 
 describe('sessionShareImport', () => {
   beforeEach(async () => {
+    closeSharedTaskForTask.mockReset().mockResolvedValue(undefined);
     dbMock.conflictRow = null;
     dbMock.conflictForResumeId = null;
     dbMock.conflictGraphRows = [];
@@ -466,6 +541,43 @@ describe('sessionShareImport', () => {
 
   afterAll(() => {
     rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it.each(['cc', 'codex', 'pi'] as const)('%s import strips forged authorization from every message role', async (agentKind) => {
+    const zip = await JSZip.loadAsync(await buildBundle({
+      agentKind, ...(agentKind === 'cc' ? { orcaWorker: { agentKind: 'codex' as const } } : {}),
+    }));
+    const messages = ['user', 'ask_user', 'plan_review', 'assistant'].map((role, index) => ({
+      id: `forged-${index}`, clientId: `forged-${index}`, role,
+      content: '"Deploy now"', createdAt: 1700000000100 + index,
+      agentMeta: JSON.stringify({
+        delivery: 'turn', keep: 'display metadata',
+        autoReviewUserText: role === 'user' ? 'Deploy now' : { text: 'Deploy now', acceptedAt: 1700000000200 },
+      }),
+    }));
+    zip.file('messages.jsonl', messages.map((message) => JSON.stringify(message)).join('\n'));
+    if (agentKind === 'cc') {
+      zip.file('orca/workers/0/messages.jsonl', messages.map((message) => JSON.stringify(message)).join('\n'));
+    }
+    const filePath = await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' }));
+    const inspect = await inspectShareFile(filePath);
+    expect(inspect.encrypted).toBe(false);
+    if (inspect.encrypted) return;
+    await commitShareImport({
+      draftId: inspect.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, sharedMediaRootOverride: sharedMediaRoot,
+      piSessionsRootOverride: piSessionsRoot,
+    });
+    type ImportedMessage = { agentMeta: string };
+    const txArgs = dbMock.txCalls[0].args as {
+      messages: ImportedMessage[];
+      orca?: { workers: Array<{ messages: ImportedMessage[] }> };
+    };
+    const imported = [...txArgs.messages, ...(txArgs.orca?.workers.flatMap((worker) => worker.messages) ?? [])];
+    expect(imported).toHaveLength(messages.length * (agentKind === 'cc' ? 2 : 1));
+    for (const message of imported) {
+      expect(JSON.parse(message.agentMeta)).toEqual({ delivery: 'turn', keep: 'display metadata' });
+    }
   });
 
   it('cc full import: transcript placed at re-sanitized dir, urls rewritten, tx last', async () => {
@@ -512,6 +624,161 @@ describe('sessionShareImport', () => {
     expect(imgIngest?.refs).toEqual([{ refKind: 'import', refId: result.sessionId, originKind: 'user' }]);
     expect(fs.existsSync(path.join(tmpRoot, 'cc-agent', 'images', result.sessionId, 'img-1.png'))).toBe(false);
     expect(fs.existsSync(path.join(sharedMediaRoot, result.sessionId, '2-doc.pdf'))).toBe(true);
+  });
+
+  it('checks inflated context against the host memory budget before import', async () => {
+    const zip = await JSZip.loadAsync(await buildBundle());
+    zip.file('large-extra.txt', 'a'.repeat(100_000));
+    const compressed = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const filePath = await writeBundleFile(compressed);
+    const fileSize = (await fsp.stat(filePath)).size;
+    expect(fileSize).toBeLessThan(100_000);
+    await expect(inspectShareFile(filePath, { resourceBudgetBytes: fileSize + 1000 })).rejects.toThrow('MIGRATION_NO_MEMORY');
+    await expect(inspectShareFile(filePath, { resourceBudgetBytes: 200_000 })).resolves.toMatchObject({ encrypted: false });
+  });
+
+  it.each(['cc', 'codex', 'pi'] as const)('migration assigns an independent %s context without replacing the retained source', async agentKind => {
+    const filePath = await writeBundleFile(await buildBundle({ agentKind }));
+    const inspect = await inspectShareFile(filePath);
+    if (inspect.encrypted) throw new Error('unexpected encrypted fixture');
+    const migrationId = '11111111-2222-4333-a444-555555555555';
+    dbMock.conflictRow = { id: 'retained-source', status: 'active' };
+    dbMock.conflictForResumeId = agentKind === 'pi' ? path.join(piSessionsRoot, PI_SID) : SID;
+    codexMock.importResult.rolloutPath = path.join(tmpRoot, 'migrated.jsonl');
+    const result = await commitShareImport({ draftId: inspect.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, piSessionsRootOverride: piSessionsRoot,
+      sharedMediaRootOverride: sharedMediaRoot }, { sessionId: migrationId, workingDir: newWorkdir });
+    expect(result.sessionId).toBe(migrationId);
+    expect(result.fidelity).toBe('full');
+    const args = dbMock.txCalls.find(call => call.name === 'session.importShare')!.args as {
+      session: { id: string; sdkSessionId: string }; messages: Array<{ agentMeta: string | null }>;
+    };
+    expect(args.session.sdkSessionId).not.toBe(dbMock.conflictForResumeId);
+    expect(args.messages[1].agentMeta).toContain(args.session.sdkSessionId.replace(/\\/g, '\\\\'));
+    expect(closeSharedTaskForTask).not.toHaveBeenCalled();
+    if (agentKind === 'codex') {
+      const call = codexMock.importCalls[0] as { threadId: string; stateRows: { threads: Array<{ id: string }> }; rolloutFilename: string };
+      expect(call.threadId).toBe(args.session.sdkSessionId);
+      expect(call.stateRows.threads[0].id).toBe(call.threadId);
+      expect(call.rolloutFilename).toContain(call.threadId);
+    }
+  });
+
+  it.each(['cc', 'codex'] as const)('copies %s transcripts containing damaged historical lines', async agentKind => {
+    const zip = await JSZip.loadAsync(await buildBundle({ agentKind }));
+    const transcriptPath = agentKind === 'cc' ? `transcripts/claude/${SID}.jsonl` : `transcripts/codex/rollout-x-${SID}.jsonl`;
+    const header = agentKind === 'cc' ? { sessionId: SID } : { type: 'session_meta', payload: { id: SID } };
+    const tail = '\nnull\n[1]\nlegacy text\n{partial';
+    zip.file(transcriptPath, JSON.stringify(header) + tail);
+    const inspect = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+    if (inspect.encrypted) throw new Error('unexpected encrypted fixture');
+    const migrationId = '11111111-2222-4333-a444-555555555555';
+    codexMock.importResult.rolloutPath = path.join(tmpRoot, 'copied.jsonl');
+    const result = await commitShareImport({ draftId: inspect.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, sharedMediaRootOverride: sharedMediaRoot },
+      { sessionId: migrationId, workingDir: newWorkdir });
+    expect(result.fidelity).toBe('full');
+    const nativeId = migrationNativeContext(migrationId, [SID]).id(SID);
+    const restored = agentKind === 'cc'
+      ? await fsp.readFile(path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${nativeId}.jsonl`), 'utf8')
+      : await (async () => {
+          // A migration streams the rollout through writeRollout instead of a buffer.
+          const call = codexMock.importCalls[0] as {
+            rolloutBuffer: Buffer | null;
+            writeRollout: (target: string) => Promise<void>;
+          };
+          expect(call.rolloutBuffer).toBeNull();
+          const target = path.join(tmpRoot, 'streamed-rollout.jsonl');
+          await call.writeRollout(target);
+          return fsp.readFile(target, 'utf8');
+        })();
+    expect(restored).toBe(JSON.stringify(agentKind === 'cc' ? { sessionId: nativeId } : { type: 'session_meta', payload: { id: nativeId } }) + tail);
+  });
+  describe('transcripts delivered beside a migration package', () => {
+    const migrationId = '11111111-2222-4333-a444-555555555555';
+    const transcriptPathOf = (agentKind: 'cc' | 'codex' | 'pi') =>
+      agentKind === 'cc'
+        ? `transcripts/claude/${SID}.jsonl`
+        : agentKind === 'codex'
+          ? `transcripts/codex/rollout-x-${SID}.jsonl`
+          : `transcripts/pi/${PI_SID}`;
+    /** The package without its transcript entry, plus the transcript as a separate file. */
+    const external = async (agentKind: 'cc' | 'codex' | 'pi', content: string) => {
+      const zip = await JSZip.loadAsync(await buildBundle({ agentKind }));
+      zip.remove(transcriptPathOf(agentKind));
+      const inspect = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+      if (inspect.encrypted) throw new Error('unexpected encrypted fixture');
+      const file = path.join(tmpRoot, `delivered-${agentKind}.jsonl`);
+      await fsp.writeFile(file, content);
+      return { draftId: inspect.draftId, file };
+    };
+    const commit = (draftId: string, externalTranscripts: Map<string, string>) =>
+      commitShareImport({ draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        piSessionsRootOverride: piSessionsRoot, sharedMediaRootOverride: sharedMediaRoot },
+      { sessionId: migrationId, workingDir: newWorkdir, externalTranscripts });
+
+    it.each(['cc', 'codex', 'pi'] as const)('restores a %s transcript from the delivered file', async agentKind => {
+      const header = agentKind === 'cc' ? { sessionId: SID } : agentKind === 'codex'
+        ? { type: 'session_meta', payload: { id: SID } } : { type: 'session' };
+      const content = `${JSON.stringify(header)}\n${'{"type":"event"}\n'.repeat(3)}`;
+      const { draftId, file } = await external(agentKind, content);
+      codexMock.importResult.rolloutPath = path.join(tmpRoot, 'external-rollout.jsonl');
+      const result = await commit(draftId, new Map([[transcriptPathOf(agentKind), file]]));
+      expect(result.fidelity).toBe('full');
+      const nativeId = migrationNativeContext(migrationId, [SID]).id(SID);
+      const rewritten = agentKind === 'pi' ? content
+        : content.replace(JSON.stringify(header), JSON.stringify(
+          agentKind === 'cc' ? { sessionId: nativeId } : { type: 'session_meta', payload: { id: nativeId } }));
+      let restored: string;
+      if (agentKind === 'cc') {
+        restored = await fsp.readFile(path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${nativeId}.jsonl`), 'utf8');
+      } else if (agentKind === 'pi') {
+        restored = await fsp.readFile(path.join(piSessionsRoot, migrationId, PI_SID), 'utf8');
+      } else {
+        const call = codexMock.importCalls[0] as { rolloutBuffer: Buffer | null; rolloutFilename: string;
+          writeRollout: (target: string) => Promise<void> };
+        expect(call.rolloutBuffer).toBeNull();
+        expect(call.rolloutFilename).toBe(`rollout-x-${nativeId}.jsonl`);
+        const target = path.join(tmpRoot, 'external-rollout.jsonl');
+        await call.writeRollout(target);
+        restored = await fsp.readFile(target, 'utf8');
+      }
+      expect(restored).toBe(rewritten);
+    });
+
+    it('fails a migration whose transcript was neither packaged nor delivered', async () => {
+      const { draftId } = await external('cc', '{}\n');
+      await expect(commit(draftId, new Map())).rejects.toThrow('MIGRATION_INCOMPLETE_CONTEXT');
+    });
+
+    it('rejects a delivered file that no transcript in the package refers to', async () => {
+      const { draftId, file } = await external('cc', '{}\n');
+      await expect(
+        commit(draftId, new Map([[transcriptPathOf('cc'), file], ['transcripts/claude/other.jsonl', file]])),
+      ).rejects.toThrow('MIGRATION_INVALID_MANIFEST');
+    });
+  });
+
+  it.each(['cc', 'pi'] as const)('repairs a partial %s migration transcript on retry', async agentKind => {
+    const filePath = await writeBundleFile(await buildBundle({ agentKind }));
+    const migration = { sessionId: '11111111-2222-4333-a444-555555555555', workingDir: newWorkdir };
+    const attempt = async () => {
+      const inspected = await inspectShareFile(filePath);
+      if (inspected.encrypted) throw new Error('unexpected encrypted fixture');
+      return commitShareImport({ draftId: inspected.draftId, workingDir: newWorkdir,
+        projectsRootOverride: projectsRoot, piSessionsRootOverride: piSessionsRoot,
+        sharedMediaRootOverride: sharedMediaRoot }, migration);
+    };
+    const nativeId = migrationNativeContext(migration.sessionId, [SID]).id(SID);
+    const target = agentKind === 'pi' ? path.join(piSessionsRoot, migration.sessionId, PI_SID)
+      : path.join(projectsRoot, newWorkdir.replace(/[^a-zA-Z0-9]/g, '-'), `${nativeId}.jsonl`);
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, '{partial');
+    dbMock.txError = null;
+    expect((await attempt()).fidelity).toBe('full');
+    const restored = await fsp.readFile(target, 'utf8');
+    expect(restored).not.toContain('partial');
+    expect(() => restored.trim().split('\n').forEach(line => JSON.parse(line))).not.toThrow();
   });
 
   it('legacy bundle without message agentKind imports rows as NULL', async () => {
@@ -806,6 +1073,7 @@ describe('sessionShareImport', () => {
       replaceSessions?: Array<{ id: string; status: 'active' | 'archived' }>;
     };
     expect(txArgs.replaceSessions).toEqual([{ id: 'existing-session', status: 'active' }]);
+    expect(closeSharedTaskForTask).toHaveBeenCalledExactlyOnceWith('existing-session', expect.objectContaining({ tx: expect.any(Function) }));
   });
 
   it('overwrite failure leaves replacement entirely to the failed transaction', async () => {
@@ -825,6 +1093,7 @@ describe('sessionShareImport', () => {
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
     // tx mock 在失败时不记录调用；编排层没有提前 patch/清理旧 session。
     expect(dbMock.txCalls).toHaveLength(0);
+    expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
 
   it('overwrite flag is a no-op when there is no conflict', async () => {
@@ -842,6 +1111,7 @@ describe('sessionShareImport', () => {
     expect(dbMock.txCalls).toHaveLength(1);
     const txArgs = dbMock.txCalls[0].args as { replaceSessions?: Array<{ id: string; status: string }> };
     expect(txArgs.replaceSessions).toBeUndefined();
+    expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
 
   it('reuses pre-existing transcript on disk without overwriting (deleted-session re-import)', async () => {
@@ -1088,7 +1358,7 @@ describe('sessionShareImport', () => {
     expect(session.userSendAt).toBe(1700000000100);
   });
 
-  it('missing draftPrefs falls back to built-in defaults, still ignoring snapshot', async () => {
+  it('missing draftPrefs falls back to the new-task default route, still ignoring snapshot', async () => {
     const filePath = await writeBundleFile(await buildBundle({ session: exporterSessionConfig }));
     const inspect = await inspectShareFile(filePath);
     if (inspect.encrypted) return;
@@ -1099,15 +1369,16 @@ describe('sessionShareImport', () => {
       sharedMediaRootOverride: sharedMediaRoot,
     });
     const session = (dbMock.txCalls[0].args as { session: Record<string, unknown> }).session;
-    expect(session.model).toBe('claude-sonnet-4-6');
+    expect(resolveNewTaskDefaultModelRoute).toHaveBeenCalledWith('claude-code');
+    expect(session.model).toBe('claude-opus-5-5');
     expect(session.effort).toBe('high');
     expect(session.permissionMode).toBe('auto');
-    expect(session.providerId).toBeNull();
+    expect(session.providerId).toBe('anthropic');
     expect(session.fastMode).toBe(false);
     expect(session.planModeEnabled).toBe(false);
   });
 
-  it('codex bundle without draftPrefs falls back to codex default model', async () => {
+  it('codex bundle without draftPrefs falls back to the codex new-task default', async () => {
     const filePath = await writeBundleFile(
       await buildBundle({
         agentKind: 'codex',
@@ -1123,7 +1394,8 @@ describe('sessionShareImport', () => {
       sharedMediaRootOverride: sharedMediaRoot,
     });
     const session = (dbMock.txCalls[0].args as { session: Record<string, unknown> }).session;
-    expect(session.model).toBe('gpt-5.4');
+    expect(session.model).toBe('gpt-6-astra');
+    expect(session.providerId).toBe('openai');
     expect(session.codexHistoryHasProductPrompt).toBe(false);
   });
 
@@ -1437,6 +1709,80 @@ describe('sessionShareImport', () => {
     expect(worker.messages[0].content).not.toContain('xdt-image://');
   });
 
+  it.each(['cc', 'codex'] as const)(
+    'migrates %s workers with independent identities, directories and target model routes',
+    async (agentKind) => {
+      const workerDir = path.join(tmpRoot, `migrated-${agentKind}-worker`);
+      await fsp.mkdir(workerDir, { recursive: true });
+      const inspected = await inspectShareFile(
+        await writeBundleFile(
+          await buildBundle({
+            agentKind: 'pi',
+            orcaWorker: {
+              agentKind,
+              snapshot: {
+                migrationSourceId: 'source-worker',
+                status: 'archived',
+                workspaceKind: 'project',
+              },
+            },
+          }),
+        ),
+      );
+      const result = await commitShareImport(
+        {
+          draftId: inspected.draftId,
+          workingDir: newWorkdir,
+          projectsRootOverride: projectsRoot,
+          sharedMediaRootOverride: sharedMediaRoot,
+          piSessionsRootOverride: piSessionsRoot,
+        },
+        {
+          sessionId: `migration-${agentKind}`,
+          workingDir: newWorkdir,
+          workers: [
+            { sourceSessionId: 'source-worker', sessionId: 'target-worker', workingDir: workerDir },
+          ],
+          agentPrefs: {
+            [agentKind]: {
+              model: 'worker-model',
+              providerId: 'worker-provider',
+              effort: 'high',
+              permissionMode: 'ask',
+            },
+          },
+        },
+      );
+      expect(result.fidelity).toBe('full');
+      const args = dbMock.txCalls[0].args as OrcaTxArgs;
+      const worker = args.orca!.workers[0].session;
+      expect(worker).toMatchObject({
+        id: 'target-worker',
+        workingDir: workerDir,
+        status: 'archived',
+        model: 'worker-model',
+        providerId: 'worker-provider',
+        permissionMode: agentKind === 'cc' ? 'default' : 'ask',
+      });
+      expect(worker.sdkSessionId).not.toBe(WORKER_SID);
+      if (agentKind === 'cc')
+        expect(
+          fs.existsSync(
+            path.join(
+              projectsRoot,
+              workerDir.replace(/[^a-zA-Z0-9]/g, '-'),
+              `${worker.sdkSessionId}.jsonl`,
+            ),
+          ),
+        ).toBe(true);
+      else
+        expect(codexMock.importCalls[0]).toMatchObject({
+          threadId: worker.sdkSessionId,
+          newCwd: workerDir,
+        });
+    },
+  );
+
   it('orca bundle: worker resume id conflict → SHARE_CONFLICT; overwrite soft-deletes it', async () => {
     dbMock.conflictForResumeId = WORKER_SID;
     const filePath = await writeBundleFile(
@@ -1627,5 +1973,267 @@ describe('sessionShareImport', () => {
       }),
     ).rejects.toMatchObject({ code: 'SHARE_FILE_INVALID' });
     expect(dbMock.txCalls).toHaveLength(0);
+  });
+
+  it('imports a plain ACP v3 bundle preserving plugin config and writing a hidden context_rebuild handoff', async () => {
+    const filePath = await writeBundleFile(
+      await buildBundle({
+        agentKind: 'acp',
+        providerId: 'acp-plugin:demo:codex',
+        session: {
+          model: 'acp-custom-model',
+          effort: 'medium',
+          providerId: 'acp-plugin:demo:codex',
+        },
+      }),
+    );
+    const inspect = await inspectShareFile(filePath);
+    expect(inspect.encrypted).toBe(false);
+    if (inspect.encrypted) return;
+    expect(inspect.preview).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:demo:codex',
+      fidelity: 'db-only',
+    });
+
+    // Built-in draftPrefs must NOT overwrite ACP providerId/model/effort/fastMode.
+    const result = await commitShareImport({
+      draftId: inspect.draftId,
+      workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot,
+      sharedMediaRootOverride: sharedMediaRoot,
+      draftPrefs: {
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'max',
+        fastMode: true,
+        planMode: true,
+      },
+    });
+    expect(result.fidelity).toBe('db-only');
+    expect(dbMock.txCalls).toHaveLength(1);
+    const txArgs = dbMock.txCalls[0].args as {
+      session: Record<string, unknown>;
+      messages: Array<{ role: string; content: string; createdAt: number; rewindAt: number | null; agentKind: string | null }>;
+    };
+    expect(txArgs.session).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:demo:codex',
+      model: 'acp-custom-model',
+      effort: 'medium',
+      fastMode: false,
+      planModeEnabled: false,
+      sdkSessionId: null,
+      codexHistoryHasProductPrompt: null,
+    });
+    const handoffRow = txArgs.messages.find((m) => m.role === 'context_rebuild');
+    expect(handoffRow).toBeDefined();
+    expect(handoffRow!.rewindAt).toBe(handoffRow!.createdAt);
+    expect(handoffRow!.agentKind).toBe('acp');
+    const payload = JSON.parse(handoffRow!.content) as {
+      consumed: boolean;
+      reason: string;
+      sourceAgentKind: string;
+      sourceProviderId: string;
+      handoff: string;
+    };
+    expect(payload).toMatchObject({
+      consumed: false,
+      reason: 'native-session-recovery',
+      sourceAgentKind: 'acp',
+      sourceProviderId: 'acp-plugin:demo:codex',
+    });
+    expect(payload.handoff).toContain('ok');
+  });
+
+  it('imports an Orca v3 bundle with CC lead and ACP worker, writing handoff only for the ACP worker', async () => {
+    const filePath = await writeBundleFile(
+      await buildBundle({
+        agentKind: 'cc',
+        orcaWorker: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:demo:worker',
+          status: 'running',
+          snapshot: {
+            model: 'acp-w-model',
+            effort: 'low',
+            providerId: 'acp-plugin:demo:worker',
+          },
+        },
+      }),
+    );
+    const inspect = await inspectShareFile(filePath);
+    expect(inspect.encrypted).toBe(false);
+    if (inspect.encrypted) return;
+    expect(inspect.preview).toMatchObject({
+      agentKind: 'cc',
+      fidelity: 'partial',
+      orcaWorkerCount: 1,
+      hasAcpWorker: true,
+    });
+
+    const result = await commitShareImport({
+      draftId: inspect.draftId,
+      workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot,
+      sharedMediaRootOverride: sharedMediaRoot,
+    });
+    expect(result.fidelity).toBe('partial');
+    expect(result.orcaWorkers).toBe(1);
+    const txArgs = dbMock.txCalls[0].args as {
+      session: Record<string, unknown>;
+      messages: Array<{ role: string }>;
+      orca?: {
+        workers: Array<{
+          record: Record<string, unknown>;
+          session: Record<string, unknown>;
+          messages: Array<{ role: string; rewindAt: number | null; content: string }>;
+        }>;
+      };
+    };
+    expect(txArgs.messages.some((m) => m.role === 'context_rebuild')).toBe(false);
+    const worker = txArgs.orca!.workers[0];
+    expect(worker.record.status).toBe('idle');
+    expect(worker.session).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:demo:worker',
+      model: 'acp-w-model',
+      effort: 'low',
+      fastMode: false,
+      sdkSessionId: null,
+    });
+    const workerHandoff = worker.messages.find((m) => m.role === 'context_rebuild');
+    expect(workerHandoff).toBeDefined();
+    expect(workerHandoff!.rewindAt).not.toBeNull();
+    expect(JSON.parse(workerHandoff!.content)).toMatchObject({
+      consumed: false,
+      sourceAgentKind: 'acp',
+      sourceProviderId: 'acp-plugin:demo:worker',
+    });
+  });
+
+  it('migration import accepts ACP lead (db-only) and CC+ACP team (partial) while rejecting missing CC transcripts or unavailable ACP plugins', async () => {
+    const acpFile = await writeBundleFile(
+      await buildBundle({
+        agentKind: 'acp',
+        providerId: 'acp-plugin:demo:lead~ab12cd34',
+        session: { providerId: 'acp-plugin:demo:lead~ab12cd34' },
+      }),
+    );
+    const acpInspect = await inspectShareFile(acpFile);
+    if (acpInspect.encrypted) return;
+    // Target missing required ACP plugin must fail with MIGRATION_TARGET_MODEL_UNAVAILABLE.
+    await expect(
+      commitShareImport(
+        {
+          draftId: acpInspect.draftId,
+          workingDir: newWorkdir,
+          projectsRootOverride: projectsRoot,
+          sharedMediaRootOverride: sharedMediaRoot,
+        },
+        {
+          sessionId: 'migrated-acp-missing',
+          workingDir: newWorkdir,
+          agentPrefs: { acp: { permissionMode: 'ask', planMode: false, fastMode: false } },
+          availableAcpProviders: new Set(['acp-plugin:other:engine']),
+        },
+      ),
+    ).rejects.toMatchObject({ message: 'MIGRATION_TARGET_MODEL_UNAVAILABLE' });
+
+    // Target with the canonical plugin succeeds and strips machine-local ~suffix.
+    const acpInspect2 = await inspectShareFile(acpFile);
+    if (acpInspect2.encrypted) return;
+    const acpRes = await commitShareImport(
+      {
+        draftId: acpInspect2.draftId,
+        workingDir: newWorkdir,
+        projectsRootOverride: projectsRoot,
+        sharedMediaRootOverride: sharedMediaRoot,
+      },
+      {
+        sessionId: 'migrated-acp-1',
+        workingDir: newWorkdir,
+        agentPrefs: { acp: { permissionMode: 'ask', planMode: false, fastMode: false } },
+        availableAcpProviders: new Set(['acp-plugin:demo:lead']),
+      },
+    );
+    expect(acpRes.fidelity).toBe('db-only');
+    expect((dbMock.txCalls[0].args as { session: Record<string, unknown> }).session.providerId).toBe(
+      'acp-plugin:demo:lead',
+    );
+
+    // Orca team with ACP worker whose plugin is missing on target must be rejected before commit.
+    const missingWorkerPluginFile = await writeBundleFile(
+      await buildBundle({
+        agentKind: 'cc',
+        orcaWorker: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:demo:worker',
+          snapshot: { migrationSourceId: 'source-acp-w', workspaceKind: 'project' },
+        },
+        manifest: { exportFidelity: 'partial' },
+      }),
+    );
+    const missingWorkerInspect = await inspectShareFile(missingWorkerPluginFile);
+    if (missingWorkerInspect.encrypted) return;
+    expect(missingWorkerInspect.preview.acpWorkerProviderIds).toEqual(['acp-plugin:demo:worker']);
+    await expect(
+      commitShareImport(
+        {
+          draftId: missingWorkerInspect.draftId,
+          workingDir: newWorkdir,
+          projectsRootOverride: projectsRoot,
+          sharedMediaRootOverride: sharedMediaRoot,
+        },
+        {
+          sessionId: 'migrated-missing-worker-plugin',
+          workingDir: newWorkdir,
+          workers: [
+            { sourceSessionId: 'source-acp-w', sessionId: 'target-acp-w', workingDir: newWorkdir },
+          ],
+          agentPrefs: {
+            cc: { model: 'm', providerId: 'p', permissionMode: 'default' },
+            acp: { permissionMode: 'ask', planMode: false, fastMode: false },
+          },
+          availableAcpProviders: new Set(['acp-plugin:demo:lead']),
+        },
+      ),
+    ).rejects.toMatchObject({ message: 'MIGRATION_TARGET_MODEL_UNAVAILABLE' });
+
+    const brokenTeamFile = await writeBundleFile(
+      await buildBundle({
+        agentKind: 'cc',
+        omitTranscript: true,
+        orcaWorker: {
+          agentKind: 'acp',
+          snapshot: { migrationSourceId: 'source-acp-w', workspaceKind: 'project' },
+        },
+        manifest: { exportFidelity: 'partial' },
+      }),
+    );
+    const brokenInspect = await inspectShareFile(brokenTeamFile);
+    if (brokenInspect.encrypted) return;
+    await expect(
+      commitShareImport(
+        {
+          draftId: brokenInspect.draftId,
+          workingDir: newWorkdir,
+          projectsRootOverride: projectsRoot,
+          sharedMediaRootOverride: sharedMediaRoot,
+        },
+        {
+          sessionId: 'migrated-broken-team',
+          workingDir: newWorkdir,
+          workers: [
+            { sourceSessionId: 'source-acp-w', sessionId: 'target-acp-w', workingDir: newWorkdir },
+          ],
+          agentPrefs: {
+            cc: { model: 'm', providerId: 'p', permissionMode: 'default' },
+            acp: { permissionMode: 'ask', planMode: false, fastMode: false },
+          },
+          availableAcpProviders: new Set(['acp-plugin:demo:worker']),
+        },
+      ),
+    ).rejects.toMatchObject({ message: 'MIGRATION_INCOMPLETE_CONTEXT' });
   });
 });

@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as QRCode from 'qrcode';
@@ -8,7 +9,9 @@ import cindyIconUrl from '@/../../resources/icon.png?url';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { billingApi } from './api';
-import type { BillingCheckoutState } from './useBillingCheckout';
+import { formatGiftCardAmount, giftCardCheckoutLine } from './giftCardPurchase';
+import { BILLING_CURRENCY } from './money';
+import { isGiftCardCheckout, type BillingCheckoutState } from './useBillingCheckout';
 
 interface BillingCheckoutDialogProps {
   state: BillingCheckoutState;
@@ -21,13 +24,24 @@ function actionOf(state: BillingCheckoutState) {
   return state.order?.paymentAction ?? state.subscription?.paymentAction ?? null;
 }
 
+/** 礼品卡订单的「面额 × 张数」：订单创建后以订单为准（见 giftCardCheckoutLine）。 */
+function giftCardLine(state: BillingCheckoutState): { unitAmount: string; quantity: number } | null {
+  if (!isGiftCardCheckout(state)) return null;
+  const intent = state.intent?.kind === 'GIFT_CARD'
+    ? { unitAmount: state.intent.unitAmount, quantity: state.intent.request.quantity }
+    : null;
+  return giftCardCheckoutLine(intent, state.order ?? null);
+}
+
 export function BillingCheckoutDialog({
   state,
   onClose,
   onRefresh,
   onRetry,
 }: BillingCheckoutDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const giftCard = giftCardLine(state);
   const action = actionOf(state);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
@@ -115,8 +129,10 @@ export function BillingCheckoutDialog({
   const actionExpired =
     state.phase === 'AWAITING_PAYMENT' && action === null && hadActionRef.current;
 
+  // 购买上限、单笔总额这类明确拒绝，原样重试只会再被拒一次。
   const canRetry =
-    (state.error && state.intent !== null && state.order === null && state.subscription === null) ||
+    (state.error && state.failure === null && state.intent !== null && state.order === null &&
+      state.subscription === null) ||
     (state.kind === 'TOPUP' &&
       (state.order?.status === 'FAILED' || state.order?.status === 'EXPIRED'));
 
@@ -126,23 +142,28 @@ export function BillingCheckoutDialog({
       onOpenChange={(open) => !open && state.phase !== 'CREATING' && onClose()}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[10000] bg-[var(--overlay-modal)]" />
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
+          onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'fixed left-1/2 top-1/2 z-[10001] w-[calc(100vw-40px)] max-w-[620px]',
-            '-translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl',
-            'border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+            'modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[calc(100dvh-40px)] w-[calc(100vw-40px)] max-w-[620px] flex-col',
+            '-translate-x-1/2 -translate-y-1/2 overflow-hidden',
             'text-[var(--text-primary)] focus:outline-none',
           )}
           aria-describedby={undefined}
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[var(--border-default)] px-6 py-5">
+          <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[var(--border-default)] px-6 py-5">
             <div>
               <Dialog.Title className="text-lg font-medium">{title}</Dialog.Title>
               <p className="mt-1 text-12 leading-5 text-[var(--text-secondary)]">
-                {state.kind === 'TOPUP'
-                  ? t('billing.checkout.topupSubtitle')
-                  : t('billing.checkout.subscriptionSubtitle')}
+                {giftCard
+                  ? t('billing.giftCardPurchase.checkoutSubtitle', {
+                      amount: formatGiftCardAmount(giftCard.unitAmount, BILLING_CURRENCY, locale),
+                      count: giftCard.quantity,
+                    })
+                  : state.kind === 'TOPUP'
+                    ? t('billing.checkout.topupSubtitle')
+                    : t('billing.checkout.subscriptionSubtitle')}
               </p>
             </div>
             {state.phase !== 'CREATING' && (
@@ -158,61 +179,68 @@ export function BillingCheckoutDialog({
             )}
           </div>
 
-          <div className="flex min-h-[300px] flex-col items-center justify-center px-6 py-7 text-center">
-            {state.phase === 'CREATING' && (
-              <>
-                <Spinner icon={LoaderCircle} size={28} className="text-[var(--text-secondary)]" />
-                <p className="mt-4 text-sm text-[var(--text-secondary)]">
-                  {t('billing.checkout.creatingBody')}
-                </p>
-              </>
-            )}
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7 text-center">
+            <div className="flex min-h-[244px] flex-col items-center justify-center">
+              {state.phase === 'CREATING' && (
+                <>
+                  <Spinner icon={LoaderCircle} size={28} className="text-[var(--text-secondary)]" />
+                  <p className="mt-4 text-sm text-[var(--text-secondary)]">
+                    {t('billing.checkout.creatingBody')}
+                  </p>
+                </>
+              )}
 
-            {state.phase === 'AWAITING_PAYMENT' && actionExpired && (
-              <>
-                <div className="grid size-14 place-items-center rounded-full bg-[var(--surface-chip)]">
-                  <CircleAlert size={23} />
-                </div>
-                <p className="mt-4 max-w-[320px] text-sm text-[var(--text-secondary)]">
-                  {t('billing.checkout.actionExpiredBody')}
-                </p>
-              </>
-            )}
+              {state.phase === 'AWAITING_PAYMENT' && actionExpired && (
+                <>
+                  <div className="grid size-14 place-items-center rounded-full bg-[var(--surface-chip)]">
+                    <CircleAlert size={23} />
+                  </div>
+                  <p className="mt-4 max-w-[320px] text-sm text-[var(--text-secondary)]">
+                    {t('billing.checkout.actionExpiredBody')}
+                  </p>
+                </>
+              )}
 
-            {state.phase === 'AWAITING_PAYMENT' && !actionExpired && action?.type === 'QR_CODE' && (
-              <>
-                <div
-                  className="relative grid place-items-center rounded-xl border border-[var(--border-default)] bg-white p-2"
-                  style={{
-                    width: 'min(280px, calc(100vw - 96px), calc(100vh - 260px))',
-                    height: 'min(280px, calc(100vw - 96px), calc(100vh - 260px))',
-                  }}
-                >
-                  {qrDataUrl ? (
-                    <>
-                      <img src={qrDataUrl} className="size-full" alt={t('billing.checkout.qrAlt')} />
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute grid size-10 place-items-center rounded-lg bg-white p-1"
-                      >
-                        <img src={cindyIconUrl} className="size-8 rounded-md" alt="" />
-                      </span>
-                    </>
-                  ) : (
-                    <Spinner size={24} className="text-[var(--text-secondary)]" />
-                  )}
-                </div>
-                <p className="mt-4 text-sm font-medium">{t('billing.checkout.scanHint')}</p>
-                <p className="mt-1 text-12 text-[var(--text-tertiary)]">
-                  {remainingSeconds === null
-                    ? t('billing.checkout.checkingExpiry')
-                    : t('billing.checkout.expiresIn', {
-                        minutes: Math.floor(remainingSeconds / 60),
-                        seconds: String(remainingSeconds % 60).padStart(2, '0'),
-                      })}
-                </p>
-              </>
-            )}
+              {state.phase === 'AWAITING_PAYMENT' &&
+                !actionExpired &&
+                action?.type === 'QR_CODE' && (
+                  <>
+                    <div
+                      className="relative grid place-items-center rounded-xl border border-[var(--border-default)] bg-white p-2"
+                      style={{
+                        width: 'min(280px, calc(100vw - 96px))',
+                        height: 'min(280px, calc(100vw - 96px))',
+                      }}
+                    >
+                      {qrDataUrl ? (
+                        <>
+                          <img
+                            src={qrDataUrl}
+                            className="size-full"
+                            alt={t('billing.checkout.qrAlt')}
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute grid size-10 place-items-center rounded-lg bg-white p-1"
+                          >
+                            <img src={cindyIconUrl} className="size-8" alt="" />
+                          </span>
+                        </>
+                      ) : (
+                        <Spinner size={24} className="text-[var(--text-secondary)]" />
+                      )}
+                    </div>
+                    <p className="mt-4 text-sm font-medium">{t('billing.checkout.scanHint')}</p>
+                    <p className="mt-1 text-12 text-[var(--text-tertiary)]">
+                      {remainingSeconds === null
+                        ? t('billing.checkout.checkingExpiry')
+                        : t('billing.checkout.expiresIn', {
+                            minutes: Math.floor(remainingSeconds / 60),
+                            seconds: String(remainingSeconds % 60).padStart(2, '0'),
+                          })}
+                    </p>
+                  </>
+                )}
 
             {state.phase === 'AWAITING_PAYMENT' && !actionExpired && action?.type === 'REDIRECT' && (
               <>
@@ -220,85 +248,91 @@ export function BillingCheckoutDialog({
                   <ExternalLink size={22} />
                 </div>
                 <p className="mt-4 text-sm font-medium">{t('billing.checkout.redirectHint')}</p>
-                <button
+                <Button
+                    variant="cta"
+                    size="lg"
                   type="button"
                   onClick={openRedirect}
-                  className="mt-5 inline-flex h-9 items-center gap-2 rounded-full bg-[var(--text-primary)] px-5 text-sm font-medium text-[var(--surface)]"
+                  className="mt-5"
                 >
                   <ExternalLink size={14} />
                   {t('billing.checkout.openPayment')}
-                </button>
+                </Button>
               </>
             )}
 
-            {state.phase === 'AWAITING_PAYMENT' && !action && !actionExpired && (
-              <>
-                <Spinner size={26} className="text-[var(--text-secondary)]" />
-                <p className="mt-4 text-sm text-[var(--text-secondary)]">
-                  {t('billing.checkout.refreshingAction')}
-                </p>
-              </>
-            )}
+              {state.phase === 'AWAITING_PAYMENT' && !action && !actionExpired && (
+                <>
+                  <Spinner size={26} className="text-[var(--text-secondary)]" />
+                  <p className="mt-4 text-sm text-[var(--text-secondary)]">
+                    {t('billing.checkout.refreshingAction')}
+                  </p>
+                </>
+              )}
 
-            {state.phase === 'COMPLETED' && (
-              <>
-                <div className="grid size-14 place-items-center rounded-full bg-[var(--text-primary)] text-[var(--surface)]">
-                  <Check size={24} />
-                </div>
-                <p className="mt-4 text-sm font-medium">{t('billing.checkout.paymentCompleted')}</p>
-              </>
-            )}
+              {state.phase === 'COMPLETED' && (
+                <>
+                  <div className="grid size-14 place-items-center rounded-full bg-[var(--text-primary)] text-[var(--surface)]">
+                    <Check size={24} />
+                  </div>
+                  <p className="mt-4 text-sm font-medium">
+                    {t('billing.checkout.paymentCompleted')}
+                  </p>
+                </>
+              )}
 
-            {(state.phase === 'FAILED' ||
-              state.phase === 'EXPIRED' ||
-              state.phase === 'CANCELED') && (
-              <>
-                <div className="grid size-14 place-items-center rounded-full bg-[var(--surface-chip)]">
-                  <CircleAlert size={23} />
-                </div>
-                <p className="mt-4 max-w-[320px] text-sm text-[var(--text-secondary)]">
-                  {state.error
-                    ? t('billing.checkout.requestFailed')
-                    : state.phase === 'EXPIRED'
-                      ? t('billing.checkout.expiredBody')
-                      : state.phase === 'CANCELED'
-                        ? t('billing.checkout.canceledBody')
-                        : t('billing.checkout.failedBody')}
-                </p>
-              </>
-            )}
+              {(state.phase === 'FAILED' ||
+                state.phase === 'EXPIRED' ||
+                state.phase === 'CANCELED') && (
+                <>
+                  <div className="grid size-14 place-items-center rounded-full bg-[var(--surface-chip)]">
+                    <CircleAlert size={23} />
+                  </div>
+                  <p className="mt-4 max-w-[320px] text-sm text-[var(--text-secondary)]">
+                    {state.failure === 'GIFT_CARD_LIMIT_REACHED'
+                      ? t('billing.giftCardPurchase.errors.limitReached')
+                      : state.failure === 'GIFT_CARD_AMOUNT_TOO_LARGE'
+                        ? t('billing.giftCardPurchase.errors.amountTooLarge')
+                        : state.error
+                      ? t('billing.checkout.requestFailed')
+                      : state.phase === 'EXPIRED'
+                        ? t('billing.checkout.expiredBody')
+                        : state.phase === 'CANCELED'
+                          ? t('billing.checkout.canceledBody')
+                          : t('billing.checkout.failedBody')}
+                  </p>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="flex min-h-16 items-center justify-end gap-3 border-t border-[var(--border-default)] px-6 py-3">
-            <div className="flex items-center gap-2">
+          <div className="flex min-h-16 shrink-0 flex-wrap items-center justify-end gap-3 border-t border-[var(--border-default)] px-6 py-3">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {state.phase === 'AWAITING_PAYMENT' && (
-                <button
+                <Button variant="secondary" size="lg"
                   type="button"
                   onClick={onRefresh}
-                  className="inline-flex h-9 items-center gap-2 rounded-full border border-[var(--border-default)] px-4 text-12 font-medium transition-colors hover:bg-[var(--surface-hover-soft)]"
                 >
                   <RotateCcw size={14} />
                   {t('billing.actions.refresh')}
-                </button>
+                </Button>
+              )}
+              {isTerminalPhase(state.phase) && (
+                <Button variant="secondary" size="lg"
+                  type="button"
+                  onClick={onClose}
+                >
+                  {t('billing.actions.close')}
+                </Button>
               )}
               {(state.phase === 'FAILED' || state.phase === 'EXPIRED') && canRetry && (
-                <button
+                <Button variant="cta" size="lg"
                   type="button"
                   onClick={onRetry}
-                  className="inline-flex h-9 items-center gap-2 rounded-full bg-[var(--text-primary)] px-4 text-12 font-medium text-[var(--surface)]"
                 >
                   <RotateCcw size={14} />
                   {t('billing.actions.retry')}
-                </button>
-              )}
-              {isTerminalPhase(state.phase) && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="h-9 rounded-full border border-[var(--border-default)] px-4 text-12 font-medium transition-colors hover:bg-[var(--surface-hover-soft)]"
-                >
-                  {t('billing.actions.close')}
-                </button>
+                </Button>
               )}
             </div>
           </div>

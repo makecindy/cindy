@@ -2,15 +2,18 @@ export const WINDOWS_BACKDROP_MATERIALS = ['acrylic', 'mica', 'tabbed', 'none'] 
 
 export type WindowsBackdropMaterial = (typeof WINDOWS_BACKDROP_MATERIALS)[number];
 
+// BEGIN GENERATED DS-8: window-backing
 export const CINDY_ACRYLIC_WINDOW_BACKING = {
   light: 'rgba(238, 238, 233, 0.85)',
   dark: 'rgba(5, 5, 5, 0.85)',
 } as const;
+// END GENERATED DS-8: window-backing
 
 export const WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL =
   'window-backdrop-material:changed';
 
 const WINDOW_BACKDROP_MATERIAL_ARGUMENT = '--cindy-window-backdrop-material=';
+const GPU_FALLBACK_ARGUMENT = '--cindy-gpu-fallback=1';
 
 export function isWindowsBackdropMaterial(value: string): value is WindowsBackdropMaterial {
   return WINDOWS_BACKDROP_MATERIALS.some((material) => material === value);
@@ -18,6 +21,14 @@ export function isWindowsBackdropMaterial(value: string): value is WindowsBackdr
 
 export function createWindowBackdropMaterialArgument(material: WindowsBackdropMaterial): string {
   return `${WINDOW_BACKDROP_MATERIAL_ARGUMENT}${material}`;
+}
+
+export function createGpuFallbackArgument(): string {
+  return GPU_FALLBACK_ARGUMENT;
+}
+
+export function readGpuFallbackFromArgv(argv: readonly string[]): boolean {
+  return argv.includes(GPU_FALLBACK_ARGUMENT);
 }
 
 export function readWindowBackdropMaterialFromArgv(

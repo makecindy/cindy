@@ -1,3 +1,14 @@
+import { cachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
+import {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  MAX_CACHED_TEXT_CHARS,
+  MAX_SESSION_LIST_BYTES,
+  SESSION_LIST_SHRINK_STEPS,
+  sessionListActivityTime,
+  truncateCachedText,
+} from '../../shared/mirrorCacheSessionList.js';
 /**
  * mirrorCacheStore —— 控制端「远程会话镜像」的本地冷缓存(落盘)。
  * ---------------------------------------------------------------------------
@@ -21,7 +32,7 @@
  *
  * 存储位置与生命周期(docs/dev-rules/credentials-and-local-storage.md):
  *   ownerScopedUserDataPath('device-link-mirror-cache')/
- *     messages/<deviceHash>-<sessionHash>.json   每 (设备, 会话) 最近一页消息
+ *     messages/<deviceHash>-<sessionHash>.json   最近一页消息或结构化历史视图
  *     session-list.json                          全部被控设备的会话列表快照
  * owner 命名空间由 appSessionState 提供 —— 换账号 / 登出后天然读不到旧数据,无需手工按
  * userId 键控(手机端 mobileHomeListCache 的 v2 正是为此改成按账号键控)。clearAll 仍保留,
@@ -31,10 +42,12 @@
  */
 
 import path from 'node:path';
+import { historyCacheReceiptFollows } from '@cindy/maker-shared/message-window';
 import fsp from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
+import { decodeRemoteHistory, encodeRemoteHistory } from '../../shared/remoteHistoryCache';
 import { withCrossProcessLock } from './crossProcessLock';
 // 作废屏障(持久计数器)与 purge 队列共用一份实现 —— 队列在补删残留后要顺手把屏障修好。
 import {
@@ -50,6 +63,7 @@ import {
   CLEARED_ANY,
   type ClearCounter,
 } from './mirrorCacheBarrier';
+import { shortDeviceRef } from '@cindy/device-link';
 import { createLogger } from '../logger';
 
 const log = createLogger('device-link:mirror-cache');
@@ -61,14 +75,13 @@ export const MAX_MESSAGE_FILE_BYTES = 512 * 1024;
 /** messages/ 目录的文件数与总字节上限,超限按 mtime LRU 逐出最旧。 */
 export const MAX_MESSAGE_FILES = 200;
 export const MAX_MESSAGE_DIR_BYTES = 64 * 1024 * 1024;
-/** 会话列表快照的上限:首屏只需要一两屏内容。 */
-export const MAX_CACHED_DEVICES = 8;
-export const MAX_CACHED_SESSIONS_PER_DEVICE = 100;
-export const MAX_SESSION_LIST_BYTES = 512 * 1024;
-/** 体积超限时逐级缩小每设备会话数(仿手机端 SHRINK_STEPS);最小档仍超则放弃写入。 */
-const SESSION_LIST_SHRINK_STEPS = [MAX_CACHED_SESSIONS_PER_DEVICE, 40, 15] as const;
-/** 长文本字段(标题 / 预览 / 路径)统一截断:列表行只显示一行。 */
-export const MAX_CACHED_TEXT_CHARS = 240;
+export {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  MAX_CACHED_TEXT_CHARS,
+  MAX_SESSION_LIST_BYTES,
+};
 
 const MESSAGES_DIR = 'messages';
 /**
@@ -84,6 +97,7 @@ const SESSION_LIST_FILE = 'session-list.json';
 export interface CachedDeviceSessions {
   deviceId: string;
   deviceName: string;
+  projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: Record<string, unknown>[];
 }
 
@@ -91,6 +105,7 @@ interface StoredMessages {
   version: 1;
   updatedAt: number;
   messages: Record<string, unknown>[];
+  historyView?: string;
 }
 
 interface StoredSessionList {
@@ -221,58 +236,6 @@ function messageOrderKey(message: Record<string, unknown>): number {
   return 0;
 }
 
-/**
- * 会话列表瘦身:只留列表渲染(标题 / 预览 / 时间 / 图标)、分组(workingDir / workspaceKind)
- * 与跳转(id)需要的字段白名单,长文本截断。
- * 刻意丢弃 live-only 字段(deviceLinkConnectionStatus / attached / 运行态)与大字段
- * (_count / extraDirs / token 统计):前者会画出假在线,后者列表行不消费。
- */
-const SESSION_FIELD_WHITELIST = [
-  'id',
-  'userId',
-  'title',
-  'workingDir',
-  'workspaceKind',
-  'worktreePath',
-  'model',
-  'effort',
-  'permissionMode',
-  'fastMode',
-  'status',
-  'agentKind',
-  'source',
-  'orcaRole',
-  'parentSessionId',
-  'pinnedAt',
-  'preview',
-  'userSendAt',
-  'createdAt',
-  'updatedAt',
-] as const;
-
-const TRUNCATED_TEXT_FIELDS = new Set<string>([
-  'title',
-  'preview',
-  'workingDir',
-  'worktreePath',
-  'model',
-]);
-
-export function coerceCachedSession(input: unknown): Record<string, unknown> | null {
-  if (!isRecord(input)) return null;
-  if (typeof input.id !== 'string' || !input.id) return null;
-  const status = input.status;
-  if (status !== 'active' && status !== 'archived') return null;
-  const out: Record<string, unknown> = {};
-  for (const key of SESSION_FIELD_WHITELIST) {
-    const value = input[key];
-    if (value === undefined) continue;
-    out[key] =
-      typeof value === 'string' && TRUNCATED_TEXT_FIELDS.has(key) ? truncateText(value) : value;
-  }
-  return out;
-}
-
 export function normalizeDeviceSessions(
   input: readonly unknown[],
   perDeviceLimit = MAX_CACHED_SESSIONS_PER_DEVICE,
@@ -289,38 +252,18 @@ export function normalizeDeviceSessions(
       if (session) byId.set(session.id as string, session);
     }
     const sessions = [...byId.values()]
-      .sort((a, b) => lastActivityTime(b) - lastActivityTime(a))
+      .sort((a, b) => sessionListActivityTime(b) - sessionListActivityTime(a))
       .slice(0, perDeviceLimit);
     if (sessions.length === 0) continue;
     const deviceName =
       typeof item.deviceName === 'string' && item.deviceName.trim()
-        ? truncateText(item.deviceName.trim())
+        ? truncateCachedText(item.deviceName.trim())
         : deviceId;
-    devices.push({ deviceId, deviceName, sessions });
+    devices.push({ deviceId, deviceName, sessions, projectAliases: cachedProjectAliases(item.projectAliases) });
   }
   return devices
-    .sort((a, b) => lastActivityTime(b.sessions[0]) - lastActivityTime(a.sessions[0]))
+    .sort((a, b) => sessionListActivityTime(b.sessions[0]) - sessionListActivityTime(a.sessions[0]))
     .slice(0, MAX_CACHED_DEVICES);
-}
-
-function lastActivityTime(session: Record<string, unknown> | undefined): number {
-  if (!session) return 0;
-  return (
-    parseTime(session.userSendAt) || parseTime(session.updatedAt) || parseTime(session.createdAt)
-  );
-}
-
-function parseTime(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
-}
-
-function truncateText(value: string): string {
-  return value.length > MAX_CACHED_TEXT_CHARS ? value.slice(0, MAX_CACHED_TEXT_CHARS) : value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -427,6 +370,8 @@ export interface MirrorCache {
     expectedInvalidation?: number,
     expectedOwnerRoot?: string,
     expectedAccountCounter?: number,
+    historyView?: string,
+    mergeListMessage?: boolean,
   ): Promise<{ invalidation: number }>;
   /**
    * 读某 (设备, 会话) 的最近一页,并带回当前作废计数与账号代际(供写入侧比对)。
@@ -440,6 +385,7 @@ export interface MirrorCache {
     sessionId: string,
   ): Promise<{
     messages: Record<string, unknown>[];
+    historyView?: string;
     invalidation: number;
     ownerRoot: string;
     accountCounter: number;
@@ -806,7 +752,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     // 收尾的二次扫描兜住"扫完才冒出来"的文件。
     return withCacheLock(rootAtStart, async (lockHeld) => {
       if (!lockHeld) {
-        log.warn(`mirror cache: clearing ${id.slice(0, 8)} without cross-process lock`);
+        log.warn(`mirror cache: clearing ${shortDeviceRef(id)} without cross-process lock`);
       }
       const epochAll = purgeAllEpoch;
       const dir = path.join(rootAtStart, MESSAGES_DIR);
@@ -831,7 +777,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       try {
         await markClearPending(rootAtStart, deviceClearKey(id));
       } catch (err) {
-        log.error(`mirror cache: failed to mark clear pending for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to mark clear pending for ${shortDeviceRef(id)}`, err);
         throw new MirrorCachePurgeError(
           rootAtStart,
           [rootAtStart],
@@ -844,7 +790,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         await bumpClearCounters(rootAtStart, id);
       } catch (err) {
         barrierPersisted = false;
-        log.error(`mirror cache: failed to persist clear intent for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to persist clear intent for ${shortDeviceRef(id)}`, err);
         stuck.push(rootAtStart);
         stuckBarriers.push(deviceClearKey(id), CLEARED_ANY);
       }
@@ -924,7 +870,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       try {
         await bumpClearCounters(rootAtStart, id);
       } catch (err) {
-        log.error(`mirror cache: failed to persist clear barrier for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to persist clear barrier for ${shortDeviceRef(id)}`, err);
         if (barrierPersisted) {
           stuck.push(rootAtStart);
           stuckBarriers.push(deviceClearKey(id), CLEARED_ANY);
@@ -956,7 +902,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       }
       // 确认清完了才撤墓碑。撤不掉不致命(只是这台设备的缓存读继续被挡)。
       await clearPendingMark(rootAtStart, deviceClearKey(id)).catch((err: unknown) => {
-        log.warn(`mirror cache: failed to drop pending clear mark for ${id.slice(0, 8)}`, err);
+        log.warn(`mirror cache: failed to drop pending clear mark for ${shortDeviceRef(id)}`, err);
       });
     });
   }
@@ -985,6 +931,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const keys = [key, deviceClearKey(deviceId), CLEARED_ACCOUNT];
       const before = await readCounters(root, keys);
       const messages = await this.readMessages(deviceId, sessionId);
+      const parsed = await readJson(path.join(root, MESSAGES_DIR, messageFileName(deviceId, sessionId)));
+      const historyView = isRecord(parsed) && decodeRemoteHistory(parsed.historyView) ? parsed.historyView as string : undefined;
       const after = await readCounters(root, keys);
       if (await hasPendingClears(root)) {
         return { messages: [], invalidation: -1, ownerRoot, accountCounter: -1 };
@@ -999,6 +947,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       }
       return {
         messages,
+        ...(historyView !== undefined ? { historyView } : {}),
         invalidation: numericCounter(after[0]),
         ownerRoot,
         accountCounter: numericCounter(after[2]),
@@ -1019,6 +968,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       expectedInvalidation,
       expectedOwnerRoot,
       expectedAccountCounter,
+      historyView,
+      mergeListMessage,
     ) {
       if (!deviceId.trim() || !sessionId.trim()) return { invalidation: -1 };
       // root 在**发起时**快照,不能在出错时再 resolve:owner 会在进程生命周期内变(登出 /
@@ -1043,10 +994,21 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         return withCacheFileLock(rootAtStart, async (held) => {
           const dir = path.join(rootAtStart, MESSAGES_DIR);
           const file = path.join(dir, messageFileName(deviceId, sessionId));
-          const normalized = normalizeMessages(messages);
+          let normalized = normalizeMessages(messages);
+          let retainedListReceipts = false;
+          const history = decodeRemoteHistory(historyView);
+          // Sanitize the whole projection, including images outside message.content.
+          let sanitizedHistory = history ? JSON.stringify(stripInlineMedia(JSON.parse(encodeRemoteHistory(history)), 0)) : undefined;
+          if (historyView !== undefined && (!sanitizedHistory || !decodeRemoteHistory(sanitizedHistory))) {
+            return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
+          }
+          // An invalid list update is never an authoritative empty-page clear.
+          if (mergeListMessage && (normalized.length !== 1 || historyView !== undefined)) {
+            return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
+          }
           // 空列表 = 清掉这条缓存(被控端 /clear、rewind 或删完最后一条时,残留会在
           // 下次冷开 hydrate 出已经不存在的正文)。
-          if (normalized.length === 0) {
+          if (normalized.length === 0 && sanitizedHistory === undefined) {
             // 先落"作废意图"再删数据:计数自增在删除**之前**,于是即使本进程在删除中途崩掉,
             // 屏障也已经在盘上 —— 另一个实例(哪怕它的页取自作废之前)提交时会被挡掉
             // (review: codex P1)。自增失败就不删:宁可缓存暂留,也不要"删了却没有屏障" ——
@@ -1131,14 +1093,35 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             }
             return true;
           };
-          const body = JSON.stringify(normalized);
+          if (mergeListMessage) {
+            if (!(await canCommitNonEmpty())) return { invalidation: -1 };
+            const previous = await readJson(file);
+            const message = normalized[0];
+            const rows = isRecord(previous) && Array.isArray(previous.messages) ? normalizeMessages(previous.messages) : [];
+            normalized = normalizeMessages([...rows.filter(row => row.id !== message.id
+              && (!message.clientId || row.clientId !== message.clientId)), message]);
+            if (isRecord(previous) && decodeRemoteHistory(previous.historyView)) sanitizedHistory = previous.historyView as string;
+          } else if (history) {
+            // A delayed page write must not erase list bodies received after
+            // that page started reading. Older receipts are covered by the page.
+            if (!(await canCommitNonEmpty())) return { invalidation: -1 };
+            const previous = await readJson(file);
+            const rows = isRecord(previous) && Array.isArray(previous.messages) ? normalizeMessages(previous.messages) : [];
+            const arrivals = rows.filter(row => historyCacheReceiptFollows(row.cacheReceipt, history.readReceipt));
+            retainedListReceipts = arrivals.length > 0;
+            normalized = normalizeMessages([...normalized, ...arrivals]);
+          }
+          const body = sanitizedHistory === undefined ? JSON.stringify(normalized) : JSON.stringify([normalized, sanitizedHistory]);
           const payload: StoredMessages = {
             version: 1,
             updatedAt: Date.now(),
             messages: normalized,
+            ...(sanitizedHistory !== undefined ? { historyView: sanitizedHistory } : {}),
           };
           const serialized = JSON.stringify(payload);
           if (Buffer.byteLength(serialized, 'utf8') > MAX_MESSAGE_FILE_BYTES) {
+            // Prefetch is additive: if it cannot fit, retain the usable history.
+            if (mergeListMessage || retainedListReceipts) return { invalidation: numericCounter(await readClearCounter(rootAtStart, sessionKey)) };
             // 单会话超限:新页写不下 —— 但旧正本此刻可能是 rewind / 删消息**之前**的窗口,
             // 而同一个超限页每次对账都会走到这里,永远不会有第二次机会更新它。所以**作废**
             // 旧缓存,而不是留一份会骗人的旧页(review: codex P1)。

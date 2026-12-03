@@ -24,6 +24,7 @@ import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
+import { isCindyPersonalRuntime } from './cindy-make/versionRuntimeIdentity.js';
 import os from 'node:os';
 
 import {
@@ -35,19 +36,40 @@ import {
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
-import { fetchManifest, getBaseUrl, isDev, probeBetaManifest, clearCachedManifest } from './manifestService';
+import {
+  fetchAppUpdateManifest,
+  fetchManifest,
+  getAppUpdateTargetArch,
+  getBaseUrl,
+  isDev,
+  probeBetaManifest,
+  clearCachedManifest,
+} from './manifestService';
+import { isRunningUnderArm64Translation } from './arm64Translation';
 import type { Manifest } from './manifestService';
 import { download, DownloadError } from './downloader/index';
 import { ProgressNormalizer } from './updateProgressNormalizer';
+import { createDownloadProgressReporter } from './downloader/progressReporter';
+import type { DownloadProgress } from '../shared/downloadProgress';
 import { compareAppUpdateVersions } from './updateVersionPolicy';
+import { CURRENT_APP_ID } from '../shared/brandRegion';
+import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
+import { prefetch as prefetchAgentBinary } from './agent-binaries/index.js';
+import { getVendorAsset } from './agent-binaries/manifest.js';
 
+import {
+  isHourInAutoUpdateWindow,
+  parseAutoUpdateWindow,
+  type AutoUpdateWindow,
+} from '@cindy/device-link';
 import { createLogger, maskPath } from './logger';
 import {
   readAutoUpdateSettings,
   readAutoUpdateSettingsState,
   resetAutoUpdateSettings,
   writeAutoRelaunchOnIdle,
+  writeAutoUpdateSettings,
 } from './auto-update-settings-store';
 import {
   isEnableBetaUserCustomized,
@@ -65,9 +87,19 @@ import {
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
-import { buildLinuxUpdateScript, normalizeLinuxDebSha256 } from './updateScriptLinux';
+import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
+import {
+  checkDebianManagedInstallation,
+  findLinuxUserInstallation,
+  hasLinuxPkexec,
+  isLinuxPkexecPreauthorized,
+  missingLinuxUserInstallTools,
+  recognizeLinuxUserInstallation,
+  type LinuxUserInstallation,
+} from './linuxInstallation';
+import { linuxPasswordStoreRelaunchArgs } from './linuxPasswordStore';
+import { CURRENT_CINDY_REGION } from '../shared/brandRegion';
 import { disposeAndroidAdb } from './mcp-integrations/android';
-import { abortIOSSimulatorOperationsForExit } from './mcp-integrations/ios-simulator-exit';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
 import { cleanOldUpdateFiles } from './updateArtifacts';
 import {
@@ -122,6 +154,31 @@ interface PatchInfo {
    * 旧 patch-info 没有这个字段,保持原行为。
    */
   enableBeta?: boolean;
+  /**
+   * 补丁的目标架构，仅在 Rosetta 下的 x64 包下载 arm64 原生包时写 'arm64'。
+   * 冷启动据此把同版本补丁认作待安装的换装，换装后进程已是 arm64 即按「已应用」清理。
+   * 旧 patch-info 没有这个字段，保持原行为。
+   */
+  targetArch?: string;
+}
+
+/**
+ * 应用更新只前进不后退；唯一例外是 Apple 芯片上经 Rosetta 运行的 darwin-x64 包换装
+ * 同版本的 arm64 原生包——版本不变，但把整个 .app 换成原生架构。macOS 更新脚本整包删除
+ * 再移入新 .app，不会残留 x64 文件。其它任何同版本、旧版本都沿用原拒绝。
+ */
+function appUpdateRelation(version: unknown, targetArch: string | undefined) {
+  const relation = compareAppUpdateVersions(version, app.getVersion());
+  if (
+    relation === 'same'
+    && targetArch === 'arm64'
+    && process.platform === 'darwin'
+    && process.arch === 'x64'
+    && isRunningUnderArm64Translation()
+  ) {
+    return 'newer' as const;
+  }
+  return relation;
 }
 
 /**
@@ -164,9 +221,13 @@ const STARTUP_MANIFEST_TIMEOUT_MS = 8_000;
 
 let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
+/** Version of the patch currently being downloaded (downloading / superseding only). */
+let downloadingVersion: string | undefined;
 let readyFilePath: string | undefined;
 /** 当前 staged 补丁对应的渠道代际。延迟清理用它区分「同路径上的新旧包」。 */
 let readyChannelEpoch: number | undefined;
+/** 当前 staged 补丁是换装原生架构的包时为 'arm64'（见 appUpdateRelation）。 */
+let readyTargetArch: string | undefined;
 /**
  * 更新渠道代际计数:用户在下载进行中关掉 beta(clearStagedPatch)时 +1,
  * 让 in-flight 的 checkForUpdate 在写回 patch-info / 恢复旧 patch 前察觉
@@ -175,6 +236,7 @@ let readyChannelEpoch: number | undefined;
 let updateChannelEpoch = 0;
 /** 本进程上次看到的有效渠道。别的共库实例改开关后,用这个发现跨进程渠道变化。 */
 let observedEnableBeta = false;
+let firstCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let autoRelaunchPollTimer: ReturnType<typeof setInterval> | null = null;
 let isRelaunching = false;
@@ -233,11 +295,41 @@ function broadcastChannelSettings(): void {
 
 function setStatus(status: UpdateStatus, extra?: Partial<UpdateStatusPayload>): void {
   currentStatus = status;
+  if (status !== 'downloading' && status !== 'superseding') downloadingVersion = undefined;
   lastErrorCode = extra?.errorCode;
   broadcastStatus({ status, ...extra });
   if (status === 'ready' && !startupUpdateCheckInProgress && !extra?.errorCode) {
     void evaluateAutoRelaunch('status-ready');
   }
+}
+
+function formatLinuxProbeError(error: unknown, exePath: string): string {
+  const details = error && typeof error === 'object'
+    ? error as { code?: unknown; status?: unknown; signal?: unknown }
+    : {};
+  const code = typeof details.code === 'string' && /^[A-Za-z0-9_]+$/.test(details.code)
+    ? details.code
+    : null;
+  const status = typeof details.status === 'number' && Number.isInteger(details.status)
+    ? details.status
+    : null;
+  const signal = typeof details.signal === 'string' && /^[A-Za-z0-9]+$/.test(details.signal)
+    ? details.signal
+    : null;
+  const reason = code === 'ETIMEDOUT' || (signal !== null && status === null)
+    ? 'timeout'
+    : code === 'ENOENT' || code === 'EACCES' || code === 'EPERM'
+      ? 'not-executable'
+      : 'query-failed';
+  // execFileSync's message embeds the queried path. Log only controlled
+  // fields; the path goes through maskPath on its own.
+  return JSON.stringify({
+    reason,
+    status,
+    code,
+    signal,
+    path: maskPath(exePath),
+  });
 }
 
 function blockWindowsUpdaterForMissingRuntime(missingFiles: readonly string[]): false {
@@ -272,12 +364,80 @@ function ensureWindowsUpdaterPrerequisites(options?: {
   return true;
 }
 
+const LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE = 'linux_installation_unsupported';
+
+/**
+ * A system `.deb` normally needs someone to enter a pkexec password. It can
+ * install unattended only when polkit already authorizes pkexec for this user
+ * without a prompt (for example a cloud desktop image that grants it to its
+ * desktop user) and the executable belongs to the Cindy package.
+ */
+function systemDebSupportsUnattendedUpdate(exePath: string): boolean {
+  return hasLinuxPkexec()
+    && isLinuxPkexecPreauthorized(process.pid)
+    && checkDebianManagedInstallation(exePath).status === 'managed';
+}
+
+/**
+ * Whether a staged update may be applied without anyone at the computer (idle
+ * or startup install). On Linux this is Cindy's marked user-directory
+ * installation, or a system `.deb` whose pkexec needs no password. The strict
+ * preflight in executeRelaunch still runs before quitting and reports
+ * `linux_installation_unsupported` on failure.
+ */
+function supportsUnattendedAppUpdate(): boolean {
+  if (process.platform !== 'linux') return true;
+  const exePath = app.getPath('exe');
+  const installation = recognizeLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+  if (installation) return installation.region === CURRENT_CINDY_REGION;
+  return systemDebSupportsUnattendedUpdate(exePath);
+}
+
+/**
+ * Strict form used before a startup install: the splash waits for a relaunch
+ * once one is accepted, so a preflight failure after acceptance would strand
+ * it. Check the same conditions as executeRelaunch up front.
+ */
+function canApplyUnattendedAppUpdateNow(): boolean {
+  if (process.platform !== 'linux') return true;
+  const exePath = app.getPath('exe');
+  const uid = process.getuid?.() ?? -1;
+  const installation = findLinuxUserInstallation(exePath, os.homedir(), uid);
+  if (installation) {
+    return installation.region === CURRENT_CINDY_REGION && missingLinuxUserInstallTools().length === 0;
+  }
+  // A recognized user install that fails the strict check must not fall back
+  // to the system package path.
+  if (recognizeLinuxUserInstallation(exePath, os.homedir(), uid)) return false;
+  return systemDebSupportsUnattendedUpdate(exePath);
+}
+
+/** Install blockers that only the user can clear; retrying unattended cannot help. */
+function hasUserActionInstallBlocker(): boolean {
+  return lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
+    || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
+}
+
+function readLocalTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function autoUpdateSettingsWire() {
   const state = readAutoUpdateSettingsState();
+  const timeZone = readLocalTimeZone();
   return {
     autoRelaunchOnIdle: state.value.autoRelaunchOnIdle,
+    autoUpdateWindow: state.value.autoUpdateWindow,
     isCustomized: state.isCustomized,
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
+    defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
+    unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
   };
 }
 
@@ -309,22 +469,35 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
-  if (!readAutoUpdateSettings().autoRelaunchOnIdle) return 'disabled';
+  const initialSettings = readAutoUpdateSettings();
+  if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
+  if (
+    initialSettings.autoUpdateWindow
+    && !isHourInAutoUpdateWindow(new Date().getHours(), initialSettings.autoUpdateWindow)
+  ) {
+    return 'outside-update-window';
+  }
   const hasBusyTasksNow = await hasBusyTasks();
 
   // The busy probe can await SQLite. Re-snapshot every mutable gate after it
   // settles so settings/status/relaunch changes during that window cannot be
   // bypassed by stale values at the final apply boundary.
-  const enabled = readAutoUpdateSettings().autoRelaunchOnIdle;
+  const currentSettings = readAutoUpdateSettings();
+  const enabled = currentSettings.autoRelaunchOnIdle;
   const dev = isDev();
   const status = currentStatus;
   const relaunching = isRelaunching || autoRelaunchInProgress;
   const nowMs = Date.now();
-  if (hasBusyTasksNow) lastBusyAtMs = nowMs;
+  if (hasBusyTasksNow) {
+    // Do not probe polkit while work is active. The synchronous check can take
+    // up to two seconds and the next poll will retry after the quiet period.
+    lastBusyAtMs = nowMs;
+    return 'busy';
+  }
 
   return getAutoRelaunchBlockReason({
     enabled,
@@ -337,7 +510,8 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     nowMs,
     lastBusyAtMs,
     lastResumeAtMs,
-    requiresInteractiveAuth: process.platform === 'linux',
+    requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
+    autoUpdateWindow: currentSettings.autoUpdateWindow,
   });
 }
 
@@ -360,10 +534,10 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
-  // pkexec 必须用户在场输入密码，启动时不能自己装。
-  if (process.platform === 'linux') return 'interactive-auth';
+  // Linux 系统 .deb 通常要用户在场输入 pkexec 密码；用户目录安装和已免密授权的 .deb 可以自己装。
+  if (!canApplyUnattendedAppUpdateNow()) return 'interactive-auth';
   return null;
 }
 
@@ -488,6 +662,8 @@ function broadcastUpdateProgress(payload: {
   speed?: string;
   failed?: boolean;
   error?: string;
+  /** Standard display progress (phase, retry reason, speed, time left); additive. */
+  download?: DownloadProgress;
 }): void {
   // Diagnostic: 排查 splash 100% 卡死时使用——webContents.send (fan-out) 与 ipcMain.handle
   // invoke reply 在 Electron 内部走不同通道，到渲染端不保证 FIFO。这条日志记录每次
@@ -549,11 +725,12 @@ export function isUpdateRelaunchImminent(): boolean {
   if (currentStatus !== 'downloading' && currentStatus !== 'ready') return false;
   // The native updater replaces the *installed* app; it never runs in dev.
   if (isDev()) return false;
-  // A missing VC++ Runtime requires an explicit user install. Treating that
-  // indefinite wait as imminent would keep startup side-effects disabled.
-  if (lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE) return false;
-  // Linux 安装要 pkexec 密码，不会在空闲/启动时自己装。
-  if (process.platform === 'linux') return false;
+  // A missing VC++ Runtime or an unsupported Linux layout requires the user to
+  // act. Treating that indefinite wait as imminent would keep startup
+  // side-effects disabled.
+  if (hasUserActionInstallBlocker()) return false;
+  // 需要 pkexec 密码的 Linux 系统 .deb 不会在空闲/启动时自己装。
+  if (!canApplyUnattendedAppUpdateNow()) return false;
   // Respecting the user's switch: with auto-relaunch off the patch just sits
   // there until they click the banner, which is not "imminent".
   return readAutoUpdateSettings().autoRelaunchOnIdle;
@@ -566,9 +743,14 @@ export function setUpdateAutoRelaunchBusyProbe(
   void evaluateAutoRelaunch('busy-probe-installed');
 }
 
+/**
+ * Only records the activity. Evaluating here can never pass: lastBusyAtMs was just
+ * set, so the result is always busy / recent-busy. Busy edges can arrive dozens of
+ * times per second (remote invokes), and each evaluation re-ran the busy probe and
+ * logged a block. The 30s poller picks the relaunch up after the quiet period.
+ */
 export function notifyUpdateAutoRelaunchBusyStateChanged(): void {
   markRecentBusyActivity();
-  void evaluateAutoRelaunch('busy-state-changed');
 }
 
 /**
@@ -624,7 +806,12 @@ export function clearReloginFlag(): void {
  *   - 'none'     → (Reserved; current implementation never returns this — kept
  *                  in the union for backward compatibility with prior callers.)
  */
-function checkExistingPatch(): { action: 'relaunch' | 'check' | 'none'; version?: string } {
+function checkExistingPatch(): {
+  action: 'relaunch' | 'check' | 'none';
+  version?: string;
+  targetArch?: string;
+} {
+  if (isCindyPersonalRuntime()) return { action: 'none' };
   const updatesDir = getUpdatesDir();
   const infoPath = path.join(updatesDir, PATCH_INFO_FILE);
 
@@ -663,9 +850,10 @@ function checkExistingPatch(): { action: 'relaunch' | 'check' | 'none'; version?
   }
 
   const currentVersion = app.getVersion();
-  const versionRelation = compareAppUpdateVersions(patchInfo.version, currentVersion);
+  const versionRelation = appUpdateRelation(patchInfo.version, patchInfo.targetArch);
   if (versionRelation === 'same') {
     // Patch matches current version → already applied; clean up and re-check.
+    // 换装原生架构的补丁在换装完成后（进程已是 arm64）同样走这里清理。
     // Keep the matching relogin flag: auth initialization owns consuming it.
     discardExistingPatch(patchInfo, patchFilePath, false);
     return { action: 'check' };
@@ -696,7 +884,8 @@ function checkExistingPatch(): { action: 'relaunch' | 'check' | 'none'; version?
   readyVersion = patchInfo.version;
   readyFilePath = patchFilePath;
   readyChannelEpoch = updateChannelEpoch;
-  return { action: 'relaunch', version: patchInfo.version };
+  readyTargetArch = patchInfo.targetArch;
+  return { action: 'relaunch', version: patchInfo.version, targetArch: patchInfo.targetArch };
 }
 
 function writePatchInfo(info: PatchInfo): void {
@@ -847,6 +1036,7 @@ function discardStagedPatchFiles(): void {
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
+  readyTargetArch = undefined;
   linuxStagedDebSha256 = null;
   linuxStagedDebSize = null;
   removePatchInfo();
@@ -875,6 +1065,7 @@ function flushDeferredStagedPatchClear(): void {
       readyVersion = undefined;
       readyFilePath = undefined;
       readyChannelEpoch = undefined;
+      readyTargetArch = undefined;
     }
     return;
   }
@@ -1073,6 +1264,7 @@ export function isVersionlessAppVersion(version: string): boolean {
 }
 
 async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<CheckForUpdateResult> {
+  if (isCindyPersonalRuntime()) return 'idle';
   log.info('checkForUpdate() called, currentStatus=%s', currentStatus);
   // 先跟共享设置对一次有效渠道:共库另一实例改过开关时,本进程内存代际还停在旧值。
   if (syncObservedUpdateChannel()) {
@@ -1098,6 +1290,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   const previousReadyVersion = wasReady ? readyVersion : undefined;
   const previousReadyFilePath = wasReady ? readyFilePath : undefined;
   const previousReadyChannelEpoch = wasReady ? readyChannelEpoch : undefined;
+  const previousReadyTargetArch = wasReady ? readyTargetArch : undefined;
 
   // 只有非 ready 路径才广播 'checking' — wasReady 路径下广播 checking 会让 banner
   // 的可见条件(status === 'ready' || 'superseding')瞬间不满足,banner 抖一下。
@@ -1105,7 +1298,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     setStatus('checking');
   }
 
-  const manifest = manifestOverride ?? await fetchManifest();
+  const manifest = manifestOverride ?? await fetchAppUpdateManifest();
   if (!manifest) {
     log.info('Manifest fetch failed');
     if (!wasReady) currentStatus = 'idle';
@@ -1116,7 +1309,9 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   const currentVersion = app.getVersion();
   log.info('Version check: current=%s, latest=%s, ready=%s', currentVersion, latestVersion, previousReadyVersion ?? '<none>');
 
-  const versionRelation = compareAppUpdateVersions(latestVersion, currentVersion);
+  const targetArch = getAppUpdateTargetArch(manifest);
+  if (targetArch) log.info('Rosetta-translated x64 build: checking the %s native package', targetArch);
+  const versionRelation = appUpdateRelation(latestVersion, targetArch);
   if (versionRelation === 'invalid') {
     log.error(
       'Refusing app update because version comparison is invalid: current=%s latest=%s',
@@ -1166,7 +1361,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 
   // wasReady 且 manifest 仍是已下好的同一个版本 → 无事发生,保持 ready。
-  if (wasReady && latestVersion === previousReadyVersion) {
+  if (wasReady && latestVersion === previousReadyVersion && targetArch === previousReadyTargetArch) {
     log.info('Ready patch v%s still matches latest — no superseding needed', previousReadyVersion);
     return 'ready';
   }
@@ -1179,6 +1374,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
   // wasReady 路径下,旧的 a.zip 必须保留到 b 通过 SHA 校验之后才能删,否则 b 下载失败
   // 时用户连旧的 a 都装不上了。非 wasReady 路径保持原行为(下载前清理腾空间)。
+  downloadingVersion = latestVersion;
   if (!wasReady) {
     cleanOldFiles(fileName);
     setStatus('downloading', { version: latestVersion, progress: 0 });
@@ -1198,6 +1394,28 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   let lastReceived = 0;
   let lastTotal = typeof asset.size === 'number' ? asset.size : 0;
   let lastSpeed: string | undefined;
+  let lastBar = 0;
+  let lastPushedPhase: DownloadProgress['phase'] = 'downloading';
+  // Standard display progress for the splash / fatal-screen status line. Byte updates ride
+  // on the normalizer below, which only speaks when the bar rises a whole percent; every
+  // phase change (retrying, verifying, and back to downloading) is pushed at once instead,
+  // so "Retrying…" never lingers after bytes flow again.
+  const reporter = createDownloadProgressReporter({
+    initialPhase: 'downloading',
+    total: lastTotal > 0 ? lastTotal : null,
+    emit: (download) => {
+      // 'completed' rides on the explicit 100% broadcast after the download resolves.
+      if (download.phase === lastPushedPhase || download.phase === 'completed') return;
+      lastPushedPhase = download.phase;
+      broadcastUpdateProgress({
+        progress: lastBar,
+        received: lastReceived,
+        total: lastTotal,
+        speed: download.phase === 'downloading' ? lastSpeed : undefined,
+        download,
+      });
+    },
+  });
 
   // 显式广播一次 0%:ProgressNormalizer 只在进度上升时才 emit,首个 ≥1% 事件
   // 在大补丁/慢速网络下可能要等数秒,这期间 splash 不知道热更下载已经开始
@@ -1225,11 +1443,13 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
           progress,
         });
       }
+      lastBar = progress;
       broadcastUpdateProgress({
         progress,
         received: lastReceived,
         total: lastTotal,
         speed: lastSpeed,
+        download: reporter.snapshot(),
       });
     },
   });
@@ -1244,6 +1464,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         lastReceived = e.loaded;
         if (e.total !== null) lastTotal = e.total;
         lastSpeed = e.speedBps > 0 ? `${formatBytes(e.speedBps)}/s` : undefined;
+        reporter.callbacks.onProgress(e);
         normalizer.handle(e);
       },
       onRetry: (e) => {
@@ -1251,7 +1472,9 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
           'downloader retry attempt %d in %dms (%s)',
           e.attempt, e.delayMs, e.cause.message,
         );
+        reporter.callbacks.onRetry(e);
       },
+      onVerifying: reporter.callbacks.onVerifying,
       onResume: (e) => {
         log.info(
           'downloader resume from %d / %s bytes',
@@ -1269,10 +1492,12 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     // Success path. Force the bar to 100 (in case the last raw event was
     // throttled away just before the rename).
     normalizer.flush();
+    reporter.setPhase('completed');
     broadcastUpdateProgress({
       progress: 100,
       received: result.size,
       total: result.size,
+      download: reporter.snapshot(),
     });
 
     // wasReady 路径下,SHA 已经过了,这时候才真正安全地把旧 a.zip 清掉。
@@ -1292,13 +1517,17 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       return 'idle';
     }
 
-    const requireRelogin = manifest.app.requireRelogin === true;
+    // 重新授权是版本级迁移：只在版本真正前进时生效。同版本换装原生架构的用户已在当前
+    // 版本完成过这次迁移，再写标记会在冷启动时清掉已保存的账号登录。
+    const requireRelogin = manifest.app.requireRelogin === true
+      && compareAppUpdateVersions(latestVersion, currentVersion) === 'newer';
     writePatchInfo({
       version: latestVersion,
       fileName,
       sha256: asset.sha256.toLowerCase(),
       requireRelogin,
       enableBeta: channelEnableBetaAtStart,
+      ...(targetArch ? { targetArch } : {}),
     });
     // release-relogin-on-update: drop the marker the moment we've committed a
     // good patch on disk. Doing it here (rather than inside the platform
@@ -1311,6 +1540,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     readyVersion = latestVersion;
     readyFilePath = result.path;
     readyChannelEpoch = updateChannelEpoch;
+    readyTargetArch = targetArch;
     // 信任锚:manifest 里的 installer 摘要与大小,进本进程内存,不落用户可写盘。
     linuxStagedDebSha256 = normalizeLinuxDebSha256(asset.sha256 ?? '');
     linuxStagedDebSize = typeof asset.size === 'number' && asset.size > 0 ? asset.size : null;
@@ -1343,6 +1573,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         readyVersion = undefined;
         readyFilePath = undefined;
         readyChannelEpoch = undefined;
+        readyTargetArch = undefined;
         removePatchInfo();
         setStatus('idle');
         return 'idle';
@@ -1351,6 +1582,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       readyVersion = previousReadyVersion;
       readyFilePath = previousReadyFilePath;
       readyChannelEpoch = previousReadyChannelEpoch;
+      readyTargetArch = previousReadyTargetArch;
       setStatus('ready', { version: previousReadyVersion });
       return 'ready';
     }
@@ -1381,6 +1613,7 @@ function handleApplyFailure(reason: string): void {
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
+  readyTargetArch = undefined;
   isRelaunching = false;
   autoRelaunchInProgress = false;
   // Every failure exit converges here, including the two that fire *after*
@@ -1405,7 +1638,6 @@ function handleApplyFailure(reason: string): void {
 }
 
 // ── F3: Platform Executors ────────────────────────────────────────────────
-
 
 function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   const appExePath = app.getPath('exe');
@@ -1506,6 +1738,9 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
+    // Optional metadata, not a new CLI flag: older updater binaries ignore it
+    // instead of rejecting the entire update. New updaters forward it on elevation.
+    env: { ...process.env, CINDY_VERSION_SYNC_KEY: windowsInstallKey(CURRENT_APP_ID) },
   });
 
   const spawnTimeout = setTimeout(() => {
@@ -1539,9 +1774,6 @@ function forceQuit(): void {
   // 绕过 onQuit 链意味着 disposeAndroidAdb 不会被自动调用——显式 fire-and-forget
   // 收掉自带 adb server,避免它锁住安装目录阻碍 updater 替换文件。
   disposeAndroidAdb();
-  // build_app uses detached process groups, so parent exit does not reliably
-  // reap xcodebuild. Abort synchronously before process.exit bypasses Host dispose.
-  abortIOSSimulatorOperationsForExit();
   // Residual window only, and now a millisecond-scale one: `executeRelaunch`
   // reclaimed this runtime's runners and then confirmed the agent home was
   // still quiet, refusing to get here otherwise. What is left is the gap
@@ -1720,7 +1952,7 @@ function readStagedLinuxDebSha256(debPath: string): string | null {
   return linuxStagedDebSha256;
 }
 
-function executeUpdateLinux(debPath: string): void {
+function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation | null): void {
   const exePath = app.getPath('exe');
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
@@ -1762,8 +1994,38 @@ function executeUpdateLinux(debPath: string): void {
 
   let script: string;
   try {
+    // Do not change installation strategy after the preflight (there is an
+    // await while reclaiming runners). A changed layout must fail closed.
+    const now = findLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+    const debianCheck = installation ? null : checkDebianManagedInstallation(exePath);
+    if (debianCheck?.status === 'error') {
+      log.error('Linux Debian ownership recheck failed: %s', formatLinuxProbeError(debianCheck.error, exePath));
+      isRelaunching = false;
+      autoRelaunchInProgress = false;
+      // A transient ownership probe failure is not evidence that the install
+      // changed. Keep the verified .deb staged so the user can retry, and do
+      // not consume an apply attempt. checkExistingPatch deletes the .deb
+      // after three recorded attempts.
+      setStatus('ready', { version: readyVersion ?? undefined });
+      return;
+    }
+    if (installation
+      ? !now || now.prefix !== installation.prefix || now.current !== installation.current
+        || now.region !== installation.region || !readyVersion
+      : now !== null || debianCheck?.status !== 'managed') {
+      throw new Error('Linux installation changed after preflight');
+    }
+    // Count the attempt only after the recheck confirms we will launch.
+    // Incrementing earlier let three transient recheck failures burn the
+    // staged .deb on the next startup.
+    incrementApplyAttempts();
     script = buildLinuxUpdateScript({
       pid, debPath, sha256, sizeBytes, exePath, lockFilePath, logPath,
+      userInstallation: installation ? { ...installation, version: readyVersion! } : undefined,
+      relaunchArgs: [
+        ...linuxRelaunchDisplayArgs(process.argv),
+        ...linuxPasswordStoreRelaunchArgs(app.commandLine?.getSwitchValue('password-store') ?? ''),
+      ],
     });
   } catch (err) {
     log.error('failed to build Linux update script:', err);
@@ -1828,9 +2090,18 @@ function executeUpdateLinux(debPath: string): void {
   });
 }
 
-async function executeRelaunch(theme: 'light' | 'dark', checkForBinaryUpdates = false): Promise<void> {
+interface RelaunchOptions {
+  /**
+   * Last check after Subagent reclaim, immediately before the platform updater
+   * spawns. Returning false keeps the patch staged and does not restart.
+   */
+  shouldProceed?: () => boolean;
+}
+
+async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
+  if (isCindyPersonalRuntime()) return;
   try {
-    await executeRelaunchUnguarded(theme, checkForBinaryUpdates);
+    await executeRelaunchUnguarded(theme, options);
   } catch (err) {
     log.error('executeRelaunch() failed: %s', err instanceof Error ? err.stack ?? err.message : String(err));
     try {
@@ -1850,7 +2121,10 @@ async function executeRelaunch(theme: 'light' | 'dark', checkForBinaryUpdates = 
   }
 }
 
-async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryUpdates: boolean): Promise<void> {
+async function executeRelaunchUnguarded(
+  theme: 'light' | 'dark',
+  options?: RelaunchOptions,
+): Promise<void> {
   if (isRelaunching) {
     log.info('executeRelaunch() skipped — already in progress');
     return;
@@ -1896,7 +2170,7 @@ async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryU
   }
 
   const currentVersion = app.getVersion();
-  const versionRelation = compareAppUpdateVersions(readyVersion, currentVersion);
+  const versionRelation = appUpdateRelation(readyVersion, readyTargetArch);
   if (versionRelation !== 'newer') {
     log.error(
       'executeRelaunch() refused non-upgrade patch: current=%s patch=%s relation=%s',
@@ -1918,6 +2192,41 @@ async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryU
   // keeps both Cindy and the already-downloaded patch intact.
   if (!ensureWindowsUpdaterPrerequisites()) return;
 
+  // Do not stop active work or quit into a Debian-only installer on Arch.
+  // This also protects pacman/AUR-owned and manually unpacked applications.
+  let linuxInstallation: LinuxUserInstallation | null = null;
+  if (process.platform === 'linux') {
+    const exePath = app.getPath('exe');
+    const installation = findLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+    linuxInstallation = installation;
+    const debianCheck = installation ? null : checkDebianManagedInstallation(exePath);
+    if (debianCheck?.status === 'error') {
+      log.error('Linux Debian ownership check failed: %s', formatLinuxProbeError(debianCheck.error, exePath));
+      isRelaunching = false;
+      autoRelaunchInProgress = false;
+      // Keep the verified installer staged. A transient dpkg-query failure is
+      // not evidence that this executable belongs to an unsupported layout.
+      setStatus('ready', { version: readyVersion ?? undefined });
+      return;
+    }
+    const supported = installation
+      ? installation.region === CURRENT_CINDY_REGION && missingLinuxUserInstallTools().length === 0
+      // The update script needs pkexec for a system .deb; without it, quitting
+      // would only stop active work and relaunch the same version.
+      : debianCheck?.status === 'managed' && hasLinuxPkexec();
+    if (!supported) {
+      log.error(
+        debianCheck?.status === 'managed'
+          ? 'Linux system .deb update needs pkexec, which is not installed'
+          : 'Linux installation cannot self-update; use the installation guide or its package manager',
+      );
+      isRelaunching = false;
+      autoRelaunchInProgress = false;
+      setStatus('ready', { version: readyVersion ?? undefined, errorCode: LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE });
+      return;
+    }
+  }
+
   // Gate *before* the updater is spawned, not inside forceQuit: once the
   // updater script is running it polls our pid and SIGKILLs us after 120s
   // (`updateScriptMacOS.ts`), so a late decision not to exit does not keep this
@@ -1935,12 +2244,25 @@ async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryU
     return;
   }
 
+  // The reclaim above can wait several seconds; a caller-bound condition (an
+  // Agent install's confirming account) is re-checked after it, at the last
+  // point where not restarting is still possible.
+  if (options?.shouldProceed && !options.shouldProceed()) {
+    log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
   log.info(
     'Executing relaunch with file: %s (%s bytes)',
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
-  if (checkForBinaryUpdates && readyVersion) {
+  // Keep the legacy marker for rollback compatibility. New startups adopt only
+  // completed binary downloads and reuse usable local runtimes otherwise;
+  // application-update readiness never waits for optional binary preparation.
+  if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
 
@@ -1950,14 +2272,14 @@ async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryU
       break;
     case 'darwin':
       // Increment immediately before starting the platform executor so a
-      // failed updater can be bounded across restarts. Windows does this only
-      // after its final app-local/System32 Runtime check inside the executor.
+      // failed updater can be bounded across restarts. Windows and Linux do
+      // this only after the last in-executor check that can still keep the
+      // staged patch for retry (Windows Runtime, Linux ownership recheck).
       incrementApplyAttempts();
       executeUpdateMacOS(readyFilePath);
       break;
     case 'linux':
-      incrementApplyAttempts();
-      executeUpdateLinux(readyFilePath);
+      executeUpdateLinux(readyFilePath, linuxInstallation);
       break;
     default:
       log.error(`Unsupported platform: ${process.platform}`);
@@ -1967,11 +2289,269 @@ async function executeRelaunchUnguarded(theme: 'light' | 'dark', checkForBinaryU
 
 // ── Public API ─────────────────────────────────────────────────────────────
 
+/** Report known platform apply blockers before suggesting the built-in update action. */
+function agentUpdateApplyBlockReason(): string | null {
+  if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux') {
+    return '当前平台不支持应用内更新。';
+  }
+  if (isMacAppTranslocated()) return '请先将 Cindy 移入「应用程序」文件夹，再安装更新。';
+  if (process.platform === 'win32' && !checkWindowsUpdaterPrerequisites(undefined, process.resourcesPath).satisfied) {
+    return 'Windows 更新器运行环境不可用；已下载的更新将保留。';
+  }
+  if (process.platform === 'linux') {
+    const exePath = app.getPath('exe');
+    const installation = findLinuxUserInstallation(exePath, os.homedir(), process.getuid?.() ?? -1);
+    if (installation) {
+      if (installation.region !== CURRENT_CINDY_REGION || missingLinuxUserInstallTools().length > 0) {
+        return '当前 Linux 用户安装环境不支持应用内更新。';
+      }
+    } else {
+      const debianCheck = checkDebianManagedInstallation(exePath);
+      if (debianCheck.status !== 'managed') {
+        return debianCheck.status === 'error'
+          ? '暂时无法验证 Linux 安装来源，请稍后重试。'
+          : '当前 Linux 安装方式不支持应用内更新；请使用安装说明或系统包管理器。';
+      }
+      if (!hasLinuxPkexec()) {
+        return '这台电脑缺少系统授权组件 pkexec，无法安装系统 .deb 更新；请改用 Linux 用户目录安装，或用系统包管理器更新。';
+      }
+    }
+  }
+  return null;
+}
+
+/** Build and installation blockers shared by every Agent-facing update entry. */
+function agentUpdateUnsupportedReason(): string | null {
+  if (!app.isPackaged || isDev() || isCindyPersonalRuntime() || isVersionlessAppVersion(app.getVersion())) {
+    return '此构建不支持应用内更新。';
+  }
+  return agentUpdateApplyBlockReason();
+}
+
+export async function checkAppUpdateForAgent(): Promise<{
+  status: string;
+  currentVersion: string;
+  targetVersion?: string;
+  reason?: string;
+}> {
+  const currentVersion = app.getVersion();
+  const unsupported = agentUpdateUnsupportedReason();
+  if (unsupported) return { status: 'unsupported', currentVersion, reason: unsupported };
+  // Agent 的安装结果按「重启后版本前进」判定：同版本换装 Apple 芯片包（下载中或已就绪）
+  // 不交给 Agent，落到下面按清单严格比较，只走侧栏更新提示。
+  const advancesVersion = (version: string | undefined) =>
+    compareAppUpdateVersions(version, currentVersion) === 'newer';
+  if (
+    (currentStatus === 'downloading' || currentStatus === 'superseding')
+    && advancesVersion(downloadingVersion)
+  ) {
+    // `readyVersion` is unset during a first download and still names the old
+    // patch while superseding; report the version actually being downloaded.
+    return { status: 'downloading', currentVersion, targetVersion: downloadingVersion };
+  }
+  if (currentStatus === 'ready' && readyVersion && advancesVersion(readyVersion)) {
+    return { status: 'ready', currentVersion, targetVersion: readyVersion };
+  }
+  // An Agent check must not stage a patch: checkForUpdate() downloads it and
+  // enables the existing auto-relaunch-on-idle path. Read only the manifest;
+  // the user can download and install through the built-in update action.
+  const manifest = await fetchAppUpdateManifest();
+  if (!manifest) return { status: 'manifest_failed', currentVersion, reason: '无法读取当前渠道的更新信息。' };
+  // Agent 的安装结果按「重启后版本前进」判定，同版本换装原生架构只走侧栏更新提示。
+  const relation = compareAppUpdateVersions(manifest.app?.version, currentVersion);
+  if (relation === 'invalid') return {
+    status: 'manifest_failed', currentVersion, reason: '当前渠道的更新版本信息无效。',
+  };
+  if (relation === 'newer' && resolveUpdateAsset(manifest)) {
+    return { status: 'available', currentVersion, targetVersion: manifest.app.version };
+  }
+  return {
+    status: 'no_installable_update', currentVersion,
+    reason: '当前渠道没有适用于这台设备的可安装更新；也可能已是最新版本。',
+  };
+}
+
+/** Longer than the Windows / Linux updater spawn timeout (5 s). */
+const AGENT_RELAUNCH_SETTLE_MS = 10_000;
+
+const AGENT_UPDATE_FAILURE_REASONS: Record<Exclude<CheckForUpdateResult, 'ready'>, string> = {
+  manifest_failed: '无法读取当前渠道的更新信息。',
+  download_failed: '下载更新失败，请稍后重试。',
+  manual_download: '当前安装需要手动下载新版本。',
+  idle: '当前渠道没有适用于这台设备的可安装更新。',
+};
+
+export type AgentConfirmedAppUpdateResult =
+  | { status: 'relaunching'; targetVersion?: string }
+  | { status: 'failed'; reason: string; errorCode?: string; stagedVersion?: string };
+
+/**
+ * Apply an update the user approved on the Host confirmation card. This is the
+ * built-in Check for Updates → Restart path, not a parallel one:
+ * `checkForUpdate()` stages the patch (its in-flight guard keeps a repeated or
+ * concurrent request on the same download) and `executeRelaunch()` applies it
+ * with every existing platform, Subagent and channel guard.
+ *
+ * `expectedVersion` is the version shown on the card the owner approved; a
+ * different staged version (the channel moved on meanwhile) is not installed
+ * without a new confirmation. `beforeRelaunch` runs after the patch is staged;
+ * returning false keeps the patch staged and skips the restart.
+ */
+export async function applyConfirmedAppUpdateForAgent(options: {
+  expectedVersion?: string;
+  beforeRelaunch: () => Promise<boolean>;
+  /** Re-checked inside the relaunch, after Subagent reclaim and right before the updater spawns. */
+  beforeSpawn?: () => boolean;
+}): Promise<AgentConfirmedAppUpdateResult> {
+  // The single version rule for every checkpoint: the staged patch is the
+  // confirmed version and no newer one is being downloaded over it. Like the
+  // built-in banner, never restart while superseding.
+  const versionChanged = (): AgentConfirmedAppUpdateResult | null => {
+    if (!options.expectedVersion) return null;
+    const current = currentStatus === 'superseding' ? downloadingVersion : readyVersion;
+    if (current === options.expectedVersion && currentStatus !== 'superseding') return null;
+    return {
+      status: 'failed',
+      reason: `当前渠道的新版本是 ${current ?? '未知版本'}，与确认的 ${options.expectedVersion} 不同，本次没有安装；请重新发起更新。`,
+      errorCode: 'version_changed',
+      ...(current ? { stagedVersion: current } : {}),
+    };
+  };
+  const relaunchCancelled: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '更新已下载，但本次没有重启。', errorCode: 'relaunch_cancelled',
+  };
+  /**
+   * Wait until a relaunch settles: success exits the process (Windows / Linux
+   * from their spawn callbacks), failure clears the flags in
+   * handleApplyFailure() or an early refusal. Whatever is still relaunching at
+   * the deadline is reported as relaunching.
+   */
+  const awaitRelaunchOutcome = async (
+    targetVersion: string | undefined,
+    timeoutMs: number,
+  ): Promise<AgentConfirmedAppUpdateResult> => {
+    const deadline = Date.now() + timeoutMs;
+    while ((isRelaunching || autoRelaunchInProgress) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (isRelaunching || autoRelaunchInProgress) return { status: 'relaunching', targetVersion };
+    return {
+      status: 'failed',
+      reason: '更新器没有启动，Cindy 未重启。',
+      errorCode: lastErrorCode ?? 'relaunch_not_started',
+    };
+  };
+  // A relaunch already started elsewhere (Settings banner or idle auto-install)
+  // is not this request's: report it instead of claiming its outcome.
+  const relaunchInProgress: AgentConfirmedAppUpdateResult = {
+    status: 'failed',
+    reason: 'Cindy 已经在通过设置页或空闲自动安装重启更新，本次请求没有另外安装。',
+    errorCode: 'relaunch_in_progress',
+  };
+  const unsupported = agentUpdateUnsupportedReason();
+  if (unsupported) return { status: 'failed', reason: unsupported, errorCode: 'unsupported' };
+  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  if (currentStatus !== 'ready') {
+    const result = await checkForUpdate();
+    if (result !== 'ready') {
+      return { status: 'failed', reason: AGENT_UPDATE_FAILURE_REASONS[result], errorCode: result };
+    }
+  }
+  const changedAfterDownload = versionChanged();
+  if (changedAfterDownload) return changedAfterDownload;
+  if (!await options.beforeRelaunch()) return relaunchCancelled;
+  if (isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
+  // A background check may have superseded the staged patch during the wait.
+  const changedBeforeRelaunch = versionChanged();
+  if (changedBeforeRelaunch) return changedBeforeRelaunch;
+  if (currentStatus !== 'ready' || !readyVersion) {
+    return { status: 'failed', reason: '已下载的更新不再可用，请重新检查更新。', errorCode: 'not_ready' };
+  }
+  const targetVersion = readyVersion;
+  // Both bindings are re-checked once more inside the relaunch, after its
+  // Subagent reclaim wait: the confirmed version and the caller's condition.
+  let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
+  await executeRelaunch(resolvedRelaunchTheme, {
+    shouldProceed: () => {
+      cancelledBeforeSpawn = versionChanged()
+        ?? (options.beforeSpawn?.() === false ? relaunchCancelled : null);
+      return cancelledBeforeSpawn === null;
+    },
+  });
+  if (cancelledBeforeSpawn) return cancelledBeforeSpawn;
+  // macOS exits inside the call. Windows and Linux return with `isRelaunching`
+  // still set and settle within their 5 s spawn timeout; wait for that outcome
+  // so a failed spawn is reported now rather than after a later restart.
+  if (process.platform === 'darwin') {
+    return isRelaunching
+      ? { status: 'relaunching', targetVersion }
+      : { status: 'failed', reason: '更新器没有启动，Cindy 未重启。', errorCode: lastErrorCode ?? 'relaunch_not_started' };
+  }
+  return awaitRelaunchOutcome(targetVersion, AGENT_RELAUNCH_SETTLE_MS);
+}
+
+/** Same answer as the Settings → About row: whether the idle switch can take effect here. */
+export function supportsUnattendedAppUpdateForAgent(): boolean {
+  return supportsUnattendedAppUpdate();
+}
+
+/** Effective idle auto-install switch (Settings → About), shared with the Agent tools. */
+export function readAutoRelaunchOnIdleForAgent(): boolean {
+  return readAutoUpdateSettings().autoRelaunchOnIdle;
+}
+
+/** Same write as the Settings toggle IPC; only called after the user confirmed the Host card. */
+export function setAutoRelaunchOnIdleForAgent(enabled: boolean): boolean {
+  writeAutoRelaunchOnIdle(enabled);
+  void evaluateAutoRelaunch('agent-settings-set');
+  return readAutoUpdateSettings().autoRelaunchOnIdle;
+}
+
+/** Auto-update policy snapshot shared with same-account peer app-update requests. */
+export function readAutoUpdatePolicyForPeer(): {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  unattendedInstallSupported: boolean;
+  timeZone?: string;
+} {
+  const settings = readAutoUpdateSettings();
+  const timeZone = readLocalTimeZone();
+  return {
+    autoRelaunchOnIdle: settings.autoRelaunchOnIdle,
+    autoUpdateWindow: settings.autoUpdateWindow,
+    unattendedInstallSupported: supportsUnattendedAppUpdate(),
+    ...(timeZone ? { timeZone } : {}),
+  };
+}
+
+/** Applies a validated auto-update policy patch requested by an authorized same-account peer. */
+export function writeAutoUpdatePolicyForPeer(patch: {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+}): void {
+  writeAutoUpdateSettings(patch);
+  void evaluateAutoRelaunch('peer-settings-set');
+}
+
 export function initUpdateService(): void {
+  // Observe the successful old-updater receipt before existing cleanup removes
+  // it. Async and metadata-only; no effect on download/apply/rollback decisions.
+  if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
+    void syncWindowsVersionAfterUpdate({
+      platform: process.platform,
+      packaged: true,
+      version: app.getVersion(),
+      appId: CURRENT_APP_ID,
+      exePath: app.getPath('exe'),
+      resourcesPath: process.resourcesPath,
+      patchInfoPath: path.join(getUpdatesDir(), PATCH_INFO_FILE),
+      warn: (message) => log.warn(message),
+    });
+  }
   // Best-effort cleanup of >7-day-old `cindy-update*`/`xdt-update*` leftovers in %TEMP%.
   // Counterpart to the Rust updater's own sweep — covers the case where the
   // user stays on the latest version and never triggers another updater run.
-  sweepStaleUpdateTempDirs();
+  if (!isCindyPersonalRuntime()) sweepStaleUpdateTempDirs();
 
   ipcMain.on('update-relaunch', (event, theme: 'light' | 'dark') => {
     // Linux 分支会退出应用并触发 pkexec 系统授权,属于特权操作;
@@ -1983,7 +2563,7 @@ export function initUpdateService(): void {
     // default and the .env'd-out look most users have.
     const resolved = theme === 'light' || theme === 'dark' ? theme : 'dark';
     resolvedRelaunchTheme = resolved;
-    void executeRelaunch(resolved, true);
+    void executeRelaunch(resolved);
   });
 
   ipcMain.handle(
@@ -2016,14 +2596,34 @@ export function initUpdateService(): void {
   });
 
   ipcMain.handle('update-auto-settings-set', (_event, payload: unknown) => {
-    if (!payload || typeof payload !== 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throwIpcError('INVALID_PARAMS', 'auto update settings payload required');
     }
-    const next = (payload as { autoRelaunchOnIdle?: unknown }).autoRelaunchOnIdle;
-    if (typeof next !== 'boolean') {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+    const raw = payload as Record<string, unknown>;
+    const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
+    const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
+    if (!hasAutoRelaunch && !hasWindow) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle or autoUpdateWindow required');
     }
-    writeAutoRelaunchOnIdle(next);
+    const patch: { autoRelaunchOnIdle?: boolean; autoUpdateWindow?: AutoUpdateWindow | null } = {};
+    if (hasAutoRelaunch) {
+      if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle required (boolean)');
+      }
+      patch.autoRelaunchOnIdle = raw.autoRelaunchOnIdle;
+    }
+    if (hasWindow) {
+      if (raw.autoUpdateWindow === null) {
+        patch.autoUpdateWindow = null;
+      } else {
+        const parsed = parseAutoUpdateWindow(raw.autoUpdateWindow);
+        if (!parsed) {
+          throwIpcError('INVALID_PARAMS', 'autoUpdateWindow must be null or { startHour, durationHours }');
+        }
+        patch.autoUpdateWindow = parsed;
+      }
+    }
+    writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
     return autoUpdateSettingsWire();
   });
@@ -2119,8 +2719,58 @@ export function initUpdateService(): void {
     assertTrustedAppRendererEvent(event);
     log.info('relaunch requested for update channel change');
     discardUnappliedStagedPatchForChannelRelaunch();
-    app.relaunch();
+    // Explicit JS argv has had import credentials removed; Electron's default
+    // relaunch arguments retain the original native command line.
+    app.relaunch({ args: process.argv.slice(1) });
     app.quit();
+  });
+
+  // About downloads before showing the restart confirmation. A failed preparation
+  // leaves both the application update state and the running harness untouched.
+  const preparedHarnessVersions = new Map<'claude-code' | 'codex', string>();
+  ipcMain.handle('update-harness-prepare', async (event, kind: unknown, expectedVersion: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if ((kind !== 'claude-code' && kind !== 'codex') || typeof expectedVersion !== 'string'
+      || expectedVersion.length === 0 || expectedVersion.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
+    }
+    preparedHarnessVersions.delete(kind);
+    const signal = AbortSignal.timeout(180_000);
+    const manifest = await fetchManifest(undefined, signal);
+    const asset = manifest && getVendorAsset(manifest, kind === 'claude-code' ? 'claudeCode' : 'codexPackage');
+    if (!manifest || !asset || asset.version !== expectedVersion) {
+      throwIpcError('INTERNAL', 'harness update changed or is unavailable; check again');
+    }
+    if (!await prefetchAgentBinary(kind, { manifest, signal })) {
+      throwIpcError('INTERNAL', 'could not prepare harness update; retry later');
+    }
+    preparedHarnessVersions.set(kind, expectedVersion);
+    return { ready: true };
+  });
+
+  // About → Agent version update: keep the same graceful app relaunch lifecycle,
+  // with cache-only adoption for prepared targets. Only legacy kind-only callers
+  // retain a scoped repair marker: a newer manifest must not cause a prepared
+  // update to download again in Splash. Pi has its own kernel manager.
+  ipcMain.handle('update-harness-relaunch', (event, kind: unknown, preparedVersion?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (kind !== 'claude-code' && kind !== 'codex') {
+      throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
+    }
+    if (preparedVersion !== undefined) {
+      if (typeof preparedVersion !== 'string' || preparedHarnessVersions.get(kind) !== preparedVersion) {
+        throwIpcError('INVALID_PARAMS', 'prepare the requested harness version before restarting');
+      }
+    } else {
+      const cancelMarker = writeStartupBinaryUpdateMarker(app.getPath('userData'), app.getVersion(), [kind]);
+      if (!cancelMarker) {
+        throwIpcError('INTERNAL', 'failed to schedule harness update');
+      }
+    }
+    log.info(`harness update relaunch requested: ${kind}`);
+    app.relaunch({ args: process.argv.slice(1) });
+    app.quit();
+    return { accepted: true };
   });
 
   ipcMain.on('update-set-relaunch-theme', (_event, theme: 'light' | 'dark') => {
@@ -2159,7 +2809,7 @@ export function initUpdateService(): void {
     log.info('update-check-startup called');
     startupUpdateCheckInProgress = true;
     try {
-      if (isDev()) {
+      if (isDev() || isCindyPersonalRuntime()) {
         return { hasUpdate: false, action: 'none' as const };
       }
 
@@ -2176,7 +2826,7 @@ export function initUpdateService(): void {
       // Step 1: prefer manifest (so we don't relaunch into a stale intermediate version).
       // 启动态用短超时，避免 external CDN 慢时阻塞启动关键路径（#26）。
       // 后台 30-min 轮询仍走默认 30s 超时。
-      const manifest = await fetchManifest(STARTUP_MANIFEST_TIMEOUT_MS);
+      const manifest = await fetchAppUpdateManifest(STARTUP_MANIFEST_TIMEOUT_MS);
 
       if (!manifest) {
         // Network unavailable — fall back to local patch.
@@ -2199,7 +2849,8 @@ export function initUpdateService(): void {
       const currentVersion = app.getVersion();
       log.info('Startup: current=%s, latest=%s', currentVersion, latestVersion);
 
-      const startupVersionRelation = compareAppUpdateVersions(latestVersion, currentVersion);
+      const startupTargetArch = getAppUpdateTargetArch(manifest);
+      const startupVersionRelation = appUpdateRelation(latestVersion, startupTargetArch);
       if (startupVersionRelation !== 'newer') {
         // The online manifest is authoritative. A local patch that is no longer
         // advertised must not survive into a later offline startup.
@@ -2230,7 +2881,11 @@ export function initUpdateService(): void {
 
       // Step 2: local patch may already match latest → skip download.
       const patchResult = checkExistingPatch();
-      if (patchResult.action === 'relaunch' && patchResult.version === latestVersion) {
+      if (
+        patchResult.action === 'relaunch'
+        && patchResult.version === latestVersion
+        && patchResult.targetArch === startupTargetArch
+      ) {
         log.info('Local patch v%s matches latest, requesting relaunch', patchResult.version);
         if (process.platform === 'linux') {
           // 冷启动匹配旧补丁:把这份 CDN manifest 的 installer 摘要与大小
@@ -2261,6 +2916,7 @@ export function initUpdateService(): void {
         readyVersion = undefined;
         readyFilePath = undefined;
         readyChannelEpoch = undefined;
+        readyTargetArch = undefined;
         linuxStagedDebSha256 = null;
         linuxStagedDebSize = null;
       }
@@ -2303,7 +2959,7 @@ export function initUpdateService(): void {
     }
   });
 
-  if (isDev()) {
+  if (isDev() || isCindyPersonalRuntime()) {
     log.info('Dev mode — skipping background polling');
     return;
   }
@@ -2313,7 +2969,8 @@ export function initUpdateService(): void {
   powerMonitor.on('unlock-screen', handlePowerMonitorActivity);
   powerMonitor.on('user-did-become-active', handlePowerMonitorActivity);
 
-  setTimeout(() => {
+  firstCheckTimer = setTimeout(() => {
+    firstCheckTimer = null;
     log.info('First background check fires');
     checkForUpdate().catch((err) => {
       log.error('Background check threw:', err);
@@ -2339,7 +2996,7 @@ export function initUpdateService(): void {
 export async function enableUncustomizedBetaChannel(
   shouldWrite: () => boolean = () => true,
 ): Promise<boolean> {
-  // Linux 目前仅 x64 发布 beta .deb；arm64 等不支持构建不得写入组织默认。
+  // Linux x64 / arm64 支持 beta .deb；其他不支持的构建不得写入组织默认。
   if (!supportsBetaUpdateChannel(process.platform, process.arch)) return false;
   const wasBeta = readUpdateChannelSettings().enableBeta;
   // 先拦住 apply 再等落盘。身份守卫拒绝或写入失败时,旧补丁还得能用。
@@ -2368,6 +3025,10 @@ export async function enableUncustomizedBetaChannel(
 }
 
 export function stopUpdateService(): void {
+  if (firstCheckTimer) {
+    clearTimeout(firstCheckTimer);
+    firstCheckTimer = null;
+  }
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

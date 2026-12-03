@@ -1,3 +1,4 @@
+import { FileTypeIcon } from '@/components/ui/file-type-icon';
 /**
  * SearchResults — 文件搜索结果树
  *
@@ -39,7 +40,7 @@
 
 import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
@@ -171,12 +172,12 @@ function FileHeader({ relPath, matchCount, collapsed, onToggle }: FileHeaderProp
       type="button"
       onClick={onToggle}
       className={cn(
-        'flex h-[26px] w-full items-center gap-1.5 overflow-hidden rounded-md',
+        'flex h-[26px] w-full items-center gap-1.5 overflow-hidden rounded-lg',
         'pr-1 pl-2 text-left transition-colors hover:bg-sidebar-item-hover',
       )}
     >
       <Chevron size={12} strokeWidth={2} className="shrink-0 text-sidebar-action-icon" />
-      <FileText size={14} strokeWidth={2} className="shrink-0 text-sidebar-action-icon" />
+      <FileTypeIcon name={fileName} size={14} className="shrink-0 text-sidebar-action-icon" />
       {/* fileName 优先显示完整, 极长时也允许 truncate. parentDir 在剩余空间里挤. */}
       <span className="min-w-0 truncate text-13 font-medium text-foreground">{fileName}</span>
       {parentDir && (
@@ -212,7 +213,7 @@ function MatchRow({ match, onClick }: MatchRowProps) {
       onClick={onClick}
       title={`Line ${match.lineNumber}`}
       className={cn(
-        'flex h-[22px] w-full items-center rounded-[4px]',
+        'flex h-[22px] w-full items-center rounded-lg',
         'pr-1 pl-[30px] text-left transition-colors hover:bg-sidebar-item-hover',
       )}
     >

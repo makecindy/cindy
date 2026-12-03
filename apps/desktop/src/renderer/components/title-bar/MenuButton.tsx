@@ -1,4 +1,7 @@
 import { Menu } from 'lucide-react';
+import { openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 
@@ -11,24 +14,36 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useSharedTaskTasks } from '@/features/device-link/useSharedTaskTasks';
+import { SharedTaskEndedNotice } from '@/features/device-link/SharedTaskEndedNotice';
 
 export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const settingsShortcut = useAppShortcutDisplay('open-settings');
+  const commandPaletteShortcut = useAppShortcutDisplay('command-palette');
+  const cheatSheetShortcut = useAppShortcutDisplay('shortcut-cheatsheet');
+  useSharedTaskTasks();
+
   return (
-    <DropdownMenu>
+    <><DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <DropdownMenuTrigger asChild>
-        <Tip text={t('titleBar.menu')} side="bottom">
-          {/* 尺寸与 ChromeActions 的折叠按钮同规格(h-7 / 图标 15 / rounded-md),
+        <Tip text={t('titleBar.menu')} side="bottom" controlledOpen={menuOpen ? false : undefined}>
+          {/* 尺寸与 ChromeActions 的折叠按钮同规格(h-7 / 图标 15 / rounded-full),
               与折叠态标题行图标(「…」h-7 / 15)视觉重量一致。 */}
           <button
             className={cn(
               'flex items-center justify-center',
-              'h-7 w-7 rounded-md',
+              'h-7 w-7 rounded-full',
               'text-titlebar-icon',
               'transition-colors',
               'hover:bg-titlebar-button-hover',
@@ -40,9 +55,9 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
           </button>
         </Tip>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="bg-titlebar border-titlebar-border">
+      <DropdownMenuContent align="start">
         {onExitFullscreen && (
-          <DropdownMenuItem className="focus:bg-titlebar-button-hover" onSelect={onExitFullscreen}>
+          <DropdownMenuItem onSelect={onExitFullscreen}>
             {t('contentHeader.exitFullscreen')}
           </DropdownMenuItem>
         )}
@@ -54,7 +69,6 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
             不重复导航;在 /settings?tab=xxx 子页时回到设置默认页,与 macOS 原生
             菜单「设置…」行为一致。 */}
         <DropdownMenuItem
-          className="focus:bg-titlebar-button-hover"
           onSelect={() => {
             log.info('Settings clicked');
             if (`${location.pathname}${location.search}` !== '/settings') {
@@ -63,9 +77,32 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
           }}
         >
           {t('titleBar.menuItems.settings')}
+          {settingsShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{settingsShortcut}</DropdownMenuShortcut>
+          ) : null}
         </DropdownMenuItem>
         <DropdownMenuItem
-          className="focus:bg-titlebar-button-hover"
+          onSelect={() => {
+            dispatchDesktopShortcutCommand({ type: 'open-command-palette', mode: 'all' });
+          }}
+        >
+          {t('settings.shortcuts.items.command-palette.label')}
+          {commandPaletteShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{commandPaletteShortcut}</DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            dispatchDesktopShortcutCommand({ type: 'open-shortcut-cheatsheet' });
+          }}
+        >
+          {t('settings.shortcuts.items.shortcut-cheatsheet.label')}
+          {cheatSheetShortcut ? (
+            <DropdownMenuShortcut aria-hidden>{cheatSheetShortcut}</DropdownMenuShortcut>
+          ) : null}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
           onSelect={() => {
             void window.electronAPI.resourceUsageWindow
               .open()
@@ -76,8 +113,10 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
         >
           {t('titleBar.menuItems.resourceUsage')}
         </DropdownMenuItem>
+        {!isSecondaryWindow() && <DropdownMenuItem onSelect={openPerformanceTrace}>
+          {t('performanceTrace.title')}
+        </DropdownMenuItem>}
         <DropdownMenuItem
-          className="focus:bg-titlebar-button-hover"
           onSelect={() => {
             log.info('Help clicked');
             navigate('/settings?tab=help');
@@ -94,7 +133,6 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
             的用户不知道该不该点。术语裁决(i18n/GLOSSARY.md)管的是指代那类对象的位置
             —— 页面标题与正文仍写 Issue,因为点进去就跳 GitHub,名字必须对得上。 */}
         <DropdownMenuItem
-          className="focus:bg-titlebar-button-hover"
           onSelect={() => {
             log.info('Issues clicked');
             navigate('/issues');
@@ -103,12 +141,13 @@ export function MenuButton({ onExitFullscreen }: { onExitFullscreen?: () => void
           {t('titleBar.menuItems.issues')}
         </DropdownMenuItem>
         <DropdownMenuItem
-          className="focus:bg-titlebar-button-hover"
           onSelect={() => { void checkForUpdateWithToast(t); }}
         >
           {t('titleBar.menuItems.checkForUpdates')}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <SharedTaskEndedNotice onReturnToTasks={() => navigate('/')} />
+    </>
   );
 }

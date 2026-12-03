@@ -79,11 +79,13 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   errorPersistId: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
+  usageLimitWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
   isLoadingMore: false,
   hasMoreMessages: false,
+  historyWindowIslands: [],
   isFirstMessage: false,
   streamingClientId: null,
   streamingText: '',
@@ -98,14 +100,17 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingPluginSetupQueue: [],
   pluginSetupViewerState: 'expanded',
   pluginSetupCommandInFlight: null,
+  pluginSetupCommandError: null,
   pendingPlanReview: null,
   pendingIssueConfirm: null,
   pendingRenameSessionsConfirm: null,
   pendingGhostGrantConfirm: null,
+  pendingGhostGrantConfirmQueue: [],
   planViewerState: 'expanded',
   lastExpandedPlanViewerState: 'expanded',
   pendingQueue: [],
   steeringQueueClientIds: [],
+  steerUnsupported: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -124,6 +129,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   lastAgentMeta: null,
   ...overrides,
   pendingRemoteDesktopConfirmation: overrides.pendingRemoteDesktopConfirmation ?? null,
+  pendingInputHandoff: overrides.pendingInputHandoff ?? null,
   pendingRemoteDesktopConfirmationQueue:
     overrides.pendingRemoteDesktopConfirmationQueue ?? [],
 });
@@ -156,8 +162,19 @@ describe('makerQueueState', () => {
     expect(getDrainableQueueHead(s)).toBeNull();
   });
 
-  it('treats pending steer markers as busy for new sends', () => {
-    const s = state({ steeringQueueClientIds: ['steer-1'] });
+  it('treats a projection-applied stop point as not drainable', () => {
+    // 停点来自 main 的 projection(held 字段), renderer 不得把它当成可派发的队首。
+    const held = { ...queued('held'), held: true as const };
+
+    expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();
+    expect(
+      getDrainableQueueHead(
+        state({ pendingQueue: [{ ...queued('head') }, { ...held, clientId: 'held-2' }] }),
+      )?.clientId,
+    ).toBe('head');
+  });
+
+  it('treats pending steer markers as busy for new sends', () => {    const s = state({ steeringQueueClientIds: ['steer-1'] });
 
     expect(isDispatchBoundaryBusy(s)).toBe(true);
     expect(isSendBusyForQueue(s)).toBe(true);
@@ -372,6 +389,17 @@ describe('isQueuePausedWithPending', () => {
 
   it('is false when the queue is paused but empty', () => {
     expect(isQueuePausedWithPending(state({ queuePaused: true, pendingQueue: [] }))).toBe(false);
+  });
+
+  it('is false when the paused queue contains only hidden entries', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: true,
+          pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('is false when there are pending messages but the queue is not paused (it is draining)', () => {

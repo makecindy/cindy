@@ -23,6 +23,8 @@ import {
   resolvePiRuntimeModelDescriptor,
   resolveVerifiedContextWindow,
   resolveModelDefaultContextWindow,
+  resolveModelMaxOutputTokens,
+  resolveModelContextProviderId,
 } from '../catalog-to-descriptors.js';
 import { sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 
@@ -142,7 +144,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     ['missing default', { reasoningEfforts: ['medium'] }],
     ['null default', { reasoningEfforts: ['medium'], reasoningDefaultEffort: null }],
     ['default outside efforts', { reasoningEfforts: ['low'], reasoningDefaultEffort: 'medium' }],
-  ])('keeps legacy Pi minimal compatibility for %s in both descriptors', (_label, fields) => {
+  ])('does not invent Pi tiers for %s in either descriptor', (_label, fields) => {
     const catalog = structuredClone(BUNDLED_CATALOG);
     // Remote JSON can violate the static CatalogModel type at runtime.
     const entry = {
@@ -150,7 +152,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       ...fields,
     } as unknown as CatalogModel;
     catalog.providers.find((provider) => provider.id === 'openai')!.models.pi = [entry];
-    const expected = { efforts: ['minimal', 'low', 'medium', 'high'], defaultEffort: 'medium' };
+    const expected = { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' };
     expect(deriveAvailableModels(catalog, 'pi').find((m) => m.id === entry.id))
       .toMatchObject(expected);
     expect(resolvePiRuntimeModelDescriptor(catalog, 'openai', entry.id)).toMatchObject(expected);
@@ -159,13 +161,11 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
   it('publishes Pi effort controls only when the official catalog has an explicit thinking map', () => {
     const pi = deriveAvailableModels(BUNDLED_CATALOG, 'pi');
     expect(pi.find((m) => m.id === 'grok-4.3')?.efforts).toEqual([
-      'minimal',
       'low',
       'medium',
       'high',
     ]);
     expect(pi.find((m) => m.id === 'grok-4.5')?.efforts).toEqual([
-      'minimal',
       'low',
       'medium',
       'high',
@@ -205,12 +205,14 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(deriveAvailableModels(catalog, 'pi').find((m) => m.id === 'reasoner')).toMatchObject({
       efforts: ['low', 'high'],
       defaultEffort: 'high',
+      effortsUnknown: false,
     });
     expect(
       resolvePiRuntimeModelDescriptor(catalog, 'explicit-reasoning', 'reasoner'),
     ).toMatchObject({
       efforts: ['low', 'high'],
       defaultEffort: 'high',
+      effortsUnknown: false,
     });
   });
 
@@ -248,6 +250,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(flat[0]).toMatchObject({
       efforts: ['low'],
       defaultEffort: 'low',
+      effortsUnknown: false,
     });
     expect(
       resolvePiRuntimeModelDescriptor(catalog, 'colliding-reasoning', 'grok-4.3'),
@@ -255,9 +258,10 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       efforts: ['low'],
       defaultEffort: 'low',
     });
+    // The target's exact manufacturer declaration outranks a previous generation.
     expect(flatModels.find((m) => m.id === 'grok-4.5')).toMatchObject({
-      efforts: [],
-      defaultEffort: null,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
     });
   });
 
@@ -272,7 +276,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
           pi: {
             baseUrl: 'http://127.0.0.1:11434/v1',
             wireProtocol: 'openai-responses',
-            models: [{ id: 'grok-4.5', name: 'Grok 4.5 without reasoning' }],
+            models: [{ id: 'grok-4.5', name: 'Grok 4.5 without reasoning', reasoning: false }],
           },
         },
       }),
@@ -281,12 +285,13 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(deriveAvailableModels(catalog, 'pi').find((m) => m.id === 'grok-4.5')).toMatchObject({
       efforts: [],
       defaultEffort: null,
+      effortsUnknown: false,
     });
     expect(
       resolvePiRuntimeModelDescriptor(catalog, 'colliding-non-reasoning', 'grok-4.5'),
     ).toMatchObject({ efforts: [], defaultEffort: null });
     expect(resolvePiRuntimeModelDescriptor(catalog, 'xai', 'grok-4.5')).toMatchObject({
-      efforts: ['minimal', 'low', 'medium', 'high'],
+      efforts: ['low', 'medium', 'high'],
       defaultEffort: 'medium',
     });
   });
@@ -339,7 +344,13 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       model('gateway-vision', { modalities: { input: ['text', 'image'], output: ['text'] } }),
       model('gateway-text', { modalities: { input: ['text'], output: ['text'] } }),
       model('gateway-unknown'),
+      model('gateway-empty-input', { modalities: { input: [], output: [] } }),
+      model('gateway-explicitly-disabled', {
+        modalities: { input: [], output: [] },
+        supportsImageInput: false,
+      }),
     ];
+    xd!.models.codex = [...xd!.models.pi];
 
     expect(resolvePiRuntimeModelDescriptor(catalog, 'cindy', 'gateway-vision')).toMatchObject({
       supportsImageInput: true,
@@ -347,15 +358,26 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(resolvePiRuntimeModelDescriptor(catalog, 'cindy', 'gateway-text')).toMatchObject({
       supportsImageInput: false,
     });
-    expect(resolvePiRuntimeModelDescriptor(catalog, 'cindy', 'gateway-unknown')).not.toHaveProperty(
-      'supportsImageInput',
-    );
+    const piModels = deriveAvailableModels(catalog, 'pi');
+    for (const id of ['gateway-unknown', 'gateway-empty-input']) {
+      const runtime = resolvePiRuntimeModelDescriptor(catalog, 'xd', id);
+      const listed = piModels.find((entry) => entry.id === id);
+      expect(runtime).toMatchObject({ id });
+      expect(listed).toMatchObject({ id });
+      expect(runtime).not.toHaveProperty('supportsImageInput');
+      expect(listed).not.toHaveProperty('supportsImageInput');
+    }
+    expect(resolvePiRuntimeModelDescriptor(catalog, 'xd', 'gateway-explicitly-disabled'))
+      .toMatchObject({ supportsImageInput: false });
+    expect(deriveAvailableModels(catalog, 'codex').find((entry) => entry.id === 'gateway-empty-input'))
+      .toMatchObject({ supportsImageInput: false });
   });
 
   it('bundled(未注入)派生 = xai 离线 fallback,其它动态供应商不贡献条目', () => {
     const cc = deriveAvailableModels(BUNDLED_CATALOG, 'claude-code');
     const codex = deriveAvailableModels(BUNDLED_CATALOG, 'codex');
     expect(cc.map((m) => m.id)).toEqual([
+      'xai/grok-4.7',
       'xai/grok-4.6',
       'xai/grok-4.5',
       'xai/grok-4.3',
@@ -367,6 +389,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
       'xai/grok-code-fast',
     ]);
     expect(codex.map((m) => m.id)).toEqual([
+      'xai/grok-4.7',
       'xai/grok-4.6',
       'xai/grok-4.5',
       'xai/grok-4.3',
@@ -398,7 +421,29 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(codex.find((m) => m.id === 'xai/grok-code-fast')).toMatchObject({
       efforts: [],
       defaultEffort: null,
+      effortsUnknown: false,
     });
+  });
+
+  it('explicitly distinguishes declared effort capabilities from unknown placeholders', () => {
+    const catalog = injectedCatalog();
+    const openai = catalog.providers.find((provider) => provider.id === 'openai')!;
+    openai.models.codex = [
+      model('known-empty'),
+      model('known-efforts', { efforts: ['low', 'high'], defaultEffort: 'high' }),
+      model('known-explicit', { effortsUnknown: false }),
+      model('unknown-placeholder', { effortsUnknown: true }),
+    ];
+
+    const descriptors = deriveAvailableModels(catalog, 'codex');
+    for (const declaration of openai.models.codex) {
+      expect(descriptors.find((descriptor) => descriptor.id === declaration.id)).toMatchObject({
+        efforts: declaration.efforts,
+        defaultEffort: declaration.defaultEffort,
+        effortsUnknown: declaration.effortsUnknown === true,
+      });
+    }
+    expect(openai.models.codex[0]).not.toHaveProperty('effortsUnknown');
   });
 
   // availableModels 是跨 provider 去重后的扁平表 —— provenance 刻意**不**进这份 descriptor:
@@ -424,6 +469,7 @@ describe('deriveAvailableModels — dynamic-first catalog contract', () => {
     expect(ids).toEqual([
       'claude-opus-4-8',
       'chatgpt/gpt-5.5',
+      'xai/grok-4.7',
       'xai/grok-4.6',
       'xai/grok-4.5',
       'xai/grok-4.3',
@@ -781,8 +827,8 @@ describe('resolveModelDefaultContextWindow — settings defaults configure the s
             baseUrl: 'https://example.invalid/v1',
             models: [
               {
-                id: 'gpt-5.6-sol',
-                name: 'gpt-5.6-sol',
+                id: 'private-context-fixture',
+                name: 'private-context-fixture',
                 ...(solContextWindow !== undefined ? { contextWindow: solContextWindow } : {}),
               },
               { id: 'gpt-5.4-mini', name: 'gpt-5.4-mini' },
@@ -797,13 +843,13 @@ describe('resolveModelDefaultContextWindow — settings defaults configure the s
   it('用户显式填写的窗口返回该值', () => {
     const catalog = catalogWithCustom(1_050_000);
     expect(
-      resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'gpt-5.6-sol'),
+      resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'private-context-fixture'),
     ).toBe(1_050_000);
   });
 
   it('applies the displayed default for custom models without a saved override', () => {
     const catalog = catalogWithCustom();
-    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'gpt-5.6-sol')).toBe(200_000);
+    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'private-context-fixture')).toBe(500_000);
   });
 
   it('applies Gateway and subscription defaults independently for the same model id', () => {
@@ -814,16 +860,71 @@ describe('resolveModelDefaultContextWindow — settings defaults configure the s
       provider.models.codex = [{ ...model, contextWindow: window }];
       expect(resolveModelDefaultContextWindow(catalog, 'codex', id, model.id)).toBe(window);
     }
-    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'gpt-5.6-sol')).toBe(500_000);
+    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'mygpt', 'private-context-fixture')).toBe(500_000);
     expect(resolveModelDefaultContextWindow(catalog, 'codex', 'xd', 'missing')).toBeNull();
     catalog.providers.find(p => p.id === 'xd')!.routing.codex!.disabled = true;
-    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'xd', 'gpt-5.6-sol')).toBeNull();
+    expect(resolveModelDefaultContextWindow(catalog, 'codex', 'xd', 'private-context-fixture')).toBeNull();
   });
 
   it('没有 providerId 不注入', () => {
     const catalog = catalogWithCustom(1_050_000);
     expect(
-      resolveModelDefaultContextWindow(catalog, 'codex', null, 'gpt-5.6-sol'),
+      resolveModelDefaultContextWindow(catalog, 'codex', null, 'private-context-fixture'),
     ).toBeNull();
+  });
+});
+
+// Regression: the CC runtime must use this connection's maxOutput, not the
+// first same-ID descriptor. Existing projections only tested display metadata.
+describe('resolveModelMaxOutputTokens', () => {
+  it('uses the selected connection and harness, including user overrides', () => {
+    const catalog = injectedCatalog();
+    for (const [id, maxOutput] of [['output-a', 48_000], ['output-b', 96_000]] as const) {
+      catalog.providers.push(buildUserProvider({
+        id, name: id, runtimes: {
+          'claude-code': { baseUrl: 'https://example.invalid', models: [{ id: 'shared', name: 'shared', maxOutputTokens: maxOutput }] },
+          codex: { baseUrl: 'https://example.invalid', models: [{ id: 'shared', name: 'shared', maxOutputTokens: 16_000 }] },
+        },
+      }));
+      expect(resolveModelMaxOutputTokens(catalog, 'claude-code', id, 'shared')).toBe(maxOutput);
+      expect(resolveModelMaxOutputTokens(catalog, 'codex', id, 'shared')).toBe(16_000);
+    }
+    expect(resolveModelMaxOutputTokens(catalog, 'claude-code', null, 'shared')).toBeNull();
+    expect(resolveModelMaxOutputTokens(catalog, 'claude-code', 'missing', 'shared')).toBeNull();
+    expect(resolveModelMaxOutputTokens(catalog, 'claude-code', 'output-a', 'missing')).toBeNull();
+    const provider = catalog.providers.find(p => p.id === 'output-a')!;
+    for (const invalid of [undefined, 0, -1, Number.NaN, 1.5]) {
+      provider.models['claude-code']![0]!.maxOutput = invalid;
+      expect(resolveModelMaxOutputTokens(catalog, 'claude-code', 'output-a', 'shared')).toBeNull();
+    }
+    provider.models['claude-code']![0]!.maxOutput = 48_000;
+    provider.routing['claude-code']!.disabled = true;
+    expect(resolveModelMaxOutputTokens(catalog, 'claude-code', 'output-a', 'shared')).toBeNull();
+  });
+});
+
+
+describe('context settings for provider-less routes', () => {
+  it('keeps Pi default gateway budgets isolated from same-name subscription models', () => {
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    for (const provider of catalog.providers) {
+      for (const agent of ['claude-code', 'pi'] as const) {
+        provider.models[agent] = ['xd', 'anthropic'].includes(provider.id)
+          ? [model('shared-model', { contextWindow: provider.id === 'xd' ? 100_000 : 200_000 })] : [];
+      }
+    }
+    for (const id of [null, undefined, 'cindy']) {
+      const source = resolveModelContextProviderId(catalog, 'pi', id, 'shared-model');
+      expect(source).toBe('xd');
+      expect(resolveModelDefaultContextWindow(catalog, 'pi', source, 'shared-model')).toBe(100_000);
+    }
+    expect(resolveModelContextProviderId(catalog, 'pi', 'anthropic', 'shared-model')).toBe('anthropic');
+    expect(resolveModelContextProviderId(catalog, 'claude-code', null, 'shared-model')).toBeNull();
+    expect(resolveModelContextProviderId(catalog, 'claude-code', null, 'shared-model', 'xd')).toBe('xd');
+    expect(resolveModelContextProviderId(catalog, 'claude-code', null, 'shared-model', 'anthropic')).toBe('anthropic');
+    expect(resolveModelContextProviderId(catalog, 'claude-code', 'anthropic', 'shared-model', 'xd')).toBe('anthropic');
+    expect(resolveModelContextProviderId(catalog, 'claude-code', 'xd', 'shared-model')).toBe('xd');
+    catalog.providers.find((provider) => provider.id === 'anthropic')!.models['claude-code'] = [];
+    expect(resolveModelContextProviderId(catalog, 'claude-code', null, 'shared-model')).toBe('xd');
   });
 });

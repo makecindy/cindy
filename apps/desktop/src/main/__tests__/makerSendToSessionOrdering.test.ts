@@ -17,6 +17,14 @@ import { describe, expect, it } from 'vitest';
 const repoRoot = resolve(__dirname, '..', '..', '..', '..', '..');
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const userMessageDurableWriteSource = readFileSync(
+  resolve(__dirname, '..', 'maker-ipc', 'userMessageDurableWrite.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+const dispatchBoundarySource = readFileSync(
+  resolve(__dirname, '..', 'turn-change-set', 'dispatchBoundary.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 const acceptedCallbackSourcePath = resolve(__dirname, '..', 'maker-ipc', 'acceptedCallbackRunner.ts');
 const acceptedCallbackSource = readFileSync(acceptedCallbackSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const orcaInterAgentDispatcherSourcePath = resolve(__dirname, '..', 'maker-ipc', 'orcaInterAgentDispatcher.ts');
@@ -35,6 +43,15 @@ const orcaWorkerCreationServiceSourcePath = resolve(__dirname, '..', 'maker-ipc'
 const orcaWorkerCreationServiceSource = readFileSync(orcaWorkerCreationServiceSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const orcaLifecycleServiceSourcePath = resolve(__dirname, '..', 'maker-ipc', 'orcaLifecycleService.ts');
 const orcaLifecycleServiceSource = readFileSync(orcaLifecycleServiceSourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const collabProjectPolicySource = readFileSync(
+  resolve(__dirname, '..', 'maker-ipc', 'collabProjectPolicy.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const orcaTeamUiSource = readFileSync(
+  resolve(__dirname, '..', 'maker-ipc', 'orcaTeamUiHandlers.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
+const orcaTeamEndSource = readFileSync(
+  resolve(__dirname, '..', 'maker-ipc', 'orcaTeamEnd.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
 const useWorkersSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'useWorkers.ts');
 const useWorkersSource = readFileSync(useWorkersSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const workerProjectionStoreSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'workerProjectionStore.ts');
@@ -45,9 +62,33 @@ const useOrcaWorkerSelectionSourcePath = resolve(__dirname, '..', '..', 'rendere
 const useOrcaWorkerSelectionSource = readFileSync(useOrcaWorkerSelectionSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 
 describe('sendToSession ordering', () => {
-  it('routes even idle private Bot deliveries through the durable input coordinator', () => {
+  it('guards Cindy Make direct sends without reentering the session send lock', () => {
+    const block = extractBetween(source, 'async function sendUserMessageWithAwaitedGitBaseline', 'async function sendToSessionInternal');
+    expect(block).toContain('cindyMakeManager.isTaskPreparing(session.id)');
+    expectOrder(block, 'await assertCindyMakeTaskReady(session.id)', 'const dispatch = async');
+    expect(block).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir, dispatch)");
+    expect(block).not.toContain('sendToAgentAccepted(');
+    expect(block).not.toContain('sendToSessionLocks');
+    const observer = extractBetween(source, 'const sessionTurnObserverDependencies =', 'export function wireSessionToIpc');
+    expect(observer).toContain('beforeLocalProviderStart:');
+    expect(observer).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir,");
+  });
+
+  it('routes pending harness selections through the canonical queued send before using a live handle', () => {
     const block = extractSendToSessionSource();
-    const routing = block.indexOf("explicitClientId?.startsWith('bot-dm:') || inputCoordinator.shouldQueueNewTurn(targetSessionId)");
+    const routing = block.indexOf('|| agentSwitchPending.get(targetSessionId)');
+    expect(routing).toBeGreaterThan(0);
+    const enqueue = block.indexOf('await enqueueSendToSessionMessage({', routing);
+    const queuedReply = block.indexOf("wakeKind: 'queued'", enqueue);
+    const liveRead = block.indexOf('let live = maker.getSession(targetSessionId)');
+    expect(enqueue).toBeGreaterThan(routing);
+    expect(queuedReply).toBeGreaterThan(enqueue);
+    expect(queuedReply).toBeLessThan(liveRead);
+  });
+
+  it('routes even idle private Bot and group-lane deliveries through the durable input coordinator', () => {
+    const block = extractSendToSessionSource();
+    const routing = block.indexOf("explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId)");
     expect(routing).toBeGreaterThan(0);
     expect(block.indexOf('await enqueueSendToSessionMessage({', routing)).toBeLessThan(block.indexOf('let live = maker.getSession(targetSessionId)'));
   });
@@ -75,8 +116,8 @@ describe('sendToSession ordering', () => {
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
     const serviceDepsBlock = extractBetween(
       source,
-      'const orcaTeamService = createOrcaTeamService({',
-      '  });\n  orcaTeamServiceForEvents = orcaTeamService;',
+      'const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({',
+      '  }));\n  orcaTeamServiceForEvents = orcaTeamService;',
     );
     const lifecycleDispatchBlock = extractBetween(
       orcaLifecycleServiceSource,
@@ -85,7 +126,9 @@ describe('sendToSession ordering', () => {
     );
 
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(/\(\) =>\s+session\.send\(agentMessage, \{/);
+    expect(helperBlock).toMatch(
+      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
+    );
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).toContain('onAccepted: async () => {');
@@ -118,7 +161,9 @@ describe('sendToSession ordering', () => {
     expect(serviceDepsBlock).toContain("source: 'lead'");
     expect(serviceDepsBlock).toContain('meta: dispatchMeta,');
 
-    expect(lifecycleDispatchBlock).toContain('return await deps.dispatchWorkerTask({');
+    expect(lifecycleDispatchBlock).toContain('const result = await deps.dispatchWorkerTask({');
+    expect(lifecycleDispatchBlock).toContain('}, assertAccepted);');
+    expect(lifecycleDispatchBlock).toContain('if (!result.queued && rejected) throw rejected.error;');
     expect(lifecycleDispatchBlock).toContain('createHostSendFailure(');
     expect(lifecycleDispatchBlock).toContain('Collab delegate send failed before vendor dispatch: $' + '{params.context}');
     expect(lifecycleDispatchBlock).not.toContain('sendPersistedUserMessageToSession({');
@@ -146,7 +191,7 @@ describe('sendToSession ordering', () => {
     expect(policyGuardBlock).toContain(' : leadRow?.workspaceKind;');
     expectOrder(policyGuardBlock, 'const liveWorkspaceKind =', 'assertCollabProjectEnabled(');
     expect(policyGuardBlock).toContain(
-      'matchDialogueWorkspacePath(workingDir, dialogueWorkspaceRootDir()) !== null',
+      'isManagedDialogueWorkspace',
     );
   });
 
@@ -154,19 +199,19 @@ describe('sendToSession ordering', () => {
     const pluginStateBlock = extractBetween(
       source,
       'ipcMain.handle(\n    MAKER_INVOKE.PLUGINS_GET_STATE',
-      'ipcMain.handle(MAKER_INVOKE.PLUGINS_SET_ENABLED',
+      'registerPluginEnableHandlers(',
     );
 
-    expect(pluginStateBlock).toContain('resolveLocalCollabPolicyWorkingDir(');
-    expect(pluginStateBlock).toContain("typeof workspaceKind === 'string' ? workspaceKind : null");
+    const readPolicy = collabProjectPolicySource.slice(collabProjectPolicySource.indexOf('export async function readCollabEnableState'));
+    expect(pluginStateBlock).toContain('return readCollabEnableState(id, workingDir, workspaceKind,');
     expect(pluginStateBlock).toContain(
-      'matchDialogueWorkspacePath(candidate, dialogueWorkspaceRootDir()) !== null',
+      '(pluginId, dir) => getPluginRegistry().getEnableState(pluginId, dir), isManagedDialogueWorkspace)',
     );
-    expect(pluginStateBlock).toContain('getEnableState(id, policyWorkingDir)');
-    expect(pluginStateBlock).toContain(
-      "workspaceKind === 'project' || workspaceKind === 'dialogue'",
+    expect(readPolicy).toContain(
+      "workspaceKind === 'project' || workspaceKind === 'dialogue' ? workspaceKind : null",
     );
-    expect(pluginStateBlock).toContain('collabWorkspaceKind: acceptedWorkspaceKind');
+    expectOrder(readPolicy, 'resolveLocalCollabPolicyWorkingDir(dir, kind, isManagedDialogue)', 'getEnableState(id, policyDir)');
+    expect(readPolicy).toContain("id === 'collab' && kind ? { ...state, collabWorkspaceKind: kind } : state");
   });
 
   it('keeps non-composer direct sends from inheriting armed plan mode', () => {
@@ -190,11 +235,15 @@ describe('sendToSession ordering', () => {
     expect(createWorkerReadyBlock).toContain(
       "session.send({ type: 'user', content: ORCA_WORKER_READY_MESSAGE }, { planMode: false })",
     );
-    expect(workerReadyPlaceholderBlock).toContain('{ planMode: false, throwOnStartFailure: true },');
+    expect(workerReadyPlaceholderBlock).toMatch(/planMode: false,\s+throwOnStartFailure: true,/);
+    expect(workerReadyPlaceholderBlock).toContain('await assertCurrent?.();');
     expect(sendToSessionBlock).toContain('planMode: false,');
-    expect(queuedCreateOptsBlock).toContain('planMode: false,');
+    expect(queuedCreateOptsBlock).toContain('inheritTargetPlanMode = false,');
+    expect(queuedCreateOptsBlock).toContain('planMode: inheritTargetPlanMode ? !!row.planModeEnabled : false,');
     expect(orcaInterAgentDispatcherSource).toContain('planMode: false,');
-    expect(schedulerRunnerSource).toContain('planMode: false,');
+    expect(schedulerRunnerSource).toContain(
+      'planMode: routinePermissions?.planMode ?? heartbeatPermissions?.planMode ?? false,',
+    );
     expect(goalControllerSource).toContain("origin: { kind: 'goal', goalSessionId: sessionId },");
     expect(goalControllerSource).toContain('planMode: false,');
     expect(imTurnRunnerSource).toContain('planMode: false,');
@@ -204,11 +253,8 @@ describe('sendToSession ordering', () => {
   it('rolls back Orca accepted side effects when dispatch is cancelled after accepted', () => {
     const dispatchBlock = extractDispatchOrEnqueueOrcaInterAgentMessageSource();
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
-    const workerCreateBlock = extractBetween(
-      source,
-      'ipcMain.handle(MAKER_INVOKE.WORKER_CREATE',
-      'ipcMain.handle(MAKER_INVOKE.WORKER_LIST',
-    );
+    const workerCreateBlock = extractOrcaWorkerCreateHandlerSource();
+    const desktopTeamBinding = extractDesktopOrcaTeamBindingSource();
 
     expect(acceptedCallbackSource).toContain('export async function runAcceptedRollback');
     expect(orcaInterAgentDispatcherSource).toContain('onAcceptedRollback?: () => void | Promise<void>;');
@@ -216,21 +262,23 @@ describe('sendToSession ordering', () => {
     expect(dispatchBlock).toContain('const runAccepted = async (): Promise<void> => {');
     expect(dispatchBlock).toContain('acceptedDidRun = true;');
     expect(dispatchBlock).toMatch(
-      /const failureResult = async \(\s*dispatchOutcome: CollabDispatchFailureOutcome,?\s*\): Promise<DispatchOrcaInterAgentMessageResult> => \{/,
+      /const failureResult = async \(\s*dispatchOutcome: CollabDispatchFailureOutcome, reportRejected = false\): Promise<DispatchOrcaInterAgentMessageResult> => \{/,
     );
     expect(dispatchBlock).toContain('await runAcceptedRollback(params.onAcceptedRollback, params.targetSessionId, clientId, log);');
     expect(dispatchBlock).toContain('onAccepted: runAccepted,');
-    expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome);');
+    expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
     expectOrder(dispatchBlock, 'const runAccepted = async (): Promise<void> => {', 'sendPersistedUserMessageToSession(deps, {');
     expect(dispatchBlock).toContain('onAccepted: runAccepted,');
-    expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome);');
+    expect(dispatchBlock).toContain('return failureResult(result.dispatchOutcome, result.reportRejected);');
     expectOrder(
       dispatchBlock,
       'await deps.prepareUnhealthySession?.(params.targetSessionId);',
       'const live = deps.getLiveSession(params.targetSessionId);',
     );
+    const hostSendTransaction = 'if (deps.useHostSendTransaction) return await sendToInternal();';
+    expectOrder(dispatchBlock, hostSendTransaction, 'const liveResult = deps.withSendToSessionLock');
     expectOrder(
-      dispatchBlock,
+      dispatchBlock.replace(hostSendTransaction, ''),
       'const liveResult = deps.withSendToSessionLock',
       'return await sendToInternal();',
     );
@@ -241,6 +289,7 @@ describe('sendToSession ordering', () => {
       'const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({',
       'dispatchOrEnqueueOrcaInterAgentMessage: OrcaInterAgentDispatcher',
     );
+    expect(dispatcherWiring).not.toContain('useHostSendTransaction');
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 
@@ -253,15 +302,21 @@ describe('sendToSession ordering', () => {
     expect(serviceDispatchBlock).toContain('onAcceptedCommit: commitAccepted,');
     expect(serviceDispatchBlock).toContain('const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);');
     expect(serviceDispatchBlock).toContain('const currentWorker = currentWorkers.find((worker) => worker.id === target.id);');
-    expect(serviceDispatchBlock).toContain('previousStatus: currentWorker?.status ?? target.status,');
+    // A worker missing from the active-team list at acceptance is a revocation, not a stale turn;
+    // the snapshot then always carries the live row status.
+    expect(serviceDispatchBlock).toContain("if (!currentWorker) throw new Error('worker no longer belongs to an active team');");
+    expect(serviceDispatchBlock).toContain('previousStatus: currentWorker.status,');
     expect(serviceDispatchBlock).toContain('onAcceptedRollback: rollbackAccepted,');
     expectOrder(serviceDispatchBlock, 'const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);', "await deps.updateWorkerStatus(target.id, 'running');");
     expectOrder(serviceDispatchBlock, 'acceptedSnapshot = {', "await deps.updateWorkerStatus(target.id, 'running');");
     expect(orcaTeamServiceSource).toContain('await deps.updateWorkerStatus(params.worker.id, params.previousStatus);');
-    expect(workerCreateBlock).toContain('orcaLifecycleService.createWorker({');
+    expect(workerCreateBlock).toContain('await deps.createWorker({');
+    expect(desktopTeamBinding).toContain('createWorker: params => orcaLifecycleService.createWorker(params),');
     expect(orcaLifecycleServiceSource).toContain('dispatchWorkerTask({');
-    expect(workerCreateBlock).not.toContain('onAcceptedRollback: async () => {');
-    expect(workerCreateBlock).not.toContain('workerAutoBridgePending.delete(workerSession.id);');
+    for (const boundary of [workerCreateBlock, desktopTeamBinding]) {
+      expect(boundary).not.toContain('onAcceptedRollback: async () => {');
+      expect(boundary).not.toContain('workerAutoBridgePending.delete(workerSession.id);');
+    }
   });
 
   it('tracks queued Orca accepted callbacks until dispatch settles or the item is discarded', () => {
@@ -272,24 +327,37 @@ describe('sendToSession ordering', () => {
       'agentInputCoordinatorHolder = inputCoordinator;',
     );
 
-    expect(orcaInterAgentDispatcherSource).toContain('interface QueuedOrcaInterAgentAcceptedCallback');
-    expect(orcaInterAgentDispatcherSource).toMatch(
-      /const queuedOrcaInterAgentAcceptedCallbacks = new Map<\s*string,\s*QueuedOrcaInterAgentAcceptedCallback\s*>\(\);/,
+    // Callback lifetime is exercised by acceptedCallbackRunner.test.ts; this
+    // guard only verifies that Orca and the coordinator use that shared service.
+    expect(orcaInterAgentDispatcherSource).toContain('const queuedAccepted = createQueuedAcceptedCallbacks(log);');
+    for (const [name, method] of [
+      ['register', 'register'], ['rollback', 'rollback'], ['settle', 'settle'],
+      ['discard', 'discard'],
+    ]) {
+      expect(orcaInterAgentDispatcherSource).toContain(
+        `const ${name}QueuedOrcaInterAgentAcceptedCallback = queuedAccepted.${method};`,
+      );
+    }
+    const runQueuedCallback = extractBetween(
+      orcaInterAgentDispatcherSource,
+      'const runQueuedOrcaInterAgentAcceptedCallback = (',
+      'const dispatchOrEnqueueOrcaInterAgentMessage = async (',
+    );
+    // #10803: a persisted scheduler recovery must inherit the original callback
+    // only through the bridge's verified source; otherwise run ownership is lost.
+    // Runtime recovery and cancellation are covered by runnerQueuedDispatch.test.ts.
+    expect(runQueuedCallback).toContain('return queuedAccepted.run(sessionId, item, recoverySourceClientId);');
+    expect(coordinatorBlock).toMatch(
+      /await orcaInterAgentDispatcher\.runQueuedOrcaInterAgentAcceptedCallback\(\s*sessionId,\s*item,\s*restoredFromSnapshot,\s*schedulerQueueBridgeHolder\?\.recoverySourceClientId\(sessionId, item\),?\s*\);/,
     );
     expect(dispatchBlock).toMatch(
       /registerQueuedOrcaInterAgentAcceptedCallback\(\s*clientId,\s*params\.onAccepted,\s*params\.onAcceptedRollback,\s*params\.onAcceptedCommit,?\s*\);/,
     );
-    expect(orcaInterAgentDispatcherSource).toContain('rollback,');
-    expect(orcaInterAgentDispatcherSource).toContain('commit,');
-    expect(orcaInterAgentDispatcherSource).toContain('didRun: false,');
     expect(coordinatorBlock).toContain('await orcaInterAgentDispatcher.settleQueuedOrcaInterAgentAcceptedCallback(');
     expectOrder(coordinatorBlock, 'sessionId,', 'sendOpts,');
     expectOrder(coordinatorBlock, 'sendOpts,', 'result.outcome');
     expect(coordinatorBlock).toContain('await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(');
-    expect(orcaInterAgentDispatcherSource).toContain('callback.didRun = true;');
-    expect(orcaInterAgentDispatcherSource).toContain('return runAcceptedCallback(callback.accepted, sessionId, item.clientId, log);');
     expect(coordinatorBlock).toContain('orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);');
-    expectOrder(orcaInterAgentDispatcherSource, 'callback.didRun = true;', 'return runAcceptedCallback(callback.accepted, sessionId, item.clientId, log);');
   });
 
   it('keeps queued Orca lead/worker items structured-cloneable', () => {
@@ -314,6 +382,10 @@ describe('sendToSession ordering', () => {
   });
 
   it('does not let persisted sends ignore typed dispatch outcomes', () => {
+    // #6895: the final demotion fence now wraps the same dispatch notification.
+    // Keep the existing accepted/dispatch contract, including the callback body.
+    const dispatchCallback = extractBetween(source, 'const onInternalDispatching = () => {', '\n    if (targetSessionId) {');
+    expect(dispatchCallback).toContain('dispatchAgentIslandUserPrompt(targetSessionId!);');
     const helperBlock = extractBetween(
       orcaInterAgentDispatcherSource,
       'async function sendPersistedUserMessageToSession',
@@ -327,7 +399,7 @@ describe('sendToSession ordering', () => {
     );
     expectOrder(
       block,
-      'prepareUnhealthySession(targetSessionId)',
+      'prepareUnhealthySessionForSend(targetSessionId)',
       'live = maker.getSession(targetSessionId);',
     );
     const liveBranch = extractBetween(
@@ -343,9 +415,11 @@ describe('sendToSession ordering', () => {
 
     expect(source).toContain('assertDesktopSendDispatched');
     expect(orcaInterAgentDispatcherSource).toContain('resolveCollabDispatchResult');
-    expect(helperBlock).toContain('Promise<CollabDirectDispatchResult>');
+    expect(helperBlock).toContain('Promise<(CollabDirectDispatchResult & { reportRejected?: true }) | null>');
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(/\(\) =>\s+session\.send\(agentMessage, \{/);
+    expect(helperBlock).toMatch(
+      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
+    );
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).not.toContain('await session.send(agentMessage, {');
@@ -357,13 +431,13 @@ describe('sendToSession ordering', () => {
     expect(liveBranch).toContain('live,');
     expectOrder(liveBranch, 'message,', 'clientId,');
     expect(liveBranch).toContain('onAccepted: persistUserMessage,');
-    expect(liveBranch).toContain('onDispatching: () => dispatchAgentIslandUserPrompt(targetSessionId),');
+    expect(liveBranch).toContain('onDispatching: onInternalDispatching,');
     expect(liveBranch).toContain("assertDesktopSendDispatched(sendResult, 'send_to_session live');");
     expect(resumedBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(');
     expect(resumedBranch).toContain('session,');
     expectOrder(resumedBranch, 'message,', 'clientId,');
     expect(resumedBranch).toContain('onAccepted: persistUserMessage,');
-    expect(resumedBranch).toContain('onDispatching: () => dispatchAgentIslandUserPrompt(targetSessionId),');
+    expect(resumedBranch).toContain('onDispatching: onInternalDispatching,');
     expect(resumedBranch).toContain("assertDesktopSendDispatched(sendResult, 'send_to_session resumed');");
   });
 
@@ -390,11 +464,11 @@ describe('sendToSession ordering', () => {
   });
 
   it('awaits Git baseline capture after send_to_session user row persistence and before dispatch', () => {
-    const changeSetBlock = extractBetween(
-      source,
-      'async function beginTurnChangeSetAtDispatch',
-      'export interface RegisterMakerIpcOptions',
-    );
+    // The dispatch boundary moved verbatim to a leaf shared with the Node Host.
+    const changeSetStart = dispatchBoundarySource.indexOf('async function beginTurnChangeSetAtDispatch');
+    expect(changeSetStart).toBeGreaterThanOrEqual(0);
+    const changeSetBlock = dispatchBoundarySource.slice(changeSetStart);
+    expect(source).toContain("import { beginTurnChangeSetAtDispatch } from '../turn-change-set/dispatchBoundary.js';");
     const helperBlock = extractBetween(
       source,
       'async function sendUserMessageWithAwaitedGitBaseline',
@@ -402,18 +476,18 @@ describe('sendToSession ordering', () => {
     );
     const block = extractSendToSessionSource();
 
-    expect(helperBlock).toContain('onAccepted: async () => {');
-    expect(helperBlock).toContain('await opts.onAccepted?.();');
+    expect(helperBlock).toContain('onAccepted: async (signal) => {');
+    expect(helperBlock).toContain('await opts.onAccepted?.(signal);');
     expect(helperBlock).toContain('await beginTurnChangeSetAtDispatch(session, anchorClientId);');
-    expect(helperBlock).toContain('await gitSnapshotCoordinator.onTurnStart(session.id);');
+    expect(helperBlock).toContain('await gitSnapshotCoordinator.onTurnStart(session.id, signal);');
     expect(helperBlock).toContain('const pendingHandoff = await agentHandoffPending.peek(session.id);');
     expect(helperBlock).toContain('prependHandoffToUserMessage(');
     expect(helperBlock).toContain("{ type: 'user', content: message },");
     expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
     expect(helperBlock).toContain('agentHandoffPending.consume(session.id);');
-    expect(helperBlock).toContain('if (turnChangeSetStarted && !sendResult.accepted) {');
+    expect(helperBlock).toContain('if (turnChangeSetStarted && !dispatched) {');
     expect(helperBlock).toContain('clearPendingTurnChangeSets(session.id);');
-    expect(helperBlock).toContain('if (baselineStarted && !sendResult.accepted) {');
+    expect(helperBlock).toContain('if (baselineStarted && !dispatched) {');
     expect(helperBlock).toContain('gitSnapshotCoordinator?.onTurnAbort(session.id);');
     expect(changeSetBlock).toContain('await waitForTurnChangeSetSeal(session.id);');
     expect(changeSetBlock).toContain("await finalizeTurnChangeSet(session.id, null, 'partial');");
@@ -431,13 +505,13 @@ describe('sendToSession ordering', () => {
     expect(begin).toBeGreaterThan(secondSeal);
     expectOrder(
       helperBlock,
-      'await opts.onAccepted?.();',
+      'await opts.onAccepted?.(signal);',
       'await beginTurnChangeSetAtDispatch(session, anchorClientId);',
     );
     expectOrder(
       helperBlock,
       'await beginTurnChangeSetAtDispatch(session, anchorClientId);',
-      'await gitSnapshotCoordinator.onTurnStart(session.id);',
+      'await gitSnapshotCoordinator.onTurnStart(session.id, signal);',
     );
     expect(countOccurrences(block, 'sendUserMessageWithAwaitedGitBaseline(')).toBe(3);
     expect(block).not.toContain(
@@ -458,7 +532,7 @@ describe('sendToSession ordering', () => {
     expect(createBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(session, message, clientId, {');
     expect(createBranch).toContain('planMode: false,');
     expectOrder(createBranch, 'onAccepted: async () => {', 'notifyAgentIslandUserPrompt(session, persistedContent ?? message, {');
-    expectOrder(createBranch, 'notifyAgentIslandUserPrompt(session, persistedContent ?? message, {', 'await createDbMessage(session.id, {');
+    expectOrder(createBranch, 'notifyAgentIslandUserPrompt(session, persistedContent ?? message, {', 'await persistUserTurnMessage(session.id, {');
     expect(createBranch).toContain('content: persistedContent ?? message,');
     expect(createBranch).not.toContain('persist user message failed (non-fatal)');
     expect(createBranch).toContain('if (isSessionRunningError(err))');
@@ -472,24 +546,31 @@ describe('sendToSession ordering', () => {
       'if (!targetSessionId) {',
       'const prev = sendToSessionLocks.get(targetSessionId);',
     );
-    const acceptedBlock = extractBetween(
+    // Verified relays use the durable queue (behavior-covered by
+    // sendToSessionLazyResumePermission); inspect the remaining direct-send
+    // contract without depending on its nesting indentation.
+    const sendCall = extractBetween(
       createBranch,
-      'onAccepted: async () => {',
-      '          },\n          onDispatching:',
+      'const sendResult = await sendUserMessageWithAwaitedGitBaseline(',
+      '}, directSource);',
     );
-    const sendCallEndNeedle =
-      '          onDispatching: () => dispatchAgentIslandUserPrompt(session.id),\n        });';
+    const acceptedBlock = extractBetween(
+      sendCall,
+      'onAccepted: async () => {',
+      'onDispatching:',
+    );
+    const sendCallEndNeedle = '}, directSource);';
     const afterSendResolves = createBranch.slice(
       createBranch.indexOf(sendCallEndNeedle) + sendCallEndNeedle.length,
     );
 
-    expect(acceptedBlock).toContain('await createDbMessage(session.id, {');
+    expect(acceptedBlock).toContain('await persistUserTurnMessage(session.id, {');
     expect(acceptedBlock).toContain('notifyAgentIslandUserPrompt(session, persistedContent ?? message, {');
     expect(acceptedBlock).toContain('broadcastSessionCreated(session.id);');
-    expectOrder(acceptedBlock, 'notifyAgentIslandUserPrompt(session, persistedContent ?? message, {', 'await createDbMessage(session.id, {');
-    expectOrder(acceptedBlock, 'await createDbMessage(session.id, {', 'broadcastSessionCreated(session.id);');
+    expectOrder(acceptedBlock, 'notifyAgentIslandUserPrompt(session, persistedContent ?? message, {', 'await persistUserTurnMessage(session.id, {');
+    expectOrder(acceptedBlock, 'await persistUserTurnMessage(session.id, {', 'broadcastSessionCreated(session.id);');
     expect(afterSendResolves).not.toContain('broadcastSessionCreated(session.id);');
-    expect(countOccurrences(createBranch, 'broadcastSessionCreated(session.id);')).toBe(1);
+    expect(countOccurrences(sendCall, 'broadcastSessionCreated(session.id);')).toBe(1);
   });
 
   it('routes ANY_SESSION_IN_TURN through maker active session state', () => {
@@ -511,19 +592,15 @@ describe('sendToSession ordering', () => {
   });
 
   it('serializes SET_MODEL behind the send-time agent switch for the same session', () => {
-    const setModelBlock = extractBetween(
-      source,
-      'const handleSetModel = async (',
-      'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
-    );
+    const setModelBlock = setModelSource();
     const directSendSwitchBlock = extractBetween(
       source,
-      'pendingAgentSwitchApplyHolder = async (sessionId, signal) =>',
+      'pendingAgentSwitchApplyHolder = async (',
       'ipcMain.handle(MAKER_INVOKE.MARK_ORCA_ROLE',
     );
 
     expect(setModelBlock).toContain(
-      'return withSendToSessionLock(sessionId, applyLocked);',
+      'return internalOptions.sessionLockHeld ? applyLocked() : withSendToSessionLock(sessionId, applyLocked);',
     );
     expect(setModelBlock).toContain(
       'agentSwitchPending.revision?.(sessionId) !== expectedAgentSwitchRevision',
@@ -552,7 +629,7 @@ describe('sendToSession ordering', () => {
     );
     expect(setModelBlock).toContain('patch.effort = atomicSelection.effort;');
     expect(setModelBlock).toContain('patch.fastMode = atomicSelection.fastMode;');
-    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch);');
+    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
     expect(setModelBlock).toContain('markRemoteSettingPersistedInsideHandler(response);');
     expect(setModelBlock).toContain('return Object.assign(response, {');
     expect(setModelBlock).not.toContain('return {\n          ...response,');
@@ -564,15 +641,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       setModelBlock,
       'applyRuntimeSelectionAxesWithRecovery({',
-      'await persistSessionFields',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
     );
     expectOrder(
       setModelBlock,
       'setSessionFastMode(sessionId, selectionToCommit.fastMode);',
-      'await persistSessionFields(sessionId, patch);',
+      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
     );
     expect(setModelBlock.lastIndexOf('agentSwitchPending.clear(sessionId);')).toBeGreaterThan(
-      setModelBlock.indexOf('await persistSessionFields(sessionId, patch);'),
+      setModelBlock.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'),
     );
     expectOrder(
       setModelBlock,
@@ -593,29 +670,42 @@ describe('sendToSession ordering', () => {
       'restoreControlStores();',
       'throw persistenceError;',
     );
-    expect(preloadSource).toContain('selection?: { effort: string | null; fastMode: boolean },');
+    // Protect the SET_MODEL wire argument order. Other preload APIs (including
+    // voice preferences) also accept `selection` and are outside this contract.
+    const preloadSetModel = extractBetween(preloadSource, '    setModel: (', '    switchSessionAgent: (');
+    // #5044 在 selection 上加了可选 thinking 载体；上游已把 fastMode 扩成 ultrafast。
+    expect(preloadSetModel).toContain(
+      "selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },",
+    );
     expectOrder(
-      preloadSource,
+      preloadSetModel,
       'expectedAgentSwitchRevision,',
       'selection,',
     );
     expect(source).toContain('withSessionLock: withSendToSessionLock,');
-    expect(directSendSwitchBlock).toContain('const release = await acquireSendToSessionLock(sessionId);');
+    // Keep the ordering contract and cancellation-signal wiring together;
+    // orcaModelSelectionIntent covers the actual waiting/preparation aborts.
+    expect(directSendSwitchBlock).toContain('const release = await acquireSendToSessionLock(sessionId, undefined, () => stage, signal);');
     expectOrder(
       directSendSwitchBlock,
-      'const release = await acquireSendToSessionLock(sessionId);',
+      'const release = await acquireSendToSessionLock(sessionId, undefined, () => stage, signal);',
       'applyPendingAgentSwitchIfIdle(',
     );
+    for (const [operation, call] of [
+      ['reconcileBotModelRoute', 'reconcileBotModelRoute'],
+      ['applyPendingAgentSwitchIfIdle', 'applyPendingAgentSwitchIfIdle'],
+      ['applyScheduledModelSelection', 'applyScheduledProfile'],
+      ['prepareUnhealthySession', 'prepareUnhealthySessionForSend'],
+    ]) {
+      expectOrder(directSendSwitchBlock, `stage = 'direct-send:${operation}'`, `${call}(`);
+    }
+    expectOrder(directSendSwitchBlock, 'prepareUnhealthySession', "stage = 'direct-send:caller-dispatch'");
     expectOrder(directSendSwitchBlock, 'applyPendingAgentSwitchIfIdle(', 'prepareUnhealthySession');
-    expectOrder(directSendSwitchBlock, 'prepareUnhealthySession', 'return release;');
+    expectOrder(directSendSwitchBlock, 'prepareUnhealthySession', 'return { release, selection: resolvedSelection');
   });
 
   it('仅 Device Link 归一化 SET_MODEL 的 JSON null 可选占位,本地仍走严格校验', () => {
-    const setModelBlock = extractBetween(
-      source,
-      'const handleSetModel = async (',
-      'ipcMain.handle(MAKER_INVOKE.SET_EFFORT',
-    );
+    const setModelBlock = setModelSource();
     expect(setModelBlock).toContain('normalizeDeviceLinkSetModelWireArgs(');
     expect(setModelBlock).toContain('isDeviceLinkInvoke(),');
     expect(setModelBlock).toContain(
@@ -630,7 +720,7 @@ describe('sendToSession ordering', () => {
     const makerSendCreateDbMessageBlock = extractBetween(
       source,
       'const createUserMessageDurably:',
-      'const { sendToAgentAccepted: sendToAgentAcceptedUnlocked }',
+      '    sendToAgentAccepted: sendToAgentAcceptedUnlocked,',
     );
     const makerSendPreviewHookBlock = extractBetween(
       source,
@@ -638,8 +728,11 @@ describe('sendToSession ordering', () => {
       '    isSessionRunningError,',
     );
 
-    expect(makerSendCreateDbMessageBlock).toContain('return await enqueueDurableWrite');
+    // The user-row write is assembled here and written in userMessageDurableWrite.ts.
+    expect(makerSendCreateDbMessageBlock).toContain('createUserMessageDurableWrite({');
     expect(makerSendCreateDbMessageBlock).not.toContain('notifyAgentIslandUserPrompt(');
+    expect(userMessageDurableWriteSource).toContain('return await enqueueDurableWrite');
+    expect(userMessageDurableWriteSource).not.toContain('notifyAgentIslandUserPrompt(');
     expect(source).toContain('createDbMessage: createUserMessageDurably,');
     expect(makerSendPreviewHookBlock).toContain('previewUserPrompt: (session, content, options) => {');
     expect(makerSendPreviewHookBlock).toContain(
@@ -674,8 +767,8 @@ describe('sendToSession ordering', () => {
     const block = extractSendToSessionSource();
     // 同 sendPersistedUserMessageToSession 的顺序硬约束(Codex review P2):
     // prompt preview 可先发,但 accepted 副作用仍必须等落库成功后才执行。
-    expectOrder(block, 'notifyAgentIslandUserPrompt(previewSessionMeta', 'await createDbMessage(targetSessionId, {');
-    expectOrder(block, 'await createDbMessage(targetSessionId, {', 'await runAcceptedCallback(onAccepted, targetSessionId, clientId);');
+    expectOrder(block, 'notifyAgentIslandUserPrompt(previewSessionMeta', 'await persistUserTurnMessage(targetSessionId, {');
+    expectOrder(block, 'await persistUserTurnMessage(targetSessionId, {', 'await runAcceptedCallback(onAccepted, targetSessionId, clientId);');
     const liveBranch = extractBetween(
       block,
       'live = maker.getSession(targetSessionId);',
@@ -685,7 +778,7 @@ describe('sendToSession ordering', () => {
     expect(liveBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(');
     expect(liveBranch).toContain('live,');
     expect(liveBranch).toContain('onAccepted: persistUserMessage,');
-    expect(liveBranch).toContain('onDispatching: () => dispatchAgentIslandUserPrompt(targetSessionId),');
+    expect(liveBranch).toContain('onDispatching: onInternalDispatching,');
     expect(liveBranch).not.toContain('await persistUserMessage();');
     expect(liveBranch).toContain('if (isSessionRunningError(err))');
     expect(liveBranch).toContain('await enqueueSendToSessionMessage({');
@@ -703,7 +796,7 @@ describe('sendToSession ordering', () => {
     expect(resumedBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(');
     expect(resumedBranch).toContain('session,');
     expect(resumedBranch).toContain('onAccepted: persistUserMessage,');
-    expect(resumedBranch).toContain('onDispatching: () => dispatchAgentIslandUserPrompt(targetSessionId),');
+    expect(resumedBranch).toContain('onDispatching: onInternalDispatching,');
     expect(resumedBranch).not.toContain('await persistUserMessage();');
     expect(resumedBranch).toContain('if (isSessionRunningError(err))');
     expect(resumedBranch).toContain('await enqueueSendToSessionMessage({');
@@ -718,13 +811,13 @@ describe('sendToSession ordering', () => {
     );
     const serviceDepsBlock = extractBetween(
       source,
-      'const orcaTeamService = createOrcaTeamService({',
-      '  });\n  orcaTeamServiceForEvents = orcaTeamService;',
+      'const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({',
+      '  }));\n  orcaTeamServiceForEvents = orcaTeamService;',
     );
     const switchFocusIpcBlock = extractBetween(
-      source,
-      'ipcMain.handle(MAKER_INVOKE.WORKER_SWITCH_FOCUS',
-      'registerOrcaWorkerControlHandlers(',
+      orcaTeamUiSource,
+      'registry.handle(MAKER_INVOKE.WORKER_SWITCH_FOCUS',
+      'registry.handle(MAKER_INVOKE.TEAM_END',
     );
     const switchFocusMcpBlock = extractBetween(
       source,
@@ -733,41 +826,89 @@ describe('sendToSession ordering', () => {
     );
 
     expect(resumeBranch).toContain(
-      'const extraDirs = extraDirsForRuntime(await readSessionExtraDirsFromDb(target.sessionId));',
+      'const storedExtraDirs = await readSessionExtraDirsFromDb(target.sessionId);',
     );
     expect(resumeBranch).toContain('permissionMode: permissionModeOrAsk(row.permissionMode),');
-    expect(resumeBranch).toContain('...(extraDirs.length > 0 ? { extraDirs } : {}),');
+    expect(resumeBranch).toContain('...directoryGrantsForRuntime(storedExtraDirs),');
     expectOrder(
       resumeBranch,
-      'const extraDirs = extraDirsForRuntime(await readSessionExtraDirsFromDb(target.sessionId));',
+      'const storedExtraDirs = await readSessionExtraDirsFromDb(target.sessionId);',
       'const opts = buildCreateOptsWithStderr({',
     );
-    expectOrder(resumeBranch, '...(extraDirs.length > 0 ? { extraDirs } : {}),', 'await bootstrapSession(opts);');
+    expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts);');
+    // 任务级窗口预算：worker 唤醒自己拼 opts，不经 createSession 的 prepareStartOptions 钩子。
+    // 缺这一步，预算会在引擎进程重启时丢失（2026-09-30 实测：档位卡仍显示 50%，而 Pi 的
+    // compaction.reserveTokens 被写成无预算值 → 阈值退回满窗，跑到预算窗口 100% 以上也不压缩）。
+    expectOrder(
+      resumeBranch,
+      '...directoryGrantsForRuntime(storedExtraDirs),',
+      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
+    );
+    expectOrder(
+      resumeBranch,
+      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
+      'await bootstrapSession(opts);',
+    );
     expect(serviceDepsBlock).toContain('resumeWorkerSession: async (target) => {');
-    expect(serviceDepsBlock).toContain('await resumeOrcaWorkerSessionIfMissing(target);');
-    expect(switchFocusIpcBlock).toContain('const didResume = await resumeOrcaWorkerSessionIfMissing(target);');
-    expect(switchFocusMcpBlock).toContain('await resumeOrcaWorkerSessionIfMissing(target);');
+    expect(serviceDepsBlock).toContain('await orcaWorkerResumeScheduler.request(target);');
+    // focus 切换是纯 UI 操作：resume 只能后台调度，不能在 IPC / MCP handler 里同步 await
+    // 冷启动（首次切 dormant worker 的 ~5s 卡顿回归点）。MCP 路径仍透传 assertCurrent，
+    // 权威校验在后台预热内部继续生效。
+    expect(extractDesktopOrcaTeamBindingSource()).toContain(
+      'resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target,',
+    );
+    expect(switchFocusIpcBlock).toContain('deps.resumeFocusedWorker(target);');
+    expect(switchFocusIpcBlock).not.toContain('await deps.resumeFocusedWorker');
+    expect(switchFocusIpcBlock).not.toContain('await resumeOrcaWorkerSessionIfMissing(target)');
+    expect(switchFocusMcpBlock).toContain('orcaWorkerResumeScheduler.requestInBackground(');
+    expect(switchFocusMcpBlock).toContain('{ assertCurrent },');
+    expect(switchFocusMcpBlock).not.toContain('await resumeOrcaWorkerSessionIfMissing(target');
+    // 关闭协同 / 归档 / 显式 idle 与冷启动交错时，唤醒必须可取消，并在 bootstrap
+    // 返回后关掉刚拉起的 session（review P1：不得把已归档 worker 留在运行态）。
+    expect(resumeBranch).toContain('if (isCancelled?.()) return false;');
+    expect(resumeBranch).toContain('await maker.closeSession(resumedSession.id).catch((err) => {');
+    // bootstrap 之后 runtime 已存在，授权复核失败也必须先清理再抛（Security review）。
+    expect(resumeBranch).toContain("await closeResumedSession('assert-current-after-bootstrap');");
+    expect(resumeBranch).toContain('throw err;');
+    expectOrder(
+      resumeBranch,
+      'const { session: resumedSession } = await bootstrapSession(opts);',
+      "await closeResumedSession('assert-current-after-bootstrap');",
+    );
+    expectOrder(
+      resumeBranch,
+      "await closeResumedSession('assert-current-after-bootstrap');",
+      'await markOrcaRoleIfNeeded(resumedSession.id,',
+    );
+    expect(serviceDepsBlock).toContain(
+      'cancelWorkerResume: (sessionId) => orcaWorkerResumeScheduler.cancel(sessionId),',
+    );
+  });
+
+  it('cancels pending worker resumes before releasing runtimes', () => {
+    expect(extractDesktopOrcaTeamBindingSource()).toContain('disableOrca: disableOrcaInternal,');
+    expect(extractDesktopOrcaTeamEndBindingSource()).toContain('cancelWorkerResume: id => orcaWorkerResumeScheduler.cancel(id),');
+    expectOrder(orcaTeamEndSource, 'cancelWorkerResume(w.sessionId);', 'await closeSession(w.sessionId);');
+    expect(orcaTeamServiceSource).toContain('deps.cancelWorkerResume?.(worker.sessionId);');
   });
 
   it('keeps IPC and MCP createWorker delegated to the shared lifecycle service', () => {
-    const ipcCreateBlock = extractBetween(
-      source,
-      'ipcMain.handle(MAKER_INVOKE.WORKER_CREATE',
-      'ipcMain.handle(MAKER_INVOKE.WORKER_LIST',
-    );
+    const ipcCreateBlock = extractOrcaWorkerCreateHandlerSource();
+    const desktopTeamBinding = extractDesktopOrcaTeamBindingSource();
     const mcpCreateBlock = extractBetween(
       source,
       'createWorker: async (params) => {',
       'listWorkers: async ({ leadSessionId }) => {',
     );
 
-    expect(ipcCreateBlock).toContain('orcaLifecycleService.createWorker({');
-    expect(ipcCreateBlock).toContain('await assertLeadCollabProjectEnabled(b.leadSessionId);');
-    expectOrder(ipcCreateBlock, 'await assertLeadCollabProjectEnabled(b.leadSessionId);', 'const result = await orcaLifecycleService.createWorker({');
+    expect(desktopTeamBinding).toContain('createWorker: params => orcaLifecycleService.createWorker(params),');
+    expect(desktopTeamBinding).toContain('assertLead: assertLeadCollabProjectEnabled,');
+    expectOrder(ipcCreateBlock, 'await deps.assertLead(b.leadSessionId);', 'const result = await deps.createWorker({');
     expect(mcpCreateBlock).toContain('return await orcaLifecycleService.createWorker(params);');
     expect(ipcCreateBlock).not.toContain('readCodexAuthMode()');
+    expect(desktopTeamBinding).not.toContain('readCodexAuthMode()');
     expect(mcpCreateBlock).not.toContain('readCodexAuthMode()');
-    expect(source).toContain('normalizeOrcaWorkerLabel');
+    expect(orcaTeamUiSource).toContain('normalizeOrcaWorkerLabel');
     expect(ipcCreateBlock).toContain('const label = normalizeOrcaWorkerLabel(b.label);');
     expect(ipcCreateBlock).toContain("if (!label.ok) throwIpcError('INVALID_PARAMS', label.message);");
     expect(ipcCreateBlock).toContain('label: label.value,');
@@ -874,8 +1015,8 @@ describe('sendToSession ordering', () => {
     );
     const serviceDepsBlock = extractBetween(
       source,
-      'const orcaTeamService = createOrcaTeamService({',
-      '  });\n  orcaTeamServiceForEvents = orcaTeamService;',
+      'const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({',
+      '  }));\n  orcaTeamServiceForEvents = orcaTeamService;',
     );
 
     expect(source).toContain('registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {');
@@ -885,38 +1026,35 @@ describe('sendToSession ordering', () => {
     expect(serviceIdleBlock).toContain('await deps.markWorkerIdle(worker.id)');
     expect(serviceIdleBlock).toContain('await deps.hasPendingWorkerInput(worker.sessionId)');
     expect(serviceIdleBlock).toContain('deps.hasSendToSessionLock(worker.sessionId)');
-    expect(serviceIdleBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'idleWorker');");
+    expect(serviceIdleBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'idleWorker', opts?.assertCurrent);");
     expectOrder(serviceIdleBlock, 'await deps.markWorkerIdleIfStatus(worker.id, params.expectedStatus)', 'clearRuntimeState(worker.sessionId);');
-    expectOrder(serviceIdleBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'idleWorker');");
+    expectOrder(serviceIdleBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'idleWorker', opts?.assertCurrent);");
 
-    expect(serviceDepsBlock).toContain('if (sendToSessionLocks.has(sessionId)) return false;');
+    expect(serviceDepsBlock).toContain('if (!sendLockHeld && sendToSessionLocks.has(sessionId)) return false;');
     expect(serviceDepsBlock).toContain('await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);');
     expect(serviceDepsBlock).toContain('if (!inputCoordinator.isQueueRestored(sessionId)) return true;');
   });
 
   it('clears pending auto-bridge state before archive and end-team abort paths', () => {
-    const disableBlock = extractBetween(
-      source,
-      'async function disableOrcaInternal',
-      'ipcMain.handle(MAKER_INVOKE.SESSION_DISABLE_ORCA',
-    );
     const serviceArchiveBlock = extractBetween(
       orcaTeamServiceSource,
       'async function archiveWorker(params: {',
-      'return {',
+      'function queuedMessageSource(',
     );
 
-    expect(disableBlock).toContain('orcaTeamService.clearAutoBridgeState(w.sessionId);');
-    expect(disableBlock).not.toContain('clearWorkerAutoBridgeState(w.sessionId);');
-    expectOrder(disableBlock, 'orcaTeamService.clearAutoBridgeState(w.sessionId);', 'await sess.abort();');
+    const desktopEndBinding = extractDesktopOrcaTeamEndBindingSource();
+    expect(desktopEndBinding).toContain('clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),');
+    expect(desktopEndBinding).not.toContain('clearWorkerAutoBridgeState');
+    expect(orcaTeamEndSource).not.toContain('clearWorkerAutoBridgeState');
+    expectOrder(orcaTeamEndSource, 'clearAutoBridgeState(w.sessionId);', 'await sess.abort();');
     expect(source).toContain('archiveWorker: (params) => orcaTeamService.archiveWorker(params),');
     expect(serviceArchiveBlock).toContain('clearRuntimeState(worker.sessionId);');
-    expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker');");
-    expect(serviceArchiveBlock).toContain('await deps.archiveWorkerSession(worker.sessionId);');
+    expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
+    expect(serviceArchiveBlock).toContain('await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
     expect(serviceArchiveBlock).toContain("await deps.updateWorkerStatus(worker.id, 'done');");
-    expectOrder(serviceArchiveBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker');");
-    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker');", 'await deps.archiveWorkerSession(worker.sessionId);');
-    expectOrder(serviceArchiveBlock, 'await deps.archiveWorkerSession(worker.sessionId);', "await deps.updateWorkerStatus(worker.id, 'done');");
+    expectOrder(serviceArchiveBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
+    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expectOrder(serviceArchiveBlock, 'await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', "await deps.updateWorkerStatus(worker.id, 'done');");
   });
 
   it('keeps worker idle/archive adapters passing the caller lead session id', () => {
@@ -942,11 +1080,11 @@ describe('sendToSession ordering', () => {
     const serviceDispatchBlock = extractOrcaTeamServiceDispatchResolvedWorkerSource();
     const depsBlock = extractBetween(
       source,
-      'const orcaTeamService = createOrcaTeamService({',
-      '  });\n  orcaTeamServiceForEvents = orcaTeamService;',
+      'const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({',
+      '  }));\n  orcaTeamServiceForEvents = orcaTeamService;',
     );
 
-    expect(serviceSendBlock).toContain("return dispatchToWorker({ ...params, mode: 'normal' })");
+    expect(serviceSendBlock).toContain("return dispatchToWorker({ ...params, mode: 'normal' }, assertCurrent)");
     expect(serviceDispatchBoundaryBlock).toContain(
       'const execution = await dispatchResolvedWorker({',
     );
@@ -1004,7 +1142,7 @@ describe('sendToSession ordering', () => {
     expectOrder(
       serviceDispatchBlock,
       'const wasLiveBeforeDispatch = deps.getLiveSession(target.sessionId) !== null;',
-      'if (!wasLiveBeforeDispatch) await deps.resumeWorkerSession(target, link);',
+      'if (!wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {',
     );
     expect(serviceDispatchBlock).not.toContain(
       "target.status === 'idle' || target.status === 'done'",
@@ -1097,7 +1235,7 @@ function extractOrcaTeamServiceHandleWorkerTerminalTurnSource(): string {
 
 function extractDispatchOrEnqueueOrcaInterAgentMessageSource(): string {
   const block = orcaInterAgentDispatcherSource.match(
-    /const dispatchOrEnqueueOrcaInterAgentMessage = async \([\s\S]*?return \{\n {4}dispatchOrEnqueueOrcaInterAgentMessage,/,
+    /const dispatchOrEnqueueOrcaInterAgentMessage = async \([\s\S]*?return \{\n {4}dispatchOrEnqueueOrcaInterAgentMessage: async \(params\) => \{/,
   )?.[0];
   expect(block).toBeTruthy();
   if (!block) throw new Error('dispatchOrEnqueueOrcaInterAgentMessage source block not found');
@@ -1109,6 +1247,30 @@ function extractWorkerTerminalHandlerSource(): string {
     resolve(__dirname, '..', 'maker-ipc', 'sessionEventTerminal.ts'),
     'utf8',
   ).replaceAll('deps.', '');
+}
+
+function extractOrcaWorkerCreateHandlerSource(): string {
+  return extractBetween(orcaTeamUiSource, 'registry.handle(MAKER_INVOKE.WORKER_CREATE', 'registry.handle(MAKER_INVOKE.WORKER_LIST');
+}
+
+function extractDesktopOrcaTeamBindingSource(): string {
+  return extractBetween(source, 'registerOrcaTeamUiHandlers(createElectronIpcHandlerRegistry(),', 'registerOrcaWorkerControlHandlers(');
+}
+
+function extractDesktopOrcaTeamEndBindingSource(): string {
+  return extractBetween(source, 'const disableOrcaInternal = createOrcaTeamEnd({', 'setSideChatArchiveCleanup(');
+}
+
+// handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts; register.ts keeps the binding
+// (createHandleSetModel) and what follows it. These blocks read the moved function followed by that
+// register.ts tail, in their former order.
+const runtimeSelectionApplySource = readFileSync(
+  resolve(__dirname, '..', 'maker-ipc', 'sessionRuntimeSelectionApply.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+function setModelSource(): string {
+  return extractBetween(runtimeSelectionApplySource, 'const handleSetModel = async (', '  return handleSetModel;')
+    + extractBetween(source, 'const handleSetModel = createHandleSetModel(', 'ipcMain.handle(MAKER_INVOKE.SET_EFFORT');
 }
 
 function extractBetween(

@@ -3,7 +3,7 @@ import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
-import { isUnreadScheduleRun } from '../lib/runUnread';
+import { activeScheduleFailures, isUnreadScheduleRun } from '@cindy/maker-shared/schedule-model';
 import { loadScheduleSidebarIndexRuns } from '../lib/scheduleSidebarIndexRuns';
 import { subscribeScheduleRunReadSync } from '../lib/scheduleRunReadSync';
 
@@ -17,6 +17,8 @@ export function useScheduleUnreadRunCounts(
     [schedules],
   );
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const countsRef = useRef(counts);
+  countsRef.current = counts;
   const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -33,10 +35,13 @@ export function useScheduleUnreadRunCounts(
       const runs = await loadScheduleSidebarIndexRuns();
       if (refreshSeqRef.current !== seq) return;
 
+      const activeFailures = activeScheduleFailures(runs.map((run) => ({ ...run, id: run.runId })));
       const next = new Map<string, number>();
       for (const run of runs) {
         if (!visibleScheduleIds.has(run.scheduleId)) continue;
         if (!isUnreadScheduleRun(run)) continue;
+        // Recovered failures remain unread in history, but no longer light task indicators.
+        if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
         next.set(run.scheduleId, (next.get(run.scheduleId) ?? 0) + 1);
       }
       setCounts(next);
@@ -53,13 +58,15 @@ export function useScheduleUnreadRunCounts(
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
       const event = raw as SchedulerEvent;
       if (
-        event.type === 'fired' ||
         event.type === 'completed' ||
-        event.type === 'failed' ||
+        (event.type === 'failed' && !event.silenced) ||
         event.type === 'session-bound' ||
         event.type === 'changed' ||
         event.type === 'read' ||
-        event.type === 'all-read'
+        event.type === 'all-read' ||
+        (event.type === 'skipped' &&
+          event.preRunCheckSucceeded === true &&
+          countsRef.current.has(event.scheduleId))
       ) {
         void refresh();
       }

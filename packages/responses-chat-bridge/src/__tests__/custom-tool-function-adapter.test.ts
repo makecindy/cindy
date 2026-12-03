@@ -3,7 +3,7 @@ import type { Transform } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createResponsesCustomToolFunctionAdapter } from "../custom-tool-function-adapter.js";
+import { createResponsesCustomToolFunctionAdapter, normalizeResponsesToolItemIds } from "../custom-tool-function-adapter.js";
 
 async function collect(transform: Transform, body: string): Promise<string> {
   const chunks: Buffer[] = [];
@@ -31,9 +31,176 @@ function execRequest() {
   };
 }
 
+describe("legacy Responses tool item ids", () => {
+  // #9645: saved msg_ tool items must replay without changing history or invocation pairing.
+  // Unit: the public wire normalizer lacked this prefix; ordinary message/reference IDs stay opaque.
+  it("repairs message-prefixed tool history while preserving payloads and call_id pairing", () => {
+    const body = { input: [
+      { type: "custom_tool_call", id: "msg_custom", call_id: "call_custom", name: "exec", input: "msg_literal" },
+      { type: "custom_tool_call_output", id: "msg_result", call_id: "call_custom", output: [{ type: "input_text", text: "msg_literal" }] },
+      { type: "function_call", id: "msg_function", call_id: "call_function", name: "read_file", arguments: "{}" },
+      { type: "function_call_output", id: "msg_function_result", call_id: "call_function", output: "ok" },
+      { type: "message", id: "msg_message", content: "unchanged" },
+      { type: "item_reference", id: "msg_reference" },
+      { type: "compaction", id: "msg_compaction", encrypted_content: "unchanged" },
+    ] };
+    const original = structuredClone(body);
+    const repaired = normalizeResponsesToolItemIds(body)!;
+    const items = repaired.input as typeof body.input;
+    expect(items).toEqual(original.input.map((item, index) => ({
+      ...item,
+      id: ["ctc_custom", "ctco_result", "fc_function", "fco_function_result"][index] ?? item.id,
+    })));
+    expect(items[1]!.output).toBe(body.input[1]!.output);
+    expect(body).toEqual(original);
+    expect(normalizeResponsesToolItemIds(repaired)).toBeNull();
+  });
+
+  // #11371 review: a 64-character msg_ output expands to 65 after ctco_ repair.
+  // Unit: previous short-ID matrices missed the upstream length limit; suffixes must not collide.
+  it.each([63, 64, 80])("keeps rewritten tool IDs within the wire limit (legacy length %s)", (length) => {
+    const types = ["custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"];
+    const input = types.flatMap(type => ["a", "b"].map(tail => ({
+      type, id: `msg_${"x".repeat(length - 5)}${tail}`, call_id: "call_pair", output: "unchanged",
+    })));
+    const original = structuredClone(input);
+    const body = normalizeResponsesToolItemIds({ input })!;
+    const items = body.input as typeof input;
+    for (const [index, item] of items.entries()) {
+      expect(item.id).toMatch(new RegExp(`^${["ctc_", "ctco_", "fc_", "fco_"][Math.floor(index / 2)]}`));
+      expect(item.id.length).toBeLessThanOrEqual(64);
+      expect(item.call_id).toBe("call_pair");
+      expect(item.output).toBe("unchanged");
+    }
+    expect(new Set(items.map(item => item.id)).size).toBe(items.length);
+    expect(normalizeResponsesToolItemIds({ input })).toEqual(body);
+    expect(normalizeResponsesToolItemIds(body)).toBeNull();
+    expect(input).toEqual(original);
+  });
+
+  it("repairs tool-less compact history without changing invocation ids, payloads or opaque items", () => {
+    const body = { model: "gpt-6", input: [
+      { type: "custom_tool_call", id: "fc_old", call_id: "fc_invocation", name: "exec", input: "fc_literal" },
+      { type: "custom_tool_call_output", id: "fco_old", call_id: "fc_invocation", output: [{ type: "input_text", text: "fc_literal" }] },
+      { type: "function_call", id: "ctc_old2", call_id: "ctc_invocation", arguments: "{}" },
+      { type: "function_call_output", id: "ctco_old2", call_id: "ctc_invocation", output: "ok" },
+      { type: "item_reference", id: "fc_old" },
+      { type: "compaction", id: "fc_opaque", encrypted_content: "unchanged" },
+      { type: "message", id: "fc_message", content: "unchanged" },
+      { type: "custom_tool_call", id: "opaque_provider", call_id: "opaque" },
+      { type: "custom_tool_call", call_id: "legacy" },
+      { type: "function_call", id: "fc_valid", call_id: "valid" },
+    ] };
+    const original = structuredClone(body);
+    const repaired = normalizeResponsesToolItemIds(body)!;
+    const items = repaired.input as typeof body.input;
+    expect(items.map(item => item.id)).toEqual([
+      "ctc_old", "ctco_old", "fc_old2", "fco_old2", "fc_old", "fc_opaque", "fc_message",
+      "opaque_provider", undefined, "fc_valid",
+    ]);
+    expect(items[0]).toEqual({ ...body.input[0], id: "ctc_old" });
+    expect(items[1]).toEqual({ ...body.input[1], id: "ctco_old" });
+    expect(items[1]!.output).toBe(body.input[1]!.output);
+    expect(body).toEqual(original);
+    expect(normalizeResponsesToolItemIds(repaired)).toBeNull();
+    expect(normalizeResponsesToolItemIds({ input: "hello" })).toBeNull();
+  });
+});
+
+describe("legacy call_ tool item ids (issue #4023)", () => {
+  it("rewrites call_ item ids to the dialect of the item type and keeps call_id pairing", () => {
+    const body = { input: [
+      { type: "custom_tool_call", id: "call_00_nRi4LX3KqCkex4kDJqBo0978", call_id: "call_00_nRi4LX3KqCkex4kDJqBo0978", name: "exec", input: "x" },
+      { type: "custom_tool_call_output", id: "call_00_nRi4LX3KqCkex4kDJqBo0978", call_id: "call_00_nRi4LX3KqCkex4kDJqBo0978", output: "ok" },
+      { type: "function_call", id: "call_fn", call_id: "call_fn", name: "read_file", arguments: "{}" },
+      { type: "function_call_output", id: "call_fn", call_id: "call_fn", output: "{}" },
+      // Not a tool item: a legacy-looking id elsewhere stays opaque.
+      { type: "message", id: "call_message", content: "unchanged" },
+      { type: "item_reference", id: "call_ref" },
+    ] };
+    const original = structuredClone(body);
+    const repaired = normalizeResponsesToolItemIds(body)!;
+    const items = repaired.input as typeof body.input;
+    expect(items.map(item => item.id)).toEqual([
+      "ctc_00_nRi4LX3KqCkex4kDJqBo0978", "ctco_00_nRi4LX3KqCkex4kDJqBo0978", "fc_fn", "fco_fn", "call_message", "call_ref",
+    ]);
+    expect(items.map(item => (item as { call_id?: string }).call_id)).toEqual(
+      original.input.map(item => (item as { call_id?: string }).call_id),
+    );
+    expect(items[0]!.input).toBe("x");
+    expect(items[1]!.output).toBe("ok");
+    expect(body).toEqual(original);
+    expect(normalizeResponsesToolItemIds(repaired)).toBeNull();
+  });
+});
+
 describe("Responses custom-tool function adapter", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([false, true].flatMap(sse => ["fc", "msg", "call"].flatMap(prefix =>
+    [false, true].map(longIds => ({ sse, prefix, longIds })),
+  )))(
+    "keeps $prefix response ids consistent across parallel calls and final output (SSE=$sse, long=$longIds)", async ({ sse, prefix, longIds }) => {
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"]);
+    adapter.adaptRequest(execRequest(), 1);
+    const calls = ["a", "b"].map(key => ({
+      type: "function_call", id: `${prefix}_${longIds ? "x".repeat(80) : ""}${key}`, call_id: `call_${key}`, name: "exec",
+      arguments: JSON.stringify({ input: `text("你好 ${key}")` }),
+    }));
+    const unrelated = { type: "function_call", id: "fc_other", call_id: "call_other", name: "read_file", arguments: "{}" };
+    const final = { type: "response.completed", response: { output: [...calls, unrelated] } };
+    const events = [
+      ...calls.map((item, output_index) => ({ type: "response.output_item.added", output_index, item: { ...item, arguments: "" } })),
+      { type: "response.output_item.added", output_index: 2, item: unrelated },
+      { type: "response.function_call_arguments.done", output_index: 2, item_id: unrelated.id, arguments: "{}" },
+      ...[1, 0].flatMap(output_index => {
+        const item = calls[output_index]!;
+        return [
+          { type: "response.function_call_arguments.delta", output_index, item_id: item.id, delta: item.arguments },
+          { type: "response.function_call_arguments.done", output_index, item_id: item.id, arguments: item.arguments },
+          { type: "response.output_item.done", output_index, item },
+        ];
+      }),
+      final,
+    ];
+    const transform = adapter.createResponseTransform(1, { contentType: sse ? "text/event-stream" : "application/json", contentEncoding: "" })!;
+    const body = sse ? events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("") : JSON.stringify(final.response);
+    const chunks: Buffer[] = [];
+    transform.on("data", chunk => chunks.push(Buffer.from(chunk)));
+    const completed = new Promise<void>((resolve, reject) => { transform.on("end", resolve); transform.on("error", reject); });
+    // Exercise split framing and multi-byte text while two calls are in flight.
+    const bytes = Buffer.from(body);
+    for (let offset = 0; offset < bytes.length; offset += 7) transform.write(bytes.subarray(offset, offset + 7));
+    transform.end();
+    await completed;
+    const output = Buffer.concat(chunks).toString("utf8");
+    const rewritten = sse ? output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6))) : [];
+    const response = sse ? rewritten.at(-1).response : JSON.parse(output);
+    expect(response.output).toEqual([
+      ...calls.map((call, index) => ({ type: "custom_tool_call", id: longIds ? expect.stringMatching(/^ctc_[a-f0-9]{60}$/) : index ? "ctc_b" : "ctc_a", call_id: call.call_id, name: "exec", input: JSON.parse(call.arguments).input })),
+      unrelated,
+    ]);
+    if (sse) {
+      expect(rewritten.filter(event => event.type === "response.custom_tool_call_input.done").map(event => event.item_id)).toEqual([response.output[1].id, response.output[0].id]);
+      for (const event of rewritten) {
+        if (event.output_index === 0 || event.output_index === 1) {
+          const expected = response.output[event.output_index].id;
+          if (event.item) expect(event.item.id).toBe(expected);
+          if (event.item_id) expect(event.item_id).toBe(expected);
+        }
+      }
+      expect(rewritten).toContainEqual(events[3]);
+    }
+    const compactBody = { model: "gpt-6", input: response.output };
+    expect(normalizeResponsesToolItemIds(compactBody)).toBeNull();
+    const adapted = adapter.adaptRequest({ ...execRequest(), input: response.output }, 2) as { input: Array<{ id: string; call_id: string }> };
+    expect(new Set(response.output.map((item: { id: string }) => item.id)).size).toBe(3);
+    expect(adapted.input.map(item => item.id)).toEqual(
+      response.output.map((item: { id: string }) => item.id.replace(/^ctc_/, "fc_")),
+    );
+    expect(adapted.input.map(item => item.call_id)).toEqual(["call_a", "call_b", "call_other"]);
   });
 
   it("flips dialect-coupled item id prefixes and drops ids in neither dialect", () => {

@@ -2,7 +2,8 @@
 
 > **状态**：权威开发规则（authoritative）
 > **读取时机**：修改插件分发来源边界、device-link 协议／relay／隧道 payload／IPC
-> allowlist，或任何改动客户端与服务端之间 wire protocol 的地方之前
+> allowlist，或任何改动客户端与服务端之间 wire protocol 的地方之前；Device Link 改动同时读「自建中转同步维护」
+> **适用路径**：`packages/{device-link*,*-protocol}/**`、`apps/{desktop/src/main,mobile/src}/device-link/**`
 
 客户端与服务端分别维护本仓所需的 wire Bean、validator、parser 与 builder，不共享代码仓库
 或发布节奏。真正危险的是单端改变既有 wire 语义，或在不兼容变更中缺少协同；这类问题在
@@ -11,16 +12,32 @@
 
 > **增量适用原则**：wire protocol 兼容对所有跨端改动生效，不因是小改而豁免。
 
+## 本页与协议记录的分工
+
+本页只放动手前必须知道、对所有跨端改动都成立的规则：事实来源、协议演进、插件来源、
+Ghost manifest、自建中转同步维护与 Review 清单。每项具体能力的协议约定（字段、channel、
+旧端降级、发布顺序、实现与回归入口）各占一个文件，放在
+[`protocol-compatibility/`](protocol-compatibility/) 目录。
+
+- **改动前**：读完本页，再按能力名、channel、字段或包名在目录内检索，读命中的记录：
+  `grep -rl '<关键词>' docs/dev-rules/protocol-compatibility/`。列出全部记录的标题：
+  `grep -rm1 '^# ' docs/dev-rules/protocol-compatibility/`。
+- **新增记录**：在目录内新建 `<领域>-<主题>.md`（小写英文、数字与连字符；同一领域沿用已有
+  前缀，如 `remote-desktop-`、`provider-group-`、`plugin-`），一级标题写能力名，正文沿用现有
+  记录的写法。延续已有能力时改原文件，不另起一份。
+- **不往本页追加逐项记录**：每个协议任务都要先读完本页，逐项记录写进来会把通用规则埋掉。
+  `pnpm check:dev-docs` 检查本页体积与记录文件的格式。
+
 ## 事实来源
 
-| 内容 | 权威来源 |
-|---|---|
-| hook 双工任务协议 | 客户端 `packages/slack-hook-protocol`；服务端仓同名本地 package，desktop hook-control 与 slack／telegram／x hook server 分别消费本仓实现 |
-| device-link relay 层定义 | 客户端 `packages/device-link-protocol`；服务端仓同名本地 package，客户端重连、IPC allowlist、隧道 payload 在 `packages/device-link` |
-| Plugin 交付与 manifest | 客户端 `packages/plugin-protocol`；服务端仓同名本地 package，desktop、`packages/cindy-tools` 与 plugin-server 分别消费本仓实现 |
-| 模型目录 | 客户端由 `packages/model-providers/src/modelAccessBean.ts` 与 `modelAccessValidator.ts` 维护；model-access-server 在服务端仓维护对应 Bean／validator，双方只共享稳定 wire 语义，不共享实现 |
-| Skill Hub | Desktop 的 `apps/desktop/src/main/skillhub` 与 `shared/skillhubCatalog.ts`；服务端仓 `packages/skill-hub-protocol` 与 `cindy-skill-hub-server` |
-| 插件来源 | 客户端不预装插件；一律通过 SkillHub 或用户手动安装 `.cindy` 包 |
+| 内容                     | 权威来源                                                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| hook 双工任务协议        | 客户端 `packages/slack-hook-protocol`；服务端仓同名本地 package，desktop hook-control 与 slack／telegram／x hook server 分别消费本仓实现                                                   |
+| device-link relay 层定义 | 客户端 `packages/device-link-protocol`；服务端仓同名本地 package，客户端重连、IPC allowlist、隧道 payload 在 `packages/device-link`                                                        |
+| Plugin 交付与 manifest   | 客户端 `packages/plugin-protocol`；服务端仓同名本地 package，desktop、`packages/cindy-tools` 与 plugin-server 分别消费本仓实现                                                             |
+| 模型目录                 | 客户端由 `packages/model-providers/src/modelAccessBean.ts` 与 `modelAccessValidator.ts` 维护；model-access-server 在服务端仓维护对应 Bean／validator，双方只共享稳定 wire 语义，不共享实现 |
+| Skill Hub                | Desktop 的 `apps/desktop/src/main/skillhub` 与 `shared/skillhubCatalog.ts`；服务端仓 `packages/skill-hub-protocol` 与 `cindy-skill-hub-server`                                             |
+| 插件来源                 | 客户端不预装插件；一律通过 SkillHub 或用户手动安装 `.cindy` 包                                                                                                                             |
 
 ## 1. 两仓本地协议演进
 
@@ -35,26 +52,6 @@
   应在两仓分别落地，并用相同的有效／无效 fixture 覆盖边界。
 - 新业务域的契约优先放进所属业务仓库；不要建立新的公共协议仓来重新引入发布耦合。
 
-### Skill Hub 目录与管理契约
-
-- `scope=market|team` 是公开与组织目录的通用读取上下文；列表得到的 scope 必须贯穿详情、
-  文件、版本、扫描、下载、Learn 和批量同步。同 slug 在不同 scope 下是两条独立远端记录；
-  但全局 Skill 发现路径仍按 slug 只有一个安装槽，自动同步配置重复同一 slug 时由首个有效项
-  选定该安装槽的目录来源，不得尝试把两个 scope 同时安装到同一路径。
-- Desktop 与 Mobile 的 `/learn hub:<slug>` 兼容语法统一归一为 `market`；目录来源明确时使用
-  `/learn hub:<scope>:<slug>`，并把 scope 原样传入 Learn 请求和后续文件读取。
-- 单条详情、批量同步等原生管理读取省略 scope，不得把省略值当成 `market`。本地 registry
-  对已发布旧版客户端遗留且缺少 scope 的安装记录一次性回填为 `team`；新记录显式保存
-  来源目录，原生管理记录则以逐条迁移标记保留缺省 scope。迁移状态不得只存在 manifest
-  顶层，否则降级客户端新增的无 scope 条目在再次升级时无法被识别。
-- `isMine` 表示归属当前个人或组织，逐 Skill 写权限只看服务端 `canManage`，客户端不得用
-  账号级写能力与 `isMine` 推导管理权。
-- Skill 标签全部由 Platform 管理；客户端通过 Skill Tab 已有的 `/categories` 能力获取可选标签，
-  发布和编辑时只在兼容字段 `tags: string[]` 中提交已存在的稳定 slug（可为空数组），不提交标签名称或多语言内容。
-- 服务端返回的 `tags` / `categories` 字段继续保持 wire 兼容，客户端不得再引入作者标签语义。
-- Cindy Skill Hub 客户端与服务端在首次对外发布前同步收紧以上契约，不为未发布过的中间
-  协议增加 fallback；已经发布的旧客户端仍使用原有 XD Skill Hub endpoint，不受此契约影响。
-
 ## 2. 插件来源
 
 - 客户端不包含内建插件种子，不在安装包中预置插件，启动期也没有播种
@@ -63,8 +60,14 @@
   开发不应因此失败。
 - 不要重新引入预装／播种机制或私有种子 submodule；需要推荐插件时走 SkillHub 的
   分发与用户主动安装流程。
+- 开发或个人构建仍可在本地 `apps/desktop/resources/builtin-ghosts` 放种子测试未发布的插件
+  （安装包不带）；与同名商店安装按版本取新，规则见
+  [插件安全 §3.1](plugin-security-and-authoring.md#31-安装与自动更新)。
 
 ## 3. Ghost manifest 与 Cindy 专属界面能力
+
+- [插件授权目录与文件操作](protocol-compatibility/plugin-authorized-files.md)
+- [插件宿主工具的平台服务](protocol-compatibility/plugin-host-tools-platform.md)
 
 - `ghost.json` 的跨消费者字段、v2 兼容映射与枚举属于 Ghost manifest 协议，客户端正本位于
   `packages/plugin-protocol/src/manifest.ts`；Desktop 在
@@ -77,9 +80,66 @@
 - `mainView.icon` 是主视图入口的 Host 系统图标枚举，只作用于该入口；根级 `icon` 仍是插件
   品牌图片协议。字段白名单、默认回退与完整枚举见 `FORGE_GUIDE` §4.20，不能用图片路径或
   未声明别名绕过枚举。
-- 如果 Plugin Market／服务端仓会解析或严格校验新增的 manifest 字段／枚举，发布使用新能力
-  的插件前必须同步其本地 `plugin-protocol` 实现；这不要求 Cindy 客户端运行时依赖服务端，
-  也不改变两仓独立发布边界。
+- Plugin Market、仓库 CI 与 Desktop 不得用当前 Host 能力清单拒绝未知扩展字段、
+  能力动作或订阅事件；未知声明保留为数据，由实际运行客户端决定是否支持。
+  已知字段形状、安全路径和整体协议格式仍须校验。新增能力不要求发布入口先登记；
+  只有改变既有字段结构或安全语义时才需要协调协议升级。
+- 插件必须检测接口并处理不支持响应，局部降级或提示升级。`minCindyVersion` 不能替代
+  这些处理：手动导入、旧版或其它安装渠道仍可能将包交给不适配客户端。
+- `agent.hostTools: string[]` 增量声明宿主工具组，当前识别 history/control/handoff/settings/scheduler/terminal/files/storage/browser/computer/ssh/docs/discovery/usage/github。
+  未知字符串保留但当前宿主不支持；整体安装批准有效且已启用时按 manifest 已知声明放行，不另存分组批准。旧 receipt 中的 `approvedHostToolGroups` 字段读取时忽略，不迁移或清理数据。
+  UI 管子新增 `host-tool-request`，Node 私有通道使用同类型加 `reqId`，共用宿主校验及 Agent 工具处理器；返回原始 MCP 结果。
+  旧宿主可保留清单但不支持接口，插件须检测 `cindy.host?.call` 并处理不支持响应。无 Session 的插件调用方不会改变原任务调用方协议或身份；不涉及 device-link wire 变更。
+  无 `node` 批准的插件不支持脚本/前置命令调度；普通调度更新、运行和恢复复用既有 `expectedSchedule` 参数及执行点检查，不新增协议字段或确认层，原 Agent 不带守卫时行为保持。
+- 历史查询通道增量支持 `list_teammates`，复用同一个工具 registry 校验与宿主目录读取；不新增 channel。
+  目录和指定 `teammate_id` 的关系分别分页，默认 100、最多 1000，返回 `nextCursor` / `hasMore`，游标复用历史查询的编码。
+- `control/delete_session` 为增量 Agent 工具，插件通过同一入口调用；本机复用 `patchSessionMetaInDb(status:'deleted')`，
+  跨电脑写入与读回见[任务删除回执](protocol-compatibility/remote-task-deletion.md)；无法确认时返回 `REMOTE_RESULT_UNKNOWN`。
+- `control/fork_session` 与 `rewind_session` 通过共用的 UI 业务入口执行；远程复用既有 `maker:fork` / `maker:rewind:commit`。
+  `message_client_id` 是历史消息现有 clientId，不另建检查点 ID 或迁移；原有控制端参数与行为保持。未收到可信回执返回结果未知，不重放写入。
+  `get_chat_history.messages[].clientId` 为可选增量字段，透传 reader 已有的原生/UI 锚点；旧端缺失时不从存储行 id 猜测。
+- `get_session_runtime` 增量返回可选 `permission_mode`；`set_session_runtime` 接受该可选字段。
+  复用现有权限提交与回滚，省略字段时原任务调用保持原行为。插件继续/插话使用已有 `sourcePlugin` 来源元数据，不伪造当前任务。
+- `maker:session:handoff` 的既有能力探测增量返回 `pluginCaller:1`。插件发送方使用 `sender:{kind:'plugin',pluginId,name?}`，
+  不提供 `sender.sessionId` 或任务请求来源；旧任务发送方及 wire 字段保持原样。缺新能力位时在发送内容前返回不支持。
+  现有一次性回执绑定 `senderPluginId`，回查使用 `pluginId`；任务仍用原 session 字段，混合或缺失调用方拒绝。
+  接收任务按来源电脑限定 `sourcePlugin.pluginId=deviceId::pluginId`，保留目标权限与 Plan；界面不把它导航到本机同名插件。
+  不新增 channel、授权存储或 relay 字段；自建中转继续透明传输原业务 payload，无需同步适配。
+- `subscribe.topics` 增量识别 `message` / `task-state`，事件名为 `did-message-created` / `did-task-state-changed`，复用现有管子事件封装。
+  整体安装批准有效且已启用时按 manifest 已知 topic 声明分发，不另存主题批准；旧 receipt 中的 `approvedEventTopics` 字段读取时忽略，原有 topic 继续原行为。
+  新消息事件只提供正文和附件位置，不提供宿主路径；`historyCursor` 复用 `get_chat_history` 编解码，序号不作为持久重放凭证。
+  `task-state` 只发布开始、结束、出错、等待权限/回答、排队、取消及归档/恢复/删除等生命周期变化，不发布高频进度、活动或仅隐藏状态的变化。
+  两种 topic 沿用逐事件投递、100 条熄灯队列和单调序号，不新增合批、折叠或 timer；序号缺口可补拉，溢出标记 `dropped`。
+  无新跨设备 channel、轮询、事件持久化或中转协议；旧端可保留新声明但不投递。
+  旧端拒绝未知查询时按既有远程错误报告，聚合结果保留 `partial`，不当成空目录。
+  `list_sessions.hiddenAt` 为可选增量字段，旧响应缺失不推断隐藏；跨电脑伙伴目录中的任务关系使用 `deviceId::sessionId`，伙伴 id 保持原值。
+- `read_session_attachment` 的公开工具结果为分块 base64（最多 64 KiB）与内容摘要，插件媒体与普通文件分别复用 grant / handoff。
+  第 10 项附件读取仅覆盖已有宿主授权的 Cindy 媒体及 grant / deposit / handoff 引用。历史 JSON 的 `files.path`、绝对路径与旧文件直读 URL 返回 `UNSUPPORTED_CAPABILITY`，不凭消息内容授权读文件或创建交接副本。
+  可选 `mediaHash` 仅续读已交接给当前插件的媒体：复核既有 grant 后按范围读总仓字节，复用内容寻址摘要；普通文件继续使用 `attachment_ref`。不新增缓存、授权事实或路径字段，旧端不识别续读参数时仍可从原消息读取。
+  普通文件续读复用原交接句柄的范围读取和首次交接摘要，不逐页重读整份副本；调用方组装后校验，副本变化或摘要不符时通过既有授权交接流程重新取得。
+  仅支持本机任务；跨电脑返回 `UNSUPPORTED_CAPABILITY`，不加入跨设备历史查询、文件传输或 Device Link channel。
+
+## 自建中转同步维护
+
+**硬性要求：凡 Device Link 的改动会影响自建中转，必须在同一次改动中完成必要的同步适配、
+兼容处理与验证。缺少这些内容视为未完成，不得只完成官方中转路径后把自建中转留到后续。**
+
+- **触发范围**：共享客户端与协议（`packages/device-link`、`packages/device-link-protocol`）、
+  relay 的握手／帧路由／顶层字段／能力协商、鉴权与设备签名、设备／媒体／ICE 接口，以及
+  Desktop、Mobile 的连接恢复与中转路由。判断以实际行为影响为准，不以修改文件的位置为准。
+- **一起适配**：修改前核对共享客户端、自建中转内核（`packages/device-link-relay`）及两端接入代码。
+  需要调整的实现、测试和协议说明必须一起更新；能由已有通用转发或共享客户端直接支持的，
+  不要求制造无意义的服务端改动，但必须说明为何无需修改并提供验证结果。
+- **一起验证**：影响通信兼容或恢复行为时，必须运行共享客户端测试、自建中转测试，以及
+  `pnpm --filter @cindy/device-link-relay run interop`，验证当前生产客户端与真实自建中转的
+  加入、签名通信和重连。涉及设备、媒体等未被该互通场景覆盖的接口时，补充对应定向验证。
+  官方中转测试或本地 fixture 通过，不能替代自建中转互通结果。
+- **照顾已部署版本**：服务器上的自建中转不会随客户端自动更新。新增能力遵循可选字段与能力协商，
+  核对新客户端连接旧中转时的行为；需要更新中转程序时同步维护 `RELAY_VERSION`、分发构建与
+  升级入口。不兼容变化必须明确支持的版本、升级路径和旧端处理，不能只在两端同时更新时可用。
+- **交付说明**：PR／交付中写明自建中转的影响、同步修改位置及实际验证结果。若只是官方服务内部
+  扩容、数据库或监控调整，或已有通用转发足够支持本次变化，可以写明无需同步修改的具体依据；
+  不得仅写「不涉及」或假定官方与自建中转会自动保持一致。
 
 ## Review 清单
 
@@ -96,34 +156,4 @@
 兼容。
 
 
-## Model Registry V3：权威协议与旧端下发
-
-- 权威协议位于 `model-registry.json` 的逐模型 `nativeApi`，与窗口、参考价和输出上限同目录维护。`nativeApiRules` 仅按指定 providerId + modelIdPrefix 覆盖未来家族成员；精确声明优先，显式 null 表示待核实，退役项禁止继承家族规则。跨厂商不根据同名猜测。
-- 新客户端请求 `/api/model-catalog/catalog?registrySchemaVersion=3`。V1/V2 继续可读；Server 任意版本缺少某条原生协议时，使用 Cindy 本地声明。V3 的明确协议修正、显式 null 与退役优先；删除字段或遗漏规则不再清空本地协议知识，撤销须用精确条目的 null／retired 表达。仅原生协议作此字段级补全，价格、窗口、可用性与完整目录的 revision、LKG、冲突拒绝仍用既有策略。
-- Server 支持 V3 后，仅给明确请求 V3 的客户端返回 nativeApi/nativeApiRules；无参数／V1／V2 请求必须返回旧版本并去掉新字段，ETag 按实际响应格式隔离。不得直接把 V3 制品目录原样发送给旧客户端。
-- UI 的 CatalogModel.nativeApi 是主进程按实际 provider/model 投影的结果。Pi 的 piApi 是执行配置，不能反过来当作模型原生协议。界面只展示简短的协议名、原生支持／兼容模式，不展示目录实现与抓包说明。
-- 默认开关按原生协议与 Harness/出站协议比较：兼容路径默认关闭；已有用户显式偏好优先。逐引擎服务端显式 defaultEnabled 保留策展覆盖能力。Google 原生模型推荐 Pi，Messages 推荐 Claude Code，Responses 推荐 Codex，Chat Completions 推荐 Pi；推荐必须在可用候选内。
-- 此客户端改动不代表 Server 已部署 V3。发布目录前须验证旧客户端降级、新客户端 V3、更新/撤销/冲突与相应 ETag 四项；不能只修改 bundled 数据宣布线上生效。
-
-### Cindy 本地协议声明的维护（2026-09-05）
-
-`packages/model-providers/catalog/model-registry.json` 的 `nativeApi` 与 `nativeApiRules`
-也是客户端执行策略的本地基线，不依赖 Gateway 提供原生协议。Pi 的
-`catalog/pi-model-catalog.json` 和官方运行时内置模型表用于核对协议及 serializer 参数；
-核实后写入 Registry，不在 UI 中反推 Pi 配置。Gateway 的 `perAgent.pi.wireProtocol`
-仅是末级执行提示，不能覆盖本地已声明的原生协议，也不能填充 UI 的原生协议字段。
-
-| 已核对的本地模型家族 | Cindy 原生协议基线 | 本地参考 |
-| --- | --- | --- |
-| Claude、MiniMax | Anthropic Messages | Pi 原生 provider 表、现有 Cindy 直连配置 |
-| GPT、Grok | OpenAI Responses | Pi 原生 provider 表、现有 Cindy 直连配置 |
-| Gemini | Google Gemini | Pi 原生 Google provider 表 |
-| DeepSeek、Qwen、Kimi、GLM | Chat Completions | Pi 本地目录对应 provider；不使用同名聚合商条目 |
-| 腾讯 HY | Chat Completions | Cindy 原有 HY3 协议声明；Pi HY4 的协议记录交叉核对 |
-| Muse Spark | OpenAI Responses | Cindy 原有 Muse Spark 1.2 声明；Pi 同型号协议记录交叉核对 |
-
-新增家族规则仅匹配指定 provider 路由与命名空间，不能扩到任意 BYOM 或同名聚合商。
-精确条目可覆盖家族规则。当前本地维护的 Registry 条目均有显式协议声明；
-Seed 2.1 Pro 按火山方舟官方示例选择 Chat Completions 为 Cindy 的标准接入协议，
-依据与全路由覆盖验收见 model-catalog-maintenance.md。
-价格、窗口、推理档位不随此次协议补全修改；协议默认开启策略仍保留用户显式覆盖。
+普通 IM 提问的增量协议见 [IM 问题卡](protocol-compatibility/im-question-cards.md)。

@@ -39,6 +39,7 @@ const LAYOUT_ROUTE_COMPONENTS = new Set([
 
 /** 运行期跳转组件：与 <Navigate> 同类，不是 surface。 */
 const RUNTIME_REDIRECT_COMPONENTS = new Map([
+  ['MainEntryRedirect', '(runtime home entry redirect)'],
   ['CCAgentIndexRedirect', '(runtime session redirect)'],
 ]);
 
@@ -139,17 +140,9 @@ function collectStyleFiles(repoRoot, roots, { missing = [] } = {}) {
 
 const TOKEN_REF_RE = /(?:hsl\(\s*var\(|var\()(--[a-zA-Z0-9-]+)/g;
 
-/**
- * 台账统计层的裸色过滤，与共享匹配器刻意分离：
- * `matchBareColors` 与 hardcoded-color-audit 共用（治理合同：两边必须同一套正则），
- * audit 扫 diff 新增行的宽松口径不能动；台账按「迁移债务」的语义收敛两类假命中——
- *   1. `hsl(var(--token))`：HEX 正则的 `#` 不会命中，但 rgb/hsl 分支会把函数体前缀
- *      `hsl(var(--content-area)` 整段当命中——这是语义 token 消费，不是裸值；
- *   2. 注释里的 PR 编号（`PR #104`）、坐标（`@698,1046`）等 3-8 位十六进制形状文本
- *      ——注释引用不是组件样式。
- */
+/** Compatibility export; classification now belongs entirely to the shared matcher. */
 export function filterInventoryBareColors(hits) {
-  return hits.filter((hit) => !/^(?:hsl|rgb)a?\(\s*var\(/.test(hit));
+  return hits;
 }
 
 /**
@@ -169,7 +162,7 @@ function scanStyleStats(repoRoot, styleRoots, { missingRoots = [] } = {}) {
   for (const relPath of files) {
     const source = fs.readFileSync(path.join(repoRoot, ...relPath.split('/')), 'utf8');
     const scanSource = statsSourceForColorScan(source);
-    bareColors += filterInventoryBareColors(matchBareColors(scanSource)).length;
+    bareColors += matchBareColors(source).length;
     bareRadii += (scanSource.match(createBareRadiusRe()) ?? []).length;
     for (const match of scanSource.matchAll(TOKEN_REF_RE)) tokenHits.add(match[1]);
   }
@@ -211,7 +204,7 @@ function matchingBracket(source, open) {
   return -1;
 }
 
-const ROUTE_KEY_RE = /(path|index|element|children)\s*:/y;
+const ROUTE_KEY_RE = /(path|index|element|lazy|children)\s*:/y;
 
 /** 抽出对象字面量体里 depth-0 的路由键，忽略嵌套对象与 JSX 属性里的同名键。 */
 function topLevelRouteKeys(body) {
@@ -262,6 +255,12 @@ function parseRouteObject(body) {
     const element = body.slice(elementAt);
     route.component = /^\s*<([A-Za-z][\w.]*)/.exec(element)?.[1];
     if (route.component === 'Navigate') route.to = /\bto="([^"]*)"/.exec(element)?.[1] ?? '';
+  }
+
+  // route lazy（按需加载的页面）：组件名取 lazy 函数返回的 `Component: X`。
+  const lazyAt = keys.get('lazy');
+  if (route.component === undefined && lazyAt !== undefined) {
+    route.component = /\bComponent:\s*([A-Z]\w*)/.exec(body.slice(lazyAt))?.[1];
   }
 
   const childrenAt = keys.get('children');
@@ -368,7 +367,7 @@ export function extractViewEntries(mainEntrySource) {
 
 /**
  * 从 renderer/index.tsx 抽出模块图分发入口：`urlParams.get('<param>')` 条件决定
- * 加载哪个 entry 模块（resource-usage / sidebar-window / ghost-panel / main）。
+ * 加载哪个 entry 模块（resource-usage / sidebar-window / main）。
  * 返回「参数名 → 入口模块」映射——只核参数名不够：参数保留但分支改加载别的入口
  * 时（换窗口实现），catalog 的 productionEntry / styleRoots 仍指向旧窗口，
  * --check 却照样通过。映射核对与路由组件核对同构。
@@ -395,6 +394,7 @@ export function extractRendererEntries(indexSource) {
  */
 export function catalogSurfaces() {
   return [
+    ...mobileCatalogSurfaces(),
     {
       id: 'desktop.shell.main-layout',
       platform: 'desktop',
@@ -404,6 +404,8 @@ export function catalogSurfaces() {
       reachableComponents: [
         'MainLayout',
         'Sidebar',
+        'ProjectsSection',
+        'DeviceSectionHeader',
         'RightSidebar',
         'WindowControls',
         'ChromeActions',
@@ -419,6 +421,8 @@ export function catalogSurfaces() {
       styleRoots: [
         'apps/desktop/src/renderer/components/layout',
         'apps/desktop/src/renderer/components/sidebar',
+        'apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx',
+        'apps/desktop/src/renderer/features/cc-agent/sidebar/DeviceSectionHeader.tsx',
         'apps/desktop/src/renderer/components/title-bar',
         'apps/desktop/src/renderer/layout',
         'apps/desktop/src/renderer/features/right-sidebar',
@@ -430,6 +434,7 @@ export function catalogSurfaces() {
         // MainLayout 根容器与侧栏的背景/token/模糊——全局基础样式是主窗口壳的
         // 实际生效样式源（其它 surface 消费同一文件时同样按各自入口登记）。
         'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
       routerPaths: [],
     },
@@ -540,16 +545,21 @@ export function catalogSurfaces() {
     {
       id: 'desktop.bots',
       platform: 'desktop',
-      title: '伙伴（列表 / 对话 / 设置 / 历史 / 伙伴私聊）',
+      title: '伙伴（列表 / 对话 / 设置 / 历史 / 伙伴私聊 / 群聊）',
       productionEntry:
-        'hash `/bots`、`/bots/:botId`、`/bots/roster` 及伙伴当前/历史任务、伙伴私聊路由（BotsFeatureLayout）',
+        'hash `/bots`、`/bots/list`、`/bots/:botId`、`/bots/roster` 及伙伴当前/历史任务、伙伴私聊、伙伴群聊路由（BotsFeatureLayout）',
       reachableComponents: [
         'BotsHomeView',
+        'BotsListView',
+        'BotMarketDialog',
         'BotRosterView',
         'BotSessionView',
         'RemoteBotSessionView',
         'BotHistorySessionView',
         'BotDirectMessageView',
+        'BotGroupChatView',
+        'BotGroupSettingsDrawer',
+        'BotGroupCreateDialog',
         'BotSettingsDrawer',
         'BotBasicProfileFields',
         'BotModelChainEditor',
@@ -561,21 +571,31 @@ export function catalogSurfaces() {
       extraStyleRoots: ['desktop.chat.session'],
       routerPaths: [
         '/bots',
+        '/bots/list',
+        '/bots/market/:packageId?',
         '/bots/:botId',
         '/bots/:botId/direct/:threadId',
         '/bots/:botId/history/:sessionId',
         '/bots/:botId/session/:sessionId',
         '/bots/roster',
+        '/bots/groups/:groupId',
         '/bots/remote/:deviceId/:botId',
+        '/bots/remote/:deviceId/:botId/history/:sessionId',
+        '/bots/remote/:deviceId/:botId/session/:sessionId',
       ],
       routeEntryComponents: {
         '/bots': 'BotsHomeView',
+        '/bots/list': 'BotsListView',
+        '/bots/market/:packageId?': 'BotMarketRoute',
         '/bots/:botId': 'BotsHomeView',
         '/bots/:botId/direct/:threadId': 'BotDirectMessageView',
         '/bots/:botId/history/:sessionId': 'BotHistorySessionView',
         '/bots/:botId/session/:sessionId': 'BotSessionView',
         '/bots/roster': 'BotRosterView',
+        '/bots/groups/:groupId': 'BotGroupChatView',
         '/bots/remote/:deviceId/:botId': 'RemoteBotSessionView',
+        '/bots/remote/:deviceId/:botId/history/:sessionId': 'BotHistorySessionView',
+        '/bots/remote/:deviceId/:botId/session/:sessionId': 'RemoteBotSessionView',
       },
     },
     {
@@ -593,55 +613,69 @@ export function catalogSurfaces() {
       platform: 'desktop',
       title: 'SkillHub 本地技能',
       productionEntry:
-        'hash `/skillhub/local` 及详情 `/skillhub/local/:kind/global/:name`、`/skillhub/local/:kind/project/:projectHash/:name`',
-      // SkillhubHomeView 直接渲染 PluginManagementLayout（features/plugin 共享布局）、
-      // SkillhubMarketPreviewPanel 与 InstallTargetPicker——只扫三个路由组件文件
-      // 会漏掉这些子组件的样式事实。
+        'hash `/skillhub/local` 及统一详情 `/skillhub/detail`（旧详情链接重定向）',
+      // 包含本机、远程页面及跨 feature 共用的电脑入口和布局。
       reachableComponents: [
+        'SkillhubLocalLayout',
         'SkillhubHomeView',
+        'RemoteSkillsPage',
+        'SkillCategoryFilterBar',
         'SkillhubDetailView',
+        'SkillhubDetailRoute',
+        'SkillDetailLayout',
         'SkillhubFeatureLayout',
         'PluginManagementLayout',
-        'SkillhubMarketPreviewPanel',
+        'PluginDevicePicker',
+        'SkillhubMarketDetailView',
         'InstallTargetPicker',
       ],
       styleRoots: [
+        'apps/desktop/src/renderer/features/skillhub/SkillhubLocalLayout.tsx',
         'apps/desktop/src/renderer/features/skillhub/SkillhubHomeView.tsx',
+        'apps/desktop/src/renderer/features/skillhub/skillhub-home.css',
+        'apps/desktop/src/renderer/features/skillhub/components/SkillCategoryFilterBar.tsx',
+        'apps/desktop/src/renderer/features/skillhub/RemoteSkillsPage.tsx',
         'apps/desktop/src/renderer/features/skillhub/SkillhubDetailView.tsx',
+        'apps/desktop/src/renderer/features/skillhub/SkillhubDetailRoute.tsx',
+        'apps/desktop/src/renderer/features/skillhub/components/SkillDetailLayout.tsx',
         'apps/desktop/src/renderer/features/skillhub/SkillhubFeatureLayout.tsx',
-        'apps/desktop/src/renderer/features/skillhub/SkillhubMarketPreviewPanel.tsx',
+        'apps/desktop/src/renderer/features/skillhub/SkillhubMarketDetailView.tsx',
         'apps/desktop/src/renderer/features/skillhub/components/InstallTargetPicker.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginManagementLayout.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginDevicePicker.tsx',
       ],
       routerPaths: [
-        '/skillhub/local',
+        // The pathless parent renders the retained catalog itself at /skillhub/local.
+        '/skillhub',
+        '/skillhub/detail',
         '/skillhub/local/:kind/global/:name',
         '/skillhub/local/:kind/project/:projectHash/:name',
+        '/skillhub/local/by-path',
       ],
-      routeEntryComponents: { '/skillhub/local': 'SkillhubHomeView', '/skillhub/local/:kind/global/:name': 'SkillhubDetailView', '/skillhub/local/:kind/project/:projectHash/:name': 'SkillhubDetailView' },
+      routeEntryComponents: { '/skillhub': 'SkillhubLocalLayout', '/skillhub/detail': 'SkillhubDetailRoute', '/skillhub/local/:kind/global/:name': 'LegacySkillDetailRedirect', '/skillhub/local/:kind/project/:projectHash/:name': 'LegacySkillDetailRedirect', '/skillhub/local/by-path': 'LegacySkillDetailRedirect' },
     },
     {
       id: 'desktop.skillhub.market',
       platform: 'desktop',
       title: 'SkillHub 市场',
       productionEntry: 'hash `/skillhub/market`（SkillhubMarketListView）',
-      // 市场页直接渲染的子组件（MarketCard / InstallTargetPicker / 预览面板 / 两个编辑
+      // 市场页直接渲染的子组件（MarketCard / InstallTargetPicker / 详情页 / 两个编辑
       // 弹窗）在 components/ 与同目录下，只扫入口文件会漏掉它们的全部样式事实。
       reachableComponents: [
         'SkillhubMarketListView',
         'MarketCard',
         'InstallTargetPicker',
-        'SkillhubMarketPreviewPanel',
+        'SkillhubMarketDetailView',
         'MarketInfoEditDialog',
         'VisibilityEditorDialog',
       ],
       styleRoots: [
         'apps/desktop/src/renderer/features/skillhub/SkillhubMarketListView.tsx',
-        'apps/desktop/src/renderer/features/skillhub/SkillhubMarketPreviewPanel.tsx',
+        'apps/desktop/src/renderer/features/skillhub/SkillhubMarketDetailView.tsx',
         'apps/desktop/src/renderer/features/skillhub/components',
       ],
-      routerPaths: ['/skillhub/market'],
-      routeEntryComponents: { '/skillhub/market': 'SkillhubMarketListView' },
+      routerPaths: ['/skillhub/market', '/skillhub/market/:name', '/skillhub/market/:kind/:name', '/skillhub/market/manage/:name'],
+      routeEntryComponents: { '/skillhub/market': 'SkillhubMarketListView', '/skillhub/market/:name': 'LegacySkillDetailRedirect', '/skillhub/market/:kind/:name': 'LegacySkillDetailRedirect', '/skillhub/market/manage/:name': 'LegacySkillDetailRedirect' },
     },
     {
       id: 'desktop.settings',
@@ -661,30 +695,52 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/settings': 'SettingsView' },
     },
     {
+      id: 'desktop.cloud.settings',
+      platform: 'desktop',
+      title: '远程设备设置',
+      productionEntry:
+        'hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView）',
+      reachableComponents: ['CloudSettingsRoute', 'CloudSettingsView', 'CloudPluginManagement'],
+      styleRoots: ['apps/desktop/src/renderer/features/cloud-settings'],
+      routerPaths: ['/device-settings', '/cloud-settings'],
+      routeEntryComponents: { '/device-settings': 'CloudSettingsRoute', '/cloud-settings': 'CloudSettingsRoute' },
+    },
+    {
       id: 'desktop.plugins.installed',
       platform: 'desktop',
       title: '已装插件',
       productionEntry: 'hash `/plugins`（GhostPluginPage）',
-      // GhostPluginPage 直接渲染 PluginManagementLayout、MarketPluginDetailView、
-      // PluginScopePicker、MyPublishesSection、AddMarketplaceDialog、UpdateAllDialog,
-      // 并直接导入 plugin-motion.css——只扫页面与详情两个文件会漏掉这些样式事实。
+      // 覆盖本机、远程管理与页面共用的菜单、详情及动效。
       reachableComponents: [
         'GhostPluginPage',
         'GhostPluginDetailView',
+        'GhostPluginActions',
+        'PluginCatalogView',
+        'RemotePluginCatalogSource',
+        'RemotePluginConfiguration',
+        'RemotePluginReadOnlyDetail',
+        'PluginDevicePicker',
         'PluginManagementLayout',
         'MarketPluginDetailView',
-        'PluginScopePicker',
-        'MyPublishesSection',
+        'PluginProjectMenu',
+        'MyPluginsPage',
         'AddMarketplaceDialog',
         'UpdateAllDialog',
       ],
       styleRoots: [
         'apps/desktop/src/renderer/features/plugin/GhostPluginPage.tsx',
         'apps/desktop/src/renderer/features/plugin/GhostPluginDetailView.tsx',
+        'apps/desktop/src/renderer/features/plugin/GhostPluginActions.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginCatalogView.tsx',
+        'apps/desktop/src/renderer/features/plugin/RemotePluginCatalogSource.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginDetailTopBar.tsx',
+        'apps/desktop/src/renderer/features/plugin/RemotePluginConfiguration.tsx',
+        'apps/desktop/src/renderer/features/plugin/RemotePluginReadOnlyDetail.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginDevicePicker.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginManagementLayout.tsx',
         'apps/desktop/src/renderer/features/plugin/MarketPluginDetailView.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginScopePicker.tsx',
-        'apps/desktop/src/renderer/features/plugin/MyPublishesSection.tsx',
+        'apps/desktop/src/renderer/features/plugin/MyPluginsPage.tsx',
         'apps/desktop/src/renderer/features/plugin/AddMarketplaceDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/UpdateAllDialog.tsx',
         'apps/desktop/src/renderer/features/plugin/plugin-motion.css',
@@ -733,28 +789,11 @@ export function catalogSurfaces() {
         // sidebar-window-entry.tsx 直接导入 globals.css，body/#root 基础样式与
         // 窗口专用规则在该窗口实际生效——独立窗口与主窗口共享同一全局样式源。
         'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
       routerPaths: ['/sidebar-window'],
       rendererEntryModules: { sidebarWindow: './sidebar-window-entry' },
       routeEntryComponents: { '/sidebar-window': 'SidebarWindowLayout' },
-    },
-    {
-      id: 'desktop.window.ghost-panel',
-      platform: 'desktop',
-      title: '插件面板独立窗口',
-      productionEntry:
-        '`?ghostPanelWindow=<id>` → renderer/ghost-panel-window-entry.tsx；hash `/ghost-panel-window`',
-      reachableComponents: ['GhostPanelWindowLayout'],
-      styleRoots: [
-        'apps/desktop/src/renderer/ghost-panel-window-entry.tsx',
-        'apps/desktop/src/renderer/components/layout/GhostPanelWindowLayout.tsx',
-        'apps/desktop/src/main/ghost-panel-window',
-        // ghost-panel-window-entry.tsx 直接导入 globals.css（同侧栏窗理由）。
-        'apps/desktop/src/renderer/styles/globals.css',
-      ],
-      routerPaths: ['/ghost-panel-window'],
-      rendererEntryModules: { ghostPanelWindow: './ghost-panel-window-entry' },
-      routeEntryComponents: { '/ghost-panel-window': 'GhostPanelWindowLayout' },
     },
     {
       id: 'desktop.window.resource-usage',
@@ -769,9 +808,150 @@ export function catalogSurfaces() {
         'apps/desktop/src/main/resource-usage-window',
         // resource-usage-entry.tsx 直接导入 globals.css（同侧栏窗理由）。
         'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
       routerPaths: [],
       rendererEntryModules: { resourceUsageWindow: './resource-usage-entry' },
+    },
+    {
+      id: 'desktop.window.region-screenshot',
+      platform: 'desktop',
+      title: '全局截图浮层',
+      productionEntry:
+        '`?regionScreenshot=1` → renderer/region-screenshot-entry.tsx（不走 router.tsx）',
+      reachableComponents: ['RegionScreenshotOverlay', 'ScreenshotToolbar', 'ScreenshotStyleBar', 'Magnifier', 'Button', 'Tip'],
+      styleRoots: [
+        'apps/desktop/src/renderer/region-screenshot-entry.tsx',
+        'apps/desktop/src/renderer/features/region-screenshot',
+        'apps/desktop/src/renderer/components/ui/button.tsx',
+        'apps/desktop/src/renderer/components/ui/button.css',
+        'apps/desktop/src/renderer/components/ui/tooltip.tsx',
+        'apps/desktop/src/main/region-screenshot',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { regionScreenshot: './region-screenshot-entry' },
+    },
+    {
+      id: 'desktop.window.region-screenshot-editor',
+      platform: 'desktop',
+      title: '截图独立编辑窗口',
+      productionEntry:
+        '`?regionScreenshotEditor=1` → renderer/region-screenshot-entry.tsx（不走 router.tsx）',
+      reachableComponents: ['RegionScreenshotOverlay', 'ScreenshotToolbar', 'ScreenshotStyleBar', 'Button', 'Tip'],
+      styleRoots: [
+        'apps/desktop/src/renderer/region-screenshot-entry.tsx',
+        'apps/desktop/src/renderer/features/region-screenshot',
+        'apps/desktop/src/renderer/components/ui/button.tsx',
+        'apps/desktop/src/renderer/components/ui/button.css',
+        'apps/desktop/src/renderer/components/ui/tooltip.tsx',
+        'apps/desktop/src/main/region-screenshot/editor.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { regionScreenshotEditor: './region-screenshot-entry' },
+    },
+    {
+      id: 'desktop.window.recording-preview',
+      platform: 'desktop',
+      title: '录屏独立回放窗口',
+      productionEntry:
+        '`?recordingPreview=1` → renderer/recording-preview-entry.tsx（不走 router.tsx）',
+      reachableComponents: ['RecordingPreview', 'Button'],
+      styleRoots: [
+        'apps/desktop/src/renderer/recording-preview-entry.tsx',
+        'apps/desktop/src/renderer/features/region-screenshot/RecordingPreview.tsx',
+        'apps/desktop/src/renderer/components/ui/button.tsx',
+        'apps/desktop/src/renderer/components/ui/button.css',
+        'apps/desktop/src/main/region-screenshot/recordingPreview.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { recordingPreview: './recording-preview-entry' },
+    },
+    {
+      id: 'desktop.window.region-screenshot-pin',
+      platform: 'desktop',
+      title: '截图贴图窗口',
+      productionEntry:
+        '`?regionScreenshotPin=1` → renderer/region-screenshot-pin-entry.tsx（不走 router.tsx）',
+      reachableComponents: ['PinView'],
+      styleRoots: [
+        'apps/desktop/src/renderer/region-screenshot-pin-entry.tsx',
+        'apps/desktop/src/renderer/features/region-screenshot/PinView.tsx',
+        'apps/desktop/src/main/region-screenshot/pins.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { regionScreenshotPin: './region-screenshot-pin-entry' },
+    },
+    {
+      id: 'desktop.window.quota-tray',
+      platform: 'desktop',
+      title: 'Windows 托盘额度卡片',
+      productionEntry: '`?quotaTray=1` → renderer/quota-tray-entry.tsx（不走 router.tsx）',
+      reachableComponents: ['QuotaTray'],
+      // 卡片与 macOS 菜单栏面板共用 quotaPanelDesign 的尺寸和颜色，不加载 globals.css。
+      styleRoots: [
+        'apps/desktop/src/renderer/quota-tray-entry.tsx',
+        'apps/desktop/src/renderer/quota-tray-panel.tsx',
+        'apps/desktop/src/renderer/quota-tray-pages.tsx',
+        'apps/desktop/src/renderer/quota-tray-tube.tsx',
+        'apps/desktop/src/renderer/styles/quota-tray.css',
+        'apps/desktop/src/shared/quotaPanelDesign.ts',
+        'apps/desktop/src/main/quota-overview/windowsPanel.ts',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { quotaTray: './quota-tray-entry' },
+    },
+    {
+      id: 'desktop.window.remote-desktop',
+      platform: 'desktop',
+      title: '远程桌面独立窗口',
+      productionEntry: '`?remoteDesktopViewer=1` → renderer/remote-desktop-viewer-entry.tsx',
+      reachableComponents: ['RemoteDesktopViewerWindow', 'Select', 'Button', 'FormField', 'ConfirmDialog', 'Switch', 'Popover', 'Tip'],
+      styleRoots: [
+        'apps/desktop/src/renderer/remote-desktop-viewer-entry.tsx',
+        'apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx',
+        'apps/desktop/src/renderer/components/ui/popover.tsx',
+        'apps/desktop/src/renderer/components/ui/tooltip.tsx',
+        'apps/desktop/src/renderer/components/ui/switch.tsx',
+        'apps/desktop/src/renderer/components/ui/confirm-dialog.tsx',
+        'apps/desktop/src/renderer/components/ui/select.tsx',
+        'apps/desktop/src/renderer/components/ui/select-parts.tsx',
+        'apps/desktop/src/renderer/components/ui/select.css',
+        'apps/desktop/src/renderer/components/ui/button.tsx',
+        'apps/desktop/src/renderer/components/ui/form-field.tsx',
+        'apps/desktop/src/renderer/features/remote-desktop/viewerWindow.css',
+        'apps/desktop/src/main/remote-desktop-viewer',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      routerPaths: [],
+      rendererEntryModules: { remoteDesktopViewer: './remote-desktop-viewer-entry' },
+    },
+    {
+      id: 'desktop.window.cloud-login',
+      platform: 'desktop',
+      title: '云实例登录窗口',
+      productionEntry:
+        '`?cloudLoginWindow=1` → renderer/cloud-login-entry.tsx（不走 router.tsx；只在配置了云实例服务的客户端创建）',
+      reachableComponents: ['CloudLoginWindowRoot', 'CloudInstanceLoginFlow', 'LoginPageView', 'LoginBrandStage'],
+      styleRoots: [
+        'apps/desktop/src/renderer/cloud-login-entry.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudLoginWindowRoot.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudInstanceLoginPage.tsx',
+        'apps/desktop/src/main/cloud-settings-client/login-window.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      extraStyleRoots: ['desktop.auth.login'],
+      routerPaths: [],
+      rendererEntryModules: { cloudLoginWindow: './cloud-login-entry' },
     },
     {
       id: 'desktop.window.voice-overlay',
@@ -787,6 +967,7 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/voice-input/VoiceInputStatusNotice.tsx',
         'apps/desktop/src/main/voice-input/global.ts',
         'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
       ],
       routerPaths: [],
       viewEntryComponents: { 'voice-input-overlay': 'VoiceInputOverlay' },
@@ -891,7 +1072,7 @@ export function catalogSurfaces() {
       id: 'desktop.overlay.permission-prompt',
       platform: 'desktop',
       title: '权限询问',
-      productionEntry: 'PermissionPrompt（会话内权限卡；DS-11 迁移前置）',
+      productionEntry: 'PermissionPrompt（会话内权限卡；DS-9 迁移前置）',
       reachableComponents: ['PermissionPrompt', 'PermissionSelector', 'AskUserQuestionPrompt'],
       styleRoots: [
         'apps/desktop/src/renderer/components/new-chat/PermissionPrompt.tsx',
@@ -1022,7 +1203,9 @@ export function buildGeneratedSurfaces(repoRoot, { catalog = catalogSurfaces() }
         ...surface.styleRoots,
         ...extraRefs.flatMap((id) => byId.get(id)?.styleRoots ?? []),
       ];
-      const stats = scanStyleStats(repoRoot, roots, {
+      const scanRoots = surface.platform === 'mobile' ? mobileStyleClosure(repoRoot, roots) : roots;
+      for (const root of roots) if (!fs.existsSync(path.join(repoRoot, ...root.split('/')))) missingStyleRoots.push(root);
+      const stats = scanStyleStats(repoRoot, scanRoots, {
         missingRoots: missingStyleRoots,
       });
       return {
@@ -1030,7 +1213,7 @@ export function buildGeneratedSurfaces(repoRoot, { catalog = catalogSurfaces() }
         platform: surface.platform,
         title: surface.title,
         productionEntry: surface.productionEntry,
-        reachableComponents: uniqueSorted(surface.reachableComponents),
+        reachableComponents: uniqueSorted([...surface.reachableComponents, ...(surface.platform === 'mobile' ? scanRoots.filter(f => f.endsWith('.tsx')).map(f => path.posix.basename(f, '.tsx')) : [])]),
         styleSources: stats.files,
         tokenCount: stats.tokenCount,
         bareColors: stats.bareColors,
@@ -1073,13 +1256,23 @@ function renderTable(headers, aligns, rows) {
   ];
 }
 
+export const REPORT_REL_PATH = 'tmp/design-inventory-report.md';
+export const REPORT_COMMAND = 'pnpm design:inventory:report';
+
+const STATS_METHOD_NOTE =
+  '裸颜色匹配与 `scripts/hardcoded-color-audit.mjs` 共用 `scripts/shared/hardcoded-color-match.mjs`（HEX / RGB / HSL / OKLCH 等字面通道），两者在共享 matcher 内统一排除纯语义包装、注释及 PR 编号；数值颜色函数还需位于样式属性、CSS 声明/函数或任意值语境，普通文案字符串里的颜色函数文本不计入；字面 fallback 仍计入——语义 token 消费与注释引用不是迁移债务；裸圆角为粗粒度（`rounded*` class、`border-radius:` 与 React style 对象的 `borderRadius:`）。Token 计数为样式源里 `var(--token)` / `hsl(var(--token)` 的去重 ID 数；Mobile 的 ThemeColors / typeScale 等 RN 属性不计入此列，不能将 0 解释为未使用 Token。Mobile 的可达组件与样式来源取自整个静态 import 闭包，会带入 App 公共外壳，各行数值高度重合，只适合看全局趋势，不代表单个界面。';
+
+/**
+ * 台账 GENERATED 区块只放登记事实：surface ID、平台、标题、生产入口与路由覆盖。
+ * 这些只在 catalog 或入口改变时变化。可达组件、样式来源与 Token / 裸值统计随任意
+ * 样式改动漂移，入库会让碰到同一 surface 的 PR 必然在同一行冲突，见 renderStatsReport。
+ */
 export function renderGeneratedBlock(
   surfaces,
   {
-    snapshotDate = 'UNSET',
-    generateCommand = 'pnpm design:inventory',
     routerCoverage = { mapped: [], missing: [] },
     redirects = [],
+    mobileCoverage = { mapped: [], exclusions: [] },
   } = {},
 ) {
   // 先按路径与组件排序，再渲染成单元格：排序键是事实本身，不受反引号等渲染包裹影响。
@@ -1097,23 +1290,18 @@ export function renderGeneratedBlock(
     '本区块由 `scripts/design-inventory.mjs` 生成，请勿手改。',
     '重新生成：`pnpm design:inventory`；校验：`pnpm check:design-inventory`。',
     '',
-    `计数快照日期：${snapshotDate}。生成命令：\`${generateCommand}\`。裸颜色匹配与 \`scripts/hardcoded-color-audit.mjs\` 共用 \`scripts/shared/hardcoded-color-match.mjs\`（HEX / rgb() / rgba() / hsl() / hsla()），台账统计层额外剔除 \`var()\` 包装与注释（TS/TSX 剥块注释与整行注释）——语义 token 消费与注释引用不是迁移债务；裸圆角为粗粒度（\`rounded*\` class、\`border-radius:\` 与 React style 对象的 \`borderRadius:\`）。Token 计数为样式源里 \`var(--token)\` / \`hsl(var(--token)\` 的去重 ID 数。`,
+    `可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 \`${REPORT_COMMAND}\`，输出到 \`${REPORT_REL_PATH}\`；要看某次提交时的数字，在该提交上重跑。`,
     '',
-    `登记 surface 数：${surfaces.length}。平台本轮仅 Desktop。`,
+    `登记 surface 数：${surfaces.length}。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。`,
     '',
     ...renderTable(
-      ['ID', '平台', '标题', '生产入口', '可达组件', '样式来源', 'Token 数', '裸颜色', '裸圆角'],
-      ['---', '---', '---', '---', '---', '---', '---:', '---:', '---:'],
+      ['ID', '平台', '标题', '生产入口'],
+      ['---', '---', '---', '---'],
       surfaces.map((surface) => [
         `\`${cell(surface.id)}\``,
         cell(surface.platform),
         cell(surface.title),
         cell(surface.productionEntry),
-        cell(surface.reachableComponents.join(', ')),
-        cell(surface.styleSources.join(', ')) || '—',
-        surface.tokenCount,
-        surface.bareColors,
-        surface.bareRadii,
       ]),
     ),
     '',
@@ -1131,7 +1319,38 @@ export function renderGeneratedBlock(
       redirects.map((row) => [`\`${cell(row.path)}\``, cell(row.to), cell(row.kind)]),
     ),
     '',
+    '### Mobile 文件路由覆盖', '',
+    ...renderTable(['入口', '导出组件', 'surface ID'], ['---', '---', '---'],
+      mobileCoverage.mapped.map(r => [cell(r.path), cell(r.component), `\`${cell(r.surfaceId)}\``])),
+    '', '### Mobile 布局 / 开发入口排除', '',
+    ...renderTable(['文件', '原因'], ['---', '---'], mobileCoverage.exclusions.map(r => [cell(r.path), cell(r.reason)])),
+    '', 'Mobile 静态图跟随本地 import/reexport 与平台 TSX；根布局仅登记可见反馈，不把布局自身或资源实例另算 surface。服务端动态内容、运行期 import 拼接、原生系统呈现及未显式导入的消费者需人工复核；不宣称完整递归渲染图。', '',
     GENERATED_END,
+  ].join('\n')}\n`;
+}
+
+/** 按需统计报告：只写到 gitignore 的 tmp/，不进台账，不参与 --check。 */
+export function renderStatsReport(surfaces) {
+  return `${[
+    '# Cindy 生产 UI 台账：统计报告',
+    '',
+    `由 \`${REPORT_COMMAND}\` 按当前工作区源码生成，不入库。登记与人工决策见 \`${INVENTORY_REL_PATH}\`。`,
+    '',
+    STATS_METHOD_NOTE,
+    '',
+    ...renderTable(
+      ['ID', '平台', '可达组件', '样式来源', 'Token 数', '裸颜色', '裸圆角'],
+      ['---', '---', '---', '---', '---:', '---:', '---:'],
+      surfaces.map((surface) => [
+        `\`${cell(surface.id)}\``,
+        cell(surface.platform),
+        cell(surface.reachableComponents.join(', ')),
+        cell(surface.styleSources.join(', ')) || '—',
+        surface.tokenCount,
+        surface.bareColors,
+        surface.bareRadii,
+      ]),
+    ),
   ].join('\n')}\n`;
 }
 
@@ -1177,10 +1396,10 @@ export function findOrphanHumanIds(humanMarkdown, generatedIds) {
 const SEED_PREFIX = [
   '# Cindy 生产 UI 台账',
   '',
-  '> 台账真相正本。机器事实在 GENERATED 区块；人工决策（owner / 迁移状态 / protected / 目标道路 / 下一动作）在其后，按 surface ID 对齐。',
+  '> 台账真相正本。登记事实（surface ID / 平台 / 标题 / 生产入口 / 路由覆盖）在 GENERATED 区块；人工决策（owner / 迁移状态 / protected / 目标道路 / 下一动作）在其后，按 surface ID 对齐。',
   '> schema 见 [`design-governance.md`](./design-governance.md) §2.1。生成器只重写 GENERATED 区块。',
   '',
-  '重新生成：`pnpm design:inventory`。校验：`pnpm check:design-inventory`。',
+  '重新生成：`pnpm design:inventory`。校验：`pnpm check:design-inventory`。统计报告（不入库）：`pnpm design:inventory:report`。',
   '',
 ].join('\n');
 
@@ -1205,7 +1424,7 @@ export function defaultHumanSeed(surfaces) {
     '',
     '生成器不得改本表。首轮（DS-2a）：全部 `legacy`；暂无归属写 `unassigned`。`protected` 与迁移状态正交。',
     '',
-    'Mobile 尚未展开顶层 screen，**待 DS-7 增量发现**；数值接管在 DS-10。',
+    'Mobile 已纳入同一台账的静态入口发现；保持 legacy，数值接管留待 Mobile 独立阶段。',
     '',
     '另册 / 排除（不进必做迁移清单）：',
     '',
@@ -1245,7 +1464,7 @@ const PROTECTED_TAGS = {
     'DESIGN.md §5 登记成员 workflow-status-cell（background-tasks 面板详情）',
   ],
   'desktop.chat.session': [
-    'DESIGN.md §10 语义豁免色族消费者（status / diff / 消息卡）',
+    'exceptions/color.md 语义豁免色族消费者（status / diff / 消息卡）',
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square',
   ],
   'desktop.chat.orca-workflow': [
@@ -1254,13 +1473,13 @@ const PROTECTED_TAGS = {
   'desktop.bots': [
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square（复用 desktop.chat.session 会话视图）',
   ],
-  'desktop.chat.new-draft': ['DESIGN.md §15.15 创建页内容位'],
+  'desktop.chat.new-draft': ['new-task-home.md §15.15 创建页内容位'],
   'desktop.overlay.permission-prompt': [
     'DESIGN.md §5 裸文字按钮豁免（相关）',
-    'DS-11 Permission 迁移前置',
+    'DS-9 Permission 迁移前置',
   ],
   'desktop.settings': [
-    'DESIGN.md §10 语义豁免色族消费者',
+    'exceptions/color.md 语义豁免色族消费者',
     '外部主题导入保护 token（资源用量类别色在独立窗）',
     'DESIGN.md §5 登记成员 usage-heatmap-day / usage-token-bar',
   ],
@@ -1272,7 +1491,7 @@ export function defaultHumanAnnotation(id) {
     owner: 'unassigned',
     status: 'legacy',
     protected: (PROTECTED_TAGS[id] ?? []).join('；') || '—',
-    target: '查现有标准组件与治理 §12 当前路线；按人工下一动作接管',
+    target: id.startsWith('mobile.') ? 'DS-7 发现入口，Mobile 独立阶段接管；未迁移' : '查现有标准组件与治理 §12 当前路线；按人工下一动作接管',
     next: '保持现状；发现问题记下一动作，本张不修视觉',
   };
 }
@@ -1338,4 +1557,127 @@ export function compareGenerated(existingMarkdown, nextGeneratedBlock) {
     current,
     next: nextGeneratedBlock,
   };
+}
+
+/** Mobile route families share this inventory. Instances and pure layout/redirect
+ * files are not surfaces. New route files require an explicit family assignment. */
+export function mobileCatalogSurfaces() {
+  const rows = [
+    ['home', '主机与资源首页；用量概览', ['index.tsx', 'devices/index.tsx', 'usage.tsx']],
+    ['devices', '主机详情', ['devices/[deviceId].tsx']],
+    ['device-management', '设备管理', ['devices/manage.tsx', 'devices/manage/[deviceId].tsx']],
+    ['remote-desktop', '远程桌面', ['devices/desktop/[deviceId].tsx']],
+    ['resources', '远程资源列表与详情', ['resources/[collectionId].tsx', 'resources/[collectionId]/[resourceId].tsx']],
+    ['mail', '邮件阅读与附件预览', ['mail-preview.tsx']],
+    ['plugins', '插件目录、页面与原生交互', ['plugins.tsx']],
+    ['automations', '多电脑自动化管理', ['automations/index.tsx', 'automations/[deviceId].tsx']],
+    ['companions.direct', '伙伴私聊回看', ['companions/direct/[threadId].tsx']],
+    ['companions.groups', '伙伴群聊与分工', ['companions/groups/[groupId].tsx']],
+    ['companions.cloud', '云端伙伴：主力电脑离线时的对话与换电脑', ['companions/cloud/[actorId].tsx']],
+    ['chat.session', '任务内容与输入', ['sessions/[sessionId].tsx']],
+    ['chat.sharing', '共享任务邀请与成员；供应商分享链接提示', ['shared-session.tsx', 'provider-share.tsx']],
+    ['chat.incoming-share', '外部分享内容预览与任务、伙伴目标选择', ['incoming-share.tsx']],
+    ['provider-shares', '供应商分享管理：我分享的供应商、分享详情与选择供应商', ['provider-shares/index.tsx', 'provider-shares/detail.tsx', 'provider-shares/pick.tsx']],
+    ['chat.new', '新建任务', ['sessions/new.tsx']],
+    ['files', '任务文件与预览', ['files/[sessionId].tsx', 'files/preview/[sessionId].tsx']],
+    ['relay-join', '扫码加入自建中转', ['relay-join.tsx']],
+    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
+    ['auth', '登录与添加账号；扫码登录（App 内扫码）', ['(auth)/login.tsx', 'add-account.tsx', 'qr-scan.tsx']],
+    ['account-deletion', '账号注销', ['account-deletion.tsx']],
+  ];
+  return [
+    ...rows.map(([id, title, routes]) => ({ id: `mobile.${id}`, platform: 'mobile', title,
+      productionEntry: routes.map(r => `app/${r}`).join(' / '),
+      mobileRoutes: routes, reachableComponents: [], styleRoots: routes.map(r => `apps/mobile/app/${r}`),
+      extraStyleRoots: ['mobile.overlay.connection-startup'],
+    })),
+    { id: 'mobile.overlay.connection-startup', platform: 'mobile', title: '根布局挂载的启动与连接反馈',
+      productionEntry: 'app/_layout.tsx → StartupSplashOverlay / ConnectionNoticeProvider；各页面 ConnectionBanner',
+      reachableComponents: ['StartupSplashOverlay', 'ConnectionNoticeProvider', 'ConnectionBanner'],
+      styleRoots: ['apps/mobile/app/_layout.tsx', 'apps/mobile/src/components/ConnectionNoticeOverlay.tsx',
+        'apps/mobile/src/components/ConnectionBanner.tsx'],
+    },
+  ];
+}
+
+export function mobileRouteCoverage(repoRoot, catalog = mobileCatalogSurfaces()) {
+  const files = [];
+  walkFiles(path.join(repoRoot, 'apps/mobile/app'), 'apps/mobile/app', files);
+  const mockPreviews = new Map([
+    ['splash-preview.tsx', 'MOBILE_VISUAL_MOCK_ENABLED preview; not production UI'],
+    ['group-execution-preview.tsx', 'MOBILE_VISUAL_MOCK_ENABLED group execution fixture; not production UI'],
+    ['plugin-preview-regression.tsx', 'MOBILE_VISUAL_MOCK_ENABLED card preview fixture; not production UI'],
+    ['retro-skin-preview.tsx', 'MOBILE_VISUAL_MOCK_ENABLED folded remote desktop skin fixture'],
+  ]);
+  const excluded = new Map([
+    ...mockPreviews,
+    ['_layout.tsx', 'layout; visible mounted feedback is a separate overlay surface'],
+    ['+native-intent.ts', 'native intent routing; no screen'],
+    ['plugin-management-preview.tsx', 'gated plugin settings visual fixture; not production UI'],
+    ['listperf.tsx', '__DEV__ list performance harness; not production UI'],
+  ]);
+  const owners = new Map(catalog.flatMap(s => (s.mobileRoutes ?? []).map(r => [r, s.id])));
+  const mapped = [], missing = [], exclusions = [];
+  for (const file of files) {
+    const route = file.slice('apps/mobile/app/'.length);
+    const source = stripJsComments(fs.readFileSync(path.join(repoRoot, ...file.split('/')), 'utf8'));
+    if (excluded.has(route)) {
+      // Keep dev exclusions honest: removing their gate cannot silently hide a screen.
+      if (mockPreviews.has(route) && !source.includes('if (!MOBILE_VISUAL_MOCK_ENABLED)')) missing.push(file);
+      if (route === 'plugin-management-preview.tsx' &&
+        (!source.includes('if (!MOBILE_VISUAL_MOCK_ENABLED && !demosEnabled)') ||
+          !source.includes('__DEV__ && process.env.EXPO_PUBLIC_CINDY_PLUGIN_DEMOS === "1"'))) missing.push(file);
+      if (route === 'listperf.tsx' && !source.includes('if (!__DEV__)')) missing.push(file);
+      exclusions.push({ path: file, reason: excluded.get(route) });
+      continue;
+    }
+    const component = /export\s+default\s+function\s+(\w+)/.exec(source)?.[1]
+      ?? /export\s*\{\s*default\s*\}\s*from\s*['"]([^'"]+)/.exec(source)?.[1]
+      ?? /export\s+default\s+(\w+)/.exec(source)?.[1] ?? 'UNRESOLVED';
+    if (!owners.has(route) || component === 'UNRESOLVED') missing.push(file);
+    else mapped.push({ path: file, component, surfaceId: owners.get(route) });
+  }
+  const found = new Set(files.map(f => f.slice('apps/mobile/app/'.length)));
+  return { mapped, exclusions, missing, stale: [...owners.keys()].filter(r => !found.has(r)) };
+}
+
+/** Static local import closure (including reexports/platform variants and embedded
+ * HTML). This is reachability evidence, never proof that every branch was rendered.
+ * No server payload or native build input is inspected or modified. */
+export function mobileStyleClosure(repoRoot, roots) {
+  const seen = new Set(), queue = [...roots];
+  const entries = new Map();
+  const exactFile = (file) => {
+    const parts = file.split('/');
+    let dir = repoRoot;
+    for (const part of parts) {
+      if (!entries.has(dir)) entries.set(dir, fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? fs.readdirSync(dir) : []);
+      if (!entries.get(dir).includes(part)) return false;
+      dir = path.join(dir, part);
+    }
+    return fs.statSync(dir).isFile();
+  };
+  while (queue.length) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    const absolute = path.join(repoRoot, ...file.split('/'));
+    if (!exactFile(file)) continue;
+    seen.add(file);
+    const source = stripJsComments(fs.readFileSync(absolute, 'utf8'));
+    const imports = /(?:\b(?:import|export)\s+(?!type\b)[^;]*?\bfrom\s*|\bimport\s*\()(['"])([^'"]+)\1/g;
+    for (const match of source.matchAll(imports)) {
+      const spec = match[2];
+      const base = spec.startsWith('@/') ? `apps/mobile/src/${spec.slice(2)}`
+        : spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(file), spec)) : null;
+      if (!base || !base.startsWith('apps/mobile/')) continue;
+      for (const suffix of ['', '.ts', '.tsx', '.ios.tsx', '.android.tsx', '.native.tsx', '/index.ts', '/index.tsx']) {
+        const target = base + suffix;
+        if (/\.[jt]sx?$/.test(target) && !/\/(?:__tests__|__mocks__)\//.test(target)
+          && exactFile(target)) queue.push(target);
+      }
+    }
+  }
+  // Logic dependencies are walked to find reexports, but only UI/style-bearing
+  // files enter the displayed source set. Values are still measured, not migrated.
+  return uniqueSorted([...seen].filter(f => /\.tsx$|(?:Html|html|tokens|Theme)\.ts$/.test(f)));
 }

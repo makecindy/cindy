@@ -26,8 +26,10 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexSubagentRoutingProfile } from '../../base-agent.js';
-import { AppServerClient } from './client.js';
+import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
+import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
+import type { CodexResponseTiming } from './response-timing.js';
 import type { Transport } from './transport.js';
 import {
   Method,
@@ -60,6 +62,7 @@ import {
   type TurnCompletedNotification,
   type TurnDiffUpdatedNotification,
   type TurnStartedNotification,
+  type TurnStatus,
   type ReasoningSummaryTextDeltaNotification,
   type ReasoningSummaryPartAddedNotification,
   type ReasoningTextDeltaNotification,
@@ -71,6 +74,7 @@ import {
   type ItemGuardianApprovalReviewStartedNotification,
   type ItemGuardianApprovalReviewCompletedNotification,
   type GuardianWarningNotification,
+  type WarningNotification,
 } from './protocol.js';
 
 /**
@@ -102,6 +106,11 @@ const SUBSCRIBED_METHODS = [
   'item/autoApprovalReview/started',
   'item/autoApprovalReview/completed',
   'guardianWarning',
+  // One per model response, sent as the response completes and before any tool it
+  // called runs: the only end-of-response boundary on every thread (raw response events
+  // only reach threads started with them). Read for the speed clock; the payload is unused.
+  'turn/moderationMetadata',
+  'warning',                         // thread 级提示 (如 WebSocket 回退到 HTTPS)
   'error',
 ] as const;
 
@@ -109,9 +118,37 @@ const NOTIFICATIONS_TO_OPT_OUT = [
   'item/plan/delta',
   'item/commandExecution/outputDelta',
   'item/fileChange/outputDelta',
+  // 以下高频通知全仓无消费方 (client 只会落一条 unhandled notification 日志, 实测合计
+  // ~2万条/天)。要消费其中任一项时, 先从这里移除再加进 SUBSCRIBED_METHODS。
+  'mcpServer/startupStatus/updated',
+  'remoteControl/status/changed',
+  'item/commandExecution/terminalInteraction',
 ];
 
 const DEFAULT_THREAD_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+
+const TURN_STATUSES: ReadonlySet<string> = new Set<TurnStatus>(['completed', 'interrupted', 'failed', 'inProgress']);
+
+/**
+ * Cindy 本地合成的通知, app-server 不会发送: 一条 item/* 通知超过单行上限, 正文已丢弃。
+ * 被丢弃的条目仍是这一轮真实发生过的工作 (常见是写过大文件), 订阅方要据此维护产出与
+ * 工具生命周期, 不能当它没发生过。
+ */
+export const ITEM_OMITTED_METHOD = 'cindy/item/omitted';
+
+/**
+ * Cindy 本地合成的通知: 一次模型响应由服务端报告的生成耗时, 读自 Codex 的计时 trace 行
+ * (见 response-timing.ts)。只用于显示速度。
+ */
+export const RESPONSE_TIMING_METHOD = 'cindy/response/timing';
+
+export interface ItemOmittedParams {
+  threadId: string;
+  turnId: string;
+  phase: 'started' | 'updated' | 'completed';
+  /** item 里排在大字段之前的标量, 读不到时为空。 */
+  item: { id?: string; type?: string; status?: string };
+}
 
 /** thread/started 之外的 notification 都直接 params.threadId; thread/started 走 params.thread.id。 */
 function extractThreadId(method: string, params: unknown): string | null {
@@ -145,6 +182,12 @@ export interface ThreadEventHandlers {
   itemStarted?: (params: ItemStartedNotification['params']) => void;
   itemUpdated?: (params: ItemUpdatedNotification['params']) => void;
   itemCompleted?: (params: ItemCompletedNotification['params']) => void;
+  /** item/* 通知因超过单行上限被丢弃正文, 见 ITEM_OMITTED_METHOD。 */
+  itemOmitted?: (params: ItemOmittedParams) => void;
+  /** A model response completed (`turn/moderationMetadata`); only its turn is read. */
+  responseCompleted?: (params: { threadId: string; turnId: string }) => void;
+  /** Server-reported generation time of one response, see RESPONSE_TIMING_METHOD. */
+  responseTiming?: (params: CodexResponseTiming) => void;
   /** 正文的逐段增量；item/completed 仍会下发最终全文做权威校准。 */
   agentMessageDelta?: (params: AgentMessageDeltaNotification['params']) => void;
   /** Codex native update_plan snapshots. */
@@ -178,6 +221,7 @@ export interface ThreadEventHandlers {
   autoApprovalReviewStarted?: (params: ItemGuardianApprovalReviewStartedNotification) => void;
   autoApprovalReviewCompleted?: (params: ItemGuardianApprovalReviewCompletedNotification) => void;
   guardianWarning?: (params: GuardianWarningNotification) => void;
+  warning?: (params: WarningNotification['params']) => void;
   error?: (params: ErrorNotification['params']) => void;
   /**
    * Host 被永久替换（强制退役，如账号切换 / auth 失效）时发给每个订阅者的结构化
@@ -201,17 +245,21 @@ export interface ThreadEventHandlers {
   /** server 要求审批 shell 命令执行。 */
   commandExecutionApproval?: (
     params: CommandExecutionRequestApprovalParams,
+    meta?: ServerRequestMeta,
   ) => Promise<CommandExecutionRequestApprovalResponse>;
   /** server 要求审批文件改动。 */
   fileChangeApproval?: (
     params: FileChangeRequestApprovalParams,
+    meta?: ServerRequestMeta,
   ) => Promise<FileChangeRequestApprovalResponse>;
   mcpServerElicitation?: (
     params: McpServerElicitationRequestParams,
+    meta?: ServerRequestMeta,
   ) => Promise<McpServerElicitationRequestResponse>;
   /** server 要求审批 MCP 工具等权限请求 (item/permissions/requestApproval)。 */
   permissionsApproval?: (
     params: PermissionsRequestApprovalParams,
+    meta?: ServerRequestMeta,
   ) => Promise<PermissionsRequestApprovalResponse>;
   /** EXPERIMENTAL: model/native tool asks the client to collect user input. */
   requestUserInput?: (
@@ -235,12 +283,21 @@ export interface ThreadSubscription {
 }
 
 export interface AppServerHostOptions {
+  /** Prepare the catalog immediately before each concrete local launch. */
+  prepareNativeRequestCatalog?: () => Promise<CodexNativeRequestCatalog>;
+  /** Applied before the host becomes ready, and reapplied after every transport restart. */
+  externalAuth?: CodexExternalAuth;
+  /** Required for every cross-home runtime, including gateway-only routes. */
+  requireEphemeralAuth?: boolean;
   /**
    * Transport 工厂; host 每次 bootstrap (含 transport-error 后的重连) 都调一次。
    * 本地 codex 用 `createStdioTransport({binaryPath, cwd, env, extraArgs})`,
    * 远端 codex 用 `createSshDaemonTransport({remoteHost, ...})` (P2)。
    */
-  createTransport: () => Transport;
+  createTransport: (modelProvider?: string, catalogArgs?: string[]) => Transport;
+  /** Local proxy hosts can align the process default with their task's provider. */
+  supportsModelProviderSelection?: boolean;
+  defaultModelProviderId?: string;
   logger: Logger;
   /** initialize 时上报的客户端身份 (走 server 日志 / thread metadata)。 */
   clientInfo: ClientInfo;
@@ -279,6 +336,7 @@ export interface AppServerHostOptions {
   /** Cindy Provider codex/* 的内部 OpenAI transport identity。 */
   cindyRemoteCompactionProviderId?: string;
   localCompactionProviderId?: string;
+  contextProviderModels?: readonly string[];
   /** Generic custom Provider identities and capabilities frozen into this process. */
   codexCustomProviderRoutes?: Array<{
     providerId: string;
@@ -287,7 +345,10 @@ export interface AppServerHostOptions {
     responseModels: readonly string[];
   }>;
   /** Per-thread host-owned MCP URL overrides keyed by the Session instance. */
-  buildSessionMcpConfig?: (sessionInstanceId: string) => Record<string, unknown>;
+  buildSessionMcpConfig?: (
+    sessionInstanceId: string,
+    session?: CodexSessionMcpConfigInput,
+  ) => Record<string, unknown>;
   /** Cindy-side fallback used only when a subagent's actual model is not reported. */
   subagentModelFallback?: string;
   /** Frozen provider/model/effort identity for the configured locked subagent route. */
@@ -321,17 +382,47 @@ interface BufferedNotification {
   ts: number;
 }
 
+/** All native attempts have exited before this error is exposed to a task startup. */
+export class CodexNativeInitializationStoppedError extends Error {}
+
+interface ThreadResumeClaim {
+  owner: object;
+  previous?: ThreadResumeClaim;
+  phase: 'preparing' | 'pending' | 'ready' | 'active' | 'rejected' | 'uncertain';
+  release?: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+    state: 'waiting' | 'running' | 'done' | 'failed';
+    deadlineAt: number;
+  };
+}
+
+type ThreadResumeOwnership = (() => boolean) & { owner?: object };
+
 export class AppServerHost {
+  private readonly externalAuth: CodexExternalAuthSession | undefined;
   private readonly connectionId = randomUUID();
   private readonly logger: Logger;
   private readonly bufferTtlMs: number;
   private readonly threadUnsubscribeTimeoutMs: number;
 
   private client: AppServerClient | null = null;
+  // Negative proof belongs to the exact transport, not readiness or provider.
+  // Any application RPC may load a thread (including future protocol methods).
+  // Bootstrap initialize/config/auth and the read-only writer probe do not.
+  private readonly writerCandidates = new WeakSet<AppServerClient>();
   /** 同次 ensureStarted 并发调用共享一个 init Promise (避免重复 spawn)。 */
   private startPromise: Promise<InitializeResponse> | null = null;
+  private modelProvider: string | undefined;
+  private nativeRequestCatalog?: { client: AppServerClient; catalog: CodexNativeRequestCatalog };
+  private nativeInitializationEpoch = 0;
 
   private readonly subscribers = new Map<string, ThreadEventHandlers>();
+  // Claims start before resume awaits transport startup, not at subscription.
+  private readonly threadResumeOwners = new Map<string, ThreadResumeClaim>();
+  private readonly threadOwnerCleanupProofs = new Map<object, { promise: Promise<void>; resolve: () => void }>();
+  private readonly releasedThreadOwners = new WeakSet<object>();
   /** root / descendant threadId → 当前拥有该子树订阅的 root threadId。 */
   private readonly lineageRoots = new Map<string, string>();
   /**
@@ -356,7 +447,17 @@ export class AppServerHost {
    * 账号配额最近一次 snapshot, 给新 subscribeThread 立即重放 — 用户打开新 codex
    * session 时不必等下次 turn 完成才看到 chip 数据。整个 host 生命周期共享一份 (账号级)。
    */
-  private lastAccountRateLimits: AccountRateLimitsUpdatedNotification['params'] | null = null;
+  private readonly lastAccountRateLimits = new Map<string, AccountRateLimitsUpdatedNotification['params']>();
+  /**
+   * 没有 limitId 的稀疏更新按「合并进最近观察到的 bucket」约定处理 (usageBroadcaster), 不能当独立
+   * bucket 去重或按插入序回放; 仅当它是最新一条时作为最后一份回放, 之后来了带 limitId 的即作废。
+   */
+  private lastIdlessAccountRateLimits: AccountRateLimitsUpdatedNotification['params'] | null = null;
+  /**
+   * 记录最近一次已 fan-out 的配额 payload (limitId + JSON), 仅用于丢弃连续重复。app-server 会以秒级间隔
+   * 重复推送内容不变的快照 (实测 ~64% 与上一条相同), 相同内容不再重复广播与记日志。
+   */
+  private lastFannedOutRateLimitsKey: string | null = null;
 
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
@@ -364,6 +465,7 @@ export class AppServerHost {
   private retirementPromise: Promise<void> | null = null;
 
   constructor(private readonly opts: AppServerHostOptions) {
+    this.externalAuth = opts.externalAuth ? new CodexExternalAuthSession(opts.externalAuth) : undefined;
     if (typeof opts.createTransport !== 'function') {
       throw new Error('AppServerHost: createTransport factory is required');
     }
@@ -375,6 +477,16 @@ export class AppServerHost {
 
   isCodexProxyActive(): boolean {
     return this.opts.codexProxyActive === true;
+  }
+
+  getNativeRequestCatalog(): CodexNativeRequestCatalog {
+    const binding = this.nativeRequestCatalog;
+    return binding && binding.client === this.client && !this.shuttingDown
+      ? binding.catalog : { kind: 'unconfirmed' };
+  }
+
+  getDefaultModelProviderId(): string | undefined {
+    return this.opts.defaultModelProviderId;
   }
 
   isCodexBrowserUseAvailable(): boolean {
@@ -468,6 +580,10 @@ export class AppServerHost {
     return this.opts.cindyRemoteCompactionProviderId ?? null;
   }
 
+  getContextProviderModels(): readonly string[] | undefined {
+    return this.opts.contextProviderModels;
+  }
+
   getCustomProviderModelProviderId(
     providerId: string | null | undefined,
     model: string | null | undefined,
@@ -512,9 +628,12 @@ export class AppServerHost {
    * Anonymous/legacy callers keep the spawn-level unbound URLs, which preserves
    * ordinary MCP compatibility while permission-sensitive tools fail closed.
    */
-  getSessionMcpConfig(sessionInstanceId?: string): Record<string, unknown> {
+  getSessionMcpConfig(
+    sessionInstanceId?: string,
+    session?: CodexSessionMcpConfigInput,
+  ): Record<string, unknown> {
     if (!sessionInstanceId || !this.opts.buildSessionMcpConfig) return {};
-    return this.opts.buildSessionMcpConfig(sessionInstanceId);
+    return this.opts.buildSessionMcpConfig(sessionInstanceId, session);
   }
 
   /** Display metadata only; observed thread model always wins. */
@@ -611,6 +730,7 @@ export class AppServerHost {
         started,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            this.nativeInitializationEpoch++;
             reject(new Error(`app-server startup (for ${label}) timed out after ${timeoutMs}ms`));
           }, timeoutMs);
           timer.unref?.();
@@ -624,25 +744,63 @@ export class AppServerHost {
     }
   }
 
-  private async bootstrap(capabilities?: InitializeCapabilities): Promise<InitializeResponse> {
+  private async bootstrap(
+    capabilities?: InitializeCapabilities,
+    nativeAttempt = 0,
+    nativeEpoch = this.nativeInitializationEpoch,
+  ): Promise<InitializeResponse> {
+    let catalog: CodexNativeRequestCatalog = { kind: 'unconfirmed' };
     const client = new AppServerClient({
-      createTransport: this.opts.createTransport,
+      createTransport: () => catalog.kind === 'pinned'
+        ? this.opts.createTransport(this.modelProvider, catalog.extraArgs)
+        : this.opts.createTransport(this.modelProvider),
       logger: this.opts.logger,
-      onTransportError: (err) => this.handleTransportError(err),
+      onTransportError: (err) => {
+        // Keep the shared startPromise while recovering this one pre-protocol
+        // failure. Every other transport error retains the normal host lifecycle.
+        if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
+      },
+      onResponseTiming: (timing) => {
+        if (this.client === client) this.routeNotification(RESPONSE_TIMING_METHOD, timing);
+      },
+      onOversizedNotification: (notification) => {
+        const handled = this.handleOversizedNotification(notification);
+        if (handled) this.writerCandidates.add(client);
+        return handled;
+      },
       onAuthInvalidated: this.opts.onAuthInvalidated,
       captureCredentialGeneration: this.opts.captureCredentialGeneration,
     });
     this.client = client;
+    this.nativeRequestCatalog = undefined;
+
+    if (this.externalAuth) {
+      client.setRequestHandler(CODEX_EXTERNAL_AUTH_REFRESH, async (params) => {
+        if (this.client !== client || this.shuttingDown || this.retired) {
+          throw new Error('Codex account authentication host has retired');
+        }
+        const request = params as { reason?: unknown; previousAccountId?: unknown } | null;
+        if (request?.reason !== 'unauthorized') throw new Error('Unsupported Codex authentication refresh');
+        const tokens = await this.externalAuth!.tokens(true, request.previousAccountId);
+        if (this.client !== client || this.shuttingDown || this.retired) {
+          throw new Error('Codex account authentication host has retired');
+        }
+        return tokens;
+      });
+    }
 
     // 注册 notification handlers BEFORE initialize: server 在握手响应前可能就推了
     // banner / 启动 notification, 漏接就丢。
     for (const method of SUBSCRIBED_METHODS) {
-      client.onNotification(method, (params) => this.routeNotification(method, params));
+      client.onNotification(method, (params) => {
+        if (extractThreadId(method, params)) this.writerCandidates.add(client);
+        this.routeNotification(method, params);
+      });
     }
 
     // ServerRequest handlers (Phase 2 approval) — 同样在 initialize 前注册,
     // 防 server 在握手过程中就发出 approval (虽然实际不会, 但 defensive)。
-    client.setRequestHandler(Method.CommandExecutionRequestApproval, async (rawParams) => {
+    client.setRequestHandler(Method.CommandExecutionRequestApproval, async (rawParams, meta) => {
       const params = rawParams as CommandExecutionRequestApprovalParams;
       const resolvedHandlers = this.resolveRequestHandlers(params.threadId);
       const handlers = resolvedHandlers instanceof Promise
@@ -656,7 +814,7 @@ export class AppServerHost {
         return { decision: 'decline' };
       }
       try {
-        return await handlers.commandExecutionApproval(params);
+        return await handlers.commandExecutionApproval(params, { requestId: meta.id });
       } catch (e) {
         this.logger.error('commandExecutionApproval handler threw → decline', {
           threadId: params.threadId,
@@ -666,7 +824,7 @@ export class AppServerHost {
       }
     });
 
-    client.setRequestHandler(Method.FileChangeRequestApproval, async (rawParams) => {
+    client.setRequestHandler(Method.FileChangeRequestApproval, async (rawParams, meta) => {
       const params = rawParams as FileChangeRequestApprovalParams;
       const resolvedHandlers = this.resolveRequestHandlers(params.threadId);
       const handlers = resolvedHandlers instanceof Promise
@@ -680,7 +838,7 @@ export class AppServerHost {
         return { decision: 'decline' };
       }
       try {
-        return await handlers.fileChangeApproval(params);
+        return await handlers.fileChangeApproval(params, { requestId: meta.id });
       } catch (e) {
         this.logger.error('fileChangeApproval handler threw → decline', {
           threadId: params.threadId,
@@ -690,7 +848,7 @@ export class AppServerHost {
       }
     });
 
-    client.setRequestHandler(Method.McpServerElicitationRequest, async (rawParams) => {
+    client.setRequestHandler(Method.McpServerElicitationRequest, async (rawParams, meta) => {
       const params = rawParams as McpServerElicitationRequestParams;
       const resolvedHandlers = this.resolveRequestHandlers(params.threadId);
       const handlers = resolvedHandlers instanceof Promise
@@ -704,7 +862,7 @@ export class AppServerHost {
         return { action: 'decline', content: null, _meta: null } satisfies McpServerElicitationRequestResponse;
       }
       try {
-        return await handlers.mcpServerElicitation(params);
+        return await handlers.mcpServerElicitation(params, { requestId: meta.id });
       } catch (e) {
         this.logger.error('mcpServerElicitation handler threw -> decline', {
           threadId: params.threadId,
@@ -715,7 +873,7 @@ export class AppServerHost {
       }
     });
 
-    client.setRequestHandler(Method.PermissionsRequestApproval, async (rawParams) => {
+    client.setRequestHandler(Method.PermissionsRequestApproval, async (rawParams, meta) => {
       const params = rawParams as PermissionsRequestApprovalParams;
       const resolvedHandlers = this.resolveRequestHandlers(params.threadId);
       const handlers = resolvedHandlers instanceof Promise
@@ -728,7 +886,7 @@ export class AppServerHost {
         return { permissions: {}, scope: 'turn' } satisfies PermissionsRequestApprovalResponse;
       }
       try {
-        return await handlers.permissionsApproval(params);
+        return await handlers.permissionsApproval(params, { requestId: meta.id });
       } catch (e) {
         this.logger.error('permissionsApproval handler threw → decline', {
           threadId: params.threadId,
@@ -796,6 +954,17 @@ export class AppServerHost {
       }
     });
 
+    if (this.opts.prepareNativeRequestCatalog) {
+      try {
+        catalog = await this.opts.prepareNativeRequestCatalog() ?? { kind: 'unconfirmed' };
+      } catch {
+        // Catalog evidence is optional for ordinary native startup.
+      }
+      if (this.client !== client || this.retired || this.shuttingDown) {
+        throw new Error('Codex catalog preparation finished after app-server shutdown');
+      }
+    }
+
     // start() = create transport + wire onLine/onStderr/onClose. 必须在所有
     // onNotification/setRequestHandler 之后, 在 initialize() 之前。等价于原版
     // 的 client.spawnProcess()。
@@ -806,7 +975,48 @@ export class AppServerHost {
       optOutNotificationMethods: NOTIFICATIONS_TO_OPT_OUT,
       ...capabilities,
     };
-    const resp = await client.initialize(this.opts.clientInfo, mergedCapabilities);
+    let resp: InitializeResponse;
+    try {
+      resp = await client.initialize(this.opts.clientInfo, mergedCapabilities);
+    } catch (error) {
+      if (!client.nativeSqliteInitializationFailed()) throw error;
+      // No task/config/authentication RPC has been submitted. The transport
+      // proves natural exit; still use the existing strict close barrier.
+      await client.close({ reason: 'native SQLite initialization failed', throwOnTransportError: true });
+      if (nativeAttempt >= 2 || nativeEpoch !== this.nativeInitializationEpoch
+        || this.retired || this.shuttingDown || this.client !== client) {
+        throw new CodexNativeInitializationStoppedError('Codex native SQLite initialization stopped', { cause: error });
+      }
+      this.logger.warn('retrying exited native SQLite initialization', { attempt: nativeAttempt + 2, maxAttempts: 3 });
+      return this.bootstrap(capabilities, nativeAttempt + 1, nativeEpoch);
+    }
+    if (this.opts.requireEphemeralAuth || this.externalAuth) {
+      // Requirements can override CLI configuration. Reject before any task RPC
+      // or token installation; initialization has already loaded native config.
+      await assertCodexEphemeralAuth((method, params) => client.request(method, params, { timeoutMs: 10_000 }));
+    }
+    if (this.externalAuth) {
+      await this.externalAuth.authenticate((method, params) => client.request(method, params, { timeoutMs: 10_000 }));
+      if (this.client !== client || this.shuttingDown || this.retired) {
+        throw new Error('Codex account authentication host has retired');
+      }
+    }
+    if (catalog.kind !== 'unconfirmed') {
+      try {
+        // Check native configuration once at startup. A later config/read
+        // cannot turn missing launch evidence into an attested default.
+        const { config } = await client.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false }, { timeoutMs: 5_000 },
+        );
+        const expectedPath = catalog.kind === 'pinned' ? catalog.catalogPath : null;
+        if (config?.model_catalog_json === expectedPath
+          && this.client === client && !this.shuttingDown && !this.retired) {
+          this.nativeRequestCatalog = { client, catalog };
+        }
+      } catch {
+        // Leave the startup catalog unconfirmed.
+      }
+    }
     this.logger.info('shared app-server up', {
       userAgent: resp.userAgent,
       codexHome: resp.codexHome,
@@ -822,11 +1032,89 @@ export class AppServerHost {
    * `opts.timeoutMs` 按需传入: 裸 RPC 默认**无超时** (协议上 response 可能任意晚),
    * 但 turn/start 这类「daemon 失联就永远挂住」的关键路径应显式给上限 —
    * 超时 reject 后上层按 turn 启动失败收口, 而不是让 UI 无限 generating。
+   * `extendWhileProgress` 只顺延请求本身的等待, startup 仍按 timeoutMs 计。
    */
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+  ): Promise<R> {
+    const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
+    if (typeof threadId !== 'string') {
+      const owner = opts?.threadOwner && (method === Method.ThreadStart || method === Method.ThreadFork) ? opts.threadOwner : undefined;
+      if (!owner) return this.dispatchRequest<R>(method, params, opts);
+      this.beginThreadOwnerAcquisition(owner);
+      let dispatched = false;
+      try {
+        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: () => {
+          opts?.beforeDispatch?.();
+          this.beginThreadOwnerAcquisition(owner);
+          dispatched = true;
+        } });
+        const createdId = (result as { thread?: { id?: unknown } })?.thread?.id;
+        if (typeof createdId === 'string') this.threadResumeOwners.set(createdId, { owner, phase: 'ready' });
+        return result;
+      } catch (error) {
+        if (!dispatched || error instanceof AppServerResponseError) this.confirmUnownedThreadOwner(owner);
+        throw error;
+      }
+    }
+    const previous = this.threadResumeOwners.get(threadId);
+    const claim: ThreadResumeClaim = {
+      owner: opts?.threadOwner ?? (this.subscribers.has(threadId) ? previous?.owner : undefined) ?? {}, previous, phase: 'preparing',
+    };
+    this.beginThreadOwnerAcquisition(claim.owner);
+    this.threadResumeOwners.set(threadId, claim);
+    let dispatched = false;
+    const beganAt = Date.now();
+    try {
+      // Never write a new resume behind an unconfirmed destructive cleanup.
+      if (previous?.phase === 'uncertain') throw new Error('Codex thread runtime is quarantined after an unconfirmed resume');
+      if (previous?.release?.state === 'running') await previous.release.promise;
+      if (previous?.release?.state === 'failed') {
+        await this.requestThreadRelease(threadId, previous);
+      }
+      if (previous?.release?.state === 'done') claim.previous = undefined;
+      if (this.threadResumeOwners.get(threadId) !== claim) throw new Error('Codex thread resume was superseded before dispatch');
+      const remaining = opts?.timeoutMs == null ? undefined : opts.timeoutMs - (Date.now() - beganAt);
+      if (remaining !== undefined && remaining <= 0) throw new Error('Codex thread cleanup consumed the resume timeout budget');
+      claim.phase = 'pending';
+      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: () => {
+        opts?.beforeDispatch?.();
+        if (this.threadResumeOwners.get(threadId) !== claim) throw new Error('Codex thread resume was superseded before dispatch');
+        this.beginThreadOwnerAcquisition(claim.owner);
+        dispatched = true;
+      } });
+      claim.phase = 'ready'; // Subscription, not the native response, commits a takeover.
+      if (previous?.owner === claim.owner && previous.phase === 'active' && this.subscribers.has(threadId)) {
+        claim.phase = 'active';
+        claim.previous = undefined;
+      }
+      this.settleThreadRelease(threadId);
+      return result;
+    } catch (error) {
+      // A timeout/write failure cannot prove the native resume was rejected.
+      if (!dispatched || error instanceof AppServerResponseError) {
+        claim.phase = 'rejected';
+        this.settleThreadRelease(threadId);
+        this.confirmUnownedThreadOwner(claim.owner);
+      } else {
+        claim.phase = 'uncertain';
+        for (let prior = claim.previous; prior; prior = prior.previous) {
+          if (prior.release?.state === 'waiting') {
+            prior.release.state = 'failed';
+            prior.release.reject(new Error('Codex thread cleanup is unconfirmed while a replacement resume is uncertain'));
+          }
+        }
+        claim.previous = undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async dispatchRequest<R>(
+    method: string, params?: unknown,
+    opts?: { timeoutMs?: number; beforeDispatch?: () => void; extendWhileProgress?: RequestProgressDeadline },
   ): Promise<R> {
     // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 (远端 daemon
     // bootstrap 挂死 / SSH 通道无响应) — 调用方显式给 timeoutMs 时同样给它
@@ -843,6 +1131,7 @@ export class AppServerHost {
           started,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
+              this.nativeInitializationEpoch++;
               reject(new Error(`app-server startup (for ${method}) timed out after ${opts.timeoutMs}ms`));
             }, opts.timeoutMs);
             timer.unref?.();
@@ -861,22 +1150,165 @@ export class AppServerHost {
         throw new Error(`app-server startup (for ${method}) consumed the entire ${opts.timeoutMs}ms timeout budget`);
       }
       if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+      opts?.beforeDispatch?.();
+      if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
       return this.client.request<R>(method, params, { ...opts, timeoutMs: remaining });
     }
     await started;
     if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
+    opts?.beforeDispatch?.();
+    if (method !== 'thread/loaded/list') this.writerCandidates.add(this.client);
     return this.client.request<R>(method, params, opts);
   }
 
   /** Release one thread's live runtime without archiving or deleting its history. */
-  async unsubscribeThread(threadId: string): Promise<void> {
+  async unsubscribeThread(threadId: string, isCurrent?: ThreadResumeOwnership): Promise<void> {
+    if (!this.client) return;
+    if (isCurrent?.() === false) {
+      if (isCurrent.owner && !this.subscribers.has(threadId)) {
+        for (let claim = this.threadResumeOwners.get(threadId); claim; claim = claim.previous) {
+          if (claim.owner === isCurrent.owner && claim.phase !== 'rejected') return this.requestThreadRelease(threadId, claim);
+        }
+      }
+      return;
+    }
+    const claim = this.threadResumeOwners.get(threadId);
+    if (claim) return this.requestThreadRelease(threadId, claim);
+    await this.client.request<ThreadUnsubscribeResponse>(Method.ThreadUnsubscribe, { threadId }, { timeoutMs: this.threadUnsubscribeTimeoutMs });
+  }
+
+  /** Abort unpublished startup resources; an active subscription has its own release handle. */
+  async releaseUncommittedThreadOwner(owner: object): Promise<boolean> {
+    const releases: Promise<void>[] = [];
+    let found = false;
+    for (const [threadId, current] of this.threadResumeOwners) {
+      for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
+        if (claim.owner !== owner || claim.phase === 'active' || claim.phase === 'rejected') continue;
+        found = true;
+        if (claim.phase === 'pending' || claim.phase === 'uncertain') throw new Error('Codex startup thread cleanup is unconfirmed');
+        if (claim.previous) {
+          claim.phase = 'rejected';
+          this.settleThreadRelease(threadId);
+          this.confirmThreadOwnerCleanup(owner);
+        } else releases.push(this.requestThreadRelease(threadId, claim));
+      }
+    }
+    await Promise.all(releases);
+    if (!found && this.threadOwnerCleanupProofs.has(owner)) throw new Error('Codex startup task cleanup is awaiting host exit');
+    return found || this.releasedThreadOwners.has(owner);
+  }
+
+  whenThreadOwnerReleased(owner: object): Promise<void> {
+    if (this.releasedThreadOwners.has(owner)) return Promise.resolve();
+    const existing = this.threadOwnerCleanupProofs.get(owner);
+    if (existing) return existing.promise;
+    let resolve!: () => void;
+    const promise = new Promise<void>(yes => { resolve = yes; });
+    this.threadOwnerCleanupProofs.set(owner, { promise, resolve });
+    return promise;
+  }
+
+  private beginThreadOwnerAcquisition(owner: object): void {
+    // Proof belongs to the previous acquisition, not the reusable handle identity.
+    // Register before startup/write: start/fork may time out without returning an id.
+    this.releasedThreadOwners.delete(owner);
+    this.whenThreadOwnerReleased(owner);
+  }
+
+  private confirmThreadOwnerCleanup(owner: object): void {
+    this.releasedThreadOwners.add(owner);
+    this.threadOwnerCleanupProofs.get(owner)?.resolve();
+    this.threadOwnerCleanupProofs.delete(owner);
+  }
+
+  private confirmUnownedThreadOwner(owner: object): void {
+    for (const current of this.threadResumeOwners.values()) {
+      for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
+        if (claim.owner === owner && claim.phase !== 'rejected') return;
+      }
+    }
+    this.confirmThreadOwnerCleanup(owner);
+  }
+
+  private requestThreadRelease(threadId: string, claim: ThreadResumeClaim): Promise<void> {
+    if (!claim.release || claim.release.state === 'failed') {
+      let resolve!: () => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+      // Callers still receive the rejection; this guards bookkeeping-only observers.
+      void promise.catch(() => {});
+      const deadlineAt = Date.now() + this.threadUnsubscribeTimeoutMs;
+      const release: NonNullable<ThreadResumeClaim['release']> = {
+        promise, state: 'waiting', deadlineAt,
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      };
+      const timer = setTimeout(() => {
+        if (release.state !== 'waiting') return;
+        release.state = 'failed';
+        release.reject(new Error('Codex thread cleanup timed out waiting for replacement ownership'));
+      }, this.threadUnsubscribeTimeoutMs);
+      timer.unref?.();
+      claim.release = release;
+    }
+    this.settleThreadRelease(threadId);
+    return claim.release.promise;
+  }
+
+  private settleThreadRelease(threadId: string): void {
+    let current = this.threadResumeOwners.get(threadId);
+    while (current?.phase === 'rejected') current = current.previous;
+    if (!current) { this.threadResumeOwners.delete(threadId); return; }
+    this.threadResumeOwners.set(threadId, current);
+    if (current.phase === 'preparing' && current.previous?.release?.state === 'waiting') {
+      this.performThreadRelease(threadId, current.previous);
+    }
+    const release = current.release;
+    if (!release || release.state !== 'waiting' || this.subscribers.has(threadId)) return;
+    if (current.phase === 'preparing' || current.phase === 'pending' || current.phase === 'uncertain') {
+      if (current.phase === 'uncertain') {
+        release.state = 'failed';
+        release.reject(new Error('Codex thread cleanup is unconfirmed after an uncertain resume'));
+      }
+      return;
+    }
+    this.performThreadRelease(threadId, current);
+  }
+
+  private performThreadRelease(threadId: string, current: ThreadResumeClaim): void {
+    const release = current.release;
+    if (!release || release.state !== 'waiting' || this.subscribers.has(threadId)) return;
     const client = this.client;
-    if (!client) return;
-    await client.request<ThreadUnsubscribeResponse>(
-      Method.ThreadUnsubscribe,
-      { threadId },
-      { timeoutMs: this.threadUnsubscribeTimeoutMs },
-    );
+    if (!client) { release.state = 'failed'; release.reject(new Error('Codex cleanup transport is unavailable')); return; }
+    const remaining = release.deadlineAt - Date.now();
+    if (remaining <= 0) { release.state = 'failed'; release.reject(new Error('Codex thread cleanup exhausted its deadline')); return; }
+    release.state = 'running';
+    // Claim check and native write are synchronous; no replacement can slip between them.
+    void client.request<ThreadUnsubscribeResponse>(Method.ThreadUnsubscribe, { threadId }, { timeoutMs: remaining }).then(() => {
+      release.state = 'done';
+      if (this.threadResumeOwners.get(threadId) === current && !this.subscribers.has(threadId)) this.threadResumeOwners.delete(threadId);
+      for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) this.confirmThreadOwnerCleanup(claim.owner);
+      release.resolve();
+    }, error => { release.state = 'failed'; release.reject(error); });
+  }
+
+  /** A late resume may clean up only while no newer resume or subscriber owns it. */
+  captureThreadResumeOwnership(threadId: string): ThreadResumeOwnership {
+    const owner = this.threadResumeOwners.get(threadId)?.owner;
+    return Object.assign(() => owner !== undefined && this.threadResumeOwners.get(threadId)?.owner === owner
+      && !this.hasThreadSubscription(threadId), { owner });
+  }
+
+  async selectModelProvider(modelProvider: string | undefined): Promise<void> {
+    if (!this.opts.supportsModelProviderSelection || this.modelProvider === modelProvider) return;
+    // Native 0.166+ compares the thread provider with the process configuration
+    // on every input. Thread overrides alone no longer select a working route.
+    // Never restart a host while another task still owns a subscription.
+    if (this.subscribers.size > 0) throw new Error('Cannot change Codex provider while threads are subscribed');
+    if (this.client || this.startPromise) {
+      await this.shutdown('Codex task model provider changed', { throwOnTransportError: true });
+    }
+    this.modelProvider = modelProvider;
   }
 
   /**
@@ -891,11 +1323,13 @@ export class AppServerHost {
     reason = 'AppServerHost.shutdown()',
     opts?: { throwOnTransportError?: boolean },
   ): Promise<void> {
+    this.nativeInitializationEpoch++;
     if (!this.shutdownPromise) {
       this.shuttingDown = true;
       const client = this.client;
       const shutdownPromise = Promise.resolve().then(async () => {
         await client?.close({ reason, throwOnTransportError: true });
+        for (const owner of this.threadOwnerCleanupProofs.keys()) this.confirmThreadOwnerCleanup(owner);
         if (this.client === client) this.client = null;
         // start() 的同步 transport 回调可能在 ensureStarted 赋值前触发关闭。
         this.startPromise = null;
@@ -912,6 +1346,19 @@ export class AppServerHost {
       // MCP readiness belongs to the concrete app-server process.
       this.mcpToolAvailability.clear();
       this.subscribers.clear();
+      for (const current of this.threadResumeOwners.values()) {
+        for (let claim: ThreadResumeClaim | undefined = current; claim; claim = claim.previous) {
+          // Keep owner proof across failed shutdown retries and late startup observers.
+          // Only the confirmed client.close above may resolve it.
+          this.whenThreadOwnerReleased(claim.owner);
+          if (claim.release?.state === 'waiting') {
+            const release = claim.release;
+            // Retirement must confirm exit before it can confirm a pending release.
+            void shutdownPromise.then(() => { release.state = 'done'; release.resolve(); }, error => { release.state = 'failed'; release.reject(error); });
+          }
+        }
+      }
+      this.threadResumeOwners.clear();
       this.lineageRoots.clear();
       this.pendingLineage.clear();
       this.buffered.clear();
@@ -1035,7 +1482,7 @@ export class AppServerHost {
  * 不做 refcount → shutdown：共享 server 仍只跟 host.shutdown() 绑定。这里仅释放
  * 已关闭 session 对应的 thread state，避免它继续持有 MCP/app-server 子进程资源。
    */
-  subscribeThread(threadId: string, handlers: ThreadEventHandlers): ThreadSubscription {
+  subscribeThread(threadId: string, handlers: ThreadEventHandlers, threadOwner?: object): ThreadSubscription {
     if (this.retired) {
       throw new Error(`AppServerHost.subscribeThread(${threadId}) after retirement`);
     }
@@ -1045,6 +1492,17 @@ export class AppServerHost {
     if (this.subscribers.has(threadId)) {
       this.logger.warn('overwriting thread subscription', { threadId });
     }
+    if (this.client) this.writerCandidates.add(this.client);
+    const previous = this.threadResumeOwners.get(threadId);
+    if (threadOwner && previous && previous.owner !== threadOwner) throw new Error('Codex thread subscription was superseded');
+    const owner = threadOwner ?? previous?.owner ?? handlers;
+    this.releasedThreadOwners.delete(owner);
+    this.threadResumeOwners.set(threadId, { owner, phase: 'active' });
+    for (let claim = previous; claim; claim = claim.previous) {
+      if (claim.release?.state === 'waiting') { claim.release.state = 'done'; claim.release.resolve(); }
+      if (claim.owner !== owner) this.confirmThreadOwnerCleanup(claim.owner);
+    }
+    const ownsResume = this.captureThreadResumeOwnership(threadId);
     this.subscribers.set(threadId, handlers);
     this.lineageRoots.set(threadId, threadId);
     this.notifyThreadHandlerWaiters(threadId);
@@ -1060,9 +1518,13 @@ export class AppServerHost {
     this.replayBufferedDescendantThreadStarts(threadId);
 
     // 账号配额 snapshot replay — 让新 session 立即看到当前账号配额, 不必等下次 turn。
-    if (this.lastAccountRateLimits && handlers.accountRateLimitsUpdated) {
+    if ((this.lastAccountRateLimits.size > 0 || this.lastIdlessAccountRateLimits) && handlers.accountRateLimitsUpdated) {
+      // 按 limitId 各回放最新一份: 去重后不变的快照不会再被推送, 只回放一条会让新会话缺其余 limit。
       try {
-        handlers.accountRateLimitsUpdated(this.lastAccountRateLimits);
+        for (const snapshot of this.lastAccountRateLimits.values()) {
+          handlers.accountRateLimitsUpdated(snapshot);
+        }
+        if (this.lastIdlessAccountRateLimits) handlers.accountRateLimitsUpdated(this.lastIdlessAccountRateLimits);
       } catch (e) {
         this.logger.error('accountRateLimitsUpdated replay threw', { message: (e as Error).message });
       }
@@ -1093,7 +1555,7 @@ export class AppServerHost {
           return Promise.resolve();
         }
 
-        releasePromise = this.unsubscribeThread(threadId)
+        releasePromise = this.unsubscribeThread(threadId, ownsResume)
           .then(() => {
             serverReleased = true;
           })
@@ -1112,10 +1574,25 @@ export class AppServerHost {
     // 缓存最近 snapshot (给新 subscribe replay) + 广播给所有 active subscriber 各一份。
     if (method === 'account/rateLimits/updated') {
       const p = params as AccountRateLimitsUpdatedNotification['params'];
-      this.lastAccountRateLimits = p;
-      this.logger.info('accountRateLimits fan-out', {
+      // replay 快照始终跟随最新一条 (哪怕内容未变), 新 subscriber 拿到的与旧行为一致。
+      const limitKey = p.rateLimits?.limitId;
+      const rawJson = JSON.stringify(p.rateLimits ?? null);
+      if (limitKey) {
+        // 删后再插, 让 Map 顺序反映最近观察顺序; 带 limitId 的更新使稀疏更新的回放作废。
+        this.lastAccountRateLimits.delete(limitKey);
+        this.lastAccountRateLimits.set(limitKey, p);
+        this.lastIdlessAccountRateLimits = null;
+      } else {
+        this.lastIdlessAccountRateLimits = p;
+      }
+      // 只丢弃与上一条已广播更新完全相同的连续重复: 它不改变「最近观察的 bucket」, 下游
+      // (usageBroadcaster) 依赖这个顺序把稀疏更新合并进正确的 bucket; A,B,A 中最后的 A 不能丢。
+      const fanOutKey = `${limitKey ?? ''}\u0000${rawJson}`;
+      if (this.lastFannedOutRateLimitsKey === fanOutKey) return;
+      this.lastFannedOutRateLimitsKey = fanOutKey;
+      this.logger.debug('accountRateLimits fan-out', {
         subscribers: this.subscribers.size,
-        rawJson: JSON.stringify(p.rateLimits ?? null),
+        rawJson,
       });
       for (const handlers of this.subscribers.values()) {
         try {
@@ -1141,6 +1618,8 @@ export class AppServerHost {
         }
         return;
       }
+      // Process-level warnings (config / feature notices) have no thread to route to.
+      if (method === 'warning') return;
       this.logger.warn('notification missing threadId', { method });
       return;
     }
@@ -1549,6 +2028,9 @@ export class AppServerHost {
       case 'item/started': fn = handlers.itemStarted as (p: never) => void; break;
       case 'item/updated': fn = handlers.itemUpdated as (p: never) => void; break;
       case 'item/completed': fn = handlers.itemCompleted as (p: never) => void; break;
+      case ITEM_OMITTED_METHOD: fn = handlers.itemOmitted as (p: never) => void; break;
+      case 'turn/moderationMetadata': fn = handlers.responseCompleted as (p: never) => void; break;
+      case RESPONSE_TIMING_METHOD: fn = handlers.responseTiming as (p: never) => void; break;
       case 'item/agentMessage/delta': fn = handlers.agentMessageDelta as (p: never) => void; break;
       case 'turn/plan/updated': fn = handlers.turnPlanUpdated as (p: never) => void; break;
       case 'item/reasoning/summaryTextDelta': fn = handlers.reasoningSummaryTextDelta as (p: never) => void; break;
@@ -1561,6 +2043,7 @@ export class AppServerHost {
       case 'item/autoApprovalReview/started': fn = handlers.autoApprovalReviewStarted as (p: never) => void; break;
       case 'item/autoApprovalReview/completed': fn = handlers.autoApprovalReviewCompleted as (p: never) => void; break;
       case 'guardianWarning': fn = handlers.guardianWarning as (p: never) => void; break;
+      case 'warning': fn = handlers.warning as (p: never) => void; break;
       case 'error': fn = handlers.error as (p: never) => void; break;
     }
     if (!fn) {
@@ -1596,6 +2079,60 @@ export class AppServerHost {
   }
 
   /**
+   * 已订阅的通知超过单行上限 (正文已由 client 丢弃) 时, 判断能否只降级这一条, 不退役整个 host:
+   *  - turn/diff/updated 是累计快照: 转成「该线程本轮 diff 未知」照常路由, 订阅方据此标记
+   *    改动过大, 而不是继续把上一份快照当成完整结果。拿不到 threadId / turnId 时无法路由, 不降级;
+   *  - item/started|updated|completed 的条目本身 (例如整文件内容的 FileChange) 不再展示, 但它
+   *    代表这一轮真实发生过的工作: 改投 ITEM_OMITTED_METHOD, 订阅方据此记产出 (拦住容量 /
+   *    429 后的整轮重放) 并收口工具生命周期。拿不到 threadId / turnId 时无法路由, 不降级;
+   *  - turn/completed 是终态, 可能因 turn.items 里的同一个大条目再次超限。实时处理不读 items
+   *    (那是持久化历史的副本), 读到 id 与合法 status 时按原样合成一条 items 为空的终态照常
+   *    路由; 读不到就不降级, 不能凭猜测给任务收口;
+   *  - 其余通知驱动 turn / thread 状态机, 丢了任务会卡住, 不降级。
+   */
+  private handleOversizedNotification(notification: OversizedNotification): boolean {
+    const { method, threadId, turnId, itemId, itemType, itemStatus, turn } = notification;
+    switch (method) {
+      case 'turn/completed': {
+        const status = turn?.status;
+        if (!threadId || !turnId || typeof status !== 'string' || !TURN_STATUSES.has(status)) return false;
+        const params: TurnCompletedNotification['params'] = {
+          threadId,
+          turn: { ...turn, id: turnId, status: status as TurnStatus, items: [], itemsView: 'notLoaded' },
+        };
+        this.routeNotification(method, params);
+        return true;
+      }
+      case 'turn/diff/updated': {
+        if (!threadId || !turnId) return false;
+        const params: TurnDiffUpdatedNotification['params'] = {
+          threadId,
+          turnId,
+          diff: '',
+          cindyOmitted: 'oversized',
+        };
+        this.routeNotification(method, params);
+        return true;
+      }
+      case 'item/started':
+      case 'item/updated':
+      case 'item/completed': {
+        if (!threadId || !turnId) return false;
+        const params: ItemOmittedParams = {
+          threadId,
+          turnId,
+          phase: method === 'item/started' ? 'started' : method === 'item/updated' ? 'updated' : 'completed',
+          item: { id: itemId, type: itemType, ...(itemStatus ? { status: itemStatus } : {}) },
+        };
+        this.routeNotification(ITEM_OMITTED_METHOD, params);
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  /**
    * 子进程 crash / IO 错误: 将所有 subscriber 作为 host 强制退役处理，让每个
    * session 按自己的真实状态收口（空闲静默结束 event queue，在飞任务发终态
    * error + Done），然后强制 shutdown。此后下一次 ensureStarted 可以重新 spawn。
@@ -1611,6 +2148,10 @@ export class AppServerHost {
 
   // ── 诊断辅助 (测试 / 日志) ────────────────────────────────────────────────
 
+  async sampleResumeStack(): Promise<string[]> {
+    return await this.client?.sampleResumeStack() ?? [];
+  }
+
   /** 当前活跃 subscriber 数 — diagnostics, 不参与业务。 */
   get activeSubscriptions(): number {
     return this.subscribers.size;
@@ -1619,6 +2160,15 @@ export class AppServerHost {
   /** Whether this process already owns the live state for a root thread. */
   hasThreadSubscription(threadId: string): boolean {
     return this.subscribers.has(threadId);
+  }
+
+  /**
+   * Opaque concrete process identity which may own a writer. Null proves no
+   * application request/thread evidence in this process. A failed shutdown keeps
+   * the client (and evidence); a confirmed exit/restart gets a fresh identity.
+   */
+  get writerCandidate(): object | null {
+    return this.client && this.writerCandidates.has(this.client) ? this.client : null;
   }
 
   /** 是否已经 spawn 过子进程 (但可能已 close)。 */

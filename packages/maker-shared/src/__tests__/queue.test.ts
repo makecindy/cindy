@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   buildQueuePanelSummary,
   buildQueueRowPresentation,
+  isAutoSentQueueItem,
+  isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  mapVisibleQueueTargetIndex,
+  queueItemVisibleText,
   queueMoveTargetIndex,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
 } from '../syntheticTrigger.js';
 
@@ -16,6 +21,19 @@ function queued(clientId: string): { clientId: string } {
 }
 
 describe('shared queue presentation model', () => {
+  // unit: plugin context without an image still uses a persisted envelope. The
+  // old files-only decoder exposed that envelope and its raw capture diagnostics.
+  it('projects collapsed plugin context in pending rows with or without images', () => {
+    const body = 'Look here';
+    const text = body + '\n\nWindow details';
+    const pastedTextRanges = [{ start: body.length, end: text.length, display: 'Attached context' }];
+    for (const files of [undefined, [{ name: 'window.png' }]]) {
+      const item = { text, persistedContent: JSON.stringify({ text, pastedTextRanges }), files,
+        sourcePlugin: { pluginId: 'example' }, chatMessage: { pastedTextRanges } };
+      expect(queueItemVisibleText(item)).toBe(body + 'Attached context');
+      expect(item.text).toContain('Window details');
+    }
+  });
   it('preserves and pauses queue only when Stop sees queued rows', () => {
     expect(stopOptionsForProjection({ pendingQueue: [] })).toBeUndefined();
     expect(stopOptionsForProjection({ pendingQueue: [queued('q-1')] })).toEqual({
@@ -185,7 +203,8 @@ describe('shared queue presentation model', () => {
       },
       queueLength: 3,
     });
-    expect(busyOrca.actions.edit.disabledReason).toBe('协同消息由桌面端编排，手机端只读显示。');
+    expect(busyOrca.actions.edit.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
+    expect(busyOrca.actions.remove.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
   });
 
   it('explains steering, edit-lock, interaction-lock, and Orca row states', () => {
@@ -239,9 +258,14 @@ describe('shared queue presentation model', () => {
       },
       queueLength: 2,
     });
+    // 对齐桌面:协同消息不能编辑,但可以插话、调整顺序和删除。
     expect(orca.title).toBe('协同队列 2');
-    expect(orca.hint).toBe('协同消息由桌面端编排，手机端只读显示。');
-    expect(orca.actions.steer.disabledReason).toBe('协同消息由桌面端编排，手机端只读显示。');
+    expect(orca.hint).toBeNull();
+    expect(orca.actions.steer).toMatchObject({ disabled: false, disabledReason: null });
+    expect(orca.actions.edit.disabledReason).toBe('协同消息不支持编辑。');
+    expect(orca.actions.remove.disabled).toBe(false);
+    expect(orca.actions.moveUp.disabled).toBe(false);
+    expect(orca.actions.moveDown).toMatchObject({ disabled: true, disabledReason: '已经是队列最后一条。' });
   });
 
   it('locks edit and steer (but keeps remove and reorder) for synthetic trigger rows', () => {
@@ -281,5 +305,172 @@ describe('shared queue presentation model', () => {
     });
     expect(normalRow.syntheticKind).toBeNull();
     expect(normalRow.actions.edit.disabled).toBe(false);
+  });
+
+  it('allows task messages to steer and reorder while keeping automatic prompts locked', () => {
+    const projection = {
+      steeringQueueClientIds: [],
+      queueEditLocks: [],
+      queueInteractionLocks: [],
+    };
+    for (const origin of [
+      { kind: 'session', senderSessionId: 'caller', displayText: 'follow-up' },
+      { kind: 'scheduler', scheduleId: 's', scheduleName: 'nightly' },
+    ]) {
+      const item = { ...queued('q-1'), text: 'follow-up', origin };
+      expect(isAutoSentQueueItem(item)).toBe(true);
+      const row = buildQueueRowPresentation({ item, originalIndex: 0, projection, queueLength: 2 });
+      expect(row.actions.edit.disabled).toBe(true);
+      expect(row.actions.steer.disabled).toBe(origin.kind !== 'session');
+      expect(row.actions.remove.disabled).toBe(false);
+      expect(row.actions.moveDown.disabled).toBe(false);
+    }
+    const pluginItem = { ...queued('q-2'), text: 'run', sourcePlugin: { pluginId: 'ghost-github', name: 'GitHub' } };
+    expect(isAutoSentQueueItem(pluginItem)).toBe(true);
+    const pluginRow = buildQueueRowPresentation({ item: pluginItem, originalIndex: 0, projection, queueLength: 1 });
+    expect(pluginRow.actions.edit.disabled).toBe(true);
+    expect(pluginRow.actions.steer.disabled).toBe(true);
+    expect(pluginRow.actions.remove.disabled).toBe(false);
+    expect(isAutoSentQueueItem({ sourcePlugin: { name: 'no id' } })).toBe(false);
+    expect(isAutoSentQueueItem({ origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe(false);
+    expect(isAutoSentQueueItem({})).toBe(false);
+  });
+
+  it('disables only steer when projection.steerUnsupported is true', () => {
+    const row = buildQueueRowPresentation({
+      item: { ...queued('q-1'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [],
+        steerUnsupported: true,
+      },
+    });
+    expect(row.actions.steer.disabled).toBe(true);
+    expect(row.actions.steer.disabledReason).toContain('不支持插话');
+    expect(row.actions.edit.disabled).toBe(false);
+    expect(row.actions.moveDown.disabled).toBe(false);
+    expect(row.actions.remove.disabled).toBe(false);
+  });
+});
+
+describe('queueItemVisibleText', () => {
+  it('shows the persisted body for session and scheduler items', () => {
+    expect(queueItemVisibleText({
+      text: '[来自 Cindy 的补充]\n\nplease review',
+      persistedContent: 'please review',
+      origin: { kind: 'session', senderSessionId: 'bot-task' },
+    })).toBe('please review');
+    expect(queueItemVisibleText({
+      text: 'heartbeat prompt\n[silent-run protocol]',
+      persistedContent: 'heartbeat prompt',
+      origin: { kind: 'scheduler', scheduleId: 's' },
+    })).toBe('heartbeat prompt');
+  });
+
+  // Bug: a queued answer to a question showed the reply markup sent to the model.
+  it.each([
+    ['the readable copy saved by the Host', '> Install?\n\nYes'],
+    ['the envelope saved by a client', JSON.stringify({ text: '> Install?\n\nYes', images: [], files: [] })],
+    ['a copy saved in the model format', undefined],
+  ])('shows a question answer from %s', (_case, persistedContent) => {
+    expect(queueItemVisibleText({
+      clientId: 'question-reply:answered:q1:digest',
+      text: '<send_user_message_question_reply>\n[{"questionItemId":"q1","question":"Install?","answer":"Yes"}]\n</send_user_message_question_reply>',
+      ...(persistedContent ? { persistedContent } : {}),
+    })).toBe('> Install?\n\nYes');
+  });
+
+  it('keeps an intentionally empty persisted body instead of exposing agent instructions', () => {
+    expect(queueItemVisibleText({
+      text: '[silent-run protocol] internal agent instructions',
+      persistedContent: '',
+      origin: { kind: 'session', senderSessionId: 'bot-task' },
+    })).toBe('');
+  });
+
+  it('unwraps the host attachment envelope only when files are attached', () => {
+    const origin = { kind: 'session', senderSessionId: 'caller' };
+    expect(queueItemVisibleText({
+      text: 'see attached',
+      persistedContent: JSON.stringify({ text: 'see attached', images: [], files: [{ name: 'a.txt' }] }),
+      files: [{ name: 'a.txt' }],
+      origin,
+    })).toBe('see attached');
+    expect(queueItemVisibleText({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin })).toBe('{"text":"x"}');
+  });
+
+  it('keeps the agent text for composer and Orca items', () => {
+    expect(queueItemVisibleText({ text: 'hello', persistedContent: 'other' })).toBe('hello');
+    expect(queueItemVisibleText({ text: 'wire', persistedContent: '{}', origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe('wire');
+  });
+});
+
+// Unit: cindy_exec background-command wakeups queue under remote-exec-bg: and
+// must stay invisible in queue UIs without breaking reorder math for visible items.
+describe('hidden pending queue items and reorder index mapping', () => {
+  it('marks remote-exec background wakeups and answered card replies as hidden', () => {
+    expect(isHiddenPendingQueueClientId(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}batch-1`)).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:answered:req-1')).toBe(true);
+    expect(isHiddenPendingQueueClientId('question-reply:req-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId('user-msg-1')).toBe(false);
+    expect(isHiddenPendingQueueClientId(null)).toBe(false);
+  });
+
+  it('maps visible insertion indices back to the full queue across hidden entries and preserves move semantics', () => {
+    const h1 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`);
+    const h2 = queued('question-reply:answered:req-1');
+    const h3 = queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}2`);
+    const a = queued('a');
+    const b = queued('b');
+    const c = queued('c');
+
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], -1)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([], [], 0)).toBe(0);
+    expect(mapVisibleQueueTargetIndex([h1], [], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 0)).toBe(1);
+    expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 2)).toBe(3);
+    expect(mapVisibleQueueTargetIndex([a, b, h3], [a, b], 2)).toBe(2);
+
+    // End-to-end check against pre-removal insertion semantics across [H1, A, H2, B, H3, C].
+    const applyVisibleMoveRaw = (full: { clientId: string }[], id: string, visibleTarget: number) => {
+      const visible = full.filter((item) => !isHiddenPendingQueueClientId(item.clientId));
+      const rawTarget = mapVisibleQueueTargetIndex(full, visible, visibleTarget);
+      const from = full.findIndex((item) => item.clientId === id);
+      const next = full.filter((item) => item.clientId !== id);
+      next.splice(rawTarget > from ? rawTarget - 1 : rawTarget, 0, full[from]);
+      return next.map((item) => item.clientId);
+    };
+    const applyVisibleMove = (full: { clientId: string }[], id: string, visibleTarget: number) =>
+      applyVisibleMoveRaw(full, id, visibleTarget).filter((id) => !isHiddenPendingQueueClientId(id));
+    const full = [h1, a, h2, b, h3, c];
+    expect(applyVisibleMove(full, 'a', 2)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'a', 3)).toEqual(['b', 'c', 'a']);
+    expect(applyVisibleMove(full, 'b', 0)).toEqual(['b', 'a', 'c']);
+    expect(applyVisibleMove(full, 'b', 3)).toEqual(['a', 'c', 'b']);
+    expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
+    // Trailing hidden wakeup stays after the visible tail when moving a visible row to the end.
+    expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
+  });
+
+  it('excludes hidden entries from buildQueuePanelSummary counts', () => {
+    const summary = buildQueuePanelSummary({
+      error: null,
+      errorRetryText: null,
+      pendingQueue: [
+        queued(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}1`),
+        queued('a'),
+        queued('question-reply:answered:req-1'),
+      ],
+      queueAbortPending: false,
+      queueExpanded: false,
+      queuePaused: false,
+    });
+    expect(summary.visibleCount).toBe(1);
+    expect(summary.hiddenCount).toBe(0);
+    expect(summary.detail).toContain('1 条消息');
   });
 });

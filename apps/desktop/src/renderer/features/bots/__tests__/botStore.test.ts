@@ -4,8 +4,10 @@ import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import {
   addBotProfile,
   addBotProfileAndWait,
+  BotModelSelectionRequiredError,
   duplicateBotProfile,
   getBotProfiles,
+  ensureBotProfilesLoaded,
   removeBotProfile,
   setCanonicalBotSession,
   setBotHidden,
@@ -14,7 +16,22 @@ import {
 } from '../botStore';
 import { getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getPersistedVendorModel } from '@/state/newMakerDraft';
+import { readCachedBotWelcomeContext } from '../botWelcomeContext';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { getBotLastReadAt, markBotRead, resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus } from '../botReadState';
+import { botReadStateFixture } from './botReadStateFixture';
+vi.mock('../botWelcomeContext', () => ({ readCachedBotWelcomeContext: vi.fn() }));
+
+vi.mock('@/state/newMakerDraft', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/state/newMakerDraft')>(),
+  getDraftForPreferenceSync: () => ({ vendor: 'pi', lastByVendor: { pi: {
+    model: 'z-ai/glm-5.3-flash', providerId: 'xd', effort: 'high',
+  } }, fastModeByModel: {} }),
+}));
+
+vi.mock('@/hooks/useAvailableAgents', () => ({ getCachedAvailableVendors: () => new Set(['cc', 'codex', 'pi']) }));
 
 vi.mock('@/lib/modelDefinitions', () => ({
   getDefaultModelForVendor: vi.fn(() => ({
@@ -50,6 +67,8 @@ function piModel(
     defaultEffort,
     supportsFastMode: false,
     status: 'active',
+    newSessionDefault: ['pi'],
+    supportsImageInput: true,
   } as CatalogModel;
 }
 
@@ -87,6 +106,7 @@ describe('bot profile store', () => {
   const createdIds: string[] = [];
 
   beforeEach(() => {
+    vi.mocked(readCachedBotWelcomeContext).mockReset();
     vi.mocked(getDefaultModelForVendor).mockReturnValue({
       id: 'catalog-new-session-default',
       label: 'Catalog default',
@@ -96,12 +116,71 @@ describe('bot profile store', () => {
       vendorKey: 'pi',
     });
     setProviders([
-      piProvider('xd', true, [piModel('z-ai/glm-5.3-flash')]),
+      piProvider('xd', true, [piModel('auto')]),
     ]);
   });
 
   afterEach(() => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
+  });
+
+  // R3 / unit: the real profile hydration must not prune another window's read
+  // based on a stale/visibility-filtered list. Existing CRUD tests never hydrated that list.
+  it('keeps a newer companion read position when an older profile list finally resolves', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('read-projection-owner');
+    const reads = botReadStateFixture();
+    let finish!: (rows: unknown[]) => void;
+    const list = vi.fn(() => new Promise<unknown[]>(resolve => { finish = resolve; }));
+    const target = new EventTarget();
+    vi.stubGlobal('window', {
+      addEventListener: target.addEventListener.bind(target), removeEventListener: target.removeEventListener.bind(target),
+      electronAPI: { maker: reads.bridge, localDb: { bots: { list } } },
+      localStorage: { getItem: () => null, length: 0, key: () => null },
+    });
+    resetBotReadStateForTests();
+    const stop = startBotReadStateSync();
+    try {
+      await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('ready'));
+      const pending = ensureBotProfilesLoaded(true);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      markBotRead('new-companion', 300);
+      finish([]); await pending;
+      expect(getBotProfiles()).toEqual([]);
+      expect(getBotLastReadAt('new-companion')).toBe(300);
+    } finally {
+      stop(); resetBotReadStateForTests();
+      const owner = getDataOwnerGeneration();
+      await reads.bridge.botReadState({ owner: { ...owner, dataOwnerId: owner.dataOwnerId! }, action: 'snapshot' });
+      reads.dispose(); vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
+  // Every Bot change notification re-reads the roster, and each read used to replace
+  // the array and every row, re-rendering all useBotProfiles() subscribers (sidebar,
+  // MainLayout, ...). Unit: two identical list reads, then one changed row.
+  it('keeps unchanged rows and the roster array by identity across refreshes', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('roster-identity-owner');
+    // Main always sends createdAt; without it normalization stamps Date.now() per read.
+    let rows: unknown[] = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B', createdAt: 1, sessions: [] }];
+    const list = vi.fn(async () => rows);
+    vi.stubGlobal('window', {
+      electronAPI: { localDb: { bots: { list } } },
+      localStorage: { getItem: () => null, removeItem: () => undefined, length: 0, key: () => null },
+    });
+    try {
+      const first = await ensureBotProfilesLoaded(true);
+      expect(await ensureBotProfilesLoaded(true)).toBe(first);
+      rows = [{ id: 'a', name: 'A', createdAt: 1, sessions: [] }, { id: 'b', name: 'B renamed', createdAt: 1, sessions: [] }];
+      const changed = await ensureBotProfilesLoaded(true);
+      expect(changed).not.toBe(first);
+      expect(changed[0]).toBe(first[0]);
+      expect(changed[1]?.name).toBe('B renamed');
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals(); setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
   });
 
   it('creates a Bot profile without a fake Session projection', () => {
@@ -127,50 +206,49 @@ describe('bot profile store', () => {
 
     expect(bot.capabilities).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
+      model: 'auto',
       providerId: 'xd',
       effort: 'high',
     });
   });
 
-  it('defaults new Bots to Pi GLM-5.3-Flash when it is selectable', () => {
+  it('uses the teammate recommendation independently of the new-task draft', () => {
     const bot = addBotProfile({ name: 'Pi Bot', description: '' });
     createdIds.push(bot.id);
 
     expect(bot.capabilities).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
+      model: 'auto',
       providerId: 'xd',
       effort: 'high',
     });
   });
 
-  it('does not invent an unconfigured fallback when GLM-5.3-Flash is unavailable', () => {
+  it('does not recommend a subscription on an unsupported default harness', async () => {
     setProviders([
       piProvider(
         'openai',
         true,
         [
           piModel('chatgpt/gpt-second', 9),
-          piModel('chatgpt/gpt-first', 0, 'medium'),
+          piModel('chatgpt/gpt-5.6-sol', 0, 'medium'),
         ],
         'subscription',
       ),
       piProvider('xd', false, [piModel('z-ai/glm-5.3-flash')]),
     ]);
 
-    const bot = addBotProfile({ name: 'Fallback Bot', description: '' });
-    createdIds.push(bot.id);
-
-    expect(bot.capabilities).toMatchObject({
-      harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
-      providerId: 'xd',
-      effort: 'high',
-    });
+    await expect(addBotProfileAndWait({ name: 'Needs default', description: '' }))
+      .rejects.toBeInstanceOf(BotModelSelectionRequiredError);
   });
 
-  it('keeps the durable Pi + GLM default while the catalog is still unavailable', () => {
+  it('does not create an empty profile when a connected source has no recommended model', async () => {
+    setProviders([piProvider('custom', true, [piModel('custom-model')])]);
+    await expect(addBotProfileAndWait({ name: 'Needs model', description: '' }))
+      .rejects.toBeInstanceOf(BotModelSelectionRequiredError);
+  });
+
+  it('leaves the model empty when no source is configured', () => {
     setProviders([
       piProvider('xd', false, [piModel('z-ai/glm-5.3-flash')]),
     ]);
@@ -180,9 +258,9 @@ describe('bot profile store', () => {
 
     expect(bot.capabilities).toMatchObject({
       harness: 'pi',
-      model: 'z-ai/glm-5.3-flash',
-      providerId: 'xd',
-      effort: 'high',
+      model: '',
+      providerId: null,
+      effort: '',
     });
   });
 
@@ -230,13 +308,21 @@ describe('bot profile store', () => {
     }
   });
 
-  it('duplicates identity, capabilities, Skills, and appearance without copying chat ownership', async () => {
+  it('returns the original Cindy instead of cloning a renamed preset', async () => {
+    const cindy = addBotProfile({ name: 'Renamed assistant', description: '', templateId: 'cindy' });
+    createdIds.push(cindy.id);
+    const count = getBotProfiles().length;
+    expect(await duplicateBotProfile(cindy.id)).toBe(cindy);
+    expect(getBotProfiles()).toHaveLength(count);
+  });
+
+  it.each(['🔎', `cindy-media://blobs/${'a'.repeat(64)}.png`])('duplicates identity and appearance %s without copying chat ownership', async avatar => {
     const source = addBotProfile({
       name: 'Researcher',
       description: 'Find evidence',
       identitySource: '# SOUL\nResearch carefully.',
       userContextSource: '# USER\nChris',
-      avatar: '🔎',
+      avatar,
       avatarColor: 'blue',
       skills: ['web-research'],
       capabilities: { permissions: 'trusted' },
@@ -259,7 +345,7 @@ describe('bot profile store', () => {
     }));
     const storage = new Map<string, string>();
     vi.stubGlobal('window', {
-      electronAPI: { localDb: { bots: { create } } },
+      electronAPI: { localDb: { bots: { create } }, readCachedImageAsBase64: vi.fn(async () => ({ base64: 'iVBORw0KGgo=', mimeType: 'image/png' })) },
       localStorage: {
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value),
@@ -274,7 +360,7 @@ describe('bot profile store', () => {
         description: 'Find evidence',
         identitySource: '# SOUL\nResearch carefully.',
         userContextSource: '# USER\nChris',
-        avatar: '🔎',
+        avatar,
         avatarColor: 'blue',
         skills: ['web-research'],
         hiddenAt: null,
@@ -284,6 +370,7 @@ describe('bot profile store', () => {
       expect(copy.canonicalSessionId).toBeUndefined();
       expect(create).toHaveBeenCalledWith(expect.objectContaining({
         name: 'Researcher-2',
+        ...(avatar.startsWith('cindy-media:') ? { avatarImageBase64: 'iVBORw0KGgo=' } : {}),
         identitySource: '# SOUL\nResearch carefully.',
         capabilities: expect.objectContaining({ permissions: 'trusted' }),
       }));
@@ -292,9 +379,33 @@ describe('bot profile store', () => {
     }
   });
 
-  it('replaces the optimistic Bot with the authoritative profile returned by main', async () => {
-    const create = vi.fn(async (input: { id: string }) => ({
-      id: input.id,
+  it.each(['read failure', 'empty image', 'owner switch'])('does not create an avatar-less duplicate after %s', async failure => {
+    const source = addBotProfile({ name: 'Portrait', description: '', avatar: `cindy-media://blobs/${'b'.repeat(64)}.png` });
+    createdIds.push(source.id);
+    const before = getBotProfiles().length;
+    const owner = getDataOwnerGeneration();
+    const create = vi.fn();
+    vi.stubGlobal('window', { electronAPI: { localDb: { bots: { create } }, readCachedImageAsBase64: async () => {
+      if (failure === 'read failure') throw new Error('missing image');
+      if (failure === 'empty image') return { base64: '', mimeType: 'image/png' };
+      setDataOwnerGeneration('another-account');
+      return { base64: 'iVBORw0KGgo=', mimeType: 'image/png' };
+    } } });
+    try {
+      await expect(duplicateBotProfile(source.id)).rejects.toThrow();
+      expect(create).not.toHaveBeenCalled();
+      expect(getBotProfiles()).toHaveLength(failure === 'owner switch' ? 0 : before);
+    } finally {
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('replaces the optimistic Bot with the authoritative profile and stable ID returned by main', async () => {
+    const welcomeContext = { projects: ['Puzzle Studio'], tasks: ['Build a game editor'], automations: [] };
+    vi.mocked(readCachedBotWelcomeContext).mockReturnValue(welcomeContext);
+    const create = vi.fn(async (_input: { id: string }) => ({
+      id: 'existing-cindy',
       name: 'Hermes identity bot',
       description: 'Authoritative profile',
       identitySource: '# SOUL\nYou are the real Bot identity.',
@@ -325,6 +436,7 @@ describe('bot profile store', () => {
     try {
       const bot = await addBotProfileAndWait({
         name: 'Draft name',
+        prepareInvitation: true,
         avatarImageBase64: 'iVBORw0KGgo=',
         description: '',
         identitySource: '# SOUL\nPersistent release steward.',
@@ -336,6 +448,8 @@ describe('bot profile store', () => {
         templateId: 'lizi',
       });
       createdIds.push(bot.id);
+      expect(bot.id).toBe('existing-cindy');
+      expect(getBotProfiles().some(item => item.id === create.mock.calls[0]![0].id)).toBe(false);
       expect(bot).toMatchObject({
         name: 'Hermes identity bot',
         identitySource: '# SOUL\nYou are the real Bot identity.',
@@ -351,6 +465,7 @@ describe('bot profile store', () => {
       expect(create).toHaveBeenCalledWith(
         expect.objectContaining({
           identitySource: '# SOUL\nPersistent release steward.',
+          welcomeContext,
           avatarImageBase64: 'iVBORw0KGgo=',
           userContextSource: '# USER\nWorks with the release team.',
           avatar: '🛠️',
@@ -474,6 +589,68 @@ describe('保存失败只回滚自己那一行', () => {
         next(error);
       };
   }
+
+  it('accepts the saved primary through the existing version check without persisting the intent flag', async () => {
+    const bot = addBotProfile({ name: 'Reselect primary', description: '' });
+    bot.currentVersion = 3;
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const update = vi.fn(async (_input: unknown) => ({ ...bot, currentVersion: 4 }));
+    const api = (globalThis as unknown as { window: { electronAPI: { localDb: { bots: { update: unknown } } } } }).window.electronAPI.localDb.bots;
+    api.update = update;
+    await updateBotProfile(bot.id, { acceptModelSelection: true });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: bot.id, acceptSavedModelSelectionVersion: 3 }));
+    expect(update.mock.calls[0]?.[0]).not.toHaveProperty('acceptModelSelection');
+    expect(getBotProfiles().find(item => item.id === bot.id)).not.toHaveProperty('acceptModelSelection');
+  });
+
+  it('rereads the local version after model acceptance conflicts so retry does not repeat the stale version', async () => {
+    const bot = addBotProfile({ name: 'Retry primary', description: '' });
+    bot.currentVersion = 1;
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const update = vi.fn(async (_input: unknown) => ({ ...bot, currentVersion: 3 }))
+      .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'Profile changed'));
+    const get = vi.fn(async () => ({ ...bot, currentVersion: 2 }));
+    Object.assign(window.electronAPI!.localDb!.bots, { update, get });
+    await expect(updateBotProfile(bot.id, { acceptModelSelection: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(get).toHaveBeenCalledWith(bot.id);
+    expect(getBotProfiles().find(item => item.id === bot.id)?.currentVersion).toBe(2);
+    await updateBotProfile(bot.id, { acceptModelSelection: true });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ acceptSavedModelSelectionVersion: 2 }));
+  });
+
+  it('forwards the editing baseline to Main without adding it to optimistic profile state', async () => {
+    const bot = addBotProfile({ name: 'Settings merge', description: '' });
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const update = vi.fn(async () => ({ ...bot, skills: ['external', 'local'], currentVersion: 3 }));
+    const api = (globalThis as unknown as { window: { electronAPI: { localDb: { bots: { update: unknown } } } } }).window.electronAPI.localDb.bots;
+    api.update = update;
+    const pending = updateBotProfile(bot.id, {
+      skills: ['local'], capabilityBaseline: { skills: [] },
+    });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      id: bot.id, skills: ['local'], capabilityBaseline: { skills: [] },
+    }));
+    expect(getBotProfiles().find((item) => item.id === bot.id)).not.toHaveProperty('capabilityBaseline');
+    await expect(pending).resolves.toMatchObject({ skills: ['external', 'local'] });
+    expect(getBotProfiles().find((item) => item.id === bot.id)).toMatchObject({ skills: ['external', 'local'] });
+  });
+
+  it.each(['inherit', 'allowlist'] as const)('preserves the Host’s %s tool and MCP grant modes after a save', async mode => {
+    const bot = addBotProfile({ name: 'Capability modes', description: '' });
+    createdIds.push(bot.id);
+    stubDeferredUpdates();
+    const api = (globalThis as unknown as { window: { electronAPI: { localDb: { bots: { update: unknown } } } } }).window.electronAPI.localDb.bots;
+    api.update = vi.fn(async () => ({ ...bot, capabilities: { ...bot.capabilities,
+      toolsetMode: mode, toolsets: [], mcpMode: mode, mcpServers: [],
+    } }));
+    await updateBotProfile(bot.id, { description: 'Updated' });
+    expect(getBotProfiles().find(item => item.id === bot.id)?.capabilities).toMatchObject({
+      toolsetMode: mode, toolsets: [], mcpMode: mode, mcpServers: [],
+    });
+  });
 
   it('另一个伙伴在同期保存的修改不被撤销', async () => {
     const failing = addBotProfile({ name: 'Failing', description: '' });

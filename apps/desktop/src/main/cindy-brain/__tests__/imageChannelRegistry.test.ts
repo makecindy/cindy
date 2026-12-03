@@ -41,6 +41,16 @@ describe('ImageChannelRegistry', () => {
     expect(() => registry.register('xd', channel(true))).toThrow(/already registered/);
   });
 
+  it('reads Guide protocol metadata before credentials are ready while execution stays blocked', () => {
+    const registry = new ImageChannelRegistry();
+    const ready = vi.fn(() => false);
+    registry.register('gemini', { ...channel(false), ready, imageProtocol: 'gemini' });
+    expect(registry.protocolForProvider('gemini')).toBe('gemini');
+    expect(registry.protocolForProvider('unknown')).toBeUndefined();
+    expect(ready).not.toHaveBeenCalled();
+    expect(() => registry.resolve('gemini')).toThrow(/凭证未就绪/);
+  });
+
   it('isProviderEditReady: supportsEdit: false 的来源不进编辑就绪', () => {
     const registry = new ImageChannelRegistry();
     registry.register('xd', channel(true));            // 省略 supportsEdit → true
@@ -50,6 +60,22 @@ describe('ImageChannelRegistry', () => {
     expect(registry.isProviderEditReady('xai')).toBe(false);
     expect(registry.isProviderEditReady('gemini')).toBe(true);
     expect(registry.isProviderEditReady('unknown')).toBe(false);
+  });
+
+  it('unregister releases only the selected provider and allows a new channel for that ID', () => {
+    const registry = new ImageChannelRegistry();
+    const xd = channel(true);
+    registry.register('xd', xd);
+    registry.register('dynamic', channel(true));
+    registry.unregister('dynamic');
+    registry.unregister('dynamic');
+    expect(registry.isProviderReady('dynamic')).toBe(false);
+    expect(registry.isProviderEditReady('dynamic')).toBe(false);
+    expect(() => registry.resolve('dynamic')).toThrow(/没有可用的执行通道/);
+    expect(registry.resolve('xd')).toBe(xd);
+    const replacement = channel(true);
+    registry.register('dynamic', replacement);
+    expect(registry.resolve('dynamic')).toBe(replacement);
   });
 
   it('supportsEdit: false 的通道 resolve 后仍携带该标记,供派发层拒改图请求', () => {

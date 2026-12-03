@@ -9,9 +9,28 @@ const chatInputSource = normalizeSourceText(
 );
 
 describe('ChatInput model source switching wiring', () => {
+  it('preserves an explicit connection for submission even when its catalog row is unavailable', () => {
+    expect(chatInputSource).toContain('const sendProviderId = (sendCurrentSelection ? composerSelection.current.providerId : activeProviderId) || null;');
+    expect(chatInputSource).toContain('providerId: sendProviderId');
+    expect(chatInputSource).not.toContain('effectiveSourceIdForModel(sendProviders, activeProviderId');
+  });
   it('normalizes Windows checkout line endings before matching guard order', () => {
     const windowsCheckoutSource = chatInputSource.replace(/\n/g, '\r\n');
     expect(normalizeSourceText(windowsCheckoutSource)).toBe(chatInputSource);
+  });
+
+  it('only the serialized unified panel skips the remote effort selector lock', () => {
+    const modelSelectorSource = normalizeSourceText(
+      readFileSync(resolve(__dirname, '..', 'components', 'new-chat', 'ModelSelector.tsx'), 'utf8'),
+    );
+    expect(modelSelectorSource).toContain('onEffortChange(effort, { serializedByPanel: true })');
+    const start = chatInputSource.indexOf('const handleEffortChange = useCallback(');
+    const body = chatInputSource.slice(start, chatInputSource.indexOf('\n  );\n', start));
+    expect(body).toContain('const lockSelector = options?.serializedByPanel !== true;');
+    expect(body).toContain('if (lockSelector) setRemoteSwitchInFlight(true);');
+    expect(body).toContain(
+      'if (lockSelector && isSessionScopeCurrent(sessionId, currentSessionIdRef.current))',
+    );
   });
 
   it('uses the unified 90% switch-rebuild line instead of a harness compaction setting', () => {
@@ -62,6 +81,55 @@ describe('ChatInput model source switching wiring', () => {
     expect(modelChange).toMatch(/maker\.setModel\(\s*sessionId,\s*newModelId,\s*undefined,/);
   });
 
+  it('snapshots the target model thinking intent into the atomic selection', () => {
+    const modelStart = chatInputSource.indexOf('const performModelChange = useCallback(');
+    const providerStart = chatInputSource.indexOf('const performProviderChange = useCallback(');
+    const handleStart = chatInputSource.indexOf(
+      'const handleProviderChange = useCallback(',
+      providerStart,
+    );
+    const modelChange = chatInputSource.slice(modelStart, providerStart);
+    const providerChange = chatInputSource.slice(providerStart, handleStart);
+
+    // 意图计算统一走 resolveModelThinkingIntent：缺记忆按 UI 默认开，来源/引擎未知时不猜。
+    expect(chatInputSource).toMatch(
+      /function resolveModelThinkingIntent\([\s\S]*?getThinking[\s\S]*?\?\?\s*true[\s\S]*?\n\}/,
+    );
+    // 换模型：本地 + 远程两条原子选择都带上；缺意图时不传（Pi 侧保持现状）。
+    expect(modelChange).toMatch(/const nextThinking = resolveModelThinkingIntent\(\{/);
+    expect(modelChange.match(/thinking: nextThinking/g)).toHaveLength(2);
+    // 失败回滚同样要带（与换来源分支对称）：否则回滚那次不下发档位，Pi 会停在
+    // 失败那次收敛后的档位上。
+    expect(modelChange).toMatch(/const rollbackThinking = resolveModelThinkingIntent\(\{/);
+    expect(modelChange.match(/thinking: rollbackThinking/g)).toHaveLength(1);
+    // 换来源（含失败回滚）同样要带，否则切到 Pi 新路由时旧档位会残留。
+    expect(
+      providerChange.match(/const targetThinking = resolveModelThinkingIntent\(\{/g),
+    ).toHaveLength(2);
+    expect(providerChange).toMatch(/const rollbackThinking = resolveModelThinkingIntent\(\{/);
+    expect(providerChange.match(/thinking: targetThinking/g)).toHaveLength(2);
+    expect(providerChange.match(/thinking: rollbackThinking/g)).toHaveLength(1);
+  });
+
+  it('replays the thinking intent through agent-switch staging and thinking toggles', () => {
+    const agentSwitchStart = chatInputSource.indexOf('const performAgentSwitch = useCallback(');
+    const agentSwitchEnd = chatInputSource.indexOf(
+      'const handleUnifiedDraftSelect = useCallback(',
+      agentSwitchStart,
+    );
+    const agentSwitch = chatInputSource.slice(agentSwitchStart, agentSwitchEnd);
+    // switchSessionAgent 的第 7 参必须带上目标 (引擎,来源,模型) 的思考意图。
+    expect(agentSwitch).toMatch(/const targetThinking =[\s\S]*?getThinking/);
+    expect(agentSwitch).toMatch(/switchSessionAgent\([\s\S]*?targetThinking,\s*\);/);
+
+    const toggleStart = chatInputSource.indexOf('onThinkingChange={async (enabled) => {');
+    const toggleEnd = chatInputSource.indexOf('modelMemory={modelMemory}', toggleStart);
+    const toggle = chatInputSource.slice(toggleStart, toggleEnd);
+    // 意图期内切开关必须写回 staged 意图（否则发送结算按旧快照把思考又打开）。
+    expect(toggle).toContain('getAgentSwitchIntent(sessionId)');
+    expect(toggle).toContain('thinking: enabled');
+  });
+
   it('keeps exact-window confirmation local and removes it from device-link calls', () => {
     const guardStart = chatInputSource.indexOf(
       'const confirmModelSwitchContextGuard = useCallback(',
@@ -72,7 +140,7 @@ describe('ChatInput model source switching wiring', () => {
     );
     const guard = chatInputSource.slice(guardStart, guardEnd);
     expect(guard).toContain(
-      'return accepted && targetContextWindow ? targetContextWindow : accepted',
+      'return targetContextWindow ?? true;',
     );
 
     const modelStart = chatInputSource.indexOf('const performModelChange = useCallback(');
@@ -150,7 +218,7 @@ describe('ChatInput model source switching wiring', () => {
     const piBypass = guard.indexOf("runtimeAgentKind === 'pi' &&");
     const sameOrExpand = guard.indexOf('targetContextWindow >= currentContextWindow');
     const localVerdictShortcut = guard.indexOf("verdict.level === 'ok'");
-    const confirmation = guard.indexOf('const accepted = await confirmDialog({');
+    const confirmation = guard.indexOf('modelSwitchContextGuard.condensedToast');
 
     expect(guard).toContain(
       'const contextTokens = requireDestructiveConfirmation\n        ? verifiedContextTokens',
@@ -182,15 +250,13 @@ describe('ChatInput model source switching wiring', () => {
     const catalogTargetResolution = guard.indexOf('const targetRouteProviderId =');
     const remoteGuard = guard.indexOf('const hasVerifiedWindows =');
     const legacyPiGuard = guard.indexOf('shouldBlockLegacyRemotePiModelWindowSwitch({');
-    const remoteUnknownBlock = guard.indexOf(
-      'if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;',
-    );
+    const sshHostGuard = guard.indexOf("if (remoteHostId && runtimeAgentKind === 'codex' && !requireDestructiveConfirmation) return true;");
     const zeroUsagePass = guard.indexOf(
       'if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0))',
     );
     const remoteBlock = guard.indexOf("verdict.level === 'danger' || verdict.level === 'overflow'");
     const warningPath = guard.indexOf("verdict.level === 'warn'");
-    const confirmPath = guard.indexOf('const accepted = await confirmDialog({');
+    const confirmPath = guard.indexOf('modelSwitchContextGuard.condensedToast');
 
     expect(piCapability).toBeGreaterThan(-1);
     expect(piCapability).toBeLessThan(piRuntimeBypass);
@@ -204,10 +270,13 @@ describe('ChatInput model source switching wiring', () => {
     expect(remoteGuard).toBeGreaterThan(catalogTargetResolution);
     expect(legacyPiGuard).toBeGreaterThan(remoteGuard);
     expect(legacyPiGuard).toBeLessThan(zeroUsagePass);
-    expect(guard.slice(legacyPiGuard, remoteUnknownBlock)).toContain('return false;');
+    expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
+    expect(sshHostGuard).toBeGreaterThan(-1);
+    expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
+    // The Codex delegation runs first; other SSH harnesses keep their old guard.
+    expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
-    expect(shrinkGate).toContain('agentStatus.isRunning');
     expect(shrinkGate).toContain('targetContextWindow >= currentContextWindow');
     expect(shrinkGate).toMatch(/!requireDestructiveConfirmation\s*&&\s*hasVerifiedWindows/);
     expect(shrinkGate).toContain(
@@ -215,12 +284,11 @@ describe('ChatInput model source switching wiring', () => {
     );
     expect(shrinkGate).toContain("typeof contextTokens === 'number'");
     expect(shrinkGate).toContain('const hasVerifiedUsage = trustedContextTokens !== undefined;');
-    expect(shrinkGate).toContain('!hasVerifiedWindows || !hasVerifiedUsage');
-    expect(remoteUnknownBlock).toBeGreaterThan(legacyPiGuard);
-    expect(zeroUsagePass).toBeGreaterThan(remoteUnknownBlock);
-    expect(shrinkGate).toContain('return true;');
+    expect(zeroUsagePass).toBeGreaterThan(legacyPiGuard);
+    expect(shrinkGate).toContain('return acceptedWindow;');
+    expect(shrinkGate).toContain('stagingSameAgentSelection && hasVerifiedTargetWindow && hasVerifiedUsage');
     expect(guard).toContain(
-      "if (!requireDestructiveConfirmation && verdict.level === 'ok') return true;",
+      "if (!requireDestructiveConfirmation && verdict.level === 'ok') return acceptedWindow;",
     );
     expect(remoteBlock).toBeLessThan(warningPath);
     expect(remoteBlock).toBeLessThan(confirmPath);
@@ -231,13 +299,10 @@ describe('ChatInput model source switching wiring', () => {
     expect(blocked).toContain('overflowDescriptionRemote');
     expect(blocked).toContain('toast.error(');
     expect(blocked).toContain('return false;');
-    const localConfirm = guard.slice(confirmPath);
-    expect(localConfirm).not.toContain('overflowDescriptionRemote');
-    expect(localConfirm).toContain('overflowDescription');
-    expect(localConfirm).toContain('confirmSwitch');
+    expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a disconnected source reselect the highlighted fallback provider row', () => {
+  it('lets a disconnected session or unavailable draft explicitly reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -247,7 +312,8 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected}');
+    // A highlighted same-model replacement must still emit the user's explicit source choice.
+    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}');
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {
@@ -347,9 +413,10 @@ describe('ChatInput model source switching wiring', () => {
     expect(selectorBlock).toContain(
       'engineMarkVendor={unifiedPanelActive ? composerEngineMarkVendor : null}',
     );
-    expect(chatInputSource).toContain(
-      'resolveModelSelectorAgentIdentity(runtimeAgentKind, composerSelection.pending ? composerSelection.display.agentKind : null)?.vendorKey ??',
-    );
+    expect(chatInputSource.includes('runtimeAgentKind ? composerSelection.current.agentKind : runtimeAgentKind')).toBe(true);
+    expect(chatInputSource.includes('composerSelection.pending ? composerSelection.display.agentKind : null')).toBe(true);
+    expect(chatInputSource.includes('composerAgentIdentity?.vendorKey ?? null')).toBe(true);
+    expect(selectorBlock).toContain('? composerAgentIdentity');
     // 草稿没有 session 身份可言,当前引擎就是 vendorKey。
     expect(chatInputSource).toContain(': (vendorKey ?? null);');
   });
@@ -358,8 +425,13 @@ describe('ChatInput model source switching wiring', () => {
     // device-link 老被控端 capabilities-only:联合列表的数据源是供应商目录,没有目录
     // 就是一张空列表。判据必须是结构化的 unsupported,不是 providers.length===0
     // (后者在加载中恒成立,会让面板每次打开先闪一下旧布局)。
+    // 目录所在电脑 = Agent 在另一台电脑运行时的那台,否则远程任务的被控端。
     expect(chatInputSource).toContain(
-      'const unifiedModelPanelEnabled = !deviceLinkDeviceId || !remoteProviders.unsupported;',
+      'const unifiedModelPanelEnabled = !catalogDeviceId || !remoteProviders.unsupported;',
+    );
+    // #8010：切换意图保留真实来源，但目录必须经任务宿主读取，不能绕回控制端权限。
+    expect(chatInputSource).toContain(
+      'const catalogDeviceId = modelCatalogKey(effectiveAgentDeviceId ?? deviceLinkDeviceId ?? undefined, catalogHostDeviceId);',
     );
   });
 
@@ -374,10 +446,6 @@ describe('ChatInput model source switching wiring', () => {
     const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
     expect(start).toBeGreaterThan(-1);
     const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
-    // 确认弹窗照旧(同一份 confirmAgentBrowseSwitch,含「不再提示」偏好);**有意变更**
-    // (Chris 2026-08-19):现在把**本次目标引擎**交给确认门 —— 「已确认过就不再问」的判据
-    // 收窄成「已有指向该目标的意图」,否则任何残留意图都会让确认框永久静默。
-    expect(block).toContain('confirmAgentBrowseSwitch(targetAgent)');
     // 切换事务照旧;effort 显式带上(用户看着点下去的档)。
     expect(block).toContain('performAgentSwitchRef.current(');
     expect(block).toContain('...(effort ? { effort } : {})');
@@ -468,7 +536,7 @@ describe('ChatInput model source switching wiring', () => {
     const draftBlock = chatInputSource.slice(
       draftStart,
       chatInputSource.indexOf(
-        '[sessionId, settingsLocked, modelMemory, onUnifiedDraftSelect]',
+        '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
         draftStart,
       ),
     );
@@ -476,15 +544,43 @@ describe('ChatInput model source switching wiring', () => {
     // rowModelId 只在类型声明与注释里出现,**不得**出现在任何写入实参上。
     expect(draftBlock).not.toContain('selection.rowModelId');
     for (const write of [
-      'modelMemory?.setEffort(',
-      'modelMemory?.setFast(targetKind, selection.providerId, selection.modelId, selection.fast)',
+      'targetMemory?.setEffort(',
+      'targetMemory?.setFast(targetKind, selection.providerId, selection.modelId, selection.fast)',
     ]) {
       expect(draftBlock).toContain(write);
     }
+    // 远程 Agent 换落点:记忆按目标目录写(回任务所在电脑写那份 —— 本机预设 / 被控电脑的镜像,
+    // 去另一台电脑写本机为那台记的一份),落点原样交给草稿层。
+    expect(draftBlock).toContain('? agentDeviceModelMemoryAccessors(selection.agentDevice.deviceId)');
+    expect(draftBlock).toContain(': taskComputerModelMemory;');
+    expect(draftBlock).toContain('agentDevice: selection.agentDevice');
     // 「恢复推荐」已先删除记忆键；直通草稿时不得把推荐档位重新写成 override。
     expect(draftBlock).toContain('!selection.resetToRecommended');
     expect(draftBlock).toContain(
       '...(selection.resetToRecommended ? { resetToRecommended: true as const } : {})',
+    );
+  });
+
+  it('keeps a new conversation model pick on the draft path', () => {
+    const draftStart = chatInputSource.indexOf('const handleUnifiedDraftSelect = useCallback(');
+    const draftEnd = chatInputSource.indexOf(
+      '[sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId]',
+      draftStart,
+    );
+    const draftHandler = chatInputSource.slice(draftStart, draftEnd);
+
+    expect(draftHandler).toContain('if (sessionId || settingsLocked) return;');
+    expect(draftHandler).toContain('onUnifiedDraftSelect?.({');
+    expect(draftHandler).not.toContain('maker.setModel(');
+    expect(draftHandler).not.toContain('confirmModelSwitchContextGuard(');
+
+    const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
+    const selectorBlock = chatInputSource.slice(
+      selectorStart,
+      chatInputSource.indexOf('/>', selectorStart) + 2,
+    );
+    expect(selectorBlock).toContain(
+      '!sessionId && unifiedPanelActive && onUnifiedDraftSelect\n                        ? handleUnifiedDraftSelect',
     );
   });
 

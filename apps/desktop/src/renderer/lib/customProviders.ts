@@ -1,8 +1,10 @@
+import { catalogModelMetadata, mergeDiscoveredRuntimeModels, isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
 /**
  * customProviders —— 自定义供应商「配置 + per-runtime 密钥」的 renderer 侧写入编排。
  *
- * 配置走 maker IPC（入 localDb）；密钥按 runtime 走通用 safeStorage IPC（`provider_key_<id>_<agent>`，
- * 本地加密，与内置 XD 网关 key 同机制；main 路由 resolve 时按 (id, agent) 读出注入鉴权头）。
+ * 配置走 maker IPC（入 localDb）；密钥按 runtime 存（`provider_key_<id>_<agent>`，本地加密），随配置一起
+ * 交给 main 写入或清除；renderer 只经通用 safeStorage IPC 读取，用于编辑态回填。main 路由 resolve 时按
+ * (id, agent) 读出注入鉴权头。
  *
  * 顺序约定：
  *   - create / update / delete：配置 + 密钥一次提交给 main，由 main 的 per-provider queue
@@ -10,6 +12,8 @@
  */
 
 import { customProviderSecretStorageKey } from '@/../shared/providerSecrets';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { prepareAppDefaultProviderDeletion } from '@/state/newMakerDraft';
 import type {
   CustomProviderUpdateOptions,
   CustomProviderUpdateResult,
@@ -26,7 +30,6 @@ import type {
   AgentKind,
   CatalogModel,
   CustomProviderConfig,
-  PiModelApi,
   PiReasoningEffort,
   ProviderView,
   ProviderRuntimeModelConfig,
@@ -56,56 +59,8 @@ export function piCatalogProviderIdAfterRouteEdit(
     : undefined;
 }
 
-/** 开启 Pi reasoning 时的保守常用档位；xhigh/max 仍需用户明确勾选。 */
-export const DEFAULT_PI_CUSTOM_REASONING_EFFORTS: readonly PiReasoningEffort[] = [
-  'minimal',
-  'low',
-  'medium',
-  'high',
-];
-
 /** per-runtime 密钥输入：键为 agent，值为该 runtime 的 API key（空串 = 不改 / 不存）。 */
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
-
-/**
- * 模型 id 代表模型身份；一旦改变，旧模型携带的 contextWindow 等隐藏元数据不再可信。
- * id 未变时保留原引用，避免无意义地丢掉仍有效的预设元数据。
- */
-export function replaceCustomProviderModelId(
-  model: ProviderRuntimeModelConfig,
-  nextId: string,
-): ProviderRuntimeModelConfig {
-  if (nextId === model.id) return model;
-  return { id: nextId, name: model.name };
-}
-
-/** 单模型 Pi 协议覆盖；undefined 表示继承供应商默认协议。 */
-export function setCustomProviderModelPiApi(
-  models: readonly ProviderRuntimeModelConfig[],
-  targetIndex: number,
-  piApi: PiModelApi | undefined,
-): ProviderRuntimeModelConfig[] {
-  return models.map((model, index) => {
-    if (index !== targetIndex) return model;
-    const next = { ...model };
-    if (piApi) next.piApi = piApi;
-    else delete next.piApi;
-    const selectedWireProtocol = piApi === 'anthropic-messages'
-      ? 'anthropic-messages'
-      : piApi === 'openai-completions'
-        ? 'openai-chat'
-        : piApi === 'openai-responses'
-          ? 'openai-responses'
-          : undefined;
-    // "Inherit default" means inheriting both protocol and endpoint. For an explicit override,
-    // retain a model endpoint only when it already speaks that protocol; otherwise the provider
-    // endpoint is the only safe pair (also repairs legacy protocol/route mismatches on save).
-    if (!selectedWireProtocol || next.route?.wireProtocol !== selectedWireProtocol) {
-      delete next.route;
-    }
-    return next;
-  });
-}
 
 /** PI always persists the selected protocol, including its common Chat default. */
 export function customProviderWireProtocolForSave(
@@ -116,65 +71,6 @@ export function customProviderWireProtocolForSave(
   return agent === 'pi' || wireProtocol !== defaultWireProtocol ? wireProtocol : undefined;
 }
 
-export function setCustomProviderModelSupportsImageInput(
-  models: readonly ProviderRuntimeModelConfig[],
-  targetIndex: number,
-  supportsImageInput: boolean,
-): ProviderRuntimeModelConfig[] {
-  return models.map((model, index) => {
-    if (index !== targetIndex) return model;
-    return { ...model, supportsImageInput };
-  });
-}
-
-export function setCustomProviderModelReasoning(
-  models: readonly ProviderRuntimeModelConfig[],
-  targetIndex: number,
-  reasoning: boolean,
-): ProviderRuntimeModelConfig[] {
-  return models.map((model, index) => {
-    if (index !== targetIndex) return model;
-    if (!reasoning) {
-      const rest = { ...model };
-      delete rest.reasoning;
-      delete rest.reasoningEfforts;
-      delete rest.reasoningDefaultEffort;
-      return rest;
-    }
-    return {
-      ...model,
-      reasoning: true,
-      reasoningEfforts: model.reasoningEfforts?.length
-        ? [...model.reasoningEfforts]
-        : [...DEFAULT_PI_CUSTOM_REASONING_EFFORTS],
-    };
-  });
-}
-
-export function setCustomProviderModelReasoningEffort(
-  models: readonly ProviderRuntimeModelConfig[],
-  targetIndex: number,
-  effort: PiReasoningEffort,
-  enabled: boolean,
-): ProviderRuntimeModelConfig[] {
-  return models.map((model, index) => {
-    if (index !== targetIndex || model.reasoning !== true) return model;
-    const current = model.reasoningEfforts ?? [];
-    if (!enabled && current.length <= 1 && current.includes(effort)) return model;
-    const selected = new Set(current);
-    if (enabled) selected.add(effort);
-    else selected.delete(effort);
-    const next = {
-      ...model,
-      reasoningEfforts: PI_REASONING_EFFORTS.filter((candidate) => selected.has(candidate)),
-    };
-    if (!enabled && model.reasoningDefaultEffort === effort) {
-      delete next.reasoningDefaultEffort;
-    }
-    return next;
-  });
-}
-
 /**
  * 运行期 CatalogModel 已把缺省 contextWindow 物化为通用默认值；转回用户配置时不能把该
  * 默认快照写成 override，否则未来默认升级后老配置无法跟随。判据以 contextWindowExplicit
@@ -182,20 +78,11 @@ export function setCustomProviderModelReasoningEffort(
  * 推断（PR review P1）；无标记的旧视图快照回退等值判断,行为不变。
  */
 export function customProviderModelConfigFromCatalogModel(
-  model: Pick<
-    CatalogModel,
-    | 'id'
-    | 'name'
-    | 'contextWindow'
-    | 'contextWindowExplicit'
-    | 'defaultEnabled'
-    | 'supportsImageInput'
-    | 'piApi'
-    | 'route'
-  > &
-    Partial<Pick<CatalogModel, 'efforts' | 'defaultEffort'>>,
+  model: Pick<CatalogModel, 'id' | 'name' | 'contextWindow'> & Partial<CatalogModel>,
   agent?: AgentKind,
 ): ProviderRuntimeModelConfig {
+  if (model.userModelConfig) return structuredClone(model.userModelConfig);
+  const { contextWindow: _window, name: _name, ...capabilities } = catalogModelMetadata(model);
   const reasoningEfforts =
     agent === 'pi'
       ? (model.efforts ?? []).filter((effort): effort is PiReasoningEffort =>
@@ -203,12 +90,22 @@ export function customProviderModelConfigFromCatalogModel(
         )
       : [];
   return {
+    ...capabilities,
+    ...(model.selectedInterface ? { interfaceId: "auto" } : {}),
+    ...(model.api ? { api: model.api } : {}),
     id: model.id,
     name: model.name,
+    discoveredMetadata: model.discoveredMetadata,
+    discoveredCost: model.discoveredCost,
+    ...(model.discoveredSource ? { discoveredSource: model.discoveredSource } : {}),
+    ...(model.opaqueModelId ? { opaqueModelId: true as const } : {}),
+    nameExplicit: model.nameExplicit,
     ...(agent === 'pi' && model.piApi ? { piApi: model.piApi } : {}),
     ...(model.route ? { route: { ...model.route } } : {}),
     ...(model.contextWindowExplicit === true ||
-    model.contextWindow !== DEFAULT_CUSTOM_CONTEXT_WINDOW
+    (model.contextWindowExplicit === undefined &&
+      !model.discoveredMetadata &&
+      model.contextWindow !== DEFAULT_CUSTOM_CONTEXT_WINDOW)
       ? { contextWindow: model.contextWindow }
       : {}),
     ...(model.defaultEnabled === false ? { defaultEnabled: false } : {}),
@@ -224,17 +121,30 @@ export function customProviderModelConfigFromCatalogModel(
 
 /** ProviderView → 编辑表单配置；必须无损保留所有非密钥路由/鉴权字段。 */
 export function providerViewToCustomProviderConfig(p: ProviderView): CustomProviderConfig {
+  if (p.auth.native) {
+    const native = p.auth.native;
+    return {
+      id: storedCustomProviderId(p.id), name: p.name, auth: { method: 'oauth', native },
+      runtimes: native === 'claude'
+        ? { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } }
+        : { codex: { baseUrl: native === 'codex' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: native === 'codex' ? (p.models.codex ?? []).map(model => customProviderModelConfigFromCatalogModel(model, 'codex')) : [] } },
+    };
+  }
   const runtimes: CustomProviderConfig['runtimes'] = {};
   for (const agent of p.agents) {
     const routing = p.routing[agent];
     const models = p.models[agent] ?? [];
+    const catalogPresetId = routing?.catalogPresetId ?? models[0]?.catalogPresetId;
     runtimes[agent] = {
       baseUrl: routing?.upstream ?? '',
+      ...(catalogPresetId ? { catalogPresetId } : {}),
       ...(routing?.requestPath ? { requestPath: routing.requestPath } : {}),
       ...(routing?.wireProtocol ? { wireProtocol: routing.wireProtocol } : {}),
       ...(agent === 'codex' && routing?.supportsImageGeneration === true
         ? { supportsImageGeneration: true }
         : {}),
+      ...(routing?.imageApi ? { imageApi: routing.imageApi } : {}),
+      ...(routing?.videoApi ? { videoApi: routing.videoApi } : {}),
       models: models.map((model) => customProviderModelConfigFromCatalogModel(model, agent)),
       ...(routing?.headerOverride && Object.keys(routing.headerOverride).length > 0
         ? { headers: { ...routing.headerOverride } }
@@ -256,30 +166,66 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
   };
 }
 
-/** 刷新时只追加接口新发现的模型，并让新增模型默认隐藏。端点声明的 contextWindow 随发现带入(#386)。 */
+/** Refresh metadata and append new models; native-engine defaults decide visibility. */
 export function appendDiscoveredCustomProviderModels(
   existing: readonly ProviderRuntimeModelConfig[],
-  discovered: readonly Pick<ProviderRuntimeModelConfig, 'id' | 'name' | 'contextWindow'>[],
+  discovered: readonly DiscoveredModel[],
+  discoveryUrl?: string,
 ): { models: ProviderRuntimeModelConfig[]; addedIds: string[] } {
-  const known = new Set(existing.map((m) => m.id));
-  const models = [...existing];
-  const addedIds: string[] = [];
-  for (const model of discovered) {
-    if (!model.id || !model.name || known.has(model.id)) continue;
-    models.push({
-      id: model.id,
-      name: model.name,
-      ...(typeof model.contextWindow === 'number' &&
-      Number.isFinite(model.contextWindow) &&
-      model.contextWindow > 0
-        ? { contextWindow: Math.floor(model.contextWindow) }
-        : {}),
-      defaultEnabled: false,
-    });
-    known.add(model.id);
-    addedIds.push(model.id);
+  let prior = existing;
+  if (discoveryUrl && isOpenRouterModelsUrl(discoveryUrl)) {
+    const actual = new Map(discovered.map(model => [model.id, model]));
+    // Repair only discovery-created Anthropic wrappers confirmed by the complete
+    // canonical response. Keep manual IDs and never guess another supplier's aliases.
+    const canonicalId = (model: ProviderRuntimeModelConfig) => {
+      if (actual.has(model.id) || !model.discoveredMetadata || model.nameExplicit || model.route || model.piApi || !model.id.startsWith('anthropic/')) return model.id;
+      const candidate = model.id.slice('anthropic/'.length).replace(/\[1m\]$/, '');
+      return actual.has(candidate) ? candidate : model.id;
+    };
+    const normalized = new Map(existing.filter(model => canonicalId(model) === model.id).map(model => [model.id, model]));
+    for (const model of existing) {
+      const id = canonicalId(model);
+      if (id === model.id) continue;
+      const canonical = normalized.get(id);
+      normalized.set(id, { ...model, ...canonical, id,
+        name: canonical?.nameExplicit ? canonical.name : actual.get(id)?.name ?? model.name });
+    }
+    prior = [...normalized.values()];
   }
-  return { models, addedIds };
+  // #11298: remember which saved IDs this runtime's own catalog listed. Manual rows
+  // (nameExplicit) and routed extra-catalog rows are never marked, so they can never
+  // be offered as withdrawn later.
+  const listed = new Set(discovered.map((model) => model.id));
+  const models = mergeDiscoveredRuntimeModels(prior, discovered).map((model) => {
+    if (!listed.has(model.id)) return model;
+    // Listed again: any earlier absence receipt is void.
+    const { missingUpstream: _missing, ...rest } = model;
+    return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;
+  });
+  const known = new Set(existing.map((model) => model.id));
+  return {
+    models,
+    addedIds: models.filter((model) => !known.has(model.id)).map((model) => model.id),
+  };
+}
+
+/**
+ * Models an earlier Settings refresh saw in this runtime's own catalog (`listedUpstream`)
+ * that a complete, fresh catalog no longer lists (#11298). Only offered for
+ * user-confirmed removal; refresh itself never deletes. Unmarked rows (manual, preset,
+ * speech reference, import, pre-upgrade) and routed rows are never candidates.
+ * `suspicious`: an empty catalog, or at least half of the marked models missing.
+ */
+export function findWithdrawnCustomProviderModels(
+  models: readonly ProviderRuntimeModelConfig[],
+  discovered: readonly DiscoveredModel[],
+): { withdrawn: ProviderRuntimeModelConfig[]; suspicious: boolean } {
+  const current = new Set(discovered.map((model) => model.id));
+  const eligible = models.filter((model) => model.listedUpstream === true && !model.nameExplicit && !model.route);
+  const withdrawn = eligible.filter((model) => !current.has(model.id));
+  const suspicious = withdrawn.length > 0
+    && (current.size === 0 || withdrawn.length * 2 >= eligible.length);
+  return { withdrawn, suspicious };
 }
 
 /**
@@ -297,7 +243,37 @@ export async function readCustomProviderKey(
   return value && value.length > 0 ? value : null;
 }
 
-// 鉴权请求头是 main-only 密文(isRendererAccessibleSafeStorageKey 明确拒 provider_headers_
+/** Overlap reads from shared catalogs so Main can coalesce identical requests. */
+export async function fetchCustomProviderModelsForRefresh(
+  provider: ProviderView,
+  config: CustomProviderConfig,
+) {
+  if (provider.auth.native || provider.auth.method !== 'apiKey' || !provider.agents.every(agent => {
+    const rt = config.runtimes[agent];
+    if (!rt?.baseUrl) return false;
+    const modelsUrl = rt.modelsUrl ?? rt.baseUrl.replace(/\/+$/, '') + '/models';
+    return modelsUrl === 'https://inference.hinoki.security/v1/models'
+      || modelsUrl === 'https://api.commandcode.ai/provider/v1/models';
+  })) return null;
+  // Prepare every stored key before network work; slow key reads must not turn
+  // this back into disjoint requests. Main isolates unequal saved headers/keys.
+  const requests = await Promise.all(provider.agents.map(async agent => {
+    const rt = config.runtimes[agent]!;
+    return {
+      agent, baseUrl: rt.baseUrl, authMethod: 'apiKey' as const,
+      apiKey: await readCustomProviderKey(provider.id, agent),
+      ...(rt.wireProtocol ? { wireProtocol: rt.wireProtocol } : {}),
+      modelsUrl: rt.modelsUrl ?? null,
+      // Saved encrypted headers and owner checks remain Main-only per agent.
+      savedProviderId: provider.id,
+    };
+  }));
+  return Promise.all(requests.map(async request => ({
+    agent: request.agent, result: await window.electronAPI.maker.fetchProviderModels(request),
+  })));
+}
+
+// 鉴权请求头是 main-only 密文(通用 safe-storage 白名单不放行 provider_headers_
 // 前缀,与 API key 不同),renderer 不得回读明文。编辑时不再向 renderer 暴露头值:未在
 // 表单显式改动请求头,update 由 main 侧保留旧值(planProviderHeaderMutations 'update' 分支)。
 
@@ -325,6 +301,15 @@ export async function updateCustomProvider(
 }
 
 /** 删除：main 在同一 provider mutation queue 内清配置与所有凭证。 */
-export async function deleteCustomProvider(providerId: string): Promise<void> {
-  await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId));
+export async function deleteCustomProvider(providerId: string, ownerScope?: { dataOwnerId: string | null; ownerGeneration: number }, options?: CustomProviderUpdateOptions): Promise<CustomProviderUpdateResult> {
+  const owner = getDataOwnerGeneration();
+  const invalidateDefault = prepareAppDefaultProviderDeletion(providerId,
+    ownerScope ?? { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+  const result = options !== undefined
+    ? await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope, options)
+    : ownerScope === undefined
+      ? await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId))
+      : await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope);
+  if (result.ok) invalidateDefault();
+  return result;
 }

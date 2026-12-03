@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 /**
  * LearnReviewPanel —— /learn 蒸馏提案的 diff 审查面板。
  *
@@ -132,7 +133,7 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
           {/* 提示条:敏感内容 warning(redaction 第二层防线)+ 覆盖已装版本提示。
               蒸馏说明与迭代都在会话本身 —— 面板只做 diff 核对 + 落盘闸门。 */}
           {run.redactionWarnings && run.redactionWarnings.length > 0 && (
-            <div className="mx-3 mt-3 flex items-start gap-2 rounded-md bg-[var(--warning-bg-soft)] px-3 py-2">
+            <div className="mx-3 mt-3 flex items-start gap-2 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
               <ShieldAlert size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
               <p className="text-xs text-muted-foreground">
                 {t('learn.review.redactionWarning', {
@@ -142,7 +143,7 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
             </div>
           )}
           {state.kind === 'ready' && state.targetExists && (
-            <div className="mx-3 mt-3 flex items-start gap-2 rounded-md bg-[var(--warning-bg-soft)] px-3 py-2">
+            <div className="mx-3 mt-3 flex items-start gap-2 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
               <Replace size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
               <p className="text-xs text-muted-foreground">{t('learn.review.overwriteWarning')}</p>
             </div>
@@ -182,22 +183,29 @@ export function LearnReviewPanel({ open, onClose, run, contextSessionId }: Learn
             {t('learn.review.reviseHint')}
           </span>
           <div className="flex shrink-0 items-center gap-2">
-            <button
+            <Button
+              variant="secondary"
+              size="md"
+              compact
+              tone="quiet"
+              loading={acting === 'discard'}
               type="button"
               disabled={acting !== null}
               onClick={() => void handleDiscard()}
-              className="rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted/50 disabled:opacity-50"
             >
               {acting === 'discard' ? t('learn.review.discarding') : t('learn.review.discard')}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="cta"
+              size="md"
+              compact
+              loading={acting === 'apply'}
               type="button"
               disabled={acting !== null || state.kind !== 'ready'}
               onClick={() => void handleApply()}
-              className="rounded-md bg-[var(--accent-cta-bg)] px-3 py-1.5 text-sm text-[var(--accent-pure-cta-fg)] hover:opacity-90 disabled:opacity-50"
             >
               {acting === 'apply' ? t('learn.review.applying') : t('learn.review.apply')}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

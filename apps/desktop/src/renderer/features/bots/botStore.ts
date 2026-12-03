@@ -1,22 +1,28 @@
+import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue';
+import { readCachedBotWelcomeContext } from './botWelcomeContext';
+import { getEffectiveLocale } from '@/lib/localePreference';
+import { isModelEnabled, getModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation';
 import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { effectiveSourceIdForModel, getModel } from '@cindy/model-providers';
-import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
+import { extractIpcError } from '../../utils/ipcError';
+import { getModel } from '@cindy/model-providers';
 import { getDefaultModelForVendor } from '@/lib/modelDefinitions';
-import { pickFirstConnectedModelForAgent } from '@/lib/draftModelCalibration';
+import { pickConnectedModelForAgent } from '@/lib/draftModelCalibration';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
+import { defaultBotModelChain } from '../../../shared/botDefaultModelChain';
+import { getCachedAvailableVendors } from '@/hooks/useAvailableAgents';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import {
   NEW_BOT_DEFAULT_HARNESS,
-  NEW_BOT_DEFAULT_PI_EFFORT,
-  NEW_BOT_DEFAULT_PI_MODEL,
-  NEW_BOT_DEFAULT_PI_PROVIDER,
 } from '../../../shared/botDefaults';
-import { getBotLastReadAtMap, pruneBotReadState, seedMissingBotReadState } from './botReadState';
+import { getBotLastReadAtMap, seedMissingBotReadState } from './botReadState';
+import { registerLoadedBotProfilesReader } from './botSessionOwners';
+import { canonicalBotSession } from './botSessionOwners';
+export { canonicalBotSession } from './botSessionOwners';
 import type { BotGender } from '../../../shared/botGender';
 import { BOT_FAILURE_REASONS, type BotFailureReason } from '../../../shared/botFailureReason';
-import type { BotTemplatePresetId } from '../../../shared/botTemplatePreset';
+import type { BotCapabilityBaseline } from '../../../shared/botCapabilitySelection';
 import { NEW_BOT_DEFAULT_PERMISSIONS, normalizeBotPermissions } from './botCapabilityDefaults';
 import {
   BOT_MODEL_CHAIN_MAX,
@@ -31,9 +37,11 @@ export interface BotCapabilities {
   /** Only present when the user explicitly chose a model for this Bot. */
   modelOverride?: BotModelOverride | null;
   providerId?: string | null;
+  /** Mirror of the primary route; null/absence means the teammate's computer. */
+  agentDeviceId?: string | null;
   effort: string;
-  fastMode: boolean;
-  harness: 'claude' | 'codex' | 'pi';
+  fastMode: boolean | 'ultrafast';
+  harness: BotHarness;
   /** Ordered, complete runtime routes. The first route is the normal choice. */
   modelChain: BotModelRoute[];
   /** null follows the global Bot default; an array is this Bot's explicit chain. */
@@ -48,26 +56,38 @@ export interface BotCapabilities {
   toolsets: string[];
   mcpMode: 'inherit' | 'allowlist';
   mcpServers: string[];
+  /** Display names of MCP servers this computer may not have (ids alone mean nothing to a person). */
+  mcpServerNames?: Record<string, string>;
   memory: boolean;
   permissions: 'ask' | 'auto' | 'trusted';
+  /** 代输入: may this companion ask the owner to finish an on-screen step. Missing = allowed. */
+  inputHandoff?: boolean;
+  /**
+   * 它开的任务是否也交给「自动跟进所有任务」的伙伴跟（它暂停或不在时接手）。
+   * 缺省 = false：别的伙伴开的任务，负责所有任务的伙伴默认只看不跟（shared/botAutonomy.ts）。
+   */
+  allowSchedulerFollow?: boolean;
+  /** Experimental: the teammate's workspace is a project (shared/botProjectMode.ts). Missing = off. */
+  projectMode?: boolean;
 }
 
 export interface BotModelOverride {
   model: string;
   providerId: string | null;
   effort: string;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
 }
 
 export type { BotHarness, BotModelRoute };
 export { BOT_MODEL_CHAIN_MAX };
 
 function vendorForHarness(harness: BotCapabilities['harness']): 'cc' | 'codex' | 'pi' {
-  return harness === 'claude' ? 'cc' : harness;
+  return harness === 'claude' ? 'cc' : harness === 'acp' ? 'pi' : harness;
 }
 
 function normalizeBotModel(model: unknown, harness: BotCapabilities['harness']): string {
   if (typeof model === 'string' && model.trim()) return model.trim();
+  if (harness === 'acp') return 'default';
   // 旧记录缺 model 时走与新建同一条口径,不另读 lastByVendor 的种子快照。
   return defaultBotModel(vendorForHarness(harness));
 }
@@ -85,7 +105,7 @@ function normalizeBotModelOverride(
         model: record.model.trim(),
         providerId: typeof record.providerId === 'string' ? record.providerId : null,
         effort: typeof record.effort === 'string' ? record.effort : '',
-        fastMode: record.fastMode === true,
+        fastMode: (record.fastMode === 'ultrafast' ? 'ultrafast' : record.fastMode === true),
       };
     }
   }
@@ -96,7 +116,7 @@ function normalizeBotModelOverride(
       model: capabilities.model.trim(),
       providerId: typeof capabilities.providerId === 'string' ? capabilities.providerId : null,
       effort: typeof capabilities.effort === 'string' ? capabilities.effort : '',
-      fastMode: capabilities.fastMode === true,
+      fastMode: (capabilities.fastMode === 'ultrafast' ? 'ultrafast' : capabilities.fastMode === true),
     };
   }
   return getEffectiveBotModelSettings(vendorForHarness(harness), null);
@@ -112,8 +132,10 @@ function normalizeSkillMode(
   return Array.isArray(configuredSkills) && configuredSkills.length > 0 ? 'allowlist' : 'inherit';
 }
 
-function normalizeCapabilityMode(_value: unknown, _configured: unknown): 'inherit' | 'allowlist' {
-  return 'allowlist';
+function normalizeCapabilityMode(value: unknown): 'inherit' | 'allowlist' {
+  // Main already migrates legacy grants. Preserve its mode so the settings
+  // editor can distinguish inherited access from an explicit (even empty) list.
+  return value === 'allowlist' ? 'allowlist' : 'inherit';
 }
 
 function normalizeStringList(value: unknown): string[] {
@@ -132,10 +154,19 @@ function normalizeStringList(value: unknown): string[] {
 export interface BotSessionProjection {
   id: string;
   title: string;
-  kind: 'chat' | 'worker' | 'history';
+  /**
+   * `group` is a hidden group-chat lane, `channel` a hidden personal-IM lane (a
+   * Telegram / Feishu group handed to the Bot); see botGroupLane.ts before
+   * counting sessions.
+   */
+  kind: 'chat' | 'worker' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   updatedAt: number;
   status?: 'active' | 'archived' | 'deleted';
-  role?: 'canonical' | 'delegation' | 'history';
+  role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
+  /** Group-lane only: the group whose chat owns this hidden Session. */
+  groupId?: string;
+  /** Private-chat topic only: the main-chat message the topic was opened on. */
+  threadRoot?: { rootSessionId: string; rootClientId: string };
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;
@@ -151,6 +182,7 @@ export interface BotSessionProjection {
 }
 
 export interface BotProfile {
+  templateId?: string;
   invitation?: BotInvitationProgress;
   id: string;
   name: string;
@@ -197,91 +229,63 @@ export interface BotProfile {
  * Resolve canonical ownership from the projected bot_session_links registry.
  * The top-level canonicalSessionId remains a migration/output mirror only.
  */
-export function canonicalBotSession(bot: BotProfile): BotSessionProjection | undefined {
-  const matches = bot.sessions.filter((session) => session.role === 'canonical');
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 export function canonicalBotSessionId(bot: BotProfile): string | undefined {
   return canonicalBotSession(bot)?.id;
 }
 
-/**
- * 伙伴该用哪个模型:用户真正选过的优先,没选过就跟系统默认。
- *
- * 新建伙伴与**设置页换 harness** 共用这一条 —— 换 harness 时原来直接读
- * `lastByVendor[vendor].model`,把种子快照当成用户的选择,与新建那边曾经的
- * bug 完全同形。同一个决定不留两份实现。
- *
- * 两条都必须走既有来源,这里只加一层有界首选:
- *  - `lastByVendor` 的整份快照会随任意 draft 写入落盘,里面的 model 即使用户从没碰过
- *    也带着种子默认 —— 直接读它,新建的每个伙伴都会撞上种子档,与用户自己选的无关
- *    (2026-08-21 用户实测投诉)。`modelChosenByVendor` 才是「真选过」的判据,
- *    `getPersistedVendorModel` 就是按它做的读取。
- *  - 新建 Pi Bot 优先 GLM-5.3-Flash,但只有它在当前**已连接来源**里真的可路由才选;
- *    否则取当前可选模型的第一项。一个可选模型都没有时 model 留空,让选择器展示空态。
- *    model / provider / effort 始终从同一个来源条目一起解析。
- *  - 其它 harness 仍直接取 `getDefaultModelForVendor()`,也就是模型选择器给新对话用的
- *    同一个默认值(服务端目录的 newSessionDefault)。
- */
+/** Manual harness changes use the ordinary client model picker calibration. */
 function defaultBotModelSettings(vendor: ReturnType<typeof vendorForHarness>): BotModelOverride {
-  if (vendor === 'pi') {
-    const providers = getCachedProvidersSnapshot()?.providers ?? [];
-    const preferredProviderId = effectiveSourceIdForModel(
-      providers,
-      null,
-      NEW_BOT_DEFAULT_PI_MODEL,
-      'pi',
-    );
-    if (preferredProviderId) {
-      const provider = providers.find((item) => item.id === preferredProviderId);
-      const preferred = provider ? getModel(provider, NEW_BOT_DEFAULT_PI_MODEL, 'pi') : undefined;
-      return {
-        model: NEW_BOT_DEFAULT_PI_MODEL,
-        providerId: preferredProviderId,
-        effort: preferred?.defaultEffort ?? '',
-        fastMode: false,
-      };
-    }
-    const fallback = pickFirstConnectedModelForAgent(providers, 'pi');
-    if (fallback) {
-      const provider = providers.find((item) => item.id === fallback.providerId);
-      const model = provider ? getModel(provider, fallback.model, 'pi') : undefined;
-      return {
-        model: fallback.model,
-        providerId: fallback.providerId,
-        effort: model?.defaultEffort ?? '',
-        fastMode: false,
-      };
-    }
-    // The Bot default is a durable product choice, not a transient projection
-    // of whether the provider catalog happened to finish loading first.
-    return {
-      model: NEW_BOT_DEFAULT_PI_MODEL,
-      providerId: NEW_BOT_DEFAULT_PI_PROVIDER,
-      effort: NEW_BOT_DEFAULT_PI_EFFORT,
-      fastMode: false,
-    };
-  }
-  const fallback = getDefaultModelForVendor(vendor);
-  return {
-    model: fallback.id,
-    providerId: null,
-    effort: fallback.defaultEffort ?? '',
-    fastMode: false,
-  };
+  const providers = getCachedProvidersSnapshot()?.providers ?? [];
+  const agent = vendor === 'cc' ? 'claude-code' : vendor;
+  const picked = pickConnectedModelForAgent(providers, agent, getDefaultModelForVendor(vendor).id);
+  const provider = providers.find((item) => item.id === picked?.providerId);
+  const model = provider && picked ? getModel(provider, picked.model, agent) : undefined;
+  return { model: picked?.model ?? '', providerId: picked?.providerId ?? null,
+    effort: model?.defaultEffort ?? '', fastMode: false };
 }
 
 export function defaultBotModel(vendor: ReturnType<typeof vendorForHarness>): string {
-  // `||` 不是 `??`:「没选过」在 getPersistedVendorModel 里是空串,不是 null。
-  return getPersistedVendorModel(vendor) || defaultBotModelSettings(vendor).model;
+  return defaultBotModelSettings(vendor).model;
 }
 
 const BOT_GLOBAL_MODEL_KEY = 'cindy.bots.global-model-overrides.v1';
 const BOT_GLOBAL_MODEL_CHAIN_KEY = 'cindy.bots.global-model-chain.v2';
 type BotModelVendor = ReturnType<typeof vendorForHarness>;
 const botModelListeners = new Set<() => void>();
-let globalModelChainCache: BotModelRoute[] | null = null;
+function getDefaultModelInputs() {
+  return {
+    visibilityVersion: getModelVisibilityVersion(),
+    providers: getCachedProvidersSnapshot(),
+    availableAgents: getCachedAvailableVendors(),
+  };
+}
+
+let globalModelChainCache: {
+  modelChain: BotModelRoute[];
+  /** null means an explicit override; derived results are leased to their inputs. */
+  defaultInputs: ReturnType<typeof getDefaultModelInputs> | null;
+} | null = null;
+// Unknown until Main answers; a failed read must not hide the recovery action.
+let globalModelChainCustomized: boolean | null = null;
+// Serialize writes and legacy migration with settings reads. A late read must not
+// reapply an old override, and a migration must finish before a requested reset.
+let modelSettingsQueue: Promise<unknown> = Promise.resolve();
+
+function queueModelSettings<T>(operation: () => Promise<T>): Promise<T> {
+  ensureProfileOwner();
+  const owner = getDataOwnerGeneration();
+  const result = modelSettingsQueue.then(async () => {
+    assertCurrentOwner(owner);
+    return operation();
+  });
+  modelSettingsQueue = result.catch(() => undefined);
+  return result;
+}
+
+export function isBotGlobalModelChainCustomized(): boolean | null {
+  ensureProfileOwner();
+  return globalModelChainCustomized;
+}
 
 function readGlobalModelOverrides(): Partial<Record<BotModelVendor, BotModelOverride>> {
   if (typeof window === 'undefined') return {};
@@ -299,7 +303,7 @@ function readGlobalModelOverrides(): Partial<Record<BotModelVendor, BotModelOver
         model: record.model.trim(),
         providerId: typeof record.providerId === 'string' ? record.providerId : null,
         effort: typeof record.effort === 'string' ? record.effort : '',
-        fastMode: record.fastMode === true,
+        fastMode: (record.fastMode === 'ultrafast' ? 'ultrafast' : record.fastMode === true),
       };
     }
     return result;
@@ -340,7 +344,15 @@ export function subscribeBotGlobalModel(listener: () => void): () => void {
 
 export function getBotGlobalModelChain(): BotModelRoute[] | null {
   ensureProfileOwner();
-  return globalModelChainCache;
+  if (!globalModelChainCache) return null;
+  const inputs = globalModelChainCache.defaultInputs;
+  if (inputs) {
+    const current = getDefaultModelInputs();
+    if (inputs.providers !== current.providers || inputs.availableAgents !== current.availableAgents
+      || inputs.visibilityVersion !== current.visibilityVersion)
+      return null;
+  }
+  return globalModelChainCache.modelChain;
 }
 
 function readLegacyBotGlobalModelChain(): BotModelRoute[] | null {
@@ -360,81 +372,126 @@ export function getEffectiveBotModelChain(
 ): BotModelRoute[] {
   const stored = getBotGlobalModelChain();
   if (stored) return stored;
-  return [
-    {
-      harness: NEW_BOT_DEFAULT_HARNESS,
-      model: NEW_BOT_DEFAULT_PI_MODEL,
-      providerId: NEW_BOT_DEFAULT_PI_PROVIDER,
-      effort: NEW_BOT_DEFAULT_PI_EFFORT,
-      fastMode: false,
-    },
-  ];
+  const providers = getCachedProvidersSnapshot();
+  const availableAgents = getCachedAvailableVendors();
+  return defaultBotModelChain({ providers: providers?.providers ?? [],
+    isModelEnabled,
+    providersLoading: !providers, availableAgents: availableAgents ?? new Set(),
+    availableAgentsLoaded: availableAgents !== null });
 }
 
-export async function setBotGlobalModelChain(chain: BotModelRoute[]): Promise<void> {
-  ensureProfileOwner();
-  const owner = getDataOwnerGeneration();
-  const api = botsApi();
-  if (!api || typeof api.setModelChainSettings !== 'function') {
-    throw new Error('Bot model settings are not ready');
-  }
-  const normalized = normalizeBotModelChain(chain);
-  if (normalized.length === 0) throw new Error('Choose at least one Bot model route');
-  const state = await api.setModelChainSettings({ modelChain: normalized });
-  assertCurrentOwner(owner);
+function applyGlobalModelChain(
+  state: { modelChain: BotModelRoute[]; isCustomized: boolean },
+  defaultInputs: ReturnType<typeof getDefaultModelInputs>,
+): void {
   const persisted = normalizeBotModelChain(state.modelChain);
-  if (persisted.length === 0) throw new Error('Bot model settings were not saved');
-  globalModelChainCache = persisted;
+  globalModelChainCache = { modelChain: persisted, defaultInputs: state.isCustomized ? null : defaultInputs };
+  globalModelChainCustomized = state.isCustomized;
   window.localStorage.removeItem(BOT_GLOBAL_MODEL_CHAIN_KEY);
-  const primary = persisted[0]!;
-  profiles = profiles.map((bot) =>
+  projectGlobalModelChain();
+  for (const listener of botModelListeners) listener();
+  emit();
+}
+
+/**
+ * Re-reads and re-projections build fresh rows even when nothing changed. Keep
+ * each unchanged row, and the whole array when every row is kept, by identity:
+ * `useBotProfiles()` subscribers then skip re-rendering for a no-op refresh.
+ */
+function keepUnchangedProfiles(previous: BotProfile[], next: BotProfile[]): BotProfile[] {
+  const previousById = new Map(previous.map((bot) => [bot.id, bot]));
+  let changed = next.length !== previous.length;
+  const merged = next.map((bot, index) => {
+    const old = previousById.get(bot.id);
+    const kept = old && JSON.stringify(old) === JSON.stringify(bot) ? old : bot;
+    if (kept !== previous[index]) changed = true;
+    return kept;
+  });
+  return changed ? merged : previous;
+}
+
+function projectGlobalModelChain(): void {
+  if (!globalModelChainCache) return;
+  const chain = getEffectiveBotModelChain();
+  const primary = chain[0];
+  const scalar = primary
+    ? (({ modelGroup: _group, ...rest }) => rest)(primary)
+    : { model: '', providerId: null, effort: '', fastMode: false };
+  profiles = keepUnchangedProfiles(profiles, profiles.map((bot) =>
     bot.capabilities.modelChainOverride === null
       ? {
           ...bot,
           capabilities: {
             ...bot.capabilities,
-            ...primary,
+            ...scalar,
             modelOverride: null,
-            modelChain: persisted,
+            modelChain: chain,
             modelChainOverride: null,
           },
         }
       : bot,
-  );
-  for (const listener of botModelListeners) listener();
-  emit();
+  ));
+}
+
+export async function setBotGlobalModelChain(chain: BotModelRoute[]): Promise<void> {
+  const normalized = normalizeBotModelChain(chain);
+  if (normalized.length === 0) throw new Error('Choose at least one Bot model route');
+  return queueModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.setModelChainSettings !== 'function') {
+      throw new Error('Bot model settings are not ready');
+    }
+    const defaultInputs = getDefaultModelInputs();
+    const state = await api.setModelChainSettings({ modelChain: normalized });
+    assertCurrentOwner(owner);
+    if (normalizeBotModelChain(state.modelChain).length === 0) {
+      throw new Error('Bot model settings were not saved');
+    }
+    applyGlobalModelChain(state, defaultInputs);
+  });
+}
+
+export function resetBotGlobalModelChain(): Promise<void> {
+  return queueModelSettings(async () => {
+    const owner = getDataOwnerGeneration();
+    const api = botsApi();
+    if (!api || typeof api.resetModelChainSettings !== 'function') {
+      throw new Error('Bot model settings are not ready');
+    }
+    const defaultInputs = getDefaultModelInputs();
+    const state = await api.resetModelChainSettings();
+    assertCurrentOwner(owner);
+    // A default resolver may return no available models. Do not turn that into
+    // a failed reset or save the derived chain as a new override.
+    applyGlobalModelChain(state, defaultInputs);
+  });
 }
 
 function defaultCapabilities(
   harness: BotCapabilities['harness'] = NEW_BOT_DEFAULT_HARNESS,
 ): BotCapabilities {
-  const vendor = vendorForHarness(harness);
-  const prefs = getDraft().lastByVendor[vendor];
-  const override = getBotGlobalModelOverride(vendor);
-  const resolved = getEffectiveBotModelSettings(vendor, override);
   const globalChain = getEffectiveBotModelChain(harness);
-  const primary = globalChain[0] ?? { harness, ...resolved };
+  const primary = globalChain[0] ?? { harness, model: '', providerId: null, effort: '', fastMode: false };
   const model = primary.model;
   return {
     model,
     modelOverride: null,
-    // 模型没沿用 lastByVendor 时,来源也不能沿用 —— providerId 与 model 必须同源,
-    // 否则会拿一个来源去解析另一个来源的模型 id。
-    providerId: primary.providerId ?? (model === prefs.model ? (prefs.providerId ?? null) : null),
-    effort: model ? primary.effort || prefs.effort : '',
+    providerId: primary.providerId,
+    effort: primary.effort,
     fastMode: model ? primary.fastMode : false,
     harness: primary.harness,
     modelChain: globalChain,
     modelChainOverride: null,
-    // A Bot starts with its own/profile capabilities, not the entire Cindy
-    // environment. Explicit grants remain available through the advanced UI.
+    // Share ordinary Agent tools; retain the companion’s own learned Skills.
     skillMode: 'allowlist',
     skillsExcluded: [],
-    toolsetMode: 'allowlist',
+    toolsetMode: 'inherit',
     toolsets: [],
-    mcpMode: 'allowlist',
+    mcpMode: 'inherit',
     mcpServers: [],
     memory: true,
+    inputHandoff: true,
     // 新建伙伴默认放手做(产品裁决 2026-08-18)。**只作用于「新建」**:读取既有
     // profile 的两条路径都显式跑 normalizeBotPermissions,缺字段的历史数据仍落
     // 'ask',与 main 侧投影一致,不会因为默认值变了就把老伙伴悄悄升成信任。
@@ -443,6 +500,7 @@ function defaultCapabilities(
 }
 
 export interface CreateBotProfileInput {
+  creationDraftToken?: string;
   prepareInvitation?: boolean;
   /** Unsaved image bytes, validated and ingested by main on creation only. */
   avatarImageBase64?: string;
@@ -462,8 +520,8 @@ export interface CreateBotProfileInput {
   avatarColor?: string;
   skills?: string[];
   capabilities?: Partial<BotCapabilities>;
-  /** 仅用于 main 按可信内置清单安装初始 Skill；自定义伙伴不传。 */
-  templateId?: BotTemplatePresetId;
+  /** Default Cindy identity marker; retired ids are accepted only for old-client compatibility. */
+  templateId?: string;
   /** Localized first message persisted by main together with the initial canonical task. */
   welcomeMessage?: string;
 }
@@ -472,9 +530,13 @@ export interface CreateBotProfileInput {
 let profiles: BotProfile[] = [];
 const listeners = new Set<() => void>();
 let hydrated = false;
+let profileListLoaded = false;
+/** Read outcome is separate from the last successful (possibly empty) snapshot. */
+let profileLoadState: 'pending' | 'ready' | 'error' = 'pending';
 let profileOwner = getDataOwnerGeneration();
 let hydrationGeneration = 0;
 const hydrationPromises = new Set<Promise<void>>();
+let activeHydration: { owner: ReturnType<typeof getDataOwnerGeneration>; refreshPending: boolean } | null = null;
 /** 每个伙伴各自的写入代际 —— 见 updateBotProfile 里的 isLatestWrite。 */
 const profileWriteGenerations = new Map<string, number>();
 
@@ -483,10 +545,15 @@ function ensureProfileOwner(): void {
   if (isDataOwnerGenerationCurrent(profileOwner)) return;
   profileOwner = getDataOwnerGeneration();
   profiles = [];
+  profileListLoaded = false;
+  profileLoadState = 'pending';
   unreadCounts = {};
   globalModelChainCache = null;
+  globalModelChainCustomized = null;
+  modelSettingsQueue = Promise.resolve();
   profileWriteGenerations.clear();
   hydrationPromises.clear();
+  activeHydration = null;
   hydrationGeneration += 1;
   hydrated = false;
 }
@@ -496,7 +563,22 @@ function assertCurrentOwner(owner: ReturnType<typeof getDataOwnerGeneration>): v
 }
 
 function trackHydration(): void {
-  const promise = hydrateFromDatabase();
+  if (activeHydration) return;
+  const flight = { owner: getDataOwnerGeneration(), refreshPending: false };
+  activeHydration = flight;
+  const promise = (async () => {
+    try {
+      do {
+        flight.refreshPending = false;
+        await hydrateFromDatabase();
+        // Notifications during a read only retain one successor. A failed read
+        // does not retry itself, and an old owner can neither restart nor clear
+        // the new owner's flight.
+      } while (flight.refreshPending && isDataOwnerGenerationCurrent(flight.owner));
+    } finally {
+      if (activeHydration === flight) activeHydration = null;
+    }
+  })();
   hydrationPromises.add(promise);
   void promise.then(
     () => hydrationPromises.delete(promise),
@@ -519,7 +601,7 @@ function botsApi(): NonNullable<typeof window.electronAPI.localDb>['bots'] | nul
   return window.electronAPI?.localDb?.bots ?? null;
 }
 
-function normalizeDbProfile(value: unknown): BotProfile | null {
+export function normalizeDbProfile(value: unknown): BotProfile | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Partial<BotProfile>;
   if (typeof item.id !== 'string' || typeof item.name !== 'string') return null;
@@ -531,14 +613,23 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
     rawCapabilities ?? {},
     harness,
   );
-  const resolvedModel =
-    modelOverride ?? getEffectiveBotModelSettings(vendorForHarness(harness), null);
-  const modelChain = normalizeBotModelChain(rawCapabilities?.modelChain, {
+  const followsDefault = rawCapabilities?.modelChainOverride === null || rawCapabilities?.modelOverride === null;
+  const resolvedModel = modelOverride ?? (followsDefault
+    ? { model: '', providerId: null, effort: '', fastMode: false }
+    : harness === 'acp'
+      ? {
+          model: typeof rawCapabilities?.model === 'string' && rawCapabilities.model.trim() ? rawCapabilities.model.trim() : 'default',
+          providerId: typeof rawCapabilities?.providerId === 'string' ? rawCapabilities.providerId : null,
+          effort: typeof rawCapabilities?.effort === 'string' ? rawCapabilities.effort : '',
+          fastMode: false,
+        }
+      : getEffectiveBotModelSettings(vendorForHarness(harness), null));
+  const modelChain = normalizeBotModelChain(rawCapabilities?.modelChain, followsDefault ? null : {
     harness,
     model: resolvedModel.model || rawCapabilities?.model,
     providerId: resolvedModel.providerId ?? rawCapabilities?.providerId,
     effort: resolvedModel.effort || rawCapabilities?.effort,
-    fastMode: resolvedModel.fastMode || rawCapabilities?.fastMode === true,
+    fastMode: resolvedModel.fastMode || (rawCapabilities?.fastMode === 'ultrafast' ? 'ultrafast' : rawCapabilities?.fastMode === true),
   });
   const primaryRoute = modelChain[0];
   const legacyTools = normalizeStringList(rawCapabilities?.tools);
@@ -557,6 +648,7 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
     userContextSource: typeof item.userContextSource === 'string' ? item.userContextSource : '',
     // 落库回读的性别。老档案没有 → 留空 → 界面按名字称呼(与升级前一致)。
     ...(item.gender === 'female' || item.gender === 'male' ? { gender: item.gender } : {}),
+    templateId: typeof item.templateId === 'string' ? item.templateId : undefined,
     avatar: typeof item.avatar === 'string' ? item.avatar : '🤖',
     avatarColor: typeof item.avatarColor === 'string' ? item.avatarColor : 'violet',
     enabled: item.enabled !== false,
@@ -616,7 +708,7 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
         primaryRoute?.fastMode ??
         (rawCapabilities?.modelOverride === null
           ? resolvedModel.fastMode
-          : modelOverride?.fastMode === true),
+          : modelOverride?.fastMode ?? false),
       permissions: normalizeBotPermissions(rawCapabilities?.permissions),
       skillMode: normalizeSkillMode(item.capabilities?.skillMode, item.skills),
       skillsExcluded: normalizeStringList(rawCapabilities?.skillsExcluded),
@@ -625,10 +717,13 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
         resolvedModel.model ||
         normalizeBotModel(item.capabilities?.model, harness),
       modelOverride: rawCapabilities?.modelOverride === null ? null : modelOverride,
-      toolsetMode: normalizeCapabilityMode(rawCapabilities?.toolsetMode, toolsets),
+      toolsetMode: normalizeCapabilityMode(rawCapabilities?.toolsetMode),
       toolsets,
-      mcpMode: normalizeCapabilityMode(rawCapabilities?.mcpMode, rawCapabilities?.mcpServers),
+      mcpMode: normalizeCapabilityMode(rawCapabilities?.mcpMode),
       mcpServers: normalizeStringList(rawCapabilities?.mcpServers),
+      ...(rawCapabilities?.mcpServerNames && typeof rawCapabilities.mcpServerNames === 'object' && !Array.isArray(rawCapabilities.mcpServerNames)
+        ? { mcpServerNames: Object.fromEntries(Object.entries(rawCapabilities.mcpServerNames as Record<string, unknown>)
+            .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     },
     canonicalSessionId:
       typeof item.canonicalSessionId === 'string' ? item.canonicalSessionId : undefined,
@@ -699,63 +794,92 @@ async function hydrateFromDatabase(): Promise<void> {
   const owner = getDataOwnerGeneration();
   const generation = ++hydrationGeneration;
   const isCurrent = () => isDataOwnerGenerationCurrent(owner) && generation === hydrationGeneration;
+  // Stays a per-refresh 'pending': RemoteBotSessionView's local-recovery hand-off
+  // waits for it as "the roster caught up". keepUnchangedProfiles keeps this
+  // emit from re-rendering useBotProfiles() subscribers.
+  profileLoadState = 'pending';
+  emit();
   try {
     if (typeof api.getModelChainSettings === 'function') {
       try {
-        let state = await api.getModelChainSettings();
-        if (!isCurrent()) return;
-        const legacy = readLegacyBotGlobalModelChain();
-        if (!state.isCustomized && legacy && typeof api.setModelChainSettings === 'function') {
-          state = await api.setModelChainSettings({ modelChain: legacy });
+        await queueModelSettings(async () => {
           if (!isCurrent()) return;
-        }
-        const persisted = normalizeBotModelChain(state.modelChain);
-        if (persisted.length > 0) {
-          globalModelChainCache = persisted;
-          window.localStorage.removeItem(BOT_GLOBAL_MODEL_CHAIN_KEY);
-          for (const listener of botModelListeners) listener();
-        }
+          const defaultInputs = getDefaultModelInputs();
+          let state = await api.getModelChainSettings();
+          if (!isCurrent()) return;
+          const legacy = readLegacyBotGlobalModelChain();
+          if (!state.isCustomized && legacy && typeof api.setModelChainSettings === 'function') {
+            state = await api.setModelChainSettings({ modelChain: legacy });
+            if (!isCurrent()) return;
+          }
+          applyGlobalModelChain(state, defaultInputs);
+        });
       } catch {
         // Profile hydration remains usable if the settings file is temporarily
         // unavailable. A later explicit refresh retries the Main-owned source.
       }
     }
     if (!isCurrent()) return;
-    const rows = await api.list({ lastReadAtByBotId: getBotLastReadAtMap() });
+    const rows = await api.list({ lastReadAtByBotId: getBotLastReadAtMap(), welcomeContext: readCachedBotWelcomeContext(), locale: getEffectiveLocale() });
     if (!isCurrent()) return;
     const dbProfiles = rows.map(normalizeDbProfile).filter((item): item is BotProfile => !!item);
+    const previous = profiles;
     profiles = dbProfiles;
+    profileListLoaded = true;
+    profileLoadState = 'ready';
+    projectGlobalModelChain();
+    profiles = keepUnchangedProfiles(previous, profiles);
     applyUnreadCounts(rows);
-    // A Bot we have never tracked starts read: shipping unread badges must not
-    // retroactively mark every existing conversation as unread. Pruning keeps
-    // the stored map from growing with deleted Bots.
-    const visibleIds = profiles.map((bot) => bot.id);
-    seedMissingBotReadState(visibleIds);
-    pruneBotReadState(visibleIds);
+    // Discovery is not an acknowledgement; absent/hidden rows never delete shared reads.
+    seedMissingBotReadState(profiles.map((bot) => bot.id));
     emit();
   } catch {
     // DB readiness can race the first renderer render during account/bootstrap.
     // The Bots layout explicitly calls refreshBotProfiles when entered, so do
     // not keep polling a signed-out renderer in the background.
-    if (isCurrent()) hydrated = false;
+    if (isCurrent()) {
+      hydrated = false;
+      profileLoadState = 'error';
+      // Keep the last successful snapshot; a failed first read proves no emptiness.
+      emit();
+    }
   }
 }
 
-trackHydration();
-
+// Do not read at module import: auth can precede LocalDbGate. AppWindowSync
+// mounts useBotUnreadSync after readiness; other consumers explicitly ensure.
 export function refreshBotProfiles(): void {
   ensureProfileOwner();
   emit();
   hydrated = false;
+  if (activeHydration) {
+    activeHydration.refreshPending = true;
+    // A pre-notification snapshot must not overwrite a just-accepted edit.
+    hydrationGeneration += 1;
+    return;
+  }
   trackHydration();
 }
 
-/** Opens the host-owned image picker and replaces one teammate avatar. */
-export async function chooseBotAvatar(botId: string): Promise<BotProfile | null> {
+/**
+ * Wait for the current owner's profiles outside the Bots views. An owner change
+ * clears the projection without reloading it; `refresh` also re-reads a projection
+ * that is already loaded.
+ */
+export async function ensureBotProfilesLoaded(refresh = false): Promise<BotProfile[]> {
+  ensureProfileOwner();
+  if (refresh) refreshBotProfiles();
+  else if (!profileListLoaded && !hydrated) trackHydration();
+  await waitForHydration();
+  return getBotProfiles();
+}
+
+/** Replaces an avatar using gallery bytes, or the host file chooser when omitted. */
+export async function chooseBotAvatar(botId: string, avatarImageBase64?: string): Promise<BotProfile | null> {
   const api = botsApi();
   if (!api) throw new Error('Bot storage is not ready');
   const owner = getDataOwnerGeneration();
-  const result = await api.chooseAvatar({ botId });
+  const result = await api.chooseAvatar({ botId, ...(avatarImageBase64 !== undefined ? { avatarImageBase64 } : {}) });
   assertCurrentOwner(owner);
   if (result.canceled) return null;
   const next = normalizeDbProfile(result.profile);
@@ -791,10 +915,26 @@ export async function runBotLifecycleAction(
   return result;
 }
 
+/** Subscribe independently: a failed read need not replace the profile array. */
+export function useBotProfilesLoadState(): typeof profileLoadState {
+  const snapshot = () => {
+    ensureProfileOwner();
+    return profileLoadState;
+  };
+  return useSyncExternalStore(subscribeBotProfiles, snapshot, snapshot);
+}
+
+export function hasLoadedBotProfiles(): boolean {
+  ensureProfileOwner();
+  return profileListLoaded;
+}
+
 export function getBotProfiles(): BotProfile[] {
   ensureProfileOwner();
   return profiles;
 }
+// Route helpers in lib/ read the loaded projection through this registry (no store import).
+registerLoadedBotProfilesReader(() => (hasLoadedBotProfiles() ? getBotProfiles() : null));
 
 export function subscribeBotProfiles(listener: () => void): () => void {
   listeners.add(listener);
@@ -837,7 +977,8 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
         }),
   };
   const bot: BotProfile = {
-    id: `bot_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    id: `bot_${now}_${crypto.randomUUID()}`,
+    templateId: input.templateId,
     name: input.name.trim() || 'New Bot',
     description: input.description.trim(),
     identitySource: input.identitySource?.trim() || undefined,
@@ -860,15 +1001,35 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
   return bot;
 }
 
+export class BotModelSelectionRequiredError extends Error {}
+
 /** Create the local projection and wait until main/SQLite owns the profile. */
 export async function addBotProfileAndWait(input: CreateBotProfileInput): Promise<BotProfile> {
   const owner = getDataOwnerGeneration();
+  // Capture before async model preparation or creation broadcasts invalidate the caches.
+  const welcomeContext = input.prepareInvitation || input.welcomeMessage ? readCachedBotWelcomeContext() : undefined;
+  const locale = input.prepareInvitation || input.welcomeMessage ? getEffectiveLocale() : undefined;
   const harness = normalizeBotHarness(input.capabilities?.harness ?? NEW_BOT_DEFAULT_HARNESS);
   const needsPiDefault = harness === 'pi' && input.capabilities?.model === undefined;
   if (needsPiDefault && getCachedProvidersSnapshot() === null && typeof window !== 'undefined') {
     await refreshLocalCatalogSnapshot();
   }
+  const settingsApi = botsApi();
+  if (settingsApi?.getModelChainSettings) {
+    await queueModelSettings(async () => {
+      const defaultInputs = getDefaultModelInputs();
+      const state = await settingsApi.getModelChainSettings();
+      assertCurrentOwner(owner);
+      applyGlobalModelChain(state, defaultInputs);
+    });
+  }
   assertCurrentOwner(owner);
+  const requested = input.capabilities;
+  const explicit = normalizeBotModelChain(requested?.modelChainOverride, requested?.modelOverride
+    ? { harness: requested.harness, ...requested.modelOverride } : null);
+  if (!explicit.length && !getEffectiveBotModelChain().length) {
+    throw new BotModelSelectionRequiredError();
+  }
   const bot = addBotProfile(input);
   const api = botsApi();
   if (!api) return bot;
@@ -889,14 +1050,18 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
         // 阵容卡上明明写着「让她加入」,进去就变成「林律是谁」(2026-08-21 实机)。
         ...(bot.gender ? { gender: bot.gender } : {}),
         ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(input.creationDraftToken ? { creationDraftToken: input.creationDraftToken } : {}),
         ...(input.prepareInvitation ? { prepareInvitation: true } : {}),
+        ...(welcomeContext ? { welcomeContext } : {}),
+        ...(locale ? { locale } : {}),
         ...(input.welcomeMessage ? { welcomeMessage: input.welcomeMessage } : {}),
       }),
     );
     assertCurrentOwner(owner);
     if (!created) throw new Error('Bot profile create returned an invalid profile');
-    profiles = profiles.map((item) => (item.id === bot.id ? created : item));
+    profiles = [...profiles.filter((item) => item.id !== bot.id && item.id !== created.id), created];
     emit();
+    return created;
   } catch (error) {
     assertCurrentOwner(owner);
     // The renderer projection is optimistic, but a failed main/SQLite create
@@ -905,7 +1070,6 @@ export async function addBotProfileAndWait(input: CreateBotProfileInput): Promis
     emit();
     throw error;
   }
-  return profiles.find((item) => item.id === bot.id) ?? bot;
 }
 
 export type BotProfileUpdatePatch = Partial<
@@ -919,17 +1083,23 @@ export type BotProfileUpdatePatch = Partial<
     | 'avatarColor'
     | 'enabled'
     | 'skills'
-    | 'capabilities'
     | 'canonicalSessionId'
     | 'sessions'
   >
-> & { avatarUploadToken?: string };
+> & {
+  avatarUploadToken?: string;
+  /** Explicit picker action, including accepting an unchanged configured route. Never persisted. */
+  acceptModelSelection?: boolean;
+  capabilities?: Partial<BotCapabilities>;
+  capabilityBaseline?: BotCapabilityBaseline;
+};
 
 export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Promise<BotProfile> {
   ensureProfileOwner();
   const before = profiles.find((bot) => bot.id === id);
   if (!before) return Promise.reject(new Error('Bot not found'));
-  const { avatarUploadToken, ...profilePatch } = patch;
+  const { avatarUploadToken, capabilityBaseline, acceptModelSelection, ...profilePatch } = patch;
+  if (acceptModelSelection && !before.currentVersion) return Promise.reject(new Error('Bot profile version is unavailable'));
   // 这一行的写入代际。回填与回滚都要求「我仍然是这一行最新的那次写」——
   // 落后的响应一律丢弃,不许覆盖更新的状态(见下面两处 isLatestWrite)。
   const generation = (profileWriteGenerations.get(id) ?? 0) + 1;
@@ -937,15 +1107,21 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
   const owner = getDataOwnerGeneration();
   const isLatestWrite = () => isDataOwnerGenerationCurrent(owner)
     && profileWriteGenerations.get(id) === generation;
-  profiles = profiles.map((bot) => (bot.id === id ? { ...bot, ...profilePatch } : bot));
+  const applyPatch = (bot: BotProfile): BotProfile => ({
+    ...bot, ...profilePatch,
+    capabilities: { ...bot.capabilities, ...profilePatch.capabilities },
+  });
+  profiles = profiles.map((bot) => (bot.id === id ? applyPatch(bot) : bot));
   emit();
-  const optimistic = profiles.find((bot) => bot.id === id) ?? { ...before, ...profilePatch };
+  const optimistic = profiles.find((bot) => bot.id === id) ?? applyPatch(before);
   const api = botsApi();
   if (!api) return Promise.resolve(optimistic);
   return api
     .update({
       id,
       ...profilePatch,
+      ...(acceptModelSelection ? { acceptSavedModelSelectionVersion: before.currentVersion } : {}),
+      ...(capabilityBaseline ? { capabilityBaseline } : {}),
       ...(avatarUploadToken ? { avatarUploadToken } : {}),
       ...(profilePatch.avatar !== undefined || avatarUploadToken
         ? { expectedAvatar: before.avatar }
@@ -963,7 +1139,7 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
       emit();
       return next;
     })
-    .catch((error) => {
+    .catch(async (error) => {
       /*
         只回滚**这一行**,而且只在自己仍是最新那次写的时候回滚。
 
@@ -977,8 +1153,16 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
         有 hydrated 闸),所以数据库里是对的,界面上却一直显示被还原的旧值。
       */
       if (isLatestWrite()) {
-        profiles = profiles.map((bot) => (bot.id === id ? before : bot));
-        emit();
+        let rollback = before;
+        if (acceptModelSelection && extractIpcError(error)?.code === 'PRECONDITION_FAILED') {
+          const latest = normalizeDbProfile(await api.get(id).catch(() => null));
+          if (latest) rollback = latest;
+        }
+        // Reading can cross another write or an account switch.
+        if (isLatestWrite()) {
+          profiles = profiles.map((bot) => (bot.id === id ? rollback : bot));
+          emit();
+        }
       }
       throw error;
     });
@@ -1027,6 +1211,14 @@ function duplicateBotName(sourceName: string): string {
 export async function duplicateBotProfile(id: string): Promise<BotProfile> {
   const source = profiles.find((bot) => bot.id === id);
   if (!source) throw new Error('Bot not found');
+  if (source.templateId === 'cindy') return source;
+  const owner = getDataOwnerGeneration();
+  // Copy validated bytes through the existing image ingress, never trust a raw media URL.
+  const avatarImage = isManagedBotAvatarUrl(source.avatar)
+    ? await window.electronAPI.readCachedImageAsBase64({ url: source.avatar })
+    : undefined;
+  assertCurrentOwner(owner);
+  if (avatarImage && !avatarImage.base64) throw new Error('Could not read buddy avatar');
   return addBotProfileAndWait({
     name: duplicateBotName(source.name),
     description: source.description,
@@ -1034,6 +1226,7 @@ export async function duplicateBotProfile(id: string): Promise<BotProfile> {
     userContextSource: source.userContextSource,
     ...(source.gender ? { gender: source.gender } : {}),
     avatar: source.avatar,
+    ...(avatarImage ? { avatarImageBase64: avatarImage.base64 } : {}),
     avatarColor: source.avatarColor,
     skills: [...source.skills],
     capabilities: {

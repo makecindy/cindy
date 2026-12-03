@@ -35,7 +35,8 @@
  *   SOUL.md                     ← 身份。Hermes 同名同义
  *   memories/USER.md            ← 用户画像。Hermes 同路径
  *   system_prompt.md            ← 用户维护的 prompt overlay(有内容才生效,不取代核心协议)
- *   config.json                 ← 旧版兼容副本；运行时权限不再从这里读取
+ *   config.json                 ← 旧版兼容副本；运行时权限不再从这里读取，模型路由也不存
+ *                                 (模型在伙伴冻结快照与会话上；写入/读取都剥掉，老文件迁移时清理)
  *   .claude-plugin/plugin.json  ← 让整个目录能被 Claude Code 当本地 plugin 挂载
  *   skills/<slug>/SKILL.md      ← 技能。pi 直接 `--skill <这个目录>`
  * ```
@@ -76,9 +77,21 @@
 import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import {
+  assertWorkspaceMoveReady,
+  provisionDecoupledWorkspace,
+} from '../workspace-migration/service.js';
+import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
+
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
 /** 原子写的临时文件序号,进程内自增 —— 见 writeTextAtomic 里的并发说明。 */
 let writeSeq = 0;
+/**
+ * link 报这些错误码表示这个文件系统不支持硬链接:Linux 的 vfat / exFAT 报 EPERM,
+ * macOS 与部分网络盘报 ENOTSUP / EOPNOTSUPP,Windows 的 FAT 系列经 libuv 映射为 EISDIR。
+ */
+const HARD_LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR']);
 const LEGACY_OWNER_CLAIM = '.cindy-owner-claim-v1.json';
 
 /** 单个文本槽的上限。灵魂与画像是「说明」,不是知识库。 */
@@ -104,7 +117,7 @@ export class BotProfileFolderError extends Error {
 function botDirName(botId: string): string {
   const trimmed = botId.trim();
   if (!trimmed) throw new BotProfileFolderError('INVALID_ARGS', 'botId required');
-  const safe = trimmed.replace(/[^A-Za-z0-9._-]/g, '-').replace(/^\.+/, '');
+  const safe = teammateFolderName(trimmed);
   if (!safe) {
     throw new BotProfileFolderError('INVALID_ARGS', 'botId is not usable as a directory name');
   }
@@ -126,7 +139,29 @@ export async function ensureBotWorkspaceDir(
   legacyUserDataDir?: string,
 ): Promise<string> {
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
+  await assertWorkspaceMoveReady(userDataDir, botId);
   const workspace = path.join(botProfileDir(userDataDir, botId), 'workspace');
+  const existing = await fs.lstat(workspace).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!existing) {
+    const customRoot = await readBuddyWorkspaceRootForOwner(userDataDir);
+    if (customRoot) {
+      return provisionDecoupledWorkspace(userDataDir, botId, customRoot);
+    }
+    await fs.mkdir(workspace, { recursive: true });
+  }
+  return workspace;
+}
+
+/** Chat-only grants share neither the Bot Home nor a plan's project directory. */
+export async function ensureBotChatOnlyWorkspaceDir(
+  userDataDir: string,
+  botId: string,
+  routeKey: string,
+): Promise<string> {
+  const workspace = path.join(userDataDir, 'chat-workspaces', createHash('sha256').update(routeKey + ':' + botId).digest('hex'));
   await fs.mkdir(workspace, { recursive: true });
   return workspace;
 }
@@ -149,7 +184,7 @@ export async function ensureBotContentDirs(
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
   const home = botProfileDir(userDataDir, botId);
   const workspace = path.join(home, 'workspace');
-  const dirs = [workspace, path.join(home, 'memories'), path.join(home, 'skills')];
+  const dirs = [path.join(home, 'memories'), path.join(home, 'skills')];
   await Promise.all(dirs.map((dir) => fs.mkdir(dir, { recursive: true })));
   return [workspace];
 }
@@ -174,10 +209,12 @@ function resolveInside(userDataDir: string, botId: string, relative: string): st
 }
 
 /** 读一个文本槽。缺失或读不动一律当空,不抛 —— 坏文件不该卡死伙伴。 */
-async function readTextSlot(absPath: string): Promise<string> {
+async function readTextSlot(absPath: string, strict = false): Promise<string> {
   try {
     return await fs.readFile(absPath, 'utf8');
-  } catch {
+  } catch (error) {
+    // Strict readers (cloud sync) must not mistake an unreadable file for an empty one.
+    if (strict && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     return '';
   }
 }
@@ -214,6 +251,52 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
   }
 }
 
+/**
+ * 「不存在才创建」:补种不能覆盖用户已有的文件,也不能留下写到一半的文件(半截
+ * SOUL.md 会被对账当成正式身份收进数据库)。内容总是先完整写进临时文件,目标路径上
+ * 只会出现完整内容。返回是否真的创建了。
+ *
+ * 常见文件系统:用 link 把临时文件挂到目标 —— 目标已存在时报 EEXIST 而不是替换,
+ * 原子且不替换。
+ *
+ * 不支持硬链接的文件系统(exFAT、部分网络盘):Node 不提供 NOREPLACE 的 rename,不存在
+ * 既原子又不替换的写法。这里确认目标不存在后 rename:崩溃时目标要么不存在要么完整,
+ * 不需要任何「写到一半」的猜测与恢复;代价是确认与 rename 两次系统调用之间若有人恰好
+ * 新建了同名文件会被替换 —— 只在这类文件系统、只在该文件本来缺失时存在。所以只有 link
+ * 明确报「不支持硬链接」时才走这条回退;权限、空间、I/O 等其他错误原样抛出,这次不补种。
+ */
+async function writeTextIfAbsent(absPath: string, content: string): Promise<boolean> {
+  if (Buffer.byteLength(content, 'utf8') > BOT_PROFILE_TEXT_MAX_BYTES) {
+    throw new BotProfileFolderError(
+      'TEXT_TOO_LARGE',
+      `content exceeds ${BOT_PROFILE_TEXT_MAX_BYTES} bytes`,
+    );
+  }
+  await fs.mkdir(path.dirname(absPath), { recursive: true });
+  const tmp = `${absPath}.tmp-${process.pid}-${(writeSeq += 1)}`;
+  try {
+    await fs.writeFile(tmp, content, 'utf8');
+    try {
+      await fs.link(tmp, absPath);
+      return true;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return false;
+      if (!code || !HARD_LINK_UNSUPPORTED_CODES.has(code)) throw cause;
+    }
+    try {
+      await fs.access(absPath);
+      return false;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+    }
+    await fs.rename(tmp, absPath);
+    return true;
+  } finally {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
 /** 一份摊开的伙伴档案。 */
 export interface BotProfileFolderContent {
   /** 身份(SOUL.md)。 */
@@ -238,26 +321,73 @@ function parseJsonOr<T>(raw: string, fallback: T, accept: (value: unknown) => bo
   }
 }
 
+/**
+ * 模型路由不是「家」里的值：真正的路由存在伙伴冻结快照和会话上。
+ * 早先播种时把当时那组 `harness/model/...` 一并写了进去，之后永不同步，
+ * 于是文件一直指着伙伴早已不用的型号（2026-11-28 就是按它报错了模型名）。
+ * 所以现在：写入时剥掉，读取时也不返回，已有文件在下一次迁移时清理。
+ */
+const VOLATILE_CONFIG_KEYS: readonly string[] = [
+  'harness', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId',
+  'modelOverride', 'modelChain', 'modelChainOverride',
+];
+
+function isConfigRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 去掉模型路由字段；没有这些字段时原样返回同一个对象。 */
+function withoutVolatileConfig(config: Record<string, unknown>): Record<string, unknown> {
+  if (!VOLATILE_CONFIG_KEYS.some(key => key in config)) return config;
+  return Object.fromEntries(Object.entries(config).filter(([key]) => !VOLATILE_CONFIG_KEYS.includes(key)));
+}
+
+/** 清掉已有 config.json 里的模型路由字段：内容没变就不写，解析失败保持用户原文。 */
+async function pruneVolatileConfig(absPath: string): Promise<void> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(absPath, 'utf8');
+  } catch {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!isConfigRecord(parsed)) return;
+  const pruned = withoutVolatileConfig(parsed);
+  if (pruned === parsed) return;
+  // 读一遍再写是两步：中间用户可能在编辑器里保存了别的字段。写前再确认一次内容没变，
+  // 变了就是用户的新内容，放弃清理而不是盖回去。
+  const current = await fs.readFile(absPath, 'utf8').catch(() => null);
+  if (current !== raw) return;
+  await writeTextAtomic(absPath, `${JSON.stringify(pruned, null, 2)}\n`);
+}
+
 export async function readBotProfileFolder(
   userDataDir: string,
   botId: string,
+  options: { strict?: boolean } = {},
 ): Promise<BotProfileFolderContent> {
   const at = (relative: string) => resolveInside(userDataDir, botId, relative);
+  const strict = options.strict === true;
   const [identitySource, userContextSource, systemPromptOverride, configRaw] = await Promise.all([
-    readTextSlot(at(SLOT.soul)),
-    readTextSlot(at(SLOT.userContext)),
-    readTextSlot(at(SLOT.systemPrompt)),
-    readTextSlot(at(SLOT.config)),
+    readTextSlot(at(SLOT.soul), strict),
+    readTextSlot(at(SLOT.userContext), strict),
+    readTextSlot(at(SLOT.systemPrompt), strict),
+    readTextSlot(at(SLOT.config), strict),
   ]);
   return {
     identitySource,
     userContextSource,
     systemPromptOverride,
-    config: parseJsonOr<Record<string, unknown>>(
+    config: withoutVolatileConfig(parseJsonOr<Record<string, unknown>>(
       configRaw,
       {},
       (value) => !!value && typeof value === 'object' && !Array.isArray(value),
-    ),
+    )),
   };
 }
 
@@ -286,7 +416,7 @@ export async function writeBotProfileFolder(
     writes.push(writeTextAtomic(at(SLOT.systemPrompt), patch.systemPromptOverride));
   }
   if (patch.config !== undefined) {
-    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(patch.config, null, 2)}\n`));
+    writes.push(writeTextAtomic(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(patch.config), null, 2)}\n`));
   }
   await Promise.all(writes);
 }
@@ -328,7 +458,8 @@ export interface BotProfileFolderMigration {
  * 两件事:
  *
  *   1. 用数据库里的当前值播种 `SOUL.md` / `memories/USER.md` / `config.json`。
- *      **只在没有 SOUL.md 时做**,绝不覆盖用户已经改过的文件。
+ *      **只在没有 SOUL.md 时做**,且只补缺失的那几个文件,绝不覆盖用户已经改过的文件。
+ *      SOUL.md 最后写:它在就代表家已建好,其他槽写失败时下次仍会重试补种。
  *   2. 把 `<userData>/bot-skills/<botId>/` 整个搬成 `<家>/skills` 的邻居
  *      (`.claude-plugin/` 一并带走)。一个伙伴一个家,不该散在两处。
  *
@@ -343,19 +474,38 @@ export async function migrateBotProfileFolder(
 ): Promise<BotProfileFolderMigration> {
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
   const soulPath = resolveInside(userDataDir, botId, SLOT.soul);
+  const at = (relative: string) => resolveInside(userDataDir, botId, relative);
   let seeded = false;
+  let seedFailure: unknown = null;
   try {
     await fs.access(soulPath);
   } catch {
-    await writeBotProfileFolder(userDataDir, botId, {
-      identitySource: seed.identitySource,
-      userContextSource: seed.userContextSource,
-      config: seed.config,
-    });
-    seeded = true;
+    // Seed only what is missing, each slot with an atomic create-if-absent: a hand-edited
+    // USER.md or config.json next to a missing SOUL.md — or a file the user saves in an
+    // editor at this very moment — is the user's content and must not be reset.
+    // SOUL.md goes last: its presence is what marks the Home as seeded, so if a sibling
+    // slot fails the next run still sees SOUL.md missing and retries, instead of
+    // reconciling an absent USER.md as an emptied user profile.
+    try {
+      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource);
+      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`);
+      seeded = await writeTextIfAbsent(soulPath, seed.identitySource);
+    } catch (cause) {
+      seedFailure = cause;
+    }
+  }
+  // A Home that already exists may still carry the model name it was seeded with; drop it
+  // once so the folder stops claiming a route the buddy no longer uses.
+  try {
+    await pruneVolatileConfig(at(SLOT.config));
+  } catch (cause) {
+    seedFailure ??= cause;
   }
 
+  // Skills move regardless: a seeding failure (e.g. disk full) must not also strand the
+  // Bot's legacy skills.
   const skillsMoved = await migrateBotSkillsIntoProfileFolder(userDataDir, botId, legacyUserDataDir);
+  if (seedFailure !== null) throw seedFailure;
   return { seeded, skillsMoved };
 }
 

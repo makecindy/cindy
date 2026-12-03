@@ -6,28 +6,29 @@ import {
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { botProfiles, botProfileVersions } from '../localDb/schema.js';
+import { botProfiles, botProfileVersions, messages } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
-import { getMaker } from '../maker-host/index.js';
-import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
-import { createMessage } from '../localDb/ipc/messages.js';
+import { subscribeNewMakerDefaults } from '../maker-host/newMakerDefaultsCache.js';
+import { resolveSystemLocale, type SupportedLocale } from '../../shared/locale.js';
+import { isSyntheticUserMessageContent } from '../../shared/interruptedTurn.js';
+import { type BotWelcomeContext } from '../../shared/botWelcomeContext.js';
 import { prepareBotInvitationAvatar, finishBotInvitationAvatar } from './botInvitationAvatar.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../shared/botInvitation.js';
-import {
-  BOT_TEMPLATE_PRESET_IDENTITIES,
-  isBotTemplatePresetId,
-} from '../../shared/botTemplatePreset.js';
-import { seedBotTemplateSkills } from './botTemplateSkillSeed.js';
+import { botOpeningGreeting, type BotPackageOpening } from '../../shared/botMarket.js';
+import { withStarterOptionList } from '../../shared/botStarterOptions.js';
+import { createMessage } from '../localDb/ipc/messages.js';
+import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { t } from '../i18n.desktop.js';
 import { seedBotSkillIfMissing } from './botSkillStore.js';
 import { ensureBotContentDirs, writeBotProfileFolder } from './botProfileFolder.js';
 import {
-  botInvitationPrompt,
-  parseBotInvitationDraft,
   type BotInvitationDraft,
 } from './botInvitationDraft.js';
 
 /** The IPC owner supplies reverse calls; this worker never imports the IPC registry. */
 export interface BotInvitationCallbacks {
+  canStartWelcome?(config: Record<string, unknown>): Promise<boolean>;
+  getUserName?(): string | null | undefined;
   createCanonicalSession(input: {
     botId: string;
     expectedCanonicalSessionId: string | null;
@@ -43,12 +44,103 @@ interface Invitation extends BotInvitationProgress {
   draft?: BotInvitationDraft;
   avatarInvocationId?: string;
   avatarPrompt?: string;
+  welcomeContext?: BotWelcomeContext;
+  welcomeClientId?: string;
+  /** Bundled Market package opening; absent for every other invitation. */
+  opening?: BotPackageOpening;
+}
+
+/**
+ * Runtime hooks installed by registerMakerIpc() after both setSessionOpeningModelAdmission()
+ * and AgentInputCoordinator are ready. Keeps cold-start recovery pending until openSession()
+ * can admit models and lets upgrade recovery discard legacy queued welcome items before
+ * clearing welcomeClientId.
+ */
+export interface BotInvitationRuntimeHooks {
+  discardLegacyQueuedWelcome?(sessionId: string): Promise<boolean>;
+}
+let runtimeHooks: BotInvitationRuntimeHooks | undefined;
+export function setBotInvitationRuntimeReady(hooks: BotInvitationRuntimeHooks | null): void {
+  runtimeHooks = hooks ?? undefined;
+  if (runtimeHooks) drainInvitations();
 }
 
 const log = createLogger('botInvitation');
-const pending = new Map<string, () => Promise<void>>();
+type InvitationTask = () => Promise<void | 'waiting-for-model'>;
+const pending = new Map<string, InvitationTask>();
+const waitingForModel = new Map<string, InvitationTask>();
 const running = new Set<string>();
 const MAX_RUNNING = 2;
+let modelRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let unsubscribeDefaults: (() => void) | undefined;
+
+const CJK_SPACED_LOCALES = new Set<SupportedLocale>([
+  'zh-CN',
+  'zh-TW',
+  'zh-Hans-x-lzh',
+  'zh-Hant-x-lzh',
+]);
+const HAN_CHAR = /\p{Script=Han}/u;
+const ASCII_ALNUM = /[A-Za-z0-9]/;
+
+function sanitizeGreetingName(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+/**
+ * Host-authored opening line for newly invited teammates.
+ * Uses the invitation locale (12 supported UI locales, including classical Chinese),
+ * greeting the signed-in user by display name when available and introducing the teammate's name.
+ */
+export function buildStaticBotGreeting(input: {
+  botName: string;
+  userName?: string | null;
+  locale?: string | null;
+}): string {
+  const locale = resolveSystemLocale(input.locale);
+  const name = sanitizeGreetingName(input.botName) || 'Cindy';
+  const userName = sanitizeGreetingName(input.userName);
+  const template = t(userName ? 'bots.welcome.withUser' : 'bots.welcome.generic', locale);
+  const spaceCjkLatin = CJK_SPACED_LOCALES.has(locale);
+  const vars: Record<string, string> = { name, userName };
+  return template.replace(
+    /\{\{(name|userName)\}\}/g,
+    (match, key: string, offset: number, source: string) => {
+      const value = vars[key] ?? '';
+      if (!spaceCjkLatin || !value) return value;
+      const prev = offset > 0 ? source[offset - 1]! : '';
+      const next = source[offset + match.length] ?? '';
+      const lead = prev && HAN_CHAR.test(prev) && ASCII_ALNUM.test(value[0]!) ? ' ' : '';
+      const trail =
+        next && HAN_CHAR.test(next) && ASCII_ALNUM.test(value[value.length - 1]!) ? ' ' : '';
+      return `${lead}${value}${trail}`;
+    },
+  );
+}
+
+function wakeModelWaiters(): void {
+  clearTimeout(modelRetryTimer);
+  modelRetryTimer = undefined;
+  unsubscribeDefaults?.();
+  unsubscribeDefaults = undefined;
+  for (const [key, task] of waitingForModel) pending.set(key, task);
+  waitingForModel.clear();
+  drainInvitations();
+}
+
+function retainModelWaiter(key: string, task: InvitationTask): void {
+  waitingForModel.set(key, task);
+  unsubscribeDefaults ??= subscribeNewMakerDefaults(wakeModelWaiters);
+  // Connections, visibility and harness readiness can change without a new default
+  // mirror. Recheck only deferred jobs, without occupying a worker or calling AI.
+  modelRetryTimer ??= setTimeout(wakeModelWaiters, 5000);
+  modelRetryTimer.unref();
+}
 
 /** Main owns the queue. Closing a renderer never cancels preparation. */
 export function queueBotInvitation(
@@ -61,7 +153,7 @@ export function queueBotInvitation(
   const userDataDir = ownerScopedUserDataPath();
   const client = getDbClient();
   const key = `${owner}:${botId}`;
-  if (pending.has(key) || running.has(key)) return;
+  if (pending.has(key) || running.has(key) || waitingForModel.has(key)) return;
   const assertOwner = () => {
     if (
       isAppSessionBoundaryPending() ||
@@ -106,7 +198,8 @@ export function queueBotInvitation(
       (first.invitation.stage === 'failed' && !retry)
     )
       return;
-    const portraitOnly = first.invitation.stage === 'ready' ||
+    const portraitOnly =
+      first.invitation.stage === 'ready' ||
       (first.invitation.stage === 'avatar' && Boolean(first.profile.canonicalSessionId));
     const invitationId = first.invitation.id;
     const save = async (
@@ -152,64 +245,22 @@ export function queueBotInvitation(
         state = (await load()).invitation!;
       }
       if (state.stage === 'failed') {
-        await save({ stage: state.draft ? 'skills' : 'profile' });
+        await save({ stage: 'skills' });
         state = (await load()).invitation!;
       }
-      const preset = isBotTemplatePresetId(first.config.templateId)
-        ? first.config.templateId
-        : null;
-      let draft = state.draft;
-      if (!preset && !draft && state.stage === 'profile') {
-        assertOwner();
-        const result = await requestUtilityText(
-          getMaker(),
-          botInvitationPrompt(first.profile.displayName, first.profile.description, state.locale),
-          {
-            maxTokens: 5500,
-            timeoutMs: 90000,
-            disableReasoning: true,
-            signal: AbortSignal.timeout(100000),
-            beforeDispatch: async () => {
-              assertOwner();
-              return true;
-            },
-          },
-        );
-        assertOwner();
-        if (!result.ok) throw new Error('INVITATION_GENERATION_FAILED');
-        draft = parseBotInvitationDraft(result.text);
-        await save({ draft, avatarPrompt: draft.avatarPrompt, stage: 'skills' });
-      } else if (state.stage === 'profile') await save({ stage: 'skills' });
-
-      const presetVoice = state.locale.startsWith('zh')
-        ? ({
-            cindy:
-              '性格与聊天习惯：亲切、好奇，愿意听人把话说完。日常回复通常两三句话，不把闲聊变成工作清单；写作或整理资料时再充分展开。',
-            dash: '性格与聊天习惯：开朗坦率，有审美也有主见，喜欢聊产品背后的人。日常交流简短有来有往；认真讨论决策时才展开理由，不摆领导架子。',
-            lizi: '性格与聊天习惯：耐心，爱钻研，带一点轻松的幽默。闲聊通常两三句话，用熟悉的例子解释难题；需要写代码或分析时再完整展开。',
-          } as const)
-        : ({
-            cindy:
-              'Personality and voice: warm, curious, an attentive listener. Keep everyday replies to a few natural sentences; expand for writing and research. Do not turn casual conversation into a checklist.',
-            dash: 'Personality and voice: candid, curious and opinionated, interested in people behind products. Keep everyday conversation brief; expand reasoning for real decisions. Never condescend.',
-            lizi: 'Personality and voice: patient, inventive and quietly humorous. A few natural sentences for everyday conversation; familiar examples for hard ideas, full detail for code and analysis.',
-          } as const);
-      const presetIdentity = preset
-        ? BOT_TEMPLATE_PRESET_IDENTITIES[preset].replace(
-            /^# 身份\n你是 (?:Cindy|Dash|LiZi)/,
-            `# 身份\n你是 ${first.profile.displayName}`,
-          )
-        : first.version.identitySource;
+      const draft = state.draft;
+      // Old invitations already store their identity. Retired template ids must
+      // never reconstruct or overwrite that identity on upgrade.
+      if (state.stage === 'profile') await save({ stage: 'skills' });
       const identity = draft
         ? `${draft.background}\n\n${draft.conversationStyle}`
-        : `${presetIdentity}\n\n${first.profile.description}\n\n${preset ? presetVoice[preset] : ''}`;
+        : first.version.identitySource;
       // Resume from real artifacts, with no paid generation repeated after a successful checkpoint.
       state = (await load()).invitation!;
       if (state.stage === 'skills') {
         assertOwner();
         await ensureBotContentDirs(userDataDir, botId);
         assertOwner();
-        if (preset) await seedBotTemplateSkills(userDataDir, botId, preset);
         if (draft)
           for (const skill of draft.skills) {
             assertOwner();
@@ -252,22 +303,108 @@ export function queueBotInvitation(
       }
       if (portraitOnly) return;
       const current = await load();
+      try {
+        if (callbacks.canStartWelcome && !(await callbacks.canStartWelcome(current.config))) {
+          assertOwner();
+          return 'waiting-for-model';
+        }
+      } catch (error) {
+        assertOwner();
+        if ((error as { code?: string }).code === 'MODEL_VISIBILITY_NOT_READY')
+          return 'waiting-for-model';
+        throw error;
+      }
+      assertOwner();
       const canonical = await callbacks.createCanonicalSession({
         botId,
         expectedCanonicalSessionId: current.profile.canonicalSessionId,
         expectedProfileVersion: current.profile.currentVersion,
       });
       assertOwner();
-      await createMessage(canonical.canonicalSessionId, {
-        clientId: `bot-welcome:${botId}`,
-        role: 'assistant',
-        content: draft?.greeting || first.profile.description || first.profile.displayName,
-        agentKind: null,
-      });
+      // Host writes the opening directly as a normal teammate message — no companion-model
+      // turn or auxiliary-model rewrite — unless the user has already spoken.
+      const sessionId = canonical.canonicalSessionId;
+      // Upgrade compatibility: an unfinished legacy invitation may have left a hidden
+      // model-welcome item in the session's restored queue. Clear it before clearing
+      // welcomeClientId so the user's first message never releases a duplicate model greeting.
+      if ((current.invitation?.welcomeClientId || current.profile.canonicalSessionId) && runtimeHooks?.discardLegacyQueuedWelcome) {
+        const cleared = await runtimeHooks.discardLegacyQueuedWelcome(sessionId);
+        assertOwner();
+        if (!cleared && current.invitation?.welcomeClientId) {
+          const count = (openingWriteFailures.get(invitationId) ?? 0) + 1;
+          if (count >= OPENING_WRITE_ATTEMPTS) {
+            openingWriteFailures.delete(invitationId);
+            throw new Error('INVITATION_LEGACY_QUEUE_UNAVAILABLE');
+          }
+          openingWriteFailures.set(invitationId, count);
+          log.warn('legacy queued welcome not cleared; retrying', { botId, count });
+          return 'waiting-for-model';
+        }
+      }
+      const userHasSpoken = async () => {
+        const rows = await db
+          .select({ content: messages.content })
+          .from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user')));
+        return rows.some(row => !isSyntheticUserMessageContent(row.content));
+      };
+      if (!(await userHasSpoken())) {
+        assertOwner();
+        const opening = current.invitation?.opening;
+        const options = opening?.starterOptions ?? [];
+        const text = opening
+          ? withStarterOptionList(botOpeningGreeting(opening.welcome), options)
+          : buildStaticBotGreeting({
+              botName: current.profile.displayName,
+              userName: callbacks.getUserName?.(),
+              locale: current.invitation?.locale,
+            });
+        try {
+          await createMessage(
+            sessionId,
+            {
+              clientId: `bot-opening:${invitationId}`,
+              role: 'assistant',
+              content: text,
+              agentKind: null,
+              ...(options.length ? { agentMeta: { botStarterOptions: options } } : {}),
+            },
+            {
+              broadcastOwnerScope: captureDataOwnerBroadcastScope(),
+              requireNoUserMessage: true,
+            },
+          );
+        } catch (error) {
+          assertOwner();
+          if ((error as { code?: string }).code !== 'MESSAGE_USER_ALREADY_SPOKE') {
+            const count = (openingWriteFailures.get(invitationId) ?? 0) + 1;
+            if (count >= OPENING_WRITE_ATTEMPTS) {
+              openingWriteFailures.delete(invitationId);
+              throw error;
+            }
+            // The chat already exists: re-queue on the 5s waiter for transient DB failures.
+            openingWriteFailures.set(invitationId, count);
+            log.warn('opening message not stored; retrying', {
+              botId,
+              count,
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
+            return 'waiting-for-model';
+          }
+        }
+      }
+      openingWriteFailures.delete(invitationId);
       assertOwner();
       // Draft skills are now real SKILL.md files; do not duplicate their bodies forever.
-      await save({ stage: 'ready', draft: undefined });
+      await save({
+        stage: 'ready',
+        draft: undefined,
+        welcomeContext: undefined,
+        welcomeClientId: undefined,
+        opening: undefined,
+      });
     } catch (error) {
+      openingWriteFailures.delete(invitationId);
       log.warn('companion preparation paused', {
         botId,
         error: error instanceof Error ? error.name : typeof error,
@@ -278,15 +415,27 @@ export function queueBotInvitation(
   drainInvitations();
 }
 
+/** Stored-write failures per invitation; the third one marks the invitation failed. */
+const OPENING_WRITE_ATTEMPTS = 3;
+const openingWriteFailures = new Map<string, number>();
+
 function drainInvitations(): void {
+  // Cold-start DB recovery can precede Maker IPC registration (and openSession's model
+  // admission). Keep owner-bound invitations queued until the runtime barrier opens.
+  if (!runtimeHooks) return;
   while (running.size < MAX_RUNNING && pending.size) {
     const [key, task] = pending.entries().next().value!;
     pending.delete(key);
     running.add(key);
+    let waiting = false;
     void task()
+      .then(outcome => {
+        waiting = outcome === 'waiting-for-model';
+      })
       .catch(() => undefined)
       .finally(() => {
         running.delete(key);
+        if (waiting) retainModelWaiter(key, task);
         drainInvitations();
       });
   }

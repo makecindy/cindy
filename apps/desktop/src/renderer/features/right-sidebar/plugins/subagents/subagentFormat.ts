@@ -1,3 +1,4 @@
+import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 /**
  * Presentation helpers shared by the Subagent list and detail views.
  *
@@ -26,7 +27,7 @@ import type {
 import { formatCompactTokens } from '@/lib/usageFormat';
 
 /** Run status plus the queued state only children can be in. */
-export type SubagentDisplayStatus = SubagentRun['status'] | 'queued';
+export type SubagentDisplayStatus = SubagentChildRun['status'];
 
 export function statusIcon(status: SubagentDisplayStatus): LucideIcon {
   if (status === 'completed') return CheckCircle2;
@@ -35,16 +36,19 @@ export function statusIcon(status: SubagentDisplayStatus): LucideIcon {
   return LoaderCircle;
 }
 
-export function formatDuration(ms: number | undefined): string | undefined {
+export function formatDuration(ms: number | undefined, t?: TFunction): string | undefined {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return undefined;
-  const seconds = Math.max(1, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
+  return formatSessionDuration(ms, t);
+}
+
+export function reportedActivityLabel(activity: SubagentRun['capabilities']['reportedActivity'], t: TFunction): string | undefined {
+  if (activity === 'unknown') return t('issueTracker.mine.statusUnknown');
+  if (activity === 'idle') return t('chat.systemCard.status.idle');
+  if (activity === 'requires_action') return t('rightSidebar.subagents.awaitingApproval');
 }
 
 export function providerLabel(provider: SubagentProvider): string {
+  if (provider === 'acp') return 'ACP';
   if (provider === 'claude-code') return 'Claude Code';
   if (provider === 'codex') return 'Codex';
   // 轮 33 C2:'PI' → 'Pi'(与全产品命名一致)。
@@ -74,7 +78,7 @@ export function usageMetadata(
   options: { includeCost?: boolean } = {},
 ): string[] {
   const parts: string[] = [];
-  const duration = formatDuration(usage?.durationMs);
+  const duration = formatDuration(usage?.durationMs, t);
   if (duration) parts.push(duration);
   if (typeof usage?.totalTokens === 'number' && usage.totalTokens > 0) {
     parts.push(
@@ -111,6 +115,7 @@ export function childMetadata(child: SubagentChildRun, t: TFunction): string[] {
 
 export function childStatusLabel(child: SubagentChildRun, t: TFunction): string {
   if (child.awaitingApproval) return t('rightSidebar.subagents.awaitingApproval');
+  if (child.status === 'unknown') return t('issueTracker.mine.statusUnknown');
   if (child.status === 'queued') return t('rightSidebar.subagents.queued');
   return t(`chat.agentTask.status.${child.status}`);
 }

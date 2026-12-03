@@ -2,11 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, PROTOCOL_VERSION, type Envelope } from '@cindy/device-link';
 import {
   applyAccessRevokedFrame,
+  markDeviceAccessRevoked,
   isAccessRevokedError,
   withAccessRevokedHandling,
 } from '@/device-link/accessRevoked';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import {
+  beginPluginResourceRead,
+  buildPluginResourceCacheKey,
+  clearPluginResultCardCache,
+  peekPluginResourceCache,
+} from '@/session/pluginResultCardCache';
 import type { PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 
 function session(id: string): RemoteSession {
@@ -49,6 +56,7 @@ describe('mobile device-link access revocation', () => {
   beforeEach(() => {
     remoteSessionStore.clear();
     revokedDevicesStore.clearAll();
+    clearPluginResultCardCache();
   });
 
   it('recognizes protocol and desktop IPC revoked errors', () => {
@@ -58,10 +66,20 @@ describe('mobile device-link access revocation', () => {
     expect(isAccessRevokedError(new DeviceLinkError('REMOTE_DISABLED', 'disabled'))).toBe(false);
   });
 
-  it('marks the device revoked and removes mirrored sessions from link-close(revoked)', () => {
+  it('marks the device revoked and removes mirrored sessions from link-close(revoked)', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     remoteSessionStore.mergeMessages('s1', [message('m1', 's1')]);
     remoteSessionStore.setPendingInteractions('s1', [pending('req-1')]);
+    const cardKey = buildPluginResourceCacheKey(1, 'dev-1', 's1', 'call-1', 'plugin-results', 'card', false);
+    await beginPluginResourceRead(
+      { binding: cardKey, accountGeneration: 1, deviceId: 'dev-1', sessionId: 's1', initialCallId: 'call-1', collectionId: 'plugin-results', kind: 'card', followMailReplacement: false },
+      {
+        force: false,
+        connectionEpoch: 1,
+        loader: async () => ({ callId: 'call-1', blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'PR #1' }], title: 'GitHub', error: false, pollsPrStatus: true, superseded: false }),
+      },
+    ).promise;
+    expect(peekPluginResourceCache(cardKey)).toBeDefined();
 
     const env: Envelope = {
       v: PROTOCOL_VERSION,
@@ -75,6 +93,7 @@ describe('mobile device-link access revocation', () => {
     expect(remoteSessionStore.getSessions()).toEqual([]);
     expect(remoteSessionStore.getMessages('s1')).toEqual([]);
     expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    expect(peekPluginResourceCache(cardKey)).toBeUndefined();
   });
 
   it('updates revoked mirror state around guarded operations', async () => {
@@ -87,6 +106,20 @@ describe('mobile device-link access revocation', () => {
     expect(revokedDevicesStore.has('dev-1')).toBe(true);
 
     await expect(withAccessRevokedHandling('dev-1', vi.fn(async () => 'ok'))).resolves.toBe('ok');
+    expect(revokedDevicesStore.has('dev-1')).toBe(false);
+  });
+
+  it.each([false, true])('late success cannot clear a newer revocation (initially revoked: %s)', async initiallyRevoked => {
+    if (initiallyRevoked) markDeviceAccessRevoked('dev-1');
+    let resolve!: (value: string) => void;
+    const result = withAccessRevokedHandling('dev-1', () => new Promise<string>(done => { resolve = done; }));
+    markDeviceAccessRevoked('dev-1');
+    resolve('old success');
+    await result;
+    expect(revokedDevicesStore.has('dev-1')).toBe(true);
+    await withAccessRevokedHandling('dev-2', async () => 'unaffected');
+    expect(revokedDevicesStore.has('dev-1')).toBe(true);
+    await withAccessRevokedHandling('dev-1', async () => 'new authorization');
     expect(revokedDevicesStore.has('dev-1')).toBe(false);
   });
 });

@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import codexPackage from '../../../../tools/codex-package/latest.json';
+import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
 
-import { BOOTSTRAP_SH } from '../bootstrap/bootstrap-script.js';
+import { BOOTSTRAP_SH, VERIFY_CODEX_LAYOUT_SH } from '../bootstrap/bootstrap-script.js';
 import {
   installRemoteAgent,
   PINNED_CLAUDE_CODE_VERSION,
@@ -12,6 +18,65 @@ import {
 import type { RemoteHost } from '../RemoteHost.js';
 
 describe('remote agent installer', () => {
+  let bash: string;
+
+  /**
+   * One readiness scenario on a throwaway POSIX-style remote home: build the
+   * layout, then run the real probe + install path through Git Bash with every
+   * download stubbed, so an upgrade request cannot reach the network.
+   */
+  const runReadinessScenario = async (complete: boolean, version: string) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-readiness-'));
+    try {
+      const installDir = path.join(root, '.xdt-server', 'v1');
+      const current = path.join(installDir, 'codex-home', 'packages', 'standalone', 'current');
+      const files = complete
+        ? ['codex', 'bin/codex', 'bin/codex-code-mode-host', 'codex-path/rg', 'codex-resources/bwrap', 'codex-package.json']
+        : ['codex'];
+      for (const file of files) {
+        const target = path.join(current, file);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, '#!/bin/sh\nprintf "codex-cli ' + version + '\\n"\n');
+        chmodSync(target, 0o755);
+      }
+      writeFileSync(path.join(installDir, '.installed-codex'), '');
+      const outputs: string[] = [];
+      const host = {
+        exec: async (command: string, opts: { input?: string }) => {
+          const args = [...command.matchAll(/'([^']*)'/g)].map((match) => match[1]);
+          expect(args).toContain(PINNED_CODEX_RELEASE_VERSION);
+          const result = spawnSync(bash, ['-s', '--', ...args], {
+            cwd: root, encoding: 'utf8',
+            // Hook timers cannot interrupt spawnSync. Bound each of the two
+            // real calls below the existing 60s setup budget, including cold start.
+            timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true,
+            input: 'export HOME="$PWD"\ncurl() { return 1; }\nwget() { return 1; }\n' + opts.input,
+          });
+          expect(result.error).toBeUndefined();
+          outputs.push(result.stdout);
+          return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+        },
+      } as Pick<RemoteHost, 'exec'> as RemoteHost;
+      const probe = await probeRemoteAgent(host, 'codex');
+      const install = await installRemoteAgent(host, 'codex');
+      return { probe, install, outputs };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  beforeAll(async () => {
+    const shell = resolvePosixShell('bash');
+    if (!shell) throw new Error('Git Bash is required for the remote bootstrap tests');
+    bash = shell;
+    // The real probe + bootstrap initialize Bash and its helpers together.
+    // A separate no-op launch added no behavior coverage, but its independent
+    // 8s deadline aborted all 18 tests on Windows (run 46780707739).
+    // Keep cold-start work in this existing setup budget; each test retains
+    // its normal timeout and real script assertions.
+    await runReadinessScenario(false, PINNED_CODEX_RELEASE_VERSION);
+  }, 60_000);
+
   it('passes the pinned Codex release to the remote bootstrap script', async () => {
     const calls: Array<{ command: string; input: string }> = [];
     const host = {
@@ -33,6 +98,9 @@ describe('remote agent installer', () => {
 
     expect(result.ready).toBe(true);
     expect(result.installedVersion).toBe(PINNED_CODEX_RELEASE_VERSION);
+    expect(PINNED_CODEX_RELEASE_VERSION).toBe(codexPackage.version);
+    // Full-package install.sh preserves this alias for legacy daemon callers.
+    expect(result.binaryPath).toBe('/home/u/.xdt-server/v1/codex-home/packages/standalone/current/codex');
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toContain(`'${PINNED_CODEX_RELEASE_VERSION}'`);
     expect(calls[0].input).toBe(BOOTSTRAP_SH);
@@ -41,6 +109,47 @@ describe('remote agent installer', () => {
   it('runs install.sh with --release when a Codex release arg is present', () => {
     expect(BOOTSTRAP_SH).toContain('INSTALLER_URL="https://github.com/openai/codex/releases/download/rust-v$CODEX_RELEASE/install.sh"');
     expect(BOOTSTRAP_SH).toContain('sh "$INSTALLER_TMP" --release "$CODEX_RELEASE"');
+  });
+
+  it('keeps the generated bootstrap valid bash', () => {
+    const result = spawnSync(bash, ['-n'], { input: BOOTSTRAP_SH, encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([
+    { name: 'legacy standalone requires upgrade', os: 'Darwin', legacy: true, missing: '', ok: false },
+    { name: 'complete macOS package', os: 'Darwin', legacy: false, missing: 'codex-resources/bwrap', ok: true },
+    { name: 'complete Linux package', os: 'Linux', legacy: false, missing: '', ok: true },
+    { name: 'missing code-mode host', os: 'Darwin', legacy: false, missing: 'bin/codex-code-mode-host', ok: false },
+    { name: 'missing ripgrep', os: 'Darwin', legacy: false, missing: 'codex-path/rg', ok: false },
+    { name: 'missing package manifest', os: 'Darwin', legacy: false, missing: 'codex-package.json', ok: false },
+    { name: 'missing Linux sandbox', os: 'Linux', legacy: false, missing: 'codex-resources/bwrap', ok: false },
+  ])('checks $name using the remote layout guard', ({ os: remoteOs, legacy, missing, ok }) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-ssh-codex-layout-'));
+    try {
+      const files = legacy ? ['codex'] : [
+        'codex', 'codex-package.json', 'bin/codex', 'bin/codex-code-mode-host',
+        'codex-path/rg', 'codex-resources/bwrap',
+      ];
+      if (!legacy) mkdirSync(path.join(root, 'codex-resources'), { recursive: true });
+      for (const file of files.filter((file) => file !== missing)) {
+        const destination = path.join(root, file);
+        mkdirSync(path.dirname(destination), { recursive: true });
+        writeFileSync(destination, '#!/bin/sh\nexit 0\n');
+        chmodSync(destination, 0o755);
+      }
+      const result = spawnSync(bash, ['-c', `
+        BIN_PATH="$PWD/codex"
+        uname() { printf '%s\n' '${remoteOs}'; }
+        ${VERIFY_CODEX_LAYOUT_SH}
+        verify_codex_layout
+      `], { cwd: root, encoding: 'utf8' });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(ok ? 0 : 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('pins Claude Code for probe and install, and rejects a stale sentinel version', async () => {
@@ -72,8 +181,26 @@ describe('remote agent installer', () => {
       'NPM_PKG="@anthropic-ai/claude-code@$CLAUDE_RELEASE"',
     );
     expect(calls[1].input).toContain(
-      'Claude Code version ${V%% *} != managed pin $CLAUDE_RELEASE',
+      '$AGENT_KIND version $V does not match managed pin',
     );
+  });
+
+  it.each([
+    { name: 'legacy standalone', complete: false, version: PINNED_CODEX_RELEASE_VERSION, ready: false },
+    { name: 'old full package', complete: true, version: '0.0.1', ready: false },
+    { name: 'current full package', complete: true, version: PINNED_CODEX_RELEASE_VERSION, ready: true },
+  ])('probe and bootstrap agree on $name readiness', async ({ complete, version, ready }) => {
+    const { probe, install, outputs } = await runReadinessScenario(complete, version);
+    expect(probe.installed).toBe(ready);
+    expect(install.ready).toBe(ready);
+    if (complete && !ready) {
+      // A runnable stale release needs an upgrade, not binary-failure diagnostics.
+      expect(outputs[1]).toContain(`version codex-cli ${version} does not match managed pin`);
+      expect(outputs[1]).not.toContain('[verify-fail file]');
+      expect(outputs[1]).not.toContain('[verify-fail head]');
+    }
+    if (!ready) expect(outputs[1]).toContain('INSTALL_START codex-package');
+    else expect(outputs[1]).not.toContain('INSTALL_START');
   });
 
   it('probes pi binary presence + version match', async () => {

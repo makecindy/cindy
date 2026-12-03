@@ -16,11 +16,19 @@
  * 里 running 归一为 idle(导入端没有正在跑的 turn)。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fsp } from 'node:fs';
+import { createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 
 import JSZip from 'jszip';
-import { isClaudeProjectKeyExact, sanitizeClaudeProjectKey } from '@cindy/maker-core';
+import { migrationNativeContext } from './migrationNativeContext';
+import { writeMigratedTranscript } from './migrationTranscriptWriter';
+import {
+  acpHarnessKeyFromProviderId,
+  acpProviderIdForHarness,
+  isClaudeProjectKeyExact,
+  sanitizeClaudeProjectKey,
+} from '@cindy/maker-core';
 import { app } from 'electron';
 
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -31,6 +39,7 @@ import type {
 } from '../localDb/client/tx/types.js';
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace.js';
 import { createLogger } from '../logger.js';
+import { resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
 import {
   importSharedCodexThread,
   removeSharedCodexThread,
@@ -47,27 +56,30 @@ import {
   getSessionDir,
   removeSession as removeSessionImages,
   resolveSafe as resolveImageUrl,
-} from '../imageCacheStore.js';
+} from '../imageCacheStore.desktop.js';
 import { resolveSafe as resolveVideoUrl } from '../videoCacheStore.js';
 import { resolveSafe as resolveModelUrl } from '../modelCacheStore.js';
 import {
   parseBlobUrl,
   mimeForExt,
   resolveHashRef as resolveBlobHashRef,
-} from '../cindy-media/blobStore.js';
+} from '../cindy-media/blobStore.desktop.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
-import type { MediaRefCompensationScope } from '../cindy-media/refCompensationJournal.js';
+import type { MediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import {
   removeSessionRefs as removeSessionMediaRefs,
   removeSessionRefsIfDeleted,
   type LedgerDb,
 } from '../cindy-media/ledger.js';
 import { withSessionRouteLocks } from '../localDb/sessionRouteLock.js';
+import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
+import { buildHandoff, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
 
 import { openPayload } from './xdtshareCrypto.js';
 import {
   XdtshareError,
   validateManifest,
+  type XdtshareAgentKind,
   type XdtshareFidelity,
   type XdtshareManifest,
   type XdtshareOrcaWorkerManifest,
@@ -102,7 +114,9 @@ function sweepExpiredDrafts(): void {
 
 export interface SharePreview {
   title: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: XdtshareAgentKind;
+  /** 插件引擎来源引擎 id(仅 agentKind === 'acp' 时出现)。 */
+  providerId?: string | null;
   workspaceKind: 'project' | 'dialogue';
   originalWorkingDir: string | null;
   exportedAt: string;
@@ -112,6 +126,10 @@ export interface SharePreview {
   mediaCount: number;
   /** 协同包携带的 Worker 会话数;普通包为 0。 */
   orcaWorkerCount: number;
+  /** 协同包是否含插件引擎 Worker(供迁移保真度判定)。 */
+  hasAcpWorker?: boolean;
+  /** 协同包中插件引擎 Worker 各自声明的 providerId(供迁移目标端校验插件可用性)。 */
+  acpWorkerProviderIds?: Array<string | null>;
 }
 
 export type InspectResult =
@@ -123,9 +141,12 @@ function codedError(code: string, message: string): Error {
 }
 
 function toPreview(manifest: XdtshareManifest): SharePreview {
+  const acpWorkers = manifest.orca?.workers.filter((w) => w.agentKind === 'acp') ?? [];
+  const hasAcpWorker = acpWorkers.length > 0;
   return {
     title: manifest.title,
     agentKind: manifest.agentKind,
+    ...(manifest.agentKind === 'acp' ? { providerId: manifest.providerId ?? null } : {}),
     workspaceKind: manifest.workspaceKind,
     originalWorkingDir: manifest.originalWorkingDir,
     exportedAt: manifest.exportedAt,
@@ -134,15 +155,34 @@ function toPreview(manifest: XdtshareManifest): SharePreview {
     messageCount: manifest.counts.messages,
     mediaCount: manifest.counts.media,
     orcaWorkerCount: manifest.orca?.workers.length ?? 0,
+    ...(hasAcpWorker
+      ? {
+          hasAcpWorker: true,
+          acpWorkerProviderIds: acpWorkers.map((w) => w.providerId ?? null),
+        }
+      : {}),
   };
 }
 
 async function loadZipAndManifest(
   zipBytes: Buffer,
+  resourceBudgetBytes?: number,
 ): Promise<{ zip: JSZip; manifest: XdtshareManifest }> {
   const zip = await JSZip.loadAsync(zipBytes).catch(() => {
     throw new XdtshareError('SHARE_FILE_INVALID', 'payload is not a readable zip');
   });
+  if (resourceBudgetBytes !== undefined) {
+    let inflated = 0;
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue;
+      // JSZip's loaded central-directory sizes are available before inflating any entry.
+      const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+      if (!Number.isSafeInteger(size) || size! < 0) throw codedError('SHARE_FILE_INVALID', 'invalid zip size');
+      inflated += size!;
+      if (!Number.isSafeInteger(inflated) || inflated > resourceBudgetBytes)
+        throw codedError('SHARE_FILE_INVALID', 'MIGRATION_NO_MEMORY');
+    }
+  }
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) throw new XdtshareError('SHARE_FILE_INVALID', 'manifest.json missing');
   let parsed: unknown;
@@ -155,14 +195,23 @@ async function loadZipAndManifest(
 }
 
 /** 第一段:读文件、解头。明文直接出预览;加密只报 encrypted,等 unlock。 */
-export async function inspectShareFile(filePath: string): Promise<InspectResult> {
-  sweepExpiredDrafts();
+export async function inspectShareFile(filePath: string, hostResources?: { resourceBudgetBytes: number }): Promise<InspectResult> {
   const stat = await fsp.stat(filePath).catch(() => null);
   if (!stat?.isFile()) throw codedError('SHARE_FILE_INVALID', 'file not found');
-  if (stat.size > SHARE_FILE_READ_LIMIT_BYTES) {
-    throw codedError('SHARE_FILE_INVALID', 'file too large');
+  const readLimit = hostResources?.resourceBudgetBytes ?? SHARE_FILE_READ_LIMIT_BYTES;
+  if (!Number.isSafeInteger(readLimit) || readLimit < 0 || stat.size > readLimit) {
+    throw codedError('SHARE_FILE_INVALID', hostResources ? 'MIGRATION_NO_MEMORY' : 'file too large');
   }
   const fileBytes = await fsp.readFile(filePath);
+  return inspectShareBytes(fileBytes, filePath, hostResources);
+}
+
+/** Host-approved handoff bytes enter the same parser without reopening their source path. */
+export async function inspectShareBytes(fileBytes: Buffer, filePath: string, hostResources?: { resourceBudgetBytes: number }): Promise<InspectResult> {
+  sweepExpiredDrafts();
+  const readLimit = hostResources?.resourceBudgetBytes ?? SHARE_FILE_READ_LIMIT_BYTES;
+  if (!Number.isSafeInteger(readLimit) || readLimit < 0 || fileBytes.byteLength > readLimit)
+    throw codedError('SHARE_FILE_INVALID', hostResources ? 'MIGRATION_NO_MEMORY' : 'file too large');
   const draftId = randomUUID();
 
   // 先探测头:加密文件不需要密码也能识别出「这是加密的 .xdtshare」。
@@ -184,7 +233,7 @@ export async function inspectShareFile(filePath: string): Promise<InspectResult>
     throw err;
   }
 
-  const { zip, manifest } = await loadZipAndManifest(opened.zipBytes);
+  const { zip, manifest } = await loadZipAndManifest(opened.zipBytes, hostResources?.resourceBudgetBytes);
   drafts.set(draftId, {
     filePath,
     lockedBytes: null,
@@ -229,7 +278,7 @@ export interface ShareImportDraftPrefs {
   effort?: string;
   permissionMode?: string;
   planMode?: boolean;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   providerId?: string | null;
 }
 
@@ -259,8 +308,21 @@ export interface CommitShareImportOptions {
 /** Stable owner-bound resources captured synchronously by the production IPC entry. */
 export interface CommitShareImportRuntimeScope {
   dbClient: DbClient;
+  /** Host-only handoff identity. Never accepted from the ordinary share-import IPC. */
+  migration?: {
+    sessionId: string;
+    workingDir: string;
+    workers?: Array<{ sourceSessionId: string; sessionId: string; workingDir: string }>;
+    agentPrefs?: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>>;
+    /** Canonical ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`) enabled on this computer. */
+    availableAcpProviders?: ReadonlySet<string>;
+    /** Transcript ref path → delivered file, for transcripts the exporter kept out of the zip. */
+    externalTranscripts?: ReadonlyMap<string, string>;
+  };
   assertStillValid(): void;
   refCompensationScope: MediaRefCompensationScope;
+  /** Persist cleanup intent before an overwrite transaction marks old sessions deleted. */
+  requestWorktreeRecycle?: (sessionId: string) => Promise<void>;
 }
 
 export interface CommitShareImportResult {
@@ -303,6 +365,7 @@ interface WorkerImportPlan {
   bundledTranscripts?: BundledTranscript[];
   /** pi 便携 id 已映射为本机绝对路径;codex/cc 为包内 id 原样。 */
   activeSdkSessionId: string | null;
+  workingDir?: string;
 }
 
 /**
@@ -377,12 +440,46 @@ export async function commitShareImport(
     }
   }
 
+  if (runtimeScope.migration) {
+    const availableAcpProviders = runtimeScope.migration.availableAcpProviders;
+    if (manifest.agentKind === 'acp') {
+      const requiredProvider = resolveCanonicalAcpProviderId(sessionSnapshot, manifest.providerId);
+      if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+      }
+    }
+    const workers = runtimeScope.migration.workers ?? [];
+    if (workers.length !== workerPlans.length || (runtimeScope.migration.workers !== undefined) !== !!manifest.orca)
+      throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TEAM_CHANGED');
+    const matched = new Set<string>();
+    for (const plan of workerPlans) {
+      if (!runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+      if (plan.manifest.agentKind === 'acp') {
+        const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
+        if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
+          throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+        }
+      }
+      const member = workers.find(
+        (worker) => worker.sourceSessionId === plan.snapshot.migrationSourceId,
+      );
+      if (!member || matched.has(member.sessionId))
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TEAM_CHANGED');
+      matched.add(member.sessionId);
+      plan.newId = member.sessionId;
+      plan.workingDir = member.workingDir;
+      if (!(await guarded(() => fsp.stat(member.workingDir))).isDirectory())
+        throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_WORKSPACE_CHANGED');
+    }
+  }
+
   // ── 前置校验 ──
   const now = Date.now();
-  const newId = randomUUID();
+  const newId = runtimeScope.migration?.sessionId ?? randomUUID();
   let workingDir: string;
-  if (manifest.workspaceKind === 'project') {
-    const dir = typeof opts.workingDir === 'string' ? opts.workingDir.trim() : '';
+  if (manifest.workspaceKind === 'project' || runtimeScope.migration) {
+    const dir = runtimeScope.migration?.workingDir ?? (typeof opts.workingDir === 'string' ? opts.workingDir.trim() : '');
     if (!dir) throw codedError('INVALID_PARAMS', 'workingDir is required for project sessions');
     const stat = await guarded(() => fsp.stat(dir).catch(() => null));
     if (!stat?.isDirectory()) {
@@ -424,7 +521,20 @@ export async function commitShareImport(
     }
     return bundled;
   };
-  const bundledTranscripts = filterBundled(manifest.transcripts, 'transcripts');
+  const originalBundledTranscripts = filterBundled(manifest.transcripts, 'transcripts');
+  const migratedContext = runtimeScope.migration
+    ? migrationNativeContext(
+        runtimeScope.migration.sessionId,
+        [manifest, ...workerPlans.map((plan) => plan.manifest)]
+          .filter((member) => member.agentKind !== 'pi' && member.agentKind !== 'acp')
+          .flatMap((member) => member.transcripts.map((t) => t.sdkSessionId)),
+      )
+    : null;
+  const bundledTranscripts = originalBundledTranscripts.map((transcript) =>
+    migratedContext && manifest.agentKind !== 'pi' && manifest.agentKind !== 'acp'
+      ? { ...transcript, sdkSessionId: migratedContext.id(transcript.sdkSessionId) }
+      : transcript,
+  );
   for (const plan of workerPlans) {
     if (plan.manifest.activeSdkSessionId && !isSafePathSegment(plan.manifest.activeSdkSessionId)) {
       throw new XdtshareError(
@@ -435,8 +545,31 @@ export async function commitShareImport(
     plan.bundledTranscripts = filterBundled(
       plan.manifest.transcripts,
       `orca.workers[${plan.manifest.index}].transcripts`,
+    ).map((transcript) =>
+      migratedContext && plan.manifest.agentKind !== 'pi' && plan.manifest.agentKind !== 'acp'
+        ? { ...transcript, sdkSessionId: migratedContext.id(transcript.sdkSessionId) }
+        : transcript,
     );
   }
+  const externalTranscripts: ReadonlyMap<string, string> =
+    runtimeScope.migration?.externalTranscripts ?? new Map();
+  // A delivered file must stand for a transcript this package references.
+  const referencedTranscriptPaths = new Set(
+    [bundledTranscripts, ...workerPlans.map((plan) => plan.bundledTranscripts ?? [])]
+      .flat()
+      .map((transcript) => transcript.path),
+  );
+  for (const transcriptPath of externalTranscripts.keys()) {
+    if (!referencedTranscriptPaths.has(transcriptPath))
+      throw new XdtshareError('SHARE_FILE_INVALID', 'MIGRATION_INVALID_MANIFEST');
+  }
+  /** A transcript's bytes: the file delivered beside the package, else its zip entry. */
+  const transcriptSource = (zipPath: string): (() => Readable) | null => {
+    const file = externalTranscripts.get(zipPath);
+    if (file) return () => createReadStream(file);
+    const entry = zip.file(zipPath);
+    return entry ? () => entry.nodeStream('nodebuffer') as unknown as Readable : null;
+  };
   const piSessionsRoot = path.resolve(
     opts.piSessionsRootOverride ??
       path.join(app.getPath('userData'), 'pi-agent-home', 'sessions', 'shared'),
@@ -447,10 +580,10 @@ export async function commitShareImport(
   const registerPiTargets = (bundled: BundledTranscript[]): void => {
     for (const transcript of bundled) {
       // 只有包内实际存在的转录才映射成可 resume 的本机绝对路径。
-      if (zip.file(transcript.path)) {
+      if (transcriptSource(transcript.path)) {
         piTranscriptTargets.set(
           transcript.sdkSessionId,
-          path.join(piSessionsRoot, transcript.sdkSessionId),
+          path.join(piSessionsRoot, ...(runtimeScope.migration ? [runtimeScope.migration.sessionId] : []), transcript.sdkSessionId),
         );
       }
     }
@@ -460,14 +593,16 @@ export async function commitShareImport(
     if (plan.manifest.agentKind === 'pi') registerPiTargets(plan.bundledTranscripts ?? []);
   }
   const resolveActiveSdkSessionId = (
-    agentKind: 'cc' | 'codex' | 'pi',
+    agentKind: XdtshareAgentKind,
     portableId: string | null,
   ): string | null =>
-    agentKind === 'pi'
-      ? portableId
-        ? (piTranscriptTargets.get(portableId) ?? null)
-        : null
-      : portableId;
+    agentKind === 'acp'
+      ? null
+      : agentKind === 'pi'
+        ? portableId
+          ? (piTranscriptTargets.get(portableId) ?? null)
+          : null
+        : portableId ? migratedContext?.id(portableId) ?? portableId : null;
   const activeSdkSessionId = resolveActiveSdkSessionId(
     manifest.agentKind,
     portableActiveSdkSessionId,
@@ -556,6 +691,15 @@ export async function commitShareImport(
     }
   }
 
+  // The overwrite transaction below marks these sessions deleted. Persist the
+  // worktree cleanup intent first so a process exit between the two operations
+  // cannot strand their directories without a durable recycle request.
+  if (runtimeScope.requestWorktreeRecycle) {
+    for (const existing of conflictExisting) {
+      await guarded(() => runtimeScope.requestWorktreeRecycle!(existing.id));
+    }
+  }
+
   const projectsRoot =
     opts.projectsRootOverride ?? path.join(defaultClaudeConfigDirCandidates()[0], 'projects');
   // codex:desktop state DB / rollout 里的残留 thread 不再单独当冲突拦截,
@@ -625,22 +769,8 @@ export async function commitShareImport(
     // worktree 步之后计算。盘上已有同名转录不算冲突(典型是删除 Maker 会话后
     // 重导——软删不清理转录):写入步用 wx 独占写,已存在则复用盘上副本,绝不
     // 覆盖(sdk id 是 UUID,同名即同一会话,且盘上副本可能含删除前 resume 产生
-    // 的更新内容)。协同包的 cc Worker 与 lead 落同一转码目录(同 workingDir)。
-    const hasCcTranscripts =
-      (manifest.agentKind === 'cc' && bundledTranscripts.length > 0) ||
-      workerPlans.some(
-        (plan) => plan.manifest.agentKind === 'cc' && (plan.bundledTranscripts?.length ?? 0) > 0,
-      );
-    let claudeTargetDir: string | null = null;
+    // 的更新内容)。普通分享共用目录；迁移按成员恢复各自目录。
     let transcriptsPlaceable = true;
-    if (hasCcTranscripts) {
-      if (!isClaudeProjectKeyExact(workingDir)) {
-        // 超长路径无法精确复算转码目录:降档为仅历史,不阻断导入。
-        transcriptsPlaceable = false;
-      } else {
-        claudeTargetDir = path.join(projectsRoot, sanitizeClaudeProjectKey(workingDir));
-      }
-    }
 
     // 1. 媒体还原 + URL 重写规则收集。session 图片按「原 URL → 新 URL」逐条进
     //    urlMap(而非单一 host 替换):fork 链会话可能同时带多个旧 session host
@@ -696,11 +826,12 @@ export async function commitShareImport(
 
     // 会话级还原描述:lead + 全部 Worker 走同一套转录/rollout 落位流程。
     const restorePlans: Array<{
-      agentKind: 'cc' | 'codex' | 'pi';
+      agentKind: XdtshareAgentKind;
       prefix: string;
       title: string;
       bundled: BundledTranscript[];
       activeSdkSessionId: string | null;
+      workingDir: string;
     }> = [
       {
         agentKind: manifest.agentKind,
@@ -708,6 +839,7 @@ export async function commitShareImport(
         title: manifest.title,
         bundled: bundledTranscripts,
         activeSdkSessionId,
+        workingDir,
       },
       ...workerPlans.map((plan) => ({
         agentKind: plan.manifest.agentKind,
@@ -715,6 +847,7 @@ export async function commitShareImport(
         title: plan.manifest.title,
         bundled: plan.bundledTranscripts ?? [],
         activeSdkSessionId: plan.activeSdkSessionId,
+        workingDir: plan.workingDir ?? workingDir,
       })),
     ];
 
@@ -723,14 +856,40 @@ export async function commitShareImport(
     //     只删本次真实写入的文件。复用同样计入 transcriptsWritten(resume 可用,
     //     保真度不降档)。
     let transcriptsWritten = 0;
-    if (claudeTargetDir && transcriptsPlaceable) {
-      await guarded(() => fsp.mkdir(claudeTargetDir, { recursive: true }).then(() => undefined));
+    {
       for (const restore of restorePlans) {
-        if (restore.agentKind !== 'cc') continue;
+        if (restore.agentKind !== 'cc' || !restore.bundled.length) continue;
+        if (!isClaudeProjectKeyExact(restore.workingDir)) {
+          transcriptsPlaceable = false;
+          continue;
+        }
+        const claudeTargetDir = path.join(
+          projectsRoot,
+          sanitizeClaudeProjectKey(restore.workingDir),
+        );
+        await guarded(() => fsp.mkdir(claudeTargetDir, { recursive: true }).then(() => undefined));
         for (const t of restore.bundled) {
-          const file = zip.file(t.path);
-          if (!file) continue;
+          const source = transcriptSource(t.path);
+          if (!source) continue;
           const target = path.join(claudeTargetDir, `${t.sdkSessionId}.jsonl`);
+          if (migratedContext) {
+            // This handoff owns its new native ID; retries replace incomplete copies atomically.
+            // Streamed: a native transcript can exceed memory and V8's string limit.
+            await guarded(() =>
+              writeMigratedTranscript(
+                source(),
+                target,
+                { context: migratedContext, agent: 'cc' },
+                assertStillValid,
+              ),
+            );
+            journal.push(async () => {
+              await fsp.rm(target, { force: true });
+            });
+            transcriptsWritten += 1;
+            continue;
+          }
+          const file = zip.file(t.path)!;
           try {
             const transcriptBytes = Buffer.from(await guarded(() => file.async('nodebuffer')));
             assertStillValid();
@@ -757,15 +916,24 @@ export async function commitShareImport(
       if (restore.agentKind !== 'pi') continue;
       for (const transcript of restore.bundled) {
         const target = piTranscriptTargets.get(transcript.sdkSessionId);
-        const file = zip.file(transcript.path);
-        if (!target || !file || piTargetsWritten.has(target)) continue;
+        const source = transcriptSource(transcript.path);
+        if (!target || !source || piTargetsWritten.has(target)) continue;
         piTargetsWritten.add(target);
-        await writeIfMissing(
-          target,
-          Buffer.from(await guarded(() => file.async('nodebuffer'))),
-          journal,
-          assertStillValid,
-        );
+        if (migratedContext) {
+          // Pi IDs are content hashes, so the bytes are copied unchanged; retries replace them.
+          await guarded(() => writeMigratedTranscript(source(), target, null, assertStillValid));
+          journal.push(async () => {
+            await fsp.rm(target, { force: true });
+          });
+        } else {
+          const file = zip.file(transcript.path)!;
+          await writeIfMissing(
+            target,
+            Buffer.from(await guarded(() => file.async('nodebuffer'))),
+            journal,
+            assertStillValid,
+          );
+        }
         transcriptsWritten += 1;
       }
     }
@@ -783,17 +951,36 @@ export async function commitShareImport(
           })
         : { threads: [], threadDynamicTools: [], threadSpawnEdges: [] };
       const rolloutRef = restore.bundled[0] ?? null;
-      const rolloutFile = rolloutRef ? zip.file(rolloutRef.path) : null;
+      const rolloutSource = rolloutRef ? transcriptSource(rolloutRef.path) : null;
+      // A migration streams the rollout (it can exceed memory and V8's string limit).
+      const writeRollout =
+        migratedContext && rolloutSource
+          ? (target: string) =>
+              writeMigratedTranscript(
+                rolloutSource(),
+                target,
+                { context: migratedContext, agent: 'codex' },
+                assertStillValid,
+              )
+          : undefined;
+      const rolloutFile = !migratedContext && rolloutRef ? zip.file(rolloutRef.path) : null;
       const rolloutBuffer = rolloutFile
         ? Buffer.from(await guarded(() => rolloutFile.async('nodebuffer')))
         : null;
       assertStillValid();
       const written = await importSharedCodexThread({
         threadId,
-        stateRows,
+        migration: Boolean(migratedContext),
+        stateRows: migratedContext ? migratedContext.stateRows(stateRows) : stateRows,
         rolloutBuffer,
-        rolloutFilename: rolloutRef ? path.posix.basename(rolloutRef.path) : null,
-        newCwd: workingDir,
+        ...(writeRollout ? { writeRollout } : {}),
+        rolloutFilename: rolloutRef
+          ? path.posix.basename(rolloutRef.path).replace(
+              /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\.jsonl$)/i,
+              (nativeId) => migratedContext?.id(nativeId) ?? nativeId,
+            )
+          : null,
+        newCwd: restore.workingDir,
         title: restore.title,
         updatedAt: now,
       });
@@ -818,24 +1005,70 @@ export async function commitShareImport(
     const rewriteRules = urlMap.size > 0 ? { urlMap } : {};
     const toDbMessages = (
       rows: BundleMessageRow[],
-      agentKind: 'cc' | 'codex' | 'pi',
+      agentKind: XdtshareAgentKind,
     ): SessionImportShareMessageRow[] =>
       rows.map((m) => ({
         id: randomUUID(),
         clientId: m.clientId,
         role: m.role,
-        content: rewriteMediaUrls(m.content, rewriteRules),
+        content: rewriteMediaUrls(migratedContext && m.role === 'agent_switch'
+          ? migratedContext.metadata(m.content) ?? m.content : m.content, rewriteRules),
         toolUseId: m.toolUseId,
         agentMeta:
           agentKind === 'pi'
             ? rewritePiAgentMetaForImport(m.agentMeta, piTranscriptTargets)
-            : m.agentMeta,
+            : agentKind === 'acp'
+              ? m.agentMeta
+              : migratedContext ? migratedContext.metadata(m.agentMeta) : m.agentMeta,
         agentKind: m.agentKind,
         createdAt: m.createdAt,
         rewindAt: m.rewindAt,
       }));
-    const dbMessages = toDbMessages(messages, manifest.agentKind);
+    const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind);
     const draftPrefs = opts.draftPrefs ?? null;
+    // 只为真正拿不到草稿模型的内置引擎会话解析默认(解析要读实时供应商目录);
+    // 插件引擎(acp)保留包内 providerId/model/effort,不回退内置供应商目录。
+    const hasDraftModel = (prefs: ShareImportDraftPrefs | null | undefined, apply: boolean) =>
+      apply && typeof prefs?.model === 'string' && prefs.model.length > 0;
+    const fallbackRoutes = await resolveImportFallbackRoutes([
+      ...(manifest.agentKind === 'acp' || hasDraftModel(draftPrefs, true) ? [] : [manifest.agentKind]),
+      ...workerPlans
+        .filter((plan) =>
+          plan.manifest.agentKind !== 'acp' &&
+          !hasDraftModel(
+            runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+            !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
+          ),
+        )
+        .map((plan) => plan.manifest.agentKind),
+    ]);
+    const leadSessionRow = buildSessionRow({
+      newId,
+      agentKind: manifest.agentKind,
+      manifestProviderId: manifest.providerId ?? null,
+      normalizeMigratedAcpProvider: !!runtimeScope.migration,
+      title: manifest.title || 'Shared session',
+      workspaceKind: manifest.workspaceKind,
+      orcaRole: manifest.orca ? ('lead' as const) : null,
+      snapshot: sessionSnapshot,
+      draftPrefs,
+      applyDraftPrefs: true,
+      fallbackRoute: fallbackRoutes.get(manifest.agentKind) ?? null,
+      workingDir,
+      worktreePath,
+      activeSdkSessionId,
+      now,
+    });
+    const dbMessages =
+      manifest.agentKind === 'acp'
+        ? appendAcpHandoffMarker(rawLeadDbMessages, {
+            sessionId: newId,
+            model: leadSessionRow.model,
+            providerId: leadSessionRow.providerId,
+            clearedAt: leadSessionRow.clearedAt,
+            now,
+          })
+        : rawLeadDbMessages;
     const teamId = randomUUID();
     // 恶意/损坏包可能带多个 focused=true(源库有 partial unique 保证唯一);
     // 归一为只保留第一个,避免整包因索引冲突白白失败。
@@ -853,6 +1086,53 @@ export async function commitShareImport(
           workers: workerPlans.map((plan) => {
             const focused = plan.manifest.focused && !focusedSeen;
             if (focused) focusedSeen = true;
+            const workerSessionRow = buildSessionRow({
+              newId: plan.newId,
+              agentKind: plan.manifest.agentKind,
+              manifestProviderId: plan.manifest.providerId ?? null,
+              normalizeMigratedAcpProvider: !!runtimeScope.migration,
+              title:
+                (typeof plan.snapshot.title === 'string' && plan.snapshot.title) ||
+                plan.manifest.title ||
+                'Worker',
+              workspaceKind:
+                runtimeScope.migration && typeof plan.snapshot.workspaceKind === 'string'
+                  ? plan.snapshot.workspaceKind
+                  : manifest.workspaceKind,
+              orcaRole: 'worker' as const,
+              snapshot: plan.snapshot,
+              draftPrefs:
+                runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+              // 导入端草稿偏好按 vendor 存,跨 vendor 的 Worker 用新建任务默认模型。
+              applyDraftPrefs:
+                !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
+              fallbackRoute: fallbackRoutes.get(plan.manifest.agentKind) ?? null,
+              // 普通分享沿用 auto；迁移不继承源机器的权限授权。
+              permissionModeOverride: runtimeScope.migration
+                ? plan.manifest.agentKind === 'cc'
+                  ? 'default'
+                  : 'ask'
+                : 'auto',
+              status:
+                runtimeScope.migration && plan.snapshot.status === 'archived'
+                  ? 'archived'
+                  : 'active',
+              workingDir: plan.workingDir ?? workingDir,
+              worktreePath,
+              activeSdkSessionId: plan.activeSdkSessionId,
+              now,
+            });
+            const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
+            const workerMessages =
+              plan.manifest.agentKind === 'acp'
+                ? appendAcpHandoffMarker(rawWorkerMessages, {
+                    sessionId: plan.newId,
+                    model: workerSessionRow.model,
+                    providerId: workerSessionRow.providerId,
+                    clearedAt: workerSessionRow.clearedAt,
+                    now,
+                  })
+                : rawWorkerMessages;
             return {
               record: {
                 id: randomUUID(),
@@ -867,51 +1147,47 @@ export async function commitShareImport(
                 createdAt: now,
                 updatedAt: now,
               },
-              session: buildSessionRow({
-                newId: plan.newId,
-                agentKind: plan.manifest.agentKind,
-                title:
-                  (typeof plan.snapshot.title === 'string' && plan.snapshot.title) ||
-                  plan.manifest.title ||
-                  'Worker',
-                workspaceKind: manifest.workspaceKind,
-                orcaRole: 'worker' as const,
-                snapshot: plan.snapshot,
-                draftPrefs,
-                // 导入端草稿偏好按 vendor 存,跨 vendor 的 Worker 用内置兜底模型。
-                applyDraftPrefs: plan.manifest.agentKind === manifest.agentKind,
-                // 与 OrcaWorkerCreationService 同口径:Worker 固定 auto,不继承。
-                permissionModeOverride: 'auto',
-                workingDir,
-                worktreePath,
-                activeSdkSessionId: plan.activeSdkSessionId,
-                now,
-              }),
-              messages: toDbMessages(plan.messages, plan.manifest.agentKind),
+              session: workerSessionRow,
+              messages: workerMessages,
             };
           }),
         }
       : undefined;
+    const allMembers = [manifest, ...workerPlans.map((plan) => plan.manifest)];
+    const hasAcpMember = allMembers.some((member) => member.agentKind === 'acp');
+    const hasBuiltinMember = allMembers.some((member) => member.agentKind !== 'acp');
+    const expectedMigrationFidelity: XdtshareFidelity = !hasAcpMember
+      ? 'full'
+      : hasBuiltinMember
+        ? 'partial'
+        : 'db-only';
+    const hasMissingBuiltinTranscript = allMembers.some(
+      (member) =>
+        member.agentKind !== 'acp' &&
+        member.transcripts.some((transcript) => transcript.path === null),
+    );
     await withSessionRouteLocks(
       conflictExisting.map((session) => session.id),
       async () => {
         assertStillValid();
+        if (
+          runtimeScope.migration &&
+          (manifest.exportFidelity !== expectedMigrationFidelity ||
+            hasMissingBuiltinTranscript ||
+            !transcriptsPlaceable ||
+            notes.includes('codexStateSkipped') ||
+            transcriptsWritten <
+              new Set(
+                restorePlans.flatMap((restore) =>
+                  restore.bundled.map((transcript) => `${restore.agentKind}:${transcript.sdkSessionId}`),
+                ),
+              ).size)
+        ) {
+          throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+        }
         finalTxState.outcome = 'in-flight';
         await dbClient.tx('session.importShare', {
-          session: buildSessionRow({
-            newId,
-            agentKind: manifest.agentKind,
-            title: manifest.title || 'Shared session',
-            workspaceKind: manifest.workspaceKind,
-            orcaRole: manifest.orca ? ('lead' as const) : null,
-            snapshot: sessionSnapshot,
-            draftPrefs,
-            applyDraftPrefs: true,
-            workingDir,
-            worktreePath,
-            activeSdkSessionId,
-            now,
-          }),
+          session: leadSessionRow,
           messages: dbMessages,
           ...(conflictExisting.length > 0 ? { replaceSessions: conflictExisting } : {}),
           ...(orcaTxArgs ? { orca: orcaTxArgs } : {}),
@@ -921,9 +1197,25 @@ export async function commitShareImport(
         // revalidating the owner so a stale completion cannot be retried into
         // another profile and duplicate the already committed import.
         drafts.delete(opts.draftId);
+        // The transaction already persisted closure intent for the old graph.
+        // Revoke this process's live Host too; another owner consumes the journal.
+        if (conflictExisting.length > 0) {
+          const { closeSharedTaskForTask } = await import('../device-link/sharedTaskRuntime.js');
+          for (const replaced of conflictExisting) {
+            try { await closeSharedTaskForTask(replaced.id, dbClient); }
+            catch { log.warn('shared task runtime cleanup pending after committed import'); }
+          }
+        }
         assertStillValid();
       },
     );
+
+    // Publish only after the entire graph is durable, using persisted public
+    // messages rather than bundle candidates. Revalidate before each task so an
+    // account switch cannot redirect the remaining workers into another DB.
+    for (const sessionId of [newId, ...workerPlans.map((plan) => plan.newId)]) {
+      await guarded(() => recordPrRefsForImportedMessages(sessionId));
+    }
 
     // ── 最终保真度(lead + 全部 Worker 聚合) ──
     const bundledKeys = new Set(
@@ -936,7 +1228,7 @@ export async function commitShareImport(
       bundledCount: bundledKeys.size,
       transcriptsWritten,
     });
-    if (hasCcTranscripts && !transcriptsPlaceable) notes.push('workdirKeyInexact');
+    if (!transcriptsPlaceable) notes.push('workdirKeyInexact');
     log.info('session share imported', {
       newId,
       agentKind: manifest.agentKind,
@@ -1024,13 +1316,26 @@ async function readMessagesJsonl(zip: JSZip, entryPath: string): Promise<BundleM
       role: m.role,
       content: m.content,
       toolUseId: typeof m.toolUseId === 'string' ? m.toolUseId : null,
-      agentMeta: typeof m.agentMeta === 'string' ? m.agentMeta : null,
+      agentMeta: stripImportedAuthorization(m.agentMeta),
       agentKind: typeof m.agentKind === 'string' ? m.agentKind : null,
       createdAt: m.createdAt,
       rewindAt: typeof m.rewindAt === 'number' ? m.rewindAt : null,
     });
   }
   return rows;
+}
+
+/** Imported history is display/context data, never locally accepted authorization. */
+function stripImportedAuthorization(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const meta = JSON.parse(value) as unknown;
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return value;
+    delete (meta as Record<string, unknown>).autoReviewUserText;
+    return JSON.stringify(meta);
+  } catch {
+    return value;
+  }
 }
 
 async function readMediaMap(zip: JSZip): Promise<MediaMapEntry[]> {
@@ -1265,36 +1570,153 @@ const PERMISSION_MODES = new Set([
   'bypassPermissions',
 ]);
 
-/** draftPrefs 缺省(旧调用方 / 测试)时按 agentKind 兜底的模型。 */
-const FALLBACK_MODEL_BY_AGENT: Record<'cc' | 'codex' | 'pi', string> = {
-  cc: 'claude-sonnet-4-6',
-  codex: 'gpt-5.4',
-  pi: 'gpt-5.4',
-};
+type ImportFallbackRoute = { model: string; providerId: string } | null;
+
+/**
+ * 没有可用草稿偏好(旧调用方、跨 vendor 的 Worker)时的模型:按新建任务口径实时解析,
+ * 不写死型号;解析不到则留空,由用户在任务里选。
+ */
+async function resolveImportFallbackRoutes(
+  agentKinds: Iterable<XdtshareAgentKind>,
+): Promise<Map<XdtshareAgentKind, ImportFallbackRoute>> {
+  const routes = new Map<XdtshareAgentKind, ImportFallbackRoute>();
+  for (const kind of new Set(agentKinds)) {
+    if (kind === 'acp') continue;
+    routes.set(
+      kind,
+      await resolveNewTaskDefaultModelRoute(kind === 'cc' ? 'claude-code' : kind).catch(() => null),
+    );
+  }
+  return routes;
+}
+
+function isAcpProviderId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('acp-plugin:');
+}
+
+function canonicalAcpProviderId(value: unknown): string | null {
+  const key = typeof value === 'string' ? acpHarnessKeyFromProviderId(value) : null;
+  return key ? acpProviderIdForHarness(key) : null;
+}
+
+function resolveCanonicalAcpProviderId(
+  snapshot: Record<string, unknown>,
+  manifestProviderId: string | null | undefined,
+): string | null {
+  const raw =
+    typeof snapshot.providerId === 'string' && snapshot.providerId.length > 0
+      ? snapshot.providerId
+      : typeof manifestProviderId === 'string' && manifestProviderId.length > 0
+        ? manifestProviderId
+        : null;
+  return canonicalAcpProviderId(raw);
+}
+
+function parseStoredMessageContent(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * 为导入的插件引擎(acp)会话追加一条隐藏的 context_rebuild 交接行:
+ * acp 无跨机原生转录(sdkSessionId 为 null),首轮续聊前通过既有
+ * findPendingAgentHandoff 通道将完整对话历史注入新原生会话。
+ */
+function appendAcpHandoffMarker(
+  dbMessages: SessionImportShareMessageRow[],
+  opts: {
+    sessionId: string;
+    model: string;
+    providerId: string | null;
+    clearedAt: number | null;
+    now: number;
+  },
+): SessionImportShareMessageRow[] {
+  const visibleRows = dbMessages.filter(
+    (m) =>
+      m.rewindAt === null &&
+      m.role !== 'error' &&
+      m.role !== 'context_rebuild' &&
+      m.role !== 'agent_switch',
+  );
+  if (visibleRows.length === 0) return dbMessages;
+  const handoffMessages: HandoffSourceMessage[] = visibleRows.map((m) => ({
+    clientId: m.clientId,
+    role: m.role,
+    content: parseStoredMessageContent(m.content),
+    createdAt: m.createdAt,
+    toolUseId: m.toolUseId,
+    agentMeta: m.agentMeta,
+  }));
+  const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
+    fromLabel: 'plugin',
+    toLabel: 'plugin',
+    sessionId: opts.sessionId,
+    reason: 'native-session-recovery',
+    targetContextWindow: null,
+  });
+  if (!handoff) return dbMessages;
+  const lastUser = [...visibleRows].reverse().find((m) => m.role === 'user');
+  const maxCreatedAt = dbMessages.reduce((max, m) => Math.max(max, m.createdAt), 0);
+  const markerCreatedAt = Math.max(opts.now, maxCreatedAt + 1, (opts.clearedAt ?? 0) + 1);
+  return [
+    ...dbMessages,
+    {
+      id: randomUUID(),
+      clientId: `context-rebuild:${randomUUID()}`,
+      role: 'context_rebuild',
+      content: JSON.stringify({
+        handoff,
+        handoffCoverage,
+        consumed: false,
+        reason: 'native-session-recovery',
+        sourceUserClientId: lastUser?.clientId ?? null,
+        sourceAgentKind: 'acp',
+        sourceModel: opts.model || null,
+        sourceProviderId: opts.providerId,
+      }),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: 'acp',
+      createdAt: markerCreatedAt,
+      rewindAt: markerCreatedAt,
+    },
+  ];
+}
 
 /**
  * 组装 tx session.importShare 的 session 行(lead 与协同 Worker 共用)。
  *
- * 字段来源分两类(导入语义 = 用本地草稿默认值新建会话,只有 agent 跟随分享包):
- * - 会话配置(model/effort/permissionMode/planMode/fastMode/providerId)→ 导入端
- *   draftPrefs(白名单校验,非法/缺省落内置兜底),**不读** snapshot——导出方的
+ * 字段来源分两类(内置引擎导入语义 = 用本地草稿默认值新建会话,只有 agent 跟随分享包):
+ * - 内置引擎会话配置(model/effort/permissionMode/planMode/fastMode/providerId)→ 导入端
+ *   draftPrefs(白名单校验,非法/缺省落兜底;模型兜底按新建任务口径解析),**不读** snapshot——导出方的
  *   模型/供应商在导入端不一定存在,照搬会产出本机不可用的脏 model(选择器显示
  *   不出、发消息才暴露)。draftPrefs 按包顶层 vendor 采集,跨 vendor 的 Worker
- *   经 applyDraftPrefs=false 落内置兜底;Worker 的 permissionMode 固定 auto
+ *   经 applyDraftPrefs=false 落兜底;Worker 的 permissionMode 固定 auto
  *   (与 OrcaWorkerCreationService 同口径)。
+ * - 插件引擎(acp)配置→ 保留包内 snapshot/manifest 的 providerId、model、effort，
+ *   fastMode 固定 false、planModeEnabled 固定 false、sdkSessionId 固定 null，
+ *   不被内置引擎草稿覆写。
  * - 历史事实(token 统计 / contextTokens / clearedAt / 时间戳等)→ snapshot 照搬。
  *   contextWindow 也照搬:仅是展示缓存,renderer 按 session.model 重新计算。
  */
 function buildSessionRow(params: {
   newId: string;
-  agentKind: 'cc' | 'codex' | 'pi';
+  agentKind: XdtshareAgentKind;
+  manifestProviderId?: string | null;
+  normalizeMigratedAcpProvider?: boolean;
   title: string;
   workspaceKind: string;
   orcaRole: 'lead' | 'worker' | null;
   snapshot: Record<string, unknown>;
   draftPrefs: ShareImportDraftPrefs | null;
   applyDraftPrefs: boolean;
+  fallbackRoute: ImportFallbackRoute;
   permissionModeOverride?: string;
+  status?: 'active' | 'archived';
   workingDir: string;
   worktreePath: string | null;
   activeSdkSessionId: string | null;
@@ -1316,29 +1738,64 @@ function buildSessionRow(params: {
   const str = (v: unknown, fallback: string): string => (typeof v === 'string' && v ? v : fallback);
   const num = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-  const effort = str(draftPrefs?.effort, 'high');
-  const permissionMode = params.permissionModeOverride ?? str(draftPrefs?.permissionMode, 'auto');
+  const isAcp = agentKind === 'acp';
+  const isAcpDraft = isAcp && isAcpProviderId(draftPrefs?.providerId);
+  const rawSnapshotProviderId =
+    typeof snapshot.providerId === 'string' && snapshot.providerId.length > 0
+      ? snapshot.providerId
+      : typeof params.manifestProviderId === 'string' && params.manifestProviderId.length > 0
+        ? params.manifestProviderId
+        : null;
+  const snapshotProviderId =
+    isAcp && params.normalizeMigratedAcpProvider
+      ? (canonicalAcpProviderId(rawSnapshotProviderId) ?? rawSnapshotProviderId)
+      : rawSnapshotProviderId;
+  const effort = isAcp
+    ? isAcpDraft
+      ? str(draftPrefs?.effort, str(snapshot.effort, 'high'))
+      : str(snapshot.effort, 'high')
+    : str(draftPrefs?.effort, 'high');
+  const permissionMode =
+    params.permissionModeOverride ??
+    (isAcp
+      ? PERMISSION_MODES.has(draftPrefs?.permissionMode ?? '')
+        ? draftPrefs!.permissionMode!
+        : 'ask'
+      : str(draftPrefs?.permissionMode, 'auto'));
+  const model = isAcp
+    ? isAcpDraft
+      ? str(draftPrefs?.model, str(snapshot.model, ''))
+      : str(snapshot.model, '')
+    : str(draftPrefs?.model, params.fallbackRoute?.model ?? '');
+  const providerId = isAcp
+    ? isAcpDraft
+      ? draftPrefs!.providerId!
+      : snapshotProviderId
+    : typeof draftPrefs?.providerId === 'string' && draftPrefs.providerId.length > 0
+      ? draftPrefs.providerId
+      : typeof draftPrefs?.model === 'string' && draftPrefs.model
+        ? null
+        : (params.fallbackRoute?.providerId ?? null);
   return {
     id: newId,
     title,
     workingDir,
     workspaceKind,
     worktreePath,
-    model: str(draftPrefs?.model, FALLBACK_MODEL_BY_AGENT[agentKind]),
+    model,
     effort: EFFORTS.has(effort) ? effort : 'high',
-    permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : 'auto',
-    providerId:
-      typeof draftPrefs?.providerId === 'string' && draftPrefs.providerId.length > 0
-        ? draftPrefs.providerId
-        : null,
-    status: 'active',
-    sdkSessionId: activeSdkSessionId,
+    permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : isAcp ? 'ask' : 'auto',
+    providerId,
+    status: params.status ?? 'active',
+    sdkSessionId: isAcp ? null : activeSdkSessionId,
     totalTokenUsage: num(snapshot.totalTokenUsage, 0),
     totalCostUsd: num(snapshot.totalCostUsd, 0),
     contextTokens: num(snapshot.contextTokens, 0),
     contextWindow: num(snapshot.contextWindow, 0),
-    fastMode: draftPrefs?.fastMode === true,
-    planModeEnabled: draftPrefs?.planMode === true,
+    fastMode: isAcp
+      ? false
+      : (draftPrefs?.fastMode === 'ultrafast' ? 'ultrafast' : draftPrefs?.fastMode === true),
+    planModeEnabled: isAcp ? false : draftPrefs?.planMode === true,
     agentKind,
     orcaRole,
     source: 'shared',

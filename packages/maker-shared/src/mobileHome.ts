@@ -1,4 +1,6 @@
+import { getSessionListActivityAt } from './sessionActivity.js';
 import {
+  compareSessionListStrings,
   groupAutomationListItems,
   remoteSessionDisplayTitle,
   sessionRowMessagePreview,
@@ -12,7 +14,12 @@ import {
 import type { PresentationLocalizer } from './presentationLocalization.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { normalizeProjectOrderPath } from './projectOrderSync.js';
-import { collapseWorktreeDirForGrouping } from './worktreePaths.js';
+import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from './worktreePaths.js';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource } from './cindyMakeFeature.js';
+import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from './projectAliasSync.js';
+export { remoteProjectAlias, remoteProjectAliasKey, parseHostProjectAliases,
+  PROJECT_ALIASES_LIST_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from './projectAliases.js';
+export type { RemoteProjectAliasIndex } from './projectAliases.js';
 
 export const MOBILE_HOME_ALL_DEVICES = 'all';
 
@@ -45,7 +52,14 @@ export interface MobileHomeDeviceFilterItem {
   waitingCount: number;
 }
 
+/** Cached history is readable offline; it never grants permission to control a device. */
+export function canBrowseMobileHomeDevice(item: MobileHomeDeviceFilterItem): boolean {
+  return item.available || (item.sessionCount > 0 && (item.state === 'offline' || item.state === 'unknown'));
+}
+
 export interface MobileHomeProjectGroup {
+  /** A virtual task folder, with no shared filesystem directory. */
+  kind?: 'cindy-make';
   deviceId: string | null;
   deviceName: string;
   key: string;
@@ -102,13 +116,23 @@ export interface MobileHomePresentation {
   emptyNoDevice: MobileHomeNoDeviceContext | null;
   emptyTitle: string;
   overview: MobileHomeOverview;
+  /** Pinned shortcuts. In inbox mode these tasks also belong to their project or dialogue. */
   pinned: RemoteSessionListItem[];
   primaryDevice: MobileHomeDeviceFilterItem | null;
   projects: MobileHomeProjectGroup[];
   selectedDeviceId: string | null;
 }
 
+/** Enumerate list items once across the pinned shortcuts, dialogues and projects. */
+export function mobileHomeSessionItems(home: MobileHomePresentation): RemoteSessionListItem[] {
+  const grouped = [...home.chats, ...home.projects.flatMap(project => project.sessions)];
+  return home.pinned.length ? [...home.pinned, ...grouped.filter(item => !item.session.pinnedAt)] : grouped;
+}
+
 export interface MobileHomeOptions {
+  /** Inbox classifies every task in its own project or dialogue, including pinned tasks. */
+  inboxMode?: boolean;
+  projectAliases?: ProjectAliasDisplayIndex;
   devices?: readonly MobileHomeDeviceLike[];
   messagePreviewIndex?: ReadonlyMap<string, string>;
   liveActivityIndex?: ReadonlyMap<string, RemoteSessionLiveActivity>;
@@ -128,6 +152,8 @@ export interface MobileHomeOptions {
 }
 
 export function buildMobileHomePresentation({
+  inboxMode = false,
+  projectAliases,
   devices = [],
   messagePreviewIndex,
   liveActivityIndex,
@@ -141,15 +167,18 @@ export function buildMobileHomePresentation({
   unnamedLabel,
   localizer,
 }: MobileHomeOptions): MobileHomePresentation {
+  const visibleSessions = CINDY_MAKE_ENABLED
+    ? sessions
+    : sessions.filter((session) => !isCindyMakeSource(session.source));
   // 设备身份归一化在管线源头对每个会话算出 canonicalDeviceId(写入字段,不改 deviceLinkDeviceId):
   // 后续设备筛选统计、matchesSelectedDevice 过滤、项目分组、概览、卡片 deviceId 全部按 canonicalDeviceId
   // 判断,保证「首页卡片 / 设备筛选 / 跳转参数」的设备维度一致;deviceLinkDeviceId 保持物理路由 key,
   // openSession / applySessionPatch 仍按它路由,不受归并影响。
   const deviceIdentity = buildDeviceIdentity(
     devices,
-    sessions.map((session) => ({ deviceId: session.deviceLinkDeviceId, name: session.deviceLinkDeviceName })),
+    visibleSessions.map((session) => ({ deviceId: session.deviceLinkDeviceId, name: session.deviceLinkDeviceName })),
   );
-  const normalizedSessions = sessions.map((session) => canonicalizeSessionDevice(session, deviceIdentity));
+  const normalizedSessions = visibleSessions.map((session) => canonicalizeSessionDevice(session, deviceIdentity));
   const deviceFilters = buildDeviceFilters(devices, normalizedSessions, pendingInteractionIndex, selectedDeviceId);
   const normalizedSelectedDeviceId = normalizeSelectedDeviceId(deviceFilters, selectedDeviceId);
   const query = normalizeSearchQuery(searchQuery);
@@ -164,6 +193,7 @@ export function buildMobileHomePresentation({
       pendingInteractionIndex,
       scheduleIndex,
       unnamedLabel,
+      projectAliases,
     ))
     .sort(compareSessionsByStatusThenActivityDesc);
   const items = filteredSessions.map((session) => toRemoteSessionListItem(
@@ -179,29 +209,31 @@ export function buildMobileHomePresentation({
     localizer,
   ));
   const pinned = items.filter((item) => !!item.session.pinnedAt);
-  const rest = items.filter((item) => !item.session.pinnedAt);
-  // 同一自动化任务的多次运行折叠成一个组行(与设备详情页 buildRemoteSessionSections 同一套折叠,
-  // 置顶行不参与,口径一致)。首页是多设备聚合列表,scopeKey 按维度隔离分组:
+  const groupedItems = inboxMode ? items : items.filter((item) => !item.session.pinnedAt);
+  // 普通列表折叠同一自动化的多次运行，置顶行不参与。收件箱按每次运行的状态分别归类。
+  // 首页是多设备聚合列表,scopeKey 按维度隔离分组:
   // - chats(dialogue)按展示设备隔离 —— 防止 legacy fallback 键(仅 workingDir + 标题,无
   //   scheduleId)把两台电脑上的同名任务错并成一组;
   // - 项目侧直接用项目分桶键(设备 + 归一化路径,与 buildProjectGroups 同一把键)—— 任务改过
   //   项目目录后 run 分布在多个 workingDir 时各项目内各自成组,原项目不丢行、计数不漂移。
   const chats = groupAutomationListItems(
-    rest.filter((item) => isDialogueSession(item.session)),
+    groupedItems.filter((item) => isDialogueSession(item.session)),
     now,
-    true,
+    !inboxMode,
     (item) => sessionDeviceKey(item.session as MobileHomeSessionLike),
     localizer,
   );
   const projects = buildProjectGroups(
     groupAutomationListItems(
-      rest.filter((item) => !isDialogueSession(item.session)),
+      groupedItems.filter((item) => !isDialogueSession(item.session)),
       now,
-      true,
+      !inboxMode,
       (item) => projectGroupKey(item.session),
       localizer,
     ),
     devices,
+    normalizedSessions,
+    projectAliases,
   );
   const overview = summarizeHomeOverview(normalizedSessions, projects, pendingInteractionIndex, normalizedSelectedDeviceId);
   const primaryDevice = pickPrimaryDevice(deviceFilters, normalizedSelectedDeviceId);
@@ -278,14 +310,14 @@ function buildDeviceFilters(
     if (!deviceId || deviceById.has(deviceId) || filters.some((item) => item.deviceId === deviceId)) continue;
     const stats = statsByDevice.get(deviceId) ?? { sessionCount: 0, waitingCount: 0 };
     filters.push({
-      available: true,
+      available: false,
       deviceId,
       id: deviceId,
       label: session.deviceLinkDeviceName || deviceId,
       selected: selectedDeviceId === deviceId,
       sessionCount: stats.sessionCount,
-      state: 'ready',
-      statusLabel: stats.waitingCount > 0 ? `${stats.waitingCount} 待处理` : '已同步',
+      state: 'unknown',
+      statusLabel: '',
       waitingCount: stats.waitingCount,
     });
   }
@@ -322,7 +354,21 @@ function pickPrimaryDevice(
 function buildProjectGroups(
   items: readonly RemoteSessionListItem[],
   devices: readonly MobileHomeDeviceLike[],
+  allSessions: readonly MobileHomeSessionLike[],
+  projectAliases?: ProjectAliasDisplayIndex,
 ): MobileHomeProjectGroup[] {
+  // Hidden and pinned members still define the project's identity. Filtering only
+  // changes the displayed rows, never which host/local-or-SSH name belongs to it.
+  const projectMembers = new Map<string, MobileHomeSessionLike[]>();
+  if (projectAliases) {
+    for (const session of allSessions) {
+      if (session.status === 'deleted' || isDialogueSession(session)) continue;
+      const key = projectGroupKey(session);
+      const members = projectMembers.get(key) ?? [];
+      members.push(session);
+      projectMembers.set(key, members);
+    }
+  }
   const deviceNames = new Map(devices.map((device) => [device.deviceId, device.name]));
   const grouped = new Map<string, RemoteSessionListItem[]>();
   for (const item of items) {
@@ -338,34 +384,40 @@ function buildProjectGroups(
       const first = group[0];
       const firstSession = first.session as MobileHomeSessionLike;
       const deviceId = sessionDeviceKey(firstSession) ?? null;
-      const workingDir = normalizeProjectWorkingDir(firstSession.workingDir);
+      const cindyMake = isCindyMakeSession(firstSession);
+      const workingDir = cindyMake ? '' : normalizeProjectWorkingDir(sessionTaskProjectDirectory(firstSession));
       const deviceName = firstSession.deviceLinkDeviceName
         ?? (deviceId ? deviceNames.get(deviceId) : null)
         ?? '未知电脑';
       return {
+        ...(cindyMake ? { kind: 'cindy-make' as const } : {}),
         deviceId,
         deviceName,
         key,
         // 用列表项的 lastActivityAt 而非 item.session 的时间:自动化组行的 session 是
         // primary(可能是较旧的未读 run),但其 lastActivityAt 已被共享层修正为组内最新。
         latestActivityAt: group.reduce((latest, item) =>
-          item.lastActivityAt.localeCompare(latest) > 0 ? item.lastActivityAt : latest,
+          compareSessionListStrings(item.lastActivityAt, latest) > 0 ? item.lastActivityAt : latest,
         first.lastActivityAt),
         pendingInteractionCount: group.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
         sessionCount: group.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
         sessions: group,
         subtitle: [deviceName, workingDir].filter(Boolean).join(' · '),
-        title: projectTitle(workingDir),
+        title: cindyMake ? 'Cindy Make' : resolveProjectAliasForSessions(
+          projectMembers.get(key) ?? [],
+          projectAliases,
+        ) ?? projectTitle(workingDir),
         workingDir,
       };
     })
-    .sort((a, b) => b.latestActivityAt.localeCompare(a.latestActivityAt));
+    .sort((a, b) => compareSessionListStrings(b.latestActivityAt, a.latestActivityAt));
 }
 
 function projectGroupKey(session: RemoteSessionListSessionLike): string {
   // 分组用 canonicalDeviceId(设备归并结果),只补空值兜底 + workingDir 归一化(去尾斜杠 / Windows 大小写)。
   const deviceId = sessionDeviceKey(session as MobileHomeSessionLike)?.trim() || '__unknown_device__';
-  return `device:${encodeURIComponent(deviceId)}:${normalizePathKey(session.workingDir ?? '__unknown_project__')}`;
+  if (isCindyMakeSession(session)) return `cindy-make:${encodeURIComponent(deviceId)}`;
+  return `device:${encodeURIComponent(deviceId)}:${normalizePathKey(sessionTaskProjectDirectory(session) ?? '__unknown_project__')}`;
 }
 
 /**
@@ -520,10 +572,12 @@ function matchesSearchQuery(
   pendingInteractionIndex: ReadonlyMap<string, number> | undefined,
   scheduleIndex: ReadonlyMap<string, RemoteSessionScheduleInfo> | undefined,
   unnamedLabel: string | undefined,
+  projectAliases?: ProjectAliasDisplayIndex,
 ): boolean {
   if (!query) return true;
   const scheduleInfo = scheduleIndex?.get(session.id) ?? fallbackScheduleInfo(session);
   const haystack = [
+    resolveProjectAliasForSessions([session], projectAliases),
     // 与首页行展示同源到函数级(同 sessionList 的 matchesSearchQuery):行上显示的就是
     // remoteSessionDisplayTitle 的结果,haystack 直接调同一个函数。放原始哨兵会让
     // 「搜得到的」与「看得到的」错位 —— 两个方向都错(见 sessionList 那条注释)。
@@ -545,10 +599,11 @@ function matchesSearchQuery(
   return haystack.includes(query);
 }
 
-function compareSessionsByStatusThenActivityDesc(a: MobileHomeSessionLike, b: MobileHomeSessionLike): number {
+/** 首页任务的基础顺序:活跃在前,再按最近活动倒序(自动化组内成员也按此顺序)。 */
+export function compareSessionsByStatusThenActivityDesc(a: MobileHomeSessionLike, b: MobileHomeSessionLike): number {
   const statusDiff = sessionStatusRank(a.status) - sessionStatusRank(b.status);
   if (statusDiff !== 0) return statusDiff;
-  return lastActivityTime(b).localeCompare(lastActivityTime(a));
+  return compareSessionListStrings(lastActivityTime(b), lastActivityTime(a));
 }
 
 function sessionStatusRank(status: string): number {
@@ -558,7 +613,12 @@ function sessionStatusRank(status: string): number {
 }
 
 function isDialogueSession(session: RemoteSessionListSessionLike): boolean {
-  return session.workspaceKind === 'dialogue' || !session.workingDir;
+  return !isCindyMakeSession(session) && !session.companion?.taskProjectDir
+    && (session.workspaceKind === 'dialogue' || !session.workingDir);
+}
+
+function isCindyMakeSession(session: RemoteSessionListSessionLike): boolean {
+  return session.source === 'cindy-make' || session.source === 'cindy-make-merge';
 }
 
 function isAutomationSession(
@@ -626,10 +686,11 @@ function isWindowsStylePath(value: string): boolean {
  * 过滤的结果和首页分组一致。调用方需自行确保 deviceId 维度已对齐(同一台设备内比较)。
  */
 export function sessionMatchesProjectDir(
-  sessionWorkingDir: string | null | undefined,
+  session: string | null | undefined | Pick<RemoteSessionListSessionLike, 'workingDir' | 'projectDir' | 'companion'>,
   projectWorkingDir: string | null | undefined,
 ): boolean {
-  return normalizePathKey(sessionWorkingDir ?? '__unknown_project__')
+  const directory = typeof session === 'object' && session !== null ? sessionTaskProjectDirectory(session) : session;
+  return normalizePathKey(directory ?? '__unknown_project__')
     === normalizePathKey(projectWorkingDir ?? '__unknown_project__');
 }
 
@@ -640,7 +701,7 @@ function projectTitle(workingDir: string): string {
 }
 
 function lastActivityTime(session: RemoteSessionListSessionLike): string {
-  return session.userSendAt ?? session.updatedAt ?? session.createdAt;
+  return getSessionListActivityAt(session) ?? session.createdAt;
 }
 
 function mobileHomeEmptyState({

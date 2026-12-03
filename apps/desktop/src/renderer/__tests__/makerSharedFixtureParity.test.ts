@@ -32,8 +32,11 @@ describe('maker-shared desktop parity fixture', () => {
       expect(hasOwn(input, 'effort')).toBe(true);
       expect(input.model).toBeUndefined();
       expect(input.effort).toBeUndefined();
-      expect(hasOwn(input, 'fastMode')).toBe(false);
     }
+    // Mobile has no explicit follow/override action and preserves a saved Fast
+    // choice. Desktop's full follow selection must clear it for future recovery.
+    expect(hasOwn(sharedInput, 'fastMode')).toBe(false);
+    expect(desktopInput).toHaveProperty('fastMode', undefined);
   });
 
   it('keeps shared file preview categories compatible with desktop attachment categories', () => {
@@ -63,9 +66,12 @@ function toDesktopScheduleFormState(schedule: RemoteSchedule): ScheduleFormState
     timezone: schedule.timezone ?? 'Asia/Shanghai',
     recurring: schedule.recurring ?? true,
     manual: !!schedule.manual,
-    agentKind: schedule.agentKind ?? 'claude-code',
+    agentKind: schedule.agentKind === 'acp' ? 'claude-code' : (schedule.agentKind ?? 'claude-code'),
     model: schedule.model ?? '',
     // RemoteSchedule 没有 provider 概念,parity fixture 取桌面空默认(provider 同 model 成对)
+    preRunSource: 'script',
+    preRunPluginId: '',
+    preRunPluginOnFailure: 'block',
     providerId: '',
     effort: asDesktopEffort(schedule.effort),
     fastMode: !!schedule.fastMode,

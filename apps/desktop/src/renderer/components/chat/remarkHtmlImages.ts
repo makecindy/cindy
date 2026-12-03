@@ -1,106 +1,42 @@
 /**
- * Convert safe raw HTML <img> tags into mdast image nodes.
+ * Convert safe raw HTML <img> tags (and image-only <p><img .../></p> blocks)
+ * into mdast image nodes.
  *
- * react-markdown intentionally runs with skipHtml, but model replies often use
- * `<img src="..." width="150">` when they want small thumbnails in tables.
- * Transforming only single img tags keeps arbitrary HTML disabled while letting
- * those thumbnails flow through the existing Markdown image renderer.
+ * react-markdown intentionally runs with skipHtml, but model replies and
+ * READMEs often use `<img src="..." width="150">` or `<p align="center"><img .../></p>`.
+ * Transforming only single img tags and image-only paragraphs keeps arbitrary
+ * HTML disabled while letting those images flow through the existing Markdown
+ * image renderer.
  */
 
 import type { Plugin } from 'unified';
-import type { Root, Html, Image } from 'mdast';
+import type { Root, Html, Paragraph } from 'mdast';
 import { visit, SKIP } from 'unist-util-visit';
 
-const IMG_TAG_RE = /^\s*<img\b([^>]*)\/?>\s*$/i;
-const ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-const SAFE_DIMENSION_RE = /^\d{1,4}$/;
-const SAFE_HTML_IMAGE_SRC_RE = /^https?:\/\//i;
+import { htmlNodeToImageNodes } from '../../../shared/htmlImage';
 
-function decodeHtmlAttribute(value: string): string {
-  return value.replace(/&(amp|quot|#39|apos|lt|gt);/g, (entity, name: string) => {
-    switch (name) {
-      case 'amp':
-        return '&';
-      case 'quot':
-        return '"';
-      case '#39':
-      case 'apos':
-        return "'";
-      case 'lt':
-        return '<';
-      case 'gt':
-        return '>';
-      default:
-        return entity;
-    }
-  });
-}
-
-function parseAttributes(raw: string): Map<string, string> {
-  const attrs = new Map<string, string>();
-  ATTR_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ATTR_RE.exec(raw)) !== null) {
-    const key = match[1].toLowerCase();
-    const value = match[2] ?? match[3] ?? match[4] ?? '';
-    attrs.set(key, decodeHtmlAttribute(value));
-  }
-  return attrs;
-}
-
-function hPropertiesFromAttrs(attrs: Map<string, string>): Record<string, string> | undefined {
-  const hProperties: Record<string, string> = {};
-  for (const key of ['width', 'height'] as const) {
-    const value = attrs.get(key);
-    if (value && SAFE_DIMENSION_RE.test(value)) {
-      hProperties[key] = value;
-    }
-  }
-  return Object.keys(hProperties).length > 0 ? hProperties : undefined;
-}
-
-function isSafeHtmlImageSrc(src: string): boolean {
-  return (
-    SAFE_HTML_IMAGE_SRC_RE.test(src) ||
-    src.startsWith('xdt-image://') ||
-    src.startsWith('cindy-media://') ||
-    src.startsWith('xdt-file://') ||
-    src.startsWith('cindy-remote-media://')
-  );
-}
-
-function htmlImgToImageNode(node: Html): Image | null {
-  const match = node.value.match(IMG_TAG_RE);
-  if (!match) return null;
-
-  const attrs = parseAttributes(match[1]);
-  const src = attrs.get('src')?.trim();
-  if (!src || !isSafeHtmlImageSrc(src)) return null;
-
-  const image: Image = {
-    type: 'image',
-    url: src,
-    alt: attrs.get('alt') ?? '',
-    title: attrs.get('title') || null,
-    position: node.position,
-  };
-  const hProperties = hPropertiesFromAttrs(attrs);
-  if (hProperties) {
-    image.data = { hProperties };
-  }
-  return image;
-}
+const BLOCK_CONTAINERS = new Set(['root', 'blockquote', 'listItem']);
 
 const remarkHtmlImages: Plugin<[], Root> = () => {
   return (tree) => {
     visit(tree, 'html', (node: Html, index, parent) => {
       if (!parent || index == null) return;
 
-      const image = htmlImgToImageNode(node);
-      if (!image) return;
+      const parsed = htmlNodeToImageNodes(node);
+      if (!parsed) return;
 
-      parent.children.splice(index, 1, image);
-      return [SKIP, index + 1];
+      if (parsed.wrappedInParagraph && BLOCK_CONTAINERS.has(parent.type)) {
+        const paragraph: Paragraph = {
+          type: 'paragraph',
+          children: parsed.images,
+          position: node.position,
+        };
+        parent.children.splice(index, 1, paragraph);
+        return [SKIP, index + 1];
+      }
+
+      parent.children.splice(index, 1, ...parsed.images);
+      return [SKIP, index + parsed.images.length];
     });
   };
 };

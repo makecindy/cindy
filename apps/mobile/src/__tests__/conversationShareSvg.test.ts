@@ -3,6 +3,7 @@ import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 
 import { i18n } from "@/i18n";
 import { createConversationShareAssetGate } from "@/session/conversationShareAssetGate";
+import { conservativeArialGlyphWidthEm } from "@/session/conversationShareRichSvg";
 import {
   buildConversationShareSvgLayout,
   conversationShareSvgRenderSize,
@@ -59,7 +60,6 @@ describe("ConversationShareSvg", () => {
             {
               clientId: "m",
               kind,
-              automationOriginLabel: "automation",
               body: "body",
               attachments: [
                 { kind: "image", name: "first", uri: "first" },
@@ -85,7 +85,6 @@ describe("ConversationShareSvg", () => {
           })),
         ].sort((a, b) => a.y - b.y);
         expect(visible.map((item) => item.text)).toEqual([
-          "automation",
           "first",
           "document",
           "second",
@@ -95,71 +94,6 @@ describe("ConversationShareSvg", () => {
         for (let i = 1; i < visible.length; i++) {
           expect(visible[i]!.y).toBeGreaterThan(visible[i - 1]!.y);
         }
-      }
-    },
-  );
-
-  it.each([0, 1, 2])(
-    "keeps attribution above all content with %i decoded attachments",
-    (decodedCount) => {
-      for (const body of ["", "message body"]) {
-        const image = {
-          uri: "data:image/png;base64,aGVsbG8=",
-          width: 40,
-          height: 20,
-        };
-        const urls = ["cindy-media://first", "cindy-media://second"];
-        const label = "Sent by automation: ".repeat(8);
-        const layout = buildConversationShareSvgLayout({
-          allShareableIds: ["previous", "skipped", "m", "next"],
-          colors,
-          width: 390,
-          messages: [
-            { clientId: "previous", kind: "assistant", body: "previous" },
-            {
-              clientId: "m",
-              kind: "user",
-              automationOriginLabel: label,
-              attachments: urls.map((uri) => ({
-                kind: "image",
-                name: "attachment",
-                uri,
-              })),
-              images: new Map(
-                urls.slice(0, decodedCount).map((uri) => [uri, image]),
-              ),
-              body,
-            },
-            { clientId: "next", kind: "assistant", body: "next" },
-          ],
-        });
-        const attribution = layout.bubbles[1]!;
-        expect(attribution.fill).toBeUndefined();
-        expect(attribution.stroke).toBeUndefined();
-        expect(attribution.textBlocks).toHaveLength(1);
-        expect(attribution.textBlocks[0]!.lines.length).toBeGreaterThan(1);
-        expect(attribution.textBlocks[0]!.lines.join(" ")).toContain(
-          "Sent by automation:",
-        );
-        expect(attribution.textBlocks[0]!.color).toBe(colors.textTertiary);
-        expect(layout.gaps[0]!.y).toBeLessThan(attribution.y);
-        expect(layout.images).toHaveLength(decodedCount);
-        const attributionBottom = attribution.y + attribution.height;
-        for (const item of [...layout.images, ...layout.bubbles.slice(2)]) {
-          expect(item.y).toBeGreaterThan(attributionBottom);
-        }
-        const content = layout.bubbles.slice(2, -1);
-        expect(content).toHaveLength(2 - decodedCount + (body ? 1 : 0));
-        expect(
-          content
-            .flatMap((bubble) => bubble.textBlocks)
-            .some((block) =>
-              block.lines.join(" ").includes("Sent by automation:"),
-            ),
-        ).toBe(false);
-        expect(layout.bubbles.at(-1)!.y).toBeGreaterThan(
-          layout.images.at(-1)?.y ?? attributionBottom,
-        );
       }
     },
   );
@@ -232,7 +166,7 @@ describe("ConversationShareSvg", () => {
       expect(layout.images).toHaveLength(3);
       const bubble = layout.bubbles[0]!;
       const text = bubble.textBlocks;
-      expect(text.map((block) => block.lines.join(""))).toEqual([
+      expect(text.map((block) => block.lines.join("").trim())).toEqual([
         "before",
         "middle",
         "after",
@@ -353,7 +287,6 @@ describe("ConversationShareSvg", () => {
       messages: [
         {
           attachments: [{ kind: "file", name: "token: sk-12345678" }],
-          automationOriginLabel: "token: sk-12345678",
           body: "hello",
           clientId: "a",
           kind: "assistant",
@@ -418,17 +351,25 @@ describe("ConversationShareSvg", () => {
       width: 390,
     });
 
-    expect(layout.bubbles[0]?.textBlocks[0]?.lines).toEqual([
-      "[x] shipped",
-      "[ ] pending",
-      "1. first",
-      "* bullet",
-      "2. [x] ordered done",
-      "3. [ ] ordered pending",
+    expect(
+      layout.bubbles[0]?.textBlocks.flatMap((block) => block.lines),
+    ).toEqual([
+      "☑",
+      "shipped",
+      "☐",
+      "pending",
+      "1.",
+      "first",
+      "*",
+      "bullet",
+      "2. ☑",
+      "ordered done",
+      "3. ☐",
+      "ordered pending",
     ]);
   });
 
-  it("preserves semantic plaintext markers without altering chip labels", () => {
+  it("renders quote and strikethrough styling without altering chip labels", () => {
     const layout = buildConversationShareSvgLayout({
       allShareableIds: ["chips", "markdown"],
       colors,
@@ -452,16 +393,94 @@ describe("ConversationShareSvg", () => {
       width: 390,
     });
 
-    expect(layout.bubbles[0]?.textBlocks[0]?.lines).toEqual([
-      "quoted context",
-      "pasted text",
-      "/review",
-    ]);
-    expect(layout.bubbles[1]?.textBlocks[0]?.lines).toEqual([
-      "> do not deploy",
-      "> until reviewed",
-      "Use v2, ~~not v1~~",
-    ]);
+    expect(
+      layout.bubbles[0]?.textBlocks.flatMap((block) => block.lines),
+    ).toEqual(["quoted context", "pasted text", "/review"]);
+    expect(
+      layout.bubbles[1]?.textBlocks.flatMap((block) => block.lines),
+    ).toEqual(["do not deploy", "until reviewed", "Use v2, ", "not v1"]);
+    expect(layout.bubbles[1]?.rectangles?.[0]).toMatchObject({
+      width: 2,
+      fill: colors.border,
+    });
+    expect(layout.bubbles[1]?.textBlocks.at(-1)?.decoration).toBe(
+      "line-through",
+    );
+  });
+
+  it("wraps a strikethrough range split by a link once in the redacted fallback", () => {
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m"],
+      colors,
+      messages: [
+        {
+          body: "改为 ~~见 https://a.example/x 旧版~~ 新版\n\npassword: private-secret",
+          clientId: "m",
+          kind: "assistant",
+        },
+      ],
+      width: 390,
+    });
+    const text = layout.bubbles[0]!.textBlocks.flatMap((block) => block.lines).join("");
+    expect(text).toContain("改为 ~~见 https://a.example/x 旧版~~ 新版");
+    expect(text).not.toContain("~~~~");
+    expect(text).not.toContain("private-secret");
+  });
+
+  // #10103 / unit: rich-list layout tests do not reach whole-message redaction.
+  // A long child plus a synthetic secret must keep its level on every exported
+  // line without exposing the secret or repeating the list marker.
+  it.each([1, 2])("keeps wrapped redacted list lines at depth %s", (depth) => {
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m"],
+      colors,
+      width: 280,
+      messages: [{
+        clientId: "m", kind: "assistant",
+        body: `- parent\n${depth === 2 ? "  - middle\n" : ""}${"  ".repeat(depth)}- ${"子".repeat(60)}\n\npassword: private-secret`,
+      }],
+    });
+    const lines = layout.bubbles.flatMap(bubble => bubble.textBlocks.flatMap(block => block.lines));
+    const childLines = lines.filter(line => line.includes("子"));
+    expect(childLines.length).toBeGreaterThan(1);
+    expect(childLines.every(line => line.startsWith("\u2003".repeat(depth)))).toBe(true);
+    expect(childLines.join("").match(/- /g)).toHaveLength(1);
+    expect(lines.join("")).not.toContain("private-secret");
+    expect(lines.join("")).toContain("[REDACTED]");
+    for (const bubble of layout.bubbles) {
+      for (const block of bubble.textBlocks) {
+        for (const line of block.lines) {
+          const units = [...line].reduce((sum, glyph) => sum + conservativeArialGlyphWidthEm(glyph), 0);
+          expect(units * block.fontSize).toBeLessThanOrEqual(bubble.width + 0.001);
+        }
+      }
+    }
+  });
+
+  // Image splitting must not trim the serialized list prefix after redaction.
+  it.each([1, 2])("keeps nested text after a redacted image at depth %s", (depth) => {
+    const url = "cindy-media://list-image";
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m"],
+      colors,
+      width: 280,
+      messages: [{
+        clientId: "m", kind: "assistant",
+        body: `${depth === 2 ? "- parent\n  - middle" : "- parent"} ![pic](${url})\n${"  ".repeat(depth)}- ${"子".repeat(60)}\n\npassword: private-secret`,
+        images: new Map([[url, { uri: "data:image/png;base64,aGVsbG8=", width: 40, height: 20 }]]),
+      }],
+    });
+    expect(layout.images).toHaveLength(1);
+    const blocks = layout.bubbles.flatMap(bubble => bubble.textBlocks);
+    const child = blocks.find(block => block.lines.some(line => line.includes("子")))!;
+    const childLines = child.lines.filter(line => line.includes("子"));
+    expect(childLines.length).toBeGreaterThan(1);
+    expect(childLines.every(line => line.startsWith("\u2003".repeat(depth)))).toBe(true);
+    expect(child.y).toBeGreaterThan(layout.images[0]!.y + layout.images[0]!.height);
+    expect(childLines.join("").match(/- /g)).toHaveLength(1);
+    const text = blocks.flatMap(block => block.lines).join("");
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain("private-secret");
   });
 
   it("waits for both footer assets before allowing export", async () => {
@@ -485,5 +504,101 @@ describe("ConversationShareSvg", () => {
     expect(
       conversationShareSvgRenderSize({ height: 40_000, width: 390 }),
     ).toEqual({ height: 1, scale: 1, sourceTooLarge: true, width: 1 });
+  });
+
+  it("limits Android SVG bitmaps by physical pixels on high density screens", () => {
+    const layout = { height: 6_000, width: 390 };
+    const renderSize = conversationShareSvgRenderSize(layout, 3);
+    expect(renderSize.sourceTooLarge).toBe(false);
+    expect(renderSize.width * renderSize.height * 3 ** 2).toBeLessThanOrEqual(12_000_000);
+    expect(renderSize.width).toBeLessThan(conversationShareSvgRenderSize(layout).width);
+  });
+});
+
+describe("ConversationShareSvg 与聊天气泡同款渲染", () => {
+  const ownUserBubble = { background: "#e8f0ff", border: "#b5c8ef" };
+  const layout = buildConversationShareSvgLayout({
+    allShareableIds: ["short", "own", "multi"],
+    colors: { ...colors, ownUserBubble },
+    messages: [
+      { body: "短消息", clientId: "short", kind: "user" },
+      { body: "自己发的", clientId: "own", kind: "user", ownUserBubble: true },
+      { body: "第一行\n第二行", clientId: "multi", kind: "user" },
+    ],
+    width: 390,
+  });
+
+  it("用户气泡描边用边框色,自己的消息用气泡颜色", () => {
+    const [short, own, multi] = layout.bubbles;
+    expect(short).toMatchObject({ fill: colors.surfaceElevated, stroke: colors.border });
+    expect(own).toMatchObject({ fill: ownUserBubble.background, stroke: ownUserBubble.border });
+    expect(multi!.stroke).toBe(colors.border);
+  });
+
+  it("左右边距与消息流一致,短消息上下内边距更紧凑", () => {
+    const [short, , multi] = layout.bubbles;
+    expect(short!.x + short!.width).toBe(390 - 16);
+    expect(short!.textBlocks[0]!.y - short!.y).toBeLessThan(
+      multi!.textBlocks[0]!.y - multi!.y,
+    );
+  });
+});
+
+describe("ConversationShareSvg 群聊头像与发言人布局", () => {
+  it("renders left avatars for other members/bots and right avatars for self, collapsing adjacent runs and restoring after gaps", () => {
+    const aliceAvatar = "data:image/png;base64,abc";
+    const layout = buildConversationShareSvgLayout({
+      allShareableIds: ["m1", "m2", "m3", "m4", "m5"],
+      colors,
+      messages: [
+        {
+          clientId: "m1",
+          kind: "assistant",
+          body: "Hello from Alice",
+          author: { key: "user:alice", name: "Alice", avatarUri: "https://cdn.example/alice.png", avatarText: "A" },
+          images: new Map([["https://cdn.example/alice.png", { uri: aliceAvatar, width: 64, height: 64 }]]),
+        },
+        {
+          clientId: "m2",
+          kind: "assistant",
+          body: "Adjacent from Alice",
+          author: { key: "user:alice", name: "Alice", avatarText: "A" },
+        },
+        {
+          clientId: "m4",
+          kind: "assistant",
+          body: "After gap from Alice",
+          author: { key: "user:alice", name: "Alice", avatarPreset: "cindy", avatarText: "A" },
+        },
+        {
+          clientId: "m5",
+          kind: "user",
+          ownUserBubble: true,
+          body: "Self reply",
+          author: { key: "self:me", name: "Me", avatarText: "M", isBuddy: true },
+        },
+      ],
+      width: 390,
+    });
+
+    // m1 (left), m2 collapsed (no duplicate avatar), m4 after gap (restored left), m5 self (right)
+    // A delegated reply on the right gets a single icon with room beside the name.
+    const marked = layout.bubbles.filter(bubble => bubble.buddyIcon);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]!.textBlocks[0]!.lines).toEqual(["Me"]);
+    expect(marked[0]!.buddyIcon!.x).toBeGreaterThan(marked[0]!.textBlocks[0]!.x);
+    expect(layout.avatars).toHaveLength(3);
+    expect(layout.avatars[0]).toMatchObject({ x: 16, size: 28, imageUri: aliceAvatar, text: "A" });
+    expect(layout.avatars[1]).toMatchObject({ x: 16, size: 28, preset: "cindy" });
+    expect(layout.avatars[2]).toMatchObject({ x: 390 - 16 - 28, size: 28, text: "M" });
+    expect(layout.gaps).toHaveLength(1);
+    const renderedNames = layout.bubbles.flatMap((b) =>
+      b.textBlocks.filter((tb) => tb.bold).flatMap((tb) => tb.lines),
+    );
+    expect(renderedNames).toEqual(["Alice", "Alice", "Me"]);
+    const selfNameBlock = layout.bubbles
+      .flatMap((b) => b.textBlocks)
+      .find((tb) => tb.bold && tb.lines[0] === "Me");
+    expect(selfNameBlock?.textAnchor).toBe("end");
   });
 });

@@ -20,15 +20,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from 'node:timers';
 
-import type { AgentKind } from './types/common.js';
+import type { AgentKind, EngineKind } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
-import type { ForkSdkSessionOptions, ForkSdkSessionResult } from './types/events.js';
+import {
+  isTerminalAgentErrorEvent,
+  type AgentEvent,
+  type ForkSdkSessionOptions,
+  type ForkSdkSessionResult,
+} from './types/events.js';
 import type {
   ScanAtResourcesOptions,
   ScanAtResourcesResult,
   AgentBuiltinCommand,
   ListAgentSkillsOptions,
   ListAgentSkillsResult,
+  ListRuntimeSkillsOptions,
 } from './types/palette.js';
 import type {
   ListCustomizationsOptions,
@@ -37,7 +43,17 @@ import type {
 import type { PiRuntimeCapabilityManifest } from './types/pi-runtime-capabilities.js';
 import { piExplicitSkillRuntimePath } from './agents/pi/skill-runtime-provenance.js';
 import { fingerprintPiProjectSkillEntrypoint } from './agents/pi/project-resource-assembly.js';
-import { Session, generateSessionId } from './session.js';
+import { Session, generateSessionId, type SessionStartupPreferences } from './session.js';
+import { withFastModePolicy } from './agents/shared/fast-mode-policy.js';
+import { NotSupportedError } from './types/capabilities.js';
+import {
+  AgentNotAuthenticatedError,
+  AgentStartupCleanupPendingError,
+  AgentStartupStoppedError,
+  AgentStartupResourcesReleasedError,
+  LOCAL_AGENT_CLIENT,
+  isolatedBotProfile,
+} from './agents/base-agent.js';
 import type {
   AgentSessionHandle,
   AgentSessionTeardownOptions,
@@ -63,7 +79,7 @@ import type { MakerMemoryManager } from './memory/manager.js';
  * (零 Electron / 零 file system 概念)。
  */
 export interface SessionBeforeStartContext {
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   workingDir: string;
   remoteHostId?: string;
 }
@@ -73,9 +89,13 @@ export interface SessionStartFailureContext {
   options: CreateSessionOptions;
   stage: 'prepare' | 'agent-start' | 'storage';
   error: unknown;
+  /** Startup entered the adapter without confirmed exit; host runtime guards must remain protective. */
+  runtimeMayBeAlive?: boolean;
 }
 
 export interface SessionLifecycleHooks {
+  /** Host-owned per-turn preparation, run only after a turn has reserved the session. */
+  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   /**
    * Agent 启动前补齐 start options。该步骤属于正确启动的前置条件，失败会阻断创建。
    * 允许直接修改 options；Maker 会把同一个对象传给 agent 和成功钩子。
@@ -90,8 +110,25 @@ export interface SessionLifecycleHooks {
    * hook 自身失败只记日志，绝不覆盖原始启动错误。
    */
   onStartFailed?: (context: SessionStartFailureContext) => void | Promise<void>;
-  /** session 关闭时 (Maker.closeSession 主动 / 内部异常 / handle 自然结束)。 */
-  onClose?: (sessionId: string) => void | Promise<void>;
+  /** Failed startup's handle was finally closed after deferred cleanup; no task ownership change. */
+  onStartCleanupSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
+  /**
+   * 关闭请求发起时刻同步取样：这次 close 是否为「瞬态重建」——同一任务随后会按 DB
+   * 行重建，worktree 与暂存附件必须留给重建后的 runtime。
+   *
+   * 只在请求入口问一次，结果随 onClose 下发。onClose 是异步的、close 不等待它，
+   * 任何「调用方在关闭期间开一个窗口」的旁路到钩子真正执行时都可能已释放。
+   */
+  isTransientCloseRequest?: (sessionId: string) => boolean;
+  /**
+   * session 关闭时调用；options 始终属于该次启动，不从当前同 id 的 runtime 取值。
+   * close 是 Maker 在请求入口固化的关闭事实，reason 与瞬态标记同批取样。
+   */
+  onClose?: (
+    sessionId: string,
+    options: CreateSessionOptions,
+    close: MakerSessionCloseFacts,
+  ) => void | Promise<void>;
   /**
    * Codex-only: resume 前读取该业务 session 对应 thread history 是否已可靠包含
    * 产品 prompt。读取失败由 Maker 视为 unknown,让 Codex fail toward restore。
@@ -109,7 +146,23 @@ export interface SessionLifecycleHooks {
 }
 
 export interface MakerDeps {
-  agents: Partial<Record<AgentKind, BaseAgent>>;
+  /** Capture the request owner before dispatch and retain it through final usage delivery. */
+  createOneShotUsageRecorder?: (agentKind: AgentKind, opts?: OneShotOptions) => {
+    onUsage: NonNullable<OneShotOptions['onUsage']>;
+    close(): void;
+  };
+
+  agents: Partial<Record<EngineKind, BaseAgent>>;
+  /**
+   * 可选：在同账号另一台电脑上启动 Agent(CreateSessionOptions.agentDeviceId)。返回的句柄由
+   * host 实现(对方运行 Agent、本机执行文件与命令)。缺省时这类会话无法创建。
+   */
+  startDeviceAgentSession?: (input: {
+    /** `acp` = a plugin engine of that computer (`options.providerId` names it). */
+    agentKind: EngineKind;
+    deviceId: string;
+    options: StartSessionOptions;
+  }) => Promise<AgentSessionHandle>;
   storage: SessionStorage;
   logger: Logger;
   /** 可选: session 生命周期副作用钩子 (host 层注入)。详见 SessionLifecycleHooks。 */
@@ -122,24 +175,37 @@ export interface MakerDeps {
    */
   makerMemory?: MakerMemoryManager;
   /**
-   * 可选: 视觉桥钩子（层 B）的全局默认。host 创建 Maker 时注入一次，所有
-   * createSession 自动带上；单个 createSession 的 visionBridge 优先。缺省不注入 =
-   * 零干扰（见 docs/vision-bridge-design.md 层 B）。
+   * 可选: Pi / Codex 工具循环疑似命中时的辅助模型复核入口。Claude Code 在 agent 内
+   * 检测,由 AgentDeps.toolLoopReviewer 注入同一实现。缺省放行疑似,保留最终上限。
    */
-  visionBridge?: import('./types/vision-bridge.js').VisionBridgeHook;
+  toolLoopReviewer?: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer;
+}
+
+/** A previous attempt still owns native resources; retry without changing route/history. */
+export class SessionCreationCleanupPendingError extends Error {
+  readonly code = 'SESSION_CLEANUP_PENDING';
+  constructor(options?: ErrorOptions) {
+    super('Previous session startup cleanup is still pending; retry the task.', options);
+    this.name = 'SessionCreationCleanupPendingError';
+  }
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
-  agentKind: AgentKind;
+  /** Host-only opt-in: retain confirmed-exit evidence for bounded startup recovery. */
+  preserveStartupStoppedError?: boolean;
+  /** Host caller preferences before generated context; retained only by the live Session. */
+  hostStartupPreferences?: SessionStartupPreferences;
+  agentKind: EngineKind;
   /** 可选：UI 显示用 */
   title?: string;
-  /**
-   * 可选：视觉桥钩子（层 B）。host 注入后，session.send 在把用户贴图交给 agent 前
-   * 用视觉模型转成文字描述（见 docs/vision-bridge-design.md 层 B）。缺省不注入 = 零干扰。
-   */
-  visionBridge?: import('./types/vision-bridge.js').VisionBridgeHook;
   /** 可选：父会话 id，用于 fork / orchestration 等会话关系。 */
   parentSessionId?: string;
+  /**
+   * 可选：Agent 在同账号的另一台电脑上运行(那台电脑的设备 id)。任务、项目文件与命令留在本机，
+   * Agent 用那台电脑的程序、登录、供应商与网络。由 MakerDeps.startDeviceAgentSession 启动；
+   * 持久化到 SessionMeta.agentDeviceId，恢复时据此找回那台电脑。与 remoteHostId 互斥。
+   */
+  agentDeviceId?: string;
   /**
    * 可选：调用方提供的 sessionId(通常来自外部 DB row)。提供后:
    *   - storage 已有同 id 的 row → 跳过 create, 直接复用
@@ -156,6 +222,13 @@ export type MakerSessionCloseReason =
   | 'runtime-refresh'
   | 'unexpected';
 
+/** 一次 close 请求固化下来的事实；事后 close 竞态或退出确认失败都不再改写。 */
+export interface MakerSessionCloseFacts {
+  reason: MakerSessionCloseReason;
+  /** 同一任务随后会重建；onClose 据此跳过 worktree 释放与暂存附件清理。 */
+  transient: boolean;
+}
+
 export type MakerEvent =
   | { type: 'session:created'; session: Session }
   | {
@@ -167,11 +240,22 @@ export type MakerEvent =
 
 export type MakerEventListener = (event: MakerEvent) => void;
 
+/** Codex thread 归属键：SSH 主机或运行 Agent 的另一台电脑(两者的 thread 都不在本机)。 */
+function codexThreadOwnerKey(opts: { remoteHostId?: string; agentDeviceId?: string }): string | undefined {
+  return opts.remoteHostId ?? (opts.agentDeviceId ? `device:${opts.agentDeviceId}` : undefined);
+}
+
 function capabilitiesForSession(
-  agentKind: AgentKind,
+  agentKind: EngineKind,
   base: Capabilities,
   remoteHostId?: string | null,
+  agentDeviceId?: string | null,
 ): Capabilities {
+  if (agentDeviceId) {
+    // Agent 在另一台电脑上：对话截断、目录热更新与手动压缩是否可用取决于远端 handle
+    // 当下暴露的方法（含重连切换对端版本后的最新状态），由 Session.capabilities 动态对齐。
+    return base;
+  }
   if (agentKind !== 'codex' || !remoteHostId) return base;
   return {
     ...base,
@@ -180,6 +264,21 @@ function capabilitiesForSession(
       reason: 'platform-limited',
       message: '远端 Codex 会话暂不支持对话 rewind',
     },
+  };
+}
+
+/** External applications use only this small Session surface. Remote handles
+ * enforce the peer's actual capabilities; no local binary is required. */
+function applicationHandleCapabilities(handle: AgentSessionHandle): Capabilities {
+  const no = { supported: false, reason: 'not-implemented' } as const;
+  const yes = { supported: true } as const;
+  return {
+    switchModel: no, availableModels: [], hasFastMode: false,
+    effort: handle.setEffort ? yes : no, effortLevels: [], reasoningDisplay: [],
+    permissionModes: [], setPermissionModeMidSession: no,
+    multimodal: { text: yes, image: yes, file: no },
+    fork: no, rewind: no, abort: yes, sameTurnSteer: yes,
+    memory: { supported: no }, extraDirs: no,
   };
 }
 
@@ -236,6 +335,7 @@ async function mergePiRuntimeSkillStatuses(
         ...(skill.description ? { description: skill.description } : {}),
         source: 'skill' as const,
         path: skill.sourcePath,
+        origin: 'package' as const,
         scope: 'user' as const,
         enabled: true,
         runtimeStatus: skill.runtimeCommandName ? 'loaded' as const : 'unknown' as const,
@@ -251,6 +351,22 @@ async function mergePiRuntimeSkillStatuses(
     skills: [...nonManagedSkills, ...managedSkills],
   };
   if (manifest?.status !== 'loaded') return sessionResult;
+  // Pi CLI packages can be loaded in the live session without appearing in
+  // Cindy's managed package store. Use only user-package skills attested by Pi.
+  const listedNames = new Set(sessionResult.skills.map((skill) => skill.name));
+  for (const command of manifest.commands) {
+    const { path: sourcePath, origin, scope } = command.sourceInfo;
+    if (command.source !== 'skill' || origin !== 'package' || scope !== 'user'
+      || !sourcePath || !command.name.startsWith('skill:')) continue;
+    const name = command.name.slice('skill:'.length);
+    if (!name || listedNames.has(name)) continue;
+    listedNames.add(name);
+    sessionResult.skills.push({
+      kind: 'agent-skill', name, description: command.description, source: 'skill',
+      path: sourcePath, scope: 'user', origin: 'package', enabled: true,
+      runtimeStatus: 'loaded', runtimeCommandName: command.name,
+    });
+  }
   const loadedExplicitSkills = new Map<string, string>();
   const loadedLegacyProjectSkills = new Map<string, string>();
   const changedProjectSkills = new Map<string, string>();
@@ -282,21 +398,21 @@ async function mergePiRuntimeSkillStatuses(
     const baseDir = command.sourceInfo.baseDir;
     if (command.source !== 'skill' || !command.name.startsWith('skill:')) continue;
     const skillName = command.name.slice('skill:'.length);
+    // Explicit --skill is `project` on Windows and `temporary` on macOS.
+    // Match that provenance by path first so frontmatter aliases still load.
+    const explicitPath = piExplicitSkillRuntimePath(command);
+    if (explicitPath) {
+      loadedExplicitSkills.set(canonicalPiRuntimePath(explicitPath), command.name);
+      if (typeof command.sourceInfo.path === 'string') {
+        loadedExplicitSkills.set(canonicalPiRuntimePath(command.sourceInfo.path), command.name);
+      }
+      continue;
+    }
     if (command.sourceInfo.scope === 'project' && typeof baseDir === 'string') {
       loadedLegacyProjectSkills.set(
         [skillName, canonicalPiRuntimePath(baseDir)].join('\0'),
         command.name,
       );
-      continue;
-    }
-    // Pinned Pi reports explicit --skill with a paired baseDir + SKILL.md path.
-    // The shared helper rejects partial/mismatched provenance before a
-    // user/global collision can mark a project scanner result loaded. Match
-    // explicit resources by path because frontmatter names need not equal
-    // their containing folder names.
-    const explicitPath = piExplicitSkillRuntimePath(command);
-    if (explicitPath) {
-      loadedExplicitSkills.set(canonicalPiRuntimePath(explicitPath), command.name);
     }
   }
   if (
@@ -316,7 +432,8 @@ async function mergePiRuntimeSkillStatuses(
         const canonicalSkillPath = canonicalPiRuntimePath(skill.path);
         if (!changedProjectSkills.has(canonicalSkillPath)) {
           runtimeCommandName = loadedExplicitSkills.get(canonicalSkillPath)
-            ?? [skill.path, path.dirname(path.dirname(skill.path))]
+            ?? loadedExplicitSkills.get(canonicalPiRuntimePath(path.dirname(skill.path)))
+            ?? [skill.path, path.dirname(skill.path), path.dirname(path.dirname(skill.path))]
               .map(canonicalPiRuntimePath)
               .map((skillPath) => loadedLegacyProjectSkills.get([skill.name, skillPath].join('\0')))
               .find((commandName) => commandName !== undefined);
@@ -366,17 +483,48 @@ interface CodexThreadClaimLease {
  * children holding BYOM credentials the outgoing account cannot revoke.
  */
 export interface MakerShutdownReport {
-  sessionFailures: Array<{ sessionId: string; agentKind: AgentKind; error: unknown }>;
+  sessionFailures: Array<{ sessionId: string; agentKind: EngineKind; error: unknown }>;
 }
 
 interface FailedHandleCleanup {
-  handle: AgentSessionHandle;
+  handle: Pick<AgentSessionHandle, 'close'>;
   promise: Promise<void> | null;
   onCleaned?: () => void;
 }
 
+/**
+ * 在另一台电脑上运行的 Claude Code 会话，其新 vendor id（fork / 重建出的 id）要等这一轮
+ * 成功结束才写成持久编号。`pending` 只在同一 session 的持久化队列里读写，保证与事件同序。
+ */
+interface DeferredSdkSessionCommit {
+  pending?: string;
+}
+
+/**
+ * 这一轮没有正常落地：与对方电脑失联，或对方的 Claude 流中途崩溃 / resume 失败。
+ * 这类回合里新 fork 出的编号可能还没有对话记录，不能写成持久编号。
+ * 用户主动 Stop 等其它收尾不在此列：Claude 已经收下输入并写了记录，下一轮应接着它走。
+ */
+const UNFINISHED_TURN_REASONS = new Set([
+  'remote_agent_closed',
+  'remote_agent_lost',
+  'sdk_stream_crashed',
+  'bridge_sdk_stream_crashed',
+  'resume_session_not_found',
+  'resume_session_recovery_failed',
+]);
+
+function isUnfinishedRemoteTurnEvent(evt: AgentEvent): boolean {
+  const data = evt.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const { reason, message } = data as { reason?: unknown; message?: unknown };
+  if (typeof reason === 'string' && UNFINISHED_TURN_REASONS.has(reason)) return true;
+  return typeof message === 'string'
+    && /\[REMOTE_AGENT_(EXPIRED|DEVICE_UNREACHABLE|NOT_FOUND|UNAVAILABLE)\]/.test(message);
+}
+
 export class Maker {
-  protected readonly agents: Partial<Record<AgentKind, BaseAgent>>;
+  protected readonly agents: Partial<Record<EngineKind, BaseAgent>>;
   protected readonly storage: SessionStorage;
   protected readonly logger: Logger;
   protected readonly lifecycleHooks: SessionLifecycleHooks;
@@ -389,10 +537,12 @@ export class Maker {
    */
   private readonly inFlightSessionCreations = new Map<
     string,
-    { promise: Promise<Session> }
+    { promise: Promise<Session>; signal?: AbortSignal }
   >();
   /** All create paths, including anonymous ids, that may still publish or quarantine a handle. */
   private readonly pendingSessionCreations = new Set<Promise<Session>>();
+  /** Application-owned transcripts use the normal in-memory lifecycle without private storage. */
+  private readonly localAgentSessions = new Set<Session>();
   /** Once shutdown starts, no new handle may race past its creation barrier. */
   private shutdownStarted = false;
   /**
@@ -420,17 +570,22 @@ export class Maker {
   private readonly sdkSessionPersistenceTails = new Map<string, Promise<void>>();
   /** 已确认失效的 vendor id；用于丢弃 CAS 之后才到达的旧 query session_id 事件。 */
   private readonly invalidSdkSessionIds = new Map<string, Set<string>>();
-  /** Explicit close cause keyed by the exact Session instance that will emit closed. */
-  private readonly closeReasons = new WeakMap<Session, MakerSessionCloseReason>();
+  /** Close facts keyed by the exact Session instance that will emit closed. */
+  private readonly closeFacts = new WeakMap<Session, MakerSessionCloseFacts>();
+  /** Host cleanup hooks must settle before Maker.shutdown() releases its process barrier. */
+  private readonly pendingLifecycleCloses = new Set<Promise<void>>();
   /** Maker Memory 顶层单例 (可选). undefined 时 maker memory 功能整体禁用. */
   public readonly makerMemory: MakerMemoryManager | undefined;
-  /** 视觉桥钩子（层 B）全局默认（可选）。见 MakerDeps.visionBridge。 */
-  protected readonly visionBridge: import('./types/vision-bridge.js').VisionBridgeHook | undefined;
+  private readonly toolLoopReviewer: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer | undefined;
+  private readonly startDeviceAgentSession: MakerDeps['startDeviceAgentSession'];
+  private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
 
   constructor(deps: MakerDeps) {
     this.agents = deps.agents;
+    this.createOneShotUsageRecorder = deps.createOneShotUsageRecorder;
     this.storage = deps.storage;
-    this.visionBridge = deps.visionBridge;
+    this.startDeviceAgentSession = deps.startDeviceAgentSession;
+    this.toolLoopReviewer = deps.toolLoopReviewer;
     // 不 child 自己名字 — host 传进来的 logger 通常已经命名(如 'maker'),
     // 再 child 'maker' 会变成 'maker/maker'。host 自己决定 root scope 名字。
     this.logger = deps.logger;
@@ -527,11 +682,12 @@ export class Maker {
    * 同 id 已有 active Session 或正在创建时直接复用 —— 适配"用户切回老 session
    * 继续聊"以及多个后台入口同时恢复同一会话的场景。
    */
-  async createSession(opts: CreateSessionOptions): Promise<Session> {
+  async createSession(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+    signal?.throwIfAborted();
     if (this.shutdownStarted) {
       throw new Error('Maker is shutting down; refusing to create a new session');
     }
-    const creation = this.createSessionWhileRunning(opts);
+    const creation = this.createSessionWhileRunning(opts, signal);
     this.pendingSessionCreations.add(creation);
     try {
       return await creation;
@@ -540,15 +696,48 @@ export class Maker {
     }
   }
 
-  private async createSessionWhileRunning(opts: CreateSessionOptions): Promise<Session> {
+  /** Keep replacement startup bounded without abandoning native cleanup ownership. */
+  private waitForSessionCleanup(cleanup: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finish = (failed: boolean, error?: unknown) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
+        if (failed) reject(error); else resolve();
+      };
+      const timeout = setTimeout(() => finish(true, new SessionCreationCleanupPendingError()), 1000);
+      const abort = () => finish(true, signal?.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+      // Cleanup rejection still means native ownership is unresolved. Keep it
+      // distinct from the caller's abort reason so hosts cannot enter fallback.
+      void cleanup.then(() => finish(false), error => finish(true,
+        new SessionCreationCleanupPendingError({ cause: error })));
+    });
+  }
+
+  private async createSessionWhileRunning(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+    signal?.throwIfAborted();
     if (!opts.id) {
-      return this.createSessionOnce(opts);
+      return this.createSessionOnce(opts, signal);
     }
 
     // Any handle that failed cleanup before publication still owns this
     // business id. Confirm its shutdown before checking/starting live state.
     if (this.failedHandleCleanups.has(opts.id)) {
-      await this.retryFailedHandleCleanup(opts.id);
+      await this.waitForSessionCleanup(this.retryFailedHandleCleanup(opts.id), signal);
+      signal?.throwIfAborted();
+    }
+
+    // A cancelled creation still owns its native startup until cleanup settles.
+    // Never hand that promise to a replacement. Bound this wait so a hung
+    // adapter cannot indefinitely hold a new caller; retries retain the barrier.
+    const cancelled = this.inFlightSessionCreations.get(opts.id);
+    if (cancelled?.signal?.aborted) {
+      await this.waitForSessionCleanup(cancelled.promise.then(() => undefined, () => undefined), signal);
+      return this.createSessionWhileRunning(opts, signal);
     }
 
     // 进程内已经活着或正在启动的 session, 直接复用 (避免 spawn 第二个 SDK)。
@@ -556,8 +745,19 @@ export class Maker {
     // 摘掉并与可能仍存活的底层 transport 并存。先重试同一个 close；只有真实
     // 关闭成功、status listener 将其移除后，才允许创建新的 handle。
     const existing = this.activeSessions.get(opts.id);
+    if (existing?.hasStartedClosing()) {
+      await this.waitForSessionCleanup(existing.close(), signal);
+      return this.createSessionWhileRunning(opts, signal);
+    }
     if (existing?.getStatus() === 'error') {
-      await existing.close();
+      try {
+        await existing.close();
+      } catch (error) {
+        // This is still the old runtime's teardown, not replacement startup.
+        throw error instanceof SessionCreationCleanupPendingError
+          ? error : new SessionCreationCleanupPendingError({ cause: error });
+      }
+      signal?.throwIfAborted();
     }
     const reusable = this.activeSessions.get(opts.id);
     if (reusable) return reusable;
@@ -565,7 +765,7 @@ export class Maker {
     const inFlight = this.inFlightSessionCreations.get(opts.id);
     if (inFlight) return inFlight.promise;
 
-    const creation = { promise: this.createSessionOnce(opts) };
+    const creation = { promise: this.createSessionOnce(opts, signal), signal };
     this.inFlightSessionCreations.set(opts.id, creation);
     try {
       return await creation.promise;
@@ -578,11 +778,16 @@ export class Maker {
   }
 
   /** 执行一次真实 session startup；带 id 的并发去重由 createSession 统一负责。 */
-  private async createSessionOnce(opts: CreateSessionOptions): Promise<Session> {
-    const agent = this.requireAgent(opts.agentKind);
+  private async createSessionOnce(opts: CreateSessionOptions, signal?: AbortSignal): Promise<Session> {
+    signal?.throwIfAborted();
+    // Visible application tasks use the ordinary persistence path, but their
+    // remote engine need not be installed on this controller either. The same
+    // holds for a plugin engine of another computer: the plugin lives there.
+    const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
+      ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
     const id = opts.id ?? generateSessionId();
     const localPiPackageGeneration = (
-      opts.agentKind === 'pi' && !opts.remoteHostId && !opts.reviewMode
+      opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
 
     this.logger.debug('createSession ↓', {
@@ -601,10 +806,11 @@ export class Maker {
     });
 
     const startedAt = Date.now();
-    const startOpts: CreateSessionOptions = { ...opts };
+    const { preserveStartupStoppedError, ...startOpts }: CreateSessionOptions = { ...opts };
     const notifyStartFailed = async (
       stage: SessionStartFailureContext['stage'],
       error: unknown,
+      runtimeMayBeAlive = false,
     ): Promise<void> => {
       if (!this.lifecycleHooks.onStartFailed) return;
       try {
@@ -613,6 +819,7 @@ export class Maker {
           options: startOpts,
           stage,
           error,
+          runtimeMayBeAlive,
         });
       } catch (hookError) {
         this.logger.warn('lifecycleHooks.onStartFailed threw; preserving original startup error', {
@@ -622,9 +829,25 @@ export class Maker {
         });
       }
     };
+    let startCleanupNotification: Promise<void> | undefined;
+    const notifyStartCleanupSucceeded = (): Promise<void> => {
+      if (startCleanupNotification) return startCleanupNotification;
+      const cleanup = Promise.resolve()
+        .then(() => this.lifecycleHooks.onStartCleanupSucceeded?.(id, startOpts))
+        .catch((error) => this.logger.warn('lifecycleHooks.onStartCleanupSucceeded threw', {
+          sessionId: id, error: String(error),
+        }));
+      this.pendingLifecycleCloses.add(cleanup);
+      startCleanupNotification = cleanup;
+      void cleanup.then(() => {
+        this.pendingLifecycleCloses.delete(cleanup);
+      });
+      return cleanup;
+    };
     if (this.lifecycleHooks.prepareStartOptions) {
       try {
         await this.lifecycleHooks.prepareStartOptions(id, startOpts);
+        signal?.throwIfAborted();
       } catch (error) {
         await notifyStartFailed('prepare', error);
         throw error;
@@ -669,38 +892,129 @@ export class Maker {
     // business id 在 close/rebuild 后会复用；另铸一个只活在本次内存实例里的
     // 代号，让迟到的旧 MCP 请求不能借用新 Session 的权限状态。
     const sessionInstanceId = generateSessionId();
-    let codexThreadClaim =
-      opts.agentKind === 'codex' && isClaimableCodexThreadId(startOpts.resumeSessionId)
-        ? this.claimCodexThread({
+    let codexThreadClaim: CodexThreadClaimLease | null = null;
+    let handle: AgentSessionHandle;
+    let agentStartAttempted = false;
+    // Local apps own their native history and require an explicit failed resume,
+    // including failures discovered on first send. Visible tasks still use this
+    // createSession path; never authorize a fresh conversation/replay for them.
+    const onInvalidResumeSession: StartSessionOptions['onInvalidResumeSession'] =
+      startOpts[LOCAL_AGENT_CLIENT]
+        ? async () => false
+        : opts.agentKind === 'claude-code' || opts.agentKind === 'pi'
+          ? (expectedSdkSessionId) => this.invalidateAndClearSdkSessionId(id, expectedSdkSessionId)
+          : undefined;
+    try {
+      signal?.throwIfAborted();
+      if (opts.agentKind === 'codex' && isClaimableCodexThreadId(startOpts.resumeSessionId)) {
+        codexThreadClaim = this.claimCodexThread({
+          sessionId: id,
+          sessionInstanceId,
+          remoteHostId: codexThreadOwnerKey(startOpts),
+          threadId: startOpts.resumeSessionId,
+        });
+      }
+      agentStartAttempted = true;
+      if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
+      // Desktop enriches userPrompt for built-in engines (project context; collaboration role
+      // instructions from prepareStartOptions, also on starts that bypass bootstrap such as goal
+      // restore). A plugin engine gets it as its ACP system prompt, so it receives only the
+      // personal instructions frozen before any of that, and none when a start froze none.
+      // Isolated companions and read-only reviews get none, decided here: an engine on another
+      // computer sees only the remote-agent start options, which carry no companion profile.
+      if (opts.agentKind === 'acp') {
+        startOpts.userPrompt = startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
+          ? undefined
+          : startOpts.hostStartupPreferences?.userPrompt;
+      }
+      if (startOpts.agentDeviceId) {
+        if (startOpts.remoteHostId) {
+          throw new Error('A session cannot run its agent on another computer and on an SSH host at the same time');
+        }
+        if (!this.startDeviceAgentSession) {
+          throw new NotSupportedError('remoteSession', {
+            supported: false,
+            reason: 'not-implemented',
+            message: 'Running the agent on another computer is not available in this host',
+          });
+        }
+        handle = await this.startDeviceAgentSession({
+          agentKind: opts.agentKind,
+          deviceId: startOpts.agentDeviceId,
+          options: {
+            ...startOpts,
             sessionId: id,
             sessionInstanceId,
-            remoteHostId: startOpts.remoteHostId,
-            threadId: startOpts.resumeSessionId,
-          })
-        : null;
-    let handle: AgentSessionHandle;
-    try {
-      handle = await agent.startSession({
+            onInvalidResumeSession,
+          },
+        });
+      } else handle = await (agent ?? this.requireAgent(opts.agentKind)).startSession({
         ...startOpts,
         sessionId: id,
         sessionInstanceId,
+        isNewMakerTask: opts.agentKind === 'pi'
+          ? async () => !opts.id || (await this.storage.get(id)) === null
+          : undefined,
         // 强制由 Maker 注入持久化 CAS，不能信任外部 CreateSessionOptions 自带回调。
         // Claude adapter 只在精确识别 invalid-resume 时调用；Codex 不消费该字段。
         // 对所有 claude-code 会话装配(不止 resume):全新会话也可能在首个 turn 崩溃前
         // 就把 SDK 回填、已落库的 sdk_session_id 变成幽灵 id(见 claude-code/index.ts
         // 的 fresh-session self-reference 恢复),需要同一把 CAS 才能把它清掉,否则下一次
         // send 会 resume 同一个不存在的会话反复失败。
-        onInvalidResumeSession:
-          opts.agentKind === 'claude-code' || opts.agentKind === 'pi'
-            ? (expectedSdkSessionId) =>
-                this.invalidateAndClearSdkSessionId(id, expectedSdkSessionId)
-            : undefined,
+        onInvalidResumeSession,
       });
+      handle = withFastModePolicy(handle, startOpts.fastModePolicy);
     } catch (error) {
       codexThreadClaim?.release();
-      await notifyStartFailed('agent-start', error);
-      throw error;
+      // A generic adapter error does not prove its process stopped. Preserve
+      // host guards; only pre-adapter failure or explicit process/task-release proof releases them.
+      const runtimeStopped = error instanceof AgentStartupStoppedError;
+      const resourcesReleased = runtimeStopped || error instanceof AgentStartupResourcesReleasedError;
+      const authenticationFailed = error instanceof AgentNotAuthenticatedError;
+      const startupError = resourcesReleased ? error.cause : error;
+      await notifyStartFailed(
+        'agent-start',
+        startupError,
+        agentStartAttempted && !resourcesReleased && !authenticationFailed,
+      );
+      if (error instanceof AgentStartupCleanupPendingError) {
+        if (error.retryCleanup) {
+          const retryCleanup = error.retryCleanup;
+          this.failedHandleCleanups.set(id, {
+            handle: { close: async () => { await retryCleanup(); await notifyStartCleanupSucceeded(); } },
+            promise: null,
+          });
+        }
+        // The adapter still owns this unpublished process. Its eventual close
+        // must release only this startup's resources, even after a rebuild.
+        void error.whenStopped.then(notifyStartCleanupSucceeded).catch((cleanupError) => {
+          this.logger.warn('adapter startup cleanup remains unconfirmed', {
+            sessionId: id, error: String(cleanupError),
+          });
+        });
+      }
+      throw runtimeStopped && preserveStartupStoppedError ? error : startupError;
     }
+    const rejectCancelledStartup = async (): Promise<never> => {
+      let cleanupFailed = false;
+      try {
+        await handle.close({ reason: 'navigation' });
+      } catch (closeError) {
+        cleanupFailed = true;
+        this.failedHandleCleanups.set(id, {
+          handle, promise: null,
+          onCleaned: () => { codexThreadClaim?.release(); notifyStartCleanupSucceeded(); },
+        });
+        this.logger.warn('failed to close cancelled startup', { sessionId: id, error: String(closeError) });
+      }
+      if (!cleanupFailed) codexThreadClaim?.release();
+      // Keep already-assigned native history. This unpublished handle must not
+      // run ordinary Session.onClose or release durable task/worktree ownership.
+      const error = signal?.reason ?? new Error('Session startup cancelled');
+      await notifyStartFailed('agent-start', error, cleanupFailed);
+      throw error;
+    };
+    if (signal?.aborted) return rejectCancelledStartup();
     if (opts.agentKind === 'codex' && isClaimableCodexThreadId(handle.id)) {
       try {
         if (codexThreadClaim) {
@@ -709,21 +1023,26 @@ export class Maker {
           codexThreadClaim = this.claimCodexThread({
             sessionId: id,
             sessionInstanceId,
-            remoteHostId: startOpts.remoteHostId,
+            remoteHostId: codexThreadOwnerKey(startOpts),
             threadId: handle.id,
           });
         }
       } catch (error) {
+        let cleanupFailed = false;
         try {
           await handle.close({ reason: 'navigation' });
         } catch (closeError) {
+          cleanupFailed = true;
+          this.failedHandleCleanups.set(id, {
+            handle, promise: null, onCleaned: notifyStartCleanupSucceeded,
+          });
           this.logger.warn('failed to close Codex handle after thread claim conflict', {
             sessionId: id,
             error: String(closeError),
           });
         }
         codexThreadClaim?.release();
-        await notifyStartFailed('agent-start', error);
+        await notifyStartFailed('agent-start', error, cleanupFailed);
         throw error;
       }
     }
@@ -740,19 +1059,24 @@ export class Maker {
       localPiPackageGeneration !== null
       && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
     ) {
+      let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
       } catch (closeError) {
+        cleanupFailed = true;
         this.failedHandleCleanups.set(id, {
           handle,
           promise: null,
+          onCleaned: notifyStartCleanupSucceeded,
         });
         this.logger.warn('failed to close stale local Pi handle after package mutation', {
           sessionId: id,
           error: String(closeError),
         });
       }
-      throw new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      await notifyStartFailed('agent-start', error, cleanupFailed);
+      throw error;
     }
 
     // 落地元数据 —— storage 已有同 id 的 row 时跳过 insert, 走 update 把 sdkSessionId 写回
@@ -762,6 +1086,7 @@ export class Maker {
     let updatedSdkSessionId = false;
     try {
       existingRowBeforePersistence = opts.id ? await this.storage.get(opts.id) : null;
+      signal?.throwIfAborted();
       if (existingRowBeforePersistence) {
         updatedSdkSessionId = handle.id !== '<pending>'
           && existingRowBeforePersistence.sdkSessionId !== handle.id;
@@ -775,15 +1100,19 @@ export class Maker {
           workDir: opts.workingDir,
           title: opts.title ?? DEFAULT_DRAFT_SESSION_TITLE,
           model: opts.model,
+          providerId: startOpts.providerId,
           workspaceKind: opts.workspaceKind,
+          projectDir: opts.projectDir,
           effort: opts.effort,
           permissionMode: opts.permissionMode,
           fastMode: opts.fastMode,
+          ...(typeof opts.planMode === 'boolean' ? { planMode: opts.planMode } : {}),
           reviewMode: opts.reviewMode,
           parentSessionId: opts.parentSessionId,
           // remoteHostId: 远端 session 把目标机器持久化, 之后 resume / list 都能识别。
           // 本地 session 留 undefined (sqlite 落空), 跟历史行为兼容。
           remoteHostId: opts.remoteHostId,
+          ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -801,9 +1130,10 @@ export class Maker {
         this.failedHandleCleanups.set(id, {
           handle,
           promise: null,
-          ...(codexThreadClaim
-            ? { onCleaned: () => codexThreadClaim?.release() }
-            : {}),
+          onCleaned: () => {
+            codexThreadClaim?.release();
+            notifyStartCleanupSucceeded();
+          },
         });
         this.logger.warn('failed to close agent handle after session storage failure', {
           sessionId: id,
@@ -813,9 +1143,11 @@ export class Maker {
       if (!cleanupFailed && codexThreadClaim) {
         codexThreadClaim.release();
       }
-      await notifyStartFailed('storage', error);
+      await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     }
+
+    if (signal?.aborted) return rejectCancelledStartup();
 
     const rollbackStaleLocalPiMetadata = async (): Promise<void> => {
       const current = await this.storage.get(id);
@@ -843,12 +1175,15 @@ export class Maker {
           error: String(error),
         });
       }
+      let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
       } catch (closeError) {
+        cleanupFailed = true;
         this.failedHandleCleanups.set(id, {
           handle,
           promise: null,
+          onCleaned: notifyStartCleanupSucceeded,
         });
         this.logger.warn('failed to close stale local Pi handle after package mutation', {
           sessionId: id,
@@ -858,7 +1193,9 @@ export class Maker {
       // This handle was never published. Ordinary onClose may release a task's
       // worktree and other durable ownership, so it belongs only to published
       // session closure—not startup rollback.
-      throw new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      await notifyStartFailed('storage', error, cleanupFailed);
+      throw error;
     };
     if (
       localPiPackageGeneration !== null
@@ -890,6 +1227,7 @@ export class Maker {
       }
     }
 
+    if (signal?.aborted) return rejectCancelledStartup();
     if (this.lifecycleHooks.onStartSucceeded) {
       try {
         await this.lifecycleHooks.onStartSucceeded(id, startOpts);
@@ -908,21 +1246,37 @@ export class Maker {
       return rejectStaleLocalPiAfterPersistence();
     }
 
+    if (signal?.aborted) return rejectCancelledStartup();
     const session = new Session({
       id: meta.id,
       sessionInstanceId,
       agentKind: meta.agentKind,
-      workDir: meta.workDir,
+      workDir: startOpts.workingDir,
       handle,
-      capabilities: capabilitiesForSession(meta.agentKind, agent.capabilities, meta.remoteHostId),
+      hostStartupPreferences: opts.hostStartupPreferences,
+      beforeTurn: this.lifecycleHooks.beforeTurn,
+      capabilities: capabilitiesForSession(
+        meta.agentKind,
+        handle.negotiatedCapabilities ?? agent?.capabilities ?? applicationHandleCapabilities(handle),
+        meta.remoteHostId,
+        startOpts.agentDeviceId || null,
+      ),
       logger: this.logger,
       permissionMode: startOpts.permissionMode,
       // 透传 remoteHostId 让 host 层在 hot path 上能 O(1) 判 local/remote
       // (不用每次 send 回 DB 读 SessionMeta — register.ts checkWorkDirExists 走这条)。
       remoteHostId: meta.remoteHostId ?? null,
-      // 层 B：视觉桥钩子（per-session 优先，否则全局默认；缺省不传 = 零干扰）。
-      visionBridge: startOpts.visionBridge ?? this.visionBridge,
+      // 取实际决定启动分支的 startOpts：任务记录事后读回的旧值不能把本机启动的会话标成远端。
+      agentDeviceId: startOpts.agentDeviceId || null,
+      toolLoopReviewer: this.toolLoopReviewer,
+      // 整机拆除期间抑制空闲会话的进程死亡终态错误(#8831 退出期守卫)。
+      isHostShuttingDown: () => this.shutdownStarted,
     });
+
+    // 另一台电脑上的 Claude Code：新编号等这一轮成功结束才落库。失联的回合里，对方可能还没写出
+    // 这个编号的对话记录，提前落库会让下次发送 resume 到一个空会话，丢掉全部历史。
+    const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
+      opts.agentKind === 'claude-code' && startOpts.agentDeviceId ? {} : undefined;
 
     // 当 SDK 回填 sdkSessionId 时持久化
     session.onEvent((evt) => {
@@ -935,7 +1289,7 @@ export class Maker {
               codexThreadClaim = this.claimCodexThread({
                 sessionId: id,
                 sessionInstanceId,
-                remoteHostId: startOpts.remoteHostId,
+                remoteHostId: codexThreadOwnerKey(startOpts),
                 threadId: evt.data,
               });
             }
@@ -949,33 +1303,48 @@ export class Maker {
             return;
           }
         }
-        void this.persistSdkSessionId(meta.id, evt.data).catch((e) => {
+        void this.persistSdkSessionId(meta.id, evt.data, deferredSdkSessionCommit).catch((e) => {
           this.logger.warn('failed to persist sdkSessionId', { error: String(e) });
         });
+        return;
+      }
+      if (!deferredSdkSessionCommit) return;
+      if (evt.type === 'done' && !isUnfinishedRemoteTurnEvent(evt)) {
+        void this.commitDeferredSdkSessionId(meta.id, deferredSdkSessionCommit).catch((e) => {
+          this.logger.warn('failed to commit deferred sdkSessionId', { error: String(e) });
+        });
+      } else if (evt.type === 'done' || (isTerminalAgentErrorEvent(evt) && isUnfinishedRemoteTurnEvent(evt))) {
+        void this.discardDeferredSdkSessionId(meta.id, deferredSdkSessionCommit);
       }
     });
 
     session.onStatusChange((status) => {
       if (status === 'closed') {
+        if (deferredSdkSessionCommit) void this.discardDeferredSdkSessionId(meta.id, deferredSdkSessionCommit);
         codexThreadClaim?.release();
         // 不再持久化运行态: 'closed' 是 SDK 子进程的瞬态, 重启即灭, 无意义存盘。
         this.activeSessions.delete(meta.id);
+        const close = this.getSessionCloseFacts(session);
         this.emit({
           type: 'session:closed',
           sessionId: meta.id,
           session,
-          reason: this.closeReasons.get(session) ?? 'unexpected',
+          reason: close.reason,
         });
         // 注入的副作用钩子 (worktree / temp 文件 / image cache 清理等)。
         // fire-and-forget, 异常只记日志, 不影响其他清理。在 storage update / activeSessions
         // delete / emit 之后调 —— 钩子里的逻辑可能对外发 IPC 或读 maker state, 让 Maker
         // 自己的 invariant 先一致。
         if (this.lifecycleHooks.onClose) {
-          void Promise.resolve()
-            .then(() => this.lifecycleHooks.onClose!(meta.id))
+          const cleanup = Promise.resolve()
+            .then(() => this.lifecycleHooks.onClose!(meta.id, startOpts, close))
             .catch((err) => {
               this.logger.warn('lifecycleHooks.onClose threw', { sessionId: meta.id, error: String(err) });
             });
+          this.pendingLifecycleCloses.add(cleanup);
+          void cleanup.then(() => {
+            this.pendingLifecycleCloses.delete(cleanup);
+          });
         }
       }
     });
@@ -1018,8 +1387,16 @@ export class Maker {
     );
   }
 
-  /** 串行持久化有效 vendor id，并屏蔽已判失效 query 的晚到事件。 */
-  private persistSdkSessionId(sessionId: string, sdkSessionId: string): Promise<void> {
+  /**
+   * 串行持久化有效 vendor id，并屏蔽已判失效 query 的晚到事件。
+   * 传入 `deferred` 时：库里已有另一个编号，就先只记在 `deferred.pending`，等这一轮成功再提交；
+   * 库里还没有编号（首轮）时没有可回退的对象，仍立即落库。
+   */
+  private persistSdkSessionId(
+    sessionId: string,
+    sdkSessionId: string,
+    deferred?: DeferredSdkSessionCommit,
+  ): Promise<void> {
     return this.enqueueSdkSessionPersistence(sessionId, async () => {
       if (this.invalidSdkSessionIds.get(sessionId)?.has(sdkSessionId)) {
         this.logger.debug('ignored stale sdkSessionId event after invalid-resume recovery', {
@@ -1028,7 +1405,43 @@ export class Maker {
         });
         return;
       }
+      if (deferred) {
+        const current = (await this.storage.get(sessionId))?.sdkSessionId;
+        if (current && current !== sdkSessionId) {
+          deferred.pending = sdkSessionId;
+          this.logger.debug('deferred sdkSessionId until the remote turn succeeds', {
+            sessionId,
+            sdkSessionId,
+          });
+          return;
+        }
+        deferred.pending = undefined;
+      }
       await this.storage.update(sessionId, { sdkSessionId });
+    });
+  }
+
+  /** 这一轮成功结束：把暂存的新 vendor id 写成持久编号（与 persistSdkSessionId 同一条队列，保序）。 */
+  private commitDeferredSdkSessionId(sessionId: string, deferred: DeferredSdkSessionCommit): Promise<void> {
+    return this.enqueueSdkSessionPersistence(sessionId, async () => {
+      const sdkSessionId = deferred.pending;
+      deferred.pending = undefined;
+      if (!sdkSessionId) return;
+      if (this.invalidSdkSessionIds.get(sessionId)?.has(sdkSessionId)) return;
+      await this.storage.update(sessionId, { sdkSessionId });
+    });
+  }
+
+  /** 这一轮失联结束或会话关闭：丢掉暂存编号，库里保持上一个成功的编号。 */
+  private discardDeferredSdkSessionId(sessionId: string, deferred: DeferredSdkSessionCommit): Promise<void> {
+    return this.enqueueSdkSessionPersistence(sessionId, async () => {
+      if (deferred.pending) {
+        this.logger.warn('dropped uncommitted sdkSessionId after the remote turn did not finish', {
+          sessionId,
+          sdkSessionId: deferred.pending,
+        });
+      }
+      deferred.pending = undefined;
     });
   }
 
@@ -1092,13 +1505,52 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
-  ): Promise<void> {
+    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+  ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
-    // First closer owns the cause. A later concurrent close must not relabel
-    // a user-requested close as an internal replacement (or vice versa).
-    if (!this.closeReasons.has(session)) this.closeReasons.set(session, reason);
+    let idleClose: Promise<boolean> | undefined;
+    if (opts?.onlyIfIdle) {
+      if (session.hasStartedClosing()) return;
+      // closeIfIdle synchronously reserves teardown or refuses it. Record the
+      // cause only for an accepted close, before its first async completion.
+      idleClose = session.closeIfIdle();
+      if (!session.hasStartedClosing()) return;
+    }
+    // Deferred internal retirement is only intent. An explicit closer may
+    // take ownership until Session actually starts teardown; after that the
+    // cause stays fixed even if exit confirmation fails or another close races.
+    const previous = this.closeFacts.get(session);
+    if (previous === undefined || (
+      previous.reason === 'runtime-refresh' && !opts?.afterCurrentTurn && !session.hasStartedClosing()
+    )) {
+      // 原因与瞬态标记必须在同一个请求入口固化:onClose 是异步的,close 不等它,
+      // 调用方的抑制窗口在 close 返回后就释放了,到钩子里再问必然错过。
+      this.closeFacts.set(session, {
+        reason,
+        transient: this.lifecycleHooks.isTransientCloseRequest?.(session.id) ?? false,
+      });
+    }
+    if (idleClose) {
+      await idleClose;
+      return 'closed';
+    }
+    if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
     await session.close();
+    return 'closed';
     // status listener 会自动清理 activeSessions 并 emit
+  }
+
+  /**
+   * 项目资源漂移的 pi 本地根任务:空闲时经 Maker 以 runtime-refresh 原因回收运行时。
+   * 供直发链路(IM turnRunner / scheduler 直发降级 / goal)在 send 前调用,与桌面发送
+   * 事务(makerSendTransaction 的 lazy bootstrap)同口径;调用方随后按各自的自愈路径
+   * 重建会话再投递。非本 maker 会话/未漂移/非空闲一律 no-op 返回 false。
+   */
+  async recyclePiRuntimeIfResourcesDrifted(session: Session): Promise<boolean> {
+    if (this.activeSessions.get(session.id) !== session) return false;
+    if (!session.hasRecyclableProjectResourceDrift()) return false;
+    await this.closeSessionIfCurrent(session, 'runtime-refresh');
+    return true;
   }
 
   /** 关闭并移除一个 session */
@@ -1119,7 +1571,23 @@ export class Maker {
    * created before a late close notification from the old instance arrives.
    */
   getSessionCloseReason(session: Session): MakerSessionCloseReason {
-    return this.closeReasons.get(session) ?? 'unexpected';
+    return this.getSessionCloseFacts(session).reason;
+  }
+
+  /** 关闭事实（原因 + 瞬态标记）；自关闭的 Session 没有显式原因。 */
+  private getSessionCloseFacts(session: Session): MakerSessionCloseFacts {
+    return this.closeFacts.get(session) ?? { reason: 'unexpected', transient: false };
+  }
+
+  /** Reserve app exit synchronously, without aborting any process before the host reaper. */
+  prepareForAppQuit(): void {
+    this.shutdownStarted = true;
+    for (const session of [...this.activeSessions.values(), ...this.localAgentSessions]) {
+      if (!this.closeFacts.has(session)) {
+        this.closeFacts.set(session, { reason: 'requested', transient: false });
+      }
+      session.prepareForHostShutdown();
+    }
   }
 
   /**
@@ -1143,6 +1611,7 @@ export class Maker {
    * 失败一律 swallow + 聚合日志, 不抛 (before-quit 阶段不能阻断退出流程)。
    */
   async shutdown(opts?: { reason?: AgentSessionTeardownReason }): Promise<MakerShutdownReport> {
+    if (opts?.reason === 'app-quit') this.prepareForAppQuit();
     this.shutdownStarted = true;
     // Fail closed: a caller that cannot name its boundary is treated as an
     // account boundary, so adapters with detached, credential-holding children
@@ -1157,14 +1626,17 @@ export class Maker {
     // Snapshot current sessions before the creation barrier. Existing local
     // Claude/PI processes must start terminating immediately; a stuck startup
     // must not consume the entire host quit window before their detach begins.
-    const initialSessionSnapshot = Array.from(this.activeSessions.values());
+    const initialSessionSnapshot = [...this.activeSessions.values(), ...this.localAgentSessions];
     const initialSessionIdentities = new Set(initialSessionSnapshot);
     const queueSessionDetaches = (
       sessions: readonly Session[],
       phase: 'initial' | 'late',
     ): Array<Promise<void>> => {
       for (const session of sessions) {
-        if (!this.closeReasons.has(session)) this.closeReasons.set(session, 'requested');
+        if (!this.closeFacts.has(session)) {
+          // 退出期不做瞬时取样：onClose 副作用此时已被 shutdown 整体抑制。
+          this.closeFacts.set(session, { reason: 'requested', transient: false });
+        }
       }
       return sessions.map((session) =>
         Promise.resolve()
@@ -1208,7 +1680,7 @@ export class Maker {
     // Only sessions published while the creation barrier was settling belong
     // to the late pass. Identity filtering avoids detaching an initial Session
     // twice when it remains in activeSessions until its first detach settles.
-    const lateSessionSnapshot = Array.from(this.activeSessions.values())
+    const lateSessionSnapshot = [...this.activeSessions.values(), ...this.localAgentSessions]
       .filter((session) => !initialSessionIdentities.has(session));
     const lateSessionDetaches = queueSessionDetaches(lateSessionSnapshot, 'late');
     const failedHandleCleanupSnapshot = Array.from(this.failedHandleCleanups.entries());
@@ -1228,6 +1700,13 @@ export class Maker {
       ...lateSessionDetaches,
     ]);
 
+    // Session close notifications enqueue host-owned cleanup (for example
+    // runtime worktree lease release). Keep the quit barrier open until every
+    // hook that was queued by a detach has settled.
+    while (this.pendingLifecycleCloses.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingLifecycleCloses));
+    }
+
     if (errors.length > 0) {
       // Maker 没注入 logger; host 端 stdout 能看到 (before-quit 阶段, 不阻塞流程)
       console.error('[Maker.shutdown] some disposers failed', errors);
@@ -1245,13 +1724,15 @@ export class Maker {
   }
 
   /** 获取某 agent 的能力声明（用于 UI 在创建 session 前就能查能力） */
-  getCapabilities(agentKind: AgentKind) {
+  getCapabilities(agentKind: EngineKind) {
     return this.requireAgent(agentKind).capabilities;
   }
 
   /** 列出已注册的 agent kind */
   listAvailableAgents(): AgentKind[] {
-    return Object.keys(this.agents) as AgentKind[];
+    // Built-in engines only: this list crosses devices and feeds Agent tools.
+    // Plugin engines are listed through the host's local-only path.
+    return (Object.keys(this.agents) as EngineKind[]).filter((kind): kind is AgentKind => kind !== 'acp');
   }
 
   /**
@@ -1262,11 +1743,66 @@ export class Maker {
    * additive and idempotent so existing sessions and agent instances remain
    * untouched.
    */
-  registerAgent(kind: AgentKind, agent: BaseAgent): boolean {
+  registerAgent(kind: EngineKind, agent: BaseAgent): boolean {
     if (this.shutdownStarted) return false;
     if (this.agents[kind]) return false;
     this.agents[kind] = agent;
     return true;
+  }
+
+  /**
+   * 设备托管：同账号另一台电脑上的任务让 Agent 在本机运行。直接用本机的 agent 启动会话，
+   * 不建本机 Session 与持久化记录(任务、消息与状态都在对方电脑上)；opts.deviceHosted 必填。
+   */
+  async startHostedAgentSession(kind: EngineKind, opts: StartSessionOptions): Promise<AgentSessionHandle> {
+    if (this.shutdownStarted) throw new Error('Maker is shutting down; refusing to start a hosted session');
+    if (!opts.deviceHosted) throw new Error('hosted sessions require deviceHosted');
+    if (opts.remoteHostId) throw new Error('hosted sessions cannot target an SSH host');
+    if (opts.fastModePolicy && !(opts.fastModePolicy.isRequestAllowed?.() ?? opts.fastModePolicy.isAllowed())) opts.fastMode = false;
+    return withFastModePolicy(await this.requireAgent(kind).startSession(opts), opts.fastModePolicy);
+  }
+
+  /** A local application owns the transcript; supplier execution stays in Maker. */
+  async startLocalAgentSession(kind: AgentKind, opts: StartSessionOptions): Promise<Session> {
+    if (this.shutdownStarted) throw new Error('Maker is shutting down');
+    if (!opts[LOCAL_AGENT_CLIENT] || opts.deviceHosted || opts.remoteHostId) {
+      throw new Error('Local application sessions require a Main-process capability');
+    }
+    const deviceId = opts[LOCAL_AGENT_CLIENT]!.agentDeviceId;
+    const agent = deviceId ? undefined : this.requireAgent(kind);
+    if (deviceId && !this.startDeviceAgentSession) throw new Error('Remote agent execution is unavailable');
+    const creation = (async () => {
+      const handle = deviceId
+        ? await this.startDeviceAgentSession!({ agentKind: kind, deviceId, options: opts })
+        : await agent!.startSession(opts);
+      if (this.shutdownStarted) {
+        await handle.close({ reason: 'account-boundary' });
+        throw new Error('Maker stopped before the local application session started');
+      }
+      const session = new Session({
+        id: opts.sessionId ?? generateSessionId(),
+        agentKind: kind,
+        workDir: opts.workingDir,
+        handle,
+        logger: this.logger,
+        permissionMode: opts.permissionMode,
+        capabilities: deviceId ? applicationHandleCapabilities(handle) : capabilitiesForSession(kind, agent!.capabilities, undefined, undefined),
+        toolLoopReviewer: this.toolLoopReviewer,
+        // 整机拆除期间抑制空闲会话的进程死亡终态错误(#8831 退出期守卫)。
+        isHostShuttingDown: () => this.shutdownStarted,
+      });
+      this.localAgentSessions.add(session);
+      session.onStatusChange(status => {
+        if (status === 'closed') this.localAgentSessions.delete(session);
+      });
+      return session;
+    })();
+    this.pendingSessionCreations.add(creation);
+    try {
+      return await creation;
+    } finally {
+      this.pendingSessionCreations.delete(creation);
+    }
   }
 
   /**
@@ -1279,10 +1815,13 @@ export class Maker {
 
   /**
    * Agent 用户/项目目录扫出的 skill (palette 'agent-skill' 类目) —— 异步, 有 IO。
+   * `acp`：插件引擎任务的 `/` 菜单，与引擎展开 `/<skill>` 同一份清单（AcpAgent.listAgentSkills）。
    */
   async listAgentSkills(
-    agentKind: AgentKind,
+    agentKind: EngineKind,
     opts: ListAgentSkillsOptions & { sessionId?: string },
+    /** Host-only request-scoped verification; never part of renderer/remote options. */
+    readDisabledSkillPaths?: () => Promise<readonly string[]>,
   ): Promise<ListAgentSkillsResult> {
     const { sessionId, ...agentOpts } = opts;
     const sessionMeta = sessionId ? await this.storage.get(sessionId) : null;
@@ -1292,12 +1831,19 @@ export class Maker {
         && sessionMeta.reviewMode !== true
         && !sessionMeta.remoteHostId
       ));
-    const result = await this.requireAgent(agentKind).listAgentSkills({
+    const agent = this.requireAgent(agentKind);
+    const session = sessionId ? this.getSession(sessionId) : undefined;
+    const filter = async (result: ListAgentSkillsResult) => {
+      const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
+      const snapshot = session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined;
+      const current = !remoteHostId && snapshot === undefined ? await readDisabledSkillPaths?.() : undefined;
+      return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
+    };
+    const result = await filter(await agent.listAgentSkills({
       ...agentOpts,
       includeManagedPiPackages,
-    });
+    }));
     if (agentKind !== 'pi' || !sessionId) return result;
-    const session = this.getSession(sessionId);
     if (
       session?.agentKind !== 'pi'
       || !opts.workingDir
@@ -1305,7 +1851,23 @@ export class Maker {
     ) {
       return result;
     }
-    return mergePiRuntimeSkillStatuses(result, session.getRuntimeCapabilities());
+    return filter(await mergePiRuntimeSkillStatuses(result, session.getRuntimeCapabilities()));
+  }
+
+  /** Host-only runtime view used when a capability must match the live engine winner. */
+  async listAgentRuntimeSkills(
+    agentKind: AgentKind,
+    opts: ListRuntimeSkillsOptions & { sessionId?: string },
+  ): Promise<ListAgentSkillsResult> {
+    const { sessionId, ...agentOpts } = opts;
+    const agent = this.requireAgent(agentKind);
+    const session = sessionId ? this.getSession(sessionId) : undefined;
+    const result = await agent.listRuntimeSkills(agentOpts);
+    return agent.filterActiveSkillCommands(
+      result,
+      agentOpts.remoteHostId ?? session?.remoteHostId ?? undefined,
+      session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined,
+    );
   }
 
   /** ChatInput `@` palette entries, routed by agent kind. */
@@ -1358,12 +1920,26 @@ export class Maker {
    * 用途: 起标题 / 命名 / 总结摘要 / skillReview 等 "纯文本 → 文本" 任务,
    * 不需要 session 生命周期 / 事件流 / 持久化。
    *
-   * 各 agent 默认模型 (Claude → haiku-4-5, Codex → gpt-5.4-mini), 鉴权与正常 session 同源。
+   * 各 agent 默认模型 (Claude → haiku-4-5, Codex → app-server 自身默认), 鉴权与正常 session 同源。
    * 失败抛 OneShotError (reason: timeout/auth/network/malformed) —— 调用方按 reason
    * 决定 swallow (起标题) 还是上报 (skillReview)。
    */
   async oneShot(agentKind: AgentKind, prompt: string, opts?: OneShotOptions): Promise<string> {
-    return this.requireAgent(agentKind).oneShot(prompt, opts);
+    const recorder = this.createOneShotUsageRecorder?.(agentKind, opts);
+    try {
+      return await this.requireAgent(agentKind).oneShot(prompt, {
+        ...opts,
+        onUsage: async usage => {
+          // Accounting must not turn a paid response into a request failure/retry.
+          try { await recorder?.onUsage(usage); }
+          catch { this.logger.warn('oneShot usage could not be recorded'); }
+          try { await opts?.onUsage?.(usage); }
+          catch { this.logger.warn('oneShot usage observer failed'); }
+        },
+      });
+    } finally {
+      recorder?.close();
+    }
   }
 
   /**
@@ -1374,6 +1950,12 @@ export class Maker {
    */
   async forkSdkSession(agentKind: AgentKind, opts: ForkSdkSessionOptions): Promise<ForkSdkSessionResult> {
     return this.requireAgent(agentKind).forkSdkSession(opts);
+  }
+
+  async requiresCodexThreadHostTransfer(
+    opts: Parameters<BaseAgent['requiresCodexThreadHostTransfer']>[0],
+  ): Promise<boolean> {
+    return this.requireAgent('codex').requiresCodexThreadHostTransfer(opts);
   }
 
   // ── Agent 鉴权 ───────────────────────────────────────────────────────────
@@ -1401,16 +1983,17 @@ export class Maker {
   }
 
   /** Read account quota and banked reset credits through the selected agent runtime. */
-  async readAgentAccountRateLimits(agentKind: AgentKind) {
-    return this.requireAgent(agentKind).readAccountRateLimits();
+  async readAgentAccountRateLimits(agentKind: AgentKind, providerId?: string) {
+    return this.requireAgent(agentKind).readAccountRateLimits(providerId);
   }
 
   /** Consume one banked account reset credit through the selected agent runtime. */
   async consumeAgentAccountRateLimitResetCredit(
     agentKind: AgentKind,
     params: ConsumeAccountRateLimitResetCreditParams,
+    providerId?: string,
   ) {
-    return this.requireAgent(agentKind).consumeAccountRateLimitResetCredit(params);
+    return this.requireAgent(agentKind).consumeAccountRateLimitResetCredit(params, providerId);
   }
 
   /** Codex 浏览器登录中途取消; Claude 之类同步弹窗式登录调到底层 no-op。 */
@@ -1457,10 +2040,17 @@ export class Maker {
     if (!agent) {
       return { binaryReady: false, binaryPath: null, authReady: false };
     }
+    // A host may resolve the runtime lazily; a missing install is a status, not an IPC error.
+    let binaryPath: string | null = null;
+    try {
+      binaryPath = agent.getBinaryPath() || null;
+    } catch {
+      binaryPath = null;
+    }
     const auth = await agent.getAuthState();
     return {
-      binaryReady: !!agent.getBinaryPath(),
-      binaryPath: agent.getBinaryPath(),
+      binaryReady: binaryPath !== null,
+      binaryPath,
       authReady: auth.authenticated,
       identity: auth.identity,
     };
@@ -1479,7 +2069,7 @@ export class Maker {
     });
   }
 
-  protected requireAgent(kind: AgentKind): BaseAgent {
+  protected requireAgent(kind: EngineKind): BaseAgent {
     const agent = this.agents[kind];
     if (!agent) {
       throw new Error(`Agent '${kind}' is not registered (available: ${this.listAvailableAgents().join(', ')})`);

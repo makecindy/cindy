@@ -9,6 +9,14 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+it('auxiliary close overrides do not require the main-window behavior bridge', () => {
+  const close = vi.fn();
+  Object.defineProperty(window, 'electronAPI', { configurable:true, value:{platform:'win32'} });
+  render(<WindowControls onClose={close} />);
+  fireEvent.click(screen.getByRole('button', {name:'titleBar.close'}));
+  expect(close).toHaveBeenCalledOnce();
+});
+
 function installWindowsApi(closeBehavior: 'quit' | 'tray' | null) {
   let closeBehaviorRequested: (() => void) | null = null;
   const getWindowsCloseBehavior = vi.fn(async () => closeBehavior);
@@ -92,6 +100,53 @@ afterEach(() => {
   vi.restoreAllMocks();
   window.history.replaceState({}, '', '/');
   delete (window as Partial<Window>).electronAPI;
+});
+
+describe.each(['win32', 'linux'] as const)('%s close prompt dismissal', (platform) => {
+  it.each(['button', 'escape'] as const)('cancels via %s without saving or closing, and can reopen', async (method) => {
+    const api = platform === 'win32' ? installWindowsApi(null) : installLinuxApi(null);
+    render(<WindowControls />);
+    act(() => api.requestCloseBehavior());
+    await screen.findByRole('alertdialog');
+
+    if (method === 'button') {
+      fireEvent.click(screen.getByRole('button', { name: 'common.dismiss' }));
+    } else {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape' });
+    }
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    const setBehavior = 'setWindowsCloseBehavior' in api ? api.setWindowsCloseBehavior : api.setLinuxCloseBehavior;
+    expect(setBehavior).not.toHaveBeenCalled();
+    expect(api.windowClose).not.toHaveBeenCalled();
+    expect(window.electronAPI.windowMinimize).not.toHaveBeenCalled();
+    expect(api.anySessionInTurn).not.toHaveBeenCalled();
+    act(() => api.requestCloseBehavior());
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+  });
+
+  // User-confirmed behavior (2026-11-25): a failed save of the first close choice no longer
+  // strands the prompt. It reports the failure, closes the prompt and applies the choice once.
+  it('keeps the prompt open while saving, then applies the unsaved choice once after a failed save', async () => {
+    const api = platform === 'win32' ? installWindowsApi(null) : installLinuxApi(null);
+    let rejectSave!: (error: Error) => void;
+    const setBehavior = 'setWindowsCloseBehavior' in api ? api.setWindowsCloseBehavior : api.setLinuxCloseBehavior;
+    setBehavior.mockImplementation(() => new Promise<never>((_resolve, reject) => { rejectSave = reject; }));
+    render(<WindowControls />);
+    act(() => api.requestCloseBehavior());
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.closeBehavior.quit' }));
+    const dismiss = screen.getByRole('button', { name: 'common.dismiss' }) as HTMLButtonElement;
+    expect(dismiss.disabled).toBe(true);
+    fireEvent.click(dismiss);
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    await act(async () => rejectSave(new Error('failed')));
+    // The choice prompt is gone; what remains is the ordinary closing state.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'settings.windowBehavior.closeBehavior.quit' })).toBeNull());
+    await waitFor(() => expect(api.windowClose).toHaveBeenCalledTimes(1));
+    expect(api.windowClose).toHaveBeenCalledWith('quit');
+  });
 });
 
 describe('Windows close behavior', () => {

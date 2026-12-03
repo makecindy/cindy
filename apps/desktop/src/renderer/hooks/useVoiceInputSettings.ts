@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { DictationDictionaryLearningAction } from '@cindy/voice-input-core';
+import type { DictationDictionaryLearningAction, SpeakerGateStrictness } from '@cindy/voice-input-core';
 
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
@@ -23,13 +23,16 @@ import {
   normalizeVoiceInputDictionaryEntryText,
   parseVoiceInputDictionaryCsv,
   type VoiceInputDataSnapshot,
+  type VoiceInputDictionaryCandidate,
   type VoiceInputDictionaryEntry,
   type VoiceInputDictionaryEntrySource,
   type VoiceInputDictionaryLearningEvidence,
   type VoiceInputLanguage,
   type VoiceInputSettings,
+  type VoiceInputSettingsPatch,
 } from '../../shared/voiceInputData';
 import type { VoiceInputShortcut } from '@/voice-input/shortcut';
+import { noteVoiceInputUse } from '@/voice-input/WebMicAudioEngine';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
 import { getComposerSendShortcutPreference } from './useComposerSendShortcutPreference';
 
@@ -51,6 +54,7 @@ export {
   parseVoiceInputDictionaryCsv,
 };
 export type {
+  VoiceInputDictionaryCandidate,
   VoiceInputDictionaryEntry,
   VoiceInputDictionaryEntrySource,
   VoiceInputDictionaryLearningEvidence,
@@ -79,7 +83,11 @@ export function getVoiceInputSettings(): VoiceInputSettings {
   try {
     return window.electronAPI.voiceInput.getDataSnapshot().settings;
   } catch {
-    return getDefaultVoiceInputSettings(window.electronAPI?.platform);
+    try {
+      return getDefaultVoiceInputSettings(window.electronAPI?.platform);
+    } catch {
+      return getDefaultVoiceInputSettings();
+    }
   }
 }
 
@@ -131,7 +139,20 @@ export async function adviseAndRecordVoiceInputDictionaryLearning(
 export function subscribeVoiceInputSettings(
   callback: (settings: VoiceInputSettings) => void,
 ): () => void {
-  return window.electronAPI.voiceInput.onDataChanged((snapshot: VoiceInputDataSnapshot) => {
+  // Every renderer receives the existing main-owned broadcast. Only a live
+  // off-to-on transition is user intent; subscribing with an already-enabled
+  // snapshot (or receiving history/language updates) must not renew the window.
+  let fastActivationEnabled = getVoiceInputSettings().fastActivationEnabled;
+  let subscribe: typeof window.electronAPI.voiceInput.onDataChanged | undefined;
+  try {
+    subscribe = window.electronAPI?.voiceInput?.onDataChanged;
+  } catch {
+    return () => {};
+  }
+  if (!subscribe) return () => {};
+  return subscribe((snapshot: VoiceInputDataSnapshot) => {
+    if (!fastActivationEnabled && snapshot.settings.fastActivationEnabled) noteVoiceInputUse();
+    fastActivationEnabled = snapshot.settings.fastActivationEnabled;
     callback(snapshot.settings);
   });
 }
@@ -174,8 +195,17 @@ export async function syncVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
   options?: { suspend?: true },
 ): Promise<{ ok: boolean; error?: string; errorCode?: VoiceInputGlobalErrorCode }> {
+  let setGlobalShortcut: typeof window.electronAPI.voiceInput.setGlobalShortcut | undefined;
   try {
-    const result = await window.electronAPI.voiceInput.setGlobalShortcut(shortcut, options);
+    setGlobalShortcut = window.electronAPI?.voiceInput?.setGlobalShortcut;
+  } catch {
+    return { ok: false, error: 'Voice input bridge unavailable' };
+  }
+  if (!setGlobalShortcut) {
+    return { ok: false, error: 'Voice input bridge unavailable' };
+  }
+  try {
+    const result = await setGlobalShortcut(shortcut, options);
     if (!result.ok) {
       log.warn('global voice input shortcut sync failed:', result.error);
     }
@@ -194,13 +224,29 @@ export function useVoiceInputSettings(): {
   setMuteSystemAudio: (enabled: boolean) => void;
   setPlayInteractionSound: (enabled: boolean) => void;
   setFastActivationEnabled: (enabled: boolean) => void;
+  setComposerLongPressEnabled: (enabled: boolean) => void;
+  /**
+   * 「恢复默认」= 传 `null` 删除 override、重新跟随当前版本默认值
+   * (`configuration-and-overrides.md` §4)。返回持久化结果,成功才收口 UI。
+   */
+  resetComposerLongPressEnabled: () => Promise<boolean>;
   setRefinementEnabled: (enabled: boolean) => void;
   setRefinementInstructions: (instructions: string) => void;
   setAutoDictionaryEnabled: (enabled: boolean) => void;
   setDictionarySyncEnabled: (enabled: boolean) => void;
+  /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
+  resetDictionarySyncEnabled: () => Promise<boolean>;
+  setSpeakerFilterEnabled: (enabled: boolean) => void;
+  setOfflineAsrEnabled: (enabled: boolean) => void;
+  setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
+  setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
+  /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
+  resetSpeakerFilterStrictness: () => Promise<boolean>;
   /** 这几个返回持久化结果:成功才收口 UI(关对话框、清草稿、提示成功)。 */
   addDictionaryEntry: (text: string) => Promise<boolean>;
   importDictionaryEntries: (texts: string[]) => Promise<boolean>;
+  promoteDictionaryCandidate: (text: string) => Promise<boolean>;
+  deleteDictionaryCandidate: (text: string) => Promise<boolean>;
   renameDictionaryEntry: (entryId: string, text: string) => Promise<boolean>;
   editDictionaryEntry: (entryId: string, text: string, aliases: string[]) => Promise<boolean>;
   deleteDictionaryEntry: (entryId: string) => Promise<boolean>;
@@ -210,7 +256,7 @@ export function useVoiceInputSettings(): {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<VoiceInputSettings>(getVoiceInputSettings);
 
-  const updateSettings = useCallback((patch: Partial<VoiceInputSettings>) => {
+  const updateSettings = useCallback((patch: VoiceInputSettingsPatch) => {
     const previousShortcut = getVoiceInputSettings().shortcut;
     void window.electronAPI.voiceInput
       .updateSettings(patch)
@@ -251,6 +297,11 @@ export function useVoiceInputSettings(): {
     [updateSettings],
   );
 
+  const setComposerLongPressEnabled = useCallback(
+    (composerLongPressEnabled: boolean) => updateSettings({ composerLongPressEnabled }),
+    [updateSettings],
+  );
+
   const setRefinementEnabled = useCallback(
     (refinementEnabled: boolean) => updateSettings({ refinementEnabled }),
     [updateSettings],
@@ -269,6 +320,62 @@ export function useVoiceInputSettings(): {
   const setDictionarySyncEnabled = useCallback(
     (dictionarySyncEnabled: boolean) => updateSettings({ dictionarySyncEnabled }),
     [updateSettings],
+  );
+
+  // 恢复默认与普通拨动分开:拨动写布尔 override,恢复默认要传 null 删 override
+  // (规则 §4 不允许写静态快照)。失败时 toast 由这里统一收口,成功提示交给调用方。
+  const runOverrideReset = useCallback(
+    (patch: VoiceInputSettingsPatch): Promise<boolean> =>
+      window.electronAPI.voiceInput
+        .updateSettings(patch)
+        .then((next) => {
+          setSettings(next);
+          return true;
+        })
+        .catch((error) => {
+          log.warn(
+            'voice input settings restore default failed:',
+            error instanceof Error ? error.message : String(error),
+          );
+          toast.error(formatVoiceInputPersistenceError(t, error));
+          return false;
+        }),
+    [t],
+  );
+
+  const resetComposerLongPressEnabled = useCallback(
+    () => runOverrideReset({ composerLongPressEnabled: null }),
+    [runOverrideReset],
+  );
+
+  const resetDictionarySyncEnabled = useCallback(
+    () => runOverrideReset({ dictionarySyncEnabled: null }),
+    [runOverrideReset],
+  );
+
+  const setSpeakerFilterEnabled = useCallback(
+    (speakerFilterEnabled: boolean) => updateSettings({ speakerFilterEnabled }),
+    [updateSettings],
+  );
+
+  const setOfflineAsrEnabled = useCallback(
+    (offlineAsrEnabled: boolean) => updateSettings({ offlineAsrEnabled }),
+    [updateSettings],
+  );
+
+  const setOfflineAsrAlwaysLocal = useCallback(
+    (offlineAsrAlwaysLocal: boolean) => updateSettings({ offlineAsrAlwaysLocal }),
+    [updateSettings],
+  );
+
+  const setSpeakerFilterStrictness = useCallback(
+    (speakerFilterStrictness: SpeakerGateStrictness) => updateSettings({ speakerFilterStrictness }),
+    [updateSettings],
+  );
+
+  const resetSpeakerFilterStrictness = useCallback(
+    () => runOverrideReset({ speakerFilterStrictness: null }),
+    [runOverrideReset],
   );
 
   // 词典的增改删都是语义化操作:主进程按「用户做了什么」更新同步状态,再把物化
@@ -301,6 +408,18 @@ export function useVoiceInputSettings(): {
   const importDictionaryEntries = useCallback(
     (texts: string[]) =>
       runDictionaryMutation(() => window.electronAPI.voiceInput.importDictionaryEntries(texts)),
+    [runDictionaryMutation],
+  );
+
+  const promoteDictionaryCandidate = useCallback(
+    (text: string) =>
+      runDictionaryMutation(() => window.electronAPI.voiceInput.promoteDictionaryCandidate(text)),
+    [runDictionaryMutation],
+  );
+
+  const deleteDictionaryCandidate = useCallback(
+    (text: string) =>
+      runDictionaryMutation(() => window.electronAPI.voiceInput.deleteDictionaryCandidate(text)),
     [runDictionaryMutation],
   );
 
@@ -378,12 +497,22 @@ export function useVoiceInputSettings(): {
     setMuteSystemAudio,
     setPlayInteractionSound,
     setFastActivationEnabled,
+    setComposerLongPressEnabled,
+    resetComposerLongPressEnabled,
     setRefinementEnabled,
     setRefinementInstructions,
     setAutoDictionaryEnabled,
     setDictionarySyncEnabled,
+    resetDictionarySyncEnabled,
+    setSpeakerFilterEnabled,
+    setOfflineAsrEnabled,
+    setOfflineAsrAlwaysLocal,
+    setSpeakerFilterStrictness,
+    resetSpeakerFilterStrictness,
     addDictionaryEntry,
     importDictionaryEntries,
+    promoteDictionaryCandidate,
+    deleteDictionaryCandidate,
     renameDictionaryEntry,
     editDictionaryEntry,
     deleteDictionaryEntry,

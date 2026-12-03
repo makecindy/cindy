@@ -7,6 +7,8 @@ export const socialProviderSchema = z.enum(["apple", "google", "wechat"]);
 export type SocialProvider = z.infer<typeof socialProviderSchema>;
 
 export const membershipSchema = z.object({
+  tapdbChargeAlias: z.string().optional(),
+  tapdbUsageAlias: z.string().optional(),
   id: z.string().min(1),
   passportId: z.string().min(1).optional(),
   kind: z.enum(["personal", "org"]),
@@ -18,6 +20,10 @@ export const membershipSchema = z.object({
   email: z.string().nullable(),
   orgId: z.string().nullable(),
   orgName: z.string().nullable(),
+  // 企业实名与部门(auth-server GET /api/me 组织身份新增);personal 或未升级服务端省略。
+  enterpriseName: z.string().nullable().optional(),
+  department: z.string().nullable().optional(),
+  departmentPath: z.array(z.string()).nullable().optional(),
   // 企业 logo(auth console 组织设置上传);personal 或未设置 = null。
   // optional 兼容尚未升级的旧 auth-server 响应(缺字段不整份拒绝)。
   orgLogoUrl: z.string().nullable().optional(),
@@ -105,6 +111,32 @@ export const loginMethodSchema = z.discriminatedUnion("type", [
 export type LoginMethod = z.infer<typeof loginMethodSchema>;
 
 /**
+ * Discovery 允许服务端 append-only 增加未知登录方式。未知项丢弃，避免整份
+ * `methods` 校验失败变成 INVALID_RESPONSE，把已经认识的 email_code / sso
+ * 一起挡掉（移动端会落到「登录未完成」兜底，验证码发不出去）。
+ */
+const knownLoginMethodTypes = new Set(["email_code", "sso"]);
+
+export function recognizeLoginMethods(items: readonly unknown[]): LoginMethod[] {
+  return items.flatMap((item) => {
+    // 有 string type 且不在已知集 = 服务端新增方式,向前兼容丢弃。
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      "type" in item &&
+      typeof item.type === "string" &&
+      item.type.length > 0 &&
+      !knownLoginMethodTypes.has(item.type)
+    ) {
+      return [];
+    }
+    // 其余(已知 type、缺 type、type 非字符串)一律严格 parse,
+    // 字段残缺抛错由调用方转为 INVALID_RESPONSE,不静默丢弃。
+    return [loginMethodSchema.parse(item)];
+  });
+}
+
+/**
  * 把企业 SSO discovery 结果映射成 LoginMethod 列表。
  * 多连接时复用 method-choice 让用户选 IdP；唯一连接由
  * `soleAutoStartSsoMethod` 判定后，UI 直接投影 browser-redirect
@@ -185,12 +217,24 @@ const ssoVerificationRequiredOutcomeSchema = z.object({
   channel: z.enum(["email", "sms"]),
   targetMasked: z.string().min(1),
 });
+/**
+ * 登录请求声明了 `SIGNUP_CONFIRMATION_CAPABILITY` 且本区没有该身份的账号时，auth-server
+ * 不再首登即注册，而是返回注册确认票据；用户确认后 `CindyAuthClient.signup()` 建号。
+ * `channel` 是本次用来证明身份的方式（email / phone / 社交 provider），只用于文案。
+ */
+const signupRequiredOutcomeSchema = z.object({
+  status: z.literal("signup_required"),
+  signupTicket: z.string().min(1),
+  channel: z.string().min(1).max(32),
+  targetMasked: z.string().min(1).optional(),
+});
 export const loginOutcomeSchema = z
   .discriminatedUnion("status", [
     okOutcomeSchema,
     selectAccountOutcomeSchema,
     bindingRequiredOutcomeSchema,
     ssoVerificationRequiredOutcomeSchema,
+    signupRequiredOutcomeSchema,
   ])
   .superRefine((outcome, ctx) => {
     if (outcome.status !== "ok" && outcome.status !== "select_account") return;
@@ -206,6 +250,55 @@ export const loginOutcomeSchema = z
   });
 export type LoginOutcome = z.infer<typeof loginOutcomeSchema>;
 export type AuthSuccess = z.infer<typeof okOutcomeSchema>;
+export type SignupRequiredOutcome = z.infer<typeof signupRequiredOutcomeSchema>;
+
+/**
+ * 登录能力声明：只有 Cindy 桌面端与手机端在登录请求里声明，服务端才会返回
+ * `signup_required`。cindy-host CLI、云设置等其它调用方不声明，保持首登即注册。
+ */
+export const SIGNUP_CONFIRMATION_CAPABILITY = "signup_confirmation_v1";
+
+// ---------------------------------------------------------------------------
+// 扫码登录（auth-server /api/auth/qr-login/handoffs）：只有一个方向——已登录的电脑出码，
+// 未登录的手机扫码认领，电脑允许后手机登录同一个账号。
+
+const qrRegionSchema = authRegionSchema;
+const qrExpiresAtSchema = z.string().min(1);
+
+/** 已登录设备建码。 */
+export const qrLoginHandoffCreatedSchema = z.object({
+  handoffId: z.string().min(1),
+  scanToken: z.string().min(1),
+  expiresAt: qrExpiresAtSchema,
+  region: qrRegionSchema,
+});
+export type QrLoginHandoffCreated = z.infer<typeof qrLoginHandoffCreatedSchema>;
+
+export const qrRequesterInfoSchema = z.object({
+  clientType: z.enum(["desktop", "mobile", "web"]),
+  deviceName: z.string().optional(),
+  platform: z.string().optional(),
+});
+export type QrRequesterInfo = z.infer<typeof qrRequesterInfoSchema>;
+
+/** 认领方（手机）轮询的结果；approved 只会返回一次。 */
+export const qrLoginPollSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("pending"), expiresAt: qrExpiresAtSchema }),
+  z.object({ status: z.literal("denied") }),
+  z.object({ status: z.literal("expired") }),
+  z.object({ status: z.literal("approved"), outcome: loginOutcomeSchema }),
+]);
+export type QrLoginPoll = z.infer<typeof qrLoginPollSchema>;
+
+export const qrHandoffStateSchema = z.union([
+  z.object({
+    status: z.enum(["pending", "claimed", "approved", "denied"]),
+    expiresAt: qrExpiresAtSchema,
+    requester: qrRequesterInfoSchema.optional(),
+  }),
+  z.object({ status: z.literal("expired") }),
+]);
+export type QrHandoffState = z.infer<typeof qrHandoffStateSchema>;
 
 export const accountMembershipSchema = membershipSchema.extend({
   orgSlug: z.string().nullable(),
@@ -213,7 +306,10 @@ export const accountMembershipSchema = membershipSchema.extend({
 export type AccountMembership = z.infer<typeof accountMembershipSchema>;
 
 export const meResponseSchema = z.object({
-  membership: membershipSchema,
+  membership: membershipSchema.extend({
+    // Only a fresh response for the active organization can grant this capability.
+    companyTokenReporting: z.object({ participating: z.boolean(), models: z.array(z.string()), orgRevision: z.number().int().nonnegative(), memberRevision: z.number().int().nonnegative() }).optional().catch(undefined),
+  }),
   passportId: z.string().min(1),
   identities: z.array(membershipSchema),
 });
@@ -257,6 +353,48 @@ export type AccountDeletionStatus = z.infer<
 >;
 
 /**
+ * `/api/me/identities` 的已验证联系方式(值已由服务端打码)。
+ * `id` 与 `changeable` 随换绑接口上线新增:旧服务端缺这两个字段时,条目照常解析,
+ * 但不能换绑(客户端据此隐藏入口),避免部署先后顺序让整份列表解析失败。
+ */
+export const accountContactSchema = z.object({
+  id: z.string().min(1).optional(),
+  type: z.enum(["email", "phone"]),
+  value: z.string().min(1),
+  verifiedAt: z.string(),
+  changeable: z.boolean().optional(),
+});
+export type AccountContact = z.infer<typeof accountContactSchema>;
+
+export const accountIdentitiesSchema = z.object({
+  contacts: z.array(accountContactSchema),
+});
+
+export const contactChangeCodeSentSchema = z.object({
+  status: z.literal("sent"),
+  channel: z.enum(["email", "sms"]),
+  maskedTarget: z.string().min(1),
+});
+export type ContactChangeCodeSent = z.infer<typeof contactChangeCodeSentSchema>;
+
+export const contactChangeTicketSchema = z.object({
+  changeTicket: z.string().min(1),
+  type: z.enum(["email", "phone"]),
+  expiresAt: z.string().datetime(),
+});
+export type ContactChangeTicket = z.infer<typeof contactChangeTicketSchema>;
+
+export const contactChangeConfirmedSchema = z.object({
+  status: z.literal("ok"),
+  contact: accountContactSchema,
+});
+
+/** 换绑的新联系方式:类型由 changeTicket 决定,只带对应字段。 */
+export type ContactChangeTarget =
+  | { type: "phone"; phone: string }
+  | { type: "email"; email: string };
+
+/**
  * 托管回调链路(desktop 系统浏览器登录)的授权码取回结果。
  *
  * 背景:RFC 8252 loopback 会把 `127.0.0.1:<port>` 与授权码一起暴露在浏览器地址栏,
@@ -295,6 +433,10 @@ export type AuthFlowState =
   | {
       step: "realm-confirmation";
       targetRegion: AuthRegion;
+      /** Present for email discovery; personal verification still uses the build region. */
+      email?: string;
+      /** Host retains the successful personal login; declining resumes it in its original region. */
+      personalLoginAvailable?: boolean;
       providers: ProviderConfig;
       methods: LoginMethod[];
     }
@@ -315,6 +457,12 @@ export type AuthFlowState =
       contact?: string;
     }
   | { step: "completed"; membership: AuthMembership }
+  /** 本区没有该身份的账号：询问是否创建；注册票据留在宿主控制器里。 */
+  | { step: "signup-confirmation"; channel: string; targetMasked?: string }
+  /** 手机扫到的电脑在另一个版本：询问是否切换到该版本登录。 */
+  | { step: "qr-region-switch"; targetRegion: AuthRegion }
+  /** 手机已认领电脑上的二维码，等待电脑允许。 */
+  | { step: "qr-waiting"; expiresAt: string }
   | {
       step: "error";
       code: string;
@@ -326,6 +474,8 @@ export type AuthFlowAction =
   | {
       type: "realm-switch-required";
       targetRegion: AuthRegion;
+      email?: string;
+      personalLoginAvailable?: boolean;
       providers: ProviderConfig;
       methods: LoginMethod[];
     }
@@ -343,6 +493,8 @@ export type AuthFlowAction =
       bindType: VerificationKind;
       contact: string;
     }
+  | { type: "qr-region-switch-required"; targetRegion: AuthRegion }
+  | { type: "qr-waiting"; expiresAt: string }
   | {
       type: "failed";
       code: string;
@@ -361,6 +513,8 @@ export function reduceAuthFlow(
       return {
         step: "realm-confirmation",
         targetRegion: action.targetRegion,
+        ...(action.email !== undefined ? { email: action.email } : {}),
+        ...(action.personalLoginAvailable ? { personalLoginAvailable: true } : {}),
         providers: action.providers,
         methods: action.methods,
       };
@@ -392,6 +546,10 @@ export function reduceAuthFlow(
         targetMasked: action.targetMasked,
         codeRequested: true,
       };
+    case "qr-region-switch-required":
+      return { step: "qr-region-switch", targetRegion: action.targetRegion };
+    case "qr-waiting":
+      return { step: "qr-waiting", expiresAt: action.expiresAt };
     case "failed":
       return { step: "error", code: action.code, recoverTo: action.recoverTo };
     case "outcome":
@@ -407,6 +565,15 @@ export function reduceAuthFlow(
           channel: action.outcome.channel,
           targetMasked: action.outcome.targetMasked,
           codeRequested: false,
+        };
+      }
+      if (action.outcome.status === "signup_required") {
+        return {
+          step: "signup-confirmation",
+          channel: action.outcome.channel,
+          ...(action.outcome.targetMasked
+            ? { targetMasked: action.outcome.targetMasked }
+            : {}),
         };
       }
       return {

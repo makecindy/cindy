@@ -1,11 +1,13 @@
 import { performance } from 'node:perf_hooks';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { resolveMobileSessionRowStatus } from '@/session/sessionRightStatus';
 import { i18n } from '@/i18n';
 import {
   buildSessionMessagePreviewIndex,
   buildRemoteSessionListContext,
   buildRemoteSessionCardPreview,
   buildRemoteSessionSections,
+  createSessionListTranslator,
   buildSessionScheduleIndex,
   deviceSessionEmptyState,
   formatRemoteSessionSidebarTime,
@@ -21,6 +23,25 @@ import type { RemoteMessage, RemoteSession } from '@/session/types';
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
+});
+
+it('translates repeated list labels once per build and refreshes on language changes', async () => {
+  const spy = vi.spyOn(i18n, 't');
+  try {
+    const translate = createSessionListTranslator();
+    const first = translate('devices.detail.filter.active');
+    for (let i = 0; i < 1000; i++) expect(translate('devices.detail.filter.active')).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(translate('devices.presentation.sessionList.sessionCount', { count: 1 }))
+      .not.toBe(translate('devices.presentation.sessionList.sessionCount', { count: 2 }));
+    await i18n.changeLanguage('en');
+    const next = createSessionListTranslator();
+    expect(next('devices.detail.filter.active')).toBe(i18n.t('devices.detail.filter.active'));
+    expect(next('devices.detail.filter.active')).not.toBe(first);
+  } finally {
+    spy.mockRestore();
+    await i18n.changeLanguage('zh-CN');
+  }
 });
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
@@ -151,12 +172,16 @@ describe('sessionList', () => {
 
   it('builds home card previews: running shows running/automation text, otherwise latest message', () => {
     const base = toRemoteSessionListItem(session('base', {
+      summary: '置顶任务摘要',
       preview: '任务摘要',
       lastMessagePreview: '最近消息',
     } as Partial<RemoteSession>), Date.now(), undefined, 0, '索引消息');
 
     // 非运行态:显示最近消息预览(纯字符串契约,与 maker-shared 一致)。
     expect(buildRemoteSessionCardPreview(base)).toBe('索引消息');
+    expect(buildRemoteSessionCardPreview(base, { running: true, pinnedCard: true })).toBe('置顶任务摘要');
+    expect(buildRemoteSessionCardPreview({ ...base, session: { ...base.session, summary: ' ' } },
+      { running: true, pinnedCard: true })).toBe('索引消息');
     // 运行态:显示「运行中」。
     expect(buildRemoteSessionCardPreview(base, { running: true })).toBe('运行中');
     // 运行态 + 自动化:显示「自动化执行中」。
@@ -195,6 +220,26 @@ describe('sessionList', () => {
     expect(sessionRowMessagePreview(withPreview)).toBe('你好，帮我看下登录失败');
     const item = toRemoteSessionListItem(withPreview, Date.now(), undefined, 0, sessionRowMessagePreview(withPreview));
     expect(buildRemoteSessionCardPreview(item)).toBe('你好，帮我看下登录失败');
+  });
+
+  // A providing desktop can give Mobile a Session row before any activity replay.
+  // The ordinary list preview and right status must use the same reported phase.
+  it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
+    const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
+    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+      const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
+        liveActivityIndex: new Map(doneUnread ? [['page', {
+          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        }]] : []),
+      });
+      const item = section.data[0];
+      return [buildRemoteSessionCardPreview(item, { running: item.liveActivity?.phase === 'running' }),
+        resolveMobileSessionRowStatus(item, false).status];
+    };
+    expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
+    expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
+    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
   });
 
   it('shows and searches collaboration roles in session rows', () => {
@@ -682,3 +727,28 @@ function createLargeSessionFixture(count: number): RemoteSession[] {
     });
   });
 }
+
+it('schedule unread follows desktop: failed/interrupted are urgent, aborted is read', () => {
+  const index = buildSessionScheduleIndex([schedule('auto')], new Map([['auto', [
+    run('failed', 'auto', { sessionId: 's1', status: 'failed' }),
+    run('interrupted', 'auto', { sessionId: 's2', status: 'interrupted' }),
+    run('aborted', 'auto', { sessionId: 's3', status: 'aborted' }),
+    run('seen', 'auto', { sessionId: 's4', status: 'failed', readAt: 1 }),
+  ]]]));
+  expect(index.get('s1')).toMatchObject({ unreadCount: 1, hasUnreadFailedRun: true });
+  expect(index.get('s2')).toMatchObject({ unreadCount: 1, hasUnreadFailedRun: true });
+  expect(index.get('s3')).toMatchObject({ unreadCount: 0, hasUnreadFailedRun: false });
+  expect(index.get('s4')).toMatchObject({ unreadCount: 0, hasUnreadFailedRun: false });
+});
+
+it('collapsed errors open the failed run; expanded headers mirror the latest running row', () => {
+  const older = toRemoteSessionListItem(session('older'));
+  older.liveActivity = { sessionId: 'older', phase: 'error', attention: true, compactDetail: '' };
+  const latest = toRemoteSessionListItem(session('latest', { updatedAt: '2026-01-02T00:00:00.000Z' }));
+  const group = { ...older, automationGroup: {
+    key: 'g', baseKey: 'g', title: 'g', sessionIds: ['older', 'latest'], sessionCount: 2,
+    primarySessionId: 'older', children: [], items: [older, latest],
+  } };
+  expect(resolveMobileSessionRowStatus(group, true)).toEqual({ status: 'error', target: older });
+  expect(resolveMobileSessionRowStatus(group, true, true)).toEqual({ status: 'running', target: latest });
+});

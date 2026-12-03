@@ -1,8 +1,13 @@
+import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
+import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
+import { isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
+import { normalizeCompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
-  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
+import type { OrcaWorkerRoles } from '@cindy/device-link';
 
 /**
  * newMakerDefaultsCache —— renderer "New Maker" 面板用户当前选择的 main 端缓存。
@@ -32,10 +37,16 @@ interface VendorPrefsSnapshot {
 }
 
 export interface NewMakerDraftSnapshot {
+  /** Model picker preferences captured in the same owner-fenced envelope. */
+  providerModelMemory?: ProviderModelMemorySnapshot;
+  selectedRoute?: ModelRoute;
+  selectedModelGroup?: ModelGroupSelection;
+  permissionMode?: string;
+  selectedPluginEngine?: NewTaskPluginEngineSelection;
   lastByVendor: Partial<Record<VendorKey, VendorPrefsSnapshot>>;
   /** 每个 vendor 是否由用户在 New Maker picker 明确选过模型；旧 renderer 缺省不提供。 */
   modelChosenByVendor?: Partial<Record<VendorKey, boolean>>;
-  fastModeByModel: Record<string, boolean>;
+  fastModeByModel: Record<string, boolean | 'ultrafast'>;
   effortByModel: Record<string, string>;
   /**
    * 「新建会话默认启用 worktree」勾选记忆(vendor 无关的草稿根字段)。
@@ -46,9 +57,19 @@ export interface NewMakerDraftSnapshot {
 }
 
 let cache: NewMakerDraftSnapshot | null = null;
+let selectedRouteOwner: string | undefined;
+const defaultListeners = new Set<(confirmedRequestId?: string) => void>();
+export function subscribeNewMakerDefaults(listener: (confirmedRequestId?: string) => void): () => void {
+  defaultListeners.add(listener);
+  return () => { defaultListeners.delete(listener); };
+}
 
 export interface WorkerCreationPrefsSnapshot {
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
+  selection?: WorkerCreationSelection | null;
+  /** 当前账号的角色清单与每个角色的记忆；供手机与远程控制的电脑读取。 */
+  roles?: OrcaWorkerRoles | null;
+  ownerStamp?: DataOwnerPushStamp;
 }
 
 let workerCreationPrefsCache: WorkerCreationPrefsSnapshot | null = null;
@@ -63,44 +84,155 @@ export type ProviderModelMemorySnapshot = Record<
   string,
   {
     effortByModel: Record<string, string>;
-    fastByModel: Record<string, boolean>;
+    fastByModel: Record<string, boolean | 'ultrafast'>;
     thinkingByModel?: Record<string, boolean>;
   }
 >;
 let providerMemoryCache: ProviderModelMemorySnapshot | null = null;
 
 /** Renderer push handler 调; 整体替换缓存 (而不是合并), 跟 source of truth 对齐。 */
-export function setNewMakerDraftCache(snapshot: NewMakerDraftSnapshot): void {
+export function setNewMakerDraftCache(snapshot: NewMakerDraftSnapshot, ownerScope?: string, confirmedRequestId?: string): void {
   cache = snapshot;
+  selectedRouteOwner = ownerScope;
+  for (const listener of defaultListeners) listener(confirmedRequestId);
+}
+
+/** One owner-fenced mirror for both ordinary task defaults and Bot defaults. */
+export function syncNewMakerDraftCache(
+  raw: unknown,
+  activeOwner: DataOwnerPushStamp,
+  ownerScope: string,
+  boundaryPending: boolean,
+): boolean {
+  if (boundaryPending || !raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const p = raw as Partial<NewMakerDraftSnapshot> & { ownerStamp?: unknown; appDefaultModelRequestId?: unknown };
+  if (!isDataOwnerPushStamp(p.ownerStamp)
+    || p.ownerStamp.dataOwnerId !== activeOwner.dataOwnerId
+    || p.ownerStamp.ownerGeneration !== activeOwner.ownerGeneration) return false;
+  const record = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value);
+  if (!record(p.lastByVendor) || !record(p.fastModeByModel) || !record(p.effortByModel)) return false;
+  const route = normalizeCompanionModelRoute(p.selectedRoute);
+  setNewMakerDraftCache({
+    selectedPluginEngine: p.selectedPluginEngine ?? (route?.harness === 'acp' && route.providerId ? {
+      providerId: route.providerId, modelId: route.model, deviceId: route.agentDeviceId ?? undefined,
+    } : undefined),
+    selectedRoute: route && route.harness !== 'acp' ? route : undefined,
+    selectedModelGroup: sanitizeModelGroupSelection(p.selectedModelGroup) ?? undefined,
+    permissionMode: isPluginEnginePermissionModeId(p.permissionMode) ? p.permissionMode : undefined,
+    ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
+    lastByVendor: p.lastByVendor!,
+    ...(record(p.modelChosenByVendor) ? { modelChosenByVendor: p.modelChosenByVendor } : {}),
+    fastModeByModel: p.fastModeByModel!,
+    effortByModel: p.effortByModel!,
+    worktreeEnabled: p.worktreeEnabled === true,
+  }, ownerScope, typeof p.appDefaultModelRequestId === 'string' && p.appDefaultModelRequestId.length <= 64
+    ? p.appDefaultModelRequestId : undefined);
+  return true;
 }
 
 /** Renderer localStorage workerCreationPrefs 的 main 端内存镜像。 */
 export function setWorkerCreationPrefsCache(snapshot: WorkerCreationPrefsSnapshot): void {
   workerCreationPrefsCache = {
-    workerPermissionMode: resolveOrcaWorkerPermissionMode(snapshot.workerPermissionMode),
+    ...workerCreationPrefsCache,
+    ...snapshot,
   };
 }
 
 /** 缓存未就绪时使用产品默认 Full access。 */
 export function getWorkerPermissionModeFromCreationPrefs(): OrcaWorkerPermissionMode {
-  return workerCreationPrefsCache?.workerPermissionMode ?? DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+  return resolveOrcaWorkerPermissionMode(workerCreationPrefsCache?.workerPermissionMode);
+}
+
+export function getWorkerPermissionOverrideMirror(owner: DataOwnerPushStamp): OrcaWorkerPermissionMode | null | undefined {
+  const stamp = workerCreationPrefsCache?.ownerStamp;
+  if (stamp?.dataOwnerId === owner.dataOwnerId && stamp?.ownerGeneration === owner.ownerGeneration)
+    return workerCreationPrefsCache?.workerPermissionMode;
 }
 
 /** Renderer push handler 调; 整体替换 providerModelMemory 镜像。 */
 export function setProviderModelMemoryCache(snapshot: ProviderModelMemorySnapshot): void {
-  providerMemoryCache = snapshot;
+  providerMemoryCache = applyPinnedThinkingIntents(snapshot);
+}
+
+/**
+ * 跨引擎切换提交时写入的思考开关「钉子」：renderer 的全量快照推送可能仍基于尚未
+ * 学习到本次选择的状态（远端推送未回流 / 旧快照在途），整体替换会把刚写入的值抹掉。
+ * 钉子叠加在每次快照替换之上，直到快照自己带上同一个值（renderer 已追上）才撤掉；
+ * 撤掉之后 renderer 就是该值的唯一来源，后续改动不会再被压住。
+ */
+const pinnedThinkingIntents = new Map<string, Map<string, boolean>>();
+
+function applyPinnedThinkingIntents(
+  snapshot: ProviderModelMemorySnapshot,
+): ProviderModelMemorySnapshot {
+  if (pinnedThinkingIntents.size === 0) return snapshot;
+  let next: ProviderModelMemorySnapshot | null = null;
+  for (const [key, pinned] of pinnedThinkingIntents) {
+    const incoming = snapshot[key]?.thinkingByModel ?? {};
+    let merged: Record<string, boolean> | null = null;
+    for (const [model, value] of pinned) {
+      if (incoming[model] === value) {
+        // renderer 已追上该选择：撤钉，之后的改动以 renderer 为准。
+        pinned.delete(model);
+        continue;
+      }
+      merged ??= { ...incoming };
+      merged[model] = value;
+    }
+    if (pinned.size === 0) pinnedThinkingIntents.delete(key);
+    if (merged) {
+      next ??= { ...snapshot };
+      next[key] = {
+        effortByModel: snapshot[key]?.effortByModel ?? {},
+        fastByModel: snapshot[key]?.fastByModel ?? {},
+        thinkingByModel: merged,
+      };
+    }
+  }
+  return next ?? snapshot;
+}
+
+/**
+ * 局部写入某 (agent, provider, model) 的思考开关。跨引擎切换提交后由主进程调用：
+ * 普通 send 的 lazy-create 只读镜像（不经过 bootstrap），远端推送尚未回流时也能
+ * 读到用户刚选的值，避免新建会话用旧偏好。
+ */
+export function setThinkingEnabledInMemory(
+  agentKind: 'claude-code' | 'codex' | 'pi',
+  providerId: string | null | undefined,
+  model: string | undefined,
+  enabled: boolean,
+): void {
+  if (!providerId || !model) return;
+  const key = `${agentKind}:${providerId}`;
+  // 镜像已经带上同一个值：renderer 自己就是该值的来源，不需要钉，钉住只会
+  // 压住后来的用户改动。
+  if (providerMemoryCache?.[key]?.thinkingByModel?.[model] === enabled) return;
+  const entry = providerMemoryCache?.[key];
+  providerMemoryCache = {
+    ...(providerMemoryCache ?? {}),
+    [key]: {
+      effortByModel: entry?.effortByModel ?? {},
+      fastByModel: entry?.fastByModel ?? {},
+      thinkingByModel: { ...entry?.thinkingByModel, [model]: enabled },
+    },
+  };
+  const pinned = pinnedThinkingIntents.get(key) ?? new Map<string, boolean>();
+  pinned.set(model, enabled);
+  pinnedThinkingIntents.set(key, pinned);
 }
 
 export interface WorkerDefaultsFromNewMaker {
   model?: string;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   providerId?: string | null;
 }
 
 /**
  * 读某 (agent, provider, model) 在 providerModelMemory 镜像里的思考开关。
  * 未推送 / 未记录 → undefined，调用方保持模型默认（开）。
+ * 权威 `${agent}:*` 全局槽优先，来源副本兜底（被控端旧快照可能只写过来源槽）。
  */
 export function getThinkingEnabledFromMemory(
   agentKind: 'claude-code' | 'codex' | 'pi',
@@ -108,7 +240,10 @@ export function getThinkingEnabledFromMemory(
   model: string | undefined,
 ): boolean | undefined {
   if (!providerMemoryCache || !providerId || !model) return undefined;
-  return providerMemoryCache[`${agentKind}:${providerId}`]?.thinkingByModel?.[model];
+  return (
+    providerMemoryCache[`${agentKind}:*`]?.thinkingByModel?.[model] ??
+    providerMemoryCache[`${agentKind}:${providerId}`]?.thinkingByModel?.[model]
+  );
 }
 
 /**
@@ -126,8 +261,28 @@ export function getWorkerDefaultsFromNewMaker(
   // effortByModel 是跨 vendor 的"按模型记忆", 优先用; 没有就退回 vendor prefs 上次记录的 effort。
   const effort = cache.effortByModel[model] ?? prefs.effort;
   // fastModeByModel 缺省按 false 兜底 (用户没显式开过就是关)。
-  const fastMode = cache.fastModeByModel[model] === true;
+  const fastMode = (cache.fastModeByModel[model] ?? false);
   return { model, effort, fastMode, providerId: prefs.providerId };
+}
+
+/**
+ * 新建任务草稿里该 Harness 的模型与来源，以及是否由用户显式选过(无人值守入口按新建任务
+ * 口径解析默认模型用,见 shared/draftModelCalibration resolveNewTaskDefaultRoute)。
+ * 与 getSelectedNewMakerRoute 同样按账号隔离:缓存未就绪或仍是上一个账号推来的 → null,
+ * 切账号窗口内不拿上一个账号的模型 / 来源偏好去跑。
+ */
+export function getNewTaskDraftSelection(
+  ownerScope: string,
+  agent: 'claude-code' | 'codex' | 'pi',
+): { model?: string; providerId?: string | null; chosenByUser: boolean } | null {
+  if (!cache || selectedRouteOwner !== ownerScope) return null;
+  const vendor: VendorKey = agent === 'claude-code' ? 'cc' : agent;
+  const prefs = cache.lastByVendor[vendor];
+  return {
+    model: prefs?.model,
+    providerId: prefs?.providerId,
+    chosenByUser: cache.modelChosenByVendor?.[vendor] === true,
+  };
 }
 
 /**
@@ -148,12 +303,12 @@ export interface RemoteNewMakerDefaults {
   /** false = 明确未选过，可应用目录新任务默认；undefined = 旧端未知，保守保留原模型。 */
   modelChosenByUser?: boolean;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   permissionMode?: string;
   providerId?: string | null;
   /** 每个模型各自记忆的 effort / fast(切模型还原用)。旧版被控端不回 → 控制端拿到 undefined。 */
   effortByModel?: Record<string, string>;
-  fastModeByModel?: Record<string, boolean>;
+  fastModeByModel?: Record<string, boolean | 'ultrafast'>;
   /**
    * providerModelMemory 全量快照;`${agent}:*` 是模型级全局预设,来源槽保留旧 v2 兼容副本。
    * device-link 草稿列表行(非选中模型)的真实权威读源:控制端据此镜像被控端每个模型的
@@ -165,6 +320,18 @@ export interface RemoteNewMakerDefaults {
    * 播种 worktree 开关默认态。旧版被控端不回 → undefined → 控制端按未勾选兜底。
    */
   worktreeEnabled?: boolean;
+  /**
+   * 被控端新建任务当前选中的引擎(vendor 无关根字段,取自 selectedRoute.harness)。控制端在
+   * 「到这台电脑新建任务」时据此切到同一引擎,远程草稿与被控端自己的新建任务一致,不受控制端
+   * 本机引擎影响。旧版被控端不回 → undefined → 控制端保持原引擎。
+   */
+  selectedAgentKind?: 'claude-code' | 'codex' | 'pi';
+}
+
+function selectedAgentKindFromRoute(route: ModelRoute | undefined): RemoteNewMakerDefaults['selectedAgentKind'] {
+  if (route?.harness === 'claude') return 'claude-code';
+  if (route?.harness === 'codex' || route?.harness === 'pi') return route.harness;
+  return undefined;
 }
 
 export function getRemoteNewMakerDefaults(
@@ -179,7 +346,9 @@ export function getRemoteNewMakerDefaults(
   // 否则空草稿的工作端上,手机/控制端永远读不到勾选态。
   const providerModelMemory = providerMemoryCache ?? undefined;
   const modelChosenByUser = cache?.modelChosenByVendor?.[vendor];
+  const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedRoute);
   const base: RemoteNewMakerDefaults = {
+    ...(selectedAgentKind ? { selectedAgentKind } : {}),
     ...(providerModelMemory ? { providerModelMemory } : {}),
     ...(cache ? { worktreeEnabled: cache.worktreeEnabled === true } : {}),
     ...(typeof modelChosenByUser === 'boolean' ? { modelChosenByUser } : {}),
@@ -191,7 +360,7 @@ export function getRemoteNewMakerDefaults(
   return {
     model,
     effort: prefs.effort ?? cache.effortByModel[model],
-    fastMode: cache.fastModeByModel[model] === true,
+    fastMode: (cache.fastModeByModel[model] ?? false),
     permissionMode: prefs.permissionMode,
     providerId: prefs.providerId ?? null,
     effortByModel: cache.effortByModel,
@@ -211,4 +380,68 @@ export function getRemoteNewMakerDefaultsByVendor(): {
     codex: getRemoteNewMakerDefaults('codex'),
     pi: getRemoteNewMakerDefaults('pi'),
   };
+}
+
+/** Read only the active owner’s current selection; never reuse another account’s mirror. */
+export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
+}
+
+export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
+}
+
+export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
+}
+
+/** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */
+export class GroupCindyRemoteEngineError extends Error {
+  constructor() { super('Group Cindy needs an engine on the executing computer'); this.name = 'GroupCindyRemoteEngineError'; }
+}
+
+export function getGroupAssistantPluginSelection(ownerScope: string) {
+  const selection = selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
+  if (selection === undefined) return undefined;
+  if (!selection || typeof selection.providerId !== 'string' || !pluginEngineKeyFromProviderId(selection.providerId)
+    || typeof selection.modelId !== 'string' || !selection.modelId.trim()) {
+    throw new Error('Invalid plugin engine selection');
+  }
+  // Group execution belongs to the claiming computer and never moves to the engine's computer.
+  // The caller answers with one of this computer's models instead (bot-group-chat.md §9).
+  if (selection.deviceId !== undefined) throw new GroupCindyRemoteEngineError();
+  return { providerId: selection.providerId, model: selection.modelId,
+    effort: typeof selection.effort === 'string' ? selection.effort : '',
+    permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined };
+}
+
+/** Same snapshot as the selected route; never consume the unfenced legacy preference cache. */
+export function getNewMakerModelTuning(ownerScope: string, agent: 'claude-code' | 'codex' | 'pi',
+  providerId: string, model: string): { effort?: string; fastMode?: boolean | 'ultrafast' } {
+  if (selectedRouteOwner !== ownerScope || !cache) return {};
+  const memory = cache.providerModelMemory;
+  // 权威 `${agent}:*` 槽优先,来源副本只兜底旧客户端(同 getThinkingEnabledFromMemory 与
+  // renderer getProviderModel*):来源槽优先会让同模型换个来源就回到旧档位 —— 正是
+  // 「推理强度自己变低」那一类缺陷,只是发生在 main 侧的这条读路径上。
+  const preset = memory?.[`${agent}:*`];
+  const provider = memory?.[`${agent}:${providerId}`];
+  const effort = preset?.effortByModel?.[model] ?? provider?.effortByModel?.[model] ?? cache.effortByModel[model];
+  const fastMode = preset?.fastByModel?.[model] ?? provider?.fastByModel?.[model] ?? cache.fastModeByModel[model];
+  return { ...(typeof effort === 'string' ? { effort } : {}),
+    ...((typeof fastMode === 'boolean' || fastMode === 'ultrafast') ? { fastMode } : {}) };
+}
+
+/** 角色清单镜像同样按账号与代次隔离；还没镜像到或换了账号时返回 null，不拿别的账号的记忆顶替。 */
+export function getWorkerRolesMirror(owner: DataOwnerPushStamp): OrcaWorkerRoles | null {
+  const stamp = workerCreationPrefsCache?.ownerStamp;
+  return stamp?.dataOwnerId === owner.dataOwnerId && stamp?.ownerGeneration === owner.ownerGeneration
+    ? workerCreationPrefsCache?.roles ?? null
+    : null;
+}
+
+/** Route mirrors are owner/generation fenced; changing permission alone preserves them. */
+export function getWorkerCreationSelection(owner: DataOwnerPushStamp): WorkerCreationSelection | null {
+  const stamp = workerCreationPrefsCache?.ownerStamp;
+  return stamp?.dataOwnerId === owner.dataOwnerId && stamp?.ownerGeneration === owner.ownerGeneration
+    ? normalizeWorkerCreationSelection(workerCreationPrefsCache?.selection) : null;
 }

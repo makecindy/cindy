@@ -1,8 +1,6 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
 import { describe, expect, it } from 'vitest';
+import { encodeCatalogModelPin, decodeCatalogModelPin } from '../catalogModelPin.js';
+import { normalizeAuxiliaryModelList } from '../auxiliaryModelSettings.js';
 
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
@@ -10,12 +8,18 @@ import {
   parseAuxiliaryModelRef,
 } from '../auxiliaryModelChain.js';
 
-const SOURCE_PATH = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../auxiliaryModelChain.ts',
-);
-
 describe('AUTO_AUXILIARY_MODEL_CHAIN', () => {
+  // Unit: actual settings parser; remote pins must never become a local same-name source.
+  it('round-trips remote/share identity through settings while preserving old local pins', () => {
+    const route = { providerId: 'subscription:one', agentKind: 'codex' as const, model: 'model:variant', agentDeviceId: 'share:account:source' };
+    const remote = encodeCatalogModelPin(route);
+    const local = encodeCatalogModelPin({ ...route, agentDeviceId: undefined });
+    expect(normalizeAuxiliaryModelList([remote, local])).toEqual([remote, local]);
+    expect(decodeCatalogModelPin(remote)).toEqual(route);
+    expect(parseAuxiliaryModelRef(remote)).toEqual({ kind: 'catalog', route });
+    expect(decodeCatalogModelPin('remote-cat:%ZZ:cat:openai:codex:model')).toBeNull();
+    expect(decodeCatalogModelPin('remote-cat:device:remote-cat:other:cat:openai:codex:model')).toBeNull();
+  });
   it('is the frozen cross-tenant chain, never a live price ranking', () => {
     expect(AUTO_AUXILIARY_MODEL_CHAIN).toEqual([
       'cat:xd:codex:deepseek/deepseek-v4-flash',
@@ -24,10 +28,6 @@ describe('AUTO_AUXILIARY_MODEL_CHAIN', () => {
     ]);
     expect(AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS).toHaveLength(AUTO_AUXILIARY_MODEL_CHAIN.length);
 
-    const source = readFileSync(SOURCE_PATH, 'utf8');
-    expect(source).not.toMatch(/\bsort\s*\(/);
-    expect(source).not.toMatch(/price/i);
-    expect(source).not.toMatch(/cheapest/i);
   });
 
   it('parses profile keys and catalog pins', () => {

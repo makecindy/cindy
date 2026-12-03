@@ -18,6 +18,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { formatDuration } from '@/components/chat/ThinkingCard';
+import { Badge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
@@ -92,7 +93,7 @@ export function WorkflowProgressTree({ model }: WorkflowProgressTreeProps) {
     metaParts.push(t('chat.agentTask.toolUses', { count: aggregate.totalToolCalls }));
   }
   if (typeof aggregate.durationMs === 'number') {
-    metaParts.push(formatDuration(aggregate.durationMs));
+    metaParts.push(formatDuration(aggregate.durationMs, t));
   }
 
   const stripCells = model.groups.flatMap((group) =>
@@ -172,9 +173,9 @@ function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
         {row.label}
       </span>
       {modelLabel && (
-        <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-4 text-[var(--text-tertiary)]">
+        <Badge>
           {modelLabel}
-        </span>
+        </Badge>
       )}
       {typeof row.attempt === 'number' && row.attempt > 1 && (
         <span className="shrink-0 text-11 leading-4 text-[var(--text-tertiary)]">
@@ -193,7 +194,7 @@ function AgentRow({ row }: { row: WorkflowTreeAgentRow }) {
       )}
       {isDoneState && typeof row.durationMs === 'number' && (
         <span className="shrink-0 text-11 leading-4 text-[var(--text-tertiary)]">
-          {formatDuration(row.durationMs)}
+          {formatDuration(row.durationMs, t)}
         </span>
       )}
     </div>

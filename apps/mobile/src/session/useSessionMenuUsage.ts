@@ -1,9 +1,14 @@
+import { isPluginEngineSessionKind } from './pluginEngines';
+import { PLUGIN_USAGE_READ_INTERVAL_MS } from '@cindy/plugin-protocol';
+import type { OpenAiAccountProvider } from './sessionControls';
+import { normalizeUsageCostRows, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import { useCallback, useEffect, useState } from "react";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { normalizeRemoteMoney, type RemoteMoney } from "@/session/remoteMoney";
 import type { RemoteSession } from "@/session/types";
 import {
   readSessionMenuAccountUsage,
+  unavailableSessionMenuAccountUsage,
   type SessionMenuAccountUsage,
 } from "./readSessionMenuAccountUsage";
 import {
@@ -11,14 +16,25 @@ import {
   type MobileCodexRateLimitsResult,
 } from "@cindy/maker-shared/device-link-contract";
 
-export type SessionMenuUsageReader = Pick<
+/**
+ * Reads of the account this task's Agent consumes. With a remote Agent it is another computer
+ * than the task host (see sessionUsageAccount.ts); task data is still read from the host.
+ */
+export type SessionMenuAccountReader = Partial<Pick<MobileMakerTransport, "getPluginEngineUsage">> & Pick<
   MobileMakerTransport,
-  "getSessionEstimatedValue" | "getCodexRateLimits" | "getAccountUsage"
+  | "getCodexRateLimits"
+  | "getAccountUsage"
+  | "getSubscriptionUsage"
+  | "getClaudeSessionRoute"
 >;
+export type SessionMenuUsageReader = SessionMenuAccountReader &
+  Pick<MobileMakerTransport, "getSessionEstimatedValue">;
 
 interface UsageState {
+  costBreakdown?: UsageCostRow[] | null;
   account: SessionMenuAccountUsage | null;
   estimate: RemoteMoney | null;
+  estimateAmounts?: RemoteMoney[];
   accountFailed: boolean;
   estimateFailed: boolean;
   loading: boolean;
@@ -40,6 +56,8 @@ export function sessionMenuUsageScope(session: RemoteSession): string {
     session.providerId,
     session.agentKind,
     session.remoteHostId,
+    // A remote Agent consumes the account of the computer it runs on; moving it changes owner.
+    session.agentDeviceId,
     session.clearedAt,
     session.runtimeGeneration,
   ].join("\0");
@@ -51,6 +69,10 @@ export function useSessionMenuUsage(
   reader: SessionMenuUsageReader,
   visible: boolean,
   codexRateLimits: MobileCodexRateLimitsResult | null = null,
+  provider?: OpenAiAccountProvider,
+  /** Defaults to the task host; null = this account cannot be read from here (shown unavailable). */
+  accountReader: SessionMenuAccountReader | null = reader,
+  modelLabel?: string | null,
 ) {
   const taskScope = [
     session.deviceLinkDeviceId,
@@ -81,6 +103,7 @@ export function useSessionMenuUsage(
             ? previous.value
             : {
                 ...EMPTY,
+                estimateAmounts: previous?.taskScope === taskScope ? previous.value.estimateAmounts : undefined,
                 estimate:
                   previous?.taskScope === taskScope
                     ? previous.value.estimate
@@ -95,7 +118,10 @@ export function useSessionMenuUsage(
       inFlight = true;
       update({ loading: true });
       await Promise.allSettled([
-        readSessionMenuAccountUsage(session, reader).then(
+        (accountReader
+          ? readSessionMenuAccountUsage(session, accountReader, provider, modelLabel)
+          : Promise.resolve(unavailableSessionMenuAccountUsage())
+        ).then(
           (account) => update({ account, accountFailed: false }),
           (error) =>
             update({
@@ -105,9 +131,11 @@ export function useSessionMenuUsage(
                 : {}),
             }),
         ),
-        reader.getSessionEstimatedValue(session.id).then(
+        reader.getSessionEstimatedValue(session.id, { includeBreakdown: true }).then(
           (snapshot) =>
             update({
+              costBreakdown: Array.isArray(snapshot.costBreakdown) ? normalizeUsageCostRows(snapshot.costBreakdown) : null,
+              estimateAmounts: snapshot.totalValueAmounts?.map(normalizeRemoteMoney).filter((value): value is RemoteMoney => !!value),
               estimate:
                 normalizeRemoteMoney(snapshot.totalValueMoney) ??
                 (typeof snapshot.totalValueUsd === "number" &&
@@ -131,7 +159,7 @@ export function useSessionMenuUsage(
     void read();
     // Existing host readers refresh cached snapshots in the background. Re-read while visible
     // so their first cold response does not leave the sheet empty until it is reopened.
-    const timer = setInterval(() => void read(), 30_000);
+    const timer = setInterval(() => void read(), isPluginEngineSessionKind(session.agentKind) ? PLUGIN_USAGE_READ_INTERVAL_MS : 30_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -140,16 +168,20 @@ export function useSessionMenuUsage(
     scope,
     taskScope,
     reader,
+    accountReader,
     visible,
     refreshKey,
     session.id,
     codexRateLimits,
+    provider,
+    modelLabel,
   ]);
   return {
     ...(stored?.scope === scope
       ? stored.value
       : {
           ...EMPTY,
+          estimateAmounts: stored?.taskScope === taskScope ? stored.value.estimateAmounts : undefined,
           estimate:
             stored?.taskScope === taskScope ? stored.value.estimate : null,
         }),

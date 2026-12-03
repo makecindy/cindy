@@ -43,9 +43,29 @@ export type AsrEvent =
   | { type: 'stable'; text: string; at: number }
   | { type: 'error'; message: string; at: number };
 
+/** How a provider can delimit input; an acoustic boundary is not a semantic turn end. */
+export type AsrEndpointing = 'segment-final' | 'acoustic' | 'manual' | 'semantic';
+
+/** One provider-owned segment, independent of the cumulative dictation transcript. */
+export type AsrSegment = {
+  id: string;
+  text: string;
+  /** Text is immutable. This alone never means the user has finished their turn. */
+  final: boolean;
+  order?: number;
+  /**
+   * End of this segment's audio in milliseconds from this provider's first
+   * appendAudio(). Omit after replay/recovery if that clock cannot be preserved.
+   * Must describe audio, never the arrival time of a network message.
+   */
+  audioEndMs?: number;
+  /** Only emit with actual boundary evidence; never infer from punctuation/final. */
+  turnEnd?: Exclude<AsrEndpointing, 'segment-final'>;
+};
+
 export type VoiceInputDraftSource = 'partial' | 'stable' | 'refinement';
 
-export type VoiceInputDraftReason = 'asr_partial' | 'asr_stable';
+export type VoiceInputDraftReason = 'asr_partial' | 'asr_stable' | 'refinement_preview';
 
 export type AudioTrace = {
   capturedAt: number;
@@ -53,16 +73,25 @@ export type AudioTrace = {
   chunkIndex: number;
   sampleRate: number;
   durationMs: number;
+  /** True while the client start-cue beep (or its short acoustic tail) may bleed into the mic. */
+  startCueEchoWindow?: boolean;
 };
 
 export interface AsrProvider {
+  /** Optional continuous-input capability; absence means segment finalization only. */
+  readonly endpointing?: AsrEndpointing;
+  /** Optional continuous-input contract. Existing dictation consumers are unchanged. */
+  onSegment?(callback: (segment: AsrSegment) => void): void;
+  /** Commit an utterance without closing the connection; server-VAD providers need no action. */
+  commitUtterance?(): void;
   start(): Promise<void>;
   stop(): Promise<void>;
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void;
   flushAudio(): Promise<void>;
   onEvent(callback: (event: AsrEvent) => void): void;
   /**
-   * Best-effort reconnect for explicit transport failures. The controller does
+   * Best-effort reconnect for explicit transport failures or, when opted in,
+   * an audible recording that ends without any transcript. The controller does
    * not call this for ASR partial gaps: some realtime providers can legitimately
    * pause deltas and still return a complete transcript on flush. A provider
    * implementation should close the dead transport, re-establish the session,
@@ -72,6 +101,13 @@ export interface AsrProvider {
    * undefined, in which case transport failures surface to the user.
    */
   recover?(): Promise<void>;
+  /**
+   * Proactive seamless session rotation before an upstream duration limit
+   * (e.g. voice-server maxSessionMs=180s). Providers should preserve accumulated
+   * transcripts and rotate make-before-break when possible without counting as
+   * an error recovery attempt.
+   */
+  rotateSession?(): Promise<void>;
   /**
    * One-shot end-of-life hook. Lets providers flush session-scoped
    * artifacts (e.g. dev audio + WS recordings written for offline replay
@@ -168,6 +204,22 @@ export type DictationRefinementContext = {
   selectedText?: string;
   /** Dynamic cursor-local text after the insertion range. Refiner keeps at most the leading 1200 chars. */
   selectionAfter?: string;
+  /**
+   * Sanitized foreground application label (name + optional coarse category,
+   * never window titles, URLs, or file paths) for global desktop dictation.
+   * Omitted completely when absent or when a managed server does not advertise
+   * support for `activeApp` in its strict refinement payload schema.
+   */
+  activeApp?: string;
+};
+
+/**
+ * Refinement requests the current managed voice session accepts. `sessionKey`
+ * changes when a reconnect allocates a new session, which starts a fresh count.
+ */
+export type RefineRequestBudget = {
+  sessionKey: string;
+  limit: number;
 };
 
 export type VoiceTimelineEvent =
@@ -187,6 +239,16 @@ export type VoiceTimelineEvent =
   | { type: 'stable_received'; runId: string; at: number; text: string }
   | { type: 'submitted'; runId: string; at: number; text: string; source: 'stable' | 'partial' }
   | { type: 'refine_requested'; runId: string; at: number; text: string }
+  | {
+      type: 'speculative_refine_skipped';
+      runId: string;
+      at: number;
+      /** 'pause': refinement during a speech pause; 'stop': speculative request before ASR finalizes. */
+      stage: 'pause' | 'stop';
+      reason: 'final_request_reserved';
+      requestLimit: number;
+      requestsStarted: number;
+    }
   | { type: 'refine_discarded'; runId: string; at: number; reason: 'final_text_changed' | 'stale_run' | 'cancelled' | 'no_submitted_text' | 'no_editable_range' | 'run_failed'; basedOnText: string }
   | { type: 'refine_accepted'; runId: string; at: number; basedOnText: string; refinedText: string; elapsedMs: number }
   | {
@@ -214,7 +276,7 @@ export type VoiceTimelineEvent =
       type: 'asr_recovery_attempted';
       runId: string;
       at: number;
-      trigger: 'error' | 'disconnected';
+      trigger: 'error' | 'disconnected' | 'empty_transcript';
       attempt: number;
       audioMsSinceLastSignal: number;
       voicedAudioMsSinceLastSignal: number;
@@ -223,6 +285,29 @@ export type VoiceTimelineEvent =
     }
   | { type: 'asr_recovery_succeeded'; runId: string; at: number; elapsedMs: number }
   | { type: 'asr_recovery_failed'; runId: string; at: number; elapsedMs: number; reason: string }
+  | {
+      type: 'asr_session_rotation_attempted';
+      runId: string;
+      at: number;
+      reason: 'pause' | 'deadline';
+      sessionElapsedMs: number;
+      rotationCount: number;
+    }
+  | {
+      type: 'asr_session_rotation_succeeded';
+      runId: string;
+      at: number;
+      elapsedMs: number;
+      rotationCount: number;
+    }
+  | {
+      type: 'asr_session_rotation_failed';
+      runId: string;
+      at: number;
+      elapsedMs: number;
+      reason: string;
+      rotationCount: number;
+    }
   | { type: 'asr_stop_error_ignored'; runId: string; at: number; message: string; textChars: number }
   // No failure message here: fail() records the 'error' event with the same
   // runId immediately before salvaging, so the cause is already in the timeline
@@ -238,7 +323,7 @@ export type VoiceTimelineEvent =
       source: 'stable' | 'partial';
       accepted: boolean;
     }
-  | { type: 'error'; runId: string; at: number; message: string };
+  | { type: 'error'; runId: string; at: number; message: string; code?: VoiceInputErrorCode };
 
 export type VoiceInputCallbacks = {
   onStateChanged?: (state: VoiceInputState, outcome?: VoiceInputTerminalOutcome) => void;
@@ -276,4 +361,6 @@ export type VoiceInputRendererEvent =
   | { type: 'refined'; runId: string; text: string; segment: SpeechSegment; range: EditableRange }
   | { type: 'usage'; runId: string; refinement: RefinementTokenUsage }
   | { type: 'timeline'; runId: string; event: VoiceTimelineEvent }
+  /** "Recognize my voice" muted a stretch of speech judged to be someone else. */
+  | { type: 'speaker-filtered'; runId: string }
   | { type: 'error'; runId: string; message: string; code?: VoiceInputErrorCode; transcriptKept?: boolean };

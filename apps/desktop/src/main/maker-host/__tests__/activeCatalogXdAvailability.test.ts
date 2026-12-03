@@ -23,7 +23,7 @@ import {
   setAnthropicDiscoveredModels,
   setXdGatewayModels,
 } from '../active-catalog.js';
-import { deriveAvailableModels } from '../catalog-to-descriptors.js';
+import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 function xdModels(agent: 'claude-code' | 'codex' | 'pi') {
   const xd = getActiveCatalog().providers.find((p) => p.id === 'xd');
@@ -39,26 +39,46 @@ afterEach(() => {
 describe('XD 网关权威模型清单重建', () => {
   it('defaults every maintained GPT route to 272K while retaining capacity and smaller/non-GPT windows', () => {
     const ids = [
-      'codex/gpt-6-astra', 'openai/gpt-6-astra',
-      'codex/gpt-5.6-sol', 'codex/gpt-5.6-terra', 'codex/gpt-5.6-luna',
-      'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
-      'codex/gpt-5.5', 'codex/gpt-5.5:auto', 'gpt-5.5',
-      'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'codex/gpt-5.4-mini',
+      'codex/gpt-6-astra',
+      'openai/gpt-6-astra',
+      'codex/gpt-5.6-sol',
+      'codex/gpt-5.6-terra',
+      'codex/gpt-5.6-luna',
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+      'codex/gpt-5.5',
+      'codex/gpt-5.5:auto',
+      'gpt-5.5',
+      'gpt-5.4',
+      'gpt-5.4-mini',
+      'gpt-5.4-nano',
+      'codex/gpt-5.4-mini',
     ];
     setActiveCatalog(BUNDLED_CATALOG);
-    setXdGatewayModels([
-      ...ids.map(id => ({ id, name: id, agents: ['claude-code', 'codex', 'pi'] as const,
-        contextWindow: 1_050_000 })),
-      { id: 'gpt-4-small', agents: ['codex'] as const, contextWindow: 128_000 },
-      { id: 'z-ai/glm-5.3-flash', agents: ['codex'] as const, contextWindow: 1_000_000 },
-    ].map(m => ({ ...m, agents: [...m.agents] })));
+    setXdGatewayModels(
+      [
+        ...ids.map((id) => ({
+          id,
+          name: id,
+          agents: ['claude-code', 'codex', 'pi'] as const,
+          contextWindow: 1_050_000,
+        })),
+        { id: 'gpt-4-small', agents: ['codex'] as const, contextWindow: 128_000 },
+        { id: 'z-ai/glm-5.3-flash', agents: ['codex'] as const, contextWindow: 1_000_000 },
+      ].map((m) => ({ ...m, agents: [...m.agents] })),
+    );
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
-      for (const id of ids) expect(xdModels(agent).find(m => m.id === id)).toMatchObject({
-        contextWindow: 272_000, contextWindowMax: 1_050_000,
-      });
+      for (const id of ids)
+        expect(xdModels(agent).find((m) => m.id === id)).toMatchObject({
+          contextWindow: 272_000,
+          contextWindowMax: 1_050_000,
+        });
     }
-    expect(xdModels('codex').find(m => m.id === 'gpt-4-small')?.contextWindow).toBe(128_000);
-    expect(xdModels('codex').find(m => m.id === 'z-ai/glm-5.3-flash')?.contextWindow).toBe(1_000_000);
+    expect(xdModels('codex').find((m) => m.id === 'gpt-4-small')?.contextWindow).toBe(128_000);
+    expect(xdModels('codex').find((m) => m.id === 'z-ai/glm-5.3-flash')?.contextWindow).toBe(
+      1_000_000,
+    );
   });
 
   it('未拉到实时清单时不暴露任何 XD 模型', () => {
@@ -78,6 +98,25 @@ describe('XD 网关权威模型清单重建', () => {
     setXdGatewayModels([]);
     expect(xdModels('claude-code')).toEqual([]);
     expect(xdModels('codex')).toEqual([]);
+  });
+
+  it('offers the only Pi route to the composer when an authoritative directory enables silent switching', () => {
+    const model = {
+      id: 'auto',
+      name: 'Auto',
+      contextWindow: 128_000,
+      agents: ['pi' as const],
+      availability: 'available' as const,
+      silentSwitch: true,
+      perAgent: { pi: { wireProtocol: 'openai-responses' as const } },
+    };
+    setXdGatewayModels([model], { authoritative: false });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBeUndefined();
+    setXdGatewayModels([model], { authoritative: true });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBe(true);
+    expect(xdModels('codex').some(row => row.id === model.id)).toBe(false);
+    setXdGatewayModels([{ ...model, silentSwitch: undefined }], { authoritative: true });
+    expect(xdModels('pi').find(row => row.id === model.id)?.silentSwitch).toBeUndefined();
   });
 
   it('刷新失败可隐藏付费行，但派发边界保留最近一次明确拒绝直到成功响应', () => {
@@ -170,16 +209,20 @@ describe('XD 网关权威模型清单重建', () => {
       {
         id: 'openai/gpt-image-2',
         name: 'GPT Image 2',
+        mode: 'image_generation',
+        discoveredMetadata: { name: 'GPT Image 2', mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['image'] } },
         modalities: { input: ['text', 'image'], output: ['image'] },
       },
     ]);
     expect(activeXd?.imageDefaults).toEqual({ standard: 'openai/gpt-image-2' });
-    expect(activeXd?.embeddingModels).toEqual([{ id: 'voyage/voyage-4', name: 'Voyage 4' }]);
+    expect(activeXd?.embeddingModels).toEqual([{ id: 'voyage/voyage-4', name: 'Voyage 4', mode: 'embedding', discoveredMetadata: { name: 'Voyage 4', mode: 'embedding' } }]);
     expect(activeXd?.embeddingDefaults).toEqual({ standard: 'voyage/voyage-4' });
     expect(activeXd?.videoModels).toEqual([
       {
         id: 'bytedance/seedance-2.5',
         name: 'Seedance 2.5',
+        mode: 'video_generation',
+        discoveredMetadata: { name: 'Seedance 2.5', mode: 'video_generation', modalities: { input: ['text', 'image'], output: ['video'] } },
         modalities: { input: ['text', 'image'], output: ['video'] },
       },
     ]);
@@ -276,19 +319,23 @@ describe('XD 网关权威模型清单重建', () => {
     expect(activeXd?.embeddingDefaults).toBeUndefined();
   });
 
-  it('uses the model default for every Gateway harness and only adapts unsupported levels', () => {
+  it('uses supplier per-harness defaults and only adapts unsupported levels', () => {
     setActiveCatalog(BUNDLED_CATALOG);
-    setXdGatewayModels([{
-      id: 'future-reasoner', agents: ['claude-code', 'codex', 'pi'],
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'high',
-      perAgent: {
-        codex: { defaultEffort: 'high' },
-        pi: { defaultEffort: 'low' },
-        'claude-code': { efforts: ['low'], defaultEffort: 'low' },
+    setXdGatewayModels([
+      {
+        id: 'future-reasoner',
+        agents: ['claude-code', 'codex', 'pi'],
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
+        perAgent: {
+          codex: { defaultEffort: 'high' },
+          pi: { defaultEffort: 'low' },
+          'claude-code': { efforts: ['low'], defaultEffort: 'low' },
+        },
       },
-    }]);
-    expect(xdModels('codex')[0]?.defaultEffort).toBe('medium');
-    expect(xdModels('pi')[0]?.defaultEffort).toBe('medium');
+    ]);
+    expect(xdModels('codex')[0]?.defaultEffort).toBe('high');
+    expect(xdModels('pi')[0]?.defaultEffort).toBe('low');
     expect(xdModels('claude-code')[0]?.defaultEffort).toBe('low');
   });
 
@@ -299,29 +346,45 @@ describe('XD 网关权威模型清单重建', () => {
     ['z-ai/glm-5.3-flash', 'max'],
     ['deepseek/deepseek-v4-flash-vision-exp', 'high'],
     ['tencent/hy4-preview', 'high'],
-  ] as const)('常用模型 %s 的三个 Harness 都采用 Cindy 默认中，保留 Gateway 的窗口和能力', (id, oldDefault) => {
-    setActiveCatalog(BUNDLED_CATALOG);
-    setXdGatewayModels([{
-      id, name: id, agents: ['claude-code', 'codex', 'pi'],
-      efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-      defaultEffort: oldDefault, contextWindow: 987654,
-      perAgent: { pi: { defaultEffort: 'max' } },
-    }]);
-    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
-      expect(xdModels(agent)[0]).toMatchObject({ defaultEffort: 'medium', contextWindow: 987654 });
-    }
-  });
+  ] as const)(
+    '常用模型 %s 的三个 Harness 继承公共默认，保留 Gateway 窗口和能力',
+    (id, oldDefault) => {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setXdGatewayModels([
+        {
+          id,
+          name: id,
+          agents: ['claude-code', 'codex', 'pi'],
+          efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+          defaultEffort: oldDefault,
+          contextWindow: 987654,
+          perAgent: { pi: { defaultEffort: 'max' } },
+        },
+      ]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        expect(xdModels(agent)[0]).toMatchObject({
+          defaultEffort: 'medium',
+          efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+          contextWindow: 987654,
+        });
+      }
+    },
+  );
 
   it('新的 Server Registry 可更新默认；实际不支持的档位只适配，不增加能力', () => {
     const catalog = structuredClone(BUNDLED_CATALOG);
-    const entry = catalog.modelRegistry!.models.find(m => m.id === 'xd/z-ai-glm-5.3-flash')!;
-    entry.defaultEffort = 'high';
+    const entry = catalog.modelRegistry!.models.find((m) => m.id === 'xd/z-ai-glm-5.3-flash')!;
+    entry.routes[0].defaults = { ...entry.routes[0].defaults, defaultEffort: 'high' };
     setActiveCatalog(catalog);
-    setXdGatewayModels([{
-      id: 'z-ai/glm-5.3-flash', agents: ['claude-code', 'codex', 'pi'],
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'max',
-      perAgent: { 'claude-code': { efforts: ['low'] }, codex: { efforts: [] } },
-    }]);
+    setXdGatewayModels([
+      {
+        id: 'z-ai/glm-5.3-flash',
+        agents: ['claude-code', 'codex', 'pi'],
+        efforts: ['low', 'medium', 'high'],
+        defaultEffort: 'max',
+        perAgent: { 'claude-code': { efforts: ['low'] }, codex: { efforts: [] } },
+      },
+    ]);
     expect(xdModels('pi')[0]?.defaultEffort).toBe('high');
     expect(xdModels('claude-code')[0]).toMatchObject({ efforts: ['low'], defaultEffort: 'low' });
     expect(xdModels('codex')[0]).toMatchObject({ efforts: [], defaultEffort: null });
@@ -431,8 +494,8 @@ describe('XD 网关权威模型清单重建', () => {
     // With no server declaration, the version-matched local table beats Gateway hints.
     expect(resolveXdPiGatewayApi('claude-opus-5')).toBe('anthropic-messages');
     expect(resolveXdPiGatewayApi('gpt-5.6-sol')).toBe('openai-responses');
-    expect(resolveXdPiGatewayApi('google/gemini-3.7-flash')).toBe('google-generative-ai');
-    expect(resolveXdPiGatewayWireProtocol('google/gemini-3.7-flash')).toBeNull();
+    expect(resolveXdPiGatewayApi('google/gemini-3.7-flash')).toBe('openai-responses');
+    expect(resolveXdPiGatewayWireProtocol('google/gemini-3.7-flash')).toBe('openai-responses');
     // Gateway is consulted only when both higher-priority sources are absent.
     expect(resolveXdPiGatewayApi('future-unmapped-model')).toBe('openai-responses');
     expect(resolveXdPiGatewayApi('future-unsupported-api')).toBeNull();
@@ -441,7 +504,7 @@ describe('XD 网关权威模型清单重建', () => {
       { id: 'moonshot/kimi-k3', piApi: 'anthropic-messages' },
       { id: 'claude-opus-5', piApi: 'anthropic-messages' },
       { id: 'gpt-5.6-sol', piApi: 'openai-responses' },
-      { id: 'google/gemini-3.7-flash', piApi: 'google-generative-ai' },
+      { id: 'google/gemini-3.7-flash', piApi: 'openai-responses' },
       { id: 'future-unmapped-model', piApi: 'openai-responses' },
       { id: 'future-unsupported-api' },
     ]);
@@ -517,7 +580,7 @@ describe('XD 网关权威模型清单重建', () => {
     });
   });
 
-  it('服务端决定成员和能力，默认深度优先 Cindy Registry', () => {
+  it('服务端决定成员和能力，Registry 默认优先于供应商推荐', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setXdGatewayModels([
       {
@@ -590,6 +653,22 @@ describe('XD 网关权威模型清单重建', () => {
     ]);
     expect(xdModels('claude-code')).toEqual([]);
     expect(xdModels('codex').map((model) => model.id)).toEqual(['chat-model']);
+  });
+
+  it('keeps three declared working defaults separate from maximum capacity', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setXdGatewayModels([{
+      id: 'context-policy-test', name: 'Context policy',
+      agents: ['claude-code', 'codex', 'pi'], contextWindow: 1_000_000,
+      efforts: [], perAgent: {
+        'claude-code': { contextWindow: 350_000 },
+        codex: { contextWindow: 450_000 },
+        pi: { contextWindow: 550_000, wireProtocol: 'openai-responses' },
+      },
+    }]);
+    for (const [agent, window] of [['claude-code', 350_000], ['codex', 450_000], ['pi', 550_000]] as const) {
+      expect(xdModels(agent)[0]).toMatchObject({ contextWindow: window, contextWindowMax: 1_000_000 });
+    }
   });
 
   it('perAgent Fast 差异保留，GPT 工作窗口采用保守默认', () => {
@@ -737,6 +816,57 @@ describe('XD 网关权威模型清单重建', () => {
     expect(cc.find((m) => m.id === 'missing-output')?.cost).toBeUndefined();
   });
 
+  it('Muse Wonder 网关条目按 Registry 补齐三引擎资料，网关提供的接口三引擎都默认显示', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setXdGatewayModels([
+      { id: 'meta/muse-wonder-1.0', agents: ['claude-code', 'codex', 'pi'] },
+    ]);
+    const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const model = xdModels(agent).find((m) => m.id === 'meta/muse-wonder-1.0');
+      expect(model, agent).toMatchObject({
+        name: 'Muse Wonder',
+        nativeApi: 'openai-responses',
+        contextWindow: 1_048_576,
+        supportsImageInput: true,
+        efforts,
+        defaultEffort: 'medium',
+      });
+      // Cindy AI 自己提供 Messages / Responses 接口，不是本地兼容转换；目录未标 defaultEnabled:false 即默认显示。
+      expect(model?.defaultEnabled).not.toBe(false);
+    }
+    expect(resolveXdPiGatewayApi('meta/muse-wonder-1.0')).toBe('openai-responses');
+  });
+
+  // Regression: the execution route must not relabel Google's native model identity.
+  // Global Pi follows the declared Gateway Responses route while preserving native metadata.
+  it.each(['google/gemini-4-argon', 'gemini-4-argon'])(
+    'Gemini 4 Argon %s keeps Google identity while Pi uses the declared Responses route',
+    (id) => {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setXdGatewayModels([{
+        id,
+        agents: ['claude-code', 'codex', 'pi'],
+        perAgent: { pi: { wireProtocol: 'openai-responses' } },
+      }]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        const model = xdModels(agent).find((m) => m.id === id);
+        expect(model, agent).toMatchObject({
+          name: 'Gemini 4 Argon',
+          group: 'google',
+          nativeApi: 'google-generative-ai',
+          contextWindow: 1_048_576,
+          supportsImageInput: true,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+        });
+        // The model identity and visibility remain independent of the execution API.
+        expect(model?.defaultEnabled).not.toBe(false);
+      }
+      expect(resolveXdPiGatewayApi(id)).toBe('openai-responses');
+    },
+  );
+
   it('efforts 缺失时不合成档位，也不猜默认档', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     setXdGatewayModels([
@@ -802,10 +932,8 @@ describe('Anthropic 权威模型清单注入', () => {
     setAnthropicDiscoveredModels([opus]);
     expect(anthropicModels().map((m) => m.id)).toEqual(['claude-opus-4-8']);
     expect(anthropicModels()[0]).toMatchObject({ name: 'Opus 4.8', supportsFastMode: true });
-    expect(anthropicModels('codex')[0]).toMatchObject({
-      name: 'Opus 4.8',
-      supportsFastMode: false,
-    });
+    // Claude 订阅只供 Claude Code,不再投影 Codex bridge。
+    expect(anthropicModels('codex')).toEqual([]);
     setAnthropicDiscoveredModels([]);
     expect(anthropicModels()).toEqual([]);
     expect(anthropicModels('codex')).toEqual([]);
@@ -821,33 +949,60 @@ describe('Anthropic 权威模型清单注入', () => {
 });
 
 describe('gateway cross-harness defaults', () => {
-  it('projects reviewed Gateway defaults through native harness policy and live capability changes', () => {
+  it('preserves Gateway model defaults across capability changes for every served engine', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const candidates = [
       ['deepseek/deepseek-v4-pro', ['text']],
-      ['deepseek/deepseek-v4-flash', ['text']],
+      ['deepseek/deepseek-v4-flash', ['text', 'image']],
       ['deepseek/deepseek-v4-flash-vision-exp', ['text', 'image']],
       ['tencent/hy3', ['text']],
       ['tencent/hy4-preview', ['text']],
     ] as const;
     const live = candidates.map(([id, input]) => ({
-      id, name: id, mode: 'chat', agents: ['claude-code', 'codex', 'pi'] as const,
-      defaultEnabled: true, modalities: { input: [...input], output: ['text'] },
+      id,
+      name: id,
+      mode: 'chat',
+      agents: ['claude-code', 'codex', 'pi'] as const,
+      defaultEnabled: true,
+      modalities: { input: [...input], output: ['text'] },
       perAgent: { pi: { wireProtocol: 'openai-responses' as const } },
     }));
-    setXdGatewayModels(live.map(model => ({ ...model, agents: [...model.agents] })));
-    const enabled = () => xdModels('pi').filter(model => model.defaultEnabled !== false).map(model => model.id);
-    expect(enabled().sort()).toEqual(['deepseek/deepseek-v4-flash-vision-exp', 'tencent/hy4-preview']);
+    setXdGatewayModels(live.map((model) => ({ ...model, agents: [...model.agents] })));
+    const enabled = (agent: 'claude-code' | 'codex' | 'pi' = 'pi') =>
+      xdModels(agent)
+        .filter((model) => model.defaultEnabled !== false)
+        .map((model) => model.id);
+    expect(enabled().sort()).toEqual(candidates.map(([id]) => id).sort());
+    // Cindy AI serves Messages and Responses itself, so these engines follow the Gateway default too.
     for (const agent of ['claude-code', 'codex'] as const) {
-      expect(xdModels(agent).every(model => model.defaultEnabled === false)).toBe(true);
+      expect(enabled(agent).sort()).toEqual(candidates.map(([id]) => id).sort());
     }
-    expect(xdModels('pi').every(model => model.piApi === 'openai-completions')).toBe(true);
-    setXdGatewayModels(live.map(model => ({ ...model, agents: [...model.agents], modalities: { input: ['text'], output: ['text'] } })));
-    expect(enabled().sort()).toEqual(['deepseek/deepseek-v4-pro', 'tencent/hy4-preview']);
+    expect(xdModels('pi').every((model) => model.piApi === 'openai-completions')).toBe(true);
+    for (const agent of ['pi', 'claude-code', 'codex'] as const) {
+      expect(xdModels(agent).find((model) => model.id === 'deepseek/deepseek-v4-flash'))
+        .toMatchObject({ supportsImageInput: true, modalities: { input: ['text', 'image'] } });
+    }
+    expect(resolvePiRuntimeModelDescriptor(getActiveCatalog(), 'xd', 'deepseek/deepseek-v4-pro'))
+      .toMatchObject({ supportsImageInput: false });
+    setXdGatewayModels(
+      live.map((model) => ({
+        ...model,
+        agents: [...model.agents],
+        modalities: { input: ['text'], output: ['text'] },
+      })),
+    );
+    expect(enabled().sort()).toEqual(candidates.map(([id]) => id).sort());
+    expect(xdModels('pi').find((model) => model.id === 'deepseek/deepseek-v4-flash'))
+      .toMatchObject({ supportsImageInput: true, modalities: { input: ['text', 'image'] } });
+    setXdGatewayModels(live.map((model, index) => ({
+      ...model, agents: [...model.agents], defaultEnabled: index !== 0,
+    })));
+    expect(enabled().sort()).toEqual(candidates.slice(1).map(([id]) => id).sort());
+    expect(enabled('codex').sort()).toEqual(candidates.slice(1).map(([id]) => id).sort());
   });
 
   it.each([1, 2, 3] as const)(
-    'retains local native APIs with a sparse Server V%s catalog and misleading Gateway hints',
+    'retains native identities with a sparse Server V%s catalog and uses the Global Gemini execution route',
     (schemaVersion) => {
       const next = structuredClone(BUNDLED_CATALOG);
       next.modelRegistry = { schemaVersion, updatedAt: '2099-02-01T00:00:00.000Z', models: [] };
@@ -861,6 +1016,7 @@ describe('gateway cross-harness defaults', () => {
         ['z-ai/glm-5.3-flash', 'openai-completions'],
         ['tencent/hy4-preview', 'openai-completions'],
         ['meta/muse-spark-1.3', 'openai-responses'],
+        ['meta/muse-wonder-1.0', 'openai-responses'],
         ['x-ai-grok/grok-4.6', 'openai-responses'],
         ['minimax/MiniMax-M3', 'anthropic-messages'],
         ['anthropic-claude/claude-fable-5-1', 'anthropic-messages'],
@@ -877,24 +1033,22 @@ describe('gateway cross-harness defaults', () => {
         })),
       );
       for (const [id, api] of examples) {
-        const everyday = !['deepseek/deepseek-v4-flash-vision-exp', 'tencent/hy4-preview'].includes(
-          id,
-        );
         const pi = xdModels('pi').find((m) => m.id === id)!;
         expect(pi).toMatchObject({
           nativeApi: api,
-          piApi: api,
-          defaultEnabled: everyday,
+          piApi: api === 'google-generative-ai' ? 'openai-responses' : api,
+          defaultEnabled: true,
           contextWindow: 123_456,
         });
-        expect(resolveXdPiGatewayApi(id)).toBe(api);
+        expect(resolveXdPiGatewayApi(id)).toBe(api === 'google-generative-ai' ? 'openai-responses' : api);
+        // Native APIs stay local knowledge; the Gateway's own engine APIs are not local conversion.
         expect(xdModels('claude-code').find((m) => m.id === id)).toMatchObject({
           nativeApi: api,
-          defaultEnabled: everyday && api === 'anthropic-messages',
+          defaultEnabled: true,
         });
         expect(xdModels('codex').find((m) => m.id === id)).toMatchObject({
           nativeApi: api,
-          defaultEnabled: everyday && api === 'openai-responses',
+          defaultEnabled: true,
         });
       }
       setXdGatewayModels([]);
@@ -902,7 +1056,7 @@ describe('gateway cross-harness defaults', () => {
     },
   );
 
-  it('uses canonical APIs for defaults and accepts a later server correction without editing Pi metadata', () => {
+  it('uses canonical APIs for Pi and accepts a later server correction without editing Pi metadata', () => {
     const id = 'google/gemini-future';
     setActiveCatalog(BUNDLED_CATALOG);
     setXdGatewayModels([
@@ -917,11 +1071,12 @@ describe('gateway cross-harness defaults', () => {
     ]);
     expect(xdModels('claude-code')[0]).toMatchObject({
       nativeApi: 'google-generative-ai',
-      defaultEnabled: false,
+      defaultEnabled: true,
     });
-    expect(xdModels('codex')[0].defaultEnabled).toBe(false);
+    expect(xdModels('codex')[0].defaultEnabled).toBe(true);
     expect(xdModels('pi')[0]).toMatchObject({
-      piApi: 'google-generative-ai',
+      nativeApi: 'google-generative-ai',
+      piApi: 'openai-responses',
       defaultEnabled: true,
     });
     const next = structuredClone(BUNDLED_CATALOG);
@@ -937,7 +1092,7 @@ describe('gateway cross-harness defaults', () => {
       nativeApi: 'openai-responses',
       defaultEnabled: true,
     });
-    expect(xdModels('claude-code')[0].defaultEnabled).toBe(false);
+    expect(xdModels('claude-code')[0].defaultEnabled).toBe(true);
     expect(xdModels('pi')[0].piApi).toBe('openai-responses');
     // Explicitly unverified native metadata does not disable a declared execution route.
     next.modelRegistry!.models.at(-1)!.nativeApi = null;
@@ -948,7 +1103,7 @@ describe('gateway cross-harness defaults', () => {
     next.modelRegistry!.models = [];
     setActiveCatalog(next, { authorityCatalog: next });
     expect(xdModels('pi')[0].nativeApi).toBe('google-generative-ai');
-    expect(xdModels('pi')[0].piApi).toBe('google-generative-ai');
+    expect(xdModels('pi')[0].piApi).toBe('openai-responses');
   });
 
   it('prefers a usable route over a more discounted route with every harness disabled', () => {
@@ -979,7 +1134,7 @@ describe('gateway cross-harness defaults', () => {
     expect(xdModels('codex')).toHaveLength(2);
   });
 
-  it('applies per-agent policy to the selected models while keeping old generations opt-in', () => {
+  it('applies per-agent policy without hiding older discovered generations', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const entries = ['codex/gpt-6', 'claude-opus-5', 'anthropic-claude/claude-opus-4-8'].map(
       (id) => ({
@@ -991,17 +1146,17 @@ describe('gateway cross-harness defaults', () => {
       }),
     );
     setXdGatewayModels(entries.map((e) => ({ ...e, agents: [...e.agents] })));
-    expect(xdModels('claude-code').map((m) => m.defaultEnabled)).toEqual([false, true, false]);
-    expect(xdModels('codex').map((m) => m.defaultEnabled)).toEqual([true, false, false]);
-    expect(xdModels('pi').map((m) => m.defaultEnabled)).toEqual([true, true, false]);
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      expect(xdModels(agent).map((m) => m.defaultEnabled)).toEqual([true, true, true]);
+    }
     setXdGatewayModels(
       entries.map((e) => ({
         ...e,
         agents: [...e.agents],
-        perAgent: { 'claude-code': { defaultEnabled: true }, codex: { defaultEnabled: true } },
+        perAgent: { 'claude-code': { defaultEnabled: false } },
       })),
     );
-    expect(xdModels('claude-code').map((m) => m.defaultEnabled)).toEqual([true, true, false]);
-    expect(xdModels('codex').map((m) => m.defaultEnabled)).toEqual([true, true, false]);
+    expect(xdModels('claude-code').map((m) => m.defaultEnabled)).toEqual([false, false, false]);
+    expect(xdModels('codex').map((m) => m.defaultEnabled)).toEqual([true, true, true]);
   });
 });

@@ -7,19 +7,38 @@
  * 「不是 Bot 任务 / 已归档 / 只读历史任务」三种拒绝口径不该有两套。
  */
 
-import { app } from 'electron';
+import path from 'node:path';
+import { getUserDataDir } from '../userDataPath.js';
+import { collectTeammateGuideMount } from './teammateGuideStore.js';
+import { botSkillRuntimeSummary, projectBotSkillMounts } from './botSkillRuntimeProjection.js';
+import { isStandardProjectSkill } from './botProjectSettingsGuide.js';
+import { queryBotSkillIndex } from './botSkillQueryIndex.js';
+import { cachedBotSkillRuntime } from './botSkillRuntimeCache.js';
+import { iterateBotSkillRuntimeSummaries } from './botSkillRuntimeSource.js';
+import { requestBotRuntimeEpochRefresh } from './botRuntimeEpochRefreshSignal.js';
 import { and, eq } from 'drizzle-orm';
 
 import { migrateBotSkillsIntoProfileFolder } from './botProfileFolder.js';
+import { readTeammateProjectMode } from './botWorkspaceRuntime.js';
 import {
   BotSkillStoreError,
   botSkillRootDir,
+  botSkillsDir,
+  setBotProjectSkillsDir,
   deleteBotSkill,
   listBotSkills,
   readBotSkill,
+  readBotSkillSource,
+  listBotSkillSources,
+  applyBotSkillFiles,
+  listBotSkillFiles,
+  readBotSkillFiles,
   saveBotSkill,
+  saveBotSkillSource,
+  setBotSkillEnabled,
   type BotSkillSummary,
 } from './botSkillStore.js';
+import type { BotSkillFile, LocalBotSkillFile } from './botSkillFiles.js';
 import type {
   BotSkillDetail,
   BotSkillSummary as SharedBotSkillSummary,
@@ -48,16 +67,23 @@ function toWire(item: BotSkillSummary): BotSkillWireSummary {
     name: item.name,
     description: item.description,
     updatedAt: item.updatedAt,
+    ...(item.enabled === false ? { enabled: false } : {}),
   };
 }
 
-/** 测试注入用:默认取 Electron 的 userData 根。 */
+/** 默认由启动器绑定 userData 根，测试也可注入。 */
 export interface BotSkillServiceDeps {
   userDataDir?: string;
   ownerScopeKey?: () => string;
   ownerBoundaryPending?: () => boolean;
-  resolveBotId?: (callerSessionId: string) => Promise<
-    | { ok: true; botId: string }
+  /**
+   * Whether the stored profile is a V2 (project-mode) teammate, whose skills are its project's.
+   * Defaults to the database when the userData root is not injected.
+   */
+  readProjectMode?: (botId: string) => Promise<boolean>;
+  requestRefresh?: typeof requestBotRuntimeEpochRefresh;
+  resolveBotId?: (callerSessionId: string, callerSessionInstanceId?: string) => Promise<
+    | { ok: true; botId: string; canonicalSessionId?: string | null; refresh?: () => Promise<void> }
     | { ok: false; errorCode: string; message: string }
   >;
 }
@@ -109,21 +135,33 @@ async function skillHomeOf(
   await migrateBotSkillsIntoProfileFolder(
     dir,
     botId,
-    deps.userDataDir ? undefined : app.getPath('userData'),
+    deps.userDataDir ? undefined : getUserDataDir(),
   ).catch(() => {});
+  // Every entry decides the skills folder from the stored profile: a cloud upload or take-over
+  // may come before anything else registered it, and must never read the old `skills/` folder
+  // of a V2 teammate (its skills would look deleted). An unreadable profile keeps the last answer.
+  const readProjectMode = deps.readProjectMode ?? (deps.userDataDir ? undefined : readTeammateProjectMode);
+  if (readProjectMode) {
+    const projectMode = await readProjectMode(botId).catch(() => null);
+    assertOwnerBoundary(deps, boundary);
+    if (projectMode !== null) setBotProjectSkillsDir(dir, botId, projectMode);
+  }
   assertOwnerBoundary(deps, boundary);
   return dir;
 }
 
-async function defaultResolveBotId(callerSessionId: string): Promise<
-  { ok: true; botId: string } | { ok: false; errorCode: string; message: string }
+async function defaultResolveBotId(
+  callerSessionId: string,
+): Promise<
+  { ok: true; botId: string; canonicalSessionId: string | null; refresh?: () => Promise<void> } | { ok: false; errorCode: string; message: string }
 > {
   const db = getDbClient().drizzle;
   const [row] = await db
     .select({
       botId: botSessionLinks.botId,
-      role: botSessionLinks.role,
+      canonicalSessionId: botProfiles.canonicalSessionId,
       sessionStatus: sessions.status,
+      remoteHostId: sessions.remoteHostId,
       profileStatus: botProfiles.status,
       linkArchivedAt: botSessionLinks.archivedAt,
     })
@@ -138,10 +176,13 @@ async function defaultResolveBotId(callerSessionId: string): Promise<
   if (row.sessionStatus !== 'active' || row.profileStatus !== 'active' || row.linkArchivedAt !== null) {
     return { ok: false, errorCode: 'BOT_SESSION_INACTIVE', message: '已归档的 Bot 任务不能沉淀技能' };
   }
-  if (row.role !== 'canonical' && row.role !== 'delegation') {
-    return { ok: false, errorCode: 'BOT_SESSION_READ_ONLY', message: '当前 Bot 历史任务为只读状态' };
+  // Runtime hydration cannot mount the local personal shelf on an SSH host.
+  // Reject before migration/read/write and before refreshing the local canonical.
+  // Device-link callers executing on this desktop still have no remoteHostId.
+  if (row.remoteHostId) {
+    return { ok: false, errorCode: 'REMOTE_SKILLS_UNAVAILABLE', message: '当前远端任务尚未挂载伙伴自有 Skill 存储，不能读取或保存本机 Skill，也不能承诺远端生效' };
   }
-  return { ok: true, botId: row.botId };
+  return { ok: true, botId: row.botId, canonicalSessionId: row.canonicalSessionId };
 }
 
 function storeError(cause: unknown): { ok: false; errorCode: string; message: string } {
@@ -158,36 +199,51 @@ function storeError(cause: unknown): { ok: false; errorCode: string; message: st
 /**
  * 伙伴把一次做法沉淀成技能(新建或更新同名技能)。
  *
- * 写完**当前会话不会立刻多出一个可调用技能** —— harness 的技能面在 spawn 时冻结。
- * 返回值里的 `effective: 'next-session'` 就是这件事的诚实说明,让模型不要转头去
- * 调一个还没挂上的技能。
+ * 工具面在 spawn 时冻结。保存后请求宿主在安全轮次边界刷新同一个主任务，
+ * 不打断当前轮、授权卡或后台工作；未配置刷新桥的宿主仍诚实返回 next-session。
  */
 export async function saveBotSkillForSession(
-  params: { callerSessionId: string; name: string; description: string; body: string; slug?: string },
+  params: {
+    callerSessionId: string;
+    callerSessionInstanceId?: string;
+    name: string;
+    description: string;
+    body: string;
+    slug?: string;
+    expectedUpdatedAt?: string | null;
+  },
   deps: BotSkillServiceDeps = {},
 ): Promise<
   BotSkillResult<{
     skill: BotSkillWireSummary;
     created: boolean;
-    effective: 'next-session';
+    effective: 'next-turn' | 'next-session';
   }>
 > {
   try {
     const boundary = captureOwnerBoundary(deps);
-    const owner = await (deps.resolveBotId ?? defaultResolveBotId)(params.callerSessionId);
+    const owner = await (deps.resolveBotId
+      ?? defaultResolveBotId)(
+      params.callerSessionId, params.callerSessionInstanceId,
+    );
     if (!owner.ok) return owner;
     assertOwnerBoundary(deps, boundary);
     const { record, created } = await saveBotSkill(await skillHomeOf(deps, owner.botId, boundary), owner.botId, {
       name: params.name,
       description: params.description,
       body: params.body,
+      expectedUpdatedAt: params.expectedUpdatedAt,
       ...(params.slug ? { slug: params.slug } : {}),
     });
+    assertOwnerBoundary(deps, boundary);
+    const refreshed = await (deps.requestRefresh ?? requestBotRuntimeEpochRefresh)(
+      owner.canonicalSessionId ?? params.callerSessionId, 'resource',
+    );
     assertOwnerBoundary(deps, boundary);
     return {
       ok: true,
       created,
-      effective: 'next-session',
+      effective: refreshed ? 'next-turn' : 'next-session',
       skill: {
         slug: record.slug,
         name: record.name,
@@ -202,17 +258,27 @@ export async function saveBotSkillForSession(
 
 /** 列出这个伙伴已经学会的技能,供模型避免重复学 / 决定该更新哪一条。 */
 export async function listBotSkillsForSession(
-  params: { callerSessionId: string },
+  params: { callerSessionId: string; callerSessionInstanceId?: string; query?: string; offset?: number; limit?: number },
   deps: BotSkillServiceDeps = {},
-): Promise<BotSkillResult<{ skills: BotSkillWireSummary[] }>> {
+): Promise<BotSkillResult<{ skills: ReturnType<typeof botSkillRuntimeSummary>[]; total: number; nextOffset?: number }>> {
   try {
     const boundary = captureOwnerBoundary(deps);
-    const owner = await (deps.resolveBotId ?? defaultResolveBotId)(params.callerSessionId);
+    const owner = await (deps.resolveBotId
+      ?? defaultResolveBotId)(
+      params.callerSessionId, params.callerSessionInstanceId,
+    );
     if (!owner.ok) return owner;
     assertOwnerBoundary(deps, boundary);
-    const skills = await listBotSkills(await skillHomeOf(deps, owner.botId, boundary), owner.botId);
+    const home = await skillHomeOf(deps, owner.botId, boundary);
     assertOwnerBoundary(deps, boundary);
-    return { ok: true, skills: skills.map(toWire) };
+    const result = await queryBotSkillIndex(botSkillRootDir(home, owner.botId), home, owner.botId, params);
+    assertOwnerBoundary(deps, boundary);
+    await owner.refresh?.();
+    assertOwnerBoundary(deps, boundary);
+    const project = botSkillsDir(home, owner.botId) !== path.join(botSkillRootDir(home, owner.botId), 'skills');
+    const skills = project ? result.skills.map(skill => ({ ...skill,
+      ownership: isStandardProjectSkill(skill.slug) ? 'project-standard' : 'personal' })) : result.skills;
+    return { ok: true, ...result, skills };
   } catch (cause) {
     return storeError(cause);
   }
@@ -245,8 +311,65 @@ export async function readBotSkillForBot(
         description: record.description,
         updatedAt: record.updatedAt,
         body: record.body,
+        ...(record.enabled === false ? { enabled: false } : {}),
       }
     : null;
+}
+
+/** One own skill's SKILL.md exactly as stored (cloud companions upload it unchanged). */
+export async function readBotSkillSourceForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}): Promise<string | null> {
+  const boundary = captureOwnerBoundary(deps);
+  const source = await readBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug);
+  assertOwnerBoundary(deps, boundary);
+  return source;
+}
+
+/** Every own skill's SKILL.md for cloud sync; read errors propagate instead of reading as "no skill". */
+export async function listBotSkillSourcesForBot(botId: string, deps: BotSkillServiceDeps = {}): Promise<Array<{ slug: string; source: string; enabled: boolean }>> {
+  const boundary = captureOwnerBoundary(deps);
+  const sources = await listBotSkillSources(await skillHomeOf(deps, botId, boundary), botId);
+  assertOwnerBoundary(deps, boundary);
+  return sources;
+}
+
+/** Restore one own skill's SKILL.md verbatim (cloud companions), keeping its native frontmatter. */
+export async function saveBotSkillSourceForBot(botId: string, slug: string, source: string,
+  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
+  const boundary = captureOwnerBoundary(deps);
+  await saveBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, source, options);
+  assertOwnerBoundary(deps, boundary);
+}
+
+/** The files beside one own skill's SKILL.md (cloud companions). */
+export async function listBotSkillFilesForBot(botId: string, slug: string, enabled: boolean, deps: BotSkillServiceDeps = {}): Promise<LocalBotSkillFile[]> {
+  const boundary = captureOwnerBoundary(deps);
+  const files = await listBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug, enabled);
+  assertOwnerBoundary(deps, boundary);
+  return files;
+}
+
+/** The same, wherever the skill lives now. */
+export async function readBotSkillFilesForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}): Promise<LocalBotSkillFile[]> {
+  const boundary = captureOwnerBoundary(deps);
+  const files = await readBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug);
+  assertOwnerBoundary(deps, boundary);
+  return files;
+}
+
+/** Restore the files beside one own skill's SKILL.md (cloud companions). */
+export async function applyBotSkillFilesForBot(botId: string, slug: string, files: BotSkillFile[],
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }, deps: BotSkillServiceDeps = {}): Promise<string[]> {
+  const boundary = captureOwnerBoundary(deps);
+  const missing = await applyBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug, files, fetch, options);
+  assertOwnerBoundary(deps, boundary);
+  return missing;
+}
+
+/** 设置页开关一条学会的技能：只移动文件夹，不改内容。 */
+export async function setBotSkillEnabledForBot(botId: string, slug: string, enabled: boolean, deps: BotSkillServiceDeps = {}): Promise<void> {
+  const boundary = captureOwnerBoundary(deps);
+  await setBotSkillEnabled(await skillHomeOf(deps, botId, boundary), botId, slug, enabled);
+  assertOwnerBoundary(deps, boundary);
 }
 
 /** 设置页删除一条技能。 */
@@ -262,7 +385,7 @@ export async function deleteBotSkillForBot(
 }
 
 /**
- * 会话启动时要挂载的东西:每个技能的目录 + Claude Code 用的 plugin 根。
+ * 会话启动时的有界挂载:小目录直接挂载，大目录按需检索完整原文件。
  *
  * 一份磁盘事实两种消费方式 —— pi 拿 `dirPath` 走 `--skill`,Claude Code 拿
  * `pluginRoot` 走本地 plugin。没有技能时返回空,调用方据此完全不注入。
@@ -272,19 +395,19 @@ export async function collectBotOwnSkillMounts(
   deps: BotSkillServiceDeps = {},
 ): Promise<{
   pluginRoot: string;
-  skills: { name: string; description: string; path: string; filePath: string }[];
+  baseline: Awaited<ReturnType<typeof collectTeammateGuideMount>>;
+  skills: { name: string; description: string; path: string; filePath: string; updatedAt?: string }[];
 }> {
   const boundary = captureOwnerBoundary(deps);
   const userDataDir = await skillHomeOf(deps, botId, boundary);
-  const skills = await listBotSkills(userDataDir, botId);
+  const baseline = await collectTeammateGuideMount(userDataDir);
+  const root = botSkillRootDir(userDataDir, botId);
+  // A V2 teammate's Skills are in its project, not in `root/skills` (its V1 copies): no native
+  // mount of root, and the cache follows the project's Skills folder instead.
+  const skillsDir = botSkillsDir(userDataDir, botId);
+  const native = skillsDir === path.join(root, 'skills');
+  const projected = await cachedBotSkillRuntime(native ? root : path.dirname(skillsDir), async () =>
+    projectBotSkillMounts(root, iterateBotSkillRuntimeSummaries(userDataDir, botId), { native }));
   assertOwnerBoundary(deps, boundary);
-  return {
-    pluginRoot: botSkillRootDir(userDataDir, botId),
-    skills: skills.map((item) => ({
-      name: item.name,
-      description: item.description,
-      path: item.dirPath,
-      filePath: item.filePath,
-    })),
-  };
+  return { ...projected, baseline };
 }

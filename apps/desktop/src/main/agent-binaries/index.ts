@@ -1,3 +1,4 @@
+import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
 /**
  * apps/desktop/src/main/agent-binaries/index.ts
  *
@@ -5,7 +6,8 @@
  * 2026-08 起 pi 也走本模块(整目录 tar.gz 分发,可选资产,失败由 pi-host 降级)。
  *
  * 公开 API (全部走 (kind, ...) 形态, 调用方不再分 claude/codex 各导一份):
- *   prepare(kind, opts?)             — splash 下载入口, 真做 dev fallback / OSS 下载 / SHA256 校验 / IPC 进度广播
+ *   prepare(kind, opts?)             — 启动安装入口，优先复用后台下载；首装/修复保留网络兜底
+ *   prefetch(kind, opts?)            — 后台/About 共用的下载缓存，不切换当前运行路径
  *   getCachedBinaryStatus(kind)      — 同步快查 (DropdownMenu 元 IPC 用), 不触发下载
  *   getReadyBinaryPath(kind)         — 读 prepare() 成功后写入的 cache 路径 (maker-host 构造期同步注入)
  *   peekNeedsDownload(kind)          — splash 顺序检查用
@@ -27,12 +29,12 @@
  */
 
 import path from 'node:path';
-import fs from 'node:fs';
 import { app, BrowserWindow } from 'electron';
 
 import { createBinaryProvisioner } from './factory.js';
-import { probeBinaryVersion } from './binary-version-probe.js';
+import { isBinaryVersionNotOlder, normalizeBinaryVersion, probeBinaryVersion } from './binary-version-probe.js';
 import { findDevBinary } from './dev-fallback.js';
+import { readCachedBinaryStatus } from './binaryStatus.js';
 import {
   findCachedLinuxRuntimeFallbackBinary,
   findUsableLinuxRuntimeFallbackBinary,
@@ -46,15 +48,21 @@ import {
   type Manifest,
 } from '../manifestService.js';
 import { ProgressNormalizer } from '../updateProgressNormalizer.js';
+import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
 import { createLogger } from '../logger.js';
-import { consumeStartupBinaryUpdateMarker } from './startup-update.js';
+import { consumeStartupBinaryUpdateMarker, type StartupBinaryUpdateScope } from './startup-update.js';
+import { clearPreparedBinaryDownloads, hasPreparedBinaryDownload } from './download-cache.js';
 
-let startupCheckForUpdates: boolean | undefined;
+let startupUpdateScope: StartupBinaryUpdateScope | undefined;
 
-function resolveUpdateCheck(checkForUpdates?: boolean): boolean {
-  startupCheckForUpdates ??= app.isPackaged
+function resolveUpdateCheck(kind: AgentBinaryKind, checkForUpdates?: boolean): boolean {
+  startupUpdateScope ??= app.isPackaged
     && consumeStartupBinaryUpdateMarker(app.getPath('userData'), app.getVersion());
-  return checkForUpdates ?? startupCheckForUpdates;
+  if (checkForUpdates !== undefined) return checkForUpdates;
+  // Legacy application-update markers must not force a network upgrade anymore.
+  // prepare() adopts a completed background download, otherwise keeps the usable
+  // local runtime. Scoped markers from older About flows retain their repair path.
+  return Array.isArray(startupUpdateScope) && startupUpdateScope.includes(kind);
 }
 
 /**
@@ -149,6 +157,7 @@ function linuxCdnBudgetForSignal(sharedSignal: AbortSignal | undefined): number 
 
 const log = createLogger('agent-binaries');
 
+import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import type {
   BinaryProvisioner,
   BinaryDownloadProgressPayload,
@@ -248,8 +257,33 @@ function getBase(kind: AgentBinaryKind): BinaryProvisioner {
 
 const lastReadyPath = new Map<AgentBinaryKind, string>();
 
+let piKernelManager: PiKernelManager | undefined;
+export function getPiKernelManager(): PiKernelManager {
+  return piKernelManager ??= createPiKernelManager(path.join(app.getPath('userData'), 'pi'),
+    () => lastReadyPath.get('pi'), binary => { lastReadyPath.set('pi', binary); });
+}
+
+/** Managed commands and About use the same installer and durable selection. */
+export async function updateReadyPiBinary(force: boolean): Promise<string> {
+  return getPiKernelManager().install({ source: 'upstream', force });
+}
+
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
   return lastReadyPath.get(kind);
+}
+
+/** Background/About share the cache, while the running process keeps its path. */
+export async function prefetch(
+  kind: AgentBinaryKind,
+  opts: { manifest?: Manifest; signal?: AbortSignal } = {},
+): Promise<boolean> {
+  if (!app.isPackaged) return false;
+  // An explicit Pi selection (including an intentional downgrade) is authoritative.
+  if (kind === 'pi' && getPiKernelManager().hasSelection()) {
+    await clearPreparedBinaryDownloads('pi').catch(() => undefined);
+    return true;
+  }
+  return getBase(kind).prefetch(opts);
 }
 
 /**
@@ -283,52 +317,29 @@ function formatBytes(bytes: number): string {
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
   const cfg = CONFIG[kind];
   const cachedReadyPath = lastReadyPath.get(kind);
-  if (cachedReadyPath) {
-    try {
-      fs.accessSync(cachedReadyPath, fs.constants.X_OK);
-      return { binaryReady: true, binaryPath: cachedReadyPath };
-    } catch {
-      lastReadyPath.delete(kind);
-    }
-  }
-
   // dev:优先查仓库本地 runtime(apps/<devBinDir>/<platform>/<devBinaryName>)。
-  if (!app.isPackaged) {
-    const devPath = findDevBinary({
-      vendorBinDir: cfg.devBinDir,
-      binaryName: cfg.devBinaryName ?? cfg.binaryName,
-    });
-    if (devPath) return { binaryReady: true, binaryPath: devPath };
-  }
-
+  const devPath = app.isPackaged
+    ? null
+    : findDevBinary({
+        vendorBinDir: cfg.devBinDir,
+        binaryName: cfg.devBinaryName ?? cfg.binaryName,
+      });
   // packaged Linux 同步快查只看已知私有路径；不能在 renderer-facing 路径
   // 里执行 CLI --version 或 PATH shell lookup。系统 CLI 由 async prepare 发现。
   // pi 不走 Linux runtime fallback(那条链是 cc/codex 官方 CLI 专用),Linux 上的
   // pi 与其它平台一致:只使用 manifest 管理的 CDN 资产。
-  if (kind !== 'pi') {
-    const linuxFallbackPath = findCachedLinuxRuntimeFallbackBinary(kind);
-    if (linuxFallbackPath) return { binaryReady: true, binaryPath: linuxFallbackPath };
-  }
-
-  // prod / dev fallback miss: 扫 userData/<installSubdir>/<version>/<binary> + .verified
-  try {
-    const installRoot = path.join(app.getPath('userData'), cfg.installSubdir);
-    const versions = fs
-      .readdirSync(installRoot, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name);
-    for (const v of versions) {
-      const p = path.join(installRoot, v, cfg.binaryName);
-      const verified = path.join(installRoot, v, '.verified');
-      if (fs.existsSync(p) && fs.existsSync(verified)) {
-        return { binaryReady: true, binaryPath: p };
-      }
-    }
-  } catch {
-    // fs 错 (目录不存在等) → 降级 false
-  }
-
-  return { binaryReady: false };
+  const status = readCachedBinaryStatus({
+    kind,
+    isPackaged: app.isPackaged,
+    userDataDir: app.getPath('userData'),
+    devCandidates: devPath ? [devPath] : [],
+    cachedPath: cachedReadyPath,
+    extraCandidate: kind === 'pi'
+      ? undefined
+      : () => findCachedLinuxRuntimeFallbackBinary(kind),
+  });
+  if (!status.binaryReady && cachedReadyPath) lastReadyPath.delete(kind);
+  return status;
 }
 
 // ── 主入口: prepare ──────────────────────────────────────────────────────────
@@ -339,6 +350,29 @@ export async function prepare(
 ): Promise<PrepareResult> {
   const cfg = CONFIG[kind];
   const { step, totalSteps, broadcastProgress = true, broadcastFailure = true } = opts;
+
+  if (kind === 'pi') {
+    try {
+      const manager = getPiKernelManager();
+      if (manager.hasSelection()) {
+        // Local startup honors explicit version selection without contacting CDN.
+        // Normal installation keeps the existing manifest validation path.
+        if (!opts.localOnly && app.isPackaged && !await fetchManifest(undefined, opts.signal).catch(() => null)) {
+          lastReadyPath.delete('pi');
+          return { ready: false, error: 'manifest_failed', downloaded: false };
+        }
+        const selected = await manager.selectedBinary(opts.signal);
+        if (selected) {
+          lastReadyPath.set('pi', selected);
+          return { ready: true, path: selected, downloaded: false };
+        }
+      }
+    } catch {
+      // Do not resurrect a higher leftover version after an explicit downgrade.
+      lastReadyPath.delete('pi');
+      return { ready: false, error: 'pi_selection_invalid', downloaded: false };
+    }
+  }
 
   // ── dev mode 短路 (与老 vendor/{claude,codex}/binaryProvisioner.ts 等价) ──
   if (!app.isPackaged) {
@@ -355,7 +389,29 @@ export async function prepare(
     return { ready: false, error: `${kind} dev binary not found for ${getPlatformKey()}`, downloaded: false };
   }
 
-  opts = { ...opts, checkForUpdates: resolveUpdateCheck(opts.checkForUpdates) };
+  if (opts.localOnly) {
+    const local = await getBase(kind).prepare({ localOnly: true, signal: opts.signal });
+    let localPath = local.ready ? local.binaryPath : null;
+    if (process.platform === 'linux' && kind !== 'pi') {
+      const fallback = await findUsableLinuxRuntimeFallbackBinary(kind, opts.signal);
+      if (fallback && fallback !== localPath) {
+        const fallbackVersion = await probeBinaryVersion(fallback, opts.signal);
+        const managedVersion = localPath && await probeBinaryVersion(localPath, opts.signal);
+        // A cached update must not downgrade a usable system/private runtime.
+        // Unknown versions preserve that runtime, as in the normal installer.
+        if (!managedVersion || !fallbackVersion || isBinaryVersionNotOlder(fallbackVersion, managedVersion)) {
+          localPath = fallback;
+        }
+      }
+    }
+    if (localPath) {
+      lastReadyPath.set(kind, localPath);
+      return { ready: true, path: localPath, downloaded: false };
+    }
+    return { ready: false, error: local.error ?? 'runtime_not_installed', downloaded: false };
+  }
+
+  opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
 
   // ── packaged Linux: CDN manifest 段优先,失败静默回落 runtime fallback ─────
   // 2026-08 起 Linux 与 mac/win 同链:scripts 侧发版把 claude/codex 资产上传
@@ -385,13 +441,31 @@ export async function prepare(
     // 可能已拉取并缓存)→ 清标记走 CDN,CDN 资产可用时不该被旧标记跳过。
     if (getCachedManifest()) skipCdnUntilNextProbeSuccess = false;
     const cdnSkipped = skipCdnUntilNextProbeSuccess;
+    let usableLocalFallbackPath: string | undefined;
     if (opts.checkForUpdates === false) {
       const hasLocalCdnRuntime = getCachedManifest() && !await getBase(kind).peekNeedsDownload(opts);
       if (!hasLocalCdnRuntime) {
         const localPath = await findUsableLinuxRuntimeFallbackBinary(kind, opts.signal);
         if (localPath) {
-          lastReadyPath.set(kind, localPath);
-          return { ready: true, path: localPath, downloaded: false };
+          const manifest = getCachedManifest();
+          const asset = manifest && getVendorAsset(manifest, cfg.manifestField);
+          let usePreparedDownload = false;
+          if (asset && hasPreparedBinaryDownload(cfg.vendorKey, asset)) {
+            const localVersion = await probeBinaryVersion(localPath, opts.signal);
+            const targetVersion = normalizeBinaryVersion(asset.version);
+            // As with managed installs, adopt only a provably newer target.
+            // Failed/unknown probes keep the already usable system/private CLI.
+            usePreparedDownload = Boolean(localVersion && targetVersion
+              && !isBinaryVersionNotOlder(localVersion, targetVersion));
+          }
+          if (!usePreparedDownload) {
+            lastReadyPath.set(kind, localPath);
+            return { ready: true, path: localPath, downloaded: false };
+          }
+          // Try the completed cache first. A corrupt or locked cache falls back
+          // to the working system/private runtime without starting network IO.
+          usableLocalFallbackPath = localPath;
+          opts = { ...opts, allowDownload: false };
         }
       }
     }
@@ -412,6 +486,10 @@ export async function prepare(
       }
     }
     if (cdnResult.ready) return cdnResult;
+    if (usableLocalFallbackPath) {
+      lastReadyPath.set(kind, usableLocalFallbackPath);
+      return { ready: true, path: usableLocalFallbackPath, downloaded: false };
+    }
 
     if (broadcastProgress) {
       broadcastBinaryDownloadProgress({
@@ -422,21 +500,26 @@ export async function prepare(
       });
     }
     try {
-      const fallback = await prepareLinuxRuntimeFallback(kind, {
-        signal: opts.signal,
-        onProgress: broadcastProgress
-          ? (event) => {
+      const reporter = broadcastProgress
+        ? createDownloadProgressReporter({
+            initialPhase: 'downloading',
+            emit: (download) => {
               broadcastBinaryDownloadProgress({
-                progress: Math.max(0, Math.min(100, event.percent ?? 0)),
-                speed: event.speedBps > 0 ? `${formatBytes(event.speedBps)}/s` : undefined,
-                downloaded: event.loaded > 0 ? formatBytes(event.loaded) : undefined,
-                total: event.total && event.total > 0 ? formatBytes(event.total) : undefined,
+                progress: download.percent ?? 0,
+                speed: download.speedBps > 0 ? `${formatBytes(download.speedBps)}/s` : undefined,
+                downloaded: download.loaded > 0 ? formatBytes(download.loaded) : undefined,
+                total: download.total && download.total > 0 ? formatBytes(download.total) : undefined,
                 step,
                 totalSteps,
                 vendor: cfg.vendorTag,
+                download,
               });
-            }
-          : undefined,
+            },
+          })
+        : null;
+      const fallback = await prepareLinuxRuntimeFallback(kind, {
+        signal: opts.signal,
+        ...(reporter?.callbacks ?? {}),
       });
       if (fallback.ready) {
         if (broadcastProgress && fallback.installed) {
@@ -500,7 +583,7 @@ async function prepareViaCdn(
 
   // ── 不广播 IPC 路径 (lazy 调用, 当前 desktop 不走) ────────────────────────
   if (!broadcastProgress) {
-    const result = await base.prepare({ signal: opts.signal, checkForUpdates: opts.checkForUpdates });
+    const result = await base.prepare({ signal: opts.signal, checkForUpdates: opts.checkForUpdates, allowDownload: opts.allowDownload });
     if (result.ready) {
       lastReadyPath.set(kind, result.binaryPath);
       return { ready: true, path: result.binaryPath };
@@ -512,6 +595,8 @@ async function prepareViaCdn(
   let lastReceived = 0;
   let lastTotal = 0;
   let lastSpeed: string | undefined;
+  let lastDownload: DownloadProgress | undefined;
+  let lastBarProgress = 0;
   let didDownload = false;
 
   // CDN 腿预算(仅 packaged Linux)从「传输真正开始」计起,排队等待不计入:
@@ -550,6 +635,7 @@ async function prepareViaCdn(
 
   const normalizer = new ProgressNormalizer({
     onIpc: (progress) => {
+      lastBarProgress = progress;
       broadcastBinaryDownloadProgress({
         progress,
         speed: lastSpeed,
@@ -558,6 +644,7 @@ async function prepareViaCdn(
         step,
         totalSteps,
         vendor: cfg.vendorTag,
+        download: lastDownload,
       });
     },
   });
@@ -566,10 +653,28 @@ async function prepareViaCdn(
     const result = await base.prepare({
       signal: effectiveSignal,
       checkForUpdates: opts.checkForUpdates,
+      allowDownload: opts.allowDownload,
       onProgress: (p: VendorRuntimeState) => {
         if (p.status === 'downloading') {
           didDownload = true;
           startCdnBudget();
+        }
+        const phaseChanged = p.download !== undefined && p.download.phase !== lastDownload?.phase;
+        if (p.download) lastDownload = p.download;
+        // The throttled normalizer only speaks when the bar rises a whole percent, so phase
+        // changes (retrying, verifying, and back to downloading) are pushed at once with the
+        // bar where it already is; otherwise "Retrying…" lingers after bytes flow again.
+        if (phaseChanged && p.download) {
+          broadcastBinaryDownloadProgress({
+            progress: lastBarProgress,
+            speed: p.download.phase === 'downloading' ? lastSpeed : undefined,
+            downloaded: lastReceived > 0 ? formatBytes(lastReceived) : undefined,
+            total: lastTotal > 0 ? formatBytes(lastTotal) : undefined,
+            step,
+            totalSteps,
+            vendor: cfg.vendorTag,
+            download: p.download,
+          });
         }
         if (p.downloadProgress) {
           lastReceived = p.downloadProgress.received;
@@ -607,6 +712,19 @@ async function prepareViaCdn(
           step,
           totalSteps,
           vendor: cfg.vendorTag,
+          ...(lastDownload
+            ? {
+                download: {
+                  ...lastDownload,
+                  phase: 'completed' as const,
+                  loaded: lastDownload.total ?? lastDownload.loaded,
+                  percent: 100,
+                  speedBps: 0,
+                  etaSeconds: null,
+                  retryReason: undefined,
+                },
+              }
+            : {}),
         });
       }
       lastReadyPath.set(kind, result.binaryPath);
@@ -637,7 +755,7 @@ export async function peekNeedsDownload(
 ): Promise<boolean> {
   // dev 模式永不下载 (findDevBinary 命中 / 缺失都不走 OSS)
   if (!app.isPackaged) return false;
-  opts = { ...opts, checkForUpdates: resolveUpdateCheck(opts.checkForUpdates) };
+  opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
   // Linux(cc/codex):manifest 有段 → 走通用 CDN peek(与 mac/win 同口径);
   // 无段(旧 canary / 首发渠道)→ 只看私有 fallback 是否已就位(fs 快查)。
   // peek 时 manifest 未缓存则做一次跨 vendor 的短超时探测(3s,single-flight +

@@ -1,13 +1,26 @@
 import {
   projectSessionActivity,
+  resolveSessionRightStatus,
   type SessionActivitySnapshot,
+  type SessionInterruptionState,
+  type SessionRightStatus,
 } from '@cindy/maker-shared/session-activity';
 
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 
-export type SidebarRightStatusKind = 'error' | 'awaiting' | 'running' | 'done' | 'time';
+export { resolveSessionRightStatus as resolveSidebarRightStatus } from '@cindy/maker-shared/session-activity';
+
+/**
+ * 会话行右侧状态档位：共享的五档之外，桌面端本地多一档「排队中」。
+ *
+ * 这一档不进共享协议：它只描述本机输入队列（队列里还有没派发的消息），
+ * 不是跨电脑的会话活动相位。
+ */
+export type SidebarRightStatusKind = SessionRightStatus | 'queued';
 
 export interface SidebarRightStatusInput {
+  interruption?: SessionInterruptionState;
+  pendingIssueConfirm?: boolean;
   sessionId: string;
   title?: string | null;
   recordStatus?: SessionActivitySnapshot['recordStatus'];
@@ -36,6 +49,8 @@ export interface SidebarRightStatusInput {
 
 /** Collapse local/remote live state and legacy attention fallbacks into one model. */
 export function projectSidebarSessionActivity({
+  interruption,
+  pendingIssueConfirm,
   sessionId,
   title,
   recordStatus,
@@ -50,13 +65,14 @@ export function projectSidebarSessionActivity({
   const awaitingAttention = hasAttentionNotification && attentionKind === 'awaiting';
   const doneAttention = hasAttentionNotification && !errorAttention && !awaitingAttention;
   return projectSessionActivity({
+    interruption,
     sessionId,
     recordStatus: liveActivity?.recordStatus ?? recordStatus,
     title,
     source: liveActivity?.source ?? 'fallback',
     livePhase: liveActivity?.phase ?? null,
     running: isRunning || liveActivity?.currentTurnActive === true,
-    waitingForUser: awaitingAttention,
+    waitingForUser: awaitingAttention || pendingIssueConfirm === true,
     terminal: errorAttention ? 'error' : doneAttention ? 'completed' : null,
     startedAtMs: liveActivity?.startedAtMs,
     lastActivityAtMs: liveActivity?.lastActivityAtMs,
@@ -70,16 +86,16 @@ export function projectSidebarSessionActivity({
 }
 
 /**
- * 右侧状态槽优先级:error > awaiting > running > done(完成未读)> time。
- * error / awaiting 拆成两档两色(红 / TapTap 蓝),与灵动岛 phase 色表一致;
- * 两者都压过 running spinner —— "需要你处理"永远最高。
+ * 会话行右侧状态：共享五档之外，闲置(空闲)且队列里还有没派发的输入时显示「排队中」。
+ *
+ * 只覆盖 `time`(空闲)一档：出错红点、待处理蓝点、运行中 spinner、完成绿点各自
+ * 已经是"有事发生"的信号，压过排队提示；空闲才是「气泡说排队、会话说空闲」的那一处
+ * 矛盾(#11299)。
  */
-export function resolveSidebarRightStatus(
+export function resolveSessionRowRightStatus(
   activity: Pick<SessionActivitySnapshot, 'phase' | 'attention'>,
+  hasQueuedInput: boolean,
 ): SidebarRightStatusKind {
-  if (activity.phase === 'error' && activity.attention) return 'error';
-  if (activity.phase === 'needs-interaction') return 'awaiting';
-  if (activity.phase === 'running') return 'running';
-  if (activity.phase === 'completed' && activity.attention) return 'done';
-  return 'time';
+  const kind = resolveSessionRightStatus(activity);
+  return kind === 'time' && hasQueuedInput ? 'queued' : kind;
 }

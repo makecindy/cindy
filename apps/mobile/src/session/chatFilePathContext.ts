@@ -7,7 +7,7 @@
  * 纯文本渲染,消费方无需特判。
  */
 
-import { createContext } from 'react';
+import { createContext, useContext, useLayoutEffect, useMemo } from 'react';
 
 import type { RemotePathStatFn } from '@/session/remotePathVerdict';
 
@@ -24,6 +24,11 @@ export interface ChatFilePathTarget {
   absPath: string;
   /** `foo.ts:42` 形态拆出的行号(仅文件预览用)。 */
   line?: number;
+  /**
+   * 路径所属的另一个任务(伙伴后台任务结果卡里的文件属于子任务);长按菜单的
+   * 打开 / 定位 / 分享按它执行,缺省为当前会话。
+   */
+  scope?: { sessionId: string; workdir: string };
 }
 
 export interface ChatFilePathContextValue {
@@ -43,3 +48,23 @@ export interface ChatFilePathContextValue {
 }
 
 export const ChatFilePathContext = createContext<ChatFilePathContextValue | null>(null);
+
+interface MarkdownLinkActivation {
+  active: boolean;
+  pendingMail: Set<string>;
+}
+
+export const MarkdownLinkActivationContext = createContext<MarkdownLinkActivation | null>(null);
+
+/** Link actions belong to the message revision across a native/WebView handoff. */
+export function useMarkdownLinkActivation(enabled: boolean, revision: string): MarkdownLinkActivation | null {
+  const task = useContext(ChatFilePathContext);
+  const scope = useMemo(() => enabled ? { active: false, pendingMail: new Set<string>() } : null,
+    [enabled, revision, task]);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    scope.active = true;
+    return () => { scope.active = false; };
+  }, [scope]);
+  return scope;
+}

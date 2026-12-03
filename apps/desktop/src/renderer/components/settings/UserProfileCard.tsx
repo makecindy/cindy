@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Building2, Copy, LogOut, Pencil, UserPlus, UserRound } from 'lucide-react';
@@ -8,6 +9,7 @@ import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useLogout } from '@/hooks/useLogout';
+import { ContactChangeAction } from './ContactChangeAction';
 import { ProfileEditDialog } from './ProfileEditDialog';
 
 const ORGANIZATION_ROLE_I18N_KEYS = {
@@ -71,7 +73,7 @@ export function UserProfileCard() {
     return (
       <div
         className={cn(
-          'flex w-full items-center gap-[14px] rounded-xl p-5',
+          'flex w-full items-center gap-3.5 rounded-xl p-5',
           'bg-[var(--settings-profile-card-bg)]',
           'border border-[var(--settings-profile-card-border)]',
         )}
@@ -90,13 +92,15 @@ export function UserProfileCard() {
           </p>
         </div>
         <div className="flex shrink-0 items-center">
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
+            compact
             type="button"
             onClick={() => void handleLocalSignIn()}
-            className="rounded-full border border-[var(--border-default)] px-3 py-1.5 text-12 text-[var(--text-primary)] transition-colors hover:bg-[var(--settings-profile-avatar-bg)]"
           >
             {t('settings.userProfile.local.signIn')}
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -151,7 +155,7 @@ export function UserProfileCard() {
   return (
     <div
       className={cn(
-        'flex w-full items-center gap-[14px] rounded-xl p-5',
+        'flex w-full items-center gap-3.5 rounded-xl p-5',
         'bg-[var(--settings-profile-card-bg)]',
         'border border-[var(--settings-profile-card-border)]',
       )}
@@ -239,6 +243,8 @@ export function UserProfileCard() {
             </span>
             <Copy aria-hidden="true" size={10} className="shrink-0" />
           </button>
+          {/* 换绑登录手机号 / 邮箱:ID 行后的小号文字入口,不可换绑时自身不渲染。 */}
+          <ContactChangeAction />
         </div>
         {organizationName && organizationRole && (
           <div className="mt-1 flex min-w-0 items-center gap-1.5 text-sm leading-5 text-[var(--text-secondary)]">
@@ -270,34 +276,28 @@ export function UserProfileCard() {
 
       {mode === 'cloud' && (
         <div className="flex shrink-0 flex-col items-stretch gap-2">
-          <button
+          <Button
+            variant="secondary"
+            size="md"
+            compact
             type="button"
             onClick={() => void handleLogout()}
             aria-label={t('settings.logout.aria')}
-            className={cn(
-              'flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-12 font-medium',
-              'border-[var(--settings-logout-border)] bg-[var(--settings-logout-bg)]',
-              'text-[var(--settings-logout-text)] transition-colors hover:bg-[var(--settings-logout-hover-bg)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-            )}
           >
             <LogOut size={14} aria-hidden="true" />
             {t('settings.logout.button')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            compact
             type="button"
             onClick={() => void openAddAccount()}
             aria-label={t('sidebar.user.menuAddAccount')}
-            className={cn(
-              'flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-12 font-medium',
-              'border-[var(--settings-btn-secondary-border)] bg-[var(--settings-btn-secondary-bg)]',
-              'text-[var(--settings-btn-secondary-text)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-            )}
           >
             <UserPlus size={14} aria-hidden="true" />
             {t('sidebar.user.menuAddAccount')}
-          </button>
+          </Button>
         </div>
       )}
 

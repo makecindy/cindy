@@ -1,7 +1,8 @@
-import { Modal, Pressable, StyleSheet } from 'react-native';
+import { Modal, StyleSheet, View } from 'react-native';
+import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
-import { MainWindowActionGroup } from '@/components/MobilePrimitives';
+import { MainWindowActionButton, MainWindowActionGroup } from '@/components/MobilePrimitives';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -11,6 +12,8 @@ export function RenameSessionModal({
   onCancel,
   onChangeDraft,
   onConfirm,
+  onGenerate,
+  generating = false,
   saving,
   visible,
 }: {
@@ -18,28 +21,45 @@ export function RenameSessionModal({
   onCancel(): void;
   onChangeDraft(value: string): void;
   onConfirm(): void;
+  onGenerate?(): void;
+  generating?: boolean;
   saving: boolean;
   visible: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const canSave = draft.trim().length > 0 && !saving;
+  const canSave = draft.trim().length > 0 && !saving && !generating;
   return (
-    <Modal animationType="fade" transparent visible={visible} onRequestClose={onCancel}>
-      <Pressable style={styles.backdrop} onPress={onCancel} testID="home.renameSession.backdrop">
-        <Pressable style={styles.card} onPress={() => undefined} testID="home.renameSession.modal">
-          <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
+    <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
+      // 带取消按钮的对话框:点背景不关闭;保存中连 Android 返回键也不关闭。
+      onRequestClose={() => {
+        if (!saving) onCancel();
+      }}>
+      <View style={styles.backdrop} testID="home.renameSession.backdrop">
+        <ModalContentArea>
+        <View style={styles.card} testID="home.renameSession.modal">
+          <View style={styles.heading}>
+            <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
+            {onGenerate && <MainWindowActionButton action={{
+              label: t('devices.list.renameSession.aiGenerate'),
+              accessibilityLabel: t('devices.list.renameSession.aiGenerate'),
+              busy: generating,
+              disabled: saving || generating,
+              onPress: onGenerate,
+              testID: 'home.renameSession.generate',
+            }} />}
+          </View>
           <TextInput
             autoFocus
-            editable={!saving}
+            editable={!saving && !generating}
             maxLength={128}
             onChangeText={onChangeDraft}
             onSubmitEditing={() => {
               if (canSave) onConfirm();
             }}
             placeholder={t('devices.list.renameSession.placeholder')}
-            placeholderTextColor={colors.textTertiary}
+            placeholderTextColor={colors.textPlaceholder}
             returnKeyType="done"
             selectTextOnFocus
             style={styles.input}
@@ -58,15 +78,16 @@ export function RenameSessionModal({
               accessibilityLabel: saving ? t('devices.list.renameSession.savingA11y') : t('devices.list.renameSession.saveA11y'),
               busy: saving,
               disabled: !canSave,
-              label: saving ? t('devices.common.saving') : t('devices.common.save'),
+              label: t('devices.common.save'),
               onPress: onConfirm,
               testID: 'home.renameSession.save',
               tone: 'primary',
             }]}
             testID="home.renameSession.actions"
           />
-        </Pressable>
-      </Pressable>
+        </View>
+        </ModalContentArea>
+      </View>
     </Modal>
   );
 }
@@ -89,21 +110,24 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: spacing.lg,
     width: '100%',
   },
+  heading: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm },
   title: {
+    flexShrink: 1,
     color: colors.textPrimary,
     fontSize: typeScale.title,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.subtitle,
+    fontWeight: fontWeight.semibold,
+    lineHeight: lineHeight.title,
   },
+  // 单行输入统一胶囊形(与登录、设置的单行输入一致)。
   input: {
     backgroundColor: colors.surface,
     borderColor: colors.border,
-    borderRadius: radius.container,
+    borderRadius: radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
     color: colors.textPrimary,
     fontSize: typeScale.body,
     minHeight: 48,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
   },
 });

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
+import type { AuthAdapter, AuthAdapterOptions } from '../../../interfaces/auth-adapter.js';
 import type { AgentRuntimeConfig } from '../../../interfaces/runtime-config.js';
 import {
   EXPLORE_INHERIT_CAP_DISABLE_ENV,
   SENSITIVE_ANTHROPIC_ENV_KEYS,
+  applyClaudeEntrypoint,
   applyExploreInheritCapEnv,
   applySubagentModelEnv,
   buildClaudeEnv,
@@ -30,6 +31,39 @@ function createAuthAdapter(env: Record<string, string> = {}): AuthAdapter {
 }
 
 describe('buildClaudeEnv', () => {
+  // #10523, unit: endpoint materialization used to freeze the direct fallback
+  // even when a managed local proxy was still starting or had failed.
+  it('waits for the managed local endpoint and does not emit the fallback after failure', async () => {
+    let complete!: (url: string) => void;
+    const resolveLocalEndpoint = vi.fn(() => new Promise<string>(resolve => { complete = resolve; }));
+    const config = { endpoint: 'https://upstream.invalid', resolveLocalEndpoint };
+    let settled = false;
+    const env = buildClaudeEnv(createAuthAdapter(), config).then(value => { settled = true; return value; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    complete('http://127.0.0.1:12345');
+    expect((await env).ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:12345');
+    resolveLocalEndpoint.mockRejectedValueOnce(new Error('proxy unavailable'));
+    await expect(buildClaudeEnv(createAuthAdapter(), config)).rejects.toThrow('proxy unavailable');
+  });
+
+  it('keeps native subscription and remote environments independent of the local proxy', async () => {
+    const resolveLocalEndpoint = vi.fn(async () => { throw new Error('proxy unavailable'); });
+    const config = { endpoint: 'https://metadata.invalid', remoteEndpoint: 'https://remote.invalid', resolveLocalEndpoint };
+    expect((await buildClaudeEnv(createAuthAdapter(), config, { nativeCliAuth: true })).ANTHROPIC_BASE_URL).toBeUndefined();
+    expect((await buildClaudeEnv(createAuthAdapter(), config, { mode: 'remote' })).ANTHROPIC_BASE_URL).toBe(config.remoteEndpoint);
+    expect(resolveLocalEndpoint).not.toHaveBeenCalled();
+  });
+  it('uses an explicit subscription profile only for local native authentication', async () => {
+    const nativeSubscriptionAccount = { id: 'fixture', configDir: '/fixture/.claude-second', assertCurrent() {}, readState: async () => ({ authenticated: true }) };
+    const getAuthEnv = vi.fn(async (options?: AuthAdapterOptions): Promise<Record<string, string>> => options?.nativeSubscriptionAccount ? { CLAUDE_CONFIG_DIR: options.nativeSubscriptionAccount.configDir } : {});
+    const auth = { ...createAuthAdapter(), getAuthEnv };
+    const env = await buildClaudeEnv(auth, {}, { nativeCliAuth: true, nativeSubscriptionAccount });
+    expect(env.CLAUDE_CONFIG_DIR).toBe(nativeSubscriptionAccount.configDir);
+    const remote = await buildClaudeEnv(auth, {}, { mode: 'remote', nativeCliAuth: true, nativeSubscriptionAccount });
+    expect(remote.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(getAuthEnv.mock.calls[1][0]?.nativeSubscriptionAccount).toBeUndefined();
+  });
   const originalDisableCron = process.env.CLAUDE_CODE_DISABLE_CRON;
   const originalNoColor = process.env.NO_COLOR;
   const originalCliColor = process.env.CLICOLOR;
@@ -38,10 +72,12 @@ describe('buildClaudeEnv', () => {
   const originalPsOutputRendering = process.env.PSStyle__OutputRendering;
   const originalSubagentModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL;
   const originalMaxContextTokens = process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  const originalCompactWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
   const originalCompactPctOverride = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
   const originalExploreInheritCap = process.env[EXPLORE_INHERIT_CAP_DISABLE_ENV];
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalDisableCron === undefined) {
       delete process.env.CLAUDE_CODE_DISABLE_CRON;
     } else {
@@ -58,6 +94,7 @@ describe('buildClaudeEnv', () => {
     restore('PSStyle__OutputRendering', originalPsOutputRendering);
     restore('CLAUDE_CODE_SUBAGENT_MODEL', originalSubagentModel);
     restore('CLAUDE_CODE_MAX_CONTEXT_TOKENS', originalMaxContextTokens);
+    restore('CLAUDE_CODE_AUTO_COMPACT_WINDOW', originalCompactWindow);
     restore('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', originalCompactPctOverride);
     restore(EXPLORE_INHERIT_CAP_DISABLE_ENV, originalExploreInheritCap);
   });
@@ -66,6 +103,57 @@ describe('buildClaudeEnv', () => {
     const env = await buildClaudeEnv(createAuthAdapter(), {});
 
     expect(env.CLAUDE_CODE_DISABLE_CRON).toBe('1');
+  });
+
+  it('keeps native subscription feature-flag fetching enabled by default', async () => {
+    vi.stubEnv('DISABLE_TELEMETRY', undefined);
+    vi.stubEnv('DISABLE_ERROR_REPORTING', undefined);
+    vi.stubEnv('OTEL_SDK_DISABLED', undefined);
+    const env = await buildClaudeEnv(createAuthAdapter(), {}, { nativeCliAuth: true });
+
+    // DISABLE_TELEMETRY also disables the served model catalog (Fable 5.2).
+    expect(env.DISABLE_TELEMETRY).toBeUndefined();
+    expect(env.DISABLE_ERROR_REPORTING).toBe('1');
+    expect(env.OTEL_SDK_DISABLED).toBe('true');
+  });
+
+  it.each(['local', 'remote'] as const)('keeps telemetry disabled by default for %s gateway sessions', async (mode) => {
+    vi.stubEnv('DISABLE_TELEMETRY', undefined);
+    const env = await buildClaudeEnv(createAuthAdapter(), {}, {
+      mode,
+      // Remote spawns must not accidentally inherit the local subscription exception.
+      nativeCliAuth: mode === 'remote',
+    });
+    expect(env.DISABLE_TELEMETRY).toBe('1');
+  });
+
+  it.each(['1', '0', ''])('preserves an explicit subscription telemetry setting %j', async (value) => {
+    vi.stubEnv('DISABLE_TELEMETRY', value);
+    const env = await buildClaudeEnv(createAuthAdapter(), {}, { nativeCliAuth: true });
+    expect(env.DISABLE_TELEMETRY).toBe(value);
+  });
+
+  // Anthropic #106458: API credits can be rejected when an SDK request claims a
+  // Desktop entrypoint. Assert the actual spawn env; OAuth/native-login cases below
+  // retain the Desktop filtering and refresh contract. Tier: unit.
+  it.each(['local', 'remote'] as const)('pins the SDK entrypoint for API keys after auth and behavior flags in %s mode', async (mode) => {
+    const env = await buildClaudeEnv(
+      createAuthAdapter({ ANTHROPIC_API_KEY: 'session-key', CLAUDE_CODE_ENTRYPOINT: 'cli' }),
+      { behaviorFlags: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } },
+      { mode },
+    );
+    expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
+    expect(env.ANTHROPIC_API_KEY).toBe('session-key');
+    expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
+  });
+
+  it.each([
+    ['ANTHROPIC_AUTH_TOKEN', 'sdk-ts'],
+    ['CLAUDE_CODE_OAUTH_TOKEN', 'claude-desktop'],
+  ])('reselects the entrypoint after a remote %s route without changing credentials', (credential, entrypoint) => {
+    const env = { CLAUDE_CODE_ENTRYPOINT: 'stale-entrypoint', [credential]: 'route-token' };
+    applyClaudeEntrypoint(env);
+    expect(env).toEqual({ CLAUDE_CODE_ENTRYPOINT: entrypoint, [credential]: 'route-token' });
   });
 
   it('pins ANTHROPIC_SMALL_FAST_MODEL to the session wire model when provided (#3557)', async () => {
@@ -105,6 +193,47 @@ describe('buildClaudeEnv', () => {
 
     expect(getAuthEnv).toHaveBeenCalledWith({ credentialMode: 'gateway-key' });
     expect(env.ANTHROPIC_API_KEY).toBe('key');
+  });
+
+  it.each(['local', 'remote'] as const)('passes the selected subscription account into %s auth', async (mode) => {
+    const getAuthEnv = vi.fn(async (options?: AuthAdapterOptions) => ({
+      CLAUDE_CODE_OAUTH_TOKEN: `test-token-${options?.providerId ?? 'wrong-account'}`,
+    }));
+    const auth = { ...createAuthAdapter(), getAuthEnv };
+    for (const providerId of ['anthropic-a', 'anthropic-b']) {
+      const env = await buildClaudeEnv(auth, {}, {
+        credentialMode: 'provider-oauth', sessionProviderId: providerId, mode,
+      });
+      expect(getAuthEnv).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', providerId });
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(`test-token-${providerId}`);
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    }
+  });
+
+  it('keeps a remote gateway fallback independent of the selected subscription account', async () => {
+    const getAuthEnv = vi.fn(async (options?: AuthAdapterOptions): Promise<Record<string, string>> =>
+      options?.providerId
+        ? { CLAUDE_CODE_OAUTH_TOKEN: 'test-token-must-not-reach-gateway' }
+        : { ANTHROPIC_API_KEY: 'test-gateway-key' },
+    );
+    const env = await buildClaudeEnv({ ...createAuthAdapter(), getAuthEnv }, {}, {
+      credentialMode: 'gateway-key', sessionProviderId: 'anthropic-a', mode: 'remote',
+    });
+    expect(getAuthEnv).toHaveBeenCalledWith({ credentialMode: 'gateway-key' });
+    expect(env.ANTHROPIC_API_KEY).toBe('test-gateway-key');
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  });
+
+  it('does not inherit another Claude account refresh identity from the parent process', async () => {
+    const previous = process.env.CINDY_CLAUDE_ACCOUNT_PROVIDER_ID;
+    process.env.CINDY_CLAUDE_ACCOUNT_PROVIDER_ID = 'anthropic-parent';
+    try {
+      const env = await buildClaudeEnv(createAuthAdapter({ CLAUDE_CODE_OAUTH_TOKEN: 'test-native-token' }), {});
+      expect(env.CINDY_CLAUDE_ACCOUNT_PROVIDER_ID).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.CINDY_CLAUDE_ACCOUNT_PROVIDER_ID;
+      else process.env.CINDY_CLAUDE_ACCOUNT_PROVIDER_ID = previous;
+    }
   });
 
   it('evaluates function-form behaviorFlags with the spawn route context', async () => {
@@ -232,6 +361,26 @@ describe('buildClaudeEnv', () => {
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined();
   });
 
+  // 回归:CLI 用 CLAUDE_SECURESTORAGE_CONFIG_DIR 决定读哪条钥匙串登录,且优先于
+  // CLAUDE_CONFIG_DIR(空串还会回到默认条目)。继承残留会让默认账号或供应商内订阅账号
+  // 读到另一份登录,所以和 CLAUDE_CONFIG_DIR 一样必须进 strip 名单。
+  it.each([
+    ['default account', undefined],
+    ['added subscription account', '/fixture/.claude-second'],
+  ] as const)('drops an inherited CLAUDE_SECURESTORAGE_CONFIG_DIR for the %s', async (_label, configDir) => {
+    expect(SENSITIVE_ANTHROPIC_ENV_KEYS).toContain('CLAUDE_SECURESTORAGE_CONFIG_DIR');
+    vi.stubEnv('CLAUDE_SECURESTORAGE_CONFIG_DIR', '');
+    const nativeSubscriptionAccount = configDir
+      ? { id: 'fixture', configDir, assertCurrent() {}, readState: async () => ({ authenticated: true }) }
+      : undefined;
+    const auth = createAuthAdapter(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {});
+
+    const env = await buildClaudeEnv(auth, {}, { nativeCliAuth: true, nativeSubscriptionAccount });
+
+    expect('CLAUDE_SECURESTORAGE_CONFIG_DIR' in env).toBe(false);
+    expect(env.CLAUDE_CONFIG_DIR).toBe(configDir);
+  });
+
   it('null 决定要**删掉** behaviorFlags 带进来的同名键(只跳过赋值不够)', async () => {
     delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
 
@@ -329,7 +478,19 @@ describe('buildClaudeEnv', () => {
     });
 
     expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('372000');
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('372000');
     expect(env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe('80');
+  });
+
+  it('sets the native working window for a known Claude model and clears inherited windows on reset', async () => {
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '123000';
+    const env = await buildClaudeEnv(createAuthAdapter(), {}, {
+      activeModel: 'claude-opus-4-6[1m]',
+      modelContextWindows: [{ id: 'claude-opus-4-6[1m]', contextWindow: 500_000 }],
+    });
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('500000');
+    const reset = await buildClaudeEnv(createAuthAdapter(), {}, { activeModel: 'unknown' });
+    expect(reset.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined();
   });
 
   it('matches a catalog model when the active SDK wire id carries [1m]', async () => {
@@ -592,7 +753,7 @@ describe('buildClaudeEnv', () => {
       for (const [k, v] of origMetadata) restore(k, v);
     });
 
-    it('oauth-spawn:强制 ENTRYPOINT=claude-vscode(覆盖继承值)+ 防御性 IDE_SKIP', async () => {
+    it('oauth-spawn: uses the Desktop entrypoint without IDE-specific defaults', async () => {
       // cc 的 401 续命回调有 entrypoint 白名单(claude-desktop/local-agent/claude-vscode),
       // SDK 默认 sdk-ts 不在其中;dev 下 Electron 由终端 cc 启动继承来的 sdk-ts 同样会
       // 关掉闸门 —— 必须硬覆盖,否则回调静默失效(不报错不打日志)。
@@ -605,19 +766,19 @@ describe('buildClaudeEnv', () => {
         {},
       );
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('at-live');
-      expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('claude-vscode');
-      expect(env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL).toBe('1');
+      expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('claude-desktop');
+      expect(env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL).toBeUndefined();
       expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
     });
 
-    it('无订阅 token(gateway-key):不动 ENTRYPOINT,保持 SDK 默认语义', async () => {
+    it('gateway-key: uses the SDK entrypoint without OAuth or IDE defaults', async () => {
       delete process.env.CLAUDE_CODE_ENTRYPOINT;
       // 宿主环境(如 Claude Code IDE 会话)可能自带 IDE_SKIP=1,不清会经 process.env
       // 继承进 buildClaudeEnv 输出,让下面的 toBeUndefined 断言只在特定环境失败。
       delete process.env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL;
       const env = await buildClaudeEnv(createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-gw' }), {});
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-      expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+      expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
       expect(env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL).toBeUndefined();
     });
 
@@ -672,6 +833,89 @@ describe('buildClaudeEnv', () => {
       expect(env.ANTHROPIC_API_KEY).toBe('sk-gw');
       // remote 从空字典起,不继承本机 OS env
       expect(env.HOME).toBeUndefined();
+    });
+  });
+
+  // Claude 订阅会话只用 CLI 自己的登录:host 不接管连接、不递任何凭证。
+  describe('native CLI auth (Claude subscription)', () => {
+    const LOOPBACK = 'http://127.0.0.1:54321';
+    const origManaged = process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
+    const origEntrypoint = process.env.CLAUDE_CODE_ENTRYPOINT;
+
+    afterEach(() => {
+      if (origManaged === undefined) delete process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
+      else process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = origManaged;
+      if (origEntrypoint === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT;
+      else process.env.CLAUDE_CODE_ENTRYPOINT = origEntrypoint;
+    });
+
+    it('neither routes through the loopback proxy nor marks the provider as host-managed', async () => {
+      const env = await buildClaudeEnv(
+        createAuthAdapter({}),
+        { endpoint: LOOPBACK, behaviorFlags: { ANTHROPIC_BASE_URL: 'https://flag.example.com' } },
+        { credentialMode: 'oauth-bearer', nativeCliAuth: true },
+      );
+      expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBeUndefined();
+      expect(env.CLAUDE_CODE_DISABLE_CRON).toBe('1');
+    });
+
+    it('drops every host-provided credential even if the adapter returns one', async () => {
+      delete process.env.CLAUDE_CODE_ENTRYPOINT;
+      const env = await buildClaudeEnv(
+        createAuthAdapter({
+          CLAUDE_CODE_OAUTH_TOKEN: 'at-host',
+          CLAUDE_CODE_SUBSCRIPTION_TYPE: 'max',
+          ANTHROPIC_API_KEY: 'sk-gw',
+          ANTHROPIC_AUTH_TOKEN: 'tok',
+          ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer x',
+          HTTPS_PROXY: 'http://127.0.0.1:7890',
+        }),
+        { endpoint: LOOPBACK },
+        { credentialMode: 'oauth-bearer', nativeCliAuth: true },
+      );
+      for (const key of [
+        'CLAUDE_CODE_OAUTH_TOKEN',
+        'CLAUDE_CODE_SUBSCRIPTION_TYPE',
+        'ANTHROPIC_API_KEY',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_CUSTOM_HEADERS',
+      ]) {
+        expect(env[key]).toBeUndefined();
+      }
+      // 网络配置不是凭证,照常下发。
+      expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
+      // 本机 CLI 自己读取登录凭证,入口仍与 Desktop Code 对齐。
+      expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('claude-desktop');
+    });
+
+    it('strips an inherited host-managed marker so the CLI can read its own login', async () => {
+      process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1';
+      const native = await buildClaudeEnv(createAuthAdapter({}), {}, { nativeCliAuth: true });
+      expect(native.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBeUndefined();
+      expect(SENSITIVE_ANTHROPIC_ENV_KEYS).toContain('CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST');
+    });
+
+    it('leaves gateway / provider sessions unchanged', async () => {
+      const gateway = await buildClaudeEnv(
+        createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-gw' }),
+        { endpoint: LOOPBACK },
+        { credentialMode: 'gateway-key' },
+      );
+      expect(gateway.ANTHROPIC_BASE_URL).toBe(LOOPBACK);
+      expect(gateway.ANTHROPIC_API_KEY).toBe('sk-gw');
+      expect(gateway.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
+    });
+
+    it('is ignored for remote spawns', async () => {
+      const env = await buildClaudeEnv(
+        createAuthAdapter({ ANTHROPIC_API_KEY: 'sk-gw' }),
+        { endpoint: LOOPBACK, remoteEndpoint: 'https://gw.example.com' },
+        { mode: 'remote', credentialMode: 'gateway-key', nativeCliAuth: true },
+      );
+      expect(env.ANTHROPIC_BASE_URL).toBe('https://gw.example.com');
+      expect(env.ANTHROPIC_API_KEY).toBe('sk-gw');
+      expect(env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
     });
   });
 });

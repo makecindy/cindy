@@ -6,6 +6,7 @@
  */
 
 export const VERSION = '0.0.0';
+export { standardSpeedRequest, withFastModePolicy } from './agents/shared/fast-mode-policy.js';
 
 // types
 export * from './types/index.js';
@@ -15,6 +16,28 @@ export * from './interfaces/index.js';
 
 // agents
 export * from './agents/index.js';
+export {
+  CLAUDE_CLI_STATUS_ARGS,
+  CLAUDE_LONG_LIVED_TOKEN_FILE,
+  CLAUDE_OAUTH_TOKEN_DESCRIPTOR,
+  CLAUDE_OAUTH_TOKEN_DESCRIPTOR_ENV,
+  claudeConfigDirectory,
+  claudeLongLivedTokenFile,
+  parseClaudeCliLoginStatus,
+  readClaudeCliLoginStatusBySpawn,
+  type ClaudeCliLoginStatus,
+  type ClaudeLongLivedTokenSource,
+  type ReadClaudeCliStatusOptions,
+} from './agents/claude-code/cli-login-status.js';
+export { workspaceSettingsFiles, parseClaudeSettingsJson } from './agents/claude-code/workspace-settings-guard.js';
+export {
+  matchesClaudeProjectDirName,
+  parseClaudeToolResultPath,
+  sanitizeClaudeProjectKey,
+  type ClaudeToolResultPathMatch,
+} from './agents/claude-code/claude-projects-fs.js';
+export * from './agents/pi/managed-command.js';
+export { verifyPiResponsesCompletion } from './agents/pi/responses-completion.js';
 export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.js';
 export {
   assertReviewMessageContentPaths,
@@ -24,7 +47,7 @@ export {
   resolveReviewReadPath,
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
-export { isReviewSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
 
 // codex app-server transport interface — host 实现自定义 transport (e.g. SSH-bridged
 // for remote codex) 时需要这个接口形状。
@@ -46,9 +69,12 @@ export type {
   PiTransportCloseInfo,
   PiLineHandler,
   PiCloseHandler,
+  PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
 export type { PiRemoteFileOps } from './agents/base-agent.js';
+// 设备托管会话的链路往来快照(host 的任务隧道记录)。
+export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
 export * from './session.js';
@@ -67,9 +93,17 @@ export {
   memoryScopeDirName,
   buildFilename,
   parseFilename,
+  isSafeMemoryMarkdownFilename,
   validateSlug,
+  SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export {
+  resolveMemoryScopeKey,
+  __clearMemoryScopeKeyCacheForTests,
+  type GitProbe,
+  type ResolveMemoryScopeKeyDeps,
+} from './memory/scope-resolver.js';
 export { MemoryFts } from './memory/fts.js';
 export {
   MakerMemoryStore,
@@ -78,43 +112,46 @@ export {
   type ConsolidateResult,
 } from './memory/store.js';
 export {
+  createMakerMemoryManagerForHost,
+  attachAgentsToMakerMemory,
+  type MakerMemoryHostContext,
+  type MemoryHostSession,
+} from './memory/host-factory.js';
+export {
   MakerMemoryManager,
+  MEMORY_STORAGE_MIGRATION_RECEIPT,
   type MakerMemoryManagerDeps,
   type MakerMemoryState,
   type SetEnabledResult,
   type SqliteFactory,
 } from './memory/manager.js';
 export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
+export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
+export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
 export {
   MemoryFlushController,
   DEFAULT_FLUSH_THRESHOLDS,
   type MemoryFlushControllerDeps,
 } from './memory/flush-controller.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
+export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
 
-// maker contacts (agent-native 智能通讯录, 全局人物实体库)
-export * from './contacts/types.js';
-export * from './contacts/sync/types.js';
-export { createContactsSyncDelta } from './contacts/sync/merge.js';
+export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from './agents/shared/library-native-read.js';
 export {
-  CONTACTS_RULES_DISABLED,
-  CONTACTS_RULES_ENABLED,
-  type ContactsPromptState,
-} from './contacts/system-prompt.js';
-export { initContactsSchema, CONTACTS_SCHEMA_VERSION } from './contacts/schema.js';
-export { ContactsFts, type ContactFtsDoc } from './contacts/fts.js';
-export {
-  namesSimilar,
-  profilesNameSimilar,
-  findSimilarContacts,
-  scanDuplicatePairs,
-  type NameFacets,
-} from './contacts/dedupe.js';
-export { MakerContactsStore, type MakerContactsStoreDeps } from './contacts/store.js';
-export { parseVCards, serializeVCards, findEmploymentRelation } from './contacts/vcard.js';
-export { importContacts } from './contacts/import.js';
-export {
-  MakerContactsManager,
-  type MakerContactsManagerDeps,
-  type ContactsSqliteFactory,
-} from './contacts/manager.js';
+  VoiceCallContext,
+  nativeVoiceCallInstructions,
+  formatVoiceCallHandoffMessage,
+  buildRealtimeTranscriptionPrompt,
+  sanitizeVoiceCallResultForSpeech,
+  summarizeVoiceCallTaskProgress,
+  type NativeVoiceCallReference,
+  type VoiceCallActiveTaskSummary,
+  type VoiceCallMainChatTurn,
+  type VoiceCallTaskProgress,
+  type VoiceCallTaskProgressEvent,
+  type VoiceCallRecord,
+  type VoiceCallTurn,
+  type VoiceCallHandoff,
+} from './voice-call.js';
+
+export { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, isolatedBotProfile } from './agents/base-agent.js';

@@ -10,6 +10,7 @@ import type {
   ReviewFileDiffRequest,
 } from '@/lib/gitReview.types';
 import { extractIpcError } from '@/utils/ipcError';
+import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import type { ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
 import type { TurnChangeSetDetail } from '../../../../../shared/turnChangeSet';
@@ -99,19 +100,21 @@ export function useReviewSource(
     hideWhitespace: boolean;
     deviceLinkDeviceId: string | null | undefined;
     remoteHostId: string | null;
+    workdir?: string | null;
   },
 ): ReviewSourceData {
-  const { hideWhitespace, deviceLinkDeviceId, remoteHostId } = opts;
+  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null } = opts;
   const gitDeviceLinkDeviceId = deviceLinkDeviceId ?? null;
   const gitSessionId = descriptor.kind === 'turn-set' ? null : sessionId;
   const branchBaseRef = descriptor.kind === 'branch' ? descriptor.baseRef : null;
   const commitOid = descriptor.kind === 'commit' ? descriptor.commitOid : null;
-  const gitState = useReviewGitState(gitSessionId, hideWhitespace, gitDeviceLinkDeviceId);
+  const gitState = useReviewGitState(gitSessionId, hideWhitespace, gitDeviceLinkDeviceId, workdir);
   const commitState = useReviewCommitDiff(
     gitSessionId,
     commitOid,
     hideWhitespace,
     gitDeviceLinkDeviceId,
+    workdir,
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
@@ -119,6 +122,7 @@ export function useReviewSource(
     hideWhitespace,
     descriptor.kind === 'branch',
     gitDeviceLinkDeviceId,
+    workdir,
   );
   const currentBranchData = getCurrentBranchDiffData(branchState.data, branchBaseRef);
   const lastTurnPaths = useLastTurnFilter(gitSessionId, gitState.data?.scope.repoRoot ?? null);
@@ -186,6 +190,7 @@ export function useReviewSource(
     gitSessionId,
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
+    workdir,
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>
@@ -208,7 +213,7 @@ export function useReviewSource(
     descriptor.kind === 'turn-set' ? descriptor.changeSetIds.join('\0') : '';
   const turnKey =
     descriptor.kind === 'turn-set'
-      ? `${turnTargetSessionId ?? sessionId ?? ''}\0${turnChangeSetIdsKey}`
+      ? `${deviceLinkDeviceId ?? ''}\0${remoteHostId ?? ''}\0${turnTargetSessionId ?? sessionId ?? ''}\0${turnChangeSetIdsKey}`
       : null;
   const [turnReloadToken, setTurnReloadToken] = useState(0);
   const [turnState, setTurnState] = useState<TurnLoadState>({
@@ -220,7 +225,7 @@ export function useReviewSource(
   useEffect(() => {
     if (descriptor.kind !== 'turn-set' || !turnKey) return;
     let cancelled = false;
-    if (!sessionId || remoteHostId !== null || deviceLinkDeviceId !== null) {
+    if (!sessionId || remoteHostId !== null || deviceLinkDeviceId === undefined) {
       setTurnState({
         key: turnKey,
         changeSets: [],
@@ -236,7 +241,7 @@ export function useReviewSource(
       error: null,
     }));
     const reviewSessionId = turnTargetSessionId ?? sessionId;
-    void window.electronAPI.maker
+    void turnChangeReadApiFor(deviceLinkDeviceId)
       .getTurnChangeSets(reviewSessionId, turnChangeSetIdsKey.split('\0'))
       .then((changeSets) => {
         if (!cancelled) setTurnState({ key: turnKey, changeSets, loading: false, error: null });

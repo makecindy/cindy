@@ -1,5 +1,6 @@
+import { pickFileIcon } from '@/components/ui/file-type-icon';
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import type { PreviewTreeNode } from '../lib/marketDetailViewModel';
@@ -20,7 +21,7 @@ interface MarketPreviewTreeRowProps {
 /** File tree used by both the full market detail page and the half-screen preview panel. */
 export function MarketPreviewTree({ nodes, selectedPath, onSelect }: MarketPreviewTreeProps) {
   return (
-    <div className="flex flex-col gap-[2px]">
+    <div className="flex flex-col gap-0.5">
       {nodes.map((node) => (
         <MarketPreviewTreeRow
           key={node.path}
@@ -43,7 +44,7 @@ function MarketPreviewTreeRow({
   const [expanded, setExpanded] = useState(depth === 0);
   const isFolder = node.type === 'folder';
   const isSelected = node.type === 'file' && selectedPath === node.path;
-  const Icon = isFolder ? (expanded ? FolderOpen : Folder) : FileText;
+  const Icon = isFolder ? (expanded ? FolderOpen : Folder) : pickFileIcon(node.name);
 
   return (
     <>
@@ -54,7 +55,7 @@ function MarketPreviewTreeRow({
           else onSelect(node.path);
         }}
         className={cn(
-          'flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left transition-colors',
+          'flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left transition-colors',
           isSelected ? 'bg-[var(--settings-btn-secondary-bg)]' : 'hover:bg-[var(--surface-hover)]',
         )}
         style={{ paddingLeft: 4 + depth * 16 }}

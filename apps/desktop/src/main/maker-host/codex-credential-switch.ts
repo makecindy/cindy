@@ -1,24 +1,48 @@
+import { CredentialModeSwitchBusyError, CodexCredentialModeSwitchBusyError, isCredentialModeSwitchBusyError } from './credentialSwitchError.js';
+export { CredentialModeSwitchBusyError, CodexCredentialModeSwitchBusyError, isCredentialModeSwitchBusyError } from './credentialSwitchError.js';
+import { isOpenAiSubscriptionProvider, providerCatalogId, sourceProviderForPreset } from '@cindy/model-providers';
 import {
   canReuseCodexHostForCredentialMode,
   canReuseHostForCredentialMode,
   isCindyProviderCodexRemoteCompactionRoute,
-  resolveAgentCredentialMode,
+  resolveAgentCredentialMode as resolveBaseCredentialMode,
   type AgentCredentialMode,
   type AgentKind,
+  type EngineKind,
 } from '@cindy/maker-core';
 
 import { claudeToolSearchMode } from './claude-behavior-flags.js';
+import { isAnthropicWireModel } from './claude-gateway-config.js';
+import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import {
   CODEX_CINDY_COMPACT_PROVIDER_ID,
   CODEX_SUMMARY_COMPACT_PROVIDER_ID,
   CODEX_GATEWAY_PROVIDER_ID,
   CODEX_OPENAI_COMPACT_PROVIDER_ID,
 } from './codex-gateway-config.js';
-import { crossesCodexAppliedCustomProviderIdentity } from './codex-custom-provider-route.js';
-import type { CodexProxyAuthInjection } from './codex-proxy-host.js';
+import {
+  crossesCodexAppliedCustomProviderIdentity,
+  deriveCodexCustomProviderRoutes,
+  isAppliedCodexCustomProviderIdentity,
+  resolveCodexCustomProviderModelProviderId,
+} from './codex-custom-provider-route.js';
+import type { CodexProxyAuthInjection } from './codex-proxy-host.desktop.js';
 import { withRehydrateCloseSuppressed } from './rehydrateCloseSuppression.js';
+import { getActiveCatalog } from './active-catalog.js';
+import { isPoolSessionExecutionCurrent, readPoolSessionExecution } from '../subscription-accounts/session.js';
+
+function resolveAgentCredentialMode(input: Parameters<typeof resolveBaseCredentialMode>[0]): AgentCredentialMode | undefined {
+  if (input.agentKind === 'codex' && getActiveCatalog().providers.some((provider) => {
+    if (provider.id !== input.providerId) return false;
+    // 拆出来的 OpenAI 订阅来源只有 subscriptionPool，没有 auth.native。
+    // 它和内置 openai 共用 cindy_openai 线程家族，不能按普通供应商期待 cindy_gateway。
+    return provider.auth.native === 'codex' || isOpenAiSubscriptionProvider(provider);
+  })) return 'oauth-bearer';
+  return resolveBaseCredentialMode(input);
+}
 
 export interface ShouldCloseSessionForCredentialSwitchInput {
+  sessionId?: string;
   agentKind: AgentKind;
   remoteHostId?: string | null;
   currentProviderId: string | null;
@@ -57,18 +81,24 @@ function credentialFamilyFromAuthInjection(
 }
 
 interface LocalAgentSession {
+  codexHostKey?: string;
   id: string;
-  agentKind: AgentKind;
+  // Only compared with 'codex'; plugin-engine tasks are never Codex hosts.
+  agentKind: EngineKind;
   remoteHostId?: string | null;
   isTurnRunning?: () => boolean;
 }
 
 interface LocalCredentialModeSwitchMaker {
   listActiveSessions: () => LocalAgentSession[];
-  closeSession: (sessionId: string) => Promise<void>;
+  closeSession: (sessionId: string, reason?: 'runtime-refresh') => Promise<void>;
 }
 
 export interface PrepareLocalCodexCredentialModeSwitchInput {
+  /** Restrict arbitration to the host being replaced, preserving sibling hosts. */
+  hostKey?: string;
+  /** Hosts selected by the credential-change guard, including isolated hosts. */
+  hostKeys?: readonly string[];
   maker: LocalCredentialModeSwitchMaker;
   isSessionInTurn?: (sessionId: string) => boolean;
   signal?: AbortSignal;
@@ -94,54 +124,78 @@ export interface PrepareLocalSessionCredentialModeSwitchResult {
   closedSessionIds: string[];
 }
 
-export class CredentialModeSwitchBusyError extends Error {
-  readonly sessionIds: string[];
-
-  constructor(
-    sessionIds: string[],
-    message = `Cannot switch credential mode while local session(s) are busy: ${sessionIds.join(', ')}`,
-  ) {
-    super(message);
-    this.name = 'CredentialModeSwitchBusyError';
-    this.sessionIds = sessionIds;
-  }
-}
-
-export class CodexCredentialModeSwitchBusyError extends CredentialModeSwitchBusyError {
-  constructor(
-    sessionIds: string[],
-    modes?: { fromMode?: string; fromModeEffective?: string; toMode?: string },
-  ) {
-    // 方向必须进 message:排查"为什么要切"时日志里只有这一条现场证据
-    // (2026-07-03 排队假死实报中因缺方向信息多绕了一轮)。fromMode 是原始登记值,
-    // 隐式来源会显示成 fallback、掩盖 host 实际钥匙形态 —— 归一化形态可用且与原始
-    // 值不同时以它为主、原始值括注(2026-07-04 实排:"fallback -> gateway-key"还得
-    // 靠 ps 看进程参数才能确认 host 实际是 OAuth)。
-    const fromRaw = modes?.fromMode ?? 'fallback';
-    const fromDisplay =
-      modes?.fromModeEffective && modes.fromModeEffective !== modes?.fromMode
-        ? `${modes.fromModeEffective}(registered: ${fromRaw})`
-        : fromRaw;
-    const direction = modes?.fromMode || modes?.fromModeEffective || modes?.toMode
-      ? ` (${fromDisplay} -> ${modes?.toMode ?? 'fallback'})`
-      : '';
-    super(
-      sessionIds,
-      `Cannot switch Codex credential mode${direction} while local Codex session(s) are busy: ${sessionIds.join(', ')}`,
-    );
-    this.name = 'CodexCredentialModeSwitchBusyError';
-  }
-}
-
-export function isCredentialModeSwitchBusyError(
-  err: unknown,
-): err is CredentialModeSwitchBusyError {
-  return err instanceof CredentialModeSwitchBusyError;
-}
 
 function normalizeProviderId(providerId: string | null | undefined): string | null {
   const trimmed = providerId?.trim();
   return trimmed || null;
+}
+
+export function readCodexPoolExecution(input: Pick<ShouldCloseSessionForCredentialSwitchInput,
+  'sessionId' | 'agentKind' | 'remoteHostId'>) {
+  return input.agentKind === 'codex' && !input.remoteHostId
+    ? readPoolSessionExecution(input.sessionId) : undefined;
+}
+
+function poolExecutionMatchesSwitch(
+  execution: NonNullable<ReturnType<typeof readCodexPoolExecution>>,
+  input: ShouldCloseSessionForCredentialSwitchInput,
+): boolean {
+  return normalizeProviderId(input.currentProviderId) === execution.providerId &&
+    isPoolSessionExecutionCurrent(input.sessionId, execution, normalizeProviderId(input.nextProviderId), input.nextModel);
+}
+
+/** Translate only the engine-facing comparison, never the task's selected source or grant. */
+export function crossesCodexSessionCustomProviderIdentity(input: ShouldCloseSessionForCredentialSwitchInput): boolean {
+  const execution = readCodexPoolExecution(input);
+  return crossesCodexAppliedCustomProviderIdentity({
+    agentKind: input.agentKind,
+    remoteHostId: input.remoteHostId,
+    currentCodexProxyActive: input.currentCodexProxyActive,
+    currentThreadModelProviderId: input.currentCodexThreadModelProviderId,
+    targetProviderId: execution && poolExecutionMatchesSwitch(execution, input)
+      ? execution.connectionId : input.nextProviderId,
+    targetModel: input.nextModel,
+  });
+}
+
+/**
+ * 本地 proxy 模式下，新 thread 在该路由上会被 Cindy 赋予的内置 model provider 身份。
+ * 与 Codex 侧 startSession 的选择一致：Cindy codex/* → cindy_codex（子代理路由不兼容时
+ * cindy_gateway），订阅直连 → cindy_openai，其它已知凭证家族 → cindy_gateway；
+ * 推不出凭证家族时返回 null。自定义供应商身份不在此列。
+ */
+function expectedCodexBuiltinThreadModelProviderId(input: {
+  providerId: string | null;
+  model: string;
+  codexAuthInjection?: CodexProxyAuthInjection | null;
+  cindyRemoteCompactionCompatible?: boolean | null;
+}): string | null {
+  if (isCindyProviderCodexRemoteCompactionRoute({ providerId: input.providerId, model: input.model })) {
+    return input.cindyRemoteCompactionCompatible === false
+      ? CODEX_GATEWAY_PROVIDER_ID
+      : CODEX_CINDY_COMPACT_PROVIDER_ID;
+  }
+  const mode = resolveAgentCredentialMode({ agentKind: 'codex', providerId: input.providerId, model: input.model })
+    ?? credentialFamilyFromAuthInjection(input.codexAuthInjection);
+  if (mode === 'oauth-bearer') return CODEX_OPENAI_COMPACT_PROVIDER_ID;
+  return mode !== undefined ? CODEX_GATEWAY_PROVIDER_ID : null;
+}
+
+/**
+ * 导入到 Cindy 的 Codex thread 应记录的 model provider 身份。外部 Codex 记录的是
+ * 它自己的身份（如 openai），Cindy 的 app-server 按当前路由的身份恢复，两者不同会被
+ * 拒绝；导入副本归 Cindy 所有，按导入时的路由写成 Cindy 会用的身份。
+ */
+export function codexImportedThreadModelProviderId(input: {
+  providerId: string | null;
+  model: string;
+  codexAuthInjection?: CodexProxyAuthInjection | null;
+}): string {
+  return resolveCodexCustomProviderModelProviderId(
+    deriveCodexCustomProviderRoutes(getActiveCatalog()),
+    input.providerId,
+    input.model,
+  ) ?? expectedCodexBuiltinThreadModelProviderId(input) ?? CODEX_GATEWAY_PROVIDER_ID;
 }
 
 /**
@@ -154,6 +208,12 @@ function normalizeProviderId(providerId: string | null | undefined): string | nu
 export function isCodexThreadModelProviderIdentityMismatch(
   input: ShouldCloseSessionForCredentialSwitchInput,
 ): boolean {
+  const execution = readCodexPoolExecution(input);
+  if (execution && !poolExecutionMatchesSwitch(execution, input)) return true;
+  return codexThreadIdentityMismatch(execution ? { ...input, nextProviderId: execution.connectionId } : input);
+}
+
+function codexThreadIdentityMismatch(input: ShouldCloseSessionForCredentialSwitchInput): boolean {
   if (input.remoteHostId || input.agentKind !== 'codex' || input.currentCodexProxyActive !== true) {
     return false;
   }
@@ -175,33 +235,55 @@ export function isCodexThreadModelProviderIdentityMismatch(
   if (input.currentCodexThreadModelProviderId === CODEX_SUMMARY_COMPACT_PROVIDER_ID) return false;
 
   const nextProviderId = normalizeProviderId(input.nextProviderId);
-  const nextMode = resolveAgentCredentialMode({
+  const effectiveNextMode = resolveAgentCredentialMode({
     agentKind: input.agentKind,
     providerId: nextProviderId,
     model: input.nextModel,
+  }) ?? credentialFamilyFromAuthInjection(input.codexAuthInjection);
+  const expectedThreadModelProviderId = expectedCodexBuiltinThreadModelProviderId({
+    providerId: nextProviderId,
+    model: input.nextModel,
+    codexAuthInjection: input.codexAuthInjection,
+    cindyRemoteCompactionCompatible: input.currentCodexCindyRemoteCompactionCompatible,
   });
-  const effectiveNextMode = nextMode ?? credentialFamilyFromAuthInjection(input.codexAuthInjection);
-  const expectedThreadModelProviderId =
-    isCindyProviderCodexRemoteCompactionRoute({
-      providerId: nextProviderId,
-      model: input.nextModel,
-    })
-      ? input.currentCodexCindyRemoteCompactionCompatible === false
-        ? CODEX_GATEWAY_PROVIDER_ID
-        : CODEX_CINDY_COMPACT_PROVIDER_ID
-      : effectiveNextMode === 'oauth-bearer'
-      ? CODEX_OPENAI_COMPACT_PROVIDER_ID
-      : effectiveNextMode !== undefined
-        ? CODEX_GATEWAY_PROVIDER_ID
-        : null;
   const actualThreadModelProviderId = normalizeProviderId(input.currentCodexThreadModelProviderId);
-  const actualThreadIdentityKnown =
-    actualThreadModelProviderId === CODEX_OPENAI_COMPACT_PROVIDER_ID ||
-    actualThreadModelProviderId === CODEX_CINDY_COMPACT_PROVIDER_ID ||
-    actualThreadModelProviderId === CODEX_GATEWAY_PROVIDER_ID;
-
+  const actualIsAppliedCustomProviderIdentity = isAppliedCodexCustomProviderIdentity(
+    actualThreadModelProviderId,
+  );
+  const targetProvider = getActiveCatalog().providers.find(
+    (provider) => provider.id === nextProviderId,
+  );
+  const targetCatalogId = targetProvider ? providerCatalogId(targetProvider) : null;
+  const targetRawProviderIds = new Set(
+    targetProvider?.models.codex?.flatMap((model) => [
+      model.catalogPresetId,
+      model.catalogPresetId ? sourceProviderForPreset(model.catalogPresetId) : undefined,
+      model.api === 'azure-openai-responses' ? 'azure' : undefined,
+    ].filter((id): id is string => typeof id === 'string')) ?? [],
+  );
+  // Older app-server versions may report the logical provider id directly
+  // (for example `openai`) instead of Cindy's materialized `cindy_openai`
+  // alias. Account-specific OpenAI ids also share the catalog identity
+  // `openai`; when the target catalog identity matches, only a route crossing
+  // needs a rebuild.
+  const actualMatchesTargetLogicalProvider =
+    actualThreadModelProviderId !== null &&
+    (actualThreadModelProviderId === nextProviderId ||
+      actualThreadModelProviderId === targetCatalogId ||
+      targetRawProviderIds.has(actualThreadModelProviderId) ||
+      (nextProviderId === null &&
+        effectiveNextMode === 'oauth-bearer' &&
+        actualThreadModelProviderId === 'openai'));
+  // The app-server may report a provider id that is not one of Cindy's
+  // materialized identities (for example `openai`, Azure, or a custom provider).
+  // It is still a sticky thread identity. Treating those ids as unknown lets a
+  // live thread cross into the Cindy gateway and keeps sending old response-item
+  // ids to the new route, which fails with `Item ... not found` when `store=false`.
+  // A missing id is the only case where there is no identity to compare.
   return (
-    actualThreadIdentityKnown &&
+    !actualIsAppliedCustomProviderIdentity &&
+    !actualMatchesTargetLogicalProvider &&
+    actualThreadModelProviderId !== null &&
     expectedThreadModelProviderId !== null &&
     actualThreadModelProviderId !== expectedThreadModelProviderId
   );
@@ -237,43 +319,26 @@ function throwIfCredentialSwitchAborted(signal: AbortSignal | undefined): void {
 }
 
 /**
- * Pi loopback proxy identity that must agree across request header
- * `x-cindy-pi-provider-id`, `registerPiProxySession`, and `sessions.provider_id`.
- *
- * Cindy gateway (`xd` / `cindy` / unset) sends no provider header. Native
- * subscription and BYOM sources pin that id. Pi `set_model` does not reread
- * spawn-time `models.json`, so crossing this identity on a live process leaves
- * a stale header and the proxy returns 403 `pi_provider_mismatch`.
- */
-export function piProxyProviderIdentity(
-  providerId: string | null | undefined,
-): string | null {
-  const normalized = normalizeProviderId(providerId);
-  if (!normalized || normalized === 'xd' || normalized === 'cindy') return null;
-  return normalized;
-}
-
-/**
  * 判断运行中的本地会话是否必须关闭后重建。
  *
  * provider route 可以在空闲时或 turn 边界热切，但 agent 子进程的凭证形态是 spawn-time 状态；
  * 只要旧/新来源解析出的 credential family 不同，就不能继续复用当前进程。
- * Pi 还要额外对齐 proxy 供应商身份：Grok/xAI 与 GPT/OpenAI 同属
- * `provider-oauth`，但活进程仍会带旧 `x-cindy-pi-provider-id`。
+ * Pi 的实际启动输入和目录刷新能力由该会话的 previewModelSwitch 判定，
+ * 不能用来源身份或凭证家族代替原生运行时的判断。
  */
 export function shouldCloseSessionForCredentialSwitch(
   input: ShouldCloseSessionForCredentialSwitchInput,
 ): boolean {
   if (input.remoteHostId) return false;
 
-  const currentProviderId = normalizeProviderId(input.currentProviderId);
-  const nextProviderId = normalizeProviderId(input.nextProviderId);
-  if (
-    input.agentKind === 'pi'
-    && piProxyProviderIdentity(currentProviderId) !== piProxyProviderIdentity(nextProviderId)
-  ) {
-    return true;
-  }
+  if (input.agentKind === 'pi') return false;
+
+  const execution = readCodexPoolExecution(input);
+  // A reservation for a different logical source or an unusable account must not be reused,
+  // even if the target happens to have the same thread identity or credential family.
+  if (execution && !poolExecutionMatchesSwitch(execution, input)) return true;
+  const currentProviderId = execution?.connectionId ?? normalizeProviderId(input.currentProviderId);
+  const nextProviderId = execution?.connectionId ?? normalizeProviderId(input.nextProviderId);
   const currentMode = resolveAgentCredentialMode({
     agentKind: input.agentKind,
     providerId: currentProviderId,
@@ -285,14 +350,27 @@ export function shouldCloseSessionForCredentialSwitch(
     model: input.nextModel,
   });
 
-  // Tool Search 是 Claude 子进程的 spawn-time env。跨越上游 capability 边界时即使
-  // provider-oauth 凭证家族可复用，也必须重建本会话，不能把旧 flag 热切到新来源。
-  if (
-    input.agentKind === 'claude-code' &&
-    claudeToolSearchMode(currentProviderId, currentMode) !==
-      claudeToolSearchMode(nextProviderId, nextMode)
-  ) {
-    return true;
+  if (input.agentKind === 'claude-code') {
+    const providers = getActiveCatalog().providers;
+    const current = providers.find(provider => provider.id === currentProviderId);
+    const next = providers.find(provider => provider.id === nextProviderId);
+    // Native Claude tokens and account IDs are frozen in the spawn env. Equal
+    // credential families do not make two accounts interchangeable in a live process.
+    if (currentProviderId !== nextProviderId && [current, next].some(
+      provider => provider && providerCatalogId(provider) === 'anthropic',
+    )) return true;
+    // 未指定来源的会话在没有网关 key 时,Anthropic 模型跑在本机 Claude Code 登录上(CLI 直连,
+    // 进程里没有 proxy 地址),其它模型经 proxy。是哪种取决于 spawn 那一刻,这里回看不到:
+    // 订阅已连接时,隐式一侧换来源、或在 Anthropic 与非 Anthropic 模型之间切换,一律重建。
+    if (
+      (currentProviderId === null || nextProviderId === null) &&
+      (currentProviderId !== nextProviderId ||
+        isAnthropicWireModel(input.currentModel) !== isAnthropicWireModel(input.nextModel)) &&
+      hasClaudeNativeLogin()
+    ) return true;
+    // Tool Search is also spawn-time state, independent of the credential family.
+    if (claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native) !==
+      claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native)) return true;
   }
 
   // ── 远端压缩身份边界(codex, proxy-active)────────────────────────────────
@@ -312,7 +390,7 @@ export function shouldCloseSessionForCredentialSwitch(
     // provider store 可能先于运行时切换被 UI/持久层覆盖。此时仅比较 currentMode/nextMode
     // 会把两边误判为同一家族，并在仍绑定 cindy_openai 的 thread 上热切 DeepSeek/xAI/XD。
     // start/resume 响应才是 thread 身份的事实源；与目标身份不一致就必须 close + resume。
-    if (isCodexThreadModelProviderIdentityMismatch(input)) {
+    if (codexThreadIdentityMismatch({ ...input, nextProviderId })) {
       return true;
     }
     const mayTouchRemoteCompaction =
@@ -365,7 +443,7 @@ export async function prepareLocalSessionCredentialModeSwitch(
 
   await withRehydrateCloseSuppressed(session.id, async () => {
     throwIfCredentialSwitchAborted(input.signal);
-    await input.maker.closeSession(session.id);
+    await input.maker.closeSession(session.id, 'runtime-refresh');
   });
   return { closedSessionIds: [session.id] };
 }
@@ -380,7 +458,11 @@ export async function prepareLocalCodexCredentialModeSwitch(
   input: PrepareLocalCodexCredentialModeSwitchInput,
 ): Promise<PrepareLocalCodexCredentialModeSwitchResult> {
   throwIfCredentialSwitchAborted(input.signal);
-  const localCodexSessions = input.maker.listActiveSessions().filter(isLocalCodexSession);
+  const localCodexSessions = input.maker.listActiveSessions().filter((session) =>
+    isLocalCodexSession(session) &&
+    (input.hostKey === undefined || (session.codexHostKey ?? 'local') === input.hostKey)
+    && (input.hostKeys === undefined || input.hostKeys.includes(session.codexHostKey ?? 'local')),
+  );
   const busySessions = localCodexSessions.filter((session) =>
     isSessionBusy(session, input.isSessionInTurn),
   );
@@ -400,7 +482,7 @@ export async function prepareLocalCodexCredentialModeSwitch(
     throwIfCredentialSwitchAborted(input.signal);
     await withRehydrateCloseSuppressed(session.id, async () => {
       throwIfCredentialSwitchAborted(input.signal);
-      await input.maker.closeSession(session.id);
+      await input.maker.closeSession(session.id, 'runtime-refresh');
     });
     closedSessionIds.push(session.id);
   }

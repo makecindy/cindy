@@ -1,3 +1,4 @@
+import type { ModelDisplayPricing } from '@cindy/model-providers';
 /**
  * modelAccess.ts — 网关凭据自动下发(model-access-server)的 main / renderer 共享类型。
  *
@@ -58,9 +59,20 @@ export interface ModelAccessCreditPoolUsage {
 
 export type ModelAccessPromotionalGrantState = 'active' | 'depleted' | 'expired' | 'voided';
 
+/** 赠送的结构化来源，只用于明细展示。 */
+export type ModelAccessPromotionalGrantSource =
+  | {
+      type: 'gift_card';
+      /** 礼品卡的赠送方，由发卡时填写。 */
+      senderName: string;
+    }
+  | { type: 'subscription_rollover' };
+
 export interface ModelAccessPromotionalGrantUsage {
   grantId: string;
   displayName: string | null;
+  /** 滚存或礼品卡来源；旧版服务端可缺省。 */
+  source?: ModelAccessPromotionalGrantSource | null;
   originalAmount: string;
   usedAmount: string;
   remainingAmount: string;
@@ -173,9 +185,11 @@ export interface ModelGroupPricing {
  * currently mirrors maxInputTokens),统一由 contextWindow 表达。
  */
 export interface ModelAccessGatewayModel extends ModelGroupPricing {
+  displayPricing?: ModelDisplayPricing;
   id: string;
   /** v5 entitlement projection; missing only on persisted/legacy snapshots. */
   availability?: 'available' | 'requires_payment';
+  silentSwitch?: boolean;
   /**
    * Gateway 原生 mode(issue #882:权威分类字段,字段值不改名)。原样透传,可能
    * 缺省(旧缓存 / 服务端尚未覆盖到的模型)——**不代表**本条目已被服务端判定
@@ -232,4 +246,10 @@ export interface ModelAccessModelsResponse {
   schemaVersion: 1 | 2 | 3 | 4 | 5;
   accountTier?: ModelAccessAccountTier;
   models: ModelAccessGatewayModel[];
+}
+
+/** Secret-free enterprise connection status exposed to Settings. */
+export interface ByokStatus {
+  state: 'idle' | 'syncing' | 'ready' | 'failed';
+  providers: { providerId: string; state: 'ready' | 'pending' | 'unavailable' }[];
 }

@@ -182,11 +182,19 @@ export async function updateInstall(
  * 如果是该 skill 最后一条 install → 整个文件 unlink
  * 不存在的 (name, path) → no-op，不抛错
  */
-export async function removeInstall(skillName: string, installPath: string): Promise<void> {
+export async function removeInstall(
+  skillName: string,
+  installPath: string,
+  condition?: { expected: StoredInstall; canMutate: () => boolean; shouldRemove: () => boolean },
+): Promise<void> {
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName);
+    if (condition) {
+      if (!condition.canMutate()) throw new Error('Skill mutation context changed');
+      if (JSON.stringify(existing?.installs[normalizedPath]) !== JSON.stringify(condition.expected) || !condition.shouldRemove()) return;
+    }
     if (!existing || !existing.installs[normalizedPath]) {
       return; // no-op
     }
@@ -235,13 +243,16 @@ export async function getInstall(
 /**
  * 一次性扫描 manifests/ 目录，展平所有 install 记录。
  * 单文件 JSON 损坏 → 跳过 + 记日志，不影响其他文件读取
+ * readOnly 仅消费 profile 内主/备份元数据，不探测 installPath 或执行恢复写入。
  */
-export async function listAllInstalls(): Promise<
+export async function listAllInstalls(options: { readOnly?: boolean } = {}): Promise<
   Array<{ skillName: string; installPath: string; entry: StoredInstall }>
 > {
   const filesByName = new Map<string, StoredManifest>();
   for (const { skillName } of await manifestIO.listAllFiles()) {
-    const manifest = await withLock(skillName, () => readManifestWithBackup(skillName)).catch((err) => {
+    const manifest = await (options.readOnly
+      ? manifestIO.readFile(skillName).then((value) => value ? migrateStoredManifest(value).manifest : null)
+      : withLock(skillName, () => readManifestWithBackup(skillName))).catch((err) => {
       log.warn(`read registry manifest failed for ${skillName}:`, err);
       return null;
     });
@@ -249,7 +260,9 @@ export async function listAllInstalls(): Promise<
   }
   for (const skillName of await listBackupSkillNames()) {
     if (filesByName.has(skillName)) continue;
-    const restored = await withLock(skillName, () => readManifestWithBackup(skillName)).catch((err) => {
+    const restored = await (options.readOnly
+      ? readBackupManifest(skillName)
+      : withLock(skillName, () => readManifestWithBackup(skillName))).catch((err) => {
       log.warn(`restore registry from backup failed for ${skillName}:`, err);
       return null;
     });

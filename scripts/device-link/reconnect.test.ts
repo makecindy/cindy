@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,6 +18,8 @@ import {
   PROTOCOL_VERSION,
 } from "../../packages/device-link/src/protocol";
 import { createSubscriptionReplayScheduler } from "../../apps/desktop/src/main/device-link/subscriptionReplayScheduler";
+import { encodeMessageBodies, versionMessageBody } from '../../apps/desktop/src/main/device-link/sessionMessageReuse';
+import { CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, type InvokePayload } from '../../packages/device-link/src/index';
 
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 8_000, interval: 10 });
@@ -57,6 +60,123 @@ async function setup() {
 }
 
 describe("Device Link over real loopback WebSockets (contract fixture)", () => {
+  // Test value: real DeviceLinkClient sends, actual TCP coalescing and serial WS
+  // ingress (soft pause 64 / hard 128). Existing reconnect cases have <=3 peers,
+  // so cannot exceed the server's frame bound through healthy receive windows.
+  // Minimal reproducer: nine linked peers x sixteen tiny alternating push/results.
+  // Integration tier; loopback only, port 0, event-based waits, all sockets closed.
+  it('keeps a coalesced healthy cross-peer burst below bounded relay ingress', async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    const host = createClient(relay.url, 'burst-host', true, { timing: { transportRetryIntervalMs: 60_000 } });
+    const peers = Array.from({ length: 9 }, (_, i) => createClient(relay.url, `p${i}`, true));
+    const largeReply = 'x'.repeat(4 * 1024 * 1024 - 1024);
+    cleanups.push(() => host.close(), ...peers.map(p => () => p.close()));
+    host.client.onFrame(env => {
+      if (env.kind === 'link-open') host.client.sendLinkAccept(env.src!, env.id!, { appVersion: 'test', allowlistHash: 'fixture' });
+      if (env.kind === 'invoke' && (env.payload as InvokePayload).channel === 'fixture:large') {
+        host.client.sendInvokeResult(env.src!, env.id!, { ok: true, result: largeReply });
+      }
+    });
+    const delivered = new Map<string, number>();
+    for (const peer of peers) peer.client.onFrame(env => {
+      if (env.kind === 'push' && (env.payload as { channel?: string }).channel === 'burst-event') {
+        delivered.set(env.dst!, (delivered.get(env.dst!) ?? 0) + 1);
+      }
+      if (env.kind === 'invoke') peer.client.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'alive' });
+    });
+    for (const p of [host, ...peers]) p.client.start();
+    await until(() => [host, ...peers].forEach(p => expect(p.client.getStatus()).toBe('online')));
+    for (const peer of peers) await peer.client.openLink('burst-host', { controllerName: 'test', protocolVersion: 1, appVersion: 'test' });
+    await until(() => peers.forEach((_, i) => expect(host.client.isLinkReady(`p${i}`)).toBe(true)));
+    const bound = relay.boundInbound('burst-host');
+    const socket = host.sockets[0] as unknown as { _socket: { cork(): void; uncork(): void } };
+    socket._socket.cork();
+    try {
+      for (let i = 0; i < 16; i++) for (let p = 0; p < peers.length; p++) {
+        if (i % 2) host.client.sendInvokeResult(`p${p}`, `r${p}-${i}`, { ok: true, result: i });
+        else host.client.sendPush(`p${p}`, 'burst-event', i);
+      }
+    } finally { socket._socket.uncork(); }
+    await until(() => expect(bound.peak).toBeGreaterThan(0));
+    expect(bound.rejected).toBe(0);
+    await until(() => {
+      expect(bound.peak).toBeGreaterThan(0);
+      expect(host.sockets[0].readyState).toBe(1);
+      for (let p = 0; p < peers.length; p++) {
+        expect(delivered.get(`p${p}`)).toBe(8);
+        expect(host.client.getReliableSendQueueDepth(`p${p}`)).toBe(0);
+      }
+    });
+    const data = relay.frames.filter(e => e.src === 'burst-host' && (e.kind === 'invoke-result'
+      || (e.kind === 'push' && (e.payload as { channel?: string }).channel !== DEVICE_LINK_TRANSPORT_ACK_CHANNEL)));
+    expect(data).toHaveLength(144);
+    expect(bound.peak).toBeLessThanOrEqual(128);
+    expect(host.sockets).toHaveLength(1);
+    for (let p = 0; p < peers.length; p++) {
+      await expect(invoke(host.client, `p${p}`, 'fixture:alive')).resolves.toBe('alive');
+    }
+    // Normal large replies retain atomic fragmentation and complete on two
+    // real request/result paths, rather than inheriting 1013's 32 frames/s.
+    const large = await Promise.all(peers.slice(0, 2).map(peer => invoke(peer.client, 'burst-host', 'fixture:large')));
+    expect(large.map(result => typeof result === 'string' ? result.length : -1)).toEqual([largeReply.length, largeReply.length]);
+    expect(large.every(result => result === largeReply)).toBe(true);
+    expect(bound.rejected).toBe(0);
+    expect(host.sockets).toHaveLength(1);
+  });
+
+  it('reuses a full long list message over real sockets on both desktop and mobile', async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    const host = createClient(relay.url, 'host', true);
+    const phone = createClient(relay.url, 'phone');
+    const desktop = createClient(relay.url, 'desktop', false, { desktop: true });
+    cleanups.push(() => host.close(), () => phone.close(), () => desktop.close());
+    const text = '提前传输的完整聊天内容，打开时直接复用。'.repeat(2000);
+    const row = { id: 'm1', clientId: 'm1', sessionId: SESSION_ID, role: 'assistant', content: text,
+      createdAt: '2026-10-10T00:00:00.000Z' };
+    const page = { version: 1, items: [{ type: 'messages', key: 'm1', messages: [row] }], hasMore: false, nextCursor: null };
+    const wireResults: unknown[] = [];
+    const received = new Set<string>();
+    const subscribed = new Map<string, string[]>();
+    host.client.onFrame(env => {
+      if (!env.src || !env.id) return;
+      if (env.kind === 'link-open') {
+        host.client.sendLinkAccept(env.src, env.id, { appVersion: 'test', allowlistHash: 'fixture' });
+      } else if (env.kind === 'invoke') {
+        const request = env.payload as InvokePayload;
+        if (request.channel === 'device-link:subscribe') {
+          subscribed.set(env.src, (request.args[0] as { topics: string[] }).topics);
+          host.client.sendInvokeResult(env.src, env.id, { ok: true, result: {} });
+        } else {
+          const result = encodeMessageBodies(request.channel, request.args, page);
+          wireResults.push(result);
+          host.client.sendInvokeResult(env.src, env.id, { ok: true, result });
+        }
+      }
+    });
+    host.client.start(); phone.client.start(); desktop.client.start();
+    await until(() => [host, phone, desktop].forEach(peer => expect(peer.client.getStatus()).toBe('online')));
+    for (const [id, controller] of [['phone', phone], ['desktop', desktop]] as const) {
+      controller.client.onFrame(env => { if (env.kind === 'push') received.add(id); });
+      await controller.client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION,
+        appVersion: 'test', capabilities: [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1] });
+      await invoke(controller.client, 'host', 'device-link:subscribe', [{ topics: ['sessions'] }]);
+      host.client.sendPush(id, 'local-db:messages:created', { sessionId: SESSION_ID, listMessage: true, message: versionMessageBody(row) });
+    }
+    await until(() => expect(received.size).toBe(2));
+    for (const controller of [phone, desktop]) {
+      const result = await invoke(controller.client, 'host', 'local-db:messages:view', [SESSION_ID, { lazyDetails: true }]);
+      expect(result).toMatchObject(page);
+    }
+    expect([...subscribed.values()]).toEqual([['sessions'], ['sessions']]);
+    for (const result of wireResults) {
+      expect(JSON.stringify(result)).not.toContain(text);
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(600);
+    }
+    process.stdout.write(`Message reuse wire evidence: full=${Buffer.byteLength(JSON.stringify(page))} bytes, phone=${Buffer.byteLength(JSON.stringify(wireResults[0]))} bytes, desktop=${Buffer.byteLength(JSON.stringify(wireResults[1]))} bytes; decoded text exact\n`);
+  });
+
   it("runs the explicit external-relay entry against a provisioned fixture without silently falling back", async () => {
     const relay = await createRelayFixture();
     cleanups.push(() => relay.close());
@@ -197,25 +317,115 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     ]);
   });
 
+  // Integration, cloud status gap 9: previous loopback cases only held a live
+  // result. Two unacknowledged results at a real controller socket close, with
+  // one read deadline expiring before relink, must replay only the live result.
+  it("retires an expired read but retains a live result across a controller socket close", async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    const host = createClient(relay.url, "host", true);
+    const phone = createClient(relay.url, "phone", false, {
+      timing: { reconnectBaseMs: 800, reconnectMaxMs: 800 },
+    });
+    const data = createHost(host.client);
+    cleanups.push(() => host.close(), () => phone.close(), data.close);
+    host.client.start();
+    phone.client.start();
+    await Promise.all([host.client.waitUntilOnline(4000), phone.client.waitUntilOnline(4000)]);
+    const open = () => phone.client.openLink("host", {
+      controllerName: "phone", protocolVersion: PROTOCOL_VERSION, appVersion: "fixture",
+    });
+    await open();
+    const idFor = (channel: string) => data.received.find(frame =>
+      frame.kind === "invoke" && (frame.payload as InvokePayload).channel === channel)?.id;
+    const held = new Set<string>();
+    relay.dropFrames(frame => {
+      if (frame.kind !== "invoke-result" || frame.src !== "host" || frame.dst !== "phone") return false;
+      if (frame.id === idFor("local-db:messages:list") || frame.id === idFor("maker:input:get")) {
+        held.add(frame.id!);
+        return true;
+      }
+      return false;
+    });
+    const expired = phone.client.invoke("host", { channel: "local-db:messages:list", args: [SESSION_ID] }, 320)
+      .then(value => ({ value }), (error: DeviceLinkError) => ({ error: error.code }));
+    const live = phone.client.invoke("host", { channel: "maker:input:get", args: [SESSION_ID] }, 8_000)
+      .then(value => ({ value }), (error: DeviceLinkError) => ({ error: error.code }));
+    await until(() => expect(held.size).toBe(2));
+    const expiredId = idFor("local-db:messages:list")!;
+    const liveId = idFor("maker:input:get")!;
+    const before = { connections: relay.connections.get("host"), depth: host.client.getReliableSendQueueDepth("phone") };
+    expect(before.depth).toBe(2);
+    let phoneOfflineOnHost = false;
+    cleanups.push(host.client.onPresenceChanged(presence => {
+      if (presence.deviceId === "phone" && !presence.online) phoneOfflineOnHost = true;
+    }));
+    const close = once(phone.sockets.at(-1)!, "close");
+    relay.disconnect("phone");
+    const [closeCode] = await close;
+    expect(closeCode).toBe(1006);
+    await until(() => expect(phoneOfflineOnHost).toBe(true));
+    // Stop dropping while phone is offline so the relay returns real DEVICE_OFFLINE to host,
+    // while still blocking premature delivery if phone reconnects before open() under heavy CI load.
+    relay.dropFrames(frame =>
+      (relay.connections.get("phone") ?? 0) > 1
+      && frame.kind === "invoke-result"
+      && frame.src === "host"
+      && frame.dst === "phone");
+    await until(() => expect(host.client.isLinkReady("phone")).toBe(false));
+    // Drain any pre-link-down frames already written to host's TCP socket before snapshotting afterClose.
+    const beforeBarrier = relay.frames.length;
+    host.client.sendPresence({ busy: false });
+    await until(() => expect(relay.frames.slice(beforeBarrier).some(
+      frame => frame.src === "host" && frame.kind === "presence-set",
+    )).toBe(true));
+    const afterClose = relay.frames.length;
+    expect(await expired).toEqual({ error: "INVOKE_TIMEOUT" });
+    expect(host.client.getReliableSendQueueDepth("phone")).toBeGreaterThan(0);
+    await phone.client.waitUntilOnline(4000);
+    const startRelink = relay.frames.length;
+    expect(relay.frames.slice(afterClose, startRelink).filter(frame =>
+      frame.src === "host" && frame.dst === "phone" && frame.kind === "invoke-result")).toHaveLength(0);
+    relay.dropFrames(() => false);
+    await open();
+    const outcome = await live;
+    await until(() => expect(host.client.getReliableSendQueueDepth("phone")).toBe(0));
+    const results = relay.frames.slice(startRelink).filter(frame => frame.src === "host" && frame.kind === "invoke-result");
+    expect(results.map(({ dst, id }) => [dst, id])).toEqual([["phone", liveId]]);
+    expect(outcome).toHaveProperty("value.ok", true);
+    expect(relay.connections.get("host")).toBe(before.connections);
+    expect(relay.connections.get("phone")).toBe(2);
+    expect(data.executions.get(expiredId)).toBe(1);
+    expect(data.executions.get(liveId)).toBe(1);
+  });
+
   it("replays a lost result without executing the request twice", async () => {
     const { relay, controller, data } = await setup();
+    // Recovery can finish a separate RPC after setup. Scope both the dropped
+    // reply and execution count to this request, not that peer's whole history.
+    const isRequest = (env: { kind: string; payload?: unknown }) => {
+      const payload = env.payload as InvokePayload;
+      return env.kind === 'invoke' && payload.channel === 'local-db:messages:list'
+        && (payload.args[1] as { testRequest?: string } | undefined)?.testRequest === 'lost-result';
+    };
     let dropped = false;
     relay.dropFrames((frame) => {
-      if (frame.kind !== "invoke-result" || frame.dst !== "phone" || dropped)
+      if (frame.kind !== "invoke-result" || frame.dst !== "phone" || dropped
+        || !data.received.some(env => env.id === frame.id && isRequest(env)))
         return false;
       dropped = true;
       return true;
     });
-    const previous = new Set(data.executions.keys());
     expect(
       await invoke(controller.client, "host", "local-db:messages:list", [
         SESSION_ID,
+        { testRequest: 'lost-result' },
       ]),
     ).toHaveLength(1);
     expect(dropped).toBe(true);
-    const executions = [...data.executions].filter(([id]) => !previous.has(id));
+    const executions = data.received.filter(isRequest);
     expect(executions).toHaveLength(1);
-    expect(executions[0][1]).toBe(1);
+    expect(data.executions.get(executions[0].id!)).toBe(1);
   });
 
   it("rebuilds link and snapshot when the host client restarts with a new reliable stream", async () => {
@@ -293,7 +503,9 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
       if (status === "online") scheduler.replay("ws-online");
     });
     cleanups.push(off, () => scheduler.teardown());
-    data.failSubscriptionOnce();
+    // Phone recovery may still issue a late subscription; inject the failure
+    // into this Desktop attempt so that it cannot consume another peer's fault.
+    data.failSubscriptionOnce('desktop');
     desktop.client.start();
     await until(() =>
       expect(data.subscriptions.get("desktop")).toEqual([...TOPICS]),

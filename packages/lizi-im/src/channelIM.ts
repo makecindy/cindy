@@ -35,9 +35,8 @@ export interface TextChannelIM {
   onStatusChange(handler: (s: IMStatus) => void): () => void;
 
   // ── outbound ───────────────────────────────────────────────────────────────
-  // 末位 opts.threadTs: thread 能力渠道(slack)把消息发进指定 thread;
-  // 无 thread 概念的渠道(feishu)的实现可省略该参数(结构类型兼容), 调用方
-  // 传了也只是被忽略。
+  // opts.threadTs identifies the reply root: Slack timestamp or Feishu private-topic root message id.
+  // Unsupported channels may omit it; Feishu group lanes retain their existing lane anchors.
 
   /** 纯文本消息(不渲染 markdown 标记)。 */
   sendText(
@@ -69,7 +68,7 @@ export interface TextChannelIM {
    */
   reactToMessage?(messageId: string, emoji: string): Promise<string | null>;
 
-  /** 撤销 reactToMessage 加的回应;失败吞掉(清理是尽力而为)。 */
+  /** 撤销回应；失败抛出供状态切换保留 token，终态调用方负责尽力清理。 */
   removeMessageReaction?(messageId: string, reactionToken: string): Promise<void>;
 
   // ── status ─────────────────────────────────────────────────────────────────
@@ -113,11 +112,13 @@ export interface RichChannelIM extends TextChannelIM {
        * 流式 handle。不传则不渲染深链(不猜)。
        */
       ownerDmSourceMessageId?: string;
+      /** Ordinary questions: trusted platform id of the original requester. */
+      questionRespondentId?: string;
     },
   ): Promise<{ messageId: string }>;
 
   /** 原地替换一张已发出的交互卡片(spec 全量覆盖)。 */
-  updateInteractiveCard(messageId: string, spec: InteractiveCardSpec): Promise<void>;
+  updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void>;
 
   /** 把已有卡片一次性 patch 成纯 markdown 内容(清掉按钮)。 */
   patchMarkdownCard(messageId: string, markdown: string): Promise<void>;
@@ -189,6 +190,8 @@ export type ImOutputDriver =
   | {
       kind: 'rich-card';
       im: RichChannelIM;
+      /** Optional durable terminal sink; streaming remains a disposable progress surface. */
+      commitFinal?(output: ImFinalOutput & { inputMessageId: string; progressMessageId?: string }): Promise<void>;
     }
   | {
       kind: 'chunked-text';

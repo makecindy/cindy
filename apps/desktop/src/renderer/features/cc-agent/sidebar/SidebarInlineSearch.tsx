@@ -1,5 +1,5 @@
 /**
- * SidebarInlineSearch —— SidebarTopNav 顶部导航列表末尾的「搜索」行。
+ * SidebarInlineSearch —— SidebarTopNav 顶部导航中可排序的「搜索」行。
  * ---------------------------------------------------------------------------
  * 渲染为一条裸行(无外层 padding),融入 SidebarTopNav 的 gap-0.5 列表,与 新建/自动任务/
  * 插件等入口同款。两态一体、图标位置恒定:
@@ -18,8 +18,10 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 import {
+  PinnedSearchChip,
   SearchFilterMenu,
   type useConversationSearch,
 } from './ConversationSearchBox';
@@ -43,6 +45,8 @@ export interface SidebarInlineSearchProps {
    * 故一旦 query 非空就切回 cc-agent(同视图时宿主内部去重、为 no-op)。
    */
   onSearchActive?: () => void;
+  /** Let a search opened from More leave the sidebar again after focus moves away. */
+  onFocusLeave?: () => void;
 }
 
 export function SidebarInlineSearch({
@@ -50,8 +54,10 @@ export function SidebarInlineSearch({
   allKnownProjects,
   openSignal,
   onSearchActive,
+  onFocusLeave,
 }: SidebarInlineSearchProps) {
   const { t } = useTranslation();
+  const searchShortcut = useAppShortcutDisplay('search-tasks');
   const inputRef = useRef<HTMLInputElement>(null);
   const [hovered, setHovered] = useState(false);
   // 焦点是否在本行内(输入框 / 排序 / 筛选触发钮)。用「行级 focus-within」而非只看输入框:
@@ -63,7 +69,7 @@ export function SidebarInlineSearch({
   const [forceOpen, setForceOpen] = useState(false);
 
   // 展开条件:hover / 焦点在行内 / 选项菜单打开 / 有查询 / 程序化展开。任一成立即呈搜索框。
-  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.query.length > 0;
+  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.pinnedOnly || search.query.length > 0;
 
   // 项目右键「在此项目内搜索」会把搜索锁定到该项目(projectSelection 固定为它)。展开态里用一颗
   // 可关闭的 chip 呈现锁定项目,点 X 调 clearLock 解锁回到全局搜索——否则内联形态没有任何解锁入口
@@ -73,7 +79,7 @@ export function SidebarInlineSearch({
     : null;
   const lockedProjectLabel = lockedProject
     ? projectDisplayLabelWithMachine(lockedProject)
-    : search.lockedProjectName;
+    : search.lockedSessionGroupName ?? search.lockedProjectName;
 
   // 程序化展开信号:展开并聚焦输入框(input 在展开态才挂载,置 forceOpen 触发挂载后再 focus)。
   useEffect(() => {
@@ -94,11 +100,12 @@ export function SidebarInlineSearch({
     onSearchActiveRef.current = onSearchActive;
   });
   useEffect(() => {
-    if (search.query.length > 0) onSearchActiveRef.current?.();
-  }, [search.query]);
+    if (search.trimmed) onSearchActiveRef.current?.();
+  }, [search.trimmed]);
 
   // 静息态行:点击 / 键盘聚焦时展开并把焦点交给真正的输入框(鼠标 hover 时其实已提前展开)。
   const activate = () => {
+    search.resume();
     setForceOpen(true);
     window.setTimeout(() => inputRef.current?.focus(), 0);
   };
@@ -121,6 +128,7 @@ export function SidebarInlineSearch({
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         setFocusWithin(false);
         setForceOpen(false);
+        if (!menuOpen) onFocusLeave?.();
       }}
       className={cn(
         'flex h-8 w-full items-center gap-2.5 rounded-full border pl-3 transition-colors',
@@ -130,10 +138,17 @@ export function SidebarInlineSearch({
       )}
     >
       {/* 与顶部三行同规格同色(15/1.8 + CINDY nav text)。 */}
-      <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      {search.pinnedOnly ? (
+        <PinnedSearchChip onRemove={() => {
+          search.setProjectSelection('all');
+          inputRef.current?.focus();
+        }} />
+      ) : (
+        <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      )}
       {expanded ? (
         <>
-          {search.lockedProjectKey && (
+          {(search.lockedProjectKey || search.lockedSessionGroupName) && (
             // 锁定项目 chip:展开态显示「在此项目内搜索」锁定的项目名 + 解锁 X。
             <span className="flex min-w-0 max-w-[48%] shrink items-center gap-1 rounded-full bg-[var(--surface-chip)] py-0.5 pl-2 pr-0.5 text-xs text-[var(--text-secondary)]">
               <span className="min-w-0 truncate">{lockedProjectLabel}</span>
@@ -158,6 +173,8 @@ export function SidebarInlineSearch({
           )}
           <input
             ref={inputRef}
+            onFocus={search.resume}
+            onClick={search.resume}
             value={search.query}
             onChange={(event) => search.setQuery(event.target.value)}
             placeholder={t('ccAgent.search.placeholder')}
@@ -165,7 +182,7 @@ export function SidebarInlineSearch({
             // leading-none 与静息态「搜索」文字(及其余导航行)完全一致(2026-07
             // 已随导航行一起去掉 mt-0.5,改为纯 flex 垂直居中),避免 hover 展开成
             // 输入框时占位符相对「搜索」发生位移。
-            className="min-w-0 flex-1 bg-transparent text-sm leading-none text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
+            className="min-w-0 flex-1 bg-transparent text-sm leading-none text-[var(--text-primary)] outline-none placeholder:text-[var(--text-placeholder)]"
           />
           {search.query && (
             <Tip text={t('ccAgent.search.clear')} side="bottom">
@@ -187,10 +204,20 @@ export function SidebarInlineSearch({
               </button>
             </Tip>
           )}
+          {!search.query && searchShortcut ? (
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)]"
+            >
+              {searchShortcut}
+            </span>
+          ) : null}
           {/* 选项钮:只一颗——排序与各项筛选都收在这个菜单里(排序是它的首行子菜单)。
                紧凑纯图标形态,与搜索框合为一体(无分隔线、无文字提示)。
                菜单开合上报 → 打开期间保持展开,不因鼠标移到菜单而收起。 */}
           <SearchFilterMenu
+            matchAll={search.matchAll}
+            onMatchAllChange={search.setMatchAll}
             status={search.statusFilter}
             agentKind={search.agentFilter}
             lastActivity={search.lastActivityFilter}
@@ -200,6 +227,7 @@ export function SidebarInlineSearch({
             activeCount={search.activeFilterCount}
             lockedProjectKey={search.lockedProjectKey}
             lockedProjectName={search.lockedProjectName}
+            lockedSessionGroupName={search.lockedSessionGroupName}
             onStatusChange={search.setStatusFilter}
             onAgentKindChange={search.setAgentFilter}
             onLastActivityChange={search.setLastActivityFilter}

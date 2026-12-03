@@ -9,6 +9,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import JSZip from 'jszip';
 import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
 import sharp from 'sharp';
@@ -17,7 +18,9 @@ import { z } from 'zod';
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
 import {
   assertOutputExtension,
+  commitDocsOutput,
   describeOutput,
+  docsReadOptions,
   DocsPathError,
   prepareInputPath,
   prepareOutputPath,
@@ -262,6 +265,45 @@ function pptxImageDataUri(mime: PptxImageMime, bytes: Buffer): string {
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
+/**
+ * pptxgenjs 4.0.1 写出的包有两处不符合 OOXML schema(gitbrent/PptxGenJS#1449),
+ * OOXML 校验报错,PowerPoint 打开时可能提示修复:
+ *  - 每页登记一条 slideMasterN 的 Override,包里却只有 slideMaster1;
+ *  - presentation.xml 把 notesMasterIdLst 写在 sldIdLst 之后。CT_Presentation 是
+ *    xsd:sequence,它必须紧跟 sldMasterIdLst;PowerPoint 自己保存的文件也是这个顺序。
+ * 只删不存在部件的 Override、只挪这一个元素,其余部件的内容不变。
+ */
+export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer);
+  const contentTypesFile = zip.file('[Content_Types].xml');
+  const presentationFile = zip.file('ppt/presentation.xml');
+  if (!contentTypesFile || !presentationFile) return buffer;
+
+  const contentTypes = await contentTypesFile.async('string');
+  const fixedContentTypes = contentTypes.replace(
+    /<Override\b[^>]*\bPartName="\/([^"]+)"[^>]*\/>/g,
+    (override, part: string) => (zip.file(part) ? override : ''),
+  );
+
+  const presentation = await presentationFile.async('string');
+  let fixedPresentation = presentation;
+  const notesMasters = /<p:notesMasterIdLst>[\s\S]*?<\/p:notesMasterIdLst>/.exec(presentation)?.[0];
+  const masterEnd = '</p:sldMasterIdLst>';
+  if (notesMasters) {
+    const withoutNotes = presentation.replace(notesMasters, '');
+    const at = withoutNotes.indexOf(masterEnd);
+    if (at >= 0 && presentation.indexOf(notesMasters) > presentation.indexOf('<p:sldIdLst')) {
+      const insertAt = at + masterEnd.length;
+      fixedPresentation = withoutNotes.slice(0, insertAt) + notesMasters + withoutNotes.slice(insertAt);
+    }
+  }
+
+  if (fixedContentTypes === contentTypes && fixedPresentation === presentation) return buffer;
+  zip.file('[Content_Types].xml', fixedContentTypes);
+  zip.file('ppt/presentation.xml', fixedPresentation);
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
 type PptxGenConstructor = new () => pptxgen;
 
 /**
@@ -485,7 +527,8 @@ export function registerMakePptxTool(
       try {
         const root = resolveSessionRoot(sessionCtx);
         assertOutputExtension(outPath, '.pptx');
-        const abs = await prepareOutputPath(root, outPath, overwrite);
+        const prepared = await prepareOutputPath(root, outPath, overwrite, sessionCtx, 'make_pptx');
+        const abs = prepared.abs;
         const palette = resolveDocsTheme(theme as DocsThemeName);
 
         // 图片先全部过边界闸和字节上限、再转成内存 data URI。后续 pptxgenjs 不再
@@ -495,7 +538,8 @@ export function registerMakePptxTool(
         let totalImageBytes = 0;
         for (const [index, slide] of slides.entries()) {
           if (!slide.imagePath) continue;
-          const imageAbs = await prepareInputPath(root, slide.imagePath);
+          const imagePrepared = await prepareInputPath(root, slide.imagePath, sessionCtx, 'make_pptx');
+          const imageAbs = imagePrepared.abs;
           // pptxgenjs 只按扩展名决定内嵌的 content-type,喂个 .webp 进去会生成一个
           // PowerPoint 打不开的坏包 —— 那正是「看着成功、其实交了坏文件」,必须先拦。
           if (!isSupportedPptxImage(imageAbs)) {
@@ -517,6 +561,7 @@ export function registerMakePptxTool(
                   `第 ${index + 1} 页的图片过大: ${size} 字节`,
                   `图片 "${slide.imagePath}" 有 ${(size / 1024 / 1024).toFixed(1)} MB,超过单张图片上限(12 MB)。请先压缩或缩小图片。`,
                 ),
+              docsReadOptions(imagePrepared),
             );
             const mime = detectPptxImageMime(bytes);
             if (!mime || !(await validateDecodablePptxImage(bytes))) {
@@ -840,10 +885,12 @@ export function registerMakePptxTool(
           if (slide.notes && slide.notes.length > 0) page.addNotes(slide.notes);
         }
 
-        const buffer = (await pptx.write({
-          outputType: 'nodebuffer',
-        })) as Buffer;
-        await writeDocsOutput({ root, path: abs, data: buffer, overwrite });
+        const buffer = await repairPptxPackage(
+          (await pptx.write({
+            outputType: 'nodebuffer',
+          })) as Buffer,
+        );
+        await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
         return okPayload({
           ...describeOutput(root, abs, buffer.byteLength),
           format: 'pptx',

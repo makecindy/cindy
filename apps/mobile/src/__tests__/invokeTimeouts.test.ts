@@ -6,14 +6,24 @@ import {
   resolveMobileInvokeTimeoutMs,
 } from '@/device-link/invokeTimeouts';
 
-describe('resolveMobileInvokeTimeoutMs', () => {
-  it('allows a large history row to finish on a slow link without widening small status reads', () => {
-    expect(resolveMobileInvokeTimeoutMs('local-db:messages:list')).toBe(30_000);
-    expect(resolveMobileInvokeTimeoutMs('maker:list-active')).toBeUndefined();
+describe("resolveMobileInvokeTimeoutMs", () => {
+  it("allows remote desktop capture and ICE to finish without widening other device reads", () => {
+    expect(resolveMobileInvokeTimeoutMs("device-link:remote-desktop:v1")).toBe(
+      59_000,
+    );
+    expect(resolveMobileInvokeTimeoutMs("device-link:state")).toBeUndefined();
+    expect(resolveMobileInvokeTimeoutMs("device-link:remote-desktop:v1", [{ op: "heartbeat" }])).toBe(5_000);
+    expect(resolveMobileInvokeTimeoutMs("device-link:remote-desktop:v1", [{ op: "offer" }])).toBe(59_000);
   });
-  it('mobile 精确表优先:media / 文件搜索 / 词典学习保住收紧前的 30s 窗口', () => {
-    expect(resolveMobileInvokeTimeoutMs('device-link:media:fetch')).toBe(30_000);
-    expect(resolveMobileInvokeTimeoutMs('file-browser:remote-op')).toBe(30_000);
+  it("allows a large history row to finish on a slow link without widening small status reads", () => {
+    expect(resolveMobileInvokeTimeoutMs("local-db:messages:list")).toBe(30_000);
+    expect(resolveMobileInvokeTimeoutMs("maker:list-active")).toBeUndefined();
+  });
+  it("mobile 精确表优先:media / 文件搜索 / 词典学习保住收紧前的 30s 窗口", () => {
+    expect(resolveMobileInvokeTimeoutMs("device-link:media:fetch")).toBe(
+      30_000,
+    );
+    expect(resolveMobileInvokeTimeoutMs("file-browser:remote-op")).toBe(30_000);
     // 词典学习:桌面 advisor 的 managed refiner 单次尝试空闲窗 12s 且会换备选
     // profile 重试,合法执行可超 15s;15s 默认误超时会把后台学习计入熔断失败。
     expect(resolveMobileInvokeTimeoutMs('device-link:voice:dictionary-learning')).toBe(30_000);
@@ -23,6 +33,7 @@ describe('resolveMobileInvokeTimeoutMs', () => {
     // fork:载入完整消息前缀 + SDK fork + 事务批量拷贝,大会话 15-30s;非幂等,
     // 误超时后桌面仍会建出新会话,重试会分叉重复副本。
     expect(resolveMobileInvokeTimeoutMs('maker:fork')).toBe(30_000);
+    expect(resolveMobileInvokeTimeoutMs('maker:fork-strip-encrypted')).toBe(30_000);
     // rewind:commit:DB 读 + 线程回滚 + Git 回退 + SQLite 事务,非幂等——误超时
     // 后对话与文件已被回退,重试会作用在已变更的历史上。
     expect(resolveMobileInvokeTimeoutMs('maker:rewind:commit')).toBe(30_000);
@@ -36,9 +47,10 @@ describe('resolveMobileInvokeTimeoutMs', () => {
     expect(resolveMobileInvokeTimeoutMs('maker:send')).toBe(30_000);
     // regenerate-title:OAuth 刷新(~10s)+ 标题请求自身 12s,合法总预算 ~22s。
     expect(resolveMobileInvokeTimeoutMs('maker:regenerate-title')).toBe(30_000);
-    // create-session:冷启动 app-server / agent 拉起无更短 deadline;goal 路径
-    // 无稳定客户端会话 id,误超时重试会建出第二个任务。
-    expect(resolveMobileInvokeTimeoutMs('maker:create-session')).toBe(30_000);
+    // create-session 沿用桌面控制端共用的 2 分钟预算:Codex 冷启动在高负载下实测
+    // 超过 40s,30s 会让被控端建完的任务被当成失败而留下空任务。
+    expect(resolveMobileInvokeTimeoutMs('maker:create-session'))
+      .toBe(INVOKE_TIMEOUT_OVERRIDES_MS['maker:create-session']);
     // goal set/resume:restoreSessionForGoal 同样 await createSession 重启持久化
     // agent;两者有真实副作用,误超时重试会改动/重启已在跑的 goal。
     expect(resolveMobileInvokeTimeoutMs('maker:goal:set')).toBe(30_000);
@@ -47,6 +59,17 @@ describe('resolveMobileInvokeTimeoutMs', () => {
     // 破坏性操作,误超时后删除已生效、mobile 却报失败。
     expect(resolveMobileInvokeTimeoutMs('maker:message:delete')).toBe(30_000);
     expect(MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS['device-link:media:fetch']).toBe(30_000);
+    // Orca 生命周期:主机会逐个启动 / 关闭 Worker(SSH / Agent 启停可能很慢),与开启协同同一预算。
+    for (const channel of [
+      'maker:session:enable-orca',
+      'maker:session:disable-orca',
+      'maker:worker:create',
+      'maker:worker:archive',
+      'maker:worker:acknowledge-done',
+      'maker:worker:switch-focus',
+    ]) {
+      expect(resolveMobileInvokeTimeoutMs(channel)).toBe(65_000);
+    }
   });
 
   it('maker:schedule:* 前缀整类放宽:桌面 handler 会等 scheduler 就绪(30s 上限)', () => {

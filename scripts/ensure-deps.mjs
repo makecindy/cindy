@@ -8,7 +8,10 @@
  *   3. Electron binary 完整性 — 确认 electron postinstall 已完整解出 dist binary
  *   4. native ABI 隔离 — root 保持 Node ABI，Electron cache 单独准备 native binding
  *
- * 关于 hoisted 模式：项目 .npmrc 指定 node-linker=hoisted，绝大多数依赖被平铺到根
+ * `--electron-binary` 只跑第 3 道，由根 postinstall 调用，让任何 `pnpm install` 结束时
+ * Electron 都是完整的。
+ *
+ * 关于 hoisted 模式：项目 pnpm-workspace.yaml 指定 nodeLinker: hoisted，绝大多数依赖被平铺到根
  * node_modules，但原生二进制包（electron、protobufjs 等）必须留
  * 在子包 node_modules 下。如果这些子包目录只剩 postinstall 产物（例如
  * apps/desktop/node_modules/electron 只剩 dist/ 而缺 package.json），pnpm install
@@ -41,7 +44,7 @@ const err = (msg) => console.error(`\x1b[31m[ensure-deps]\x1b[0m ${msg}`);
 
 // 关键依赖清单 —— 损坏会直接让 dev/release 挂掉
 // checkPath 是相对仓库根目录的 package.json 位置
-// pnpm 10 的 hoisted 模式下，这些核心包都 hoist 到根 node_modules（包括 electron）
+// pnpm 的 hoisted 模式下，这些核心包都 hoist 到根 node_modules（包括 electron）
 const CRITICAL_DEPS = [
   {
     name: '@cindy/device-link-protocol',
@@ -221,27 +224,27 @@ function findBrokenDeps(deps = CRITICAL_DEPS) {
   return broken;
 }
 
+// Simulator entrypoints are diagnostics/startup, never an implicit dependency repair.
+export function checkWorkspaceDependencies(root = ROOT) {
+  const missing = WORKSPACE_CRITICAL_DEPS.filter(({ checkPath }) =>
+    !fs.existsSync(path.join(root, checkPath))).map(({ name }) => name);
+  for (const name of ['expo', '@expo/env', 'react-native']) {
+    if (![path.join(root, 'apps/mobile/node_modules', name, 'package.json'),
+      path.join(root, 'node_modules', name, 'package.json')].some((file) => fs.existsSync(file))) missing.push(name);
+  }
+  return missing;
+}
+
 function ensureWorkspaceOnlyDependencies() {
-  const broken = findBrokenDeps(WORKSPACE_CRITICAL_DEPS);
+  const missing = checkWorkspaceDependencies();
   const lockIssue = reasonLockfileOutOfSync();
-  if (broken.length === 0 && !lockIssue) {
-    log('workspace 依赖已同步，跳过');
+  if (missing.length || lockIssue) {
+    err(`依赖检查失败: ${missing.join(', ') || lockIssue}`);
+    err('保留现有 node_modules，未安装或删除依赖。请在当前 worktree 显式运行 pnpm install --frozen-lockfile。');
+    process.exitCode = 1;
     return;
   }
-
-  if (broken.length > 0) {
-    warn(`workspace 依赖缺失：${broken.map((item) => item.name).join(', ')}`);
-    removeBrokenDirs(broken);
-  }
-  if (lockIssue) log(lockIssue);
-  runInstall(['install']);
-
-  const still = findBrokenDeps(WORKSPACE_CRITICAL_DEPS);
-  if (still.length > 0) {
-    err(`pnpm install 后 workspace 依赖仍缺失：${still.map((item) => item.name).join(', ')}`);
-    process.exit(1);
-  }
-  log('workspace 依赖已同步');
+  log('workspace 依赖检查通过（只读）');
 }
 
 function runInstall(args = ['install']) {
@@ -260,7 +263,7 @@ function runInstall(args = ['install']) {
     // frozen-lockfile 模式下，改了依赖声明（package.json）却没更新 lock 会让 install
     // 直接失败。给出针对性指引，避免把 frozen 失败误当成环境 / 网络问题。
     if (isFrozenLockfileEnabled()) {
-      warn('提示：.npmrc 已启用 frozen-lockfile。若你刚改过依赖（package.json），lock 不会自动更新。');
+      warn('提示：pnpm-workspace.yaml 已启用 frozenLockfile。若你刚改过依赖（package.json），lock 不会自动更新。');
       warn('      请改用 pnpm add <pkg> / pnpm remove <pkg>，或先 pnpm install --no-frozen-lockfile 再重试。');
     }
     process.exit(1);
@@ -354,13 +357,26 @@ downloadArtifact({
   return zipPath;
 }
 
+/**
+ * Windows 自带的 tar.exe(bsdtar，能解 zip、认盘符路径)。不能按 PATH 找：在 Git Bash 里装依赖时，
+ * PATH 上先命中的是 Git 自带的 GNU tar，它把 `C:\...` 里的冒号当成「远程主机:路径」，
+ * 报 `Cannot connect to C: resolve failed`，也解不了 zip。系统目录里没有时才退回 PATH。
+ */
+export function resolveSystemTarCommand(platform = process.platform, env = process.env, exists = fs.existsSync) {
+  if (platform !== 'win32') return 'tar';
+  const systemRoot = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || 'C:\\Windows';
+  const systemTar = path.win32.join(systemRoot, 'System32', 'tar.exe');
+  return exists(systemTar) ? systemTar : 'tar';
+}
+
 function extractElectronZipWithSystemTar(zipPath, root = ROOT) {
   const electronDir = getElectronDir(root);
   const distDir = path.join(electronDir, 'dist');
   fs.mkdirSync(distDir, { recursive: true });
 
-  log(`使用系统 tar 解压 Electron zip：${zipPath}`);
-  const result = spawnSync('tar', ['-xf', zipPath, '-C', distDir], {
+  const tar = resolveSystemTarCommand();
+  log(`使用系统 tar 解压 Electron zip：${zipPath}（${tar}）`);
+  const result = spawnSync(tar, ['-xf', zipPath, '-C', distDir], {
     cwd: root,
     stdio: 'inherit',
   });
@@ -430,16 +446,36 @@ function ensureElectronBinaryComplete(root = ROOT) {
   }
 }
 
-// 检测 frozen-lockfile 是否生效（根 .npmrc 显式配置，或环境变量覆盖）。
-// 仅用于在 install 失败时判断要不要给出 frozen 专属的修复指引。
+// CI 用 stub dist 代替真实 Electron；显式跳过下载时也不应在安装阶段补下载。
+export function electronBinaryCheckSkipReason(env = process.env) {
+  if (env.ELECTRON_OVERRIDE_DIST_PATH) return 'ELECTRON_OVERRIDE_DIST_PATH';
+  if (env.ELECTRON_SKIP_BINARY_DOWNLOAD) return 'ELECTRON_SKIP_BINARY_DOWNLOAD';
+  return null;
+}
+
+// 由根 postinstall 调用。pnpm 的 side-effects cache 一旦记下「electron 构建完成但没有产物」
+// （例如某次安装设置了 ELECTRON_SKIP_BINARY_DOWNLOAD），之后同机每个新 worktree 都会跳过
+// Electron 自己的 postinstall，留下缺 dist 的安装。这里在每次 install 末尾按 install.js
+// 语义复核一次，缺失就补装，不依赖 store 缓存是否干净。
+function ensureElectronBinaryAfterInstall() {
+  const skipReason = electronBinaryCheckSkipReason();
+  if (skipReason) {
+    log(`已设置 ${skipReason}，跳过 Electron binary 检查`);
+    return;
+  }
+  ensureElectronBinaryComplete();
+}
+
+// 检测 pnpm 11 的 frozenLockfile 配置，仅用于安装失败后的修复指引。
 function isFrozenLockfileEnabled() {
-  if (process.env.npm_config_frozen_lockfile === 'true') return true;
-  const npmrc = path.join(ROOT, '.npmrc');
-  if (!fs.existsSync(npmrc)) return false;
+  const override = process.env.pnpm_config_frozen_lockfile;
+  if (override !== undefined) return override === 'true';
+  const workspace = path.join(ROOT, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspace)) return false;
   return fs
-    .readFileSync(npmrc, 'utf8')
+    .readFileSync(workspace, 'utf8')
     .split(/\r?\n/)
-    .some((line) => !line.trim().startsWith('#') && /^\s*frozen-lockfile\s*=\s*true\s*$/i.test(line));
+    .some((line) => /^frozenLockfile:\s*true\s*(?:#.*)?$/.test(line));
 }
 
 function removeBrokenDirs(broken) {
@@ -734,6 +770,10 @@ function ensureElectronNativeBinding(electronVersion, electronArch) {
 function main() {
   if (process.argv.slice(2).includes('--workspace-only')) {
     ensureWorkspaceOnlyDependencies();
+    return;
+  }
+  if (process.argv.slice(2).includes('--electron-binary')) {
+    ensureElectronBinaryAfterInstall();
     return;
   }
 

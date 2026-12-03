@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveVoiceInputStartGuards } from '../startGuards';
+import { requestRendererMicrophonePermission, resolveVoiceInputStartGuards } from '../startGuards';
 
 const grantedPermission = { ok: true as const, status: 'granted' };
 type PermissionSnapshot =
@@ -70,36 +70,13 @@ describe('resolveVoiceInputStartGuards', () => {
     expect(apis.setRendererMicrophonePermissionVerified).not.toHaveBeenCalled();
   });
 
-  it('refreshes a missing Windows permission cache before allowing voice input to start', async () => {
-    const unknownPermission = {
-      ok: false as const,
-      status: 'unknown',
-      error: 'Microphone permission is required for voice input. Enable it in Windows Settings.',
-    };
-    const apis = stubVoiceInputApis('win32', unknownPermission);
-    const denial = {
-      ok: false as const,
-      status: 'denied',
-      error: 'Microphone permission is required for voice input. Enable it in Windows Settings.',
-    };
-    apis.getUserMedia.mockRejectedValue(new Error('Permission denied'));
-    apis.requestMicrophonePermission.mockResolvedValue(denial);
-    apis.getSystemPermissions.mockResolvedValue({
-      microphone: denial,
-      inputMonitoring: grantedPermission,
-      accessibility: grantedPermission,
-    });
-
+  it.each(['unknown', 'denied'])('leaves %s permission to the real capture without opening a probe', async (status) => {
+    const apis = stubVoiceInputApis('win32', { ok: false, status, error: 'Permission required' });
     const result = await resolveVoiceInputStartGuards();
-
-    expect(result).toMatchObject({
-      ok: false,
-      failed: 'permission',
-      permission: denial,
-      permissionSource: 'async',
-    });
-    expect(apis.getUserMedia).toHaveBeenCalledWith({ audio: true });
-    expect(apis.setRendererMicrophonePermissionVerified).toHaveBeenCalledWith(false);
+    expect(result).toMatchObject({ ok: true, permissionSource: 'capture' });
+    expect(apis.getUserMedia).not.toHaveBeenCalled();
+    expect(apis.requestMicrophonePermission).not.toHaveBeenCalled();
+    expect(apis.setRendererMicrophonePermissionVerified).not.toHaveBeenCalled();
   });
 
   it('keeps trusting a positive macOS cache on the start path', async () => {
@@ -113,5 +90,35 @@ describe('resolveVoiceInputStartGuards', () => {
       permissionSource: 'cache',
     });
     expect(apis.getUserMedia).not.toHaveBeenCalled();
+  });
+});
+
+// The explicit microphone action used to request OS access for an absent or busy
+// device, and could overwrite a fresh system denial with a successful trial.
+describe('requestRendererMicrophonePermission', () => {
+  it.each(['NotFoundError', 'NotReadableError', 'AbortError'])('reports %s without a second OS request', async name => {
+    const apis = stubVoiceInputApis('darwin');
+    apis.getUserMedia.mockRejectedValue(new DOMException('Input unavailable', name));
+    expect(await requestRendererMicrophonePermission()).toMatchObject({ ok: false, status: 'device-unavailable' });
+    expect(apis.requestMicrophonePermission).not.toHaveBeenCalled();
+    expect(apis.setRendererMicrophonePermissionVerified).not.toHaveBeenCalled();
+  });
+  it('honors an explicit system denial after a successful microphone trial', async () => {
+    const apis = stubVoiceInputApis('darwin');
+    const stop = vi.fn();
+    const denied = { ok: false, status: 'denied', error: 'Denied' };
+    apis.getUserMedia.mockResolvedValue({ getTracks: () => [{ stop }] });
+    apis.getSystemPermissions.mockResolvedValue({ microphone: denied });
+    expect(await requestRendererMicrophonePermission()).toEqual(denied);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+  it('releases the trial stream without repeating a native request when only the status IPC fails', async () => {
+    const apis = stubVoiceInputApis('darwin');
+    const stop = vi.fn();
+    apis.getUserMedia.mockResolvedValue({ getTracks: () => [{ stop }] });
+    apis.getSystemPermissions.mockRejectedValue(new Error('IPC unavailable'));
+    expect(await requestRendererMicrophonePermission()).toEqual({ ok: true, status: 'granted' });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(apis.requestMicrophonePermission).not.toHaveBeenCalled();
   });
 });

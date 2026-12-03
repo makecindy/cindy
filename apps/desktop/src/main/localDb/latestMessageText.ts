@@ -16,8 +16,10 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizz
 import { extractText } from '../sessionTaskSummary.logic.js';
 
 import { getDbClient } from './client/current.js';
+import type { DbClient } from './client/DbClient.js';
 import { extractMessagePreview } from './mapper.js';
 import { messages, sessions } from './schema.js';
+import { EMPTY_ASSISTANT_CONTENT_SQL } from './sessionListProjection.sql.js';
 import {
   isTitleTurnBoundaryUser,
   isVisibleTitleUser,
@@ -73,8 +75,9 @@ export interface LatestVisiblePreviewRow {
  */
 export async function latestVisiblePreviewRow(
   sessionId: string,
+  client: DbClient = getDbClient(),
 ): Promise<LatestVisiblePreviewRow | null> {
-  const [row] = await getDbClient()
+  const [row] = await client
     .drizzle.select({
       clientId: messages.clientId,
       content: messages.content,
@@ -88,6 +91,7 @@ export async function latestVisiblePreviewRow(
         eq(messages.sessionId, sessionId),
         sql`${messages.role} IN ('user', 'assistant')`,
         isNull(messages.rewindAt),
+        sql`(${messages.role} != 'assistant' OR ${messages.content} NOT IN ${sql.raw(EMPTY_ASSISTANT_CONTENT_SQL)})`,
         // SQLite may still evaluate json_extract when OR json_valid is false.
         // CASE keeps malformed historical agent_meta from failing the whole query.
         sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`,
@@ -121,12 +125,14 @@ interface RecentTitleDbRow {
   rowid: number;
 }
 
-function toTitleMessageCandidate(row: RecentTitleDbRow): TitleMessageCandidate | null {
+function toTitleMessageCandidate(
+  row: RecentTitleDbRow,
+  preferHookUserText: boolean,
+): TitleMessageCandidate | null {
   const role = row.role === 'user' ? 'user' : 'assistant';
-  const text = extractText(row.content, role);
-  if (!text) return null;
-
   const agentMeta = parseTitleAgentMeta(row.agentMeta);
+  const text = extractTitleMessageText(row.content, role, agentMeta, preferHookUserText);
+  if (!text) return null;
   return {
     role,
     text,
@@ -135,6 +141,31 @@ function toTitleMessageCandidate(row: RecentTitleDbRow): TitleMessageCandidate |
     toolUseId: row.toolUseId ?? null,
     agentMeta,
   };
+}
+
+/** Use the persisted user-authored body before the caller applies its title budget. */
+function extractTitleMessageText(
+  content: string,
+  role: 'user' | 'assistant',
+  agentMeta: Record<string, unknown> | null,
+  preferHookUserText: boolean,
+): string {
+  const source = agentMeta?.hookSource;
+  if (
+    preferHookUserText &&
+    role === 'user' &&
+    source &&
+    typeof source === 'object' &&
+    !Array.isArray(source)
+  ) {
+    const userText = (source as Record<string, unknown>).userText;
+    if (typeof userText === 'string' && userText.trim()) {
+      // Match hook dispatch's empty-body fallback and preserve the existing
+      // synthetic-input filtering for authored text.
+      return extractText(JSON.stringify({ text: userText.trim() }), role);
+    }
+  }
+  return extractText(content, role);
 }
 
 function parseTitleAgentMeta(raw: string | null): Record<string, unknown> | null {
@@ -200,6 +231,35 @@ export async function latestMessageText(
   return (await latestMessage(sessionId, role)).text;
 }
 
+/** 跳过空正文记录(如只带 agentMeta 的目标达成分隔条)时最多往回看的行数。 */
+const NON_EMPTY_SCAN_LIMIT = 20;
+
+/** 最近一条正文非空的消息文本;窗口内都为空时返回空串。 */
+export async function latestNonEmptyMessageText(
+  sessionId: string,
+  role: 'user' | 'assistant',
+): Promise<string> {
+  const db = getDbClient().drizzle;
+  const clearedAt = await sessionClearedAt(sessionId);
+  const conds = [
+    eq(messages.sessionId, sessionId),
+    eq(messages.role, role),
+    isNull(messages.rewindAt),
+  ];
+  if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
+  const rows = await db
+    .select({ content: messages.content })
+    .from(messages)
+    .where(and(...conds))
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(NON_EMPTY_SCAN_LIMIT);
+  for (const row of rows) {
+    const text = extractText(row.content, role);
+    if (text.trim()) return text;
+  }
+  return '';
+}
+
 /**
  * 最近 `limit` 条有效的 user / assistant 素材,时间正序。`limit` 现在按真实
  * conversation turn 收口后的有效消息计数,不是原始 DB 行数；一个 turn 中的
@@ -212,6 +272,7 @@ async function recentMessagesWithClearedAt(
   clearedAt: number | null,
   snapshotUpperRowid: number | null,
   latestTurnIsInFlight: boolean,
+  preferHookUserText: boolean,
 ): Promise<RecentMessage[]> {
   if (limit <= 0 || snapshotUpperRowid == null) return [];
   const db = getDbClient().drizzle;
@@ -263,7 +324,7 @@ async function recentMessagesWithClearedAt(
     };
 
     const pageCandidates = rows
-      .map(toTitleMessageCandidate)
+      .map((row) => toTitleMessageCandidate(row, preferHookUserText))
       .filter((candidate): candidate is TitleMessageCandidate => candidate !== null);
     candidates.push(...pageCandidates);
     for (const candidate of pageCandidates) {
@@ -315,6 +376,7 @@ async function firstUserMessageWithClearedAt(
   sessionId: string,
   clearedAt: number | null,
   snapshotUpperRowid: number | null,
+  preferHookUserText: boolean,
 ): Promise<OpeningMessage> {
   if (snapshotUpperRowid == null) return { text: '', createdAt: null, rowid: null };
   const db = getDbClient().drizzle;
@@ -337,8 +399,9 @@ async function firstUserMessageWithClearedAt(
     .orderBy(asc(messages.createdAt), asc(messageRowid))
     .limit(OPENING_SCAN_LIMIT);
   for (const row of rows) {
-    if (!isVisibleTitleUser(parseTitleAgentMeta(row.agentMeta))) continue;
-    const text = extractText(row.content, 'user');
+    const agentMeta = parseTitleAgentMeta(row.agentMeta);
+    if (!isVisibleTitleUser(agentMeta)) continue;
+    const text = extractTitleMessageText(row.content, 'user', agentMeta, preferHookUserText);
     if (text) return { text, createdAt: row.createdAt ?? null, rowid: row.rowid };
   }
   return { text: '', createdAt: null, rowid: null };
@@ -352,6 +415,8 @@ export async function regenerateTitleMaterial(
   sessionId: string,
   recentLimit: number,
   latestTurnIsInFlight: boolean | (() => boolean) = false,
+  // Prompt prediction also consumes this material and needs injected context.
+  options: { preferHookUserText?: boolean } = {},
 ): Promise<RegenerateTitleMaterial> {
   const readLatestTurnIsInFlight = (): boolean =>
     typeof latestTurnIsInFlight === 'function'
@@ -367,13 +432,9 @@ export async function regenerateTitleMaterial(
     .where(eq(messages.sessionId, sessionId))
     .get();
   const inFlightAfterSnapshotSubmit = readLatestTurnIsInFlight();
-  const [clearedAt, snapshot] = await Promise.all([
-    sessionClearedAt(sessionId),
-    snapshotPromise,
-  ]);
+  const [clearedAt, snapshot] = await Promise.all([sessionClearedAt(sessionId), snapshotPromise]);
   const snapshotUpperRowid = snapshot?.rowid ?? null;
-  const snapshotLatestTurnIsInFlight =
-    inFlightBeforeSnapshot || inFlightAfterSnapshotSubmit;
+  const snapshotLatestTurnIsInFlight = inFlightBeforeSnapshot || inFlightAfterSnapshotSubmit;
   const [recent, opening] = await Promise.all([
     recentMessagesWithClearedAt(
       sessionId,
@@ -381,8 +442,14 @@ export async function regenerateTitleMaterial(
       clearedAt,
       snapshotUpperRowid,
       snapshotLatestTurnIsInFlight,
+      options.preferHookUserText === true,
     ),
-    firstUserMessageWithClearedAt(sessionId, clearedAt, snapshotUpperRowid),
+    firstUserMessageWithClearedAt(
+      sessionId,
+      clearedAt,
+      snapshotUpperRowid,
+      options.preferHookUserText === true,
+    ),
   ]);
   return { recent, opening };
 }

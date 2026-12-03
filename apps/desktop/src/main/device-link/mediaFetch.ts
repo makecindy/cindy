@@ -24,16 +24,24 @@
  * 其对象被查看器关闭即删,而播放器侧没有自动 skipCache 重试路径,悬空 key 会卡住播放。
  */
 import path from 'node:path';
-import { realpath, stat } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { FILE_INLINE_MAX_BYTES } from '@cindy/device-link';
 
-import * as imageCacheStore from '../imageCacheStore.js';
+import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as videoCacheStore from '../videoCacheStore.js';
-import * as cindyMediaBlobStore from '../cindy-media/blobStore.js';
+import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { uploadLocalFile } from './mediaTransfer.js';
+import { mimeOf, uploadLocalFile } from './mediaTransfer.desktop.js';
 import { createLogger } from '../logger.js';
+import { getDeviceLinkInvokeContext } from './invoke-context.js';
+import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
+import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
+import { readFileVersion } from './fileVersion.js';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
 
 const log = createLogger('device-link:mediaFetch');
 
@@ -67,6 +75,8 @@ export interface MediaFetchResult {
    * presign + 控制端下载」整往返(与 file-browser thumbnail op 同取舍)。
    */
   inlineBase64?: string;
+  transferRequired?: boolean;
+  version?: string;
 }
 
 /** 缩略图最长边:手机聊天气泡最宽 ~360pt@3x≈1080px,1024 足够清晰;点开查看器仍取原图。 */
@@ -136,7 +146,12 @@ async function renderChatThumbnailSharp(absPath: string): Promise<Buffer | null>
   if (!sharp) return null;
   return sharp(absPath)
     .rotate()
-    .resize({ width: THUMB_MAX_EDGE, height: THUMB_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+    .resize({
+      width: THUMB_MAX_EDGE,
+      height: THUMB_MAX_EDGE,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
     .webp({ quality: THUMB_WEBP_QUALITY })
     .toBuffer();
 }
@@ -211,7 +226,9 @@ function isInsideRealDir(realChild: string, realBase: string): boolean {
  * xdt-file/audio URL 上的 SSH 取件上下文。URL 只作声明，真正的 host/workdir
  * 必须按 sessionId 从本地会话库反查，并与 URL 声明逐项一致后才可使用。
  */
-async function parseSshMediaOrigin(url: string): Promise<{ remoteHostId: string; workdir: string } | null> {
+async function parseSshMediaOrigin(
+  url: string,
+): Promise<{ remoteHostId: string; workdir: string } | null> {
   const params = new URL(url).searchParams;
   const hasSessionId = params.has('sessionId');
   const hasRemoteHostId = params.has('remoteHostId');
@@ -221,8 +238,14 @@ async function parseSshMediaOrigin(url: string): Promise<{ remoteHostId: string;
   const sessionId = params.get('sessionId') ?? '';
   const remoteHostId = params.get('remoteHostId') ?? '';
   const workdir = params.get('workdir') ?? '';
-  if (!hasSessionId || !hasRemoteHostId || !hasWorkdir
-    || !sessionId.trim() || !remoteHostId.trim() || !workdir.trim()) {
+  if (
+    !hasSessionId ||
+    !hasRemoteHostId ||
+    !hasWorkdir ||
+    !sessionId.trim() ||
+    !remoteHostId.trim() ||
+    !workdir.trim()
+  ) {
     throw new Error('SSH 媒体参数不完整：sessionId、remoteHostId 和 workdir 必须同时提供');
   }
 
@@ -262,9 +285,11 @@ function lookupUploadCache(
 ): UploadCacheEntry | null {
   const hit = uploadCache.get(url);
   if (!hit) return null;
-  if (now - hit.uploadedAt >= UPLOAD_CACHE_TTL_MS
-    || hit.statSize !== statSize
-    || hit.statMtimeMs !== statMtimeMs) {
+  if (
+    now - hit.uploadedAt >= UPLOAD_CACHE_TTL_MS ||
+    hit.statSize !== statSize ||
+    hit.statMtimeMs !== statMtimeMs
+  ) {
     uploadCache.delete(url);
     return null;
   }
@@ -289,37 +314,58 @@ function rememberUpload(url: string, entry: UploadCacheEntry): void {
  *   invoke 帧 inline 返回(不经 OSS);不可缩(gif/svg/解码失败/超限)自动退回原图路径。
  *   老被控端不识别该字段,自然回落原图 ossKey,控制端两种回包都要兼容。
  */
-export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
-  const record = arg && typeof arg === 'object'
-    ? arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown }
-    : {};
+export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
+  const record =
+    arg && typeof arg === 'object'
+      ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown })
+      : {};
   const url = record.url;
   if (typeof url !== 'string' || !url) throw new Error('media:fetch 缺少 url');
-  const skipCache = record.skipCache === true;
+  const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+  let sharedRoot: string | { file: string } | undefined;
+  if (sharedTask) {
+    sharedRoot = await assertSharedTaskMedia(url, sharedTask);
+  }
   const isPathMedia = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
   const sshOrigin = isPathMedia ? await parseSshMediaOrigin(url) : null;
   const constraints: PathMediaConstraints = isPathMedia
     ? parsePathMediaConstraints(url)
     : { baseDir: null, maxBytes: null };
+  if (maximumBytes !== undefined)
+    constraints.maxBytes = Math.min(constraints.maxBytes ?? maximumBytes, maximumBytes);
   let absPath: string;
+  let sourceVersion: string | undefined;
   let mimeType: string | undefined;
   if (sshOrigin) {
     // SSH 分支的两道约束必须在 materialize **内部**生效:它 stat 完就会把整份文件分片拉进
     // Desktop 磁盘缓存,拉完再判等于流量已经花掉。
-    const sshLimits = constraints.baseDir !== null || constraints.maxBytes !== null
-      ? {
-        ...(constraints.baseDir ? { baseDir: constraints.baseDir } : {}),
-        ...(constraints.maxBytes !== null ? { maxBytes: constraints.maxBytes } : {}),
-      }
-      : undefined;
+    const sshLimits =
+      constraints.baseDir !== null || constraints.maxBytes !== null
+        ? {
+            ...(constraints.baseDir ? { baseDir: constraints.baseDir } : {}),
+            ...(constraints.maxBytes !== null ? { maxBytes: constraints.maxBytes } : {}),
+          }
+        : undefined;
     const materialized = await materializeSshRemoteMedia(sshOrigin, url, undefined, sshLimits);
     if (!materialized.ok) {
       throw new Error(`SSH 媒体取回失败（${materialized.status}）：${materialized.message}`);
     }
     absPath = materialized.cachePath;
+    sourceVersion = materialized.sourceVersion;
     mimeType = materialized.mime;
   } else {
     ({ absPath, mimeType } = resolveLocalMedia(url));
+    if (!isPathMedia && mimeType?.startsWith('image/')) {
+      try {
+        const source = await stat(absPath);
+        if (!source.isFile()) throw new Error('[MEDIA_SOURCE_MISSING] Media source is not a file');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
+        }
+        throw error;
+      }
+    }
   }
   // For file/audio schemes the requested URL path carries the semantic
   // extension; if it resolves through a symlink whose target has a different
@@ -342,10 +388,16 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
     let real: string;
     try {
       real = await realpath(absPath);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');
       throw new Error('媒体文件不存在或不可读');
     }
     // realpath 再查:挡字面形式看似无害的 symlink 逃逸。
+    if (sharedRoot && (typeof sharedRoot === 'string'
+      ? !isInsideRealDir(real, sharedRoot)
+      : path.relative(sharedRoot.file, real) !== '')) {
+      throw new Error('[PERMISSION_DENIED] Media left the shared task file scope');
+    }
     if (!isPathAllowedAgainst(real, getSensitiveMediaBlocklist())) {
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
@@ -372,14 +424,80 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
 
   // 大小门禁:必须在 uploadLocalFile 之前(review P2)。SSH 分支已在 materialize 内部按
   // 远端 stat 判过,这里只管本机分支(realpath 后 stat,与后续上传读的是同一个 inode)。
-  if (constraints.maxBytes !== null && !sshOrigin) {
+  // 静态图片带 thumbnail:true 时由下方缩图分支按 THUMB_INPUT_MAX_BYTES 放行降采样;
+  // 若缩图失败回退到原图上传,则在进入上传路径前强制执行 maxBytes,不产生超限上传。
+  const deferMaxBytesForThumbnail = record.thumbnail === true && canThumbnail(absPath, mimeType);
+  if (constraints.maxBytes !== null && !sshOrigin && !deferMaxBytesForThumbnail) {
     const sizeStat = await stat(absPath);
     if (sizeStat.size > constraints.maxBytes) {
-      log.warn(`media:fetch rejected oversize ${sizeStat.size}B > ${constraints.maxBytes}B ${url.slice(0, 60)}`);
+      log.warn(
+        `media:fetch rejected oversize ${sizeStat.size}B > ${constraints.maxBytes}B ${url.slice(0, 60)}`,
+      );
       throw new Error(`资源超出取件大小上限(${sizeStat.size} > ${constraints.maxBytes} 字节)`);
     }
   }
 
+  return {
+    absPath, mimeType, uploadExtHint, maxBytes: constraints.maxBytes,
+    // Only the authorized SSH materializer supplies immutable versioned copies.
+    sourceVersion,
+  };
+}
+
+export function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
+  const scope = activeOwnerScopeKey();
+  const assertCurrent = () => { if (scope !== activeOwnerScopeKey()) throw new Error('DEVICE_LINK_SCOPE_CHANGED'); };
+  return fetchLocalMediaForOwner(arg, assertCurrent).then((result) => { assertCurrent(); return result; });
+}
+async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void): Promise<MediaFetchResult> {
+  const record =
+    arg && typeof arg === 'object'
+      ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown; prepareOnly?: unknown; metadataOnly?: unknown })
+      : {};
+  const { absPath, mimeType, uploadExtHint, maxBytes, sourceVersion } = await resolveAuthorizedMedia(arg);
+  assertCurrent();
+  const url = record.url as string;
+  const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+  const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
+  const transportScope = agentNetMediaCacheScope();
+  const cacheKey = (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
+  const skipCache = record.skipCache === true;
+  if (record.prepareOnly === true && record.thumbnail !== true) {
+    const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const before = await file.stat();
+      if (!before.isFile()) throw new Error('REMOTE_FILE_NOT_REGULAR');
+      if (maxBytes !== null && before.size > maxBytes) throw new Error('REMOTE_FILE_TOO_LARGE');
+      const identity = await readFileVersion(file, absPath, before, sourceVersion);
+      const result = {
+        ossKey: '',
+        size: before.size,
+        version: identity.version,
+        mimeType:
+          mimeType ??
+          mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
+      };
+      if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
+        log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
+        return { ...result, transferRequired: true };
+      }
+      // Bounded read: a growing file cannot allocate an unbounded relay response.
+      const bytes = identity.bytes ?? Buffer.alloc(before.size);
+      let offset = identity.bytes ? bytes.length : 0;
+      while (offset < bytes.length) {
+        const read = await file.read(bytes, offset, bytes.length - offset, offset);
+        if (!read.bytesRead) throw new Error('REMOTE_FILE_CHANGED');
+        offset += read.bytesRead;
+      }
+      const after = await file.stat();
+      if ((await readFileVersion(file, absPath, after, sourceVersion)).version !== result.version)
+        throw new Error('REMOTE_FILE_CHANGED');
+      log.debug(`media:fetch prepare → inline size=${before.size} mime=${result.mimeType}`);
+      return { ...result, inlineBase64: bytes.toString('base64') };
+    } finally {
+      await file.close();
+    }
+  }
   if (record.thumbnail === true && canThumbnail(absPath, mimeType)) {
     try {
       // 输入体量护栏:病态大图(> 48MB)解码成本失控,直接放弃缩图走原图路径;
@@ -388,7 +506,9 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
       const inputStat = await stat(absPath);
       if (inputStat.size > 0 && inputStat.size <= THUMB_INPUT_MAX_BYTES) {
         const thumb = await withRenderTimeout(thumbnailRenderer(absPath), THUMB_RENDER_TIMEOUT_MS);
-        if (thumb && thumb.byteLength > 0 && thumb.byteLength <= THUMB_INLINE_MAX_BYTES) {
+        const inlineCap =
+          maxBytes !== null ? Math.min(THUMB_INLINE_MAX_BYTES, maxBytes) : THUMB_INLINE_MAX_BYTES;
+        if (thumb && thumb.byteLength > 0 && thumb.byteLength <= inlineCap) {
           log.debug(`media:fetch thumb ${url.slice(0, 40)} → inline ${thumb.byteLength}B`);
           return {
             ossKey: '',
@@ -404,16 +524,39 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
         url: url.slice(0, 60),
       });
     }
-    // 缩不动(输入超限/产物超限/超时/失败)→ 继续走下面的原图上传路径。
+    // 缩不动(输入超限/产物超限/超时/失败)→ 回退原图上传前先执行 maxBytes 门禁,
+    // 避免连 readIdentity 哈希/上传预签名都白做。
+    if (maxBytes !== null) {
+      const fallbackStat = await stat(absPath);
+      if (fallbackStat.size > maxBytes) {
+        log.warn(
+          `media:fetch rejected oversize fallback ${fallbackStat.size}B > ${maxBytes}B ${url.slice(0, 60)}`,
+        );
+        throw new Error(`资源超出取件大小上限(${fallbackStat.size} > ${maxBytes} 字节)`);
+      }
+    }
   }
 
   // cindy-media 地址=内容指纹,永不变更,是最理想的上传去重键。
   const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://');
-  let st: { size: number; mtimeMs: number } | null = null;
-  if (cacheable) {
-    st = await stat(absPath);
+  const versioned = !cacheable && !/^(audio|video)\//.test(
+    mimeType ?? mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
+  );
+  const readIdentity = async () => {
+    const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const st = await file.stat();
+      if (!st.isFile()) throw new Error('REMOTE_FILE_NOT_REGULAR');
+      return { stat: st, ...(await readFileVersion(file, absPath, st, sourceVersion)) };
+    } finally {
+      await file.close();
+    }
+  };
+  const beforeUpload = versioned ? await readIdentity() : null;
+  const st = beforeUpload?.stat ?? (cacheable ? await stat(absPath) : null);
+  if (cacheable && st) {
     if (!skipCache) {
-      const hit = lookupUploadCache(url, st.size, st.mtimeMs, Date.now());
+      const hit = lookupUploadCache(cacheKey, st.size, st.mtimeMs, Date.now());
       if (hit) {
         log.debug(`media:fetch cache hit ${url.slice(0, 40)} → ossKey=${hit.ossKey}`);
         return { ossKey: hit.ossKey, mimeType: hit.mimeType, size: hit.size };
@@ -421,12 +564,16 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
     }
   }
 
-  const uploaded = await uploadLocalFile(absPath, {
+  if (sharedTask && !sharedTask.isCurrent()) throw new Error('[PERMISSION_DENIED] Shared task access revoked');
+  assertCurrent();
+  const uploaded = await withSharedTaskMedia(sharedTask?.author.sharedTaskId, () => uploadLocalFile(absPath, {
+    assertCurrent,
+    ...(maxBytes !== null ? { maxBytes } : {}),
     ...(mimeType ? { contentType: mimeType } : {}),
     ...(uploadExtHint ? { extHint: uploadExtHint } : {}),
-  });
+  }));
   if (cacheable && st) {
-    rememberUpload(url, {
+    rememberUpload(cacheKey, {
       ossKey: uploaded.key,
       mimeType: uploaded.contentType,
       size: uploaded.size,
@@ -436,7 +583,13 @@ export async function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResu
     });
   }
   log.debug(`media:fetch ${url.slice(0, 40)} → ossKey=${uploaded.key} size=${uploaded.size}`);
-  return { ossKey: uploaded.key, mimeType: uploaded.contentType, size: uploaded.size };
+  // Fallback downloads can join the same durable version cache as direct transfers.
+  // A changing source remains viewable but must never be indexed under an old version.
+  const afterUpload = versioned ? await readIdentity().catch(() => null) : null;
+  const version = beforeUpload && afterUpload && uploaded.size === beforeUpload.stat.size
+    && beforeUpload.version === afterUpload.version
+    ? beforeUpload.version : undefined;
+  return { ossKey: uploaded.key, mimeType: uploaded.contentType, size: uploaded.size, ...(version ? { version } : {}) };
 }
 
 export const __testing = {

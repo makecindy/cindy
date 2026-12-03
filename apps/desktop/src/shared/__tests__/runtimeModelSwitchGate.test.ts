@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   assessRuntimeModelSwitchGate,
+  applyWithVerifiedModelWindow,
   buildDeferredRuntimeSelectionProfile,
   nextDeferredModelWindowRetry,
+  shouldSkipColdPiWindowRehydration,
 } from '../runtimeModelSwitchGate';
 
 const million = 1_000_000;
@@ -21,6 +23,19 @@ const base = {
 };
 
 describe('assessRuntimeModelSwitchGate', () => {
+  // Quota fallback must recover known target pressure even without old-route
+  // metadata. Previously only a verified shrink could reach recovery (unit).
+  it.each([undefined, twoHundredK, 128_000])('prepares an overflowing target with current window %s', verifiedCurrentWindow => {
+    expect(assessRuntimeModelSwitchGate({ ...base, verifiedCurrentWindow,
+      verifiedTargetWindow: twoHundredK, contextTokens: 220_000 }))
+      .toEqual({ skipRebuild: false, defer: false });
+  });
+  // Codex can compact with the previous model before sampling the smaller one.
+  // Rebuilding here would discard the native history before it gets that chance.
+  it.each([false, true])('leaves Codex shrink compaction to native (remote=%s)', (isRemote) => {
+    expect(assessRuntimeModelSwitchGate({ ...base, agentKind: 'codex', isRemote,
+      verifiedTargetWindow: twoHundredK })).toEqual({ skipRebuild: true, defer: false });
+  });
   it.each([
     {
       name: 'same route idle → hot apply, no rebuild',
@@ -182,7 +197,7 @@ describe('assessRuntimeModelSwitchGate', () => {
       want: { skipRebuild: false, defer: true },
     },
     {
-      name: 'Codex shrink danger running → defer',
+      name: 'Codex shrink danger running → native switch without destructive rebuild',
       input: {
         ...base,
         agentKind: 'codex',
@@ -190,7 +205,7 @@ describe('assessRuntimeModelSwitchGate', () => {
         verifiedTargetWindow: twoHundredK,
         contextTokens: 190_000,
       },
-      want: { skipRebuild: false, defer: true },
+      want: { skipRebuild: true, defer: false },
     },
     {
       name: 'remote running same-route effort-only → still defer',
@@ -212,75 +227,138 @@ describe('assessRuntimeModelSwitchGate', () => {
   });
 });
 
+describe('shouldSkipColdPiWindowRehydration', () => {
+  it.each([
+    {
+      name: 'live usage far below the target window → skip the 2~3s cold start',
+      input: { contextTokens: 26_921, targetContextWindow: million },
+      want: true,
+    },
+    {
+      name: 'empty context → nothing to protect, skip',
+      input: { contextTokens: 0, targetContextWindow: twoHundredK },
+      want: true,
+    },
+    {
+      name: 'warn band still hot-applies (no rebuild) → skip',
+      input: { contextTokens: 150_000, targetContextWindow: twoHundredK },
+      want: true,
+    },
+    {
+      name: 'danger band can need the shrink handoff → verify',
+      input: { contextTokens: 185_000, targetContextWindow: twoHundredK },
+      want: false,
+    },
+    {
+      name: 'overflow can need confirmation → verify',
+      input: { contextTokens: 240_000, targetContextWindow: twoHundredK },
+      want: false,
+    },
+    {
+      name: 'missing live usage must not skip verification',
+      input: { contextTokens: null, targetContextWindow: twoHundredK },
+      want: false,
+    },
+    {
+      name: 'unknown target window must not skip verification',
+      input: { contextTokens: 26_921, targetContextWindow: null },
+      want: false,
+    },
+    {
+      name: 'non-positive target window is not a verified ceiling',
+      input: { contextTokens: 26_921, targetContextWindow: 0 },
+      want: false,
+    },
+  ])('$name', ({ input, want }) => {
+    expect(shouldSkipColdPiWindowRehydration(input)).toBe(want);
+  });
+});
+
 describe('buildDeferredRuntimeSelectionProfile', () => {
-  it('keeps the clicked high + Fast on the pending profile',
-    () => {
-      expect(
-        buildDeferredRuntimeSelectionProfile({
-          agentKind: 'claude-code',
-          model: 'claude-fable-5',
-          providerId: 'cindy',
-          atomicSelection: { effort: 'high', fastMode: true },
-          currentFastMode: false,
-        }),
-      ).toEqual({
+  it('keeps the clicked high + Fast on the pending profile', () => {
+    expect(
+      buildDeferredRuntimeSelectionProfile({
         agentKind: 'claude-code',
         model: 'claude-fable-5',
         providerId: 'cindy',
-        effort: 'high',
-        fastMode: true,
-      });
-    },
-  );
+        atomicSelection: { effort: 'high', fastMode: true },
+        currentFastMode: false,
+      }),
+    ).toEqual({
+      agentKind: 'claude-code',
+      model: 'claude-fable-5',
+      providerId: 'cindy',
+      effort: 'high',
+      fastMode: true,
+    });
+  });
 
-  it('no-rank model pending effort is null, not leftover high',
-    () => {
-      expect(
-        buildDeferredRuntimeSelectionProfile({
-          agentKind: 'claude-code',
-          model: 'local-llama',
-          providerId: 'custom:ollama',
-          atomicSelection: { effort: null, fastMode: false },
-          currentFastMode: true,
-        }).effort,
-      ).toBeNull();
-    },
-  );
+  it('no-rank model pending effort is null, not leftover high', () => {
+    expect(
+      buildDeferredRuntimeSelectionProfile({
+        agentKind: 'claude-code',
+        model: 'local-llama',
+        providerId: 'custom:ollama',
+        atomicSelection: { effort: null, fastMode: false },
+        currentEffort: 'xhigh',
+        currentFastMode: true,
+      }).effort,
+    ).toBeNull();
+  });
 
-  it('without atomic selection, Fast falls back to the live session, effort stays null',
-    () => {
-      expect(
-        buildDeferredRuntimeSelectionProfile({
-          agentKind: 'codex',
-          model: 'gpt-5.5',
-          providerId: 'openai',
-          currentFastMode: true,
-        }),
-      ).toMatchObject({ effort: null, fastMode: true });
-    },
-  );
+  // Regression: scheduler Pi route refresh omitted atomicSelection and projected
+  // null over an xhigh session. Both immediate and queued profiles use this
+  // production builder; previous coverage only exercised explicit selections.
+  // Unit tier: no native process or database is needed to reproduce the lost axis.
+  it.each(['xhigh', null] as const)('route-only refresh preserves current effort %s', (currentEffort) => {
+    expect(
+      buildDeferredRuntimeSelectionProfile({
+        agentKind: 'pi',
+        model: 'reasoner',
+        providerId: 'custom',
+        currentEffort,
+        currentFastMode: true,
+      }),
+    ).toMatchObject({ effort: currentEffort, fastMode: true });
+  });
 });
 
 describe('nextDeferredModelWindowRetry', () => {
-  it('idle settle with no extra confirmation is done',
-    () => {
-      expect(nextDeferredModelWindowRetry(false, undefined)).toEqual({ action: 'done' });
-    },
-  );
+  it('idle settle with no extra confirmation is done', () => {
+    expect(nextDeferredModelWindowRetry(false, undefined)).toEqual({ action: 'done' });
+  });
 
-  it('retries with the verified window instead of dropping the selection',
-    () => {
-      expect(nextDeferredModelWindowRetry(true, 200_000)).toEqual({
-        action: 'retry',
-        confirmedContextWindow: 200_000,
-      });
-    },
-  );
+  it('retries with the verified window instead of dropping the selection', () => {
+    expect(nextDeferredModelWindowRetry(true, 200_000)).toEqual({
+      action: 'retry',
+      confirmedContextWindow: 200_000,
+    });
+  });
 
-  it('cancels only when confirmation is required but no window was verified',
-    () => {
-      expect(nextDeferredModelWindowRetry(true, undefined)).toEqual({ action: 'cancel' });
-      expect(nextDeferredModelWindowRetry(true, 0)).toEqual({ action: 'cancel' });
-    },
-  );
+  it('cancels only when confirmation is required but no window was verified', () => {
+    expect(nextDeferredModelWindowRetry(true, undefined)).toEqual({ action: 'cancel' });
+    expect(nextDeferredModelWindowRetry(true, 0)).toEqual({ action: 'cancel' });
+  });
+});
+
+describe('saved model selection window recovery', () => {
+  it('retries with exactly the verified target window before reporting success', async () => {
+    const apply = vi
+      .fn()
+      .mockResolvedValueOnce({
+        contextWindowConfirmationRequired: 200_000,
+        contextTokensForConfirmation: 400_000,
+      })
+      .mockResolvedValueOnce({ applied: true });
+    await expect(applyWithVerifiedModelWindow(apply)).resolves.toEqual({ applied: true });
+    expect(apply.mock.calls).toEqual([[], [200_000]]);
+  });
+  it('does not guess unknown windows or loop if the verified window changes', async () => {
+    const unknown = vi.fn(async () => ({ contextTokensForConfirmation: 400_000 }));
+    await expect(applyWithVerifiedModelWindow(unknown)).rejects.toThrow('could not be verified');
+    expect(unknown).toHaveBeenCalledOnce();
+    const changed = vi.fn(async () => ({ contextWindowConfirmationRequired: 200_000 }));
+    await expect(applyWithVerifiedModelWindow(changed)).rejects.toThrow('changed during recovery');
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
 });

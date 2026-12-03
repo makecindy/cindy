@@ -130,7 +130,41 @@ describe('rail 过滤(suspended)', () => {
 
   it('sourcesForModel / effectiveSourceIdForModel 不解析到 suspended 来源', () => {
     expect(sourcesForModel(views, 'claude-opus-5', 'claude-code').map((p) => p.id)).toEqual(['beta']);
-    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('beta');
+    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBeNull();
+    expect(effectiveSourceIdForModel(views, null, 'claude-opus-5', 'claude-code')).toBe('beta');
+  });
+});
+
+// 依据:隐藏是陈列、停用是准入(本文件头注的两根轴)。回归点是「把隐藏做成停用」——
+// 用户隐藏供应商后辅助模型链 / 已有会话解析不到来源。最小失败输入:同一个被隐藏的
+// 供应商,分别走路由口径与「给人挑的清单」口径(tier: unit,纯函数)。
+describe('供应商级隐藏(hidden)只收起清单,不影响路由', () => {
+  const views = buildRegistry(CATALOG, ALL_CONNECTED, {}, { hiddenProviders: { alpha: true } });
+  const visible = () => true;
+
+  it('路由与来源解析照常落到被隐藏的供应商,它也不算停用', () => {
+    expect(views.find((v) => v.id === 'alpha')).toMatchObject({ hidden: true });
+    expect(views.find((v) => v.id === 'alpha')!.suspended).toBeUndefined();
+    expect(connectedProvidersForAgent(views, 'claude-code').map((p) => p.id)).toEqual(['alpha', 'beta']);
+    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-sonnet-5', 'claude-code')).toBe('alpha');
+    // 不带可见性谓词 = 路由 / 能力快照口径:隐藏不生效。
+    expect(deriveModelList({ providers: views, agent: 'claude-code', dedupe: 'none' })
+      .some((m) => m.sourceProviderId === 'alpha')).toBe(true);
+  });
+
+  it('带可见性谓词的清单把它整家收起;选中行与 includeHiddenProviders 是两个出口', () => {
+    const listed = (extra: Partial<Parameters<typeof deriveModelSections>[0]> = {}) =>
+      deriveModelSections({ providers: views, agent: 'claude-code', isVisible: visible, ...extra })
+        .map((section) => [section.provider.id, section.models.map((m) => m.id)]);
+    expect(listed()).toEqual([['beta', ['claude-opus-5']]]);
+    expect(listed({ keepSelected: { providerId: 'alpha', modelId: 'claude-sonnet-5' } })).toEqual([
+      ['alpha', ['claude-sonnet-5']],
+      ['beta', ['claude-opus-5']],
+    ]);
+    expect(listed({ includeHiddenProviders: true })).toEqual([
+      ['alpha', ['claude-opus-5', 'claude-sonnet-5']],
+      ['beta', ['claude-opus-5']],
+    ]);
   });
 });
 
@@ -144,8 +178,9 @@ describe('来源过滤(模型级停用拷贝)', () => {
     expect(sourcesForModel(views, 'claude-opus-5', 'claude-code').map((p) => p.id)).toEqual(['beta']);
   });
 
-  it('effectiveSourceIdForModel 落到启用拷贝;全部拷贝停用时解析为 null', () => {
-    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('beta');
+  it('显式停用来源不替换账号；隐式默认仍选择启用拷贝', () => {
+    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBeNull();
+    expect(effectiveSourceIdForModel(views, null, 'claude-opus-5', 'claude-code')).toBe('beta');
     const allDisabled = buildRegistry(CATALOG, ALL_CONNECTED, {}, {
       disabledModels: { 'alpha:claude-opus-5': true, 'beta:claude-opus-5': true },
     });
@@ -153,7 +188,7 @@ describe('来源过滤(模型级停用拷贝)', () => {
   });
 
   it('actualSourceIdForModel(实际路由口径)保留停用拷贝:运行中会话的展示跟真实路由', () => {
-    // 准入口径(effective)解析到替代来源 beta;实际路由口径(actual)必须仍是会话
+    // 准入口径(effective)拒绝停用来源;实际路由口径(actual)必须仍是会话
     // 真正在用的来源 —— 显式点名的停用来源原样保留,隐式解析仍落原生默认
     // (PR #744 review 第五轮:图标/价格/Fast/选中行豁免不能显示成替代来源)。
     expect(actualSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('alpha');
@@ -176,7 +211,8 @@ describe('retired tombstone 的新路由与运行中会话分层', () => {
   const views = buildRegistry(retiredCatalog, ALL_CONNECTED, {});
 
   it('effective 新路由跳过 retired；actual 仍保留运行中会话的真实来源', () => {
-    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('beta');
+    expect(effectiveSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBeNull();
+    expect(effectiveSourceIdForModel(views, null, 'claude-opus-5', 'claude-code')).toBe('beta');
     expect(actualSourceIdForModel(views, 'alpha', 'claude-opus-5', 'claude-code')).toBe('alpha');
   });
 

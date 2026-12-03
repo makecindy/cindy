@@ -52,6 +52,7 @@ export function MobileBoundaryNotice({ type, data }: {
         )}
         <View style={styles.divider} />
       </View>
+      {card.handoffNotice ? <Text style={styles.handoffNotice}>{card.handoffNotice}</Text> : null}
       {expanded && hasDetail ? (
         <View style={styles.detail}>
           {card.subtitle ? <Text style={styles.detailTitle}>{card.subtitle}</Text> : null}
@@ -88,6 +89,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
     fontVariant: ['tabular-nums'],
   },
+  handoffNotice: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    textAlign: 'center',
+  },
   detail: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
@@ -98,5 +105,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: spacing.md,
   },
   detailTitle: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
-  detailBody: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.body },
+  detailBody: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
 });

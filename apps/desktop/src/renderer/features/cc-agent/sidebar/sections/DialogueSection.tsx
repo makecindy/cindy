@@ -40,12 +40,7 @@ import type {
 import type { Session } from '@/lib/ccAgent.types';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
-import {
-  MENU_CONTENT_CLASS,
-  MENU_ITEM_CLASS,
-  MENU_ROW_CLASS,
-  MENU_SUB_CONTENT_CLASS,
-} from '../menuStyles';
+import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from '../menuStyles';
 
 export type DialogueSortBy = 'recency' | 'time' | 'title';
 
@@ -79,7 +74,7 @@ export interface DialogueSectionProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
@@ -176,7 +171,7 @@ export function DialogueSection({
                 aria-label={toggleLabel}
                 aria-expanded={!collapsed}
                 className={cn(
-                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-md',
+                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-lg',
                   // 无灰底 hover(2026-07 用户定稿):纯色加深反馈,与段标题一致。
                   'text-[var(--sidebar-list-muted)]',
                   'transition-colors hover:text-[var(--sidebar-nav-text)]',
@@ -195,7 +190,7 @@ export function DialogueSection({
                   type="button"
                   aria-label={t('ccAgent.sidebar.dialogueSettingsAria', { sortBy: sortByLabel })}
                   className={cn(
-                    'flex h-7 w-7 items-center justify-center rounded-md',
+                    'flex h-7 w-7 items-center justify-center rounded-lg',
                     'text-[var(--sidebar-list-muted)]',
                     'transition-colors hover:text-[var(--sidebar-nav-text)]',
                   )}
@@ -204,12 +199,7 @@ export function DialogueSection({
                 </button>
               </Tip>
             </DropdownMenuTrigger>
-            <DropdownMenuContent
-              side="bottom"
-              align="start"
-              sideOffset={8}
-              className={cn(MENU_CONTENT_CLASS, 'w-[196px]')}
-            >
+            <DropdownMenuContent side="bottom" align="start" sideOffset={8} className="w-[196px]">
               <div className="px-2 py-1.5 text-xs font-medium text-[var(--cmd-palette-item-meta)]">
                 {t('ccAgent.sidebar.dialogueSettings')}
               </div>
@@ -224,10 +214,7 @@ export function DialogueSection({
                     className="shrink-0 text-[var(--cmd-palette-item-meta)]"
                   />
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent
-                  sideOffset={8}
-                  className={cn(MENU_SUB_CONTENT_CLASS, 'w-[180px]')}
-                >
+                <DropdownMenuSubContent sideOffset={8} className="w-[180px]">
                   {DIALOGUE_SORT_OPTIONS.map((option) => (
                     <DropdownMenuItem
                       key={option.value}
@@ -254,7 +241,7 @@ export function DialogueSection({
               disabled={createDisabled}
               aria-label={t('ccAgent.sidebar.newDialogue')}
               className={cn(
-                'flex h-7 w-7 items-center justify-center rounded-md',
+                'flex h-7 w-7 items-center justify-center rounded-lg',
                 'text-[var(--text-tertiary)]',
                 'transition-colors hover:text-[var(--text-secondary)]',
               )}

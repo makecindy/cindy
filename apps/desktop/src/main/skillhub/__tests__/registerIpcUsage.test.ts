@@ -1,8 +1,38 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-ipc-management-'));
+afterAll(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
+const expectedAttestedRoot = (value: string): string => {
+  const physicalRoot = fs.realpathSync.native(value);
+  return process.platform === 'win32' ? physicalRoot.toLowerCase() : physicalRoot;
+};
+const setCindySkillEnabled = vi.fn(async () => undefined);
+const isCindyLearnSkillEnabled = vi.fn(() => true);
+vi.mock('../activationPreferences', () => ({
+  isCindyLearnSkillEnabled,
+  isCindyLearnSkillEnabledForListing: isCindyLearnSkillEnabled,
+  setCindySkillEnabled,
+}));
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
+const comparePublishedSkill = vi.fn();
+vi.mock('../publishedComparison', () => ({ comparePublishedSkill }));
 const showOpenDialog = vi.fn();
+const showMessageBox = vi.fn();
+vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 const assertTrustedAppRendererEvent = vi.fn();
+const isTrustedAppRendererWindow = vi.fn();
+const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
+vi.mock('../publishService', () => ({
+  SkillPublishService: class {
+    constructor(options: { onProgress: (event: unknown) => void }) {
+      publishServiceOptions.onProgress = options.onProgress;
+    }
+  },
+}));
 const importLocalSkillMocks = vi.hoisted(() => ({
   inspectLocalSkill: vi.fn(),
   importLocalSkill: vi.fn(),
@@ -11,6 +41,8 @@ const installServiceMocks = vi.hoisted(() => ({
   install: vi.fn(),
   cancelInstall: vi.fn(),
   uninstall: vi.fn(),
+  retryUninstallCleanup: vi.fn(),
+  listPendingUninstallCleanups: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -24,6 +56,7 @@ vi.mock('electron', () => ({
   },
   dialog: {
     showOpenDialog,
+    showMessageBox,
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -32,15 +65,47 @@ vi.mock('electron', () => ({
   },
 }));
 
+// Captures the remote Skills provider that registerSkillhubIpc publishes when relay is online.
+const registeredRemoteProviders = vi.hoisted(
+  () => [] as Array<{ list?: (context: { controllerDeviceId: string }) => Promise<unknown> }>,
+);
+vi.mock('../../device-link/remoteResourceRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/remoteResourceRegistry')>()),
+  remoteResourceRegistry: {
+    register: (provider: (typeof registeredRemoteProviders)[number]) => {
+      registeredRemoteProviders.push(provider);
+      return () => undefined;
+    },
+  },
+}));
+// Remote access for that provider: control enabled, owner scope current, peer still authorized.
+vi.mock('../../device-link/settings-store.desktop', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/settings-store.desktop')>()),
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+}));
+vi.mock('../../device-link/broadcast-tap', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/broadcast-tap')>()),
+  captureDataOwnerBroadcastScope: () => ({}),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+}));
+vi.mock('../../plugin-oauth/runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../plugin-oauth/runtime')>()),
+  capturePluginOauthPeer: () => () => undefined,
+}));
+
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent,
+  isTrustedAppRendererWindow,
 }));
 
 const getCurrentDataOwnerId = vi.fn((): string | null => 'local-v1');
 vi.mock('../../authManager', () => ({ getCurrentDataOwnerId }));
 
+const ownerState = { generation: 1, pending: false };
 vi.mock('../../appSessionState', () => ({
-  isAppSessionBoundaryPending: vi.fn(() => false),
+  activeOwnerScopeKey: () => `cloud:owner:${ownerState.generation}`,
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: ownerState.generation }),
+  isAppSessionBoundaryPending: vi.fn(() => ownerState.pending),
 }));
 
 const ensureReady = vi.fn();
@@ -62,6 +127,7 @@ const listSkillFolderChildren = vi.fn();
 const readSkillSiblingFile = vi.fn();
 const renameLocalSkill = vi.fn();
 const scanAllSkills = vi.fn();
+const getManagedSkillRoots = vi.fn((): string[] => []);
 const writeSkillFile = vi.fn();
 const resolveExistingSkillPathForGrant = vi.fn();
 const isExistingSkillPathGranted = vi.fn();
@@ -76,6 +142,13 @@ vi.mock('../scanner', () => ({
   scanAllSkills,
   writeSkillFile,
 }));
+
+const inspectSkillListGrants = vi.fn();
+vi.mock('../customizationScanHost', async () => {
+  const { prepareSkillScanGrants } = await import('../skillScanGrants');
+  inspectSkillListGrants.mockImplementation(async (input) => prepareSkillScanGrants(input, resolveExistingSkillPathForGrant));
+  return { inspectSkillListGrants };
+});
 
 vi.mock('../folderHash', () => ({
   computeFolderHashDetailed: vi.fn(),
@@ -108,14 +181,24 @@ const marketService = {
   info: vi.fn(),
   listMarket: vi.fn(),
   listPublishedVersions: vi.fn(),
+  getScanStatus: vi.fn(),
   sync: vi.fn(),
   updatePublished: vi.fn(),
 };
 
 describe('registerSkillhubIpc usage handlers', () => {
   beforeEach(async () => {
+    publishServiceOptions.onProgress = null;
+    isTrustedAppRendererWindow.mockReset();
+    ownerState.generation = 1;
+    ownerState.pending = false;
+    installServiceMocks.listPendingUninstallCleanups.mockReturnValue([]);
+    isCindyLearnSkillEnabled.mockReturnValue(true);
     handlers.clear();
     vi.clearAllMocks();
+    comparePublishedSkill.mockReset().mockResolvedValue({ status: 'same', version: '1.0.0', pending: false });
+    renameLocalSkill.mockReset();
+    getManagedSkillRoots.mockReturnValue([]);
     getCurrentDataOwnerId.mockReturnValue('local-v1');
     getCurrentDbClientSnapshot.mockReset();
     getCurrentDbClientSnapshot.mockReturnValue({
@@ -125,6 +208,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
     ensureReady.mockResolvedValue({ ready: true });
     requestLocalSkillUsageAnalyticsRefresh.mockReturnValue(null);
+    showMessageBox.mockReset();
+    showMessageBox.mockResolvedValue({ response: 0 });
     showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
     getAllowedProjectRoots.mockResolvedValue(['/repo', '/old', '/new']);
     resolveExistingSkillPathForGrant.mockImplementation((candidate: string) => (
@@ -136,9 +221,284 @@ describe('registerSkillhubIpc usage handlers', () => {
     const { registerSkillhubIpc } = await import('../registerIpc');
     registerSkillhubIpc({
       getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
       getAllowedProjectRoots,
       marketService: marketService as never,
       publishService: { publish, cancel } as never,
+    });
+  });
+
+  it.each(['unchanged', 'generation', 'revoked', 'failure', '429', '503', 'network', '404'] as const)(
+    'binds publication comparison to the scanned local identity and original account: %s', async (transition) => {
+      const sender = { id: 75, on: vi.fn(), once: vi.fn() };
+      const source = fs.mkdtempSync(path.join(fixtureRoot, 'compare-'));
+      const absolutePath = fs.realpathSync.native(source);
+      getAllowedProjectRoots.mockResolvedValue([source]);
+      const scannedSkill = {
+        id: 'demo', kind: 'skill', name: 'local-name', registrySkillName: 'registered-slug',
+        absolutePath, discoveredPath: source,
+        scope: 'project', projectRoot: source,
+      };
+      scanAllSkills.mockResolvedValueOnce({ skills: [scannedSkill], sources: [] });
+      await handlers.get('skillhub:scan')!({ sender }, { projects: [] });
+      const params = { absolutePath, skillId: 'demo', includeDiff: true };
+      await expect(handlers.get('skillhub:compare-published')!({ sender: { id: 76 } }, params))
+        .rejects.toThrow('Refresh the Skill list');
+      await expect(handlers.get('skillhub:compare-published')!({ sender }, { ...params, skillId: 'other' }))
+        .rejects.toThrow('Refresh the Skill list');
+      expect(comparePublishedSkill).not.toHaveBeenCalled();
+      comparePublishedSkill.mockImplementationOnce(async () => {
+        if (transition === 'generation') ownerState.generation++;
+        if (transition === 'revoked') getAllowedProjectRoots.mockResolvedValueOnce([]);
+        if (transition === 'failure') throw new Error('unreadable local directory');
+        if (['429', '503', 'network', '404'].includes(transition)) {
+          const { ServerApiError } = await import('../../serverApiClient.desktop');
+          throw new ServerApiError('TEST_ERROR', transition === 'network' ? 0 : Number(transition), 'remote failure');
+        }
+        return { status: 'different', version: '1.0.0', pending: false, changes: [{ oldContent: 'private content' }] };
+      });
+      const response = await Promise.resolve(handlers.get('skillhub:compare-published')!({ sender }, params))
+        .catch((error) => ({ error }));
+      expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith({ sender });
+      expect(comparePublishedSkill).toHaveBeenCalledWith(scannedSkill, marketService, true);
+      if (transition === 'unchanged') expect(response).toMatchObject({ status: 'different' });
+      else {
+        if (transition === 'generation' || transition === 'revoked') expect(response).toMatchObject({ error: expect.any(Error) });
+        else expect(response).toEqual({ status: 'unavailable', ...(['429', '503', 'network'].includes(transition) ? { reason: 'service' } : {}) });
+        expect(JSON.stringify(response)).not.toContain('private content');
+      }
+    },
+  );
+
+  it('does not publish grants when the owner changes during isolated grant preparation', async () => {
+    let finish!: (value: { entries: Array<{ root: string }>; records: never[] }) => void;
+    inspectSkillListGrants.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    scanAllSkills.mockResolvedValueOnce({ skills: [], sources: [] });
+    const event = { sender: { id: 222, once: vi.fn(), on: vi.fn() } };
+    const scan = handlers.get('skillhub:scan')!(event, {});
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    ownerState.pending = true;
+    finish({ entries: [{ root: path.join(fixtureRoot, 'stale') }], records: [] });
+    await scan;
+    expect(await handlers.get('skillhub:read-skill')!(event, { mdPath: path.join(fixtureRoot, 'stale', 'SKILL.md') }))
+      .toMatchObject({ success: false });
+    expect(readSkillContent).not.toHaveBeenCalled();
+  });
+
+  it('delivers private publication feedback only to currently trusted app windows', async () => {
+    const { BrowserWindow } = await import('electron');
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    const trusted = { webContents: { send: vi.fn() } };
+    const utility = { webContents: { send: vi.fn() } };
+    const navigated = { webContents: { send: vi.fn() } };
+    const destroyed = { webContents: { send: vi.fn() } };
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted, utility, navigated, destroyed] as never);
+    isTrustedAppRendererWindow.mockImplementation((win) => win === trusted);
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots, getAllowedProjectRoots, marketService: marketService as never,
+    });
+    const feedback = { phase: 'scan-result', name: 'review-helper', status: 'rejected', rejectionReason: 'Private feedback' };
+    publishServiceOptions.onProgress!(feedback);
+    expect(trusted.webContents.send).toHaveBeenCalledWith('skillhub:publish-progress', {
+      ...feedback, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+    });
+    for (const win of [utility, navigated, destroyed]) {
+      expect(isTrustedAppRendererWindow).toHaveBeenCalledWith(win);
+      expect(win.webContents.send).not.toHaveBeenCalled();
+    }
+
+    // A window can navigate away between successive progress frames.
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted] as never);
+    isTrustedAppRendererWindow.mockReturnValue(false);
+    publishServiceOptions.onProgress!(feedback);
+    expect(trusted.webContents.send).toHaveBeenCalledTimes(1);
+
+    ownerState.pending = true;
+    isTrustedAppRendererWindow.mockReturnValue(true);
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([trusted] as never);
+    publishServiceOptions.onProgress!(feedback);
+    expect(trusted.webContents.send).toHaveBeenCalledTimes(1);
+    vi.mocked(BrowserWindow.getAllWindows).mockReset().mockReturnValue([]);
+  });
+
+  it('blocks publishing a Cindy built-in Skill at the Main boundary', async () => {
+    const builtInRoot = path.join(fixtureRoot, 'system-skills', 'cindy-skill-creator');
+    const builtInFile = path.join(builtInRoot, 'SKILL.md');
+    fs.mkdirSync(builtInRoot, { recursive: true });
+    fs.writeFileSync(builtInFile, '# Built in\n');
+    // Built-in protection compares the Main-owned physical root directly; it
+    // must not depend on generic discovery-root grant heuristics.
+    isExistingSkillPathGranted.mockReturnValue(false);
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => [{
+        name: 'cindy-skill-creator',
+        absolutePath: builtInRoot,
+        nativeClaudePath: '/tmp/claude-home/skills/cindy-skill-creator',
+      }],
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'builtin:cindy-skill-creator',
+        kind: 'skill',
+        name: 'cindy-skill-creator',
+        absolutePath: builtInRoot,
+        discoveredPath: builtInRoot,
+        scope: 'global',
+        builtIn: true,
+      }],
+      sources: [],
+    });
+    const event = { sender: { id: 12, on: vi.fn(), once: vi.fn() } };
+    await handlers.get('skillhub:scan')!(event, { projects: [] });
+
+    await expect(handlers.get('skillhub:publish')!(event, {
+      absolutePath: builtInFile,
+    })).resolves.toMatchObject({ success: false, message: expect.stringContaining('cannot be published') });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  // PR #12070 review: startup only warms the shared Skill preparation in the background, and
+  // that pass is rejected while a saved owner is restored. A scan must join the preparation
+  // before reading the built-in bundle, and a failed preparation must not hide the list.
+  it.each([
+    ['joins preparation before reading built-in Skills', false],
+    ['still lists when preparation fails', true],
+  ] as const)('skillhub:scan %s', async (_name, fails) => {
+    let prepared = false;
+    const descriptor = {
+      name: 'cindy-skill-creator',
+      absolutePath: path.join(fixtureRoot, 'prepared', 'cindy-skill-creator'),
+      nativeClaudePath: path.join(fixtureRoot, 'prepared-native', 'cindy-skill-creator'),
+    };
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => (prepared ? [descriptor] : []),
+      prepareSharedSkills: async () => {
+        await Promise.resolve();
+        if (fails) throw new Error('owner is not stable');
+        prepared = true;
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockResolvedValueOnce({ skills: [], sources: [] });
+
+    const result = await handlers.get('skillhub:scan')!({ sender: { id: 31, on: vi.fn(), once: vi.fn() } }, { projects: [] });
+
+    expect(result).toMatchObject({ success: true });
+    expect(scanAllSkills).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), expect.anything(), fails ? [] : [descriptor],
+    );
+  });
+
+  // PR #12070 review: the remote Skills list served to a phone or another computer reads the
+  // same built-in bundle, so it must join the same preparation before scanning.
+  it('remote Skills list joins shared preparation before reading built-in Skills', async () => {
+    const order: string[] = [];
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      remoteIsRelayOnline: () => true,
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => {
+        order.push('read-built-ins');
+        return [];
+      },
+      prepareSharedSkills: async () => {
+        order.push('prepare');
+      },
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockImplementationOnce(async () => {
+      order.push('scan');
+      return { skills: [], sources: [] };
+    });
+
+    try {
+      await expect(registeredRemoteProviders.at(-1)!.list!({ controllerDeviceId: 'phone' }))
+        .resolves.toMatchObject({ collectionId: 'skills' });
+      expect(order).toEqual(['prepare', 'read-built-ins', 'scan']);
+    } finally {
+      // Never let an unconsumed scan result leak into later cases.
+      scanAllSkills.mockReset();
+    }
+  });
+
+  it('rejects publishing a path absent from the sender latest scan', async () => {
+    const event = { sender: { id: 13, on: vi.fn(), once: vi.fn() } };
+
+    await expect(handlers.get('skillhub:publish')!(event, {
+      absolutePath: '/repo/.pi/skills/authorized/demo',
+      name: 'demo',
+      isFirstPublish: true,
+    })).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('Refresh'),
+    });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    { channel: 'skillhub:get-scan-status', field: 'slug', method: 'getScanStatus' },
+    { channel: 'skillhub:list-published-versions', field: 'name', method: 'listPublishedVersions' },
+  ] as const)('$channel private review boundary', ({ channel, field, method }) => {
+    it('rejects an untrusted sender before accessing the service', async () => {
+      assertTrustedAppRendererEvent.mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+      await expect(handlers.get(channel)!({}, { [field]: 'review-helper' })).rejects.toThrow('PERMISSION_DENIED');
+      expect(marketService[method]).not.toHaveBeenCalled();
+    });
+
+    it.each([null, [], {}, { value: 3 }, { value: '' }, { value: 'a'.repeat(129) },
+      { value: 'valid', version: 3 }, { value: 'valid', version: 'v'.repeat(129) },
+      { value: 'valid', catalogScope: 'invalid' }, { value: 'bad\0name' },
+    ])('rejects malformed parameters %j without a service request', async (input) => {
+      const params = input && !Array.isArray(input) ? { ...input, [field]: input.value } : input;
+      await expect(handlers.get(channel)!({}, params)).rejects.toThrow('INVALID_PARAMS');
+      expect(marketService[method]).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, 'team', 'market'] as const)('preserves catalog selection %s for trusted reads', async (catalogScope) => {
+      const result = { success: true, rejectionReason: 'Private feedback' };
+      marketService[method].mockResolvedValueOnce(result);
+      const event = { sender: { id: 11 } };
+      expect(await handlers.get(channel)!(event, { [field]: 'review-helper', version: '1.0.1', catalogScope })).toEqual(result);
+      expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+      if (method === 'getScanStatus') {
+        expect(marketService[method]).toHaveBeenCalledWith({ slug: 'review-helper', version: '1.0.1', ...(catalogScope ? { catalogScope } : {}) });
+      } else {
+        expect(marketService[method]).toHaveBeenCalledWith('review-helper', catalogScope);
+      }
+    });
+
+    it.each(['generation', 'boundary'] as const)('drops a private response across an account %s change', async (transition) => {
+      let resolve!: (value: unknown) => void;
+      marketService[method].mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+      const request = handlers.get(channel)!({}, { [field]: 'review-helper' });
+      if (transition === 'generation') ownerState.generation += 1;
+      else ownerState.pending = true;
+      resolve({ success: true, rejectionReason: 'Private feedback', versions: [{ rejectionReason: 'Private feedback' }] });
+      const result = await request;
+      expect(result).toMatchObject({ success: false });
+      expect(JSON.stringify(result)).not.toContain('Private feedback');
+    });
+
+    it('preserves the empty-version shorthand for the latest release', async () => {
+      marketService[method].mockResolvedValueOnce({ success: true });
+      expect(await handlers.get(channel)!({}, { [field]: 'review-helper', version: '' })).toEqual({ success: true });
+      if (method === 'getScanStatus') expect(marketService[method]).toHaveBeenCalledWith({ slug: 'review-helper' });
     });
   });
 
@@ -146,6 +506,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     const destroyedCallbacks: Array<() => void> = [];
     const sender = {
       id: 11,
+      on: vi.fn(),
       once: vi.fn((event: string, callback: () => void) => {
         if (event === 'destroyed') destroyedCallbacks.push(callback);
       }),
@@ -185,7 +546,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     ] as const;
     for (const [channel, params, delegated] of calls) {
       await handlers.get(channel)?.({ sender }, params);
-      expect(delegated).toHaveBeenCalledWith(params);
+      if (channel === 'skillhub:rename-local') expect(delegated).toHaveBeenCalledWith(params, expect.any(Function));
+      else expect(delegated).toHaveBeenCalledWith(params);
     }
 
     const wrongSender = await handlers.get('skillhub:read-raw')?.(
@@ -216,8 +578,276 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(afterDestroy).toMatchObject({ success: false });
   });
 
+  it('returns the Learn activation preference even when discovery fails', async () => {
+    const sender = { id: 91, on: vi.fn(), once: vi.fn() };
+    isCindyLearnSkillEnabled.mockReturnValue(false);
+    scanAllSkills.mockRejectedValueOnce(new Error('scan failed'));
+
+    await expect(
+      handlers.get('skillhub:scan')?.({ sender }, { projects: [] }),
+    ).resolves.toEqual({
+      success: false,
+      error: 'scan failed',
+      learnSkillEnabled: false,
+    });
+  });
+
+  it('grants read-only access to a Main-attested built-in with no discovery alias', async () => {
+    const builtInRoot = path.join(fixtureRoot, 'shared-system-skills', 'learn');
+    const builtInFile = path.join(builtInRoot, 'SKILL.md');
+    const builtInNotes = path.join(builtInRoot, 'notes.md');
+    fs.mkdirSync(builtInRoot, { recursive: true });
+    fs.writeFileSync(builtInFile, '# Learn\n');
+    fs.writeFileSync(builtInNotes, 'notes\n');
+    const attestedRoot = expectedAttestedRoot(builtInRoot);
+    const sender = { id: 18, on: vi.fn(), once: vi.fn() };
+    resolveExistingSkillPathForGrant.mockReturnValue(null);
+    isExistingSkillPathGranted.mockReturnValue(false);
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'builtin:learn',
+        kind: 'skill',
+        name: 'learn',
+        absolutePath: builtInRoot,
+        discoveredPath: builtInRoot,
+        discoveryPaths: [builtInRoot],
+        scope: 'global',
+        builtIn: true,
+      }],
+      sources: [],
+    });
+    readSkillContent.mockResolvedValue({ success: true, content: 'Learn' });
+    listSkillFolderChildren.mockResolvedValue({ success: true, entries: [] });
+    readSkillSiblingFile.mockResolvedValue({ success: true, content: 'notes' });
+    readSkillRawFile.mockResolvedValue({ success: true, content: '# Learn\n' });
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => [{
+        name: 'learn',
+        absolutePath: builtInRoot,
+        nativeClaudePath: '/tmp/claude-home/skills/learn',
+      }],
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+
+    await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+    await expect(handlers.get('skillhub:read-skill')?.(
+      { sender },
+      { mdPath: builtInFile },
+    )).resolves.toMatchObject({ success: true, content: 'Learn' });
+    await handlers.get('skillhub:list-children')?.({ sender }, { dirPath: builtInRoot });
+    await handlers.get('skillhub:read-sibling-file')?.(
+      { sender },
+      { filePath: builtInNotes },
+    );
+    await handlers.get('skillhub:read-raw')?.({ sender }, { filePath: builtInFile });
+    expect(readSkillContent).toHaveBeenCalledWith({ mdPath: builtInFile, attestedRoot });
+    expect(listSkillFolderChildren).toHaveBeenCalledWith({
+      dirPath: builtInRoot,
+      attestedRoot,
+    });
+    expect(readSkillSiblingFile).toHaveBeenCalledWith({
+      filePath: builtInNotes,
+      attestedRoot,
+    });
+    expect(readSkillRawFile).toHaveBeenCalledWith({
+      filePath: builtInFile,
+      attestedRoot,
+    });
+
+    await expect(handlers.get('skillhub:write-file')?.(
+      { sender },
+      { filePath: builtInFile, content: '# changed' },
+    )).resolves.toMatchObject({ success: false, error: expect.stringContaining('read-only') });
+    expect(writeSkillFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the built-in attestation when discovery used a shared alias', async () => {
+    const builtInRoot = path.join(fixtureRoot, 'shared-system-skills', 'learn');
+    const builtInFile = path.join(builtInRoot, 'SKILL.md');
+    const sharedAlias = path.join(fixtureRoot, 'home', '.agents', 'skills', 'learn');
+    fs.mkdirSync(builtInRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(sharedAlias), { recursive: true });
+    fs.writeFileSync(builtInFile, '# Learn\n');
+    fs.symlinkSync(builtInRoot, sharedAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    const physicalBuiltInRoot = fs.realpathSync.native(builtInRoot);
+    const attestedRoot = expectedAttestedRoot(builtInRoot);
+    const sender = { id: 181, on: vi.fn(), once: vi.fn() };
+    resolveExistingSkillPathForGrant.mockReturnValue(physicalBuiltInRoot);
+    isExistingSkillPathGranted.mockReturnValue(true);
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'builtin:learn',
+        kind: 'skill',
+        name: 'learn',
+        absolutePath: builtInRoot,
+        discoveredPath: sharedAlias,
+        discoveryPaths: [sharedAlias],
+        scope: 'global',
+        builtIn: true,
+      }],
+      sources: [],
+    });
+    readSkillRawFile.mockResolvedValue({ success: true, content: '# Learn\n' });
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => [{
+        name: 'learn',
+        absolutePath: builtInRoot,
+        nativeClaudePath: '/tmp/claude-home/skills/learn',
+      }],
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+
+    await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+    await handlers.get('skillhub:read-raw')?.({ sender }, { filePath: builtInFile });
+
+    expect(readSkillRawFile).toHaveBeenCalledWith({ filePath: builtInFile, attestedRoot });
+  });
+
+  it('keeps a scanned built-in version immutable after the active bundle advances', async () => {
+    const versionsRoot = path.join(fixtureRoot, 'shared-system-skills', '.versions');
+    const previousRoot = path.join(versionsRoot, 'v7-previous', 'learn');
+    const currentRoot = path.join(versionsRoot, 'v8-current', 'learn');
+    const previousFile = path.join(previousRoot, 'SKILL.md');
+    fs.mkdirSync(previousRoot, { recursive: true });
+    fs.mkdirSync(currentRoot, { recursive: true });
+    fs.writeFileSync(previousFile, '# Previous built-in\n');
+    fs.writeFileSync(path.join(currentRoot, 'SKILL.md'), '# Current built-in\n');
+    let activeRoot = previousRoot;
+    const sender = { id: 19, on: vi.fn(), once: vi.fn() };
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'builtin:learn',
+        kind: 'skill',
+        name: 'learn',
+        absolutePath: previousRoot,
+        discoveredPath: previousRoot,
+        discoveryPaths: [previousRoot],
+        scope: 'global',
+        builtIn: true,
+      }],
+      sources: [],
+    });
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => [{
+        name: 'learn',
+        absolutePath: activeRoot,
+        nativeClaudePath: '/tmp/claude-home/skills/learn',
+      }],
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+
+    await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+    activeRoot = currentRoot;
+
+    await expect(handlers.get('skillhub:write-file')?.(
+      { sender },
+      { filePath: previousFile, content: '# changed' },
+    )).resolves.toMatchObject({ success: false, error: expect.stringContaining('read-only') });
+    await expect(handlers.get('skillhub:rename-local')?.(
+      { sender },
+      { absolutePath: previousRoot, newName: 'renamed' },
+    )).resolves.toMatchObject({ success: false, error: expect.stringContaining('read-only') });
+    await expect(handlers.get('skillhub:publish')?.(
+      { sender },
+      { absolutePath: previousRoot },
+    )).resolves.toMatchObject({ success: false, message: expect.stringContaining('cannot be published') });
+    expect(writeSkillFile).not.toHaveBeenCalled();
+    expect(renameLocalSkill).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each(['unchanged', 'grant-wait', 'mutation-wait', 'boundary-pending'] as const)(
+    'guards local rename at its original owner generation: %s', async (transition) => {
+      resolveExistingSkillPathForGrant.mockImplementation((candidate: string) => {
+        if (candidate.includes('/authorized/demo')) return '/physical/demo';
+        if (candidate === '/physical/renamed') return '/physical/renamed';
+        return null;
+      });
+      const sender = { id: 71, on: vi.fn(), once: vi.fn() };
+      scanAllSkills.mockResolvedValueOnce({ skills: [{
+        absolutePath: '/physical/demo', discoveredPath: '/repo/.pi/skills/authorized/demo',
+        scope: 'project', projectRoot: '/repo',
+      }], sources: [] });
+      await handlers.get('skillhub:scan')!({ sender }, { projects: [] });
+      const mutate = vi.fn();
+      renameLocalSkill.mockImplementationOnce(async (_params, canMutate: () => boolean) => {
+        if (transition === 'mutation-wait') ownerState.generation += 1;
+        if (transition === 'boundary-pending') ownerState.pending = true;
+        if (!canMutate()) return { success: false, error: 'Skill mutation context changed' };
+        mutate();
+        return { success: true, newAbsolutePath: '/physical/renamed' };
+      });
+      if (transition === 'grant-wait') getAllowedProjectRoots.mockImplementationOnce(async () => {
+        ownerState.generation += 1;
+        return ['/repo'];
+      });
+      const result = await handlers.get('skillhub:rename-local')!({ sender }, {
+        absolutePath: '/repo/.pi/skills/authorized/demo', newName: 'renamed',
+      });
+      expect(result).toMatchObject({ success: transition === 'unchanged' });
+      expect(mutate).toHaveBeenCalledTimes(transition === 'unchanged' ? 1 : 0);
+      if (transition === 'grant-wait') {
+        expect(renameLocalSkill).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('carries a scanned user Skill grant across rename into immediate publish', async () => {
+    resolveExistingSkillPathForGrant.mockImplementation((candidate: string) => {
+      if (candidate.includes('/authorized/demo')) return '/physical/demo';
+      if (candidate === '/physical/renamed') return '/physical/renamed';
+      return null;
+    });
+    isExistingSkillPathGranted.mockImplementation((candidate: string, roots: Set<string>) => (
+      (candidate.includes('/authorized/demo') && roots.has('/physical/demo'))
+      || (candidate === '/physical/renamed' && roots.has('/physical/renamed'))
+    ));
+    scanAllSkills.mockResolvedValueOnce({ skills: [{
+      absolutePath: '/physical/demo',
+      discoveredPath: '/repo/.pi/skills/authorized/demo',
+      scope: 'project',
+      projectRoot: '/repo',
+    }], sources: [] });
+    renameLocalSkill.mockResolvedValueOnce({
+      success: true,
+      newAbsolutePath: '/physical/renamed',
+    });
+    publish.mockResolvedValueOnce({ success: true });
+    const sender = { id: 72, on: vi.fn(), once: vi.fn() };
+
+    await handlers.get('skillhub:scan')!({ sender }, { projects: [] });
+    await expect(handlers.get('skillhub:rename-local')!({ sender }, {
+      absolutePath: '/repo/.pi/skills/authorized/demo',
+      newName: 'renamed',
+    })).resolves.toEqual({ success: true, newAbsolutePath: '/physical/renamed' });
+    const publishParams = {
+      absolutePath: '/physical/renamed',
+      name: 'renamed',
+      isFirstPublish: true,
+    };
+
+    await expect(handlers.get('skillhub:publish')!({ sender }, publishParams))
+      .resolves.toEqual({ success: true });
+    expect(publish).toHaveBeenCalledWith(publishParams);
+  });
+
   it('revokes project scan grants after the last active project session disappears', async () => {
-    const sender = { id: 12, once: vi.fn() };
+    const sender = { id: 12, on: vi.fn(), once: vi.fn() };
     scanAllSkills.mockResolvedValueOnce({
       skills: [{
         absolutePath: '/physical/demo',
@@ -264,7 +894,7 @@ describe('registerSkillhubIpc usage handlers', () => {
       || (candidate.includes('/new-skill') && roots.has('/physical/new-skill'))
     ));
     readSkillRawFile.mockResolvedValue({ success: true, content: 'raw' });
-    const sender = { id: 33, once: vi.fn() };
+    const sender = { id: 33, on: vi.fn(), once: vi.fn() };
     const scan = handlers.get('skillhub:scan');
 
     const olderRequest = scan?.({ sender }, { projects: [{ projectRoot: '/old', hash: 'old' }] });
@@ -291,7 +921,7 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('revokes a sender scan grant when the active data owner changes', async () => {
-    const sender = { id: 34, once: vi.fn() };
+    const sender = { id: 34, on: vi.fn(), once: vi.fn() };
     scanAllSkills.mockResolvedValueOnce({
       skills: [{
         absolutePath: '/physical/demo',
@@ -321,7 +951,7 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('rejects renderer-provided project roots outside Main-owned active projects', async () => {
-    const sender = { id: 44, once: vi.fn() };
+    const sender = { id: 44, on: vi.fn(), once: vi.fn() };
 
     const result = await handlers.get('skillhub:scan')?.(
       { sender },
@@ -336,6 +966,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('issues a sender-bound grant for the file selected and inspected in main', async () => {
+    showMessageBox.mockReset();
+    showMessageBox.mockResolvedValue({ response: 0 });
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -366,6 +998,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('imports only the selected path for the grant owner and consumes a successful grant', async () => {
+    showMessageBox.mockReset();
+    showMessageBox.mockResolvedValue({ response: 0 });
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -417,6 +1051,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
     expect(missing).toMatchObject({ success: false, errorCode: 'PERMISSION_DENIED' });
 
+    showMessageBox.mockReset();
+    showMessageBox.mockResolvedValue({ response: 0 });
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -511,23 +1147,91 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('passes readable SKILL.md content and path into diagnosis context', async () => {
+    const sender = { id: 31, on: vi.fn(), once: vi.fn() };
+    const mdPath = '/repo/.pi/skills/authorized/demo/SKILL.md';
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        absolutePath: '/physical/demo',
+        discoveredPath: '/repo/.pi/skills/authorized/demo',
+        scope: 'project',
+        projectRoot: '/repo',
+      }],
+      sources: [],
+    });
     readSkillRawFile.mockResolvedValueOnce({ success: true, content: 'skill body' });
     getLocalSkillUsageDiagnosisContext.mockResolvedValueOnce({
       success: true,
       context: { prompt: 'diagnose' },
     });
+    await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
 
     const handler = handlers.get('skillhub:get-usage-diagnosis-context');
-    const result = await handler?.({}, { name: 'word-doc', mdPath: 'C:\\skills\\word-doc\\SKILL.md' });
+    const result = await handler?.({ sender }, { name: 'word-doc', mdPath });
 
-    expect(readSkillRawFile).toHaveBeenCalledWith({ filePath: 'C:\\skills\\word-doc\\SKILL.md' });
+    expect(readSkillRawFile).toHaveBeenCalledWith({ filePath: mdPath });
     expect(getLocalSkillUsageDiagnosisContext).toHaveBeenCalledWith({
       skillName: 'word-doc',
       currentSkillContent: 'skill body',
-      skillPath: 'C:\\skills\\word-doc\\SKILL.md',
+      skillPath: mdPath,
       client: defaultDbClient,
     });
     expect(result).toEqual({ success: true, context: { prompt: 'diagnose' } });
+  });
+
+  it('reads built-in Skill usage through the attested scan root', async () => {
+    const builtInRoot = path.join(fixtureRoot, 'system-skills', 'cindy-skill-creator');
+    const mdPath = path.join(builtInRoot, 'SKILL.md');
+    fs.mkdirSync(builtInRoot, { recursive: true });
+    fs.writeFileSync(mdPath, '# Built in\n');
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    registerSkillhubIpc({
+      getMaker: () => ({ listAgentSkills }) as never,
+      getManagedSkillRoots,
+      getBuiltInSkills: () => [{
+        name: 'cindy-skill-creator',
+        absolutePath: builtInRoot,
+        nativeClaudePath: '/tmp/claude-home/skills/cindy-skill-creator',
+      }],
+      getAllowedProjectRoots,
+      marketService: marketService as never,
+      publishService: { publish, cancel } as never,
+    });
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'builtin:cindy-skill-creator',
+        name: 'cindy-skill-creator',
+        absolutePath: builtInRoot,
+        discoveredPath: builtInRoot,
+        scope: 'user',
+        kind: 'skill',
+        builtIn: true,
+      }],
+      sources: [],
+    });
+    readSkillRawFile.mockResolvedValueOnce({ success: true, content: 'built-in body' });
+    getLocalSkillUsageSummary.mockResolvedValueOnce({
+      success: true,
+      summary: { totalUseCount: 1 },
+      refreshing: false,
+    });
+    const sender = { id: 32, on: vi.fn(), once: vi.fn() };
+    await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+
+    const result = await handlers.get('skillhub:get-usage-summary')?.(
+      { sender },
+      { name: 'cindy-skill-creator', mdPath },
+    );
+
+    expect(readSkillRawFile).toHaveBeenCalledWith({
+      filePath: mdPath,
+      attestedRoot: expectedAttestedRoot(builtInRoot),
+    });
+    expect(getLocalSkillUsageSummary).toHaveBeenCalledWith({
+      skillName: 'cindy-skill-creator',
+      currentSkillContent: 'built-in body',
+      client: defaultDbClient,
+    });
+    expect(result).toMatchObject({ success: true });
   });
 
   it('drops internal autoSync flag from renderer install params', async () => {
@@ -603,22 +1307,253 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
   });
 
-  it('refreshes the Codex cwd cache after uninstalling a project skill', async () => {
-    installServiceMocks.uninstall.mockResolvedValueOnce({
-      success: true,
-      projectWorkingDir: '/project',
-    });
+  async function scanLocalFixture() {
+    const project = fs.mkdtempSync(path.join(fixtureRoot, 'project-'));
+    const source = path.join(project, '.agents', 'skills', 'local');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'local skill');
+    const absolutePath = fs.realpathSync.native(source);
+    getAllowedProjectRoots.mockResolvedValue([project]);
+    scanAllSkills.mockResolvedValue({ skills: [{
+      kind: 'skill', scope: 'project', name: 'local', absolutePath,
+      discoveredPath: source, projectRoot: project,
+    }], sources: [] });
+    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    await handlers.get('skillhub:scan')!(event, { projects: [{ projectRoot: project, hash: 'fixture' }] });
+    return { event, absolutePath, project };
+  }
+
+  async function scanSharedAliases(physicalProjectSkill: boolean) {
+    const root = fs.mkdtempSync(path.join(fixtureRoot, 'shared-aliases-'));
+    const projects = [path.join(root, 'project-a'), path.join(root, 'project-b')];
+    const source = physicalProjectSkill
+      ? path.join(projects[0]!, '.agents', 'skills', 'foo') : path.join(root, 'external', 'foo');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'fixture');
+    const absolutePath = fs.realpathSync.native(source);
+    const aliases = [path.join(root, 'home', '.agents', 'skills', 'global-alias'),
+      ...projects.map((project) => path.join(project, '.agents', 'skills', 'project-alias'))];
+    for (const alias of aliases) {
+      fs.mkdirSync(path.dirname(alias), { recursive: true });
+      fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    const records = aliases.map((alias, index) => ({
+      id: `entry-${index}`, kind: 'skill', name: 'foo', absolutePath,
+      scope: index === 0 ? 'global' : 'project',
+      discoveredPath: alias, discoveryPaths: [alias],
+      ...(index > 0 ? { projectRoot: projects[index - 1] } : {}),
+    }));
+    if (physicalProjectSkill) records[1]!.discoveryPaths.push(source);
+    getAllowedProjectRoots.mockResolvedValue(projects);
+    scanAllSkills.mockResolvedValue({ skills: records, sources: [] });
+    const event = { sender: { id: 71, on: vi.fn(), once: vi.fn() } };
+    await handlers.get('skillhub:scan')!(event, { projects: projects.map((projectRoot, index) => ({ projectRoot, hash: `p${index}` })) });
+    return { absolutePath, aliases, records, projects, event };
+  }
+
+  it('uses the selected scan ID for external aliases and retains the selected project boundary', async () => {
+    const { absolutePath, aliases, projects, event } = await scanSharedAliases(false);
+    installServiceMocks.uninstall.mockResolvedValueOnce({ success: true });
+    await handlers.get('skillhub:uninstall')!(event, { absolutePath, skillId: 'entry-2' });
+    expect(installServiceMocks.uninstall).toHaveBeenCalledWith(absolutePath,
+      expect.objectContaining({ operationPath: aliases[2], aliases: [aliases[2]], linkOnly: true }), expect.any(Function));
+    await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath, skillId: 'unknown' }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    getAllowedProjectRoots.mockResolvedValue([projects[0]]);
+    await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath, skillId: 'entry-2' }))
+      .rejects.toThrow('PERMISSION_DENIED');
+    await expect(handlers.get('skillhub:set-enabled')!(event, { absolutePath, skillId: 'entry-2', enabled: false }))
+      .rejects.toThrow('PERMISSION_DENIED');
+  });
+
+  it('persists discovered aliases across scopes when disabling a physical Skill', async () => {
+    const { absolutePath, aliases, event } = await scanSharedAliases(false);
+    await handlers.get('skillhub:set-enabled')!(event, { absolutePath, skillId: 'entry-2', enabled: false });
+    expect(setCindySkillEnabled).toHaveBeenCalledWith(absolutePath, false, expect.any(Function), aliases);
+  });
+
+  it('captures differently named discovery links across scopes for physical Skill removal', async () => {
+    const { absolutePath, aliases, event } = await scanSharedAliases(true);
+    installServiceMocks.uninstall.mockResolvedValueOnce({ success: true });
+    await handlers.get('skillhub:uninstall')!(event, { absolutePath, skillId: 'entry-1' });
+    expect(installServiceMocks.uninstall).toHaveBeenCalledWith(absolutePath,
+      expect.objectContaining({ operationPath: absolutePath, aliases: expect.arrayContaining(aliases), linkOnly: false }), expect.any(Function));
+  });
+
+  it('requires native confirmation for direct uninstall and never mutates on cancellation', async () => {
+    const { event, absolutePath } = await scanLocalFixture();
+    showMessageBox.mockResolvedValueOnce({ response: 1 });
+    expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath }))
+      .toEqual({ success: false, errorCode: 'CANCELLED', message: '' });
+    expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+    expect(showMessageBox).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      defaultId: 1, cancelId: 1, detail: expect.stringContaining(absolutePath),
+    }));
+  });
+
+  it.each(['owner', 'reload', 'source', 'project'])('revokes confirmation when %s changes while native dialog is open', async (change) => {
+    const { event, absolutePath } = await scanLocalFixture();
+    let approve!: (value: { response: number }) => void;
+    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { approve = resolve; }));
+    const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+    if (change === 'owner') getCurrentDataOwnerId.mockReturnValue('another-owner');
+    if (change === 'project') getAllowedProjectRoots.mockResolvedValue([]);
+    if (change === 'reload') event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+    if (change === 'source') {
+      fs.renameSync(absolutePath, `${absolutePath}-old`);
+      fs.mkdirSync(absolutePath);
+      fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), 'replacement');
+    }
+    approve({ response: 0 });
+    await rejected;
+    expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: the real Windows dialog test can miss Number collisions.
+  // Keep that filesystem test; inject two distinct IDs that round to one Number
+  // through the production scan-to-IPC grant and native approval boundary.
+  it.each(['uninstall', 'set-enabled'] as const)('rejects colliding file IDs at the %s mutation boundary', async (operation) => {
+    const original = fs.statSync;
+    let inode = 9007199259163327n;
+    const replacementInode = 9007199259163328n;
+    expect(Number(inode)).toBe(Number(replacementInode));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof original>) => {
+      const result = Reflect.apply(original, fs, args) as fs.Stats | fs.BigIntStats | undefined;
+      if (!result || typeof args[0] !== 'string' || !args[0].endsWith(path.join('.agents', 'skills', 'local'))) return result;
+      return Object.assign(result, { ino: typeof result.ino === 'bigint' ? inode : Number(inode) });
+    }) as typeof original);
+    try {
+      const { event, absolutePath } = await scanLocalFixture();
+      if (operation === 'uninstall') {
+        showMessageBox.mockImplementationOnce(async () => {
+          inode = replacementInode;
+          return { response: 0 };
+        });
+      } else {
+        inode = replacementInode;
+      }
+      await expect(handlers.get(`skillhub:${operation}`)!(event, { absolutePath, enabled: false }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+      expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+      expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it('does not queue repeated native uninstall dialogs from one renderer', async () => {
+    const { event, absolutePath } = await scanLocalFixture();
+    let cancel!: (value: { response: number }) => void;
+    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { cancel = resolve; }));
+    const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
+    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(showMessageBox).toHaveBeenCalledOnce();
+    cancel({ response: 1 });
+    await pending;
+  });
+
+  it('refreshes the Codex cwd cache after uninstalling a granted project skill', async () => {
+    const { event, absolutePath, project } = await scanLocalFixture();
+    installServiceMocks.uninstall.mockResolvedValueOnce({ success: true, projectWorkingDir: project });
     listAgentSkills.mockResolvedValueOnce({ skills: [] });
-    const handler = handlers.get('skillhub:uninstall');
+    expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath })).toEqual({ success: true });
+    expect(listAgentSkills).toHaveBeenCalledWith('codex', { workingDir: project, forceReload: true });
+    expect(installServiceMocks.uninstall).toHaveBeenCalledWith(absolutePath,
+      expect.objectContaining({ sourcePath: absolutePath, linkOnly: false }), expect.any(Function));
+  });
 
-    const result = await handler?.({}, {
-      absolutePath: '/project/.agents/skills/project-skill',
-    });
+  it('allows toggling an unregistered local Skill and rejects another renderer', async () => {
+    const { event, absolutePath } = await scanLocalFixture();
+    const handler = handlers.get('skillhub:set-enabled')!;
+    expect(await handler(event, { absolutePath, enabled: false })).toEqual({ cindyEnabled: false });
+    expect(setCindySkillEnabled).toHaveBeenCalledWith(absolutePath, false, expect.any(Function), expect.any(Array));
+    await expect(handler({ sender: { id: 72 } }, { absolutePath, enabled: false }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(setCindySkillEnabled).toHaveBeenCalledTimes(1);
+  });
 
-    expect(result).toEqual({ success: true });
-    expect(listAgentSkills).toHaveBeenCalledWith('codex', {
-      workingDir: '/project',
-      forceReload: true,
+  it.each(['destroyed', 'reload'] as const)('revokes window cleanup grants and reissues them after a fresh scan (%s)', async (lifecycle) => {
+    const { event, absolutePath } = await scanLocalFixture();
+    installServiceMocks.uninstall.mockResolvedValueOnce({ success: true, cleanupToken: 'receipt' });
+    await handlers.get('skillhub:uninstall')!(event, { absolutePath });
+    if (lifecycle === 'destroyed') {
+      event.sender.once.mock.calls.find(([name]) => name === 'destroyed')![1]();
+    } else {
+      event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+    }
+    await expect(handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'receipt')).rejects.toThrow('PRECONDITION_FAILED');
+    expect(installServiceMocks.retryUninstallCleanup).not.toHaveBeenCalled();
+    installServiceMocks.listPendingUninstallCleanups.mockReturnValue([{ token: 'receipt', name: 'example' }]);
+    installServiceMocks.retryUninstallCleanup.mockResolvedValueOnce(true);
+    expect(await handlers.get('skillhub:scan')!(event, {})).toMatchObject({
+      success: true, pendingCleanups: [{ token: 'receipt', name: 'example' }],
     });
+    expect(await handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'receipt')).toEqual({ complete: true });
+  });
+
+  it('issues independent recovery grants to two scanned windows and rejects account changes', async () => {
+    const { event } = await scanLocalFixture();
+    const second = { sender: { id: event.sender.id + 1, once: vi.fn(), on: vi.fn() } };
+    installServiceMocks.listPendingUninstallCleanups.mockReturnValue([{ token: 'receipt', name: 'example' }]);
+    installServiceMocks.retryUninstallCleanup.mockImplementation(async (_token, canMutate) => canMutate());
+    await handlers.get('skillhub:scan')!(event, {});
+    await handlers.get('skillhub:scan')!(second, {});
+    expect(await handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'receipt')).toEqual({ complete: true });
+    expect(await handlers.get('skillhub:retry-uninstall-cleanup')!(second, 'receipt')).toEqual({ complete: true });
+    await handlers.get('skillhub:scan')!(event, {});
+    getCurrentDataOwnerId.mockReturnValue('other-owner');
+    await expect(handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'receipt')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('withholds a late cleanup receipt when its window reloads during uninstall', async () => {
+    const { event, absolutePath } = await scanLocalFixture();
+    installServiceMocks.uninstall.mockImplementationOnce(async () => {
+      event.sender.on.mock.calls.find(([name]) => name === 'did-start-navigation')![1]({}, '', false, true);
+      return { success: true, cleanupToken: 'late-receipt' };
+    });
+    expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath })).toEqual({ success: true });
+    await expect(handlers.get('skillhub:retry-uninstall-cleanup')!(event, 'late-receipt')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('rejects direct uninstall of a plugin snapshot even when the scanned UI claims it is removable', async () => {
+    const stateRoot = fs.mkdtempSync(path.join(fixtureRoot, 'plugin-state-'));
+    const source = path.join(stateRoot, 'skill-snapshots', 'plugin', 'revision', 'skill');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'plugin skill');
+    const alias = path.join(fixtureRoot, '.agents', 'skills', 'plugin--skill');
+    fs.mkdirSync(path.dirname(alias), { recursive: true });
+    fs.symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    getManagedSkillRoots.mockReturnValue([stateRoot]);
+    scanAllSkills.mockResolvedValue({ skills: [{
+      kind: 'skill', scope: 'global', name: 'plugin--skill', canUninstall: true,
+      absolutePath: source, discoveredPath: alias, discoveryPaths: [alias],
+    }], sources: [] });
+    const event = { sender: { id: 73, on: vi.fn(), once: vi.fn() } };
+    await handlers.get('skillhub:scan')!(event, {});
+    await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath: source }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
+    await expect(handlers.get('skillhub:set-enabled')!(event, { absolutePath: source, enabled: false }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(setCindySkillEnabled).not.toHaveBeenCalled();
+    expect(fs.existsSync(alias)).toBe(true);
+    getManagedSkillRoots.mockReturnValue([]);
+  });
+
+  it('rejects owner changes and replaced sources before mutation', async () => {
+    const { event, absolutePath } = await scanLocalFixture();
+    const uninstall = handlers.get('skillhub:uninstall')!;
+    getCurrentDataOwnerId.mockReturnValue('other-owner');
+    await expect(uninstall(event, { absolutePath })).rejects.toThrow('PRECONDITION_FAILED');
+    getCurrentDataOwnerId.mockReturnValue('local-v1');
+    fs.renameSync(absolutePath, `${absolutePath}-old`);
+    fs.mkdirSync(absolutePath);
+    fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), 'replacement');
+    await expect(uninstall(event, { absolutePath })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
   });
 });

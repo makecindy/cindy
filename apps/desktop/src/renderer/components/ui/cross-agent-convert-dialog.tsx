@@ -1,8 +1,9 @@
+import { Button } from '@/components/ui/button';
 /**
  * CrossAgentConvertDialog — 跨 Agent 工作区互转弹窗（步骤列表样式）。
  *
  * 视觉规格 1:1 复刻 ConfirmDialog（共享 --confirm-* CSS 变量），但有 3 态状态机：
- *   - 'asking'  ：列出待迁移项 + 两按钮 [不要 / 转换]
+ *   - 'asking'  ：列出可添加的项目设置，用户可添加或直接开始任务
  *   - 'running' ：列表里逐项展示 pending/running/success/skipped/failed；按钮锁死、ESC 失效
  *   - 'closed'  ：父组件控制
  *
@@ -45,7 +46,7 @@ export function CrossAgentConvertDialog({
   const phaseText = {
     title: t(`commonUi.crossAgentConvert.${phaseKey}.title`, { sourceAgent, targetAgent }),
     description: t(`commonUi.crossAgentConvert.${phaseKey}.description`, { sourceAgent, targetAgent }),
-    primary: t(`commonUi.crossAgentConvert.${phaseKey}.primary`),
+    primary: t(`commonUi.crossAgentConvert.${phaseKey}.primary`, { targetAgent }),
     cancel: t(`commonUi.crossAgentConvert.${phaseKey}.cancel`),
   };
 
@@ -54,20 +55,14 @@ export function CrossAgentConvertDialog({
       <AlertDialog.Portal>
         <AlertDialog.Overlay
           className={cn(
-            'fixed inset-0 z-[10000]',
-            'bg-neutral-900/40 dark:bg-neutral-950/60',
-            'data-[state=open]:animate-confirm-overlay-in',
-            'data-[state=closed]:animate-confirm-overlay-out',
+            'modal-scrim fixed inset-0 z-modal',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         />
         <AlertDialog.Content
           className={cn(
-            'fixed left-1/2 top-1/2 z-[10000] -translate-x-1/2 -translate-y-1/2',
-            'w-full max-w-[440px] rounded-xl p-4',
-            'bg-[var(--confirm-bg)] shadow-[var(--confirm-shadow)]',
-            'data-[state=open]:animate-confirm-content-in',
-            'data-[state=closed]:animate-confirm-content-out',
+            'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
+            'w-full max-w-[440px] p-4',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           onEscapeKeyDown={(e) => {
@@ -88,7 +83,7 @@ export function CrossAgentConvertDialog({
           </AlertDialog.Description>
 
           {/* 步骤列表 */}
-          <ul className="mt-4 space-y-1.5">
+          <ul className="mt-4 max-h-[40vh] space-y-1.5 overflow-y-auto">
             {items.map((item) => {
               const s = stepMap[item.id]?.status ?? 'pending';
               const detail = stepMap[item.id]?.detail;
@@ -96,12 +91,23 @@ export function CrossAgentConvertDialog({
                 <li
                   key={item.id}
                   className={cn(
-                    'flex items-center gap-2 rounded-md px-2 py-1.5 text-13',
+                    'flex items-center gap-2 rounded-lg px-2 py-1.5 text-13',
                     'text-[var(--confirm-title)]',
                   )}
                 >
                   <StepIcon status={s} />
-                  <span className="flex-1 truncate">{item.label}</span>
+                  <span className="min-w-0 flex-1 break-words">
+                    {t(`commonUi.crossAgentConvert.items.${item.kind}`, { defaultValue: item.label })}
+                    {item.subItems?.length ? (
+                      item.kind === 'hooks'
+                        ? (
+                          <span className="block text-12 text-[var(--confirm-desc)]">
+                            {item.subItems.map(entry => entry.name).join(t('commonUi.listSeparator'))}
+                          </span>
+                        )
+                        : ` (${item.subItems.length})`
+                    ) : null}
+                  </span>
                   {detail && (
                     <span className="text-12 text-[var(--confirm-desc)]">{detail}</span>
                   )}
@@ -110,40 +116,28 @@ export function CrossAgentConvertDialog({
             })}
           </ul>
 
-          <div className="mt-6 flex justify-end gap-2.5">
-            <button
+          <div className="mt-6 flex flex-wrap justify-end gap-2.5">
+            <Button
+              variant="secondary"
+              palette="confirmation"
+              size="lg"
               type="button"
               disabled={isRunning}
               onClick={onCancel}
-              className={cn(
-                'inline-flex items-center justify-center rounded-full px-6 py-2.5 text-13 font-medium',
-                'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-                'active:scale-[0.98]',
-                'border bg-transparent',
-                'border-[var(--confirm-btn-secondary-border)] text-[var(--confirm-btn-secondary-text)]',
-                'hover:bg-[var(--confirm-btn-secondary-hover)]',
-                'focus-visible:ring-[var(--confirm-btn-secondary-border)]',
-                'disabled:cursor-not-allowed disabled:opacity-50',
-              )}
             >
               {phaseText.cancel}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="cta"
+              palette="confirmation"
+              size="lg"
+              loading={isRunning}
               type="button"
               disabled={isRunning}
               onClick={onConfirm}
-              className={cn(
-                'inline-flex items-center justify-center rounded-full px-6 py-2.5 text-13 font-medium',
-                'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-                'active:scale-[0.98]',
-                'bg-[var(--confirm-btn-primary-bg)] text-[var(--confirm-btn-primary-text)]',
-                'hover:bg-[var(--confirm-btn-primary-hover)]',
-                'focus-visible:ring-[var(--confirm-btn-primary-bg)]',
-                'disabled:cursor-not-allowed disabled:opacity-50',
-              )}
             >
               {phaseText.primary}
-            </button>
+            </Button>
           </div>
         </AlertDialog.Content>
       </AlertDialog.Portal>
@@ -158,11 +152,11 @@ function StepIcon({ status }: { status: CrossAgentStepStatus }) {
     case 'running':
       return <Spinner size={16} className="text-[var(--confirm-title)]" />;
     case 'success':
-      return <Check className="h-4 w-4 shrink-0 text-emerald-500" />;
+      return <Check className="h-4 w-4 shrink-0 text-[var(--status-success)]" />;
     case 'skipped':
       return <CircleSlash className="h-4 w-4 shrink-0 text-[var(--confirm-desc)]" />;
     case 'failed':
-      return <X className="h-4 w-4 shrink-0 text-red-500" />;
+      return <X className="h-4 w-4 shrink-0 text-[var(--error-fg)]" />;
     default:
       return null;
   }

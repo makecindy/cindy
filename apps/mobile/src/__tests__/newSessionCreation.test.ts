@@ -9,8 +9,26 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { RemoteSerializedAttachment } from '@/session/types';
+import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
+const persistCancelledDraft = vi.hoisted(() => vi.fn(async () => {}));
+const editOutbox = vi.hoisted(() => ({ records: vi.fn((): DurableOutboxRecord[] => []), update: vi.fn(async (_record: DurableOutboxRecord, _patch: Partial<DurableOutboxRecord>) => {}) }));
+vi.mock('@/session/mobileDurableOutbox', () => ({
+  persistCancelledCreationDraft: persistCancelledDraft,
+  suspendCreationDraftForCleanup: vi.fn(async () => {}),
+  getCurrentMobileOutboxRecords: editOutbox.records,
+  isDurableOutboxCreationHeld: () => false,
+  mobileDurableOutbox: { update: editOutbox.update, subscribe: () => () => {}, reconcileDrafts: async () => {} },
+}));
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { i18n } from '@/i18n';
+import { returnNewSessionToEdit } from '@/session/returnNewSessionToEdit';
 const recoveryAsyncStorage = vi.hoisted(() => ({
   getItem: vi.fn(async (key: string) => recoveryStorage.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => {
@@ -31,17 +49,27 @@ vi.mock('expo-crypto', () => ({
   getRandomBytes: (n: number) => new Uint8Array(n).fill(7),
 }));
 import {
+  completeNewSessionDurableEdit,
+  findNewSessionEditDraft,
+  appendNewSessionEditComposer,
   dismissNewSessionCreation,
+  dismissRecoveredPrecreatedSession,
   drainStashedNewSessionDraft,
   getNewSessionCreationTask,
+  cancelPendingAttachmentCreation,
+  hasPendingHostDialogueCreation,
   prepareNewSessionCreationForEdit,
   retryNewSessionCreation,
+  restoreNewSessionDurableEdit,
   shouldBlockSessionSync,
   stashNewSessionDraftForEdit,
   startNewSessionCreation,
+  subscribeNewSessionCreationTasks,
+  withNewSessionCreationRemoval,
   type NewSessionCreationParams,
 } from '@/session/newSessionCreation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { takeOrcaStartFailure } from '@/session/orcaTeam';
 import { sessionFromCreateResult, type NewSessionDraft } from '@/session/newSession';
 import {
   __testing as recoveryTesting,
@@ -61,6 +89,30 @@ const DRAFT: NewSessionDraft = {
   firstMessage: 'hello world',
 };
 
+// Exercise the production lease manager with the real session store, including
+// hydration, cancellation cleanup and message-work lease release.
+function outboxLeaseHarness(initial: DurableOutboxRecord[]) {
+  let records = initial;
+  const visible = new Set<string>();
+  const manager = createOutboxMessageLeases({
+    isCurrent: () => true,
+    getRecords: () => records,
+    hidden: record => outboxSessionIsHidden(record, remoteSessionStore.getSessions()),
+    needsReconciliation: record => outboxNeedsReconciliation(record, visible.has(record.item.sessionId)),
+    restoreEditable: restoreNewSessionDurableEdit,
+    dismissCancelled: dismissRecoveredPrecreatedSession,
+    store: remoteSessionStore,
+  });
+  return { ...manager, visible, setRecords: (next: DurableOutboxRecord[]) => { records = next; } };
+}
+function recoveryOutboxRecord(sessionId: string): DurableOutboxRecord {
+  return { version: 1, accountId: 'owner-a', deviceId: 'dev-1', createdAt: 1, state: 'failed', uploads: [],
+    creation: { draft: DRAFT, deviceName: 'PC', planModeArm: false, restorePermissionMode: null },
+    item: buildOutboxItem({ clientId: `message-${sessionId}`, sessionId, text: DRAFT.firstMessage,
+      quotesEncoded: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [],
+      permissionModeAtSend: DRAFT.permissionMode, readyAttachments: [], readyPreviews: [], claimedUploads: [] }) };
+}
+
 interface MakerMock {
   createSession: ReturnType<typeof vi.fn>;
   getSession: ReturnType<typeof vi.fn>;
@@ -69,6 +121,7 @@ interface MakerMock {
   setPermissionMode: ReturnType<typeof vi.fn>;
   worktree: {
     discardPrecreated: ReturnType<typeof vi.fn>;
+    cancelPrecreated?: ReturnType<typeof vi.fn>;
   };
   input: {
     enqueue: ReturnType<typeof vi.fn>;
@@ -130,12 +183,232 @@ async function flushPipeline(): Promise<void> {
 }
 
 describe('newSessionCreation pipeline', () => {
+  // P1-3: the phone renders the first picture before any host create. A late file
+  // result after leaving the conversation, changing account or target must not enqueue.
+  it.each(['complete', 'retry', 'leave', 'account', 'target'] as const)(
+    'owns the visible first attachment through %s', async outcome => {
+      const maker = makeMaker();
+      const sessionId = `upload-${outcome}`;
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      let activeTarget = true;
+      params.isCurrentOwner = () => activeTarget;
+      let finish!: () => void;
+      const gate = new Promise<void>(resolve => { finish = resolve; });
+      const preview = buildOutboxItem({ sessionId, clientId: 'first-photo', text: DRAFT.firstMessage,
+        readyAttachments: [], permissionModeAtSend: 'ask',
+        claimedUploads: [{ localId: 'photo', kind: 'image', previewUri: 'file:///picker.jpg', failed: false }] });
+      const photo = newSessionAttachment({ name: 'picker.jpg', path: 'cindy-peer-attach://retained-photo', mimeType: 'image/jpeg' });
+      let attempts = 0;
+      const entry = { preview, createRequest: { written: false, cancelled: false }, releaseEditor: vi.fn(), prepare: async () => {
+        await gate;
+        if (++attempts === 1 && outcome === 'retry') throw new Error('upload interrupted');
+        return { ...params, attachments: [photo] };
+      } };
+      startNewSessionCreation({ ...params, attachmentEntry: entry });
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ status: 'running',
+        attachmentPreview: { text: DRAFT.firstMessage, slotMeta: [{ previewUri: 'file:///picker.jpg' }] } });
+      expect(maker.createSession).not.toHaveBeenCalled();
+      if (outcome === 'leave') cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      if (outcome === 'account') setMobileAuthOwner('another-account');
+      if (outcome === 'target') activeTarget = false;
+      finish();
+      await flushPipeline();
+      if (outcome === 'retry') {
+        expect(getNewSessionCreationTask(sessionId)?.error).toBe('upload interrupted');
+        retryNewSessionCreation(sessionId);
+        retryNewSessionCreation(sessionId);
+        await flushPipeline();
+      }
+      const delivered = outcome === 'complete' || outcome === 'retry';
+      expect(maker.createSession).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        const message = maker.input.enqueue.mock.calls[0]![1];
+        expect(message).toMatchObject({ clientId: 'first-photo', files: [photo] });
+        expect(JSON.parse(message.persistedContent)).toMatchObject({ images: [{ url: photo.path, originalName: photo.name }] });
+      }
+    });
+
+  // P1-3 / unit: uploading-only cancellation misses a create waiting on the wire, and a lost
+  // receipt after leaving must never spawn another task. Only a proven host task gets the first message.
+  it.each(['queued', 'written-missing', 'written-accepted'] as const)(
+    'reconciles a create after the user leaves while it is %s', async outcome => {
+      const sessionId = `leave-${outcome}`;
+      const createRequest = { written: outcome !== 'queued', cancelled: false };
+      let loseReply!: (error: Error) => void;
+      const pendingCreate = new Promise<never>((_, reject) => { loseReply = reject; });
+      const maker = makeMaker({ createSession: vi.fn(() => pendingCreate) });
+      if (outcome === 'written-accepted') maker.getSession.mockResolvedValue({ id: sessionId, workingDir: '/repo' });
+      const params = makeParams(sessionId, maker, { firstMessageClientId: 'first-photo' });
+      startNewSessionCreation({ ...params, attachmentEntry: {
+        preview: recoveryOutboxRecord(sessionId).item, createRequest, releaseEditor: vi.fn(), prepare: async () => params,
+      } });
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      cancelPendingAttachmentCreation(sessionId, params.deviceId);
+      expect(createRequest.cancelled).toBe(true);
+      loseReply(new Error('INVOKE_TIMEOUT'));
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(1);
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(outcome === 'written-accepted' ? 1 : 0);
+      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+    });
+
+  // Unit: a durable handoff must wake delivery on completion, without scanning on UI-only progress.
+  it('publishes creation progress to the screen and completion to the outbox', async () => {
+    const params = makeParams('wake-first', makeMaker());
+    params.transport.handoffFirstMessage = async () => {};
+    const screen: string[] = [];
+    const delivery: string[] = [];
+    const phase = () => getNewSessionCreationTask(params.sessionId)?.phase ?? 'finished';
+    const offScreen = subscribeNewSessionCreationTasks(() => screen.push(phase()));
+    const offDelivery = subscribeNewSessionCreationTasks(() => delivery.push(phase()), 'delivery');
+    try {
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(screen).toEqual(['connecting', 'checkingModel', 'creating', 'sending', 'finished']);
+      expect(delivery).toEqual(['connecting', 'finished']);
+    } finally {
+      offScreen();
+      offDelivery();
+    }
+  });
+
+  // Unit: a transient create error used to reopen the editor.
+  // A committed send keeps its original IDs and background window available to the outbox,
+  // and keeps blocking session sync even if host creation later enters a failed state.
+  it('releases a submitted dialogue for delivery after a transient creation failure', async () => {
+    const record = recoveryOutboxRecord('pending-dialogue');
+    record.state = 'queued';
+    record.creation = { ...record.creation!, draft: { ...DRAFT, workspaceKind: 'dialogue' }, needsHostCreation: true };
+    editOutbox.records.mockReturnValue([record]);
+    try {
+      const endBackgroundDelivery = vi.fn();
+      const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[NOT_CONNECTED] offline'); }) });
+      const params = makeParams(record.item.sessionId, maker, {
+        firstMessageClientId: record.item.clientId,
+        endBackgroundDelivery,
+      });
+      params.transport.handoffFirstMessage = vi.fn();
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalled();
+      expect(getNewSessionCreationTask(record.item.sessionId)).toBeNull();
+      expect(endBackgroundDelivery).not.toHaveBeenCalled();
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, 'other-device')).toBe(false);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, '')).toBe(false);
+      expect(editOutbox.update).not.toHaveBeenCalledWith(record, expect.objectContaining({ state: 'failed' }));
+      // A subsequent permanent create failure must keep blocking sync instead of triggering NOT_FOUND.
+      editOutbox.records.mockReturnValue([{ ...record, state: 'failed', error: 'unauthenticated' }]);
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(true);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(true);
+      // Once host creation is confirmed, sync is allowed again even before prepared is written.
+      editOutbox.records.mockReturnValue([{
+        ...record, state: 'failed',
+        creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
+      }]);
+      expect(shouldBlockSessionSync(record.item.sessionId, record.deviceId)).toBe(false);
+      expect(hasPendingHostDialogueCreation(record.item.sessionId, record.deviceId)).toBe(false);
+    } finally {
+      editOutbox.records.mockReturnValue([]);
+    }
+  });
+
+  it('carries unsent composer text and files through legacy memory recovery', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    await flushPipeline();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady: vi.fn() });
+    const file = { id: 'new-file', path: 'oss://new-file', category: 'image', name: 'new.png', ext: 'png', size: 1 } as RemoteSerializedAttachment;
+    await appendNewSessionEditComposer('s1', 'dev-1', { text: 'unsent addition', attachments: [file], notice: 'one pending upload' });
+    const restored = drainStashedNewSessionDraft('s1', 'dev-1')!;
+    expect(restored.draft.firstMessage).toBe(`${DRAFT.firstMessage}\n\nunsent addition`);
+    expect(restored.attachments).toEqual([file]);
+    expect(restored.notice).toBe('one pending upload');
+  });
+  it.each([false, true])('deletes a failed local task only after worktree cleanup (cleanup fails: %s)', async fails => {
+    const maker = makeMaker();
+    startNewSessionCreation(makeParams('s1', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/a' },
+      precreatedWorktree: { path: '/repo/.cindy-worktrees/a', recoveryKey: 'cleanup-a', originalWorkingDir: '/repo' },
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    if (fails) maker.worktree.discardPrecreated.mockRejectedValueOnce(new Error('cleanup refused'));
+    const remove = vi.fn();
+    const removal = withNewSessionCreationRemoval('s1', 'dev-1', 'deleted', remove);
+    if (fails) {
+      await expect(removal).rejects.toThrow('cleanup refused');
+      expect(getNewSessionCreationTask('s1')).toMatchObject({ status: 'create-failed', returningToEdit: false });
+      expect(remoteSessionStore.getSessions().some(row => row.id === 's1')).toBe(true);
+    } else {
+      await removal;
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+      expect(remoteSessionStore.getSessions()).toEqual([]);
+    }
+    expect(maker.worktree.discardPrecreated).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  // 测试价值：经 startNewSessionCreation 跑真实管线，断言写进本机诊断的分段计时。用户反馈
+  // 「手机新任务点发送后二三十秒才发出去」(2026-11-25)时，本机没有任何分段证据能区分建链、
+  // 查模型、电脑建会话和交出首条消息；耗时必须落在对应阶段、失败时停在失败处，且不带正文。
+  it.each([
+    ['handed-off', undefined, { link: 1_000, modelCheck: 2_000, create: 5_000, handoff: 200 }, 0],
+    // 失败那一步没有走到下一个计时点：卡在 create 的 5 秒留在 restMs，不会被算进别的阶段。
+    ['create-failed', '[MODEL_UNAVAILABLE] unavailable', { link: 1_000, modelCheck: 2_000 }, 5_000],
+  ] as const)('records per-stage creation timing (%s)', async (outcome, createError, stages, restMs) => {
+    let clock = 50_000;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const records: unknown[] = [];
+    setMobileDebugSink((_level, scope, args) => {
+      if (scope === 'new-session' && args[0] === 'creation timing') records.push(args[1]);
+    });
+    try {
+      const maker = makeMaker({
+        createSession: vi.fn(async (opts: { id?: string }) => {
+          clock += 5_000;
+          if (createError) throw new Error(createError);
+          return { sessionId: opts.id };
+        }),
+        input: {
+          enqueue: vi.fn(async () => { clock += 200; return { sessionId: 's1', pendingQueue: [] }; }),
+          getProjection: vi.fn(async () => ({ sessionId: 's1', pendingQueue: [] })),
+        },
+      });
+      const params = makeParams('s1', maker, {
+        startedAt: clock - 300,
+        confirmUnauthenticated: async () => { clock += 2_000; return { unauthenticated: false, fresh: null }; },
+      });
+      params.transport.openLink = vi.fn(async () => { clock += 1_000; });
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(records).toHaveLength(1);
+      const record = records[0] as { client: string; totalMs: number; stagesMs: Record<string, number> };
+      expect(record).toMatchObject({ outcome, agentKind: 'claude-code', path: 'direct', retry: false, prepareMs: 300, restMs });
+      expect(record.stagesMs).toMatchObject(stages);
+      if (createError) expect(record.stagesMs).not.toHaveProperty('create');
+      expect(record.totalMs).toBe(300 + restMs + Object.values(stages).reduce((sum, ms) => sum + ms, 0));
+      expect(record.client).toHaveLength(8);
+      expect(JSON.stringify(record)).not.toContain(DRAFT.firstMessage);
+    } finally {
+      setMobileDebugSink(undefined);
+      now.mockRestore();
+    }
+  });
+
   beforeEach(async () => {
+    persistCancelledDraft.mockReset();
+    editOutbox.records.mockReset().mockReturnValue([]);
+    editOutbox.update.mockReset().mockResolvedValue(undefined);
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('owner-a');
     await recoveryTesting.drainMutations();
     recoveryStorage.clear();
     recoveryTesting.resetVolatileLedgers();
     remoteSessionStore.clear();
-    drainStashedNewSessionDraft();
     // 清残留 task(上个用例失败态)。
     for (const id of [
       's1',
@@ -162,6 +435,437 @@ describe('newSessionCreation pipeline', () => {
       's22',
       's23',
     ]) dismissNewSessionCreation(id);
+  });
+
+  it('recovers the original draft and attachments from a group rejection before source metadata exists', async () => {
+    const attachments = [{ id: 'attachment-a', name: 'notes.txt', ext: '.txt', path: '/uploads/notes.txt', category: 'file' as const, mimeType: 'text/plain', size: 10 }];
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[REMOTE_AGENT_GROUP_UNAVAILABLE] group unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker, { attachments }));
+    await flushPipeline();
+    expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+    expect(remoteSessionStore.getSessions().find(s => s.id === 's1')?.source).toBeUndefined();
+    const onReady = vi.fn();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toMatchObject({ draft: DRAFT, attachments });
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', editSessionId: 's1' });
+  });
+
+  it.each([false, true])('keeps durable recovery bytes and only leaves after suspension is saved (save fails: %s)', async (fails) => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    await flushPipeline();
+    const record = { ...recoveryOutboxRecord('s1'), accountId: getMobileAuthOwner().accountKey };
+    editOutbox.records.mockReturnValue([record]);
+    if (fails) editOutbox.update.mockRejectedValueOnce(new Error('storage full'));
+    const onReady = vi.fn();
+    const recovery = returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    if (fails) {
+      await expect(recovery).rejects.toThrow('storage full');
+      expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+      expect(getNewSessionCreationTask('s1')?.returningToEdit).toBe(false);
+      expect(onReady).not.toHaveBeenCalled();
+      retryNewSessionCreation('s1');
+      await flushPipeline();
+      expect(maker.createSession).toHaveBeenCalledTimes(2);
+    } else {
+      await recovery;
+      expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      completeNewSessionDurableEdit('s1', 'another-device');
+      expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+      completeNewSessionDurableEdit('s1', 'dev-1');
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+    }
+    expect(editOutbox.update).toHaveBeenCalledWith(record, expect.objectContaining({
+      suspended: true, state: 'failed', error: '[MODEL_UNAVAILABLE] unavailable',
+    }));
+    expect(record.item.text).toBe(DRAFT.firstMessage);
+    expect(record.creation?.draft).toEqual(DRAFT);
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+  });
+
+  it.each(['editReady', 'cancelled'] as const)('restores a persisted %s edit entry after restart and keeps it until the matching form claims it', async marker => {
+    const bytes = new Map<string, string>();
+    const storage = { getAllKeys: async () => [...bytes.keys()], getItem: async (key: string) => bytes.get(key) ?? null,
+      setItem: async (key: string, value: string) => { bytes.set(key, value); },
+      removeItem: async (key: string) => { bytes.delete(key); } };
+    const owner = getMobileAuthOwner();
+    const original = recoveryOutboxRecord('s1');
+    const record = { ...original, accountId: owner.accountKey, suspended: true,
+      creation: { ...original.creation!, [marker]: true as const } };
+    const beforeRestart = createDurableOutbox(storage);
+    await beforeRestart.activate(owner.accountKey);
+    await beforeRestart.add(record);
+    const diskSnapshot = [...bytes];
+    const afterRestart = createDurableOutbox(storage);
+    await afterRestart.activate(owner.accountKey);
+    editOutbox.records.mockImplementation(() => [...afterRestart.getSnapshot()]);
+    const bridge = outboxLeaseHarness([...afterRestart.getSnapshot()]);
+    bridge.refresh();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    expect(bridge.leases.size).toBe(0);
+    expect(getNewSessionCreationTask('s1')).toMatchObject({ readyForEdit: 'durable', draft: DRAFT });
+    expect(getNewSessionCreationTask('s1')).toBe(getNewSessionCreationTask('s1'));
+    expect(shouldBlockSessionSync('s1')).toBe(true);
+    const onReady = vi.fn();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'PC', recoverySessionId: 's1' });
+    completeNewSessionDurableEdit('s1', 'wrong-device');
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+    completeNewSessionDurableEdit('s1', 'dev-1');
+    bridge.refresh();
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    expect([...bytes]).toEqual(diskSnapshot);
+    expect(editOutbox.update).not.toHaveBeenCalled();
+    if (marker === 'editReady') {
+      remoteSessionStore.upsertDeviceSession('dev-1', 'PC', {
+        ...sessionFromCreateResult({ sessionId: 's1' }, DRAFT), pendingLocalCreation: false,
+      });
+      bridge.refresh();
+      expect(remoteSessionStore.getSessions().some(row => row.id === 's1')).toBe(true);
+      remoteSessionStore.clear();
+    }
+    // If the editor is lost in another restart before submitting, the saved draft is reachable again.
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('owner-a');
+    const secondRestart = createDurableOutbox(storage);
+    await secondRestart.activate(owner.accountKey);
+    editOutbox.records.mockImplementation(() => [...secondRestart.getSnapshot()]);
+    bridge.setRecords([...secondRestart.getSnapshot()]);
+    bridge.refresh();
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+    setMobileAuthOwner('owner-b');
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+  });
+
+  it.each(['editReady', 'cancelled'] as const)('releases the %s claim only after the last editor leaves and can be claimed again', marker => {
+    const original = recoveryOutboxRecord('s1');
+    const record = { ...original, accountId: getMobileAuthOwner().accountKey, suspended: true,
+      creation: { ...original.creation!, [marker]: true as const } };
+    editOutbox.records.mockReturnValue([record]);
+    restoreNewSessionDurableEdit(record);
+    const releaseFirst = completeNewSessionDurableEdit('s1', 'dev-1');
+    const releaseSecond = completeNewSessionDurableEdit('s1', 'dev-1');
+    expect(releaseFirst).toBeTypeOf('function');
+    expect(releaseSecond).toBeTypeOf('function');
+    releaseFirst!();
+    releaseFirst!();
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    releaseSecond!();
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    const releaseReopened = completeNewSessionDurableEdit('s1', 'dev-1');
+    releaseSecond!();
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    releaseReopened!();
+    expect(getNewSessionCreationTask('s1')?.draft).toEqual(DRAFT);
+    expect(editOutbox.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['submitted', 'removed', 'replaced', 'account'] as const)('does not resurrect an old edit entry on form cleanup after %s', change => {
+    const original = recoveryOutboxRecord('s1');
+    const record = { ...original, accountId: getMobileAuthOwner().accountKey, suspended: true,
+      creation: { ...original.creation!, editReady: true as const } };
+    editOutbox.records.mockReturnValue([record]);
+    restoreNewSessionDurableEdit(record);
+    const release = completeNewSessionDurableEdit('s1', 'dev-1');
+    if (change === 'submitted') editOutbox.records.mockReturnValue([{ ...record, suspended: false, state: 'queued' }]);
+    if (change === 'removed') editOutbox.records.mockReturnValue([]);
+    let releaseReplacement: (() => void) | undefined;
+    if (change === 'replaced') {
+      editOutbox.records.mockReturnValue([{ ...record }]);
+      releaseReplacement = completeNewSessionDurableEdit('s1', 'dev-1');
+    }
+    if (change === 'account') setMobileAuthOwner('owner-b');
+    release!();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(editOutbox.update).not.toHaveBeenCalled();
+    releaseReplacement?.();
+  });
+
+  it.each(['cancellation-save', 'edit-save'])('keeps creation locked after worktree cleanup when %s fails, then retries only recovery', async failure => {
+    const maker = makeMaker();
+    startNewSessionCreation(makeParams('s1', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/a' },
+      precreatedWorktree: { path: '/repo/.cindy-worktrees/a', recoveryKey: 'cleanup-a', originalWorkingDir: '/repo' },
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    const record = { ...recoveryOutboxRecord('s1'), accountId: getMobileAuthOwner().accountKey };
+    editOutbox.records.mockReturnValue([record]);
+    if (failure === 'cancellation-save') persistCancelledDraft.mockRejectedValueOnce(new Error('disk full'));
+    else editOutbox.update.mockRejectedValueOnce(new Error('disk full'));
+    const onReady = vi.fn();
+    await expect(returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady })).rejects.toThrow('disk full');
+    expect(getNewSessionCreationTask('s1')).toMatchObject({ worktreeCleanupAcknowledged: true, returningToEdit: false });
+    expect(onReady).not.toHaveBeenCalled();
+    retryNewSessionCreation('s1');
+    await flushPipeline();
+    expect(maker.createSession).not.toHaveBeenCalled();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(maker.worktree.discardPrecreated).toHaveBeenCalledTimes(1);
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+    expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+    expect(editOutbox.update).toHaveBeenLastCalledWith(record, expect.objectContaining({
+      suspended: true, creation: expect.objectContaining({ editReady: true }),
+    }));
+  });
+
+  it('lets the mounted composer stash its follow-ups before dismissing the task or navigating', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    await flushPipeline();
+    const stashDraft = vi.fn((task) => {
+      expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+      expect(remoteSessionStore.getSessions().find(s => s.id === 's1')?.status).toBe('active');
+      stashNewSessionDraftForEdit(task, { draft: { ...task.draft, firstMessage: 'hello world\n\nfollow-up' } });
+    });
+    const onReady = vi.fn(() => {
+      expect(stashDraft).toHaveBeenCalledOnce();
+      expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('memory');
+      expect(drainStashedNewSessionDraft('s1', 'dev-1')?.draft.firstMessage).toBe('hello world\n\nfollow-up');
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+    });
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, stashDraft, onReady });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  it.each(['failure', 'success', 'leave', 'switch-account'])('preserves the worktree compensation gate when returning to edit: %s', async (outcome) => {
+    let resolveDiscard!: (value: { discarded: boolean }) => void;
+    let rejectDiscard!: (error: Error) => void;
+    const maker = makeMaker({ worktree: { discardPrecreated: vi.fn(() => new Promise((resolve, reject) => {
+      resolveDiscard = resolve; rejectDiscard = reject;
+    })) } });
+    startNewSessionCreation(makeParams('s1', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/new-task' },
+      precreatedWorktree: { path: '/repo/.cindy-worktrees/new-task', recoveryKey: 'edit-recovery-key', originalWorkingDir: '/repo' },
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    let current = true;
+    const onReady = vi.fn();
+    const recovery = returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => current, onReady });
+    await flushPipeline();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+    expect(getNewSessionCreationTask('s1')).not.toBeNull();
+    expect(getNewSessionCreationTask('s1')?.returningToEdit).toBe(true);
+    retryNewSessionCreation('s1');
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(maker.worktree.discardPrecreated).toHaveBeenCalledTimes(1);
+    expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+    if (outcome === 'failure') {
+      rejectDiscard(new Error('[PRECONDITION_FAILED] cleanup pending'));
+      await expect(recovery).rejects.toThrow('cleanup pending');
+      expect(getNewSessionCreationTask('s1')?.returningToEdit).toBe(false);
+    } else {
+      if (outcome === 'leave') current = false;
+      if (outcome === 'switch-account') setMobileAuthOwner('owner-b');
+      resolveDiscard({ discarded: true });
+      await recovery;
+    }
+    if (outcome === 'success' || outcome === 'leave') {
+      expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('memory');
+      expect(drainStashedNewSessionDraft('s1', 'dev-1')?.draft.workingDir).toBe('/repo');
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+      expect(remoteSessionStore.getSessions().find(s => s.id === 's1')).toBeUndefined();
+      expect(onReady).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+    } else {
+      expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+      if (outcome === 'switch-account') expect(getNewSessionCreationTask('s1')).toBeNull();
+      else expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+      expect(onReady).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['leave', 'switch-account'])('finishes durable edit recovery after leaving but fences account changes: %s', async (outcome) => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    await flushPipeline();
+    const record = { ...recoveryOutboxRecord('s1'), accountId: getMobileAuthOwner().accountKey };
+    editOutbox.records.mockReturnValue([record]);
+    let finishSave!: () => void;
+    editOutbox.update.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
+    let current = true;
+    const onReady = vi.fn();
+    const recovery = returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => current, onReady });
+    await flushPipeline();
+    expect(editOutbox.update).toHaveBeenCalledWith(record, expect.objectContaining({ suspended: true, state: 'failed' }));
+    expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+    current = false;
+    // A fresh page has no local busy flag: the task itself must exclude both actions.
+    expect(getNewSessionCreationTask('s1')?.returningToEdit).toBe(true);
+    const createCalls = maker.createSession.mock.calls.length;
+    retryNewSessionCreation('s1');
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    await flushPipeline();
+    expect(maker.createSession).toHaveBeenCalledTimes(createCalls);
+    expect(editOutbox.update).toHaveBeenCalledTimes(1);
+    expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+    if (outcome === 'switch-account') setMobileAuthOwner('owner-b');
+    finishSave();
+    await recovery;
+    expect(onReady).not.toHaveBeenCalled();
+    if (outcome === 'leave') {
+      expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+      expect(remoteSessionStore.getSessions().some(s => s.id === 's1')).toBe(true);
+      retryNewSessionCreation('s1');
+      expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+      await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+      expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+      expect(editOutbox.update).toHaveBeenCalledTimes(1);
+      expect(maker.createSession).toHaveBeenCalledTimes(createCalls);
+      completeNewSessionDurableEdit('s1', 'dev-1');
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+    } else {
+      expect(getNewSessionCreationTask('s1')).toBeNull();
+    }
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+  });
+
+  it('keeps a cancelled durable worktree recovery visible until its form accepts it', async () => {
+    const maker = makeMaker();
+    startNewSessionCreation(makeParams('s1', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/a' },
+      precreatedWorktree: { path: '/repo/.cindy-worktrees/a', recoveryKey: 'durable-a', originalWorkingDir: '/repo' },
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    const record = { ...recoveryOutboxRecord('s1'), accountId: getMobileAuthOwner().accountKey };
+    persistCancelledDraft.mockImplementationOnce(async () => { record.creation!.cancelled = true; });
+    editOutbox.records.mockReturnValue([record]);
+    let finishSave!: () => void;
+    editOutbox.update.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
+    let current = true;
+    const onReady = vi.fn();
+    const recovery = returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => current, onReady });
+    await flushPipeline();
+    current = false;
+    finishSave();
+    await recovery;
+    const bridge = outboxLeaseHarness([record]);
+    bridge.refresh();
+    expect(record.creation?.cancelled).toBe(true);
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('durable');
+    expect(remoteSessionStore.getSessions().some(s => s.id === 's1')).toBe(true);
+    expect(onReady).not.toHaveBeenCalled();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady });
+    expect(onReady).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', recoverySessionId: 's1' });
+    expect(maker.worktree.discardPrecreated).toHaveBeenCalledTimes(1);
+    expect(editOutbox.update).toHaveBeenCalledTimes(1);
+    completeNewSessionDurableEdit('s1', 'dev-1');
+    bridge.refresh();
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(remoteSessionStore.getSessions().some(s => s.id === 's1')).toBe(false);
+    expect(record.item.text).toBe(DRAFT.firstMessage);
+  });
+
+  it.each([false, true])('isolates a late background edit draft from another task (other form already claimed: %s)', async claimed => {
+    let finishCleanup!: (value: { discarded: boolean }) => void;
+    const makerA = makeMaker({ worktree: { discardPrecreated: vi.fn(() => new Promise(resolve => { finishCleanup = resolve; })) } });
+    const filesA = [{ id: 'a-file', name: 'a.txt', ext: '.txt', path: '/uploads/a.txt', category: 'file' as const, mimeType: 'text/plain', size: 1 }];
+    startNewSessionCreation(makeParams('s1', makerA, {
+      draft: { ...DRAFT, firstMessage: 'draft A', workingDir: '/repo/.cindy-worktrees/a' }, attachments: filesA,
+      precreatedWorktree: { path: '/repo/.cindy-worktrees/a', recoveryKey: 'recovery-a', originalWorkingDir: '/repo' },
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }),
+    }));
+    await flushPipeline();
+    let currentA = true;
+    const onReadyA = vi.fn();
+    const recoveryA = returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => currentA, onReady: onReadyA });
+    await flushPipeline();
+    currentA = false;
+    const makerB = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s2', makerB, { draft: { ...DRAFT, firstMessage: 'draft B' } }));
+    await flushPipeline();
+    const onReadyB = vi.fn();
+    await returnNewSessionToEdit({ sessionId: 's2', deviceId: 'dev-1', isCurrent: () => true, onReady: onReadyB });
+    expect(onReadyB).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', editSessionId: 's2' });
+    const formB = claimed ? drainStashedNewSessionDraft('s2', 'dev-1') : null;
+    finishCleanup({ discarded: true });
+    await recoveryA;
+    expect(onReadyA).not.toHaveBeenCalled();
+    expect(drainStashedNewSessionDraft()).toBeNull();
+    expect(drainStashedNewSessionDraft('s1', 'another-device')).toBeNull();
+    expect((formB ?? drainStashedNewSessionDraft('s2', 'dev-1'))?.draft.firstMessage).toBe('draft B');
+    expect(getNewSessionCreationTask('s1')?.readyForEdit).toBe('memory');
+    expect(remoteSessionStore.getSessions().some(s => s.id === 's1')).toBe(true);
+    retryNewSessionCreation('s1');
+    expect(getNewSessionCreationTask('s1')?.status).toBe('create-failed');
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady: onReadyA });
+    expect(makerA.worktree.discardPrecreated).toHaveBeenCalledTimes(1);
+    expect(onReadyA).toHaveBeenCalledWith({ deviceId: 'dev-1', deviceName: 'Mac', editSessionId: 's1' });
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toMatchObject({
+      draft: { firstMessage: 'draft A', workingDir: '/repo' }, attachments: filesA,
+    });
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+  });
+
+  it('does not deliver a prepared draft to a different account or a later login generation', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('[MODEL_UNAVAILABLE] unavailable'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    await flushPipeline();
+    await returnNewSessionToEdit({ sessionId: 's1', deviceId: 'dev-1', isCurrent: () => true, onReady: vi.fn() });
+    setMobileAuthOwner('owner-b');
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+    setMobileAuthOwner('owner-a');
+    expect(drainStashedNewSessionDraft('s1', 'dev-1')).toBeNull();
+  });
+
+  it.each(['create-failed', 'enqueue-failed'] as const)('retires %s guards across account generations without changing durable recovery', async status => {
+    const maker = makeMaker(status === 'create-failed'
+      ? { createSession: vi.fn(async () => { throw new Error('INVALID_PARAMS'); }) } : {});
+    const params = makeParams('s1', maker);
+    params.transport.handoffFirstMessage = async () => { throw new Error('disk full'); };
+    startNewSessionCreation(params);
+    await flushPipeline();
+    expect(getNewSessionCreationTask('s1')?.status).toBe(status);
+    const record = { ...recoveryOutboxRecord('s1'), accountId: getMobileAuthOwner().accountKey };
+    editOutbox.records.mockReturnValue([record]);
+    const savedRecord = structuredClone(record);
+    const originalTask = getNewSessionCreationTask('s1');
+    setMobileAuthOwner('owner-a');
+    expect(getNewSessionCreationTask('s1')).toBe(originalTask);
+
+    setMobileAuthOwner('owner-b');
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(shouldBlockSessionSync('s1')).toBe(false);
+    setMobileAuthOwner('owner-a');
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(shouldBlockSessionSync('s1')).toBe(false);
+    expect(editOutbox.records()).toEqual([savedRecord]);
+    expect(editOutbox.update).not.toHaveBeenCalled();
+    expect(maker.worktree.discardPrecreated).not.toHaveBeenCalled();
+    retryNewSessionCreation('s1');
+    await flushPipeline();
+    expect(maker.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an old create reply after switching back and starting a replacement task', async () => {
+    let finishCreate!: (value: { sessionId: string }) => void;
+    const oldMaker = makeMaker({ createSession: vi.fn(() => new Promise(resolve => { finishCreate = resolve; })) });
+    startNewSessionCreation(makeParams('s1', oldMaker));
+    await flushPipeline();
+    setMobileAuthOwner('owner-b');
+    expect(getNewSessionCreationTask('s1')).toBeNull();
+    expect(shouldBlockSessionSync('s1')).toBe(false);
+    setMobileAuthOwner('owner-a');
+    const newMaker = makeMaker({ createSession: vi.fn(async () => { throw new Error('INVALID_PARAMS'); }) });
+    startNewSessionCreation(makeParams('s1', newMaker, { draft: { ...DRAFT, firstMessage: 'new draft' } }));
+    await flushPipeline();
+    const replacement = getNewSessionCreationTask('s1');
+    expect(replacement?.status).toBe('create-failed');
+    finishCreate({ sessionId: 's1' });
+    await flushPipeline();
+    expect(getNewSessionCreationTask('s1')).toBe(replacement);
+    expect(getNewSessionCreationTask('s1')?.draft.firstMessage).toBe('new draft');
+    expect(oldMaker.input.enqueue).not.toHaveBeenCalled();
+    expect(shouldBlockSessionSync('s1')).toBe(true);
   });
 
   it('start 同步段即入 store:合成行带 pendingLocalCreation,首条消息以排队气泡上屏', () => {
@@ -197,6 +901,8 @@ describe('newSessionCreation pipeline', () => {
     // fresh getSession 失败(makeMaker 默认抛 NOT_FOUND)时权威覆盖没发生,管线
     // 收口前必须主动清 pendingLocalCreation 禁发标(codex P2)。
     expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.pendingLocalCreation).toBe(false);
+    // 没拿到权威行时乐观行仍须标明是普通任务,任务入口才不会在管线收口后切成「正在读取任务」。
+    expect(remoteSessionStore.getSessions().find((s) => s.id === 's2')?.source).toBeNull();
     // 入队成功只解禁,标题预览要等到权威标题离开哨兵才让位。
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       sessionFromCreateResult({ sessionId: 's2' }, { ...DRAFT, firstMessage: '' }),
@@ -324,16 +1030,44 @@ describe('newSessionCreation pipeline', () => {
     expect(authCalls).toBe(2);
     // 乐观行回写修正版(不修则 UI 显示 provider-a)
     const row = remoteSessionStore.getSessions().find((s) => s.id === 's21');
+    expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      workingDir: '/repo/.cindy-worktrees/auto-one', projectDir: '/repo',
+    }));
+    expect(row?.projectDir).toBe('/repo');
     expect(row?.providerId).toBe('provider-b');
     expect(row?.model).toBe('model-b');
     // 排队 lazy-create 材料与乐观行同源
     expect(maker.input.enqueue).toHaveBeenCalledWith(
       's21',
       expect.objectContaining({
-        createOpts: expect.objectContaining({ providerId: 'provider-b', model: 'model-b' }),
+        createOpts: expect.objectContaining({ projectDir: '/repo', providerId: 'provider-b', model: 'model-b' }),
       }),
       expect.anything(),
     );
+  });
+
+  // 测试价值:2026-11-29 手机新建 worktree 任务时，电脑明确拒绝(插件正在停用或更新),
+  // 失败页却提示「请重新连接设备后再试」——重连解决不了。失败后会自动带回新建页，
+  // 走真实管线的托管 worktree 分支:明确拒绝提示内容已带回、可重新发送，断连类不确定失败保留重连提示。
+  it.each([
+    ['The plugin is stopping or updating; try again after it is enabled', 'session.new.createRejectedResend'],
+    ['[NOT_CONNECTED] offline', 'session.new.worktreeCleanupPending'],
+  ] as const)('points a managed-worktree create failure at the step that helps (%s)', async (message, hintKey) => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error(message); }) });
+    startNewSessionCreation(makeParams('s23', maker, {
+      draft: { ...DRAFT, workingDir: '/repo/.cindy-worktrees/auto-three' },
+      precreatedWorktree: {
+        path: '/repo/.cindy-worktrees/auto-three',
+        recoveryKey: 'recovery-key-3333333333',
+        originalWorkingDir: '/repo',
+      },
+      precreatedWorktreeAccountId: 'owner-a',
+    }));
+    await flushPipeline();
+    const task = getNewSessionCreationTask('s23');
+    expect(task?.status).toBe('create-failed');
+    expect(task?.error).toContain(i18n.t(hintKey));
+    expect(maker.createSession).toHaveBeenCalledOnce();
   });
 
   it('started 写盘后二次鉴权中止:账本降回 precreated,任务可返回编辑(codex P2)', async () => {
@@ -609,7 +1343,7 @@ describe('newSessionCreation pipeline', () => {
     });
 
     stashNewSessionDraftForEdit(prepared!);
-    expect(drainStashedNewSessionDraft()?.draft.workingDir).toBe('/repo');
+    expect(drainStashedNewSessionDraft('s13', 'dev-1')?.draft.workingDir).toBe('/repo');
   });
 
   it('带回创建期间后续消息时仍恢复预创建 worktree 的原项目目录', async () => {
@@ -632,6 +1366,10 @@ describe('newSessionCreation pipeline', () => {
       firstMessageClientId: 'client-override',
     };
 
+    startNewSessionCreation({ ...makeParams('s13-override', makeMaker()),
+      draft: task.draft, precreatedWorktree: task.precreatedWorktree,
+      confirmUnauthenticated: async () => ({ unauthenticated: true, fresh: null }) });
+    await flushPipeline();
     stashNewSessionDraftForEdit(task, {
       draft: {
         ...task.draft,
@@ -639,7 +1377,7 @@ describe('newSessionCreation pipeline', () => {
       },
     });
 
-    expect(drainStashedNewSessionDraft()?.draft).toMatchObject({
+    expect(drainStashedNewSessionDraft('s13-override', 'dev-1')?.draft).toMatchObject({
       workingDir: '/repo',
       firstMessage: 'hello world\n\nfollow up',
     });
@@ -795,6 +1533,153 @@ describe('newSessionCreation pipeline', () => {
     }]);
   });
 
+  it('returns the original draft after an uncertain create is cancelled by the host', async () => {
+    const record = { sessionId: 'cancel-me', deviceId: 'dev-1', path: '/repo/.cindy-worktrees/orphan', recoveryKey: 'recovery-cancel-key', createdAt: Date.now(), phase: 'precreated' as const };
+    await registerPendingPrecreatedWorktree('owner-a', record);
+    const maker = makeMaker({
+      createSession: vi.fn(async () => { throw new Error('INVOKE_TIMEOUT'); }),
+      worktree: { discardPrecreated: vi.fn(), cancelPrecreated: vi.fn(async () => ({ discarded: true })) },
+    });
+    startNewSessionCreation(makeParams(record.sessionId, maker, {
+      draft: { ...DRAFT, workingDir: record.path },
+      precreatedWorktree: { path: record.path, recoveryKey: record.recoveryKey, originalWorkingDir: '/repo', createdAt: record.createdAt },
+      precreatedWorktreeAccountId: 'owner-a',
+    }));
+    await flushPipeline();
+    const task = await prepareNewSessionCreationForEdit(record.sessionId);
+    expect(task?.draft.firstMessage).toBe(DRAFT.firstMessage);
+    expect(task?.precreatedWorktree?.originalWorkingDir).toBe('/repo');
+    expect(maker.worktree.cancelPrecreated).toHaveBeenCalledWith({ sessionId: record.sessionId, recoveryKey: record.recoveryKey });
+    expect(maker.worktree.discardPrecreated).not.toHaveBeenCalled();
+    expect(persistCancelledDraft).toHaveBeenCalledWith({ sessionId: record.sessionId, deviceId: record.deviceId, originalWorkingDir: '/repo' });
+    expect(await listPendingPrecreatedWorktrees('owner-a')).toEqual([]);
+  });
+
+  it('retry reconciles a late exact-id success without another create', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('INVOKE_TIMEOUT'); }) });
+    startNewSessionCreation(makeParams('late-success', maker, {
+      precreatedWorktree: { path: '/repo/worktree', recoveryKey: 'late-recovery-key', originalWorkingDir: '/repo' },
+      precreatedWorktreeAccountId: 'owner-a',
+    }));
+    await flushPipeline();
+    expect(getNewSessionCreationTask('late-success')?.status).toBe('create-failed');
+    maker.getSession.mockResolvedValue(sessionFromCreateResult({ sessionId: 'late-success', workDir: '/repo/worktree' }, DRAFT));
+    retryNewSessionCreation('late-success');
+    await flushPipeline();
+    expect(maker.createSession).toHaveBeenCalledTimes(1);
+    expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+    expect(getNewSessionCreationTask('late-success')).toBeNull();
+  });
+
+  it('keeps the edit recovery obligation when persisting the cancelled draft fails', async () => {
+    const record = { sessionId: 'cancel-save-fails', deviceId: 'dev-1', path: '/repo/.cindy-worktrees/orphan',
+      recoveryKey: 'recovery-cancel-save-key', createdAt: Date.now(), phase: 'precreated' as const };
+    await registerPendingPrecreatedWorktree('owner-a', record);
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('INVOKE_TIMEOUT'); }),
+      worktree: { discardPrecreated: vi.fn(), cancelPrecreated: vi.fn(async () => ({ discarded: true })) } });
+    startNewSessionCreation(makeParams(record.sessionId, maker, {
+      draft: { ...DRAFT, workingDir: record.path }, precreatedWorktreeAccountId: 'owner-a',
+      precreatedWorktree: { path: record.path, recoveryKey: record.recoveryKey, originalWorkingDir: '/repo', createdAt: record.createdAt },
+    }));
+    await flushPipeline();
+    persistCancelledDraft.mockRejectedValueOnce(new Error('disk full'));
+    await expect(prepareNewSessionCreationForEdit(record.sessionId)).rejects.toThrow('disk full');
+    expect(await listPendingPrecreatedWorktrees('owner-a')).toHaveLength(1);
+    expect(getNewSessionCreationTask(record.sessionId)?.status).toBe('create-failed');
+    await prepareNewSessionCreationForEdit(record.sessionId);
+    expect(await listPendingPrecreatedWorktrees('owner-a')).toEqual([]);
+    dismissNewSessionCreation(record.sessionId);
+  });
+
+  it.each([true, false, undefined])('removes the host-confirmed cancelled row on the matching device (pendingLocalCreation=%s)', (pendingLocalCreation) => {
+    const row = { ...sessionFromCreateResult({ sessionId: 'orphan' }, DRAFT), pendingLocalCreation };
+    remoteSessionStore.upsertDeviceSession('dev-1', 'PC', row);
+    dismissRecoveredPrecreatedSession({ sessionId: 'orphan', deviceId: 'other-device' });
+    expect(remoteSessionStore.getSessions()).toHaveLength(1);
+    dismissRecoveredPrecreatedSession({ sessionId: 'orphan', deviceId: 'dev-1' });
+    expect(remoteSessionStore.getSessions()).toHaveLength(0);
+  });
+
+  it('does not dismiss a row still owned by a live creation pipeline', async () => {
+    const maker = makeMaker({ createSession: vi.fn(async () => { throw new Error('failed startup'); }) });
+    startNewSessionCreation(makeParams('s1', maker));
+    dismissRecoveredPrecreatedSession({ sessionId: 's1', deviceId: 'dev-1' });
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 's1')).toBeDefined();
+    expect(getNewSessionCreationTask('s1')).not.toBeNull();
+    await flushPipeline();
+    dismissNewSessionCreation('s1');
+  });
+
+  it.each(['cindy-make', 'cindy-make-merge'])('releases only a disabled %s task lease while retaining its raw metadata', source => {
+    const hidden = recoveryOutboxRecord('legacy-make');
+    const ordinary = recoveryOutboxRecord('ordinary');
+    const session = sessionFromCreateResult({ sessionId: 'legacy-make' }, DRAFT);
+    remoteSessionStore.upsertDeviceSession('dev-1', 'PC', { ...session, source: 'cc' });
+    const bridge = outboxLeaseHarness([hidden, ordinary]);
+    bridge.refresh();
+    expect(bridge.leases.size).toBe(2);
+    const release = vi.spyOn(bridge.leases.get(JSON.stringify(['dev-1', 'legacy-make']))!, 'release');
+    remoteSessionStore.upsertDeviceSession('dev-1', 'PC', { ...session, source });
+    bridge.refresh();
+    expect(release).toHaveBeenCalledOnce();
+    expect(bridge.leases.size).toBe(1);
+    expect(bridge.leases.has(JSON.stringify(['dev-1', 'ordinary']))).toBe(true);
+    expect(remoteSessionStore.getSessions().find(row => row.id === 'legacy-make')?.source).toBe(source);
+    bridge.setRecords([]); bridge.refresh();
+  });
+
+  it('releases hidden accepted message windows and resumes handoff on reentry', () => {
+    const accepted = { ...recoveryOutboxRecord('accepted'), state: 'host-owned' as const, retrySafe: true };
+    const sending = recoveryOutboxRecord('sending');
+    const bridge = outboxLeaseHarness([accepted, sending]);
+    bridge.refresh();
+    expect(bridge.leases.size).toBe(1);
+    bridge.visible.add('accepted');
+    bridge.refresh();
+    expect(bridge.leases.size).toBe(2);
+    const release = vi.spyOn(bridge.leases.get(JSON.stringify(['dev-1', 'accepted']))!, 'release');
+    bridge.visible.clear();
+    bridge.refresh();
+    expect(release).toHaveBeenCalledOnce();
+    // An explicit cancel still needs remote reconciliation while the task is hidden.
+    bridge.setRecords([{ ...accepted, cancelRequested: true }]);
+    bridge.refresh();
+    expect(bridge.leases.has(JSON.stringify(['dev-1', 'accepted']))).toBe(true);
+    bridge.setRecords([]); bridge.refresh();
+  });
+
+  it('removes a cold-hydrated cancelled row and releases only its lease without resurrecting it', () => {
+    const orphan = recoveryOutboxRecord('cold-orphan');
+    const other = recoveryOutboxRecord('other-draft');
+    const bridge = outboxLeaseHarness([orphan, other]);
+    bridge.refresh();
+    expect(remoteSessionStore.getSessions().find((row) => row.id === 'cold-orphan')?.pendingLocalCreation).toBeUndefined();
+    expect(bridge.leases.size).toBe(2);
+    const releaseOrphan = vi.spyOn(bridge.leases.get(JSON.stringify(['dev-1', 'cold-orphan']))!, 'release');
+    const releaseOther = vi.spyOn(bridge.leases.get(JSON.stringify(['dev-1', 'other-draft']))!, 'release');
+    const cancelled = { ...orphan, suspended: true, creation: { ...orphan.creation!, cancelled: true as const } };
+    bridge.setRecords([cancelled, other]);
+    bridge.refresh();
+    expect(remoteSessionStore.getSessions().map((row) => row.id)).toEqual(['other-draft']);
+    expect(releaseOrphan).toHaveBeenCalledOnce();
+    expect(releaseOther).not.toHaveBeenCalled();
+    bridge.refresh();
+    expect(remoteSessionStore.getSessions().map((row) => row.id)).toEqual(['other-draft']);
+    expect(cancelled.item.text).toBe(DRAFT.firstMessage);
+    expect(cancelled.creation.cancelled).toBe(true);
+    bridge.setRecords([]);
+    bridge.refresh();
+  });
+
+  it('does not materialize an already cancelled draft on cold startup', () => {
+    const orphan = recoveryOutboxRecord('cancelled-before-restart');
+    const bridge = outboxLeaseHarness([{ ...orphan, creation: { ...orphan.creation!, cancelled: true } }]);
+    bridge.refresh();
+    bridge.refresh();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    expect(bridge.leases.size).toBe(0);
+  });
+
   it.each([
     ['null', null],
     ['empty object', {}],
@@ -835,7 +1720,7 @@ describe('newSessionCreation pipeline', () => {
     retryNewSessionCreation('s20');
     await flushPipeline();
     expect(maker.createSession).toHaveBeenCalledTimes(1);
-    expect(maker.getSession).toHaveBeenCalledTimes(1);
+    expect(maker.getSession).toHaveBeenCalledTimes(2);
     await expect(prepareNewSessionCreationForEdit('s20')).rejects.toThrow('worktree');
     expect(maker.worktree.discardPrecreated).not.toHaveBeenCalled();
     await expect(listPendingPrecreatedWorktrees('owner-a')).resolves.toEqual([{
@@ -922,5 +1807,159 @@ describe('newSessionCreation pipeline', () => {
       ...record,
       phase: 'session-create-started',
     }]);
+  });
+  it('keeps the first message while disconnected and resolves the target skill after linking', async () => {
+    const maker = Object.assign(makeMaker(), { listAgentSkills: vi.fn().mockResolvedValue({
+      success: true, skills: [{ kind: 'agent-skill', name: 'foo', runtimeCommandName: 'tools:foo' }],
+    }) });
+    const params = makeParams('s2', maker, { draft: { ...DRAFT, firstMessage: '/foo review',
+      selectedSkill: { name: 'foo', invocation: 'skill:foo', context: 'previous-pi-context' } } });
+    let connect!: () => void;
+    params.transport.openLink = () => new Promise<void>(resolve => { connect = resolve; });
+    startNewSessionCreation(params);
+    await flushPipeline();
+    expect(remoteSessionStore.getInputProjection('s2').pendingQueue[0]?.text).toBe('/foo review');
+    expect(maker.listAgentSkills).not.toHaveBeenCalled();
+    connect();
+    await flushPipeline();
+    expect(maker.input.enqueue).toHaveBeenCalledWith('s2', expect.objectContaining({ text: '/tools:foo review' }), expect.anything());
+  });
+
+  it('hands the persisted first message to the outbox without issuing a competing enqueue', async () => {
+    const maker = makeMaker();
+    const params = makeParams('durable-first', maker, { firstMessageClientId: 'persisted-first-id', planModeArm: true });
+    const handoff = vi.fn(async () => undefined);
+    params.transport.handoffFirstMessage = handoff;
+    startNewSessionCreation(params);
+    await flushPipeline();
+    expect(handoff).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'persisted-first-id', text: DRAFT.firstMessage }));
+    expect(maker.input.enqueue).not.toHaveBeenCalled();
+    expect(maker.setPlanMode).not.toHaveBeenCalled();
+    expect(getNewSessionCreationTask('durable-first')).toBeNull();
+    expect(remoteSessionStore.getSessions().find((session) => session.id === 'durable-first')?.pendingLocalCreation).toBe(false);
+  });
+  it('keeps the creation task recoverable when saving the first-message handoff fails', async () => {
+    const maker = makeMaker(); const params = makeParams('durable-first-failed', maker, { firstMessageClientId: 'saved-id' });
+    params.transport.handoffFirstMessage = async () => { throw new Error('disk full'); };
+    startNewSessionCreation(params); await flushPipeline();
+    expect(maker.input.enqueue).not.toHaveBeenCalled();
+    expect(getNewSessionCreationTask('durable-first-failed')).toMatchObject({ status: 'enqueue-failed', firstMessageClientId: 'saved-id' });
+  });
+
+  describe('collaboration on create', () => {
+    const orcaEnable = { workerAgent: 'codex' as const, role: 'developer', label: 'developer', workerPermissionMode: 'auto' as const };
+    function withOrca(maker: MakerMock, enable: ReturnType<typeof vi.fn>) {
+      return Object.assign(maker, {
+        getCapabilities: vi.fn(async () => ({ supportsOrcaWorkerPermissionMode: true })),
+        orca: { enable, listWorkers: vi.fn(async () => []) },
+      });
+    }
+
+    it('brings the collaboration draft back with the draft when a failed create returns to editing', async () => {
+      const maker = withOrca(makeMaker({
+        createSession: vi.fn(async () => { throw new Error('INVALID_PARAMS: cannot create session'); }),
+      }), vi.fn());
+      const collabDraft = {
+        role: 'reviewer', agent: 'codex' as const, model: null, permissionMode: 'auto' as const, initialTask: 'check tests',
+      };
+      startNewSessionCreation(makeParams('orca-edit', maker, { orcaEnable, collabDraft }));
+      await flushPipeline();
+      expect(getNewSessionCreationTask('orca-edit')?.status).toBe('create-failed');
+      const prepared = await prepareNewSessionCreationForEdit('orca-edit');
+      stashNewSessionDraftForEdit(prepared!);
+      expect(drainStashedNewSessionDraft('orca-edit', 'dev-1')?.collabDraft).toEqual(collabDraft);
+    });
+
+    it('starts collaboration after createSession and before the first message is queued', async () => {
+      const enable = vi.fn(async () => ({ workerSessionId: 'worker-1' }));
+      const maker = withOrca(makeMaker(), enable);
+      startNewSessionCreation(makeParams('orca-ok', maker, { orcaEnable }));
+      await flushPipeline();
+      expect(enable).toHaveBeenCalledWith('orca-ok', orcaEnable);
+      expect(enable.mock.invocationCallOrder[0]).toBeGreaterThan(maker.createSession.mock.invocationCallOrder[0]!);
+      expect(enable.mock.invocationCallOrder[0]).toBeLessThan(maker.input.enqueue.mock.invocationCallOrder[0]!);
+      expect(remoteSessionStore.getSessions().find((session) => session.id === 'orca-ok')?.orcaRole).toBe('lead');
+      expect(takeOrcaStartFailure('orca-ok')).toBeNull();
+    });
+
+    it('continues as a single task and hands the reason to the session page when collaboration fails', async () => {
+      const enable = vi.fn(async () => { throw new Error('[PRECONDITION_FAILED] disabled'); });
+      const maker = withOrca(makeMaker(), enable);
+      startNewSessionCreation(makeParams('orca-fail', maker, { orcaEnable }));
+      await flushPipeline();
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+      expect(getNewSessionCreationTask('orca-fail')).toBeNull();
+      expect(takeOrcaStartFailure('orca-fail')).toBeTruthy();
+    });
+
+    it('does not start collaboration twice when the authoritative row is already a Lead', async () => {
+      const enable = vi.fn(async () => ({}));
+      const maker = withOrca(makeMaker({
+        getSession: vi.fn(async () => ({ ...sessionFromCreateResult({ sessionId: 'orca-lead' }, DRAFT), orcaRole: 'lead' })),
+      }), enable);
+      startNewSessionCreation(makeParams('orca-lead', maker, { orcaEnable }));
+      await flushPipeline();
+      expect(enable).not.toHaveBeenCalled();
+      expect(maker.input.enqueue).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 startNewSessionCreation + subscribeNewSessionCreationTasks 验证 durable
+  //   handoff 把稳定连接代内刚读回的权威会话交给发件箱（含协同 lead 补丁），连接换代时不附带 connectionEpoch，
+  //   且 finishTask 立即通知订阅者唤醒发件箱。
+  // - Bug／规则依据：消除新建任务完成后最多 2s 的发件箱轮询等待，并避免发件箱重复调 local-db:sessions:get。
+  // - 现有覆盖缺口：原有测试未断言 handoffFirstMessage 的第二参数会话上下文、跨读换代过滤或完成后的订阅通知。
+  // - 最小失败输入：1) 同代 getSession + orcaEnable 成功走 durable handoff；2) getSession 期间 epoch 递增。
+  // - tier：unit（进程内 fake，毫秒级）。
+  describe('durable handoff session reuse and immediate wake-up', () => {
+    it('passes the freshly read session and epoch on stable connections and notifies creation task listeners on finish', async () => {
+      const enable = vi.fn(async () => ({ workerSessionId: 'worker-1' }));
+      const maker = Object.assign(makeMaker({
+        getSession: vi.fn(async (id: string) => sessionFromCreateResult({ sessionId: id }, DRAFT)),
+      }), {
+        getCapabilities: vi.fn(async () => ({ supportsOrcaWorkerPermissionMode: true })),
+        orca: { enable, listWorkers: vi.fn(async () => []) },
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const onTaskChange = vi.fn();
+      const off = subscribeNewSessionCreationTasks(onTaskChange);
+      try {
+        const params = makeParams('durable-handoff-ok', maker, {
+          orcaEnable: { workerAgent: 'codex' as const, role: 'developer', label: 'developer', workerPermissionMode: 'auto' as const },
+        });
+        params.transport.getConnectionEpoch = () => 12;
+        params.transport.handoffFirstMessage = handoffFirstMessage;
+        startNewSessionCreation(params);
+        await flushPipeline();
+        expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+        expect(handoffFirstMessage.mock.calls[0]?.[1]).toEqual({
+          session: expect.objectContaining({ id: 'durable-handoff-ok', orcaRole: 'lead' }),
+          connectionEpoch: 12,
+        });
+        expect(getNewSessionCreationTask('durable-handoff-ok')).toBeNull();
+        expect(onTaskChange).toHaveBeenCalled();
+      } finally {
+        off();
+      }
+    });
+
+    it('omits session handoff metadata when the connection reconnects while reading the session', async () => {
+      let epoch = 3;
+      const maker = makeMaker({
+        getSession: vi.fn(async (id: string) => {
+          epoch = 4;
+          return sessionFromCreateResult({ sessionId: id }, DRAFT);
+        }),
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const params = makeParams('durable-handoff-reconnect', maker);
+      params.transport.getConnectionEpoch = () => epoch;
+      params.transport.handoffFirstMessage = handoffFirstMessage;
+      startNewSessionCreation(params);
+      await flushPipeline();
+      expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+      expect(handoffFirstMessage.mock.calls[0]).toHaveLength(1);
+    });
   });
 });

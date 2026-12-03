@@ -67,6 +67,7 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
+  app: { once: vi.fn() },
   ipcMain: { handle: h.ipcHandle },
   BrowserWindow: { getAllWindows: () => [] },
 }));
@@ -87,8 +88,8 @@ vi.mock('../device-link/broadcast-tap', () => ({
 vi.mock('../agent-island/service.js', () => ({
   getAgentIslandService: () => ({ handleSessionMetadataPatch: vi.fn() }),
 }));
-vi.mock('../imageCacheStore', () => ({ removeSession: vi.fn() }));
-vi.mock('../messagePersistBroadcaster', () => ({ noteSessionClearBoundary: vi.fn() }));
+vi.mock('../imageCacheStore.desktop', () => ({ removeSession: vi.fn() }));
+vi.mock('../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
 vi.mock('../sessionTaskSummary.js', () => ({ backfillPinnedSessionSummaries: vi.fn() }));
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: h.assertTrustedAppRendererEvent,
@@ -120,6 +121,7 @@ function sessionRow(id: string, patch: Record<string, unknown> = {}) {
     totalCostUsd: 0,
     contextTokens: 0,
     contextWindow: 0,
+    contextWindowRuntime: null as number | null,
     fastMode: 0,
     clearedAt: null,
     pinnedAt: null,
@@ -174,25 +176,25 @@ function resolveReferencesHandler() {
 }
 
 describe('local-db:sessions:list includePinned', () => {
-  it('projects usage-history windows before stripping agent identity from the response', async () => {
+  it('preserves applied usage-history windows when stripping agent identity from the response', async () => {
     const resolveContextWindow = vi.fn((row: { agentKind?: string | null }) =>
       row.agentKind === 'codex' ? 272_000 : null,
     );
     registerSessionIpc(undefined, { resolveContextWindow });
     const handler = h.ipcHandle.mock.calls.find(([name]) => name === 'local-db:sessions:list')![1];
     h.queryResults.push([
-      sessionRow('codex', { agentKind: 'codex', contextWindow: 1_050_000, contextTokens: 140_500 }),
+      sessionRow('codex', { agentKind: 'codex', contextWindow: 1_050_000, contextWindowRuntime: 1_050_000, contextTokens: 140_500 }),
       sessionRow('pi', { agentKind: 'pi', contextWindow: 872_000, contextTokens: 140_500 }),
     ]);
     const result = await handler({}, 20, 'all', { usageHistory: true });
-    expect(result[0]).toMatchObject({ contextWindow: 272_000, contextTokens: 140_500 });
+    expect(result[0]).toMatchObject({ contextWindow: 1_050_000, contextTokens: 140_500 });
     expect(result[1]).toMatchObject({ contextWindow: 872_000, contextTokens: 140_500 });
     expect(result[0]).not.toHaveProperty('agentKind');
     expect(result[1]).not.toHaveProperty('agentKind');
   });
 
   it.each(['local-db:sessions:get', 'local-db:sessions:list'])(
-    '%s projects historical context using the stored route without writing it',
+    '%s corrects legacy history but preserves proven runtime windows without writing it',
     async (channel) => {
       const resolveContextWindow = vi.fn(() => 272_000);
       registerSessionIpc(undefined, { resolveContextWindow });
@@ -210,6 +212,15 @@ describe('local-db:sessions:list includePinned', () => {
         agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai',
       }));
       expect(saved.session.contextWindow).toBe(1_050_000);
+      expect(result).not.toHaveProperty('contextWindowRuntime');
+      saved.session.contextWindow = 1_000;
+      saved.session.contextWindowRuntime = 1_000;
+      h.queryResults.push([saved]);
+      const runtime = channel.endsWith(':get')
+        ? await handler({}, 'old-astra')
+        : (await handler({}, 20, 'active'))[0];
+      expect(runtime).toMatchObject({ contextTokens: 140_500, contextWindow: 1_000 });
+      expect(runtime).not.toHaveProperty('contextWindowRuntime');
     },
   );
 
@@ -270,6 +281,7 @@ describe('local-db:sessions:list includePinned', () => {
       'totalTokenUsage',
       'contextTokens',
       'contextWindow',
+      'contextWindowRuntime',
       'agentKind',
       'userSendAt',
       'updatedAt',

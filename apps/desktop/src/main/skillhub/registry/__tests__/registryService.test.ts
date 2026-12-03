@@ -264,6 +264,30 @@ describe('updateInstall', () => {
 });
 
 describe('removeInstall', () => {
+  it('checks the old snapshot and mutation context after queued registry writes', async () => {
+    const old = makeEntry();
+    await addInstall('my-skill', globalPath, old);
+    const replacement = makeEntry({ version: 'new', folderHash: 'new-hash' });
+    const update = addInstall('my-skill', globalPath, replacement);
+    const remove = removeInstall('my-skill', globalPath, {
+      expected: old, canMutate: () => true, shouldRemove: () => true,
+    });
+    await Promise.all([update, remove]);
+    expect((await getInstall('my-skill', globalPath))?.version).toBe('new');
+    const current = (await getInstall('my-skill', globalPath))!;
+    await expect(removeInstall('my-skill', globalPath, {
+      expected: current, canMutate: () => false, shouldRemove: () => true,
+    })).rejects.toThrow('context changed');
+    await removeInstall('my-skill', globalPath, {
+      expected: current, canMutate: () => true, shouldRemove: () => false,
+    });
+    expect(await getInstall('my-skill', globalPath)).toEqual(current);
+    await removeInstall('my-skill', globalPath, {
+      expected: current, canMutate: () => true, shouldRemove: () => true,
+    });
+    expect(await getInstall('my-skill', globalPath)).toBeNull();
+  });
+
   it('删掉一条 entry，其他留存', async () => {
     const projectPath = path.join('/projects/foo', '.claude', 'skills', 'my-skill');
     await addInstall('my-skill', globalPath, makeEntry());
@@ -394,5 +418,25 @@ describe('并发安全', () => {
     const manifest = expectManifest(await readManifest('concurrent-skill'));
     // 不同路径都应该保留下来，不能被最后一次写覆盖成单条。
     expect(Object.keys(manifest.installs)).toHaveLength(installCount);
+  });
+});
+
+describe('read-only scan listing', () => {
+  it('lists backup metadata without probing install paths or restoring/writing manifests', async () => {
+    const installPath = path.join(userDataDir, 'unresponsive-volume', '.agents', 'skills', 'offline');
+    const entry = makeEntry({ catalogScope: 'market', catalogScopeMigrated: true });
+    fs.mkdirSync(path.dirname(backupManifestPath('offline')), { recursive: true });
+    fs.writeFileSync(backupManifestPath('offline'), JSON.stringify({
+      schemaVersion: 1, skillName: 'offline', installs: { [installPath]: entry },
+    }));
+    const access = vi.spyOn(fs.promises, 'access');
+    const write = vi.spyOn(fs.promises, 'writeFile');
+    try {
+      const listed = await listAllInstalls({ readOnly: true });
+      expect(listed).toEqual([{ skillName: 'offline', installPath, entry }]);
+      expect(access).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(fs.existsSync(manifestPath('offline'))).toBe(false);
+    } finally { access.mockRestore(); write.mockRestore(); }
   });
 });

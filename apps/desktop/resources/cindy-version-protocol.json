@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "capabilities": {
+    "dev-environment-overrides": true
+  }
+}

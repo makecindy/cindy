@@ -193,17 +193,74 @@ describe('formatMobileSystemCard — 中断自动重连状态', () => {
   it('uses persisted outcome while keeping silent-stop records on their original copy', () => {
     expect(['succeeded', 'failed', undefined].map((outcome) =>
       formatMobileSystemCard('auto-resume', outcome ? { ...info, outcome } : {}).title,
-    )).toEqual(['Reconnected', 'Reconnect failed', 'Connection interrupted — resumed automatically']);
+    )).toEqual(['Reconnected', 'Reconnect failed', 'Empty response — resumed automatically']);
   });
 });
 
 describe('formatMobileSystemCard — Agent 切换', () => {
+  // Unit, 2026-11-18 decision. A newer host can report coverage alongside
+  // nativeHistory=fallback. A location-only fixture cannot catch stale copy.
+  it.each([
+    ['complete', 'Full chat history carried over'],
+    ['condensed', 'Earlier messages were condensed. The full chat history is still available.'],
+    [undefined, 'Continued from summary'],
+  ] as const)('prefers reported coverage to the legacy fallback (%s)', (handoffCoverage, value) => {
+    const card = formatMobileSystemCard('agent-switch', { nativeHistory: 'fallback', handoffCoverage });
+    expect(card.rows).toHaveLength(1);
+    expect(card.rows[0].value).toBe(value);
+  });
   it('keeps Pi distinct from Claude Code in persisted switch cards', () => {
     expect(formatMobileSystemCard('agent-switch', {
       fromAgentKind: 'pi',
       toAgentKind: 'codex',
       toModel: 'gpt-5.6',
     }).title).toContain('Pi');
+  });
+
+  it('describes the new location when the Agent changed computers', () => {
+    const base = { fromAgentKind: 'cc', toAgentKind: 'cc', toModel: 'claude-sonnet-4-6' };
+    // 只有 content 带 toAgentDeviceId 键才算换电脑;没带仍是「已从 X 切换到 Y」。
+    expect(formatMobileSystemCard('agent-switch', base).title).toBe(
+      i18n.t('message.systemCard.agentSwitch', { from: 'Claude Code', to: 'Claude Code' }),
+    );
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      fromAgentDeviceId: 'device-office-pc',
+      toAgentDeviceId: null,
+      fromAgentDeviceName: 'Office PC',
+      toAgentDeviceName: 'Studio Mac',
+    })).toEqual({
+      title: i18n.t('message.systemCard.agentSwitchLocation', { device: 'Studio Mac' }),
+      rows: [{ label: i18n.t('message.systemCard.modelLabel'), value: 'claude-sonnet-4-6' }],
+    });
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      toAgentDeviceId: null,
+      toAgentDeviceName: null,
+    }).title).toBe(i18n.t('message.systemCard.agentSwitchLocationThisComputer'));
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      toAgentDeviceId: 'device-office-pc',
+      toAgentDeviceName: null,
+    }).title).toBe(i18n.t('message.systemCard.agentSwitchLocationOtherComputer'));
+    // 换电脑的同时换了引擎:位置后带上目标引擎。
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      toAgentKind: 'codex',
+      toAgentDeviceId: null,
+      toAgentDeviceName: 'Studio Mac',
+    }).title).toBe(
+      `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Studio Mac' })} · Codex`,
+    );
+    // 用户确认为了先用那台的配额换过去(provider-groups.md §6.2)：与桌面一样写明原因。
+    expect(formatMobileSystemCard('agent-switch', {
+      ...base,
+      toAgentDeviceId: 'device-office-pc',
+      toAgentDeviceName: 'Office PC',
+      switchReason: 'quota-rebalance',
+    }).title).toBe(
+      `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Office PC' })} · ${i18n.t('message.systemCard.agentSwitchLocationQuotaRebalance')}`,
+    );
   });
 });
 

@@ -4,7 +4,8 @@
  * 追加语义(漂移检测是"内容一致则不重写、不重启 daemon"的前提)。
  */
 
-import { describe, expect, it, vi, beforeAll } from 'vitest';
+import { describe, expect, it, vi, afterAll } from 'vitest';
+import { parse as parseToml } from 'smol-toml';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,12 +14,15 @@ import type { RemoteHost } from '@cindy/maker-remote-ssh';
 
 import {
   renderManagedMcpBlock,
+  buildRemoteCodexSessionMcpConfig,
   mergeManagedMcpBlock,
   ensureRemoteCodexMcpBridge,
   stripRemoteCodexMcpConfig,
   hasPendingRemoteMcpDrift,
   invalidateRemoteCodexMcpEndpointState,
+  removeRemoteMcpForwardPref,
 } from '../codex-remote-mcp.js';
+import { killRemoteCodexDaemon } from '../agent-proxy.js';
 
 // safeStorage 在测试 stub 里 isEncryptionAvailable=false → token 真源恒 null;
 // 走完整 ensure 流程的用例需要固定 token。
@@ -27,14 +31,26 @@ vi.mock('../../mcp-integrations/remoteMcpBridgeToken.js', () => ({
 }));
 
 import { getRemoteMcpBridgeToken } from '../../mcp-integrations/remoteMcpBridgeToken.js';
+import { registerAppServer, clearAppServerConfigs } from '../../mcp-apps/runtime.js';
+import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY } from '../../mcp-integrations/codexBuiltinToolPolicy.js';
 
 const SERVERS = ['cindy_orca', 'orca_worker_bridge'];
 
-// remote-mcp-forwards.json 在真实 userData stub 目录跨 vitest 运行残留
-// (appliedFingerprint 持久化后会影响 driftUnapplied 判定) — 每次运行起始
-// 清掉;模块级 portPrefsCache 是懒加载, 此刻必然未读, 首读即空文件。
-beforeAll(() => {
-  fs.rmSync(path.join(app.getPath('userData'), 'remote-mcp-forwards.json'), { force: true });
+// Keep this file's real prefs writes out of the shared Electron stub directory.
+// The mock registry survives the app-restart test's resetModules, so both module
+// generations observe one private profile instead of crossing worktree runs.
+const testProfile = vi.hoisted(() => ({ root: null as string | null }));
+vi.mock('electron', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('electron')>();
+  const [fs, os, path] = await Promise.all([
+    import('node:fs'), import('node:os'), import('node:path'),
+  ]);
+  const root = testProfile.root ?? fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-remote-mcp-'));
+  testProfile.root = root;
+  return { ...actual, app: { ...actual.app, getPath: (name: string) => path.join(root, name) } };
+});
+afterAll(() => {
+  if (testProfile.root) fs.rmSync(testProfile.root, { recursive: true, force: true });
 });
 
 /** 走完整 ensure 流程的 fake host:读 config 返回给定内容, 其余命令一律成功。 */
@@ -302,6 +318,210 @@ describe('mergeManagedMcpBlock', () => {
     // 自愈后幂等: 再 merge 不再变化。
     const second = mergeManagedMcpBlock(next, block, { serverNames: SERVERS });
     expect(second.changed).toBe(false);
+  });
+});
+
+describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
+  const HELPER_SERVERS = ['cindy_orca', 'cindy_helper'];
+  const block = renderManagedMcpBlock({ remotePort: 47921, serverNames: HELPER_SERVERS, tokenFingerprint: 'fp-new' });
+  const BEGIN = '# >>> cindy-remote-mcp (managed, do not edit) >>>';
+  const END = '# <<< cindy-remote-mcp <<<';
+  /** Everything that is not inside the managed markers. */
+  const outsideManaged = (text: string): string => {
+    const start = text.indexOf(BEGIN);
+    const end = text.indexOf(END);
+    if (start === -1 || end === -1) return text;
+    return text.slice(0, start) + text.slice(end + END.length);
+  };
+  const helperScalar = /^(enabled|startup_timeout_sec|tool_timeout_sec)\s*=/m;
+  const USER_LINES = [
+    'model = "gpt-5.5"',
+    '',
+    '[projects."/home/u/repo"]',
+    'trust_level = "trusted"',
+    '',
+    '[mcp_servers.my_custom]',
+    'url = "http://127.0.0.1:22222/mcp/my_custom"',
+    '',
+    '[history]',
+    'persistence = "save-all"',
+    '',
+  ];
+  /** The pre-fix layout: the helper table was rendered without its disabled flag and timeouts, which sat behind the end marker instead. */
+  const legacyManaged = (orphanCopies: number): string[] => [
+    BEGIN,
+    '# cindy-token-fingerprint: fp-old',
+    '[mcp_servers.cindy_orca]',
+    'url = "http://127.0.0.1:47000/mcp/cindy_orca"',
+    'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+    '',
+    '[mcp_servers.cindy_helper]',
+    'url = "http://127.0.0.1:47000/mcp/cindy_helper"',
+    'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+    END,
+    ...Array.from({ length: orphanCopies }, () => [
+      'enabled = false',
+      'startup_timeout_sec = 600',
+      'tool_timeout_sec = 600',
+    ]).flat(),
+    '',
+  ];
+  const expectUserConfigKept = (next: string) => {
+    const parsed = parseToml(next) as Record<string, any>;
+    expect(parsed.model).toBe('gpt-5.5');
+    expect(parsed.projects['/home/u/repo'].trust_level).toBe('trusted');
+    expect(parsed.mcp_servers.my_custom.url).toBe('http://127.0.0.1:22222/mcp/my_custom');
+    expect(parsed.history.persistence).toBe('save-all');
+    expect(parsed.mcp_servers.cindy_helper.enabled).toBe(false);
+    expect(parsed.mcp_servers.cindy_helper.startup_timeout_sec).toBe(600);
+    expect(parsed.mcp_servers.cindy_orca.url).toBe('http://127.0.0.1:47921/mcp/cindy_orca');
+    return parsed;
+  };
+
+  /**
+   * The *actual* output of the old merge after N refreshes (#4946): it stopped stripping the
+   * managed table at `enabled`, kept that scalar group beneath whatever table preceded the
+   * managed block (here the project table) and appended the rebuilt block at EOF — so the
+   * orphan groups stack up *before* BEGIN, not after END.
+   */
+  const legacyPrefixResidue = (orphanCopies: number): string[] => [
+    'model = "gpt-5.5"',
+    '',
+    '[projects."/home/u/repo"]',
+    'trust_level = "trusted"',
+    '',
+    ...Array.from({ length: orphanCopies }, () => [
+      'enabled = false',
+      'startup_timeout_sec = 600',
+      'tool_timeout_sec = 600',
+      '',
+    ]).flat(),
+    BEGIN,
+    '# cindy-token-fingerprint: fp-old',
+    '[mcp_servers.cindy_orca]',
+    'url = "http://127.0.0.1:47000/mcp/cindy_orca"',
+    'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+    '',
+    '[mcp_servers.cindy_helper]',
+    'url = "http://127.0.0.1:47000/mcp/cindy_helper"',
+    'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+    'enabled = false',
+    'startup_timeout_sec = 600',
+    'tool_timeout_sec = 600',
+    END,
+    '',
+  ];
+
+  it('recovers duplicated helper scalars the old merge left before the begin marker (#4946)', () => {
+    const broken = legacyPrefixResidue(3).join('\n');
+    // Three old refreshes → three copies under the project table → duplicate keys, codex refuses to start.
+    expect(() => parseToml(broken)).toThrow();
+    let config = broken;
+    for (let refresh = 0; refresh < 5; refresh += 1) {
+      const { next, strippedUserServers } = mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS });
+      expect(strippedUserServers, `refresh ${refresh}`).toEqual([]);
+      expect(() => parseToml(next), `refresh ${refresh}`).not.toThrow();
+      const parsed = parseToml(next) as Record<string, any>;
+      expect(parsed.model).toBe('gpt-5.5');
+      expect(parsed.projects['/home/u/repo'].trust_level).toBe('trusted');
+      // The orphan groups never belonged to the project table; none of them may survive there.
+      expect(parsed.projects['/home/u/repo'].enabled, `refresh ${refresh}`).toBeUndefined();
+      expect(parsed.projects['/home/u/repo'].startup_timeout_sec, `refresh ${refresh}`).toBeUndefined();
+      expect(parsed.mcp_servers.cindy_helper.enabled).toBe(false);
+      expect(next.match(/# >>> cindy-remote-mcp/g), `refresh ${refresh}`).toHaveLength(1);
+      config = next;
+    }
+    expect(mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS }).changed).toBe(false);
+  });
+
+  it('keeps a single legitimate user scalar group that sits before the begin marker (#4946)', () => {
+    // A user-authored table right before the managed block: unique keys, valid TOML — must not be touched.
+    const config = [
+      'model = "gpt-5.5"',
+      '',
+      '[mcp_servers.my_custom]',
+      'url = "http://127.0.0.1:22222/mcp/my_custom"',
+      'enabled = true',
+      'startup_timeout_sec = 30',
+      '',
+      BEGIN,
+      '# cindy-token-fingerprint: fp-old',
+      '[mcp_servers.cindy_orca]',
+      'url = "http://127.0.0.1:47000/mcp/cindy_orca"',
+      'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+      END,
+      '',
+    ].join('\n');
+    const { next } = mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS });
+    const parsed = parseToml(next) as Record<string, any>;
+    expect(parsed.mcp_servers.my_custom.enabled).toBe(true);
+    expect(parsed.mcp_servers.my_custom.startup_timeout_sec).toBe(30);
+    expect(parsed.mcp_servers.my_custom.url).toBe('http://127.0.0.1:22222/mcp/my_custom');
+  });
+
+  it('stays valid TOML across five refreshes starting from the pre-fix layout', () => {
+    let config = [...USER_LINES, ...legacyManaged(1)].join('\n');
+    for (let refresh = 0; refresh < 5; refresh += 1) {
+      const { next } = mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS });
+      expect(() => parseToml(next), `refresh ${refresh}`).not.toThrow();
+      expect(next.match(/\[mcp_servers\.cindy_helper\]/g), `refresh ${refresh}`).toHaveLength(1);
+      expect(next.match(/# >>> cindy-remote-mcp/g), `refresh ${refresh}`).toHaveLength(1);
+      expect(outsideManaged(next), `refresh ${refresh}`).not.toMatch(helperScalar);
+      expectUserConfigKept(next);
+      config = next;
+    }
+    // Once converged, a further refresh is a no-op.
+    expect(mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS }).changed).toBe(false);
+  });
+
+  it('recovers a config already broken by duplicated orphan helper scalars', () => {
+    const broken = [...USER_LINES, ...legacyManaged(2)].join('\n');
+    // Two orphan copies are what the user hits: duplicate keys, codex refuses to start.
+    expect(() => parseToml(broken)).toThrow();
+    const { next, changed, strippedUserServers } = mergeManagedMcpBlock(broken, block, { serverNames: HELPER_SERVERS });
+    expect(changed).toBe(true);
+    expect(strippedUserServers).toEqual([]);
+    expect(() => parseToml(next)).not.toThrow();
+    expect(next.match(/\[mcp_servers\.cindy_helper\]/g)).toHaveLength(1);
+    expect(outsideManaged(next)).not.toMatch(helperScalar);
+    expectUserConfigKept(next);
+  });
+
+  it('recovers orphan helper scalars left behind an orphan begin marker', () => {
+    // An interrupted write leaves begin without end; the helper flag must count as managed residue too,
+    // or it and the timeouts behind it survive as user content.
+    const interrupted = [
+      ...USER_LINES,
+      BEGIN,
+      '# cindy-token-fingerprint: fp-old',
+      '[mcp_servers.cindy_helper]',
+      'url = "http://127.0.0.1:47000/mcp/cindy_helper"',
+      'bearer_token_env_var = "LIZI_MCP_TOKEN"',
+      'enabled = false',
+      'startup_timeout_sec = 600',
+      'tool_timeout_sec = 600',
+      '',
+    ].join('\n');
+    const { next } = mergeManagedMcpBlock(interrupted, block, { serverNames: HELPER_SERVERS });
+    expect(() => parseToml(next)).not.toThrow();
+    expect(outsideManaged(next)).not.toMatch(helperScalar);
+    expect(next.match(/\[mcp_servers\.cindy_helper\]/g)).toHaveLength(1);
+    expectUserConfigKept(next);
+  });
+
+  it('does not strip user scalars that merely follow the managed block after a blank line and a header', () => {
+    const existing = [
+      ...USER_LINES,
+      ...legacyManaged(0),
+      '[mcp_servers.other_tool]',
+      'enabled = false',
+      'startup_timeout_sec = 30',
+      '',
+    ].join('\n');
+    const { next } = mergeManagedMcpBlock(existing, block, { serverNames: HELPER_SERVERS });
+    const parsed = expectUserConfigKept(next);
+    expect(parsed.mcp_servers.other_tool.enabled).toBe(false);
+    expect(parsed.mcp_servers.other_tool.startup_timeout_sec).toBe(30);
   });
 });
 
@@ -673,7 +893,7 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
       bridgeLocalPort: 38080,
     });
 
-    invalidateRemoteCodexMcpEndpointState('host-endpoint-change');
+    await invalidateRemoteCodexMcpEndpointState('host-endpoint-change');
 
     expect(prefsOf('host-endpoint-change')).toEqual({ remotePort: 47921 });
   });
@@ -801,6 +1021,281 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
     expect(second.ok).toBe(true);
     expect(execCmds2.join('\n')).not.toContain('bootstrap');
   });
+});
+
+describe('daemon restarted outside MCP bootstrap', () => {
+  // Remote auth sync / agent-proxy reconcile stop the daemon via
+  // killRemoteCodexDaemon; the transport restarts it without LIZI_MCP_TOKEN.
+  // The next ensure must re-bootstrap with the token instead of trusting the
+  // applied fingerprint of the killed daemon (cindy_helper "token is not set").
+  it('re-bootstraps with the MCP token after killRemoteCodexDaemon', async () => {
+    let configContent = '';
+    const execCmds: string[] = [];
+    const inputs: string[] = [];
+    const host = {
+      id: 'host-killed-daemon',
+      exec: async (cmd: string, opts?: { input?: string }) => {
+        execCmds.push(cmd);
+        if (opts?.input) inputs.push(opts.input);
+        if (cmd.includes('cat "$CODEX_HOME/config.toml"')) {
+          return { exitCode: 0, stdout: configContent, stderr: '' };
+        }
+        if (cmd.includes('base64 -d')) {
+          const written = decodeWrittenConfig(opts?.input ? [opts.input] : []);
+          if (written !== null) configContent = written;
+        }
+        // daemon version probe always succeeds: the transport already restarted it.
+        return { exitCode: 0, stdout: 'ok', stderr: '' };
+      },
+      ensureRemoteForward: async (spec: { localHost: string; localPort: number; preferredRemotePort?: number }) => ({
+        remotePort: spec.preferredRemotePort ?? 47926,
+        close: async () => {},
+      }),
+    } as unknown as RemoteHost;
+    const deps = {
+      ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
+      hasLiveTurnOnHost: () => false,
+    };
+
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(true);
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(false);
+
+    expect(await killRemoteCodexDaemon(host)).toEqual({ ok: true });
+    const driftOpts = { collabEnabled: true, makerMemoryEnabled: false, bridgeInstanceId: 'bridge-1' };
+    expect(hasPendingRemoteMcpDrift('host-killed-daemon', { ...driftOpts, token: 'test-persistent-token' })).toBe(true);
+    // Token lost later (locked keychain): cleanup evidence must survive the kill.
+    expect(hasPendingRemoteMcpDrift('host-killed-daemon', { ...driftOpts, token: null })).toBe(true);
+
+    inputs.length = 0;
+    const healed = await ensureRemoteCodexMcpBridge(host, deps);
+    expect(healed.daemonRebootstrapped).toBe(true);
+    expect(inputs.some((input) => input.includes('LIZI_MCP_TOKEN=test-persistent-token'))).toBe(true);
+    expect(prefsOf('host-killed-daemon')?.appliedFingerprint).toBeTruthy();
+  });
+
+  it('does not write back the fingerprint when the daemon is killed during bootstrap', async () => {
+    let killedDuringBootstrap = false;
+    const host = {
+      id: 'host-kill-race',
+      exec: async (cmd: string) => {
+        if (cmd.includes('bootstrap') && !killedDuringBootstrap) {
+          killedDuringBootstrap = true;
+          // Auth sync kills the daemon while this ensure awaits its bootstrap.
+          await killRemoteCodexDaemon(host);
+        }
+        return { exitCode: 0, stdout: cmd.includes('config.toml') ? '' : 'ok', stderr: '' };
+      },
+      ensureRemoteForward: async (spec: { localHost: string; localPort: number; preferredRemotePort?: number }) => ({
+        remotePort: spec.preferredRemotePort ?? 47927,
+        close: async () => {},
+      }),
+    } as unknown as RemoteHost;
+    const result = await ensureRemoteCodexMcpBridge(host, {
+      ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
+      hasLiveTurnOnHost: () => false,
+    });
+    expect(result.ok).toBe(true);
+    expect(killedDuringBootstrap).toBe(true);
+    expect(hasPendingRemoteMcpDrift('host-kill-race', {
+      collabEnabled: true,
+      makerMemoryEnabled: false,
+      token: 'test-persistent-token',
+      bridgeInstanceId: 'bridge-1',
+    })).toBe(true);
+  });
+
+  it('invalidates an ensure that completes while the kill script is still running', async () => {
+    let killing = false;
+    let ensureDuringKill: Promise<unknown> | null = null;
+    const deps = {
+      ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
+      hasLiveTurnOnHost: () => false,
+    };
+    const host = {
+      id: 'host-kill-overlap',
+      exec: async (cmd: string) => {
+        if (cmd.includes('pkill') && !killing) {
+          killing = true;
+          // A session start runs a full ensure (bootstrap + fingerprint) before pkill lands.
+          ensureDuringKill = ensureRemoteCodexMcpBridge(host, deps);
+          await ensureDuringKill;
+        }
+        return { exitCode: 0, stdout: cmd.includes('config.toml') ? '' : 'ok', stderr: '' };
+      },
+      ensureRemoteForward: async (spec: { localHost: string; localPort: number; preferredRemotePort?: number }) => ({
+        remotePort: spec.preferredRemotePort ?? 47928,
+        close: async () => {},
+      }),
+    } as unknown as RemoteHost;
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+    expect(await killRemoteCodexDaemon(host)).toEqual({ ok: true });
+    expect(ensureDuringKill).not.toBeNull();
+    expect(hasPendingRemoteMcpDrift('host-kill-overlap', {
+      collabEnabled: true,
+      makerMemoryEnabled: false,
+      token: 'test-persistent-token',
+      bridgeInstanceId: 'bridge-1',
+    })).toBe(true);
+  });
+});
+
+describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => {
+  // #8781: these unit cases use the real ensure/kill paths and an in-memory
+  // RemoteHost. Existing drift cases never stop a successfully injected daemon.
+  // No SSH, account credentials or native processes are used.
+  function lifecycleHost(id: string) {
+    const state = { config: 'model = "gpt-5.5"\n', tokenPresent: false, bootstraps: 0 };
+    const host = {
+      id,
+      exec: async (_cmd: string, opts?: { label?: string; input?: string }) => {
+        if (opts?.label === 'read codex config.toml') return { exitCode: 0, stdout: state.config, stderr: '' };
+        if (opts?.label === 'write codex config.toml') state.config = Buffer.from(opts.input!.trim(), 'base64').toString('utf8');
+        if (opts?.label === 'codex-daemon-bootstrap') {
+          state.bootstraps++;
+          state.tokenPresent = Boolean(opts.input?.includes('LIZI_MCP_TOKEN=test-persistent-token'));
+        }
+        if (opts?.label === 'kill-codex-daemon') state.tokenPresent = false;
+        return { exitCode: 0, stdout: 'ok', stderr: '' };
+      },
+      ensureRemoteForward: async (spec: { preferredRemotePort?: number }) => ({
+        remotePort: spec.preferredRemotePort ?? 47921,
+        close: async () => {},
+      }),
+    } as unknown as RemoteHost;
+    const deps = {
+      ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
+      hasLiveTurnOnHost: () => false,
+    };
+    return { host, state, deps };
+  }
+
+  it('defers recovery during a live turn and restores the token when idle', async () => {
+    const { host, state, deps } = lifecycleHost('host-kill-live-turn');
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+    expect(state.tokenPresent).toBe(true);
+    const before = state.bootstraps;
+    await killRemoteCodexDaemon(host);
+    const deferred = await ensureRemoteCodexMcpBridge(host, { ...deps, hasLiveTurnOnHost: () => true });
+    expect(deferred).toEqual({ ok: true, daemonRebootstrapped: false });
+    expect(state.bootstraps).toBe(before);
+    expect(state.tokenPresent).toBe(false);
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(true);
+    expect(state.tokenPresent).toBe(true);
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(false);
+  });
+
+  it('retains cleanup evidence after kill when the token becomes unavailable', async () => {
+    const { host, state, deps } = lifecycleHost('host-kill-token-lost');
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+    await killRemoteCodexDaemon(host);
+    vi.mocked(getRemoteMcpBridgeToken).mockReturnValue(null);
+    try {
+      expect(hasPendingRemoteMcpDrift(host.id, { collabEnabled: true, makerMemoryEnabled: false, token: null, bridgeInstanceId: 'bridge-1' })).toBe(true);
+      expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(true);
+      expect(state.config).not.toContain('cindy-remote-mcp');
+      expect(state.config).toContain('model = "gpt-5.5"');
+      expect(state.tokenPresent).toBe(false);
+      expect(prefsOf(host.id)?.appliedFingerprint).toBeUndefined();
+    } finally {
+      vi.mocked(getRemoteMcpBridgeToken).mockReturnValue('test-persistent-token');
+    }
+  });
+
+  // §8.5 / #8781 P1: existing kill regressions cover failures but not Main
+  // responsiveness. Unit: after one applied fingerprint, kill must persist its
+  // invalidation without entering any synchronous filesystem API.
+  it.each(['warm', 'cold'] as const)('persists daemon invalidation without synchronous Main I/O (%s)', async (cache) => {
+    const { host, deps } = lifecycleHost(`host-kill-async-io-${cache}`);
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+    let kill = killRemoteCodexDaemon;
+    if (cache === 'cold') {
+      // reset-modules: cold app restart must invalidate persisted state without synchronous reads.
+      vi.resetModules();
+      kill = (await import('../agent-proxy.js')).killRemoteCodexDaemon;
+    }
+    const syncIo = ['existsSync', 'readFileSync', 'mkdirSync', 'writeFileSync', 'renameSync'] as const;
+    const spies = syncIo.map((name) => vi.spyOn(fs, name).mockImplementation(() => {
+      throw new Error('synchronous Main I/O forbidden');
+    }));
+    try {
+      expect(await kill(host)).toEqual({ ok: true });
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
+    expect(prefsOf(host.id)?.appliedFingerprint).toBe('daemon-env-invalidated');
+  });
+
+  // The async write introduces a yield: another host's deletion must stay
+  // last on disk, while the in-memory invalidation is visible immediately.
+  it('keeps invalidation immediate and serializes a slow write before host removal', async () => {
+    const { host, state, deps } = lifecycleHost('host-kill-slow-write');
+    const other = lifecycleHost('host-remove-during-write');
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+    expect((await ensureRemoteCodexMcpBridge(other.host, other.deps)).ok).toBe(true);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const writeFile = fs.promises.writeFile.bind(fs.promises);
+    const slowWrite = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (...args) => {
+      entered();
+      await gate;
+      return writeFile(...args);
+    });
+    let kill: Promise<unknown> | undefined;
+    let removal: Promise<void> | undefined;
+    try {
+      kill = killRemoteCodexDaemon(host);
+      // This assertion happens before any file operation can finish.
+      expect(hasPendingRemoteMcpDrift(host.id, { collabEnabled: true, makerMemoryEnabled: false, token: 'test-persistent-token', bridgeInstanceId: 'bridge-1' })).toBe(true);
+      await started;
+      // Main can run this unrelated action while the first file write is held.
+      removal = removeRemoteMcpForwardPref(other.host.id);
+      expect(state.tokenPresent).toBe(true); // kill waits for invalidation persistence
+      release();
+      expect(await kill).toEqual({ ok: true });
+      await removal;
+      expect(prefsOf(other.host.id)).toBeNull();
+      expect(prefsOf(host.id)?.appliedFingerprint).toBe('daemon-env-invalidated');
+      expect(state.tokenPresent).toBe(false);
+    } finally {
+      release();
+      await Promise.allSettled([kill, removal]);
+      slowWrite.mockRestore();
+    }
+    expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(true);
+  });
+
+  it.each(['success', 'exit-error', 'exec-error'] as const)(
+    'preserves in-memory drift and the kill result if persistence fails (%s)', async (outcome) => {
+      const { host, state, deps } = lifecycleHost(`host-kill-io-${outcome}`);
+      expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
+      const fingerprint = prefsOf(host.id)?.appliedFingerprint;
+      const exec = host.exec.bind(host);
+      host.exec = async (cmd, opts) => {
+        if (opts?.label === 'kill-codex-daemon' && outcome !== 'success') {
+          if (outcome === 'exec-error') throw new Error('synthetic exec failure');
+          return { exitCode: 2, signal: null, stdout: '', stderr: 'synthetic kill failure' };
+        }
+        return exec(cmd, opts);
+      };
+      const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('synthetic EACCES'));
+      try {
+        const result = await killRemoteCodexDaemon(host);
+        expect(result).toEqual(outcome === 'success'
+          ? { ok: true }
+          : { ok: false, reason: 'pkill_failed', detail: outcome === 'exec-error' ? 'synthetic exec failure' : 'synthetic kill failure' });
+        expect(prefsOf(host.id)?.appliedFingerprint).toBe(fingerprint); // disk still describes the old daemon
+        expect(hasPendingRemoteMcpDrift(host.id, { collabEnabled: true, makerMemoryEnabled: false, token: 'test-persistent-token', bridgeInstanceId: 'bridge-1' })).toBe(true);
+      } finally {
+        rename.mockRestore();
+      }
+      expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(true);
+      expect(state.tokenPresent).toBe(true);
+      expect((await ensureRemoteCodexMcpBridge(host, deps)).daemonRebootstrapped).toBe(false);
+    },
+  );
 });
 
 describe('daemon bootstrap env parity (codex-connector R18 P1)', () => {
@@ -1348,5 +1843,113 @@ describe('codex-connector R27 regressions', () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('bridge-unavailable');
     expect(execCmds.join('\n')).not.toContain('bootstrap');
+  });
+});
+
+
+describe('remote helper transport', () => {
+  const helperConfigOpts = {
+    bridgeInstanceId: 'helper-bridge', serverNames: ['cindy_helper'],
+    collabEnabled: false, makerMemoryEnabled: false,
+  };
+
+  // #8406: a plain SSH thread must enable its bound helper without a Bot policy.
+  it('keeps the shared helper disabled and enables a bound ordinary thread with collab and memory off', async () => {
+    const { host, inputs } = fakeHost('host-helper-only', '');
+    const ensured = await ensureRemoteCodexMcpBridge(host, {
+      ensureBridgeStarted: async () => ({ port: 38991, serverNames: ['cindy_helper'], bridgeInstanceId: 'helper-bridge' }),
+      isCollabEnabled: () => false, isMakerMemoryEnabled: () => false,
+    });
+    expect(ensured.ok).toBe(true);
+    expect(decodeWrittenConfig(inputs)).toContain('[mcp_servers.cindy_helper]');
+    expect(decodeWrittenConfig(inputs)).toContain('enabled = false');
+    const config = buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', helperConfigOpts);
+    expect(config).toMatchObject({
+      'mcp_servers.cindy_helper.url': 'http://127.0.0.1:47921/mcp/cindy_helper?instance=bot-instance',
+      'mcp_servers.cindy_helper.bearer_token_env_var': 'LIZI_MCP_TOKEN',
+      'mcp_servers.cindy_helper.enabled': true,
+    });
+    expect(buildRemoteCodexSessionMcpConfig(host.id, '', helperConfigOpts)).toEqual({});
+    expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', {
+      ...helperConfigOpts, vendorOptions: { __cindyDisabledBuiltinPluginIds: ['xdt_helper'] },
+    })['mcp_servers.cindy_helper.enabled']).toBe(false);
+    expect(buildRemoteCodexSessionMcpConfig('missing-host', 'bot-instance', helperConfigOpts)).toEqual({});
+    expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', { ...helperConfigOpts, serverNames: [] })).toEqual({});
+    expect(hasPendingRemoteMcpDrift(host.id, {
+      collabEnabled: false, makerMemoryEnabled: false, botHelperAvailable: true,
+      token: 'test-persistent-token', bridgeInstanceId: 'helper-bridge',
+    })).toBe(false);
+  });
+
+  it.each(['first-injection', 'helper-added', 'token', 'bridge'] as const)(
+    'withholds the helper during deferred %s and exposes it after bootstrap', async (drift) => {
+      const { host, execCmds } = fakeHost(`host-helper-deferred-${drift}`, '');
+      const bridge = { port: 38991, serverNames: [...SERVERS, 'cindy_helper'], bridgeInstanceId: 'helper-bridge' };
+      const opts = () => ({ ...bridge, collabEnabled: true, makerMemoryEnabled: false });
+      const deps = (live: boolean) => ({
+        ensureBridgeStarted: async () => bridge,
+        hasLiveTurnOnHost: () => live,
+      });
+      try {
+        if (drift !== 'first-injection') {
+          if (drift === 'helper-added') bridge.serverNames = [...SERVERS];
+          expect((await ensureRemoteCodexMcpBridge(host, deps(false))).ok).toBe(true);
+        }
+        bridge.serverNames = [...SERVERS, 'cindy_helper'];
+        if (drift === 'token') vi.mocked(getRemoteMcpBridgeToken).mockReturnValue('test-rotated-token');
+        if (drift === 'bridge') bridge.bridgeInstanceId = 'helper-bridge-next';
+        // Check both before and after ensure: a stale persisted fingerprint must
+        // not be accepted even before the next SSH configuration write.
+        expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', opts())).toEqual({});
+        execCmds.length = 0;
+        expect(await ensureRemoteCodexMcpBridge(host, deps(true)))
+          .toMatchObject({ ok: true, daemonRebootstrapped: false });
+        expect(execCmds.join('\n')).not.toContain('bootstrap');
+        expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', opts())).toEqual({});
+
+        expect(await ensureRemoteCodexMcpBridge(host, deps(false)))
+          .toMatchObject({ ok: true, daemonRebootstrapped: true });
+        expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', opts()))
+          .toHaveProperty('mcp_servers.cindy_helper.url', 'http://127.0.0.1:47921/mcp/cindy_helper?instance=bot-instance');
+      } finally {
+        vi.mocked(getRemoteMcpBridgeToken).mockReturnValue('test-persistent-token');
+      }
+    },
+  );
+});
+
+describe('remote App transports', () => {
+  it('renders custom App transports disabled without depending on the current registry', () => {
+    const block = parseToml(renderManagedMcpBlock({
+      remotePort: 47921, serverNames: ['example'], tokenFingerprint: 'test-fingerprint',
+    })) as { mcp_servers: Record<string, { enabled?: boolean }> };
+    expect(block.mcp_servers.example.enabled).toBe(false);
+  });
+  it.each([false, true])('disables process-wide discovery and binds ordinary/Bot threads with helper=%s', async (helper) => {
+    registerAppServer('example', () => ({ id: 'example', url: 'https://example.invalid/mcp', transport: 'http' }));
+    try {
+      const { host, inputs } = fakeHost(`host-app-${helper}`, '');
+      const serverNames = ['example', ...(helper ? ['cindy_helper'] : [])];
+      expect(await ensureRemoteCodexMcpBridge(host, {
+        ensureBridgeStarted: async () => ({ port: 38991, serverNames, bridgeInstanceId: 'app-bridge' }),
+        isCollabEnabled: () => false, isMakerMemoryEnabled: () => false,
+      })).toMatchObject({ ok: true });
+      const written = parseToml(decodeWrittenConfig(inputs)!) as { mcp_servers: Record<string, { enabled?: boolean }> };
+      expect(written.mcp_servers.example.enabled).toBe(false);
+      const opts = { bridgeInstanceId: 'app-bridge', serverNames, collabEnabled: false, makerMemoryEnabled: false };
+      const ordinary = buildRemoteCodexSessionMcpConfig(host.id, 'app-instance', opts);
+      expect(ordinary).toMatchObject({
+        'mcp_servers.example.url': 'http://127.0.0.1:47921/mcp/example?instance=app-instance',
+        'mcp_servers.example.enabled': true,
+        'mcp_servers.example.bearer_token_env_var': 'LIZI_MCP_TOKEN',
+      });
+      const vendorOptions = { [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [], cindyRuntimeMcpServerNames: [] as string[] };
+      expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', { ...opts, vendorOptions }))
+        .toHaveProperty('mcp_servers.example.enabled', false);
+      vendorOptions.cindyRuntimeMcpServerNames = ['example'];
+      expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', { ...opts, vendorOptions }))
+        .toHaveProperty('mcp_servers.example.enabled', true);
+      if (helper) expect(ordinary['mcp_servers.cindy_helper.enabled']).toBe(true);
+    } finally { clearAppServerConfigs(); }
   });
 });

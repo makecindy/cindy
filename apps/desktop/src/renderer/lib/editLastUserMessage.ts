@@ -25,6 +25,7 @@
  */
 
 import { ApiError } from '@/lib/httpClient';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { rewindCommit as rewindCommitService } from '@/lib/sessionService';
 // origin-aware 传输:device-link 远程会话的消息在被控端 DB,直连本机
 // messageService.list 会查到空库(bot review 指出)。listMessagesFor 与
@@ -43,12 +44,15 @@ import { expandGhostCommand } from '@/cindy-brain/ghostCommand';
 import { filterGhostsForWorkdir } from '@/cindy-brain/ghostWorkdirFilter';
 import {
   buildRewindDraftAttachments,
+  dropMissingAnnotationSources,
+  hasRestorableAnnotationSources,
   type RewindDraftImage,
 } from '@/lib/rewindDraftAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
+import { isEditableVisibleUserRow } from '../../shared/interruptedTurn';
 
 export interface CommitEditAndResendOptions {
   sessionId: string;
@@ -72,11 +76,23 @@ export interface CommitEditAndResendOptions {
   pastedTextRanges?: PastedTextRange[];
   /** 原消息 slash range；undefined 表示缺少显式 range，空数组表示明确无 slash。 */
   slashCommandRanges?: SlashCommandRange[];
+  /** Bound from conversation-only preview so commit cannot restore files. */
+  allowFileRestore?: boolean;
+  /**
+   * 首次撞到 main 侧 SESSION_RUNNING 时触发一次停止(对齐手机 commitMessageEditRewind):
+   * renderer 的 sessionRunning 可能滞后于 main 的 isTurnRunning(例如刚落库
+   * 还没收到 agent:started),若不补发 stop 会空等 15s 超时。
+   */
+  onSessionRunning?: () => void;
 }
 
 /** 依赖注入口 — 单测用内存假件替换,生产走默认实现。 */
 export interface CommitEditAndResendDeps {
-  rewindCommit: (sessionId: string, clientId: string) => Promise<Session>;
+  rewindCommit: (
+    sessionId: string,
+    clientId: string,
+    opts?: { allowFileRestore?: boolean },
+  ) => Promise<Session>;
   emitPatch: typeof emitSessionPatch;
   dropMessagesFromClientId: (sessionId: string, clientId: string) => void;
   sendMessage: typeof makerChatStore.sendMessage;
@@ -88,6 +104,8 @@ export interface CommitEditAndResendDeps {
   ) => void;
   /** 会话是否有排队中的未派发消息(pendingQueue 非空)。 */
   hasPendingQueue: (sessionId: string) => boolean;
+  /** 目标消息是否仍处于乐观未落库态(isPendingPersist)。 */
+  isMessagePendingPersist?: (sessionId: string, clientId: string) => boolean;
   /** DB 真值:会话最新一条 user 消息的 clientId(无则 null)。 */
   fetchLatestUserMessageClientId: (sessionId: string) => Promise<string | null>;
   /**
@@ -117,8 +135,11 @@ const defaultDeps: CommitEditAndResendDeps = {
   // fetchLatestUserMessageClientId)到 IPC 落地之间存在 TOCTOU 窗口(自动化 /
   // goal runner / 第二控制端可能追加新 user 消息),main 在 SDK 副作用前与软删
   // 事务前各校验一次,超越则抛 REWIND_TARGET_NOT_LATEST。
-  rewindCommit: (sessionId, clientId) =>
-    rewindCommitService(sessionId, clientId, { requireLatestUser: true }),
+  rewindCommit: (sessionId, clientId, opts) =>
+    rewindCommitService(sessionId, clientId, {
+      requireLatestUser: true,
+      ...(opts?.allowFileRestore === false ? { allowFileRestore: false } : {}),
+    }),
   emitPatch: emitSessionPatch,
   dropMessagesFromClientId: (sessionId, clientId) =>
     makerChatStore.dropMessagesFromClientId(sessionId, clientId),
@@ -129,7 +150,13 @@ const defaultDeps: CommitEditAndResendDeps = {
       attachments,
     }),
   hasPendingQueue: (sessionId) =>
-    makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0,
+    makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+      (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+    ),
+  isMessagePendingPersist: (sessionId, clientId) =>
+    makerChatStore.getSnapshot(sessionId).messages.some(
+      (message) => message.clientId === clientId && message.isPendingPersist === true,
+    ),
   fetchLatestUserMessageClientId: (sessionId) => fetchLatestUserMessageClientIdViaDb(sessionId),
   expandForSend: defaultExpandForSend,
 };
@@ -139,6 +166,8 @@ type LatestUserRow = {
   clientId: string;
   role: string;
   createdAt: number | string;
+  content?: unknown;
+  agentMeta?: unknown;
 };
 
 const rowTs = (v: number | string): number => (typeof v === 'number' ? v : Date.parse(v));
@@ -176,7 +205,7 @@ export async function fetchLatestUserMessageClientIdViaDb(
       ) {
         oldest = row;
       }
-      if (row.role !== 'user') continue;
+      if (!isEditableVisibleUserRow(row)) continue;
       if (
         !latestUser ||
         rowTs(row.createdAt) > rowTs(latestUser.createdAt) ||
@@ -196,8 +225,13 @@ export async function commitEditAndResend(
   opts: CommitEditAndResendOptions,
   deps: CommitEditAndResendDeps = defaultDeps,
 ): Promise<boolean> {
+  // 带可再编辑标注的历史图:原图已被清理的退回烧录图(否则重发时无法重新烧录)。
+  const images =
+    opts.images && hasRestorableAnnotationSources(opts.images)
+      ? await dropMissingAnnotationSources(opts.images)
+      : opts.images;
   const attachments = buildRewindDraftAttachments({
-    images: opts.images,
+    images,
     files: opts.files,
   });
   // 空文本 + 无附件的重发会被 sendMessage 静默 no-op,那样就变成"只回退没重发"
@@ -214,17 +248,31 @@ export async function commitEditAndResend(
     throw new ApiError('EDIT_QUEUE_NOT_EMPTY', 0, 'pending queue is not empty');
   }
 
+  // 尚未落库的消息(任务/worktree 创建中、agent 启动中、远端发件箱在途等):
+  // DB 里还查不到本条,不能落到下方的 DB 比对被误判为"任务里已有更新的消息"。
+  if (deps.isMessagePendingPersist?.(opts.sessionId, opts.clientId)) {
+    throw new ApiError('EDIT_MESSAGE_NOT_PERSISTED', 0, 'target message has not been persisted yet');
+  }
+
   // 最后一条真值硬守卫(bot review P2,实为数据丢弃级风险):renderer 的
   // isLastUserMessage 基于**已加载切片**判定——搜索/深链跳转的中间窗口期,
   // 切片最后一条可能不是会话真实最后一条,此时 rewind 会把窗口之外更新的
   // 轮次一并软删。提交前用一次 DB 查询核对真值,不一致 fail-closed 拦下
   // (查询失败同样中止——宁可让用户重试,不冒静默丢轮次的风险)。
   const latestUserClientId = await deps.fetchLatestUserMessageClientId(opts.sessionId);
+  if (latestUserClientId === null) {
+    // DB 里根本没有任何可见 user 消息(例如首条消息尚未落库),不存在"更新的消息",
+    // 不能误报 EDIT_NOT_LAST_MESSAGE。
+    throw new ApiError('EDIT_MESSAGE_NOT_PERSISTED', 0, 'target message has not been persisted yet');
+  }
   if (latestUserClientId !== opts.clientId) {
     throw new ApiError('EDIT_NOT_LAST_MESSAGE', 0, 'target is no longer the latest user message');
   }
 
-  const session = await deps.rewindCommit(opts.sessionId, opts.clientId);
+  const session =
+    opts.allowFileRestore === false
+      ? await deps.rewindCommit(opts.sessionId, opts.clientId, { allowFileRestore: false })
+      : await deps.rewindCommit(opts.sessionId, opts.clientId);
 
   deps.emitPatch(opts.sessionId, {
     sdkSessionId: session.sdkSessionId,
@@ -317,6 +365,7 @@ export async function commitEditAndResendWithRunningRetry(
     } catch (err) {
       const isRunning = err instanceof ApiError && err.code === 'SESSION_RUNNING';
       if (!isRunning || attempt >= attempts) throw err;
+      if (attempt === 0) opts.onSessionRunning?.();
       await sleep(delayMs);
     }
   }

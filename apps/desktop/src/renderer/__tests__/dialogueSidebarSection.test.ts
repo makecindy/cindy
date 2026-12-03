@@ -52,7 +52,13 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   it('renders dialogues through the mixed ProjectsSection instead of a fixed DialogueSection', () => {
     expect(sidebarSource).toContain('dialogues={visibleDialogues}');
     expect(sidebarSource).not.toContain('<DialogueSection');
-    expect(projectsSectionSource).toContain('buildMainListEntries');
+    expect(projectsSectionSource).toContain('useMainListEntries({');
+    const entriesHook = readFileSync(
+      resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useMainListEntries.ts'),
+      'utf8',
+    );
+    expect(entriesHook).toContain('buildMainListEntries({');
+    expect(entriesHook).toContain('projects, dialogues, unclassified');
   });
 
   it('drops the removed date-grouped section entirely', () => {
@@ -74,6 +80,9 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
 
   it('holds the current priority rank before click-path attention clear', () => {
     const clickHandler = extractHandlerBlock(sidebarSource, 'handleSessionClick');
+    // Remote rows live in the merged index, not the local sessions array.
+    expect(clickHandler).toContain('const target = sessionsByIdRef.current.get(id)');
+    expect(clickHandler).toContain('target ? [target] : []');
     expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeGreaterThan(-1);
     expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeLessThan(
       clickHandler.indexOf('clearNotification(id)'),
@@ -92,7 +101,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('loads archived sessions on demand for the selected connected remote devices', () => {
-    expect(sidebarSource).toContain("if (filter.status === 'active') return;");
+    expect(sidebarSource).toContain("if (taskListMode !== 'inbox' && filter.status === 'active') return;");
     expect(sidebarSource).toContain("requestRemoteSessionStatus(device.deviceId, 'archived')");
     expect(sidebarSource).toContain('if (!device.connected) continue;');
     expect(sidebarSource).toContain('selectedRemoteIds && !selectedRemoteIds.has(device.deviceId)');
@@ -105,7 +114,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     const failureIndex = sidebarSource.indexOf(
       'remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent',
     );
-    const connectingIndex = sidebarSource.indexOf('selectedMachineConnecting ?');
+    const connectingIndex = sidebarSource.indexOf('selectedMachinePlaceholder ?');
     expect(failureIndex).toBeGreaterThanOrEqual(0);
     expect(connectingIndex).toBeGreaterThan(failureIndex);
     expect(sidebarSource).toContain("'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'");
@@ -178,8 +187,10 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     );
     expect(newMakerDraftRouteSource).toContain('patchCollab({ enabled: false });');
     expect(newMakerDraftRouteSource).toMatch(
-      /applyDraftTarget\(\{\s*deviceId: dialogueTargetRequest\.deviceId,\s*deviceName: dialogueTargetRequest\.deviceName,\s*workingDir: null,/,
+      /applyDraftTarget\(\{\s*deviceId: dialogueTargetRequest\.deviceId,\s*deviceName: dialogueTargetRequest\.deviceName,\s*workingDir: defaultDir,\s*explicitNoProject:/,
     );
+    expect(newMakerDraftRouteSource).toContain("workspacePrompt === 'generic'");
+    expect(newMakerDraftRouteSource).toContain("workspacePrompt === 'dialogue'");
     expect(newMakerDraftRouteSource).toContain(
       'state: consumeNewMakerDialogueTargetRequest(location.state)',
     );
@@ -200,9 +211,10 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     );
     // 不按设备分组的两条渲染路径不传目标 → 上层沿用作用域推断。
     expect(projectsSectionSource).toContain('renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY)');
-    expect(projectsSectionSource).toContain(
-      'onCreateDialogue={() => onCreateDialogue(dialogueDeviceTarget)}',
-    );
+    // Cindy Make has its own local create dialog; ordinary dialogue groups
+    // still route creation to the owning device.
+    expect(projectsSectionSource).toContain('setMakeCreateOpen(true)');
+    expect(projectsSectionSource).toContain('onCreateDialogue(dialogueDeviceTarget)');
     // 目标设备离线 → 禁用新建并复用远程写保护文案(被控端才是真正的创建方)。
     expect(projectsSectionSource).toContain("t('ccAgent.remoteSession.actionsUnavailable')");
     expect(projectsSectionSource).toMatch(/const targetDeviceOffline = Boolean\(/);
@@ -234,7 +246,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     // 产品决策:新建入口、对话段 +、项目行内 + 都进同一个创建页;差异只在默认
     // workingDir。workingDir 为空时直接创建 dialogue,不再强制弹项目 picker。
     expect(newMakerDraftRouteSource).not.toContain('selectProjectRequired');
-    expect(newMakerDraftRouteSource).not.toContain('!selectedWorkingDir');
     expect(newMakerDraftRouteSource).toContain(
       "workspaceKind: workingDir ? 'project' : 'dialogue'",
     );

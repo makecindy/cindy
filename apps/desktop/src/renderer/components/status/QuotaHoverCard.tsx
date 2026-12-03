@@ -10,8 +10,19 @@ import { useTranslation } from 'react-i18next';
 
 import { computeQuotaPace, type QuotaPace } from '@/lib/quotaPace';
 import { cn } from '@/lib/utils';
-import { formatQuotaResetAt, type UsageCardAccount, type UsageCardWindow } from './usageCardModel';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import {
+  formatQuotaResetCountdown,
+  formatQuotaResetDuration,
+  formatQuotaResetAt,
+  type UsageCardAccount,
+  type UsageCardWindow,
+} from './usageCardModel';
+import { QuotaCardDivider as CardDivider, QuotaExpiringBlock } from './MixedBalanceCard';
 import { QuotaBar, quotaSeverity, type QuotaSeverity } from './QuotaBar';
+import { quotaLevelFromSeverity, strongerQuotaLevel } from '@cindy/maker-shared/quota-level';
 
 export interface QuotaHoverCardTurnUsage {
   costText?: string | null;
@@ -40,6 +51,18 @@ export interface QuotaHoverCardSessionUsage {
 }
 
 export interface QuotaHoverCardProps {
+  /** One compact provider action beside the last quota window’s reset countdown. */
+  windowAction?: React.ReactNode;
+  /** Provider-specific manual actions, inside the existing scrollable card. */
+  children?: React.ReactNode;
+  /** A line above the account: what the whole route has left, when the account below is only the one in use. */
+  header?: React.ReactNode;
+  /** Further blocks after the account (the route's other sources, quota about to expire), each under its own divider. */
+  sections?: React.ReactNode[];
+  /** Embedded settings surface shares content without a second card frame. */
+  variant?: 'popover' | 'embedded';
+  /** The settings identity row already names this subscription and plan. */
+  hideIdentity?: boolean;
   account: UsageCardAccount;
   sessionUsage?: QuotaHoverCardSessionUsage | null;
   turnUsage?: QuotaHoverCardTurnUsage | null;
@@ -48,6 +71,20 @@ export interface QuotaHoverCardProps {
   dashboardButtonRef?: React.Ref<HTMLButtonElement>;
   nowMs?: number;
 }
+
+/**
+ * 嵌入态四列：标题 | 进度条 | 百分比 | 重置倒计时。窄宽度时标题与倒计时列可收缩截断(全文见
+ * title),进度条最小 48px,只有百分比保持完整宽度,整体不横向溢出。
+ */
+export const QUOTA_WINDOW_COLUMNS =
+  'grid-cols-[minmax(0,max-content)_minmax(48px,1fr)_max-content_minmax(0,max-content)]';
+
+/**
+ * 设置页连续列出多张嵌入卡(订阅多账号)时,外层用 QUOTA_WINDOW_COLUMNS 建网格并置 true:
+ * 卡片逐层以 subgrid 沿用外层四列,各卡进度条起止对齐,不再按各自的文字宽度定列宽。
+ */
+export const QuotaWindowSubgridContext = React.createContext(false);
+const SUBGRID_LAYER = 'grid grid-cols-subgrid [&>*]:col-span-full';
 
 const STALE_AFTER_MS = 5 * 60_000;
 /** 产品定档：±5 个百分点内视为正常节奏。 */
@@ -58,37 +95,12 @@ function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
-const QUOTA_SEVERITY_RANK: Record<QuotaSeverity, number> = {
-  normal: 0,
-  warn: 1,
-  crit: 2,
-};
-
-/**
- * 非字符串按缺失处理；字符串空值或 normal 才是无告警，未知非空值至少保留为 warn。
- * 这与共享告警谓词“任何非 normal severity 均告警”保持一致，
- * 避免新增的上游级别在卡片里被静默降成正常。
- */
-function serverQuotaSeverity(value: unknown): QuotaSeverity {
-  if (typeof value !== 'string') return 'normal';
-  const normalized = value.trim().toLowerCase();
-  if (!normalized || normalized === 'normal') return 'normal';
-  if (normalized === 'warning') return 'warn';
-  const parts = normalized.split(/[^a-z]+/).filter(Boolean);
-  if (parts.includes('exceeded') || parts.includes('critical')) return 'crit';
-  return 'warn';
-}
-
+/** 本地阈值与上游 severity 取较重者（共用 `@cindy/maker-shared/quota-level`）。 */
 function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverity {
-  const localSeverity = quotaSeverity(window.utilization);
-  const serverSeverity = serverQuotaSeverity(window.severity);
-  return QUOTA_SEVERITY_RANK[serverSeverity] > QUOTA_SEVERITY_RANK[localSeverity]
-    ? serverSeverity
-    : localSeverity;
-}
-
-function CardDivider() {
-  return <div aria-hidden="true" className="mx-4 my-1.5 h-px bg-[var(--border-default)]" />;
+  return strongerQuotaLevel(
+    quotaSeverity(window.utilization),
+    quotaLevelFromSeverity(typeof window.severity === 'string' ? window.severity : null),
+  );
 }
 
 /** 将 pace 偏差映射成不承诺精确耗尽时间的粗略趋势。 */
@@ -106,10 +118,13 @@ function formatPaceLine(pace: QuotaPace, t: TFunction): string {
 function WindowBlock({
   title,
   window,
-  showRemaining = false,
+  showRemaining = true,
   paceWindowMinutes,
   detail,
   breakdown,
+  showAbsoluteReset = false,
+  compact = false,
+  action,
   nowMs,
   paceNowMs,
   locale,
@@ -121,6 +136,9 @@ function WindowBlock({
   paceWindowMinutes?: number;
   detail?: string;
   breakdown?: UsageCardWindow['breakdown'];
+  showAbsoluteReset?: boolean;
+  compact?: boolean;
+  action?: React.ReactNode;
   nowMs: number;
   paceNowMs: number | null;
   locale: string | undefined;
@@ -139,6 +157,7 @@ function WindowBlock({
         ? t('quotaCard.usageWarning')
         : null;
   const resetAt = formatQuotaResetAt(window.resetsAt, nowMs, locale);
+  const resetCountdown = formatQuotaResetCountdown(window.resetsAt, nowMs, t);
   // 窗口已过重置点，旧观测的节奏失真，待新快照。
   const resetPassed =
     typeof window.resetsAt === 'number' &&
@@ -154,37 +173,89 @@ function WindowBlock({
           nowMs: paceNowMs,
         });
   const paceLine = pace === null ? null : formatPaceLine(pace, t);
+  const titleNode = (
+    <div
+      id={titleId}
+      data-severity={severity}
+      title={compact ? title : undefined}
+      className={cn(
+        'font-medium tracking-[-0.005em]',
+        compact ? 'min-w-0 truncate text-13' : 'mb-2 text-14',
+        severity === 'crit' ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--text-primary)]',
+      )}
+    >
+      {title}
+      {severityAnnouncement !== null ? (
+        // 告警不能只依赖颜色；标题与进度条共用对应级别的屏幕阅读器文案。
+        <span className="sr-only">，{severityAnnouncement}</span>
+      ) : null}
+    </div>
+  );
+  const bar = (
+    <QuotaBar
+      usedPercent={window.utilization}
+      showRemaining={showRemaining}
+      severity={severity}
+      aria-labelledby={titleId}
+      aria-valuetext={percentText}
+    />
+  );
+
+  if (compact) {
+    // 嵌入态(设置页)一行一个窗口:标题 | 进度条 | 百分比 | 重置倒计时,列宽由外层 grid 统一,
+    // 各行进度条左右对齐。明细(绝对重置时间 / 节奏 / breakdown)只在悬浮卡里展示。
+    // 可见行省略重复的「剩余」「后重置」;进度条和重置说明的读屏文案仍保留完整语义。
+    const percentValue = new Intl.NumberFormat(locale, {
+      style: 'percent',
+      maximumFractionDigits: 0,
+    }).format(Math.round(showRemaining ? 100 - usedPercent : usedPercent) / 100);
+    const resetDuration = formatQuotaResetDuration(window.resetsAt, nowMs, t);
+    return (
+      <section
+        data-testid="quota-window"
+        className="col-span-full grid grid-cols-subgrid items-center py-1.5 tabular-nums"
+      >
+        {titleNode}
+        {bar}
+        <span title={percentText} className="text-right font-medium text-[var(--text-primary)]">
+          {percentValue}
+        </span>
+        <span
+          className="min-w-0 truncate text-right text-12 text-[var(--text-secondary)]"
+          title={resetCountdown ?? undefined}
+        >
+          {resetDuration === null ? (
+            resetCountdown
+          ) : (
+            <>
+              <span aria-hidden="true">{resetDuration}</span>
+              <span className="sr-only">{resetCountdown}</span>
+            </>
+          )}
+        </span>
+      </section>
+    );
+  }
 
   return (
     <section data-testid="quota-window" className="px-4 pb-1 pt-2">
-      <div
-        id={titleId}
-        data-severity={severity}
-        className={cn(
-          'mb-2 text-14 font-medium tracking-[-0.005em]',
-          severity === 'crit' ? 'text-[var(--quota-bar-crit)]' : 'text-[var(--text-primary)]',
-        )}
-      >
-        {title}
-        {severityAnnouncement !== null ? (
-          // 告警不能只依赖颜色；标题与进度条共用对应级别的屏幕阅读器文案。
-          <span className="sr-only">，{severityAnnouncement}</span>
-        ) : null}
-      </div>
-      <QuotaBar
-        usedPercent={window.utilization}
-        showRemaining={showRemaining}
-        severity={severity}
-        aria-labelledby={titleId}
-        aria-valuetext={percentText}
-      />
-      <div className="mt-[7px] flex items-baseline justify-between gap-3 tabular-nums">
-        <span className="font-medium text-[var(--text-primary)]">{percentText}</span>
-        {resetAt !== null ? (
-          <span className="text-12 text-[var(--text-secondary)]">
-            {t('quotaCard.resetAt', { at: resetAt })}
-          </span>
-        ) : null}
+      <div>
+        {titleNode}
+        {bar}
+        <div className="mt-1.5 flex items-baseline justify-between gap-3 tabular-nums">
+          <span className="font-medium text-[var(--text-primary)]">{percentText}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            {resetCountdown !== null ? (
+              <span className="flex min-w-0 flex-col items-end text-right text-12 text-[var(--text-secondary)]">
+                <span>{resetCountdown}</span>
+                {showAbsoluteReset && resetAt !== null && (
+                  <span>{t('quotaCard.resetAt', { at: resetAt })}</span>
+                )}
+              </span>
+            ) : null}
+            {action}
+          </div>
+        </div>
       </div>
       {detail ? <div className="mt-1 text-12 text-[var(--text-secondary)]">{detail}</div> : null}
       {breakdown?.length ? (
@@ -268,7 +339,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.totalTokensText != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3 tabular-nums">
+        <div className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.tokenLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.totalTokensText}
@@ -285,7 +356,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.cacheLineText != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3 tabular-nums">
+        <div className="mt-1 flex items-baseline justify-between gap-3 tabular-nums">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.cacheLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.cacheLineText}
@@ -294,7 +365,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {turnUsage.turnDurationText != null || turnUsage.outputRateText != null ? (
-        <dl data-testid="quota-performance" className="mt-[5px] space-y-[5px] tabular-nums">
+        <dl data-testid="quota-performance" className="mt-1 space-y-1 tabular-nums">
           {turnUsage.turnDurationText != null ? (
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-[var(--text-secondary)]">{t('quotaCard.timeLabel')}</dt>
@@ -315,7 +386,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       ) : null}
 
       {!showModelCostBreakdown && turnUsage.model != null ? (
-        <div className="mt-[5px] flex items-baseline justify-between gap-3">
+        <div className="mt-1 flex items-baseline justify-between gap-3">
           <span className="text-[var(--text-secondary)]">{t('quotaCard.modelLabel')}</span>
           <span className="min-w-0 break-words text-right font-medium text-[var(--text-primary)]">
             {turnUsage.model}
@@ -326,7 +397,7 @@ function TurnUsageSection({ turnUsage, t }: { turnUsage: QuotaHoverCardTurnUsage
       {turnUsage.suggestionText != null ? (
         <div
           data-testid="quota-suggestion"
-          className="mt-2.5 flex items-start gap-[7px] rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-[7px] text-12 text-[var(--text-primary)]"
+          className="mt-2.5 flex items-start gap-1.5 rounded-lg bg-[var(--warning-bg-soft)] px-2.5 py-1.5 text-12 text-[var(--text-primary)]"
         >
           <span aria-hidden="true" className="shrink-0 text-[var(--quota-bar-warn)]">
             ●
@@ -387,6 +458,12 @@ function SessionUsageSection({
 
 /** 套餐、配额、任务合计与本轮明细按同一信息层级渲染；供应商差异只来自 account。 */
 export function QuotaHoverCard({
+  windowAction,
+  children,
+  header,
+  sections,
+  variant = 'popover',
+  hideIdentity = false,
   account,
   sessionUsage = null,
   turnUsage = null,
@@ -396,56 +473,124 @@ export function QuotaHoverCard({
   nowMs = Date.now(),
 }: QuotaHoverCardProps) {
   const { t, i18n } = useTranslation();
+  const embedded = variant === 'embedded';
+  const subgrid = React.useContext(QuotaWindowSubgridContext) && embedded;
   // 测试可只注入 t；运行时再优先跟随应用当前语言格式化日期。
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
-  const { title, planLabel, windows, details = [], notices = [], emptyText, updatedAt } = account;
+  const {
+    title,
+    identity,
+    planLabel,
+    windows,
+    details = [],
+    notices = [],
+    expiring = [],
+    emptyText,
+    updatedAt,
+  } = account;
   // Use observation time for pace so a stale snapshot cannot drift as the card renders.
   const paceNowMs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : null;
   const staleMinutes =
     paceNowMs !== null && nowMs - paceNowMs > STALE_AFTER_MS
       ? Math.floor((nowMs - paceNowMs) / 60_000)
       : null;
+  const windowBlocks = windows.map(({ key, ...displayWindow }, index) => (
+    <WindowBlock
+      key={key}
+      {...displayWindow}
+      compact={embedded}
+      action={!embedded && index === windows.length - 1 ? windowAction : undefined}
+      nowMs={nowMs}
+      paceNowMs={paceNowMs}
+      locale={locale}
+      t={t}
+    />
+  ));
 
   return (
     <div
       data-testid="quota-hover-card"
-      className="flex max-h-[min(calc(100vh-16px),var(--radix-popover-content-available-height,100vh))] w-[340px] max-w-[calc(100vw-16px)] select-none flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pb-2 text-13 leading-5 text-[var(--text-primary)]"
-      style={{ boxShadow: 'var(--shadow-menu)' }}
+      className={cn(
+        'select-none pb-2 text-13 leading-5 text-[var(--text-primary)]',
+        subgrid ? SUBGRID_LAYER : 'flex flex-col',
+        variant === 'embedded'
+          ? 'w-full min-w-0'
+          : 'max-h-[min(calc(100vh-16px),var(--radix-popover-content-available-height,100vh))] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+        !embedded &&
+          (identity ? 'w-max min-w-[min(340px,calc(100vw-16px))]' : 'w-[340px]'),
+      )}
+      style={variant === 'popover' ? { boxShadow: 'var(--shadow-menu)' } : undefined}
     >
       <div
         data-testid="quota-hover-card-scroll-content"
         role="region"
         aria-label={t('quotaCard.windowsRegionLabel')}
-        tabIndex={0}
-        className="min-h-0 overflow-y-auto pt-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+        tabIndex={embedded ? undefined : 0}
+        className={cn(
+          'min-h-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+          !embedded && 'overflow-y-auto pt-1.5',
+          subgrid && SUBGRID_LAYER,
+        )}
       >
-        {title ? (
+        {header}
+        {header && (title || windows.length > 0 || emptyText) ? <CardDivider /> : null}
+        {title && (!embedded || !hideIdentity) ? (
           <>
-            <div className="flex items-center gap-2 px-4 pb-2 pt-3 text-12 text-[var(--text-secondary)]">
-              <span className="min-w-0 break-words font-medium">{title}</span>
+            <div className={cn('flex items-center gap-2 px-4 pb-2 text-12 text-[var(--text-secondary)]', header ? 'pt-1' : 'pt-3')}>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="shrink-0 font-medium">{title}</span>
+                {identity ? (
+                  <span className="min-w-0 truncate text-[var(--text-primary)]">
+                    {identity}
+                  </span>
+                ) : null}
+              </div>
               {planLabel ? (
-                <span
+                <Badge
                   data-testid="quota-plan-badge"
-                  className="ml-auto max-w-[65%] break-words rounded-full border border-[var(--border-default)] px-[7px] py-px text-11 font-medium"
+                  tone="outline"
+                  className="ml-auto max-w-[65%] whitespace-normal break-words"
                 >
                   {planLabel}
-                </span>
+                </Badge>
               ) : null}
             </div>
           </>
         ) : null}
-        {title && (windows.length > 0 || emptyText) ? <CardDivider /> : null}
-        {windows.map(({ key, ...displayWindow }) => (
-          <WindowBlock
-            key={key}
-            {...displayWindow}
-            nowMs={nowMs}
-            paceNowMs={paceNowMs}
-            locale={locale}
-            t={t}
+        {!embedded && title && (windows.length > 0 || emptyText) ? <CardDivider /> : null}
+        {embedded && windowBlocks.length ? (
+          // 嵌入态各行是 subgrid,共用这里(或外层共享网格)的四列。
+          <div
+            data-testid="quota-window-grid"
+            className={cn(
+              'grid gap-x-4 px-4 py-1',
+              subgrid ? 'grid-cols-subgrid' : QUOTA_WINDOW_COLUMNS,
+            )}
+          >
+            {windowBlocks}
+          </div>
+        ) : (
+          windowBlocks
+        )}
+        {!embedded && windows.length === 0 && windowAction ? (
+          <div className="flex justify-end px-4">{windowAction}</div>
+        ) : null}
+        {account.refreshFailure ? (
+          <ErrorNotice
+            role="status"
+            className="mx-4 my-2"
+            message={t('quotaCard.codexRefreshFailed')}
+            actions={
+              <Button
+                variant="secondary"
+                disabled={account.refreshFailure.retrying}
+                onClick={account.refreshFailure.retry}
+              >
+                {t(account.refreshFailure.retrying ? 'quotaCard.retryingQuota' : 'quotaCard.retryQuota')}
+              </Button>
+            }
           />
-        ))}
-        {emptyText ? (
+        ) : emptyText ? (
           <div className="px-4 py-2 text-[var(--text-secondary)]">{emptyText}</div>
         ) : null}
         {notices.map((notice, index) => (
@@ -464,16 +609,37 @@ export function QuotaHoverCard({
             </div>
           </React.Fragment>
         ))}
+        {expiring.length ? (
+          <>
+            {!embedded && <CardDivider />}
+            <QuotaExpiringBlock items={expiring} nowMs={nowMs} t={t} />
+          </>
+        ) : null}
         {details.length ? (
           <>
-            <CardDivider />
-            <section className="space-y-1 px-4 py-2 text-12 tabular-nums text-[var(--text-secondary)]">
+            {!embedded && <CardDivider />}
+            <section
+              className={cn(
+                'px-4 py-2 text-12 tabular-nums text-[var(--text-secondary)]',
+                embedded ? 'flex flex-wrap gap-x-3 gap-y-1' : 'space-y-1',
+              )}
+            >
               {details.map((detail, index) => (
                 <div key={index}>{detail}</div>
               ))}
             </section>
           </>
         ) : null}
+
+        {sections?.map((section, index) => (
+          <React.Fragment key={index}>
+            <CardDivider />
+            {section}
+          </React.Fragment>
+        ))}
+
+        {/* 附加内容（如费用明细的长说明）不参与 w-max 卡片的宽度计算，只填满已有宽度并换行。 */}
+        {children ? <div className="w-0 min-w-full">{children}</div> : null}
 
         {sessionUsage ? (
           <>
@@ -497,7 +663,7 @@ export function QuotaHoverCard({
             ref={dashboardButtonRef}
             type="button"
             onClick={onOpenDashboard}
-            className="mx-2 mt-0.5 flex w-[calc(100%_-_16px)] items-center gap-[9px] rounded-full px-2 py-[7px] text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)] active:scale-[0.98]"
+            className="mx-2 mt-0.5 flex w-[calc(100%_-_16px)] items-center gap-2 rounded-full px-2 py-1.5 text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)] active:scale-[0.98]"
           >
             <svg
               aria-hidden="true"

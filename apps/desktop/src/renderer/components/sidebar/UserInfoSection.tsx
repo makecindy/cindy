@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   Building2,
   Check,
   Flame,
@@ -32,6 +33,11 @@ import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { MobileDownloadDialog } from './MobileDownloadDialog';
+import {
+  DeviceConnectionIndicator,
+  useRemoteDeviceSummary,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
 
 interface UserInfoSectionProps {
   isCollapsed: boolean;
@@ -79,11 +85,13 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const [accountsMutationAllowed, setAccountsMutationAllowed] = useState(true);
   const [accountsSyncing, setAccountsSyncing] = useState(false);
   const [switchingAccountKey, setSwitchingAccountKey] = useState<string | null>(null);
+  const [addingAccount, setAddingAccount] = useState(false);
   const mobileDownloadButtonRef = useRef<HTMLButtonElement>(null);
   const accountsLoadGenerationRef = useRef(0);
   const { t } = useTranslation();
   const accountsOwnerKey = mode === 'cloud' ? dataOwnerId : null;
   const accountsReadyForOwner = savedAccountsOwnerKey === accountsOwnerKey;
+  const remoteDeviceSummary = useRemoteDeviceSummary();
 
   // 火焰按钮双职责:
   // - 正常情况(无 pending update 或 banner 未 dismiss)→ 弹更新历史 Dialog。
@@ -144,6 +152,8 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const appVersionLabelDetail = appRegionLabel
     ? `${appRegionLabel} · ${appDisplayVersionDetail}`
     : appDisplayVersionDetail;
+  const visibleVersionLabel = appVersionLabel;
+  const visibleVersionLabelDetail = appVersionLabelDetail;
   const remoteAvailable = mode === 'cloud';
 
   const openSettings = () => {
@@ -151,10 +161,18 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   };
 
   const openAddAccount = async () => {
-    if (!(await confirmRunningTaskInterruption())) return;
-    navigate('/add-account', {
-      state: { returnTo: `${location.pathname}${location.search}` },
-    });
+    if (addingAccount) return;
+    setAddingAccount(true);
+    try {
+      if (!(await confirmRunningTaskInterruption())) return;
+      await navigate('/add-account', {
+        state: { returnTo: `${location.pathname}${location.search}` },
+      });
+    } catch {
+      toast.error(t('sidebar.accountSwitcher.startFailed'));
+    } finally {
+      setAddingAccount(false);
+    }
   };
 
   const refreshSavedAccounts = async () => {
@@ -210,12 +228,16 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     )
       return;
     setSwitchingAccountKey(account.accountKey);
+    let progressToast: string | undefined;
     try {
       if (!(await confirmRunningTaskInterruption())) return;
+      // The menu closes on selection; keep progress visible outside it.
+      progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
       await switchAccount(account.accountKey);
     } catch {
       toast.error(t('sidebar.accountSwitcher.switchFailed'));
     } finally {
+      if (progressToast) toast.dismiss(progressToast);
       setSwitchingAccountKey(null);
     }
   };
@@ -251,9 +273,9 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
             >
               <AccountMenuAvatar account={account} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-13 font-medium">{primaryLabel}</span>
+                <span className="block truncate">{primaryLabel}</span>
                 {secondaryLabel ? (
-                  <span className="mt-0.5 block truncate text-11 text-[var(--text-secondary)]">
+                  <span className="mt-0.5 block truncate text-12 leading-[1.33] text-[var(--cmd-palette-item-meta)]">
                     {secondaryLabel}
                   </span>
                 ) : null}
@@ -261,7 +283,10 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               {switching ? (
                 <Spinner size={14} className="shrink-0 text-[var(--text-secondary)]" />
               ) : account.isCurrent ? (
-                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="flex shrink-0 items-center gap-1 text-12 leading-[1.33] text-[var(--cmd-palette-item-meta)]">
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  {t('sidebar.accountSwitcher.current')}
+                </span>
               ) : null}
             </DropdownMenuItem>
           );
@@ -279,6 +304,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     <DropdownMenu onOpenChange={(open) => open && void refreshSavedAccounts()}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={8} className="min-w-[190px]">
+        {mode === 'cloud' && accountsReadyForOwner && !accountsMutationAllowed ? (
+          <p role="status" className="max-w-[280px] px-2 py-2 text-12 text-[var(--text-secondary)]">
+            {t('sidebar.accountSwitcher.sharedDataRestriction')}
+          </p>
+        ) : null}
         {renderSavedAccountItems()}
         {mode === 'cloud' &&
         accountsReadyForOwner &&
@@ -286,9 +316,43 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           <DropdownMenuSeparator />
         ) : null}
         {mode === 'local' ? (
-          <DropdownMenuItem onSelect={() => void openAddAccount()} className="gap-2.5">
-            <UserPlus className="h-4 w-4" aria-hidden="true" />
-            {t('login.signIn')}
+          <DropdownMenuItem
+            disabled={addingAccount}
+            onSelect={() => void openAddAccount()}
+            className="gap-2.5"
+          >
+            {addingAccount ? (
+              <Spinner size={16} />
+            ) : (
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+            )}
+            {addingAccount ? t('sidebar.accountSwitcher.adding') : t('login.signIn')}
+          </DropdownMenuItem>
+        ) : null}
+        {mode === 'cloud' ? (
+          <DropdownMenuItem
+            onSelect={() => openDeviceStatusModal({ tab: 'devices' })}
+            className="gap-2.5"
+          >
+            <Activity className="h-4 w-4" aria-hidden="true" />
+            <span>{t('remoteDevice.menu.devicesStatus')}</span>
+            <span
+              className={cn(
+                'ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-11 font-medium tabular-nums',
+                remoteDeviceSummary.controlledBy.length > 0
+                  ? 'bg-[var(--warning-bg-soft)] text-[var(--warning-accent)]'
+                  : remoteDeviceSummary.onlineCount > 0
+                    ? 'text-[var(--status-success)]'
+                    : 'bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
+              )}
+              style={
+                remoteDeviceSummary.controlledBy.length === 0 && remoteDeviceSummary.onlineCount > 0
+                  ? { backgroundColor: 'color-mix(in srgb, var(--status-success) 14%, transparent)' }
+                  : undefined
+              }
+            >
+              {remoteDeviceSummary.onlineCount}
+            </span>
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={openSettings} className="gap-2.5">
@@ -378,7 +442,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               </button>,
             )}
           </Tip>
-          {mobileDownloadEntry}
+          {remoteAvailable ? (
+            <DeviceConnectionIndicator variant="rail" />
+          ) : (
+            mobileDownloadEntry
+          )}
         </div>
         <MobileDownloadDialog
           open={mobileDownloadOpen}
@@ -398,16 +466,17 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
         :has() 把胶囊底色还原,只让当前按钮高亮,避免双层叠色。 */}
       <div
         className={cn(
-          'flex h-10 items-center rounded-full border border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)] px-[7px]',
+          'flex h-10 items-center rounded-full border border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)] px-1.5',
           'transition-colors hover:bg-[var(--sidebar-user-card-bg-hover)]',
           'has-[.flame-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
           'has-[.mobile-download-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
+          'has-[.device-status-pill:hover]:bg-[var(--sidebar-user-card-bg)]',
         )}
       >
         {renderMoreMenu(
           <button
             aria-label={moreLabel}
-            className={cn('flex min-w-0 flex-1 items-center gap-[10px]', 'text-left')}
+            className={cn('flex min-w-0 flex-1 items-center gap-2.5', 'text-left')}
           >
             {/* Avatar — admin 用户加 1.5px 反色描边 + 右下角盾牌角标 */}
             <div
@@ -466,9 +535,9 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               {/* 2px gap 与同栏 userNameContainer 保持一致。 */}
               <p
                 className="flex min-w-0 items-center gap-1 text-10 leading-[1.3] text-[var(--sidebar-user-card-text)]"
-                title={appVersionLabelDetail}
+                title={visibleVersionLabelDetail}
               >
-                <span className="truncate opacity-80">{appVersionLabel}</span>
+                <span className="truncate opacity-80">{visibleVersionLabel}</span>
                 {showBetaLabel ? (
                   <span
                     className="shrink-0 select-none opacity-80"
@@ -482,7 +551,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           </button>,
         )}
 
-        {mobileDownloadEntry}
+        {remoteAvailable ? (
+          <DeviceConnectionIndicator variant="sidebar" />
+        ) : (
+          mobileDownloadEntry
+        )}
 
         {/* Flame icon button — 默认打开更新历史;banner 被 dismiss 且有 pending
           update 时切换为「唤回 banner」入口,视觉涂黑(fill 实心 + foreground 主色)

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  getVisibleInboxTargets,
   getVisibleSidebarSessionIds,
   pickSessionIdAfterRemoval,
 } from '@/features/cc-agent/lib/sessionRemovalNavigation';
@@ -33,7 +34,45 @@ describe('pickSessionIdAfterRemoval', () => {
   });
 });
 
+it('collects pending task destinations in visible display order', () => {
+  const section = document.createElement('section');
+  section.innerHTML = `
+    <div data-sidebar-session-row="true" data-session-id="first"></div>
+    <div hidden data-sidebar-session-row="true" data-session-id="hidden"></div>
+    <div data-sidebar-session-row="true" data-session-id="last"></div>`;
+  expect([...getVisibleInboxTargets(section).values()]).toEqual([
+    { sessionId: 'first' }, { sessionId: 'last' },
+  ]);
+  expect(getVisibleSidebarSessionIds(section)).toEqual(['first', 'last']);
+});
+
 describe('getVisibleSidebarSessionIds', () => {
+  it('checks shared ancestors once per scan and observes later visibility changes', () => {
+    const root = document.createElement('div');
+    const group = document.createElement('section');
+    root.append(group);
+    for (let i = 0; i < 1000; i++) {
+      const row = document.createElement('div');
+      row.dataset.sidebarSessionRow = 'true';
+      row.dataset.sessionId = String(i);
+      group.append(row);
+    }
+    document.body.append(root);
+    const spy = vi.spyOn(window, 'getComputedStyle');
+    try {
+      expect(getVisibleSidebarSessionIds(root)).toHaveLength(1000);
+      expect(spy.mock.calls.filter(([node]) => node === group)).toHaveLength(1);
+      expect(spy.mock.calls.filter(([node]) => node === root)).toHaveLength(1);
+      group.style.opacity = '0';
+      expect(getVisibleSidebarSessionIds(root)).toEqual([]);
+      group.style.opacity = '1';
+      expect(getVisibleSidebarSessionIds(root)).toHaveLength(1000);
+    } finally {
+      spy.mockRestore();
+      root.remove();
+    }
+  });
+
   it('reads sidebar row ids in DOM order and de-duplicates repeated rows', () => {
     const root = {
       querySelectorAll: () => [

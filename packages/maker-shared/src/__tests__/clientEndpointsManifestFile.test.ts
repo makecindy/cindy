@@ -34,13 +34,13 @@ const MANIFESTS = [
     label: 'cn',
     filePath: path.join(REPO_ROOT, 'config', 'endpoint.json'),
     legacySkillHub: 'https://xd-skillhub.cindy.com.cn',
-    cindySkillHub: 'https://skill-hub.cindy.com.cn',
+    cindySkillHub: 'https://cindy-skill-hub.cindy.com.cn',
   },
   {
     label: 'global',
     filePath: path.join(REPO_ROOT, 'config', 'endpoint.global.json'),
     legacySkillHub: 'https://xd-skillhub.cindy.app',
-    cindySkillHub: 'https://skill-hub.cindy.app',
+    cindySkillHub: 'https://cindy-skill-hub.cindy.app',
   },
 ] as const;
 
@@ -50,6 +50,11 @@ describe.each(MANIFESTS)('config/endpoint*.json 守门($label)', ({ filePath, le
   it('必须能被客户端共享 parser 接受(JSON/schema/非空 URL 仍需合法)', () => {
     const result = parseClientEndpointManifest(rawText);
     expect(result).toMatchObject({ ok: true });
+  });
+
+  it('国内外共用同一聊天服务，跨区邀请不进入不同数据库', () => {
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    expect(parsed.chatApiBaseUrl).toBe('https://chat.cindy.app');
   });
 
   it('schemaVersion 与客户端支持版本一致', () => {

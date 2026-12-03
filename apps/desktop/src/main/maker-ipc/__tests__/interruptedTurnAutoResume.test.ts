@@ -1,18 +1,158 @@
 import { describe, expect, it, vi } from 'vitest';
+import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { botGroupRuntimeFailureCode } from '../botGroupRuntimeFailure.js';
+import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 
 import {
+  INTERRUPTED_TURN_EPISODE_WINDOW_MS,
   INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
   interruptedTurnResumeDelayMs,
+  isAcceptedTurnContinuationOnlyReason,
+  isContinuationOnlyAutoResumeReason,
   isAutoResumeUserMessage,
   isInterruptedTurnError,
   isSubstantiveProgressEvent,
+  shouldPreserveWaitingContinuationOnlyAutoResume,
+  shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
 } from '../interruptedTurnAutoResume.js';
+
+describe('runtime fallback rebuild ownership', () => {
+  it.each(['runtime-refresh', 'requested', 'unexpected', 'agent-switch', 'deleted'])('preserves the exact live retry only for its own rebuild: %s', closeReason => {
+    const input = { closeReason, leasedAttemptToken: 1, guardIsCurrentAttempt: true,
+      bookIsCurrentAttempt: true, coordinatorAttemptToken: 1, isAutoResumePending: true, hasLiveSchedule: true };
+    expect(shouldPreserveRuntimeFallbackAutoResume(input)).toBe(['runtime-refresh', 'requested', 'agent-switch'].includes(closeReason));
+    for (const stale of [{ leasedAttemptToken: undefined }, { guardIsCurrentAttempt: false },
+      { bookIsCurrentAttempt: false }, { coordinatorAttemptToken: 2 }, { isAutoResumePending: false }, { hasLiveSchedule: false }]) {
+      expect(shouldPreserveRuntimeFallbackAutoResume({ ...input, ...stale })).toBe(false);
+    }
+  });
+});
+
+// Basis: pre-send subscription/plugin failover and native-session recovery close
+// the old runtime inside both rehydrateCloseSuppression and the auto-resume
+// send lease while the retry is already in sendToAgent. Gap: previously either
+// pre-send rebuilds tore down autoResumeBookkeeping and failed the active
+// scheduler run, or without the send-scope lease an unrelated close could
+// inherit preservation. Tier: unit.
+describe('pre-send auto-resume rebuild ownership', () => {
+  it.each([
+    { closeReason: 'runtime-refresh', expected: true },
+    { closeReason: 'requested', expected: true },
+    { closeReason: 'agent-switch', expected: true },
+    { closeReason: 'unexpected', expected: true },
+    { closeReason: 'deleted', expected: false },
+    { closeReason: 'account-boundary', expected: false },
+    { closeReason: 'app-quit', expected: false },
+  ])('returns $expected for closeReason=$closeReason only when all fences hold', ({ closeReason, expected }) => {
+    const allFences = {
+      closeReason,
+      isRehydrateCloseSuppressed: true,
+      isPreSendAutoResumeRebuild: true,
+      hasInFlightPreSendAutoResume: true,
+    };
+    expect(shouldPreservePreSendAutoResumeRebuild(allFences)).toBe(expected);
+    for (const missing of [
+      { isRehydrateCloseSuppressed: false },
+      { isPreSendAutoResumeRebuild: false },
+      { hasInFlightPreSendAutoResume: false },
+    ]) {
+      expect(shouldPreservePreSendAutoResumeRebuild({ ...allFences, ...missing })).toBe(false);
+    }
+  });
+});
 
 // 判定单测的核心是**白名单收紧**:自动重试一个确定性失败(认证过期、协议错)会反复
 // 烧额度并反复报错,所以只有识别得了的"上游把 turn 打断了"才允许自愈。
 describe('isInterruptedTurnError', () => {
+  // #8309 / unit: the real translator feeds ordinary host and goal classifiers.
+  // Existing tests inject reason/status directly and miss nested diagnostics.
+  it('keeps nested 529 exhaustion out of host and goal recovery', () => {
+    const data = classifyCodexError({ message: 'stream disconnected before completion',
+      codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 529 } } }).data;
+    expect(data.reason).toBe('UPSTREAM_OVERLOADED');
+    expect(isInterruptedTurnError(data)).toBe(false);
+    // A terminal snapshot consumer can omit codexErrorInfo; reason must suffice.
+    expect(isInterruptedTurnError({ message: data.message, reason: typeof data.reason === 'string' ? data.reason : undefined })).toBe(false);
+    expect(botGroupRuntimeFailureCode(data)).toBe('UPSTREAM_OVERLOADED');
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
+  it('keeps Codex premature SSE close presentation-only and out of host auto-resume', () => {
+    const data = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    }).data;
+    expect(data.reason).toBe('upstream-stream-interrupted');
+    expect(isInterruptedTurnError(data)).toBe(false);
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
+  // #11484 unit: a definitive account denial must not replay the same input even
+  // if the preserved upstream explanation also contains transport vocabulary.
+  it('does not retry an explicitly denied upstream account', () => {
+    expect(isInterruptedTurnError({ reason: 'account_access_denied', message: 'connection failed',
+      codexErrorInfo: 'httpConnectionFailed' })).toBe(false);
+  });
+  const availabilityError = "Error Code null: Service temporarily unavailable. The model's availability is currently degraded.";
+
+  it('recovers code-less service availability errors and opaque HTTP 503 errors', () => {
+    expect(isInterruptedTurnError({ message: availabilityError })).toBe(true);
+    expect(isInterruptedTurnError({ message: 'opaque', errorStatus: 503 })).toBe(true);
+  });
+
+  it.each([400, 401, 402, 403, 404, 413, 429])(
+    'does not override explicit HTTP %s with availability wording', (errorStatus) => {
+      expect(isInterruptedTurnError({ message: availabilityError, errorStatus })).toBe(false);
+    },
+  );
+
+  it.each(
+    ['authentication_failed', 'authentication_error', 'billing_error', 'rate_limit', 'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded']
+      .flatMap(sdkError => [undefined, 502, 503, 504, 529].map(errorStatus => ({ sdkError, errorStatus }))),
+  )(
+    'does not override $sdkError with availability wording or HTTP $errorStatus', ({ sdkError, errorStatus }) => {
+      expect(isInterruptedTurnError({ message: availabilityError, sdkError, errorStatus })).toBe(false);
+    },
+  );
+
+  it('leaves account usage limits to the reset-time wait instead of a quick reconnect', () => {
+    expect(isInterruptedTurnError({ message: availabilityError, errorStatus: 503, usageLimit: true })).toBe(false);
+    expect(
+      isInterruptedTurnError({ message: availabilityError, codexErrorInfo: 'usageLimitExceeded' }),
+    ).toBe(false);
+  });
+
+  it.each([502, 503, 504, 529])('still recovers HTTP %s without a rejection category', (errorStatus) => {
+    expect(isInterruptedTurnError({ message: 'opaque', sdkError: 'server_error', errorStatus })).toBe(true);
+  });
+
+  it('preserves text compatibility for unclassified server errors', () => {
+    expect(isInterruptedTurnError({ message: availabilityError, errorStatus: 500 })).toBe(true);
+    expect(isInterruptedTurnError({ message: 'Selected model is at capacity.', errorStatus: 500 })).toBe(true);
+    expect(isInterruptedTurnError({ message: 'opaque', errorStatus: 500 })).toBe(false);
+  });
+
+  it('does not layer host retries over exhausted Pi retries', () => {
+    expect(isInterruptedTurnError({ message: availabilityError, reason: 'pi-gateway-drop' })).toBe(false);
+  });
+
+  it('never automatically resumes a detected tool loop, even with network-like text', () => {
+    expect(isInterruptedTurnError({
+      reason: 'tool_use_loop_detected', message: 'Request timed out',
+      toolLoop: { kind: 'rotation', count: 128 },
+    })).toBe(false);
+    expect(isAcceptedTurnContinuationOnlyReason('tool_use_loop_detected')).toBe(false);
+  });
+  it.each(['bridge_upstream_response_idle_timeout', 'bridge_turn_no_event_timeout'])(
+    'does not continue a bridge timeout before the user input has executed: %s', (reason) => {
+    expect(isInterruptedTurnError({ reason, message: 'request timed out' })).toBe(false);
+    expect(isAcceptedTurnContinuationOnlyReason(reason)).toBe(false);
+  });
   // 2026-07-30 实测的真实形态(Claude Code SDK 2.1.219 + Bedrock):SSE 流被中途切断,
   // terminal_reason='api_error'、sdkError='server_error'、无 HTTP 状态码。这条用例是
   // 回归锚 —— 上游改文案时它会先红。
@@ -66,6 +206,128 @@ describe('isInterruptedTurnError', () => {
     ).toBe(true);
   });
 
+  it('accepts stall / idle timeouts so heartbeat-only zombie running can auto-retry', () => {
+    // 用量心跳不再刷新看门狗之后，这两类 reason 就是「以为还在跑、其实没进展」。
+    // 必须走自动续跑，不能直接把 Continue 交还用户；额度耗尽才停。
+    expect(
+      isInterruptedTurnError({
+        reason: 'turn_no_event_timeout',
+        message: 'This turn produced no activity at all for 45 minutes.',
+      }),
+    ).toBe(true);
+    expect(
+      isInterruptedTurnError({
+        reason: 'upstream_response_idle_timeout',
+        message: 'The model stopped responding for a long time.',
+      }),
+    ).toBe(true);
+    expect(isInterruptedTurnError({ reason: 'turn_no_event_timeout' })).toBe(true);
+    expect(isInterruptedTurnError({ reason: 'upstream_response_idle_timeout' })).toBe(true);
+  });
+
+  // 生产入口与可观察结果：isAcceptedTurnContinuationOnlyReason / isContinuationOnlyAutoResumeReason / isInterruptedTurnError
+  // 将 acp-agent-exited 纳入已接受回合的 CONTINUE-only 自动续跑，跨过 250ms terminal-error drain 的 unexpected close。
+  // Bug／规则依据：2026-12-02 实机故障（插件热更新重启引擎进程导致活跃 ACP 任务收 acp-agent-exited 后无法自动续跑）。
+  // 现有覆盖缺口：此前仅覆盖 timeout / codex_reconnect_stalled，未覆盖 acp-agent-exited。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }。
+  it('marks accepted-turn timeouts and ACP agent exits as continuation-only', () => {
+    expect(isAcceptedTurnContinuationOnlyReason('turn_no_event_timeout')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('upstream_response_idle_timeout')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('codex_reconnect_stalled')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('acp-agent-exited')).toBe(true);
+    expect(isContinuationOnlyAutoResumeReason('acp-agent-exited')).toBe(true);
+    expect(isInterruptedTurnError({
+      reason: 'acp-agent-exited',
+      message: 'The agent process ended unexpectedly.',
+    })).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('empty-response')).toBe(false);
+    expect(isAcceptedTurnContinuationOnlyReason('upstream-overload')).toBe(false);
+    expect(isAcceptedTurnContinuationOnlyReason('turn-failed')).toBe(false);
+    expect(isAcceptedTurnContinuationOnlyReason(undefined)).toBe(false);
+  });
+
+  it('continues a lost remote agent without letting ordinary tasks resume it', () => {
+    for (const reason of ['remote_agent_closed', 'remote_agent_lost']) {
+      expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
+      expect(isAcceptedTurnContinuationOnlyReason(reason)).toBe(false);
+      expect(isInterruptedTurnError({ reason, message: 'The computer running this agent is unreachable.' })).toBe(false);
+    }
+    expect(isContinuationOnlyAutoResumeReason('remote_agent_restarted')).toBe(false);
+  });
+
+  it('preserves waiting continuation-only auto-resume only across unexpected close', () => {
+    const waiting = {
+      closeReason: 'unexpected' as const,
+      leasedAttemptToken: 7,
+      guardIsCurrentAttempt: true,
+      bookIsCurrentAttempt: true,
+      coordinatorAttemptToken: 7,
+      hasLiveSchedule: true,
+      hasQueuedAutoResume: false,
+      isContinuationOnly: true,
+    };
+    // Session stall drain / Codex idle ACK-fail close / Claude interrupt-reject drain
+    // 都是 vendor 自己 close，Maker 没有显式 reason → unexpected。
+    expect(shouldPreserveWaitingContinuationOnlyAutoResume(waiting)).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({ ...waiting, closeReason: 'requested' }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({ ...waiting, closeReason: 'agent-switch' }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        coordinatorAttemptToken: null,
+        hasLiveSchedule: false,
+        hasQueuedAutoResume: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({ ...waiting, hasLiveSchedule: false }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        hasLiveSchedule: false,
+        hasQueuedAutoResume: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        hasLiveSchedule: false,
+        hasQueuedAutoResume: true,
+        closeReason: 'requested',
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        coordinatorAttemptToken: 8,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        guardIsCurrentAttempt: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        isContinuationOnly: false,
+      }),
+    ).toBe(false);
+  });
+
   it('rejects oversized-history classification so auto-resume cannot loop', () => {
     expect(
       isInterruptedTurnError({
@@ -90,7 +352,7 @@ describe('isInterruptedTurnError', () => {
   });
 
   it('rejects errors that carry a stable reason (已分类,另有处置路径)', () => {
-    for (const reason of ['turn-failed', 'silent-stop-exhausted']) {
+    for (const reason of ['turn-failed', 'silent-stop-exhausted', 'output-limit']) {
       expect(
         isInterruptedTurnError({
           sdkError: 'server_error',
@@ -163,6 +425,48 @@ describe('isInterruptedTurnError', () => {
     expect(isInterruptedTurnError({ message: '503 Service Unavailable', errorStatus: 503 })).toBe(
       true,
     );
+  });
+
+  it('does not auto-resume when the inference gateway has no available OAuth accounts', () => {
+    const exact =
+      'API Error: 503 {"error":"No available OAuth accounts in pool","detail":"No available OAuth accounts: 12 cooling down."}';
+    expect(isInterruptedTurnError({ message: exact, errorStatus: 503 })).toBe(false);
+    expect(
+      isInterruptedTurnError({
+        message: '503 Service Unavailable: No available OAuth accounts: 12 cooling down.',
+      }),
+    ).toBe(false);
+    // A stable reason must not override this non-retryable provider signal.
+    expect(
+      isInterruptedTurnError({
+        reason: 'upstream-overload',
+        message: 'No available OAuth accounts in pool',
+        errorStatus: 503,
+      }),
+    ).toBe(false);
+  });
+
+  it('does not broaden the OAuth-pool exception to a different HTTP status', () => {
+    expect(
+      isInterruptedTurnError({
+        message: 'No available OAuth accounts in pool',
+        errorStatus: 400,
+      }),
+    ).toBe(false);
+    // The overload reason normally bypasses message checks. Keeping it retryable
+    // for a non-503 status proves the OAuth exception is scoped to HTTP 503.
+    expect(
+      isInterruptedTurnError({
+        reason: 'upstream-overload',
+        message: 'No available OAuth accounts in pool',
+        errorStatus: 400,
+      }),
+    ).toBe(true);
+    expect(
+      isInterruptedTurnError({
+        message: 'No available OAuth accounts in pool',
+      }),
+    ).toBe(false);
   });
 
   // 第三类:上游没容量。与 #844 的分工靠「本 turn 有没有产出」划清(见判定函数注释),
@@ -314,6 +618,33 @@ function runInterruptedTurn(g: ReturnType<typeof createGuard>): number {
 // 额度模型的核心不变量:连续 N 次零产出会停；即使每次都有一点产出，同一次真人介入
 // 之后也受 episode 硬上限保护，绝不无限自动循环。
 describe('InterruptedTurnAutoResumeGuard', () => {
+  it('shares the same consecutive and episode budget with external recovery paths', () => {
+    const g = createGuard();
+    for (let i = 1; i <= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i += 1) {
+      expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({
+        action: 'allow', attempt: i,
+        maxAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+      });
+    }
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toEqual({
+      action: 'exhausted', reason: 'consecutive',
+      consecutiveAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+      episodeAttempts: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+    });
+    expect(g.guard.isBudgetExhausted(SID)).toBe(true);
+    g.guard.noteUserSend(SID);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+  });
+
+  it('returns a declined provider-group reservation before normal auto-resume claims it', () => {
+    const g = createGuard();
+    expect(g.guard.claimExternalAutomaticRecovery(SID)).toMatchObject({ action: 'allow', attempt: 1 });
+    expect(g.guard.releaseExternalAutomaticRecovery(SID)).toBe(true);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({ action: 'resume', attempt: 1 });
+    expect(g.guard.commitExternalAutomaticRecovery(SID)).toBe(false);
+  });
+
   it('grants up to MAX consecutive attempts, then stops and waits for the user', () => {
     const g = createGuard();
     for (let i = 1; i <= INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i++) {
@@ -631,5 +962,145 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     const otherDecision = g.guard.onInterruptedTurn(other, g.now());
     expect(otherDecision.action).toBe('resume');
     if (otherDecision.action === 'resume') expect(otherDecision.sessionTotal).toBe(1);
+  });
+
+  // 依据：实机排查（2026-12-01）—— 长时间运行的 PR 跟进 / 长任务在高频 30s 过载下会被永久累计的
+  // episodeAttempts 锁死，且后台定时任务开启新轮次时连 consecutiveAttempts 也不重置。
+  // 覆盖缺口：此前无滑动窗口滑出恢复、noteAutomaticTurn、及 acp-overloaded 放行回归覆盖。
+  // 最小失败输入与 tier：unit，注入单调时钟纯内存断言。
+  it('slides expired episode attempts out of the window so long-lived sessions recover', () => {
+    const g = createGuard();
+    for (let round = 0; round < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; round++) {
+      const decision = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(decision.action).toBe('resume');
+      if (decision.action === 'resume') g.guard.noteProgress(SID, decision.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+    expect(g.guard.isBudgetExhausted(SID)).toBe(true);
+
+    // 超过滑动时间窗后旧过载记录滑出，无需人工发话也可恢复自动续跑。
+    g.tick(INTERRUPTED_TURN_EPISODE_WINDOW_MS + 1);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const recovered = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(recovered).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: 1,
+    });
+  });
+
+  it('noteAutomaticTurn resets consecutive failures for a fresh automated turn without bypassing the sliding episode cap', () => {
+    const g = createGuard();
+    // 先把连续失败打满 5 次（此时 episode 窗口还远未到 20 上限）。
+    for (let i = 0; i < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i++) {
+      expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g)).action).toBe('resume');
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'consecutive',
+    });
+
+    // 新一轮定时任务到达：连续失败归零，保留同一窗口内的 episode 累计。
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const nextRun = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(nextRun).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1,
+    });
+
+    // 若在窗口内把剩余 episode 额度全部耗尽，再次 noteAutomaticTurn 也不能突破窗口硬上限。
+    for (let i = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1; i < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; i++) {
+      const d = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(d.action).toBe('resume');
+      if (d.action === 'resume') g.guard.noteProgress(SID, d.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+    });
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      consecutiveAttempts: 0,
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+  });
+
+  it('allows acp-overloaded through isInterruptedTurnError like upstream-overload', () => {
+    expect(isInterruptedTurnError({ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' })).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError；单来源 ACP 会话遇到未结构化分类的瞬时网络/5xx
+  //   错误（reason: 'acp-request-failed'）时自动进入退避续跑，确定性失败（权限拒绝、上下文超限、
+  //   4xx/限额、安全策略拒答、OAuth 账号池耗尽）保持拒绝不误重试。
+  // - Bug／规则依据：2026-12-02 排查 Antigravity ACP 502 Bad Gateway 发现 isInterruptedTurnError
+  //   一刀切拒绝所有非白名单 reason，导致 acp-request-failed 永远走不到网络/过载判定。
+  // - 现有覆盖缺口：已有用例仅覆盖 acp-overloaded，未覆盖 acp-request-failed。
+  // - 最小失败输入：{ reason: 'acp-request-failed', message: '... Bad Gateway' }。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      'ACP Bad Gateway 瞬时网关错误放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway',
+      },
+      true,
+    ],
+    [
+      'ACP 503 状态码放行自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: 'Service temporarily unavailable' },
+      true,
+    ],
+    [
+      'ACP ECONNRESET 连接重置放行自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): read ECONNRESET' },
+      true,
+    ],
+    [
+      'ACP 权限拒绝不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): User denied permission' },
+      false,
+    ],
+    [
+      'ACP 上下文超限不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Prompt too long for context window' },
+      false,
+    ],
+    [
+      'ACP 429 限流不进入秒级网络续跑',
+      { reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' },
+      false,
+    ],
+    [
+      'ACP usageLimit 限额交由额度重置等待，不进入秒级续跑',
+      { reason: 'acp-request-failed', usageLimit: true, message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      'ACP OAuth 账号池不可用不进入秒级续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: '503 no available oauth accounts' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-auth-required 仍不放行',
+      { reason: 'acp-auth-required', message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-usage-limit 仍不放行',
+      { reason: 'acp-usage-limit', message: '502 Bad Gateway' },
+      false,
+    ],
+  ])('acp-request-failed 判定：%s', (_label, signals, expected) => {
+    expect(isInterruptedTurnError(signals)).toBe(expected);
   });
 });

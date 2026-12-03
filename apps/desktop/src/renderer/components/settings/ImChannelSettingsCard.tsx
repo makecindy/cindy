@@ -15,8 +15,28 @@ import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction
 
 import { Collapse } from '@/components/ui/collapse';
 import { cn } from '@/lib/utils';
-import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings';
+import {
+  activeImDefaultAgentSettings,
+  type ImDefaultSettingsChannel,
+} from '../../../shared/imDefaultSettings';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines';
 import type { ImDefaultSettingsSummary } from './ImDefaultSettingsSection';
+
+export function formatImDefaultRouteSummary(
+  summary: ImDefaultSettingsSummary | null,
+  t: (key: string) => string,
+): string | null {
+  if (!summary) return null;
+  const agentLabel =
+    summary.agentKind === 'acp'
+      ? t('newChat.pluginEngines.genericName')
+      : t(`settings.imBot.defaults.agents.${summary.agentKind}`);
+  const modelLabel =
+    summary.agentKind === 'acp' && summary.model === PLUGIN_ENGINE_DEFAULT_MODEL
+      ? t('newChat.pluginEngines.defaultModel')
+      : summary.model;
+  return `${agentLabel} · ${modelLabel}`;
+}
 
 export function useImChannelSettingsSummary(
   channel: ImDefaultSettingsChannel,
@@ -29,9 +49,12 @@ export function useImChannelSettingsSummary(
       .imDefaultSettingsGet(channel)
       .then((settings) => {
         if (cancelled) return;
+        const active = activeImDefaultAgentSettings(settings);
         setSummary({
           agentKind: settings.agentKind,
-          model: settings.agents[settings.agentKind].model,
+          model: active.model,
+          providerId: active.providerId,
+          agentDeviceId: active.agentDeviceId ?? null,
         });
       })
       .catch(() => {
@@ -54,6 +77,7 @@ export function ImChannelSettingsCard({
   headerAction,
   expanded,
   onToggle,
+  staticOpen = false,
   children,
 }: {
   id: string;
@@ -65,6 +89,8 @@ export function ImChannelSettingsCard({
   headerAction?: ReactNode;
   expanded: boolean;
   onToggle: () => void;
+  /** 单独成页时(聊天软件子页)始终展开: 头部不是按钮、没有折叠箭头。 */
+  staticOpen?: boolean;
   children: ReactNode;
 }) {
   const triggerId = `${id}-trigger`;
@@ -72,14 +98,32 @@ export function ImChannelSettingsCard({
 
   return (
     <section
+      id={id}
       className={cn(
-        'overflow-hidden rounded-xl',
+        'overflow-hidden rounded-xl [container-type:inline-size]',
         'border border-[var(--settings-theme-card-border)]',
         'bg-[var(--settings-theme-card-bg)]',
       )}
     >
       {/* hover 高亮挂在整行容器上: headerAction 在按钮外, 挂按钮会让行尾
           (开关区)缺一截高亮 */}
+      {staticOpen ? (
+        <div className="flex items-center">
+          <div id={triggerId} className="flex min-h-[76px] min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+            <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
+              <span className="block text-14 font-medium leading-[1.3] text-[var(--settings-section-title)]">{title}</span>
+              <span className="mt-1 block text-12 leading-[1.45] text-[var(--settings-section-desc)]">{description}</span>
+            </span>
+            <span className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-3">
+              {routeSummary ? (
+                <span className="min-w-0 max-w-[220px] flex-1 text-right text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{routeSummary}</span>
+              ) : null}
+              <span className="inline-flex shrink-0 whitespace-nowrap">{status}</span>
+            </span>
+          </div>
+          {headerAction ? <span className="flex shrink-0 items-center pr-4">{headerAction}</span> : null}
+        </div>
+      ) : (
       <div className="flex items-center transition-colors hover:bg-[var(--surface-hover-soft)]">
         <button
           type="button"
@@ -88,11 +132,11 @@ export function ImChannelSettingsCard({
           aria-controls={panelId}
           onClick={onToggle}
           className={cn(
-            'flex min-h-[76px] min-w-0 flex-1 select-none items-center gap-4 px-4 py-3 text-left',
+            'flex min-h-[76px] min-w-0 flex-1 select-none flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-left',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
           )}
         >
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
             <span className="block text-14 font-medium leading-[1.3] text-[var(--settings-section-title)]">
               {title}
             </span>
@@ -101,11 +145,18 @@ export function ImChannelSettingsCard({
             </span>
           </span>
 
-          <span className="flex min-w-0 shrink-0 items-center gap-3">
-            <span className="hidden w-[220px] truncate text-right text-12 text-[var(--text-secondary)] md:block">
-              {routeSummary}
-            </span>
-            {status}
+          {/* Wrap using the trigger's available width, including any sibling
+              headerAction, rather than the window width of a narrow sidebar. */}
+          <span className={cn(
+            'ml-auto flex min-w-0 max-w-full items-center justify-end gap-3',
+            routeSummary ? 'flex-[1_1_18rem]' : 'shrink-0',
+          )}>
+            {routeSummary ? (
+              <span className="min-w-0 max-w-[220px] flex-1 text-right text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                {routeSummary}
+              </span>
+            ) : null}
+            <span className="inline-flex shrink-0 whitespace-nowrap">{status}</span>
             <ChevronDown
               size={17}
               aria-hidden
@@ -121,9 +172,10 @@ export function ImChannelSettingsCard({
           <span className="flex shrink-0 items-center pr-4">{headerAction}</span>
         ) : null}
       </div>
+      )}
 
       <Collapse
-        open={expanded}
+        open={staticOpen || expanded}
         id={panelId}
         role="region"
         aria-labelledby={triggerId}

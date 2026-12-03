@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { TFunction } from 'i18next';
+import { formatCompactTimeUntilReset } from '../lib/compactQuotaCountdown';
 import {
   formatClaudeSubscriptionPlanLabel,
   formatCodexPlanLabel,
@@ -16,7 +17,9 @@ import {
 import {
   buildClaudeUsageCard,
   buildCodexUsageCard,
+  buildOpenCodeGoUsageCard,
   buildXaiUsageCard,
+  formatQuotaResetDuration,
 } from '../components/status/usageCardModel';
 
 const compact = (value: string) => value.replace(/\s+/g, '');
@@ -24,17 +27,9 @@ const sourcePath = resolve(__dirname, '..', 'components', 'status', 'TodaySpendC
 // Windows CRLF 检出下 \n 字面量断言会失配,统一归一化成 LF 再断言。
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
 describe('TodaySpendChip dashboard routing', () => {
-  it('routes Codex/CC/Pi subscription providers to their account usage pages and keeps gateway routes local', () => {
-    expect(compact(source)).toContain(compact('https://chatgpt.com/codex/settings/usage'));
-    expect(compact(source)).toContain(compact('https://grok.com'));
-    expect(compact(source)).toContain(compact('https://claude.ai/settings/usage'));
-    // 网关 / 托管账号这一路 URL 落到 null(点击无跳转);其余三路指向各自公开看板。
-    expect(source).toMatch(
-      /usesXaiQuotaForm\s*\?\s*XAI_USAGE_DASHBOARD_URL\s*:\s*isCodexOauth \|\| isChatgptBridge\s*\?\s*CODEX_USAGE_DASHBOARD_URL\s*:\s*isClaudeSubscription\s*\?\s*CLAUDE_USAGE_DASHBOARD_URL\s*:\s*null/,
-    );
-    expect(compact(source)).toContain(compact('todaySpend.openCodexUsage'));
-    expect(compact(source)).toContain(compact('todaySpend.openXaiUsage'));
-    expect(compact(source)).toContain(compact('todaySpend.openClaudeUsage'));
+  it('reads Model Access quota only for actual gateway sessions', () => {
+    // Dashboard destinations are exercised through real component clicks in
+    // TodaySpendChip.popover.test.tsx rather than pinning the ternary's source shape.
     // 只有实际 Gateway 会话读取 Model Access quota；自定义供应商只保留本会话统计。
     expect(compact(source)).toContain(
       compact('const usesGatewayQuota = isClaudeGateway || isCodexGateway || isPiGateway;'),
@@ -43,11 +38,11 @@ describe('TodaySpendChip dashboard routing', () => {
   });
 
   it('treats codex/ budget models + explicit XD selection as API usage on an oauth-bearer spawn', () => {
-    expect(compact(source)).toContain(compact("modelId.startsWith('codex/')"));
+    expect(compact(source)).toContain(compact('isCodexGatewayWireModel(modelId)'));
     expect(compact(source)).toContain(compact("codexAuthInjection === 'oauth-bearer'"));
     expect(compact(source)).toContain(compact("vendorKey === 'codex' && !isCodexXaiProvider"));
     expect(compact(source)).toContain(compact('isRemoteCodexSession ||'));
-    expect(compact(source)).toContain(compact("(providerId == null || providerId === 'openai')"));
+    expect(compact(source)).toContain(compact("(providerId == null || isOpenAiAccount)"));
     expect(compact(source)).toContain(compact('modelId.startsWith(XAI_MODEL_PREFIX)'));
     expect(compact(source)).toContain(compact("providerId === 'xai'"));
     expect(compact(source)).toContain(
@@ -60,9 +55,15 @@ describe('TodaySpendChip dashboard routing', () => {
   });
 
   it('renders device-link remote sessions data-driven without local-account classification', () => {
-    // device-link 远程会话:计费形态事实在被控端,本机 route 观察 / 账号状态一律不用。
+    // device-link 远程会话 / 远程 Agent:计费形态事实在账号所在电脑,本机 route 观察 / 账号
+    // 状态一律不用。账号所在电脑缺省是任务所在电脑(被控端),远程 Agent 时是 Agent 那台。
     expect(compact(source)).toContain(
-      compact('const isDeviceLinkRemote = Boolean(deviceLinkDeviceId);'),
+      compact(
+        "usageAccount.kind === 'task' ? (deviceLinkDeviceId ?? null)",
+      ),
+    );
+    expect(compact(source)).toContain(
+      compact('const isDeviceLinkRemote = Boolean(accountDeviceId) || accountUnreadable;'),
     );
     // 本机 Codex runtime route 观察对 device-link 关闭(否则按控制端账号形态张冠李戴)
     expect(compact(source)).toContain(
@@ -74,12 +75,32 @@ describe('TodaySpendChip dashboard routing', () => {
         "vendorKey === 'cc' && !isRemoteClaudeSession && !isDeviceLinkRemote && providerId == null",
       ),
     );
-    // 订阅形态分类整体排除 device-link(专属分支接管渲染)
+    // 订阅形态分类的本机启发式整体排除 device-link;显式 anthropic / 被控端路由观察为
+    // 订阅的远程会话走被控端镜像快照(useRemoteClaudeSubscriptionUsage),不读本机账号状态。
     expect(compact(source)).toContain(
-      compact("(vendorKey === 'pi' && !remoteHostId && providerId === 'anthropic')"),
+      compact("const isClaudeSubscription = isDeviceLinkRemoteClaudeSubscription || (!isDeviceLinkRemote &&"),
     );
-    // 渲染走专属分支:估算价值 / 累计 cost 有哪个显哪个,不显示本机限额窗口
-    expect(compact(source)).toContain(compact('if (isDeviceLinkRemote) {'));
+    expect(compact(source)).toContain(compact('const isDeviceLinkRemoteClaudeSubscription ='));
+    // Snapshot ownership is covered through the real component in
+    // status/__tests__/TodaySpendChip.deviceLink.test.tsx: remote Claude reads
+    // must disable the local reader, including the new pinned-account path.
+    // 形态未解析(默认路由无观察值 / 老被控端)的远程会话走占位分支:估算价值 / 累计 cost
+    // 有哪个显哪个,不显示本机限额窗口;形态已解析的走对应形态分支,用被控端镜像渲染同一套卡片。
+    expect(compact(source)).toContain(compact('const deviceLinkRemoteFormResolved ='));
+    expect(compact(source)).toContain(
+      compact('if (isDeviceLinkRemote && !deviceLinkRemoteFormResolved) {'),
+    );
+    // 只有 SSH 远程(无镜像)不构建账号卡片;device-link 用镜像快照构建
+    expect(compact(source)).toContain(compact('if (!remoteHostId) {'));
+    expect(compact(source)).toContain(
+      compact('if (usesGatewayQuota || isDeviceLinkRemoteGateway) {'),
+    );
+    // cc 默认路由的远程形态判定只认被控端路由观察镜像,不做本机启发式。
+    expect(compact(source)).toContain(
+      compact('const remoteClaudeRoute = useRemoteClaudeSessionRoute('),
+    );
+    // #4197 多账号:本机 Claude 账号判定经 isClaudeAccount(providerId / auth.native),pi 与 codex 同口径
+    expect(compact(source)).toContain(compact("((vendorKey === 'pi' || vendorKey === 'codex') && !remoteHostId && isClaudeAccount)"));
     // 看板链接对 device-link 落 null(额度属于被控端账号,本机浏览器打开的是控制端账号)
     expect(source).toMatch(/usageDashboardUrl: string \| null = isDeviceLinkRemote\s*\?\s*null/);
   });
@@ -89,16 +110,13 @@ describe('TodaySpendChip dashboard routing', () => {
     expect(compact(source)).toContain(
       compact("const isRemoteCodexSession = vendorKey === 'codex' && Boolean(remoteHostId);"),
     );
-    // SSH(remoteHostId)与 device-link(deviceLinkDeviceId)远程会话都抑制本机账户快照读取
+    // SSH(remoteHostId)与 device-link / 远程 Agent(账号不在本机)都抑制本机账户快照读取
     expect(compact(source)).toContain(compact('deviceLinkDeviceId?: string | null'));
     expect(compact(source)).toContain(
-      compact('const isAnyRemoteSession = Boolean(remoteHostId) || Boolean(deviceLinkDeviceId);'),
+      compact('const isAnyRemoteSession = Boolean(remoteHostId) || isDeviceLinkRemote;'),
     );
-    expect(compact(source)).toContain(
-      compact(
-        'const shouldReadLocalCodexAccountUsage = usesCodexQuotaForm && !isAnyRemoteSession;',
-      ),
-    );
+    // The real remote Codex render in TodaySpendChip.deviceLink.test.tsx checks
+    // both local quota-reader gates; do not pin their expression's source shape.
     // 按会话形态选配额槽: bridge → WHAM(openai-web)槽, CLI → app-server 槽,
     // 不跨槽回退(账号多限额桶互相污染, 2026-07-24 实报 bug)
     expect(compact(source)).toContain(
@@ -126,6 +144,8 @@ describe('TodaySpendChip dashboard routing', () => {
     );
     expect(compact(source)).toContain(compact('const codexApiHasTokenFallback = isCodexApi'));
     expect(compact(source)).toContain(compact('const codexApiEmptyState = isCodexApi'));
+    // 单一调用点契约：订阅分支与 codex-api 分支共用 codexEmptyState（#12149），
+    // 任一处内联第二份 getCodexApiEmptyState 调用都会在此打红（失效后果：空态判定分叉）。
     expect(source.match(/getCodexApiEmptyState\(latestTurnUsage\)/g)).toHaveLength(1);
     expect(compact(source)).toContain(compact('todaySpend.codex.sessionTokensLine'));
     expect(compact(source)).toContain(compact('todaySpend.codex.noUsageLabel'));
@@ -134,10 +154,42 @@ describe('TodaySpendChip dashboard routing', () => {
     expect(compact(source)).toContain(compact('todaySpend.codex.unavailableDetail'));
   });
 
+  it('caps the reset countdown at the window length right after a reset', () => {
+    const units = ((key: string) =>
+      key === 'todaySpend.unit.day'
+        ? '天'
+        : key === 'todaySpend.unit.hour'
+          ? '小时'
+          : key === 'todaySpend.unit.minute'
+            ? '分钟'
+            : key) as TFunction;
+    const week = 7 * 24 * 60;
+    // resetsAt 比 now + 7 天晚 30 秒 (服务端取整 / 时钟偏差): 不得多出一小时
+    const resetsAt = week * 60 + 30;
+    expect(formatCompactTimeUntilReset(resetsAt, 0, units, week)).toBe('7天');
+    expect(formatCompactTimeUntilReset(5 * 3600 + 30, 0, units, 5 * 60)).toBe('5小时');
+    // 天级带小时段, 与悬浮窗同串: 剩 4天1小时 不得显示成「5天」
+    expect(formatCompactTimeUntilReset(6 * 86400 + 3600, 0, units, week)).toBe('6天 1小时');
+    expect(formatCompactTimeUntilReset(5 * 86400 + 3600, 0, units, week)).toBe('5天 1小时');
+    const fourDaysOneHour = 4 * 86400 + 3600;
+    expect(formatCompactTimeUntilReset(fourDaysOneHour, 0, units, week)).toBe(
+      formatQuotaResetDuration(fourDaysOneHour, 0, units),
+    );
+    // 残余分钟两处都不显示: 同一时刻两个界面同串, 不会出现「点开反而变少」
+    const withMinutes = fourDaysOneHour + 12 * 60;
+    expect(formatCompactTimeUntilReset(withMinutes, 0, units, week)).toBe('4天 1小时');
+    expect(formatQuotaResetDuration(withMinutes, 0, units)).toBe('4天 1小时');
+    // 窗口长度未知时不封顶
+    expect(formatCompactTimeUntilReset(25 * 86400, 0, units)).toBe('25天');
+  });
+
   it('ticks the reset countdown per second in the last minute and rolls remaining % up after a reset', () => {
     // 最后一分钟秒级倒计时: formatCompactTimeUntilReset 落到秒单位, tick 节奏由
     // computeCountdownTickDelayMs 决定 (setTimeout 链, 非固定 interval)
-    expect(compact(source)).toContain(compact("t('todaySpend.unit.second')"));
+    const seconds = ((key: string) => key === 'todaySpend.unit.second' ? '秒' : key) as TFunction;
+    expect(formatCompactTimeUntilReset(61, 20_000, seconds)).toBe('41秒');
+    expect(formatCompactTimeUntilReset(61, 21_000, seconds)).toBe('40秒');
+    expect(formatCompactTimeUntilReset(61, 61_000, seconds)).toBeNull();
     expect(compact(source)).toContain(
       compact('computeCountdownTickDelayMs(chipResetsAtMsList, Date.now())'),
     );
@@ -153,7 +205,7 @@ describe('TodaySpendChip dashboard routing', () => {
     expect(compact(source)).toContain(
       compact("import { QuotaResetConfetti } from './QuotaResetConfetti';"),
     );
-    expect(compact(source)).toContain(compact('if (celebrating && !prevCelebratingRef.current)'));
+    expect(compact(source)).toContain(compact('const key = quotaFullCelebrations.observe('));
     expect(compact(source)).toContain(compact('segmentElsRef.current[window.key] = el;'));
     expect(compact(source)).toContain(compact('?? chipRef.current;'));
     expect(compact(source)).toContain(compact('<QuotaResetConfetti'));
@@ -193,14 +245,19 @@ describe('TodaySpendChip dashboard routing', () => {
     // 形态显示 app-server 槽, WHAM 刷新帮不上它(靠 turn 事件 / 悬念超时兜底),
     // 不得催 —— WHAM 桶与 CLI 配额可能不同(账号多限额桶, 2026-07-24 实报 bug)
     expect(compact(source)).toContain(
+      compact('if (isChatgptBridge || (isDeviceLinkRemote && usesCodexQuotaForm)) {'),
+    );
+    expect(compact(source)).toContain(compact('requestCodexAccountRefresh(providerId ?? undefined);'));
+    expect(compact(source)).toContain(compact("requestXaiSubscriptionRefresh(providerId ?? 'xai');"));
+    // 悬念期催刷按账号所在分路:远程订阅会话 / 远程 Agent 催账号所在电脑(隧道,那台节流兜底),
+    // 本机订阅会话催本机;不得拿本机通道替远程会话催刷(账号不同)。
+    expect(compact(source)).toContain(
       compact(
-        'if (isChatgptBridge) {\n' +
-          '      requestCodexAccountRefresh();\n' +
-          '    } else if (usesXaiQuotaForm) {\n' +
-          '      requestXaiSubscriptionRefresh();\n' +
-          '    } else if (isClaudeSubscription && !usesCodexQuotaForm) {\n' +
-          '      requestClaudeSubscriptionRefresh();\n' +
-          '    }',
+        'if (isDeviceLinkRemoteClaudeSubscription && accountDeviceId) {\n' +
+          "        requestRemoteClaudeSubscriptionRefresh(accountDeviceId, providerId ?? 'anthropic');\n" +
+          '      } else if (!isDeviceLinkRemote) {\n' +
+          "        requestClaudeSubscriptionRefresh(providerId ?? 'anthropic');\n" +
+          '      }',
       ),
     );
     expect(compact(source)).toContain(
@@ -226,6 +283,21 @@ const t = ((key: string, values?: Record<string, unknown>) =>
   `${key}${values ? ':' + JSON.stringify(values) : ''}`) as TFunction;
 const now = Date.UTC(2026, 8, 5);
 describe('shared usage-card provider projections', () => {
+  it('shows OpenCode Go rolling, weekly, and monthly meters without calling them weekly', () => {
+    const card = buildOpenCodeGoUsageCard({ kind: 'opencode-go-quota', fetchedAt: now, windows: [
+      { id: 'rolling', usedPercent: 20, limited: false, resetsAt: now + 3_600_000 },
+      { id: 'weekly', usedPercent: 30, limited: false, resetsAt: now + 86_400_000 },
+      { id: 'monthly', usedPercent: 100, limited: true, resetsAt: now + 1_800_000_000 },
+    ] }, t);
+    expect(card.title).toBe('OpenCode Go');
+    expect(card.windows.map(window => window.title)).toEqual([
+      'providerAccountUsage.kimi.limit_5h',
+      'providerAccountUsage.kimi.limit_7d',
+      'providerAccountUsage.kimi.limit_month_total',
+    ]);
+    expect(card.notices?.[0]?.text).toBe('quotaCard.limitRejected');
+  });
+
   it.each([
     [' ProLite ', 'ProLite', 'Pro Lite'],
     ['custom_plan', 'Custom_plan', 'Custom Plan'],
@@ -247,6 +319,16 @@ describe('shared usage-card provider projections', () => {
       now,
     );
     expect(card.planLabel).toBeNull();
+    expect(card.windows[0].window.utilization).toBe(25);
+  });
+
+  // Unit: the rendered card previously ignored the native display name when its machine code was pro.
+  it('shows the official Claude plan name without changing quota windows', () => {
+    const card = buildClaudeUsageCard({
+      subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra', updatedAt: now,
+      fiveHour: { utilization: 25 },
+    }, t);
+    expect(card.planLabel).toBe('Ultra');
     expect(card.windows[0].window.utilization).toBe(25);
   });
 
@@ -335,7 +417,7 @@ describe('shared usage-card provider projections', () => {
     expect(buildCodexUsageCard(null, null, t, now).emptyText).toBe('quotaCard.waiting');
   });
 
-  it('preserves Grok product, prepaid USD, and instantaneous rate-limit details', () => {
+  it('keeps Grok shared remaining quota, prepaid USD and rate-limit details without presenting product contributions as balances', () => {
     const card = buildXaiUsageCard(
       {
         planLabel: 'SuperGrok',
@@ -360,16 +442,7 @@ describe('shared usage-card provider projections', () => {
       now,
     );
     expect(card.windows.map((window) => window.window.utilization)).toEqual([9]);
-    expect(card.windows[0].breakdown).toEqual([
-      {
-        label: 'quotaCard.includedLabel:{"name":"Grok Build"}',
-        value: 'quotaCard.usedPercent:{"percent":2}',
-      },
-      {
-        label: 'quotaCard.includedLabel:{"name":"Other Product"}',
-        value: 'quotaCard.usedPercent:{"percent":7}',
-      },
-    ]);
+    expect(card.windows[0].breakdown).toBeUndefined();
     expect(card.windows[0].detail).toBe('todaySpend.xai.accountWeeklyHint');
     expect(card.details).toEqual(
       expect.arrayContaining([

@@ -7,7 +7,14 @@ const sidebarDir = resolve(__dirname, '..');
 const sessionCardSource = readFileSync(resolve(sidebarDir, 'SessionCard.tsx'), 'utf8');
 const sessionEntryListSource = readFileSync(resolve(sidebarDir, 'SessionEntryList.tsx'), 'utf8');
 const sessionItemSource = readFileSync(resolve(sidebarDir, 'SessionItem.tsx'), 'utf8');
-const sessionOrdinalBadgeSource = readFileSync(resolve(sidebarDir, 'sessionOrdinalBadges.tsx'), 'utf8');
+const automationSessionButtonSource = readFileSync(
+  resolve(sidebarDir, 'AutomationSessionButton.tsx'),
+  'utf8',
+);
+const sessionOrdinalBadgeSource = readFileSync(
+  resolve(sidebarDir, 'sessionOrdinalBadges.tsx'),
+  'utf8',
+);
 const railNavSource = readFileSync(resolve(sidebarDir, 'RailNav.tsx'), 'utf8');
 const sessionRenameInputSource = readFileSync(
   resolve(sidebarDir, '..', 'SessionRenameInput.tsx'),
@@ -44,7 +51,7 @@ describe('SessionCard review regressions', () => {
 
   it('keeps awaiting text in list mode previews', () => {
     expect(sessionCardSource).toContain(
-      'const listPreview = awaitingText ?? runningDetail ?? bodyPreview',
+      'const listPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview',
     );
     expect(sessionCardSource).toContain('{listPreview}');
   });
@@ -115,8 +122,12 @@ describe('SessionCard review regressions', () => {
     );
   });
 
-  it('keeps card titles to two lines with shared inline prefix alignment', () => {
-    expect(sessionCardSource).toContain('[-webkit-line-clamp:2] overflow-hidden');
+  // 2026-11-09 用户定:置顶卡片标题单行,悬停时与列表行同一个跑马灯展示全名。
+  it('keeps card titles on the shared list marquee with shared inline prefix alignment', () => {
+    expect(sessionCardSource.match(/<SidebarTitleMarquee\b/g)).toHaveLength(2);
+    expect(sessionCardSource).not.toContain(
+      "'[display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:1] overflow-hidden'",
+    );
     expect(sessionCardSource).toContain('style={{ textIndent: 0, paddingLeft: 0 }}');
     expect(sessionCardSource).toContain('const titlePrefixNode = (');
     expect(sessionCardSource).toContain('{titlePrefixNode}');
@@ -130,37 +141,44 @@ describe('SessionCard review regressions', () => {
     expect(sessionItemSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionItemSource).toContain('resolveSidebarRightStatus(sessionActivity)');
+    expect(sessionItemSource).toContain(
+      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    );
     expect(sessionItemSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).toContain('projectSidebarSessionActivity({');
     expect(sessionCardSource).toContain(
       'const leftIconRunning = sessionActivity.currentTurnActive === true',
     );
-    expect(sessionCardSource).toContain('resolveSidebarRightStatus(sessionActivity)');
+    expect(sessionCardSource).toContain(
+      'resolveSessionRowRightStatus(sessionActivity, hasQueuedInput)',
+    );
     expect(sessionCardSource).toContain('isRunning={leftIconRunning}');
     expect(sessionCardSource).not.toContain('isRemoteSessionActivityActive');
     expect(sessionItemSource).not.toContain('isRemoteSessionActivityActive');
   });
 
-  it('keeps card preview line budgets stable across content sources', () => {
+  // 置顶卡片等高(2026-11-08 用户定稿):正文区不论有无内容都占 2 行;失效后两列卡片底边错开。
+  it('keeps card preview at a fixed two-line height across content sources', () => {
+    expect(sessionCardSource).toContain("'mt-1 h-[2.8em] text-11 leading-[1.4]'");
     expect(sessionCardSource).toContain(
-      "const usesPinnedCardSummary = variant === 'card' && isPinned && Boolean(session.summary)",
+      "'[display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden'",
     );
-    expect(sessionCardSource).toContain('const cardPreviewLineClamp = usesPinnedCardSummary');
-    expect(sessionCardSource).toContain('style={{ WebkitLineClamp: cardPreviewLineClamp }}');
+    expect(sessionCardSource).not.toContain('cardPreviewLineClamp');
   });
 
   it('keeps one Timer glyph for scheduled and automation sessions', () => {
     expect(sessionCardSource).toContain(
-      'const showScheduleBindingBadge = boundSchedules.length > 0',
+      'const showScheduleBindingBadge = !inboxMode && boundSchedules.length > 0',
     );
     expect(sessionCardSource).toContain(
-      'const showAutomationTimer = !showScheduleBindingBadge && isAutomationGenerated',
+      'const showAutomationTimer = !inboxMode && !showScheduleBindingBadge && isAutomationGenerated',
     );
     // schedule 绑定与普通自动化都复用 AutomationTimerIcon;绑定态优先承载更多状态。
     expect(sessionCardSource).toMatch(
-      /const renderAutomationMeta = \(iconSize: number\) =>[\s\S]*?showScheduleBindingBadge \? \([\s\S]*?<ScheduleBindingBadge[\s\S]*?schedules=\{boundSchedules\}[\s\S]*?size=\{iconSize\}[\s\S]*?activeForeground=\{isActive\}[\s\S]*?\) : showAutomationTimer \? \([\s\S]*?<AutomationTimerIcon size=\{iconSize\}/,
+      /const renderAutomationMeta = \(iconSize: number\) =>[\s\S]*?showScheduleBindingBadge \? \([\s\S]*?<ScheduleBindingBadge[\s\S]*?schedules=\{boundSchedules\}[\s\S]*?size=\{iconSize\}[\s\S]*?activeForeground=\{isActive\}[\s\S]*?\) : showAutomationTimer \? \([\s\S]*?<AutomationSessionButton[\s\S]*?size=\{iconSize\}/,
     );
+    expect(automationSessionButtonSource.match(/<AutomationTimerIcon\b/g)).toHaveLength(1);
+    expect(automationSessionButtonSource).toContain('size={size}');
     expect(sessionCardSource).toContain('{renderAutomationMeta(10)}');
     expect(sessionCardSource).toContain('{renderAutomationMeta(11)}');
   });
@@ -218,30 +236,33 @@ describe('SessionCard review regressions', () => {
 
   it('keeps archive confirmation pills clear of time and ordinal overlays', () => {
     expect(sessionCardSource).toContain('w-max min-w-14');
-    expect(sessionCardSource).toContain('whitespace-nowrap text-11 font-semibold');
     expect(sessionCardSource).toContain(
-      'invisible col-start-1 row-start-1 inline-flex h-[22px] w-max min-w-14 items-center justify-center whitespace-nowrap rounded-full px-[9px] text-11 font-semibold',
+      'invisible col-start-1 row-start-1 w-max min-w-14 whitespace-nowrap',
     );
     expect(sessionCardSource).not.toContain(
       'invisible col-start-1 row-start-1 inline-block h-[22px] w-14',
     );
     expect(sessionItemSource).toContain('invisible col-start-1 row-start-1 inline-block h-6 w-14');
-    expect(sessionItemSource).toContain(
-      'absolute right-0 top-0 flex h-6 w-14 items-center justify-center rounded-md text-xs font-medium',
+    expect(sessionItemSource).toMatch(
+      /<Button\s+variant="secondary"\s+tone="danger-surface"\s+size="xs"\s+compact[\s\S]*?className="absolute right-0 top-0 w-14"/,
     );
     expect(sessionCardSource).toContain(
       '!isEditing && !archivePending && ordinalBadgeLabel != null',
     );
-    expect(sessionCardSource).toContain("archivePending && 'invisible opacity-0'");
+    expect(sessionCardSource).toContain(
+      "archivePending && 'invisible opacity-0 w-0 overflow-hidden'",
+    );
   });
 
   it('keeps running card previews stable instead of streaming compact activity text', () => {
     expect(sessionCardSource).toContain(
-      'const listPreview = awaitingText ?? runningDetail ?? bodyPreview',
+      'const listPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview',
     );
-    expect(sessionCardSource).toContain('const cardPreview = awaitingText ?? bodyPreview');
+    expect(sessionCardSource).toContain(
+      'const cardPreview = awaitingText ?? preparationText ?? bodyPreview',
+    );
     expect(sessionCardSource).not.toContain(
-      'const cardPreview = awaitingText ?? runningDetail ?? bodyPreview',
+      'const cardPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview',
     );
   });
 
@@ -292,7 +313,7 @@ describe('SessionCard review regressions', () => {
 
   it('keeps every sidebar Agent-to-Timer gap as compact as the former Clock', () => {
     expect(sessionItemSource).toContain(
-      'const hasAutomationMeta = boundSchedules.length > 0 || isAutomationGenerated;',
+      'const hasAutomationMeta = !inboxMode && (boundSchedules.length > 0 || isAutomationGenerated);',
     );
     expect(sessionItemSource).toContain("!isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5'");
     expect(automationGroupSource).toContain('className="flex min-w-0 items-center gap-1.5"');
@@ -333,10 +354,10 @@ describe('SessionCard review regressions', () => {
   it('keeps selected sidebar hover actions inside the active color system', () => {
     expect(sessionItemSource).toContain('isActive={isActive}');
     expect(sessionItemSource).toContain(
-      "'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'",
+      "'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'",
     );
     expect(sessionItemSource).toContain(
-      "'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground'",
+      "'text-sidebar-action-icon enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:hsl(var(--sidebar-item-hover))] hover:text-foreground'",
     );
   });
 
@@ -398,7 +419,10 @@ describe('SessionCard review regressions', () => {
     // 否则红胶囊上 Timer 仍是 meta 灰;普通自动化分支也必须透传 activeForeground。
     expect(sessionCardSource).toContain('activeForeground={isActive}');
     expect(sessionCardSource).toMatch(
-      /showAutomationTimer \? \([\s\S]*?<AutomationTimerIcon[\s\S]*?activeForeground=\{isActive\}/,
+      /showAutomationTimer \? \([\s\S]*?<AutomationSessionButton[\s\S]*?activeForeground=\{isActive\}/,
+    );
+    expect(automationSessionButtonSource).toMatch(
+      /<AutomationTimerIcon[\s\S]*?activeForeground=\{activeForeground\}/,
     );
   });
 
@@ -455,19 +479,19 @@ describe('SessionCard review regressions', () => {
   });
 
   it('shows the project source label inline in both list and text modes', () => {
-    expect(sessionCardSource).toContain('{sourceLabel ? (');
-    expect(sessionItemSource).toContain('{sourceLabel ? (');
+    // The inbox leaves the project name to the row's project icon (2026-11-18 user decision).
+    expect(sessionCardSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
+    expect(sessionItemSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
     expect(sessionItemSource).toContain('title={sourceLabel}');
     expect(sessionCardSource).toContain('title={sourceLabel}');
-    expect(sessionItemSource).toContain("'min-w-0 truncate text-xs font-normal'");
+    expect(sessionItemSource).toContain("'inline-flex min-w-0 items-center gap-1 text-xs font-normal'");
     expect(sessionItemSource).not.toContain('sourceLabel={sourceLabel}');
   });
 
-  it('aligns list automation headers with regular tasks and indents only expanded children', () => {
+  it('aligns list automation headers with regular tasks', () => {
     expect(automationGroupSource).toMatch(
-      /sessionVariant === 'list'\s*\? 'px-2\.5'\s*: indented\s*\? 'pl-\[22px\] pr-2'\s*: 'pl-3 pr-2'/,
+      /sessionVariant === 'list'\s*\? 'px-2\.5'\s*: 'pl-3 pr-2'/,
     );
-    expect(automationGroupSource).toContain('<div className="flex flex-col gap-0.5 pl-3">');
     expect(automationGroupSource).toContain("sessionVariant === 'list' ? 'w-3' : 'w-[15px]'");
     expect(automationGroupSource).toContain("sessionVariant === 'list' && 'order-2'");
   });

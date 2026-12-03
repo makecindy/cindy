@@ -1,3 +1,9 @@
+import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { Button } from '@/components/ui/button';
+import { ChatVideoView } from './ChatVideoView';
+import { ChatImageView } from './ChatImageView';
+import { FileTypeIcon } from '@/components/ui/file-type-icon';
 /**
  * AgentActionRow
  * ---------------------------------------------------------------------------
@@ -40,16 +46,18 @@
  */
 
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, ChevronRight, File as FileIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { makerChatStore } from '@/lib/makerChatStore';
 import {
   describeToolUse,
+  formatCollabToolResultText,
   normalizeDisplayCommand,
   piEditReplacements,
   type CommandIntent,
@@ -57,10 +65,11 @@ import {
 } from '@cindy/maker-shared';
 
 import { cn, basename } from '@/lib/utils';
-import { Spinner } from '@/components/ui/spinner';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
   verbForTool,
+  verbLabelKeyForCollab,
   verbLabelKeyForIntent,
   verbLabelKeyForRow,
 } from '@/lib/agent-actions/verbAggregator';
@@ -78,22 +87,30 @@ import { extractDisplayParam } from '@/lib/agent-actions/actionPresentation';
 import { SUPPORTED_IMAGE_EXTS, extractExt } from '@/lib/fileTypes';
 import { toLocalFileUrl, resolveToolFilePath } from '@/lib/localPathResolver';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
-import { isGhostCallToolName } from '../../../shared/ghost';
+import { isGhostCallToolName, isValidGhostId } from '../../../shared/ghost';
+import {
+  createPluginLogicalIdentity,
+  findInstalledGhostByIdentity,
+  findInstalledGhostByInstanceId,
+  resolveInstalledGhost,
+} from '../../../shared/pluginIdentity';
+import { isValidPluginNamespace } from '@cindy/plugin-protocol';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useChatSessionFile } from './ChatSessionFileContext';
-import {
-  ACTIVITY_ROW_CHEVRON_SLOT_CLASS,
-  ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-  ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-  ACTIVITY_ROW_RADIUS_CLASS,
-} from './activityRowChrome';
+import { renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
+import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
+import { ToolActivityButton, ToolActivityDetails } from './ToolActivityRow';
+import { ImageGalleryContext, ImageGalleryScopeContext } from './ImageGalleryContext';
+import { AttachmentCollectionContext } from './AttachmentCollectionContext';
 import { ImageLightbox } from './ImageLightbox';
-import { TextLightbox } from './TextLightbox';
+import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox, type ToolPayloadMode } from './ToolPayloadLightbox';
+import { useFilePreviewLightbox } from './FilePreviewLightboxHost';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
+import { activateInlineLinkFromKeyboard } from './linkInteraction';
 import {
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
@@ -296,16 +313,7 @@ function isToolAudioUrl(url: string): boolean {
  * renderer 据此从 ghostCardStore 取卡渲染;取不到令牌 = 走今日 generic 路径。
  */
 export function extractGhostCardId(toolResult: string): string | null {
-  if (!toolResult || typeof toolResult !== 'string') return null;
-  if (!toolResult.includes('xdt_card_id')) return null;
-  try {
-    const parsed = JSON.parse(toolResult) as { xdt_card_id?: unknown };
-    return typeof parsed.xdt_card_id === 'string' && parsed.xdt_card_id.length > 0
-      ? parsed.xdt_card_id
-      : null;
-  } catch {
-    return null;
-  }
+  return getToolResultMetadata(toolResult).cardId;
 }
 
 /**
@@ -316,19 +324,77 @@ export function extractGhostCardId(toolResult: string): string | null {
  * 采纳,锚不上回退本调用位置渲染(老意识/坏锚零影响)。
  */
 export function extractAnchorCardId(toolResult: string): string | null {
-  if (!toolResult || typeof toolResult !== 'string') return null;
-  if (!toolResult.includes('xdt_anchor_card_id')) return null;
-  try {
-    const parsed = JSON.parse(toolResult) as { xdt_anchor_card_id?: unknown };
-    return typeof parsed.xdt_anchor_card_id === 'string' && parsed.xdt_anchor_card_id.length > 0
-      ? parsed.xdt_anchor_card_id
-      : null;
-  } catch {
-    return null;
-  }
+  return getToolResultMetadata(toolResult).anchorId;
 }
 
 export function extractToolResultMedia(toolResult: string): ToolMediaItem[] {
+  // Callers may filter/append their own list; never lend out the cached array.
+  return getToolResultMetadata(toolResult).media.slice();
+}
+
+interface ToolResultMetadata {
+  cardId: string | null;
+  anchorId: string | null;
+  media: ToolMediaItem[];
+}
+
+const EMPTY_TOOL_METADATA: ToolResultMetadata = { cardId: null, anchorId: null, media: [] };
+// Bound both count and retained text. Large historical tool outputs must not turn
+// a small entry-count cache into unbounded retention. Parsed JSON is never kept.
+const TOOL_METADATA_MAX_ENTRIES = 128;
+const TOOL_METADATA_MAX_CHARACTERS = 4 * 1024 * 1024;
+const toolMetadataCache = new Map<string, ToolResultMetadata>();
+let toolMetadataCharacters = 0;
+let toolMetadataOwner = getDataOwnerGeneration();
+
+function getToolResultMetadata(toolResult: string): ToolResultMetadata {
+  const owner = getDataOwnerGeneration();
+  if (owner !== toolMetadataOwner) {
+    toolMetadataCache.clear();
+    toolMetadataCharacters = 0;
+    toolMetadataOwner = owner;
+  }
+  if (!toolResult || typeof toolResult !== 'string') return EMPTY_TOOL_METADATA;
+  // Ordinary bash/read/grep outputs never contain xdt_ metadata markers.
+  // Short-circuit before touching the cache so multi-MB tool outputs are not
+  // pinned as Map keys in V8 old-space after sessions are trimmed or evicted.
+  if (!toolResult.includes('xdt_')) return EMPTY_TOOL_METADATA;
+  const cached = toolMetadataCache.get(toolResult);
+  if (cached) {
+    toolMetadataCache.delete(toolResult);
+    toolMetadataCache.set(toolResult, cached);
+    return cached;
+  }
+  let metadata = EMPTY_TOOL_METADATA;
+  if (/xdt_(?:card_id|anchor_card_id|image_url|video_url|audio_url)/.test(toolResult)) {
+    try {
+      const parsed = JSON.parse(toolResult) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === 'object') {
+        metadata = {
+          cardId: toolResult.includes('xdt_card_id') && typeof parsed.xdt_card_id === 'string' && parsed.xdt_card_id.length > 0
+            ? parsed.xdt_card_id : null,
+          anchorId: toolResult.includes('xdt_anchor_card_id') && typeof parsed.xdt_anchor_card_id === 'string' && parsed.xdt_anchor_card_id.length > 0
+            ? parsed.xdt_anchor_card_id : null,
+          media: extractParsedToolResultMedia(toolResult, parsed),
+        };
+      }
+    } catch {
+      // Malformed and ordinary text results have no media/card metadata.
+    }
+  }
+  if (toolResult.length <= TOOL_METADATA_MAX_CHARACTERS) {
+    toolMetadataCache.set(toolResult, metadata);
+    toolMetadataCharacters += toolResult.length;
+    while (toolMetadataCache.size > TOOL_METADATA_MAX_ENTRIES || toolMetadataCharacters > TOOL_METADATA_MAX_CHARACTERS) {
+      const oldest = toolMetadataCache.keys().next().value!;
+      toolMetadataCache.delete(oldest);
+      toolMetadataCharacters -= oldest.length;
+    }
+  }
+  return metadata;
+}
+
+function extractParsedToolResultMedia(toolResult: string, parsed: Record<string, unknown>): ToolMediaItem[] {
   if (!toolResult || typeof toolResult !== 'string') return [];
   // 快速否定:不含任何 xdt_*_url 字面量直接 short-circuit。
   if (
@@ -339,19 +405,6 @@ export function extractToolResultMedia(toolResult: string): ToolMediaItem[] {
     return [];
   }
   try {
-    const parsed = JSON.parse(toolResult) as {
-      xdt_image_url?: unknown;
-      xdt_image_urls?: unknown;
-      xdt_video_url?: unknown;
-      xdt_video_urls?: unknown;
-      xdt_audio_urls?: unknown;
-      xdt_audio_tracks?: unknown;
-      xdt_audio_in_card?: unknown;
-      xdt_images_in_card?: unknown;
-      _xdt_render_image?: unknown;
-      _xdt_model_files?: unknown;
-      _xdt_audio_tracks?: unknown;
-    };
     if (parsed._xdt_render_image === false) return [];
     const modelFiles = parseModelFiles(parsed._xdt_model_files);
     // Track which image index we're at across xdt_image_url + xdt_image_urls
@@ -500,6 +553,43 @@ function commandDisplayText(inp: Record<string, unknown>): string {
   if (typeof inp.displayCommand === 'string') return inp.displayCommand;
   if (typeof inp.command !== 'string') return '';
   return normalizeDisplayCommand(inp.command) ?? inp.command;
+}
+
+function formatCollabInlineInput(
+  descriptor: Extract<ToolUseDescriptor, { kind: 'collab' }>,
+  inp: Record<string, unknown> | null,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  const lines: string[] = [];
+  if (descriptor.targets?.length) {
+    lines.push(t('chat.agentActionRow.collab.targets', { targets: descriptor.targets.join(', ') }));
+  } else if (descriptor.targetCount && descriptor.targetCount > 0) {
+    lines.push(t('chat.agentActionRow.collab.targetCount', { count: descriptor.targetCount }));
+  }
+  const rawPrompt = typeof inp?.prompt === 'string' && inp.prompt.trim()
+    ? inp.prompt.trim()
+    : typeof inp?.message === 'string' && inp.message.trim()
+      ? inp.message.trim()
+      : descriptor.prompt;
+  if (rawPrompt) {
+    lines.push(t('chat.agentActionRow.collab.prompt', { prompt: rawPrompt }));
+  }
+  if (typeof inp?.model === 'string' && inp.model.trim()) {
+    lines.push(t('chat.agentActionRow.collab.model', { model: inp.model.trim() }));
+  }
+  return lines.join('\n');
+}
+
+function humanizeCollabToolResult(
+  toolResult: string,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string | null {
+  return formatCollabToolResultText(toolResult, (state) => {
+    if (state === 'completed') return t('chat.agentActionRow.status.done');
+    if (state === 'failed') return t('chat.agentActionRow.status.failed');
+    if (state === 'running') return t('chat.agentActionRow.status.running');
+    return t('chat.agentTask.status.stopped');
+  });
 }
 
 function formatInlineInput(toolName: string, inp: Record<string, unknown> | null): string {
@@ -688,6 +778,7 @@ function buildDiffPayload(
 }
 
 export interface AgentActionRowProps {
+  pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
   toolResult?: string;
   /** 工作过程展开 / live preview 使用：仅无法识别的命令另显原文兜底。 */
@@ -699,6 +790,15 @@ export interface AgentActionRowProps {
    * isSessionStreaming 计算后传入;缺省按已完成渲染(历史消息路径)。
    */
   status?: 'running' | 'done';
+  /** Number of contiguous non-error polling calls collapsed into this row (rendered when > 1). */
+  repeatCount?: number;
+  /**
+   * Host-resolved descriptor of a remote single-line activity. Its input is not on this
+   * device, so the row never re-describes a partial input.
+   */
+  descriptorOverride?: ToolUseDescriptor;
+  /** Replaces the row's own details: a remote line opens its whole work group instead. */
+  onActivateOverride?: () => void;
 }
 
 type LightboxState =
@@ -730,19 +830,25 @@ function isImagePath(filePath: string): boolean {
 }
 
 export function AgentActionRow({
+  pluginUi,
   message,
   toolResult,
   showRawCommand = false,
   intentOverride,
   status = 'done',
+  repeatCount,
+  descriptorOverride,
+  onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
-  const compactedToolResult = parseToolResultCompactionMarker(toolResult);
+  const processMedia = useMemo(() => readToolProcessMedia(toolResult), [toolResult]);
+  const resultText = readToolProcessText(toolResult);
+  const compactedToolResult = parseToolResultCompactionMarker(resultText);
   const displayedToolResult = compactedToolResult
     ? t('chat.toolResultCompacted', {
         size: formatToolResultCompactionBytes(compactedToolResult.originalBytes),
       })
-    : toolResult;
+    : resultText;
   // 会话文件来源:remote 时 Read 图片走远程媒体改写、文件打开走远程分流。
   const fileCtx = useChatSessionFile();
   const toolName = message.toolName ?? '';
@@ -755,7 +861,22 @@ export function AgentActionRow({
   const ghostInfo = useMemo(() => {
     if (!isGhostCallToolName(toolName) || !inp) return null;
     const gid = typeof inp.ghost_id === 'string' ? inp.ghost_id : '';
-    const hit = installedGhosts.find((g) => g.manifest.id === gid);
+    const namespace = inp.namespace;
+    const identity = isValidGhostId(gid) &&
+      (namespace === null || (typeof namespace === 'string' && isValidPluginNamespace(namespace)))
+      ? createPluginLogicalIdentity(namespace, gid)
+      : null;
+    // 裸 ID 与 main 侧一样按唯一逻辑身份解析；实例键才按物理键精确查找。
+    const bareIdResult = namespace === undefined && isValidGhostId(gid)
+      ? resolveInstalledGhost(installedGhosts, gid)
+      : null;
+    const hit = identity
+      ? findInstalledGhostByIdentity(installedGhosts, identity)
+      : bareIdResult?.status === 'unique'
+        ? bareIdResult.ghost
+        : namespace === undefined && !isValidGhostId(gid)
+          ? findInstalledGhostByInstanceId(installedGhosts, gid)
+          : undefined;
     return {
       name: hit?.manifest.name ?? (gid || 'ghost'),
       tool: typeof inp.tool === 'string' ? inp.tool : '',
@@ -763,10 +884,11 @@ export function AgentActionRow({
   }, [toolName, inp, installedGhosts]);
 
   const descriptor = useMemo(() => {
+    if (descriptorOverride) return descriptorOverride;
     const resolved = describeToolUse(toolName, inp);
     if (!intentOverride || resolved.kind !== 'command' || resolved.description) return resolved;
     return { ...resolved, intent: intentOverride };
-  }, [toolName, inp, intentOverride]);
+  }, [toolName, inp, intentOverride, descriptorOverride]);
   const isFileChange = descriptor.kind === 'fileChange';
   // command 类带模型 description 时,description 自含动词语义("查看工作区
   // 状态"),再渲染英文动词 label 会变成"Ran 查看工作区状态"的中英混排 —
@@ -784,15 +906,20 @@ export function AgentActionRow({
     !descriptor.description &&
     !descriptor.intent &&
     showRawCommand;
-  const verbLabel = t(
-    intentAction
-      ? verbLabelKeyForIntent(intentAction)
-      : isRawCommandFallback
-        ? 'chat.agentActionRow.verb.ranCommand'
-        : isFileChange
-          ? fileChangeVerbKey(descriptor)
-          : verbLabelKeyForRow(verbForTool(toolName)),
-  );
+  const collabVerb = descriptor.kind === 'collab' ? verbLabelKeyForCollab(descriptor) : null;
+  const verbLabel = collabVerb
+    ? collabVerb.count !== undefined
+      ? t(collabVerb.key, { count: collabVerb.count })
+      : t(collabVerb.key)
+    : t(
+        intentAction
+          ? verbLabelKeyForIntent(intentAction)
+          : isRawCommandFallback
+            ? 'chat.agentActionRow.verb.ranCommand'
+            : isFileChange
+              ? fileChangeVerbKey(descriptor)
+              : verbLabelKeyForRow(verbForTool(toolName)),
+      );
   // 意识行动词固定"召唤意识"(与其它工具的 Ran/Read 语系并列)。
   const rowVerbLabel = ghostInfo ? t('chat.ghostCall.verb') : verbLabel;
   const displayParam = useMemo(
@@ -812,7 +939,9 @@ export function AgentActionRow({
       ? descriptor.command
       : null;
   const userFacingToolResult = displayedToolResult
-    ? (humanizeDocumentToolResult(toolName, displayedToolResult) ?? displayedToolResult)
+    ? descriptor.kind === 'collab'
+      ? humanizeCollabToolResult(displayedToolResult, t)
+      : (humanizeDocumentToolResult(toolName, displayedToolResult) ?? displayedToolResult)
     : null;
   const diffSources = useMemo(() => diffSourcesForToolCall(toolName, inp), [toolName, inp]);
   const syncDiff = useMemo<ToolDiffDetails | null>(() => {
@@ -879,6 +1008,13 @@ export function AgentActionRow({
   const [expanded, setExpanded] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
   const fileChipRef = useRef<HTMLSpanElement | null>(null);
+  // 文件预览交给会话级宿主(issue #12851):这一行随时会被重建(实时预览区收起 /
+  // 「最近 5 条」把旧行挤出 / work group 换 key),预览不能跟着行一起消失。
+  // 没有宿主的场景(单独渲染这一行)保留就地渲染的退路。
+  const previewHost = useFilePreviewLightbox();
+  const images = useContext(ImageGalleryContext);
+  const scope = useContext(ImageGalleryScopeContext);
+  const attachments = useContext(AttachmentCollectionContext);
 
   /**
    * 行/chevron 激活时的分流:
@@ -887,10 +1023,45 @@ export function AgentActionRow({
    *   - Read → 文稿/图片 lightbox
    */
   const onActivate = async (anchor: HTMLElement) => {
-    const diffPayload = buildDiffPayload(descriptor, inp, asyncDiff ?? syncDiff);
+    if (onActivateOverride) {
+      onActivateOverride();
+      return;
+    }
+    let activeInput = inp;
+    let activeDescriptor = descriptor;
+    if (
+      fileCtx.sessionId &&
+      makerChatStore.hasCompactedToolPayload(fileCtx.sessionId, message.clientId, message.toolUseId)
+    ) {
+      const hydrated = await makerChatStore.hydrateCompactedMessage(
+        fileCtx.sessionId,
+        message.clientId,
+        message.toolUseId,
+      );
+      if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
+        activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
+        if (!descriptorOverride) {
+          const resolved = describeToolUse(toolName, activeInput);
+          activeDescriptor =
+            intentOverride && resolved.kind === 'command' && !resolved.description
+              ? { ...resolved, intent: intentOverride }
+              : resolved;
+        }
+      }
+    }
+    const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff);
     if (diffPayload) {
       triggerRef.current = anchor;
-      setLightbox({ kind: 'payload', payload: diffPayload });
+      if (previewHost) {
+        previewHost.open({
+          kind: 'diff',
+          sessionId: fileCtx.sessionId,
+          payload: diffPayload,
+          triggerRef,
+        });
+      } else {
+        setLightbox({ kind: 'payload', payload: diffPayload });
+      }
       return;
     }
     if (isInlineExpand) {
@@ -909,16 +1080,28 @@ export function AgentActionRow({
       if (isImagePath(absPath)) {
         // remote 会话:xdt-file://?path= 经 origin 改写走远程媒体管线(device 全量 /
         // ssh 限 workdir 内);本地 no-op。
-        setLightbox({
-          kind: 'image',
-          src: rewriteToRemoteMediaOrigin(
-            toLocalFileUrl(absPath),
-            toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir),
-          ),
-        });
+        const src = rewriteToRemoteMediaOrigin(
+          toLocalFileUrl(absPath),
+          toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir),
+        );
+        if (previewHost) {
+          previewHost.open({ kind: 'image', sessionId: fileCtx.sessionId, src, images, scope, attachments, file: fileCtx });
+        } else {
+          setLightbox({ kind: 'image', src });
+        }
       } else {
         if (!(await shouldOpenTextLightboxForOrigin(fileCtx, absPath))) return;
-        setLightbox({ kind: 'file', path: absPath, name: basename(absPath) });
+        if (previewHost) {
+          previewHost.open({
+            kind: 'document',
+            sessionId: fileCtx.sessionId,
+            filePath: absPath,
+            fileName: basename(absPath),
+            triggerRef,
+          });
+        } else {
+          setLightbox({ kind: 'file', path: absPath, name: basename(absPath) });
+        }
       }
       return;
     }
@@ -931,14 +1114,20 @@ export function AgentActionRow({
 
   // 就地展开时要展示的 input 文本(已按 tool 名做了人类可读的格式化)。
   const inlineInputText = useMemo(
-    () => (isInlineExpand ? formatInlineInput(toolName, inp) : ''),
-    [isInlineExpand, toolName, inp],
+    () =>
+      isInlineExpand
+        ? descriptor.kind === 'collab'
+          ? formatCollabInlineInput(descriptor, inp, t)
+          : formatInlineInput(toolName, inp)
+        : '',
+    [isInlineExpand, descriptor, toolName, inp, t],
   );
 
   // v12: 文件 chip 右键菜单 (复制 / 复制文件路径 / 打开文件所在目录)。
   // Claude 取 file_path，Codex 单文件 change 取目标路径 —— 模型可能给相对
   // 路径(见 onActivate 注释),菜单动作统一经 resolveToolFilePath 补成绝对路径。
   const fileChipMenu = useFileChipContextMenu({
+    fileName: chipFilePath,
     getAbsPath: () => resolveToolFilePath(chipFilePath, fileCtx.workingDir),
     canOpenInBrowser: isBrowserOpenablePath(chipFilePath),
   });
@@ -973,7 +1162,7 @@ export function AgentActionRow({
           ref={fileChipRef}
           data-agent-action-file-chip="true"
           className={cn(
-            'inline-flex items-center gap-[3px] px-[5px] py-[0.5px]',
+            'inline-flex items-center gap-0.5 px-1 py-[0.5px]',
             'rounded-[4px] border',
             'bg-[var(--chat-input-chip-bg)]',
             'border-[var(--chat-input-chip-border)]',
@@ -984,7 +1173,7 @@ export function AgentActionRow({
             'min-w-0 max-w-full',
           )}
         >
-          <FileIcon size={12} className="shrink-0 text-[var(--chat-input-chip-icon)]" />
+          <FileTypeIcon name={chipFilePath} size={12} className="shrink-0 text-[var(--chat-input-chip-icon)]" />
           <span className="truncate">{displayParam.text}</span>
         </span>
       );
@@ -992,7 +1181,7 @@ export function AgentActionRow({
     return (
       <span
         className="text-14 font-medium text-[var(--msg-tool-card-chevron)] truncate min-w-0 cursor-pointer"
-        title={displayParam.fullTitle}
+        title={displayParam.fullTitle ?? displayParam.text}
       >
         {displayParam.text}
       </span>
@@ -1008,23 +1197,37 @@ export function AgentActionRow({
 
   const onRowKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (!chipFilePath) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      activateInlineLinkFromKeyboard(e);
+      return;
+    }
     if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
     e.preventDefault();
     e.stopPropagation();
     const chipRect = fileChipRef.current?.getBoundingClientRect();
     const rowRect = e.currentTarget.getBoundingClientRect();
     const rect = chipRect ?? rowRect;
-    fileChipMenu.openAt(rect.left, rect.bottom + 2);
+    fileChipMenu.openAt(rect.left, rect.bottom + 2, e.currentTarget);
   };
 
   return (
     <div className="flex flex-col" data-message-client-id={message.clientId}>
-      <button
-        type="button"
-        onClick={(e) => void onActivate(e.currentTarget)}
+      <ToolActivityButton
+        status={status}
+        chevronExpanded={isInlineExpand && expanded}
+        onClick={(e) => {
+          const anchor = e.currentTarget;
+          if (chipFilePath) fileChipMenu.onActivate(e, () => onActivate(anchor));
+          else void onActivate(anchor);
+        }}
+        onAuxClick={(e) => {
+          if (e.button !== 1 || !chipFilePath) return;
+          const anchor = e.currentTarget;
+          fileChipMenu.onActivate(e, () => onActivate(anchor));
+        }}
         onContextMenu={onRowContextMenu}
         onKeyDown={onRowKeyDown}
-        aria-expanded={isInlineExpand ? expanded : undefined}
+        aria-expanded={isInlineExpand && !onActivateOverride ? expanded : undefined}
         aria-label={
           ghostInfo
             ? `${rowVerbLabel} ${ghostInfo.name} ${ghostInfo.tool}`
@@ -1034,37 +1237,21 @@ export function AgentActionRow({
                 : `${rowVerbLabel} ${displayParam?.text ?? fileChangeCountText ?? ''}`
               : rowVerbLabel
         }
-        className={cn(
-          'group flex w-full items-center gap-[6px]',
-          ACTIVITY_ROW_RADIUS_CLASS,
-          'px-2 py-[3px]',
-          ACTIVITY_ROW_HOVER_SURFACE_CLASS,
-          ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
-          'cursor-pointer select-none outline-none',
-          'focus-visible:ring-2 focus-visible:ring-[var(--info-700)]/40',
-          'text-left',
-        )}
       >
-        {/* 状态图标(issue #450):固定 16px 槽位,所有行统一对齐。running→done
-            只在同槽位内换图标,零布局位移(规则 7 视觉连续性)。灰色方案对齐
-            AgentTaskCard 先例 — Thinking Orange 仅限 Running Status Bar。 */}
-        <span
-          role="img"
-          aria-label={
-            status === 'running'
-              ? t('chat.agentActionRow.status.running')
-              : t('chat.agentActionRow.status.done')
-          }
-          className="inline-flex h-[18px] w-4 items-center justify-center shrink-0 text-[var(--msg-tool-card-chevron)]"
-        >
-          {status === 'running' ? <Spinner size={13} /> : <Check size={13} />}
-        </span>
         {!hideVerb && (
           <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
             {rowVerbLabel}
           </span>
         )}
         {displayCell}
+        {repeatCount && repeatCount > 1 && (
+          <span
+            data-agent-action-repeat-count={repeatCount}
+            className="shrink-0 font-mono text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
+          >
+            ×{repeatCount}
+          </span>
+        )}
         <span className="flex-1" />
         {stats && (
           <span className="font-mono text-13 font-medium shrink-0 flex gap-1">
@@ -1072,19 +1259,22 @@ export function AgentActionRow({
             <span className="text-[var(--diff-del-fg)]">-{stats.del}</span>
           </span>
         )}
-        {/* v9: 移除 chevron 上的"查看详情" Tooltip。整行 button 已经是
-            统一激活目标，末尾 chevron 只保留视觉提示。 */}
-        <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
-          {isInlineExpand && expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </span>
-      </button>
+      </ToolActivityButton>
       {rawCommand && !expanded && (
         <div
           data-agent-action-raw-command="true"
           title={rawCommand}
-          className="min-w-0 truncate px-2 pb-[3px] pl-[30px] font-mono text-12 leading-[1.5] text-[var(--msg-tool-card-chevron)]"
+          className="min-w-0 truncate px-2 pb-0.5 pl-[30px] font-mono text-12 leading-[1.5] text-[var(--msg-tool-card-chevron)]"
         >
           {rawCommand}
+        </div>
+      )}
+      {readFailedImageDelivery(resultText) && <GeneratedImageRetry imageId={readFailedImageDelivery(resultText)!} />}
+      {processMedia.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-3 py-2 pl-8" data-tool-process-media="true">
+          {processMedia.map((media) => media.kind === 'image'
+            ? <ChatImageView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />
+            : <ChatVideoView key={media.url} src={media.url} variant="tool-output" sessionId={fileCtx.sessionId} filename={media.url.split('/').pop() ?? media.kind} />)}
         </div>
       )}
       {chipFilePath ? fileChipMenu.menu : null}
@@ -1095,40 +1285,15 @@ export function AgentActionRow({
           v11 (2026-04-20):背景色 + 边框对齐"用户输入气泡"
           (`--msg-user-bg` + `--msg-user-border`),与 hover 嵌入式 inline-code
           灰区分开,把就地展开视觉上提升为一个独立"卡片"。 */}
-      {isInlineExpand && expanded && (
-        <div
-          // 行按钮本身是 select-none,这里必须显式 select-text,让用户能复制
-          // grep pattern、bash command 这种关键文本。
-          className={cn(
-            'mx-2 mt-1 mb-1 rounded-[6px] px-[10px] py-2',
-            'bg-[var(--msg-user-bg)]',
-            'border border-[var(--msg-user-border)]',
-            'font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-[calc(var(--app-code-font-size)_+_4px)]',
-            'text-[var(--foreground)]',
-            'select-text cursor-text',
-          )}
-        >
-          {inlineInputText && (
-            <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
-          )}
-          {userFacingToolResult && (
-            <>
-              {inlineInputText && (
-                <div className="my-2 h-px bg-[var(--msg-tool-card-chevron)]/20" />
-              )}
-              <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
-                {userFacingToolResult}
-              </pre>
-            </>
-          )}
-          {!inlineInputText && !userFacingToolResult && (
-            <span className="text-[var(--msg-tool-card-chevron)]">
-              {t('chat.agentActionRow.noContent')}
-            </span>
-          )}
-        </div>
-      )}
-
+      {renderPluginUiBody(pluginUi.toolBody ? { position: 'tool.body', sessionId: fileCtx.sessionId, clientId: message.clientId, tool: toolName,
+        disabled: isRemoteFileOrigin(fileCtx.origin), plugin: message.sourcePlugin?.pluginId,
+        context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
+      isInlineExpand && expanded && (
+        <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
+          empty={descriptor.kind === 'collab'
+            ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
+            : t('chat.agentActionRow.noContent')} />
+      ))}
       {/*
         tool 返回 JSON 里若带 xdt_image_url(单张) / xdt_image_urls(多张)的图片,
         不在这里渲染——MessageStream Pass 2 会把它们提取出来作为独立的
@@ -1155,4 +1320,21 @@ export function AgentActionRow({
       )}
     </div>
   );
+}
+
+function GeneratedImageRetry({ imageId }: { imageId: string }) {
+  const { t } = useTranslation();
+  const { sessionId, origin } = useChatSessionFile();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return <div className="flex flex-wrap items-center gap-2 py-2 pl-8 text-13 text-muted-foreground">
+    <span role="status">{t(failed ? 'chat.imageDelivery.retryFailed' : 'chat.imageDelivery.failed')}</span>
+    {sessionId && !(origin.kind === 'device' && isSharedTaskPeer(origin.deviceId)) && <Button variant="secondary" size="sm" disabled={pending} onClick={async () => {
+      setPending(true); setFailed(false);
+      try {
+        if (origin.kind === 'device') await window.electronAPI.deviceLink.invoke(origin.deviceId, 'maker:images:retry', [sessionId, imageId]);
+        else await window.electronAPI.maker.input.retryImageDelivery(sessionId, imageId);
+      } catch { setFailed(true); } finally { setPending(false); }
+    }}>{t(pending ? 'chat.imageDelivery.retrying' : 'chat.imageDelivery.retry')}</Button>}
+  </div>;
 }

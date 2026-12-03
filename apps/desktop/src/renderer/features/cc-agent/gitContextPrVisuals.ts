@@ -6,6 +6,7 @@
  */
 
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react';
+import { shouldShowPrAttentionDot } from '@cindy/maker-shared';
 
 import type { GitContextDirSource, PrStatusKind, PrStatusResult } from '@/lib/gitContext.types';
 
@@ -25,14 +26,14 @@ export type PrGuidanceSessionOpts = {
   remoteHostId?: string | null;
   /** device-link:本 session 归属被控设备。与 remoteHostId 互不相干,必须同时钳。 */
   deviceLinkDeviceId?: string | null;
-  /** review 等只读任务:ChatInput 永久 disabled,插入会被静默丢掉。 */
+  /** review 等只读任务保留浏览 PR 的动作。 */
   readOnly?: boolean;
 };
 
 /**
  * 点击会独占 chip(不再打开 PR),所以只有动作能兑现才引导:
  *   1. 当前任务的 Agent 就在本机(非 SSH / 非 device-link)
- *   2. 输入框能收下提示词(非 review 只读)
+ *   2. 非 review 只读任务
  * 任一不成立 → 不引导,点击仍打开 PR。
  */
 export function prGuidanceFor(
@@ -47,15 +48,29 @@ export function prGuidanceFor(
 }
 
 /** 失败态 tooltip 的原因文案 key(ccAgent.gitContext.pr.*)。加载中(undefined)不给。 */
-export function prFailureCopyKey(status: PrStatusResult | undefined): string | null {
+export function prFailureCopyKey(
+  status: PrStatusResult | undefined,
+  opts?: PrGuidanceSessionOpts,
+): string | null {
   if (!status || status.ok) return null;
   switch (status.reason) {
+    case 'glab-missing':
+    case 'glab-not-logged-in':
+      if (opts?.remoteHostId || opts?.deviceLinkDeviceId || opts?.readOnly)
+        return 'ccAgent.gitContext.pr.statusUnknown';
+      return status.reason === 'glab-missing'
+        ? 'ccAgent.gitContext.pr.gitlab.missing'
+        : 'ccAgent.gitContext.pr.gitlab.notLoggedIn';
+    case 'unsupported':
+      return 'ccAgent.gitContext.pr.gitlab.unsupported';
     case 'gh-missing':
       return 'ccAgent.gitContext.pr.ghMissing';
     case 'gh-not-logged-in':
       return 'ccAgent.gitContext.pr.ghNotLoggedIn';
     case 'not-found':
-      return 'ccAgent.gitContext.pr.notFound';
+      return status.provider === 'gitlab'
+        ? 'ccAgent.gitContext.pr.gitlab.notFound'
+        : 'ccAgent.gitContext.pr.notFound';
     case 'no-token':
     case 'fetch-failed':
       return 'ccAgent.gitContext.pr.statusUnknown';
@@ -103,6 +118,12 @@ export const PR_STATUS_COLOR: Record<PrStatusKind, string> = {
   closed: 'var(--error-fg)',
 };
 
+/** A conflict warns only on an open PR; draft/merged/closed keep their main-state color. */
+export function prStatusColor(kind: PrStatusKind | null, conflicts?: boolean | null): string {
+  if (kind === 'open' && conflicts === true) return 'var(--warning-fg)';
+  return kind ? PR_STATUS_COLOR[kind] : 'var(--text-tertiary)';
+}
+
 /** 侧栏任务行 PR icon 所在表面:跟实际底色走,不跟主题名走。 */
 export type PrIconSurface = 'light' | 'dark';
 
@@ -135,7 +156,12 @@ export function prIconSurface(opts: {
   return opts.themeIsDark ? 'dark' : 'light';
 }
 
-export function prStatusIconColor(kind: PrStatusKind | null, surface: PrIconSurface): string {
+export function prStatusIconColor(
+  kind: PrStatusKind | null,
+  surface: PrIconSurface,
+  conflicts?: boolean | null,
+): string {
+  if (conflicts === true) return prStatusColor(kind, conflicts);
   if (kind === 'open') {
     return surface === 'light' ? 'var(--pr-open-on-light)' : 'var(--pr-open-on-dark)';
   }
@@ -143,11 +169,5 @@ export function prStatusIconColor(kind: PrStatusKind | null, surface: PrIconSurf
   return 'var(--text-tertiary)';
 }
 
-/** open / draft 且有未解决 review thread 才打角点;merged / closed 当历史噪声。 */
-export function shouldShowPrUnresolvedDot(
-  kind: PrStatusKind | null,
-  unresolvedCount: number | null | undefined,
-): boolean {
-  if (!unresolvedCount || unresolvedCount <= 0) return false;
-  return kind === 'open' || kind === 'draft';
-}
+/** open / draft 且有未解决 review thread 或 CI 检查失败才打角点;merged / closed 当历史噪声。 */
+export { shouldShowPrAttentionDot };

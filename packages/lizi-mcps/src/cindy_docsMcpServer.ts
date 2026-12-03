@@ -46,6 +46,7 @@ import type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';
 import { resolveLiziMcpSessionContext } from './session-context.js';
 import { logToolResultErrorCode } from './tool-error-telemetry.js';
 import type { LiziMcpLogger } from './types.js';
+import type { HostToolMcpServer } from './host-tool-runtime.js';
 
 /**
  * 每个工具描述末尾都带的共同约束。顶层暴露后没有 call_tool 那段总说明可挂,
@@ -53,8 +54,9 @@ import type { LiziMcpLogger } from './types.js';
  */
 const D_COMMON_TAIL =
   ' 全部能力零系统依赖,不需要用户预先装 LibreOffice / Office 或任何外部程序。' +
-  '所有输入输出路径必须在当前任务的工作目录内(建议放 documents/,文件名用「日期-主题」)。' +
-  '错误码:`PATH_NOT_ALLOWED` 路径越界;`FILE_EXISTS` 目标已存在(确认覆盖再加 overwrite:true);' +
+  '输入输出路径默认落在当前任务的工作目录内(建议放 documents/,文件名用「日期-主题」)。' +
+  '工作目录外的路径会按当前任务权限放行、审阅或请用户确认,不会悄悄失败。' +
+  '错误码:`PATH_NOT_ALLOWED` 路径越界或未获授权;`FILE_EXISTS` 目标已存在(确认覆盖再加 overwrite:true);' +
   '`ATOMIC_PUBLISH_UNSUPPORTED` 当前输出位置无法安全地原子防覆盖发布;' +
   '`NOT_A_FILE` 输入找不到;`NO_SESSION_CONTEXT` 本次调用没绑定工作目录。';
 
@@ -179,7 +181,7 @@ function registerTopLevelTools(
 export function createCindyDocsMcpServer(
   deps: DocsMcpDeps,
   sessionCtx: DocsMcpSessionCtx,
-): McpServer {
+): HostToolMcpServer {
   const server = new McpServer({ name: 'cindy_docs', version: '1.0.0' });
   const registry = new DocsToolRegistry();
 
@@ -210,7 +212,12 @@ export function createCindyDocsMcpServer(
     getSessionId: () => resolveLiziMcpSessionContext(sessionCtx).sessionId,
   });
 
-  return server;
+  return Object.assign(server, { hostTools: {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => registry.list().find(tool => tool.name === name),
+    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    close: () => server.close(),
+  } });
 }
 
 export type { DocsMcpDeps, DocsMcpSessionCtx } from './cindy-docs/types.js';

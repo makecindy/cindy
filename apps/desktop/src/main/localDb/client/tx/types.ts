@@ -1,6 +1,20 @@
+import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
+import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
+import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
+
 export type DbTxName =
-  | 'codex.importMessages'
-  | 'claude.importMessages'
+  | 'mcpApps.viewState.save'
+  | 'pluginTasks.createPage'
+  | 'pluginTasks.updatePage'
+  | 'usage.recordModelUsage'
+  | 'usage.recordPiUsage'
+  | 'chatCache.execute'
+  | 'usage.recordMediaSpend'
+  | 'authorization.readProjection'
+  | 'pluginUsage.execute'
+  | 'sessionImport.execute'
+  | 'taskTags.execute'
   | 'rewind.commit'
   | 'session.treeRehydrate'
   | 'fork.session'
@@ -19,6 +33,10 @@ export type DbTxName =
   | 'orca.reconcileInactiveTeamWorkersForLead'
   | 'sessions.renameTitles'
   | 'sessions.setStatus'
+  | 'sessions.setTerminalStatus'
+  | 'recentWorkdirs.mergeWindowsIdentity'
+  | 'recentWorkdirs.removeWindowsIdentity'
+  | 'projectAliases.replaceIdentity'
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
   | 'context.rebuild'
@@ -26,6 +44,7 @@ export type DbTxName =
   | 'message.updateContent'
   | 'message.leaseMutate'
   | 'message.rewindUserAfterClear'
+  | 'message.purgeRewoundSchedulerPrompts'
   | 'message.delete'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
@@ -36,15 +55,27 @@ export type DbTxName =
   | 'bots.replaceCanonicalSession'
   | 'bots.prepareRuntime'
   | 'bots.finishRuntime'
-  | 'bots.finishDelegation'
-  | 'bots.reparentDelegations'
-  | 'bots.createDelegation'
-  | 'bots.reopenDelegation'
   | 'bots.pauseLifecycle'
   | 'bots.resumeLifecycle'
   | 'bots.archiveLifecycle'
+  | 'bots.retireCloudCopy'
   | 'bots.deleteProfile'
-  | 'bots.assertNoSharedHistory'
+  | 'bots.prepareProfileDeletion'
+  | 'bots.reconcileLanePermission'
+  | 'bots.persistSessionPermission'
+  | 'bots.createGroupLane'
+  | 'bots.createChannelLane'
+  | 'bots.createThreadLane'
+  | 'bots.archiveChannelLanes'
+  | 'bots.pruneEmptyLegacyRoutineHistory'
+  | 'botGroups.create'
+  | 'botGroups.setMembers'
+  | 'botGroups.delete'
+  | 'botGroups.archiveLanes'
+  | 'botGroups.appendMessage'
+  | 'botGroups.createPlan'
+  | 'botGroups.settleStep'
+  | 'botGroups.removePlanStep'
   | 'im.rotateSession'
   | 'wechatActivateBindingEpoch'
   | 'wechatCommitPollBatch'
@@ -66,35 +97,6 @@ export type DbTxName =
   | 'skillUsage.applyMutation'
   | 'session.importShare';
 
-export interface CodexImportMessagesArgs {
-  sessionId: string;
-  importClientIdPrefix: string;
-  sdkSessionId: string;
-  model: string;
-  rows: Array<{
-    lineNo: number;
-    role: 'user' | 'assistant';
-    text: string;
-    content: unknown;
-    createdAt: number;
-  }>;
-}
-
-export interface ClaudeImportMessagesArgs {
-  sessionId: string;
-  importClientIdPrefix: string;
-  sdkSessionId: string;
-  rows: Array<{
-    lineNo: number;
-    partIndex: number;
-    role: string;
-    content: unknown;
-    toolUseId: string | null;
-    agentMeta: Record<string, unknown> | null;
-    createdAt: number;
-  }>;
-}
-
 export interface RewindCommitArgs {
   sessionId: string;
   targetCreatedAt: number;
@@ -108,6 +110,26 @@ export interface RewindCommitArgs {
   preserveMessageUuid?: string;
   /** Replacement SDK session/thread id to persist atomically with rewind. */
   sdkSessionId?: string;
+  /**
+   * Codex thread/rollback 或分页 fork 换出新 thread 时,把保留消息 agent_meta 里
+   * `nativeForkAnchor.sdkSessionId` 从旧 thread 重映射到新 thread(pairs,语义同
+   * fork.session 的同名字段),否则后续回退/fork 会把这些锚点当异线程丢弃。
+   */
+  nativeForkAnchorSessionMap?: Array<[string, string]>;
+  /**
+   * 读历史时看到的 sessions.cleared_at。提交时必须仍相同，否则 /clear 竞态整单回滚。
+   * 省略或 null 表示当时会话未被清空。
+   */
+  expectedClearedAt?: number | null;
+  /**
+   * Claude 目标之前没有可续接的回复：与软删同一事务清掉 sdk_session_id，并追加隐藏
+   * context_rebuild 标记(内容含交接文本)，下次发送开全新原生会话并注入保留下来的历史。
+   */
+  nativeContextReset?: {
+    markerId: string;
+    markerClientId: string;
+    markerContent: string;
+  };
   now: number;
 }
 
@@ -129,6 +151,10 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  /** Optional v1 request fence: selected message must still be visible at commit. */
+  sourceAnchorClientId?: string;
+  /** Reject edits to the ordered history selected before the native fork awaited. */
+  sourceMessagesDigest?: string;
   sourceSessionId: string;
   /** /clear 之前的行不属于当前可见/原生上下文，fork 时不得重新带回。 */
   sourceClearedAt?: number | null;
@@ -136,6 +162,7 @@ export interface ForkSessionArgs {
   /** 与 targetCreatedAt 同毫秒时按 SQLite 插入顺序截断；null/缺省表示整毫秒前缀。 */
   targetRowid?: number | null;
   newSession: {
+    source?: string;
     id: string;
     title: string;
     workingDir: string | null;
@@ -150,7 +177,8 @@ export interface ForkSessionArgs {
     totalCostUsd: number;
     contextTokens: number;
     contextWindow: number;
-    fastMode: boolean | number;
+    contextWindowRuntime?: number | null;
+    fastMode: boolean | 'ultrafast' | number;
     clearedAt: number | null;
     pinnedAt: number | null;
     userSendAt: number | null;
@@ -231,6 +259,17 @@ export interface EmbeddingEnqueueArgs {
  * orcaTeamStore.addOrUpdateWorker 原同步事务逻辑。可选字段值为 undefined 表示
  * "保留 existing 行的当前值",与原 drizzle 写法语义一致。
  */
+export interface OrcaRemoteWorkerProxySessionSeed {
+  title: string;
+  agentKind: string;
+  model: string;
+  effort: string | null;
+  permissionMode: string;
+  fastMode: boolean | 'ultrafast';
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+}
+
 export interface OrcaUpsertWorkerArgs {
   id: string;
   teamId: string;
@@ -241,6 +280,12 @@ export interface OrcaUpsertWorkerArgs {
   role?: string;
   focused?: boolean;
   idleSince?: number | null;
+  remoteExecution?: {
+    deviceId: string;
+    remoteSessionId: string;
+    /** 新建代理与 Worker 路由一起提交；已有代理的更新可省略。 */
+    proxySession?: OrcaRemoteWorkerProxySessionSeed;
+  };
   now: number;
 }
 
@@ -328,8 +373,29 @@ export interface SessionsRenameTitleResult {
 }
 
 export interface SessionsSetStatusArgs {
+  projectGuard?: ProjectArchiveGuard;
   sessionIds: string[];
   status: 'active' | 'archived';
+  closeSharedTasks?: boolean;
+}
+
+export interface SessionsSetTerminalStatusArgs {
+  projectGuard?: ProjectArchiveGuard;
+  sessionId: string;
+  status: 'archived' | 'deleted';
+  deleteTarget?: 'side-chat' | 'task';
+  /** Trusted host request only, recorded in the same transaction as the archive. */
+  sideChatCloseParentId?: string;
+  /** Internal automatic housekeeping only; never accepted as renderer metadata. */
+  idleArchiveCutoff?: number;
+  /** Internal automatic housekeeping only: null leaves archived_at unset; a finite unix-ms number restores a prior value. */
+  archivedAt?: number | null;
+  unusedOnly?: boolean;
+}
+
+export interface SessionsSetTerminalStatusResult extends Omit<SessionsSetStatusResultItem, 'status'> {
+  status: 'archived' | 'deleted';
+  deletedSideChats: Array<Omit<SessionsSetStatusResultItem, 'status'>>;
 }
 
 /** resume 停泊失败后的原子回落:清失效绑定并把边界改成全量交接。 */
@@ -350,13 +416,15 @@ export interface ContextRebuildArgs {
   updatedAt: number;
   /** 读历史时看到的 sessions.cleared_at；提交时必须仍相同，否则 /clear 竞态整单回滚。 */
   expectedClearedAt?: number | null;
+  /** Resume recovery clears only this rejected native ID; it never rewrites route settings. */
+  expectedSdkSessionId?: string;
   /** Same transaction as the durable handoff; source SDK ownership must still match. */
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;
     providerId: string | null;
     effort: string | null;
-    fastMode: boolean;
+    fastMode: boolean | 'ultrafast';
   };
 }
 
@@ -372,6 +440,10 @@ export interface MessageInsertArgs {
   createdAt: number;
   guarded: boolean;
   expectedClearBoundaryMs?: number | null;
+  /** Host-only opening guard, evaluated atomically with the insert. */
+  requireNoUserMessage?: boolean;
+  /** Host-only publication; stages belong to a connection-local TEMP table. */
+  publication?: 'stage' | 'publish' | 'discard' | 'rollback';
 }
 
 export interface MessageUpdateContentArgs {
@@ -394,6 +466,20 @@ export interface MessageRewindUserAfterClearArgs {
   sessionId: string;
   clientId: string;
   rewoundAt: number;
+  discard?: boolean;
+}
+
+export interface MessagePurgeRewoundSchedulerPromptsArgs {
+  limit: number;
+  /** 上一批返回的 cursor（窗口末尾 rewind_at）；省略从头扫。 */
+  cursor?: number;
+}
+
+export interface MessagePurgeRewoundSchedulerPromptsResult {
+  deleted: number;
+  sessionIds: string[];
+  /** 下一批的起点；null 表示所有隐藏行已扫完。 */
+  cursor: number | null;
 }
 
 /**
@@ -436,7 +522,27 @@ export interface SessionsSetStatusResultItem {
   title: string | null;
   workingDir: string | null;
   workspaceKind: string | null;
+  remoteHostId: string | null;
+  source: string | null;
+  archivedAt: number | null;
   status: 'active' | 'archived';
+}
+
+export interface RecentWorkdirsMergeWindowsIdentityArgs {
+  path: string;
+  lastUsedAt: number;
+}
+
+export interface RecentWorkdirsRemoveWindowsIdentityArgs {
+  path: string;
+}
+
+export interface ProjectAliasesReplaceIdentityArgs {
+  projectKey: string;
+  comparisonKey: string;
+  foldCase: boolean;
+  alias: string | null;
+  updatedAt: number;
 }
 
 export interface CompactSessionToolResultsArgs {
@@ -468,7 +574,7 @@ export interface SessionImportShareSessionRow {
   totalCostUsd: number;
   contextTokens: number;
   contextWindow: number;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   agentKind: string;
   /** Orca 角色标记:协同包导入时 lead='lead'、Worker='worker';普通导入缺省(NULL)。 */
@@ -564,6 +670,8 @@ export interface ImDeleteBindingsArgs {
 
 export interface BotsCreateProfileArgs {
   id: string;
+  /** Main-owned, already shadowed copies that do not run on this computer; not a public input. */
+  inactiveCindyIds?: string[];
   displayName: string;
   description: string;
   avatar: string;
@@ -581,6 +689,12 @@ export interface BotsCreateProfileArgs {
 
 export interface BotsUpdateProfileArgs {
   id: string;
+  /** Cloud restore only: recheck the effective Cindy singleton atomically with the profile write. */
+  inactiveCindyIds?: string[];
+  /** A saved model choice supersedes automation restores in the same commit. */
+  clearScheduledModelBaseline?: boolean;
+  /** Explicit settings changes also update the permanent chat in this transaction. */
+  canonicalPermissionMode?: 'ask' | 'auto' | 'bypassPermissions';
   displayName?: string;
   description?: string;
   avatar?: string;
@@ -592,6 +706,10 @@ export interface BotsUpdateProfileArgs {
   capabilitiesJson: string;
   profileContentChanged: boolean;
   expectedCurrentVersion: number;
+  /** Avatar-only edits do not advance the profile version; migrations also compare the address. */
+  expectedAvatar?: string;
+  /** Storage-only compatibility changes must not reorder the teammate list. */
+  preserveUpdatedAt?: boolean;
   /** Inserted and made authoritative in the same tx as the avatar address. */
   botAvatarRef?: { id: string; hash: string; createdAt: number };
   clearBotAvatarRefs?: boolean;
@@ -615,6 +733,7 @@ export interface BotsReplaceCanonicalSessionArgs {
     id: string;
     title: string;
     workingDir: string | null;
+    projectDir?: string | null;
     workspaceKind: string;
     model: string;
     effort: string;
@@ -622,9 +741,10 @@ export interface BotsReplaceCanonicalSessionArgs {
     agentKind: string;
     remoteHostId: string | null;
     providerId: string | null;
+    agentDeviceId?: string | null;
     parentSessionId?: string | null;
     extraDirs: string;
-    fastMode?: boolean;
+    fastMode?: boolean | 'ultrafast';
     source: string;
     createdAt: number;
     updatedAt: number;
@@ -638,7 +758,13 @@ export interface BotsReconcileCanonicalLinkArgs {
 }
 
 export interface BotsReconcileCanonicalLinkResult {
-  status: 'unchanged' | 'repaired-mirror' | 'migrated' | 'missing-pointer' | 'missing-session' | 'conflict';
+  status:
+    | 'unchanged'
+    | 'repaired-mirror'
+    | 'migrated'
+    | 'missing-pointer'
+    | 'missing-session'
+    | 'conflict';
   canonicalSessionId: string | null;
 }
 
@@ -650,8 +776,15 @@ export interface BotsReplaceCanonicalSessionResult {
 
 export interface BotsPrepareRuntimeArgs {
   snapshot: {
-    id: string; botId: string; sessionId: string; profileVersion: number; agentKind: string;
-    workingDir: string; memoryScopeKey: string | null; configuredJson: string; resolvedJson: string;
+    id: string;
+    botId: string;
+    sessionId: string;
+    profileVersion: number;
+    agentKind: string;
+    workingDir: string;
+    memoryScopeKey: string | null;
+    configuredJson: string;
+    resolvedJson: string;
     preparedAt: number;
   };
   eventId: string;
@@ -669,77 +802,183 @@ export interface BotsFinishRuntimeArgs {
   eventType: 'runtime-applied' | 'runtime-failed';
   eventPayloadJson: string;
 }
-export interface BotsFinishDelegationArgs {
-  delegationId: string;
-  status: 'completed' | 'failed' | 'cancelled' | 'timed-out';
-  resultSummary: string | null;
-  outputArtifactsJson: string;
-  lastError: string | null;
-  tokensUsed?: number;
-  completedAt: number;
-}
 
-export interface BotsFinishDelegationResult {
-  id: string;
-  parentSessionId: string | null;
-  childSessionId: string | null;
-  status: 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'timed-out';
-}
-
-export interface BotsReparentDelegationsArgs {
+export interface BotGroupsCreateLaneArgs {
   botId: string;
-  previousParentSessionId: string;
-  nextParentSessionId: string;
+  groupId: string;
+  routeKey: string;
+  session: BotsReplaceCanonicalSessionArgs['session'];
+  /** Only archive the lane the caller inspected, even when requests arrive concurrently. */
+  replaceSessionId?: string;
+}
+
+export interface BotGroupsCreateLaneResult {
+  sessionId: string;
+  created: boolean;
+  /** The lane archived because it worked in another folder. */
+  replacedSessionId?: string;
+  /** Existing runtimes must follow a canonical permission repaired during creation. */
+  permissionRepairCanonicalSessionId?: string;
+}
+
+/** 伙伴接管的个人 IM 群 / 话题专线(`role = 'channel'`)。 */
+export interface BotsCreateChannelLaneArgs {
+  botId: string;
+  routeKey: string;
+  session: BotsReplaceCanonicalSessionArgs['session'];
+}
+
+/**
+ * 主人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
+ * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
+ */
+export interface BotsCreateThreadLaneArgs {
+  botId: string;
+  routeKey: string;
+  rootSessionId: string;
+  rootClientId: string;
+  session: BotsReplaceCanonicalSessionArgs['session'];
+}
+
+/**
+ * 归档 IM 连接的伙伴专线: 精确 routeKey 或 routeKey 前缀(整条连接)二选一;
+ * exceptBotId 非空时保留该伙伴的专线(改绑时只收旧伙伴的)。
+ */
+export interface BotsArchiveChannelLanesArgs {
+  botId?: string;
+  routeKey: string | null;
+  routeKeyPrefix: string | null;
+  exceptBotId: string | null;
   now: number;
 }
 
-export interface BotsReparentDelegationsResult {
-  delegationIds: string[];
+export interface BotGroupsCreateArgs {
+  groupId: string;
+  name: string;
+  botIds: string[];
+  now: number;
 }
 
-export interface BotsCreateDelegationArgs {
-  maxActiveChildren: number;
-  delegation: {
-    id: string; requestingBotId: string; targetBotId: string | null; parentSessionId: string;
-    childSessionId: string; objective: string; contextRefsJson: string;
-    permissionSnapshotJson: string; lineageJson: string; targetProfileVersion: number | null;
-    depth: number; createdAt: number;
+export interface BotGroupsSetMembersArgs {
+  groupId: string;
+  botIds: string[];
+  routeKey: string;
+  /** 分工 Sessions (`<prefix><planId>`) of removed members are archived with their lanes. */
+  planRouteKeyPrefix?: string;
+  now: number;
+}
+
+export interface BotGroupsSetMembersResult {
+  archivedSessionIds: string[];
+}
+
+export interface BotGroupsDeleteArgs {
+  groupId: string;
+  routeKey: string;
+  planRouteKeyPrefix?: string;
+  now: number;
+}
+
+export interface BotGroupsArchiveLanesArgs {
+  routeKey: string;
+  /** null archives every member's lane in the group. */
+  botIds: string[] | null;
+  now: number;
+}
+
+export interface BotGroupsAppendMessageArgs {
+  message: BotGroupsMessageRow;
+}
+
+export interface BotGroupsMessageRow {
+  id: string;
+  groupId: string;
+  kind: 'message' | 'round-end' | 'notice' | 'plan' | 'plan-end';
+  authorKind: 'user' | 'bot' | 'system';
+  authorBotId: string | null;
+  authorName: string;
+  content: string;
+  mentionsJson: string;
+  noticeCode: string | null;
+  clientId: string | null;
+  planId?: string | null;
+  filesJson?: string;
+  attachmentsJson?: string;
+  createdAt: number;
+}
+
+/** Posts a 安排卡: supersedes the group's other proposed plans in the same transaction. */
+export interface BotGroupsCreatePlanArgs {
+  plan: {
+    id: string;
+    groupId: string;
+    requestText: string;
+    /** The request's attachments, handed to every step. */
+    attachmentsJson?: string;
+    organizerBotId: string;
+    organizerName: string;
   };
-  session: BotsReplaceCanonicalSessionArgs['session'];
+  steps: Array<{ botId: string; botName: string; task: string }>;
+  message: BotGroupsMessageRow;
+  now: number;
 }
 
-export interface BotsReopenDelegationArgs {
-  maxActiveChildren: number;
-  delegationId: string;
-  requestingBotId: string;
-  expectedStatus: 'completed' | 'failed' | 'cancelled' | 'timed-out';
-  parentSessionId: string;
-  childSessionId: string;
-  objective: string;
-  permissionSnapshotJson: string;
-  targetBotId: string | null;
-  targetProfileVersion: number | null;
-  session: BotsReplaceCanonicalSessionArgs['session'];
-  reopenedAt: number;
+export interface BotGroupsCreatePlanResult {
+  messageId: string;
+  sequence: number;
+  supersededPlanIds: string[];
 }
 
-export interface BotsReopenDelegationResult {
-  reopened: boolean;
-  previousParentSessionId: string | null;
+/**
+ * Settles one step and the plan together, optionally posting the step's hand-off or a
+ * notice. Guarded by the expected plan status so a stopped plan never flips back.
+ */
+export interface BotGroupsSettleStepArgs {
+  planId: string;
+  position: number;
+  expectedPlanStatus: 'running';
+  stepStatus: 'done' | 'failed';
+  planStatus: 'waiting' | 'done';
+  message: BotGroupsMessageRow | null;
+  /** Appended after `message` when the last step finishes. */
+  endMessage: BotGroupsMessageRow | null;
+  now: number;
+}
+
+export interface BotGroupsSettleStepResult {
+  settled: boolean;
+}
+
+export interface BotGroupsRemovePlanStepArgs {
+  planId: string;
+  position: number;
+  now: number;
+}
+
+export interface BotGroupsAppendMessageResult {
+  id: string;
+  sequence: number;
+  created: boolean;
 }
 
 export interface BotsLifecycleTransitionArgs {
-  botId: string; canonicalSessionId: string | null; expectedProfileStatus: string;
-  at: number; eventId: string;
+  botId: string;
+  canonicalSessionId: string | null;
+  expectedProfileStatus: string;
+  at: number;
+  eventId: string;
 }
 export interface BotsArchiveLifecycleArgs extends BotsLifecycleTransitionArgs {
-  expectedProfileStatus: string; worktreeDisposition: string;
+  expectedProfileStatus: string;
+  worktreeDisposition: string;
 }
 export interface BotsDeleteProfileArgs {
   botId: string;
   sessionIds: string[];
   keepTaskHistory: boolean;
   at: number;
+  /** Tasks in the teammate's own project (automation runs, tasks it opened there); kept or deleted like its own. */
+  projectSessionIds?: string[];
 }
 export interface ImRotateSessionArgs {
   previousSessionId: string | null;
@@ -758,10 +997,13 @@ export interface ImRotateSessionArgs {
     model: string;
     effort: string;
     permissionMode: string;
-    fastMode: boolean;
+    fastMode: boolean | 'ultrafast';
     agentKind: string;
     source: string;
     providerId: string | null;
+    agentDeviceId?: string | null;
+    /** 跟随渠道默认的记录(JSON, 见 im/shared/channelDefaultRoute.ts)。 */
+    imDefaultRoute?: string | null;
     imBotContextId: string;
     imUserId: string;
   };
@@ -999,10 +1241,13 @@ export interface WechatStopAllArgs {
   bindingEpoch: string;
   now: number;
   errorCode: string;
+  /** Permanent companion deletion cancels pre-accepted work instead of replaying it. */
+  cancelPending?: boolean;
 }
 
 export interface WechatStopAllResult {
   requeued: number;
+  cancelled: number;
   interrupted: number;
   expired: number;
   repaired: number;
@@ -1093,9 +1338,26 @@ export type SkillUsageApplyMutationArgs =
   | { kind: 'deleteBefore'; analyzerVersion: string; recentSince: number }
   | { kind: 'promote'; analyzerVersion: string };
 
+export interface MediaSpendArgs {
+  approximate?: boolean;
+  providerName?: string;
+  day: string;
+  model: string;
+  amount: number;
+  currency: 'USD' | 'CNY';
+  sessionId?: string;
+  userClientId?: string;
+  now: number;
+}
+
 export type DbTxArgsByName = {
-  'codex.importMessages': CodexImportMessagesArgs;
-  'claude.importMessages': ClaudeImportMessagesArgs;
+  'pluginTasks.createPage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageRegistration;
+  'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
+  'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
+  'usage.recordMediaSpend': MediaSpendArgs;
+  'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
+  'usage.recordPiUsage': import('../../worker/opHandlers/piUsageTx.js').PiUsageWrite[];
+  'authorization.readProjection': { sessionId: string; leadId: string };
   'rewind.commit': RewindCommitArgs;
   'session.treeRehydrate': SessionTreeRehydrateArgs;
   'fork.session': ForkSessionArgs;
@@ -1114,6 +1376,14 @@ export type DbTxArgsByName = {
   'orca.reconcileInactiveTeamWorkersForLead': OrcaReconcileInactiveTeamWorkersForLeadArgs;
   'sessions.renameTitles': SessionsRenameTitlesArgs;
   'sessions.setStatus': SessionsSetStatusArgs;
+  'sessions.setTerminalStatus': SessionsSetTerminalStatusArgs;
+  'recentWorkdirs.mergeWindowsIdentity': RecentWorkdirsMergeWindowsIdentityArgs;
+  'recentWorkdirs.removeWindowsIdentity': RecentWorkdirsRemoveWindowsIdentityArgs;
+  'pluginUsage.execute': PluginUsageTransaction;
+  'sessionImport.execute': SessionImportTransactionArgs;
+  'chatCache.execute': ChatCacheTransaction;
+  'taskTags.execute': TaskTagRequest & { newId?: string; toolCaller?: { sessionId?: string } };
+  'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
   'context.rebuild': ContextRebuildArgs;
@@ -1121,6 +1391,7 @@ export type DbTxArgsByName = {
   'message.updateContent': MessageUpdateContentArgs;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
+  'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
   'message.delete': MessageDeleteArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
@@ -1131,15 +1402,27 @@ export type DbTxArgsByName = {
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionArgs;
   'bots.prepareRuntime': BotsPrepareRuntimeArgs;
   'bots.finishRuntime': BotsFinishRuntimeArgs;
-  'bots.finishDelegation': BotsFinishDelegationArgs;
-  'bots.reparentDelegations': BotsReparentDelegationsArgs;
-  'bots.createDelegation': BotsCreateDelegationArgs;
-  'bots.reopenDelegation': BotsReopenDelegationArgs;
   'bots.pauseLifecycle': BotsLifecycleTransitionArgs;
   'bots.resumeLifecycle': BotsLifecycleTransitionArgs;
   'bots.archiveLifecycle': BotsArchiveLifecycleArgs;
+  'bots.retireCloudCopy': { botId: string; at: number };
   'bots.deleteProfile': BotsDeleteProfileArgs;
-  'bots.assertNoSharedHistory': { botId: string };
+  'bots.prepareProfileDeletion': { botId: string };
+  'bots.reconcileLanePermission': { sessionId: string };
+  'bots.persistSessionPermission': { sessionId: string; mode: string };
+  'bots.createGroupLane': BotGroupsCreateLaneArgs;
+  'bots.createChannelLane': BotsCreateChannelLaneArgs;
+  'bots.createThreadLane': BotsCreateThreadLaneArgs;
+  'bots.archiveChannelLanes': BotsArchiveChannelLanesArgs;
+  'bots.pruneEmptyLegacyRoutineHistory': { neverDispatchedSessionIds: string[] };
+  'botGroups.create': BotGroupsCreateArgs;
+  'botGroups.setMembers': BotGroupsSetMembersArgs;
+  'botGroups.delete': BotGroupsDeleteArgs;
+  'botGroups.archiveLanes': BotGroupsArchiveLanesArgs;
+  'botGroups.appendMessage': BotGroupsAppendMessageArgs;
+  'botGroups.createPlan': BotGroupsCreatePlanArgs;
+  'botGroups.settleStep': BotGroupsSettleStepArgs;
+  'botGroups.removePlanStep': BotGroupsRemovePlanStepArgs;
   'im.rotateSession': ImRotateSessionArgs;
   wechatActivateBindingEpoch: WechatActivateBindingEpochArgs;
   wechatCommitPollBatch: WechatCommitPollBatchArgs;
@@ -1163,9 +1446,20 @@ export type DbTxArgsByName = {
 };
 
 export type DbTxResultByName = {
-  'codex.importMessages': { changed: number };
-  'claude.importMessages': { changed: number };
-  'rewind.commit': undefined;
+  'pluginTasks.createPage': void;
+  'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
+  'mcpApps.viewState.save': void;
+  'usage.recordModelUsage': void;
+  'usage.recordPiUsage': { changed: boolean };
+  'usage.recordMediaSpend': {
+    legacyUsd: number;
+    usdApproximate: number;
+    amount: number;
+    currency: 'USD' | 'CNY';
+    approximate: number;
+  } | null;
+  'authorization.readProjection': import('../../autoReviewProjection.js').StoredAutoReviewProjection;
+  'rewind.commit': string[];
   'session.treeRehydrate': { messageCount: number; hiddenClientIds: string[] };
   'fork.session': { messageCount: number };
   'embedding.markDone': undefined;
@@ -1183,6 +1477,18 @@ export type DbTxResultByName = {
   'orca.reconcileInactiveTeamWorkersForLead': string[];
   'sessions.renameTitles': SessionsRenameTitleResult[];
   'sessions.setStatus': SessionsSetStatusResultItem[];
+  'sessions.setTerminalStatus': SessionsSetTerminalStatusResult;
+  'recentWorkdirs.mergeWindowsIdentity': undefined;
+  'recentWorkdirs.removeWindowsIdentity': { changes: number };
+  'pluginUsage.execute': PluginUsageHandle | null;
+  'sessionImport.execute': SessionImportTransactionResult;
+  'chatCache.execute': ChatCacheResult;
+  'taskTags.execute': TaskTagResult;
+  'projectAliases.replaceIdentity': {
+    projectKey: string;
+    alias: string;
+    updatedAt: number;
+  } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
   'context.rebuild': undefined;
@@ -1190,6 +1496,7 @@ export type DbTxResultByName = {
   'message.updateContent': { changes: number };
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
+  'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
   'message.delete': MessageDeleteResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
@@ -1200,15 +1507,27 @@ export type DbTxResultByName = {
   'bots.replaceCanonicalSession': BotsReplaceCanonicalSessionResult;
   'bots.prepareRuntime': undefined;
   'bots.finishRuntime': boolean;
-  'bots.finishDelegation': BotsFinishDelegationResult | null;
-  'bots.reparentDelegations': BotsReparentDelegationsResult;
-  'bots.createDelegation': undefined;
-  'bots.reopenDelegation': BotsReopenDelegationResult;
   'bots.pauseLifecycle': undefined;
   'bots.resumeLifecycle': undefined;
   'bots.archiveLifecycle': { sessions: number };
+  'bots.retireCloudCopy': { changed: boolean };
   'bots.deleteProfile': { sessionIds: string[]; status: 'archived' | 'deleted' };
-  'bots.assertNoSharedHistory': undefined;
+  'bots.prepareProfileDeletion': undefined;
+  'bots.reconcileLanePermission': { mode: string | null; changed: boolean; canonicalSessionId?: string };
+  'bots.persistSessionPermission': { updated: boolean };
+  'bots.createGroupLane': BotGroupsCreateLaneResult;
+  'bots.createChannelLane': BotGroupsCreateLaneResult;
+  'bots.createThreadLane': BotGroupsCreateLaneResult;
+  'bots.archiveChannelLanes': { archivedSessionIds: string[] };
+  'bots.pruneEmptyLegacyRoutineHistory': { removed: number; botIds: string[] };
+  'botGroups.create': undefined;
+  'botGroups.setMembers': BotGroupsSetMembersResult;
+  'botGroups.delete': { archivedSessionIds: string[] };
+  'botGroups.archiveLanes': { archivedSessionIds: string[] };
+  'botGroups.appendMessage': BotGroupsAppendMessageResult;
+  'botGroups.createPlan': BotGroupsCreatePlanResult;
+  'botGroups.settleStep': BotGroupsSettleStepResult;
+  'botGroups.removePlanStep': { removed: boolean };
   'im.rotateSession': ImRotateSessionResult;
   wechatActivateBindingEpoch: WechatActivateBindingEpochResult;
   wechatCommitPollBatch: WechatCommitPollBatchResult;
@@ -1230,3 +1549,70 @@ export type DbTxResultByName = {
   'skillUsage.applyMutation': undefined;
   'session.importShare': { messageCount: number };
 };
+
+/** session-import 事务（实现见 worker/opHandlers/sessionImportTx.ts）。 */
+export type SessionImportTransactionArgs =
+  | {
+      action: 'begin';
+      now: number;
+      session: {
+        id: string;
+        title: string;
+        workingDir: string | null;
+        workspaceKind: 'project' | 'dialogue';
+        model: string;
+        providerId: string | null;
+        effort: string;
+        permissionMode: string;
+        status: 'active' | 'archived';
+        tokensUsed: number;
+        userSendAt: number;
+        agentKind: 'cc' | 'codex' | 'pi';
+        createdAt: number;
+        updatedAt: number;
+      };
+      record: {
+        source: string;
+        sourceSessionId: string;
+        fingerprint: string | null;
+        version: string | null;
+        mode: 'native' | 'handoff';
+        originalCwd: string | null;
+        requestId: string | null;
+      };
+    }
+  | {
+      action: 'messages';
+      sessionId: string;
+      clientIdPrefix: string;
+      idPrefix: string;
+      rows: Array<{
+        key: string;
+        role: string;
+        content: string;
+        toolUseId: string | null;
+        agentMeta: string | null;
+        agentKind: string | null;
+        createdAt: number;
+      }>;
+    }
+  | {
+      action: 'commit';
+      sessionId: string;
+      now: number;
+      status: 'ready' | 'action' | 'failed';
+      mode?: 'native' | 'handoff';
+      issue: string | null;
+      unhide: boolean;
+      sessionPatch?: { sdkSessionId?: string | null; workingDir?: string };
+      marker?: { id: string; clientId: string; content: string; createdAt: number };
+    }
+  | { action: 'adopt'; sessionId: string; source: string; sourceSessionId: string; now: number }
+  | { action: 'abort'; sessionId: string; requestId?: string };
+
+export type SessionImportTransactionResult =
+  | { created: boolean }
+  | { changed: number }
+  | { ok: true }
+  | { removed: number }
+  | { adopted: boolean };

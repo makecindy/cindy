@@ -14,19 +14,178 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
+
+it('strips Fast control paths from shell environments without mutating the runner environment', () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const SECRET_ENV_NAMES =');
+  const end = source.indexOf('function isolatedBashEnvironment', start);
+  const compiled = ts.transpileModule(source.slice(start, end) + '\nresult = withoutPiSecrets(input);', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const input = { PATH: '/fixture/bin', CINDY_PI_MODEL_REQUEST_PREFS_FILE: '/fixture/prefs.json',
+    CINDY_PI_TASK_SYSTEM_PROMPT_FILE: '/fixture/task-system-prompt.md' };
+  const sandbox = {
+    process: { env: {} }, input, result: undefined,
+    PI_PACKAGE_MANAGEMENT_ENV: 'CINDY_PI_PACKAGE_MANAGEMENT',
+    PI_BASH_PACKAGE_HOME_ENV: 'CINDY_PI_BASH_PACKAGE_HOME',
+    MANAGED_RG_PATH_ENV: 'CINDY_PI_MANAGED_RG_PATH',
+    SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+  };
+  runInNewContext(compiled, sandbox);
+  expect(sandbox.result).toEqual({ PATH: '/fixture/bin' });
+  expect(input.CINDY_PI_MODEL_REQUEST_PREFS_FILE).toBe('/fixture/prefs.json');
+  expect(input.CINDY_PI_TASK_SYSTEM_PROMPT_FILE).toBe('/fixture/task-system-prompt.md');
+});
+
+it('keeps text-only policy local and ordinary tools independent of host UI failures', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const helperStart = source.indexOf('let textOnlyTurnActive = false');
+  const helperEnd = source.indexOf('function currentPermissionState', helperStart);
+  const handlerStart = source.indexOf("  pi.on('tool_call', async");
+  const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  let permissionReads = 0;
+  const compiled = ts.transpileModule(
+    source.slice(helperStart, helperEnd) + '\ninstallTextOnlyTurnPolicy(pi);\n' + source.slice(handlerStart, handlerEnd),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  runInNewContext(compiled, {
+    process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
+    guestToolGate: null,
+    currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+  });
+  const ctx = { ui: { confirm: () => { throw new Error('UI unavailable'); } }, isIdle: () => true };
+  const tool = handlers.get('tool_call')!;
+  expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+  const prefix = '[CINDY_TEXT_ONLY_INPUT]:runtime-token\n';
+  expect(handlers.get('input')!({ source: 'rpc', text: '[CINDY_TEXT_ONLY_INPUT]:forged\nHello' }, ctx)).toBeUndefined();
+  expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+  const images = [{ type: 'image', data: 'fixture' }];
+  expect(handlers.get('input')!({ source: 'rpc', text: prefix + 'Hello', images }, ctx))
+    .toEqual({ action: 'transform', text: 'Hello', images });
+  const readsBefore = permissionReads;
+  for (const toolName of ['read', 'bash', 'write', 'ask_user_question', 'cindy_mcp_call_tool', 'future_tool']) {
+    expect(await tool({ toolName }, ctx)).toMatchObject({ block: true });
+  }
+  expect(permissionReads).toBe(readsBefore);
+  expect(handlers.has('agent_end')).toBe(false); // Intermediate retry/compaction boundaries retain the policy.
+  handlers.get('agent_settled')!({}, { ...ctx, isIdle: () => false });
+  expect(await tool({ toolName: 'read' }, ctx)).toMatchObject({ block: true });
+  // A failed/aborted welcome can omit agent_settled entirely.
+  const input = handlers.get('input')!;
+  for (const event of [
+    { source: 'extension', text: 'Continue.' },
+    { source: 'rpc', text: 'Continue.', streamingBehavior: 'steer' },
+    { source: 'rpc', text: 'Continue.', streamingBehavior: 'followUp' },
+  ]) {
+    input(event, ctx);
+    expect(await tool({ toolName: 'read' }, ctx)).toMatchObject({ block: true });
+  }
+  input({ source: 'rpc', text: 'Continue.' }, { ...ctx, isIdle: () => false });
+  expect(await tool({ toolName: 'read' }, ctx)).toMatchObject({ block: true });
+  expect(input({ source: 'rpc', text: 'New ordinary request.' }, ctx)).toBeUndefined();
+  expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+  // A subsequent welcome still arms the policy; normal settlement still clears it.
+  input({ source: 'rpc', text: prefix + 'Hello again.' }, ctx);
+  expect(await tool({ toolName: 'read' }, ctx)).toMatchObject({ block: true });
+  handlers.get('agent_settled')!({}, ctx);
+  expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+});
+
+// Performance contract, unit: execute the generated production bridge helper.
+// A plugin-free native turn must not gain an awaited before_agent_start handler;
+// the existing real-Pi request tests cannot observe native handler registration.
+it('registers model routing only after the first selected RPC input', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('let textOnlyTurnActive = false');
+  const end = source.indexOf('function currentPermissionState', start);
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const compiled = ts.transpileModule(source.slice(start, end)
+    + '\nconst runtime = installRuntimeModelControl(pi);\ninstallTextOnlyTurnPolicy(pi, runtime.prepare);',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const physical = { provider: 'fixture', id: 'original' };
+  const router = { provider: 'cindy-runtime-router', id: 'selected-task' };
+  const setModel = vi.fn(async () => true);
+  const registerVirtualModel = vi.fn();
+  runInNewContext(compiled, { process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
+    pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler),
+      setModel, registerVirtualModel, setThinkingLevel: vi.fn() } });
+  const input = handlers.get('input')!;
+  const ctx = { isIdle: () => true, model: physical, modelRegistry: { find: () => router } };
+  expect(input({ source: 'rpc', text: 'Ordinary input' }, ctx)).toBeUndefined();
+  expect(handlers.has('before_agent_start')).toBe(false);
+  expect(setModel).not.toHaveBeenCalled();
+  expect(await input({ source: 'rpc', text: '[CINDY_MODEL_REQUEST]:runtime-token\nSelected input' }, ctx))
+    .toEqual({ action: 'transform', text: 'Selected input', images: undefined });
+  expect(setModel).toHaveBeenCalledWith(router);
+  expect(registerVirtualModel).toHaveBeenCalledOnce();
+  expect(handlers.has('before_agent_start')).toBe(false);
+  await input({ source: 'rpc', text: 'Deselected input' }, { ...ctx, model: router });
+  expect(setModel).toHaveBeenLastCalledWith(physical);
+  setModel.mockClear();
+  expect(input({ source: 'rpc', text: 'Next ordinary input' }, ctx)).toBeUndefined();
+  expect(setModel).not.toHaveBeenCalled();
+});
+
+it('lets a shared user\'s Pi call only tools that Cindy extensions registered', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const gateStart = source.indexOf('function createCindyGuestToolGate');
+  const gateEnd = source.indexOf('\nconst PERMISSION_TITLE', gateStart);
+  const handlerStart = source.indexOf("  pi.on('tool_call', async");
+  const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
+  // 子代理扩展的工具名在生成时写进源码。
+  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent"])');
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const registered: string[] = [];
+  const api = {
+    on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); },
+    registerTool(tool: { name: string }) { registered.push(tool.name); },
+    getActiveTools() { return ['read']; },
+  };
+  const compiled = ts.transpileModule(
+    source.slice(gateStart, gateEnd)
+      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent"]);\nconst pi = guestToolGate.pi;'
+      + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
+      + source.slice(handlerStart, handlerEnd),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, unknown> = {
+    api, result: undefined, gate: undefined, Proxy, Reflect,
+    toolsDisabledForTurn: () => false,
+    currentPermissionState: () => ({ reviewOnly: false, mode: 'bypassPermissions' }),
+  };
+  runInNewContext(compiled, sandbox);
+  // 注册照常交给 Pi，其余 API 原样转发。
+  expect(registered).toEqual(['read', 'cindy_mcp_call_tool']);
+  expect(sandbox.result).toEqual(['read']);
+  const tool = handlers.get('tool_call')!;
+  const ctx = { ui: { confirm: async () => true }, isIdle: () => true };
+  for (const toolName of ['powershell', 'codemode', 'tool_search', 'mcp__local__run', 'future_builtin', undefined]) {
+    expect(await tool({ toolName, input: {} }, ctx)).toMatchObject({ block: true, reason: expect.stringMatching(/shared provider/) });
+  }
+  // Cindy 扩展注册的(含经 Pi 原名顶替的 read)与子代理工具放行，交给后面的权限门。
+  const gate = sandbox.gate as { blocks: (toolName: unknown) => boolean };
+  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent']) expect(gate.blocks(toolName)).toBe(false);
+  expect(gate.blocks('subagent')).toBe(true);
+});
 
 const canLinkFile = (() => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-file-link-probe-'));
@@ -71,11 +230,15 @@ function loadBashIsolationHelper(
   home: string | undefined,
 ) => Record<string, string | undefined> {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-  const start = source.indexOf('function withoutPiSecrets');
+  const constantsStart = source.indexOf('const MANAGED_RG_PATH_ENV');
+  const constantsEnd = source.indexOf('const PI_PACKAGE_MANAGEMENT_TITLE');
+  const start = source.indexOf('const SECRET_ENV_NAMES');
   const end = source.indexOf('function managedRipgrepPath');
-  if (start < 0 || end <= start) throw new Error('bash isolation helper was not found');
+  if (constantsStart < 0 || constantsEnd <= constantsStart || start < 0 || end <= start) {
+    throw new Error('bash isolation helper was not found');
+  }
   const executableSource = [
-    "const SECRET_ENV_NAMES = new Set(['PI_CODING_AGENT_DIR', 'CINDY_PI_PACKAGE_MANAGEMENT', 'CINDY_PI_BASH_PACKAGE_HOME']);",
+    source.slice(constantsStart, constantsEnd),
     source.slice(start, end),
     '(globalThis as any).isolatedBashEnvironment = isolatedBashEnvironment;',
   ].join('\n');
@@ -85,7 +248,7 @@ function loadBashIsolationHelper(
       target: ts.ScriptTarget.ES2022,
     },
   }).outputText;
-  const context: Record<string, unknown> = { path: pathImpl };
+  const context: Record<string, unknown> = { path: pathImpl, process: { env: {} } };
   runInNewContext(compiled, context);
   return context.isolatedBashEnvironment as (
     env: Record<string, string | undefined>,
@@ -158,7 +321,7 @@ function loadBashPackageHomeHelper(): {
       target: ts.ScriptTarget.ES2022,
     },
   }).outputText;
-  const context: Record<string, unknown> = {
+  const context: Record<string, unknown> & { process: { env: Record<string, string | undefined> } } = {
     process: { env: {} },
     path,
   };
@@ -175,7 +338,7 @@ function loadBashPackageHomeHelper(): {
   };
 }
 
-function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown): boolean {
+function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown, guest = false): boolean {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const createPowerShellTool =');
   const end = source.indexOf('// Cindy owns a separate Pi extension store.', start);
@@ -185,6 +348,7 @@ function powerShellOverlayEnabled(platform: NodeJS.Platform, factory: unknown): 
   return Boolean(runInNewContext(condition, {
     createPowerShellTool: factory,
     process: { platform },
+    guestToolGate: guest ? {} : null,
   }));
 }
 
@@ -322,6 +486,34 @@ function loadReviewSearchHelpers(
   return context as ReviewSearchHelpers;
 }
 
+// #9705, unit: execute the generated settings snapshot and bash factory call.
+// Existing timeout/environment tests never supplied native shell settings.
+it.each([
+  [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
+  [{ shellPath: '  ', shellCommandPrefix: 12 }, undefined, undefined],
+  [{}, undefined, undefined],
+  [null, undefined, undefined],
+])('passes native shell configuration to the replacement bash factory: %j', (settings, shellPath, commandPrefix) => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const snapshotStart = source.indexOf('const initialNativeSettings =');
+  const snapshotEnd = source.indexOf("pi.registerCommand('cindy-native-provider-refresh'", snapshotStart);
+  const bashStart = source.indexOf('const bashTool = createBashTool(process.cwd(), {');
+  const bashEnd = source.indexOf('var bashParameters = bashTool.parameters;', bashStart);
+  const factory = vi.fn(() => ({}));
+  const getSettings = vi.fn(() => { throw new Error('Action methods cannot be called during extension loading'); });
+  runInNewContext(source.slice(snapshotStart, snapshotEnd) + source.slice(bashStart, bashEnd), {
+    pi: { getSettings }, process: { env: { PI_CODING_AGENT_DIR: '/fixture' }, cwd: () => '/work' },
+    path: { join: () => '/fixture/settings.json' }, readFileSync: () => JSON.stringify(settings),
+    createBashTool: factory, bashPackageHome: '/isolated',
+    isolatedBashEnvironment: (env: unknown) => env,
+  });
+  expect(getSettings).not.toHaveBeenCalled();
+  expect(factory).toHaveBeenCalledWith('/work', expect.objectContaining({ exposeSessionEnvironment: false }));
+  const options = (factory.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[0][1];
+  expect(options.shellPath).toBe(shellPath);
+  expect(options.commandPrefix).toBe(commandPrefix);
+});
+
 function loadBashTimeoutHelpers(): {
   resolveCindyBashTimeout: (params: unknown) => number;
   applyCindyBashTimeoutParams: (params: unknown) => Record<string, unknown>;
@@ -355,7 +547,58 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const projectionStart = source.indexOf('const projectPiPackageCommandDiagnostic =');
+  const projectionEnd = source.indexOf('// Pi 的模型鉴权', projectionStart);
+  const start = source.indexOf('// Cindy owns a separate Pi extension store.');
+  const end = source.indexOf('// ── 原生会话树桥', start);
+  const compiled = ts.transpileModule(source.slice(projectionStart, projectionEnd) + source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let tool: any;
+  runInNewContext(compiled, {
+    pi: { registerTool(value: any) { tool = value; } },
+    piPackageManagementToken: 'x'.repeat(64),
+    PI_PACKAGE_MANAGEMENT_TITLE: 'cindy:pi-package', MAX_PI_PACKAGE_SOURCE_LENGTH: 2048,
+  });
+  return tool;
+}
+
 describe('cindy-bridge extension source', () => {
+  it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
+    'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
+      const tool = loadPackageTool();
+      const diagnostic = { phase: 'native-command', command: 'install', outcome, exitCode: null,
+        reason: 'unknown', recovery: 'inspect-state-before-retry', stderr: 'fake-private-stderr' };
+      let failed = true;
+      const ctx = { ui: { input: async () => JSON.stringify(failed
+        ? { ok: false, error: 'Safe failure',
+            ...(outcome === 'cancelled' ? { cancelled: true } : {
+              failureCode: 'native-command-failed', mayHaveChangedState: true, diagnostic,
+              commandFailure: { phase: 'native-core', packagesUpdated: true, recovery: 'retry-core-only', stderr: 'fake-private-command' },
+            }),
+            argv: '--token=fake-private-argv',
+          }
+        : { ok: true, result: { changed: true, nativeCommandSucceeded: true, projectionUnavailable: true } }) } };
+      const error = await tool.execute('pkg', { action: 'install', source: 'npm:sample' }, undefined, undefined, ctx)
+        .catch((failure: Error) => failure);
+      expect(error.message).toContain(outcome === 'cancelled' ? '"cancelled":true' : '"outcome":"' + outcome + '"');
+      expect(error.message).not.toContain('fake-private');
+      if (outcome !== 'cancelled') expect(error.message).toContain('"recovery":"retry-core-only"');
+      failed = false;
+      const result = await tool.execute('retry', { action: 'install', source: 'npm:sample' }, undefined, undefined, ctx);
+      expect(result.content[0].text).toContain('"nativeCommandSucceeded":true');
+      expect(result.details).toMatchObject({ changed: true, projectionUnavailable: true });
+    },
+  );
+
+  it('preserves legacy package failure messages when the host sends no diagnostic', async () => {
+    await expect(loadPackageTool().execute('pkg', { action: 'install', source: 'npm:sample' }, undefined, undefined, {
+      ui: { input: async () => JSON.stringify({ ok: false, error: 'Legacy failure' }) },
+    })).rejects.toThrow(/^Legacy failure$/);
+  });
+
   it('keeps the question tool pending until the UI returns a real answer', async () => {
     const tool = loadQuestionTool();
     let answer!: (value: string) => void;
@@ -367,6 +610,19 @@ describe('cindy-bridge extension source', () => {
     expect(finished).toBe(false);
     answer('No');
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
+  });
+
+  it('returns a typed answer outside the options as a real answer, not a cancel (#4273)', async () => {
+    const tool = loadQuestionTool();
+    const result = await tool.execute('q', {
+      questions: [
+        { question: 'Continue?', options: ['Yes', 'No'] },
+        { question: 'Which color?', options: ['Red', 'Blue'] },
+      ],
+    }, undefined, undefined, {
+      ui: { select: async (_title: string, options: string[]) => (options.includes('Yes') ? 'No' : 'teal') },
+    });
+    expect(result.details).toEqual({ answers: { 'Continue?': 'No', 'Which color?': 'teal' }, cancelled: false });
   });
 
   it('reports cancellation without fabricating a choice and validates all questions before showing UI', async () => {
@@ -383,7 +639,10 @@ describe('cindy-bridge extension source', () => {
   it('adapts Astra API payloads without changing other models or subscription requests', () => {
     const start = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function astraResponsesPayload(');
     const end = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('export default async function cindyBridge');
-    const adapt = new Function(`${CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end)}; return astraResponsesPayload;`)();
+    const helpers = ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end), {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const adapt = new Function(`${helpers}; return astraResponsesPayload;`)();
     const original = {
       prompt_cache_retention: '24h',
       prompt_cache_options: { mode: 'explicit' },
@@ -404,6 +663,138 @@ describe('cindy-bridge extension source', () => {
     expect(adapt({ reasoning: { effort: 'max' } }, model).reasoning.effort).toBe('max');
     expect(adapt(original, { ...model, id: 'gpt-5.5' })).toBeUndefined();
     expect(adapt(original, { ...model, api: 'openai-codex-responses' })).toBeUndefined();
+  });
+
+  it('executes the registered native provider request hook and preserves explicit ceilings', async () => {
+    const helperStart = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function reserveLargeCompletionHeadroom(');
+    const helperEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function boundedChatToolIds(', helperStart);
+    const hookStart = CINDY_BRIDGE_EXTENSION_SOURCE.lastIndexOf("pi.on('before_provider_request'");
+    const hookEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('  const mcpGateway', hookStart);
+    const hook = CINDY_BRIDGE_EXTENSION_SOURCE.slice(hookStart, hookEnd);
+    const compiled = ts.transpileModule(
+      CINDY_BRIDGE_EXTENSION_SOURCE.slice(helperStart, helperEnd) + '\n' + hook,
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    let callback!: (event: any, ctx: any) => Promise<Record<string, unknown>>;
+    const sandbox: any = {
+      process: { env: {} },
+      pi: { on: (name: string, handler: (event: any, ctx: any) => Promise<Record<string, unknown>>) => {
+        if (name === 'before_provider_request') callback = handler;
+      } },
+      runtimeRequestModel: () => undefined,
+      astraResponsesPayload: () => undefined,
+      nativeFastPayload: async () => undefined,
+      modelRequestControlActive: false,
+      runtimeModelControl: async () => ({ request: undefined }),
+      boundedChatToolIds: (payload: Record<string, unknown>) => payload,
+      projectPiRequestDiagnostics: () => ({}),
+      performance,
+    };
+    runInNewContext(compiled, sandbox);
+    const payload = { max_tokens: 1_010_781, messages: [{ role: 'user', content: 'hello' }] };
+    const model = { api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 1_048_576 };
+    const ctx = (tokens: number | null) => ({
+      model, getContextUsage: () => ({ contextWindow: model.contextWindow, tokens }), ui: { notify: vi.fn() },
+    });
+    // Old wire budgets from #9252 and Pi 1.5.2 budgets for the same estimates.
+    for (const [estimate, actual, oldBudget, nativeBudget] of [
+      [33_699, 39_671, 1_010_781, 1_009_822],
+      [33_607, 39_948, 1_010_873, 1_009_927],
+    ]) {
+      for (const [field, budget] of [['max_tokens', oldBudget], ['max_completion_tokens', nativeBudget]] as const) {
+        const request = { [field]: budget };
+        const result = await callback({ payload: request }, ctx(estimate));
+        expect(result[field]).toBe(model.contextWindow - estimate - 16_384);
+        expect(actual + Number(result[field])).toBeLessThanOrEqual(model.contextWindow);
+        expect(request[field]).toBe(budget);
+      }
+    }
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      for (const budget of [65_536, 70_000, 384_000]) {
+        const short = { [field]: budget };
+        expect(await callback({ payload: short }, { ...ctx(100), model: { ...model, maxTokens: 384_000 } })).toBe(short);
+      }
+    }
+    // The native 15% reserve already covers long inputs.
+    const long = { max_tokens: 243_576 };
+    expect(await callback({ payload: long }, ctx(700_000))).toBe(long);
+    const legacy = await callback({ payload: { max_tokens: 344_480 } }, ctx(700_000));
+    expect(730_000 + Number(legacy.max_tokens)).toBeLessThanOrEqual(model.contextWindow);
+    expect(await callback({ payload }, ctx(null))).toBe(payload);
+    expect(await callback({ payload }, { model })).toBe(payload);
+    expect(await callback({ payload }, { ...ctx(33_699), getContextUsage: () => ({ tokens: 33_699, contextWindow: 128_000 }) })).toBe(payload);
+    expect(await callback({ payload }, { ...ctx(33_699), model: { ...model, api: 'openai-responses' } })).toBe(payload);
+    sandbox.modelRequestControlActive = true;
+    sandbox.runtimeModelControl = vi.fn(async () => ({ request: { max_tokens: 70_000, messages: [{ role: 'user', content: 'short' }] } }));
+    const explicit = await callback({ payload: { max_tokens: 384_000, messages: [{ role: 'user', content: 'short' }] } }, {
+      model: { api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 384_000 },
+      ui: { notify: vi.fn() },
+    });
+    expect(explicit.max_tokens).toBe(70_000);
+    expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
+    }));
+
+    // #14523, unit: execute the registered production request hook. Existing
+    // budget/ID coverage had no incomplete call identities. A single blank
+    // name or id and its result must not poison every subsequent Chat request.
+    sandbox.modelRequestControlActive = false;
+    const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    for (const [id, name] of [['', ''], ['call_bad', ''], ['', 'read'], [undefined, 'read'], ['call_bad', undefined], ['  ', 'read']]) {
+      const valid = call('call_good', 'future_extension_tool');
+      const messages = [
+        { role: 'user', content: 'preserve user text' },
+        { role: 'assistant', content: 'preserve assistant text', tool_calls: [call(id, name), valid] },
+        { role: 'tool', tool_call_id: id, content: 'invalid identity result' },
+        { role: 'tool', tool_call_id: 'call_good', content: 'successful result' },
+        { role: 'assistant', content: null, tool_calls: [call('call_bad', 'read')] },
+        { role: 'tool', tool_call_id: 'call_bad', content: 'later valid reuse' },
+      ];
+      const request = { messages, tools: [{ type: 'function', function: { name: 'read' } }] };
+      const before = JSON.stringify(request);
+      const result = await callback({ payload: request }, { model });
+      expect(result.messages).toEqual([
+        messages[0], { ...messages[1], tool_calls: [valid] }, messages[3], messages[4], messages[5],
+      ]);
+      expect(result.tools).toBe(request.tools);
+      expect(JSON.stringify(request)).toBe(before);
+      expect(await callback({ payload: result }, { model })).toBe(result);
+      expect(await callback({ payload: request }, { model: { api: 'openai-responses' } })).toBe(request);
+    }
+    const invalidOnly = { messages: [
+      { role: 'assistant', content: null, tool_calls: [call('', '')] },
+      { role: 'tool', content: 'missing field tool_call_id' },
+      { role: 'assistant', content: 'keep text', tool_calls: [call('bad', '')] },
+      { role: 'tool', tool_call_id: 'bad', content: 'bad name result' },
+      { role: 'user', content: 'continue' },
+    ] };
+    expect((await callback({ payload: invalidOnly }, { model })).messages).toEqual([
+      { role: 'assistant', content: 'keep text' }, invalidOnly.messages[4],
+    ]);
+    // Codex review #14601: Pi emits one result per call, even for a malformed
+    // sibling sharing an ID. Pair occurrences in either order, not just IDs.
+    for (const invalidFirst of [true, false]) {
+      const calls = [call('same', ''), call('same', 'future_tool')];
+      const results = [
+        { role: 'tool', tool_call_id: 'same', content: 'invalid call error' },
+        { role: 'tool', tool_call_id: 'same', content: 'valid sibling result' },
+      ];
+      const validResult = results[1];
+      if (!invalidFirst) { calls.reverse(); results.reverse(); }
+      const duplicate = { messages: [
+        { role: 'assistant', tool_calls: calls }, ...results,
+      ] };
+      const before = JSON.stringify(duplicate);
+      expect((await callback({ payload: duplicate }, { model })).messages).toEqual([
+        { ...duplicate.messages[0], tool_calls: [call('same', 'future_tool')] }, validResult,
+      ]);
+      expect(JSON.stringify(duplicate)).toBe(before);
+    }
+    const normal = { messages: [
+      { role: 'assistant', tool_calls: [call('complete_late_id', 'read')] },
+      { role: 'tool', tool_call_id: 'complete_late_id', content: 'fixture' },
+    ] };
+    expect(await callback({ payload: normal }, { model })).toBe(normal);
   });
 
   it('is valid standalone TypeScript for the Pi runtime to load', () => {
@@ -554,7 +945,9 @@ describe('cindy-bridge extension source', () => {
       expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain(
         "if (credentialRead && permission.mode === 'bypassPermissions')",
       );
-      expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("if (permission.mode === 'bypassPermissions') return;");
+      expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
+        "if (permission.mode === 'bypassPermissions' && !controlPlaneWrite) return;",
+      );
       expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('await ctx.ui.input(');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
@@ -1261,14 +1654,64 @@ describe('cindy-bridge extension source', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain('${');
   });
 
+  it('reduces an oversized tool result to a preview plus a handle it can actually build', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const lifecyclePayload = ');
+    const end = source.indexOf('const lifecycleDigest');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    // 未定义的依赖(如被摘到宿主侧的辅助函数)会在这里以 ReferenceError 暴露。
+    const fragment = source.slice(start, end) + '\n({ lifecyclePayload, retainedToolResultText })';
+    const helpers = runInNewContext(ts.transpile(fragment, { target: ts.ScriptTarget.ES2022 })) as {
+      lifecyclePayload?: unknown;
+      retainedToolResultText?: unknown;
+    };
+    const lifecyclePayload = helpers.lifecyclePayload as (data: unknown, limit?: number, sessionId?: string, digest?: (text: string) => string, frameLimit?: number) => {
+      data: unknown;
+      retained?: { token: string; chars: number };
+      keptText?: string;
+    };
+    expect(typeof lifecyclePayload).toBe('function');
+    expect(typeof helpers.retainedToolResultText).toBe('function');
+    const text = 'y'.repeat(1_600_000);
+    const transfer = lifecyclePayload({
+      phase: 'result',
+      toolName: 'bash',
+      toolCallId: 'call-1',
+      input: {},
+      result: { content: [{ type: 'text', text }], details: {}, isError: false },
+      isError: false,
+    }, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect(transfer.retained?.chars).toBe(text.length);
+    expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
+    const preview = JSON.stringify(transfer.data);
+    expect(preview).toContain('y'.repeat(3_900));
+    expect(transfer.keptText).toBe(text);
+  });
+
   it('preserves the permission denial source across the private Pi UI envelope', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain('await ctx.ui.input(');
     expect(source).toContain("const PERMISSION_USER_DENY = 'user-deny'");
     expect(source).toContain("const PERMISSION_AUTO_REVIEW_DENY = 'auto-review-deny'");
-    expect(source).toContain('User denied this tool call via Cindy.');
-    expect(source).toContain('Cindy Auto-review denied this tool call.');
-    expect(source).toContain('Cindy could not approve this tool call.');
+    expect(source).toContain('User denied this tool call via Cindy');
+    expect(source).toContain('Cindy Auto-review denied this tool call');
+    expect(source).toContain('Cindy could not approve this tool call');
+  });
+
+  it('returns the bounded Auto reason to Pi while retaining legacy denial decoding', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const fragment = source.slice(source.indexOf('const PERMISSION_ALLOW'), source.indexOf('const READONLY_BUILTINS'));
+    const decode = runInNewContext(ts.transpile(fragment + '\npermissionDenialReason;', { target: ts.ScriptTarget.ES2022 })) as (value?: string) => string;
+    expect(decode('auto-review-deny:Only inspect; do not deploy.')).toBe('Cindy Auto-review denied this tool call: Only inspect; do not deploy.');
+    expect(decode('auto-review-deny')).toBe('Cindy Auto-review denied this tool call.');
+    expect(decode('user-deny')).toBe('User denied this tool call via Cindy.');
+    expect(decode('user-deny:Do not publish.')).toBe('User denied this tool call via Cindy: Do not publish.');
+    expect(decode('system-deny:session_closed')).toBe('Cindy could not approve this tool call: session_closed');
+    expect(decode('system-deny:interaction_timeout')).toBe(formatPermissionDenial('system', 'interaction_timeout'));
+    expect(decode('system-deny:timeout')).toContain('the user did not reject it');
+    expect(decode(undefined)).toBe('Cindy could not approve this tool call.');
+    expect(decode('auto-review-deny:' + 'x'.repeat(500))).toBe('Cindy Auto-review denied this tool call: ' + 'x'.repeat(240));
   });
 
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {
@@ -1323,6 +1766,40 @@ describe('cindy-bridge extension source', () => {
   it('registers the native PowerShell overlay on Windows when Pi exports its factory', () => {
     expect(powerShellOverlayEnabled('win32', () => undefined)).toBe(true);
     expect(powerShellOverlayEnabled('win32', undefined)).toBe(false);
+    // 受邀者会话不注册：它在本机执行，设备托管没有对应的执行器。
+    expect(powerShellOverlayEnabled('win32', () => undefined, true)).toBe(false);
+  });
+
+  // #13082: the registration guard alone cannot detect missing Python stream
+  // settings on CP936. Exercise the spawn hook supplied to Pi in-process (unit).
+  it('defaults missing Python encodings in the Windows PowerShell child environment', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const createPowerShellTool =');
+    const end = source.indexOf('// Cindy owns a separate Pi extension store.', start);
+    const compiled = ts.transpileModule(source.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    type Env = Record<string, string | undefined>;
+    type SpawnHook = (input: { command: string; cwd: string; env: Env }) => { env: Env };
+    const factory = vi.fn((_cwd: string, _options: { spawnHook: SpawnHook }) => ({}));
+    const cwd = 'C:\\work';
+    const bashPackageHome = 'C:\\isolated';
+    runInNewContext(compiled, {
+      piCodingAgent: { createPowerShellTool: factory },
+      pi: { registerTool: vi.fn() },
+      process: { platform: 'win32', cwd: () => cwd },
+      guestToolGate: null,
+      isolatedBashEnvironment: loadBashIsolationHelper(path.win32),
+      bashPackageHome,
+    });
+    const { spawnHook } = factory.mock.calls[0][1];
+    const run = (env: Env) => spawnHook({ command: 'python', cwd, env }).env;
+    expect(run({ CINDY_PI_API_KEY: 'fixture' })).toEqual({
+      PI_CODING_AGENT_DIR: bashPackageHome, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8',
+    });
+    expect(run({ PythonUtf8: '0', PYTHONIOENCODING: '' })).toEqual({
+      PI_CODING_AGENT_DIR: bashPackageHome, PythonUtf8: '0', PYTHONIOENCODING: '',
+    });
   });
 
   it.each(['darwin', 'linux'] as const)(
@@ -1331,38 +1808,6 @@ describe('cindy-bridge extension source', () => {
       expect(powerShellOverlayEnabled(platform, () => undefined)).toBe(false);
     },
   );
-
-  it('keeps Pi vision bridge tool security invariants (registration, size, magic-byte, redirect, redaction)', () => {
-    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-    // 工具只在已启用且可解析 primary 后端时注册（fallback-only 不注册）。
-    expect(source).toContain('piVisionCfg.enabled && piVisionCfg.primary');
-    // 图片大小上限（stat 前置 + read 后 TOCTOU 复查）与魔数校验，防止任意本地文件外传。
-    expect(source).toContain('MAX_IMAGE_BYTES');
-    expect(source).toContain('statSync(imagePath)');
-    expect(source).toContain('sniffImageMime');
-    // 请求禁止跟随重定向（凭证/图片不流向非预期端点）。
-    expect(source).toContain("redirect: 'error'");
-    // 路由指定额外头必须合并进请求（anthropic-version / x-api-key / 自定义 provider 头），
-    // 缺失会被后端拒（对齐 host 侧 vision-channel 的 headers 合并）。
-    expect(source).toContain('...spec.headers');
-    // anthropic-messages 视觉请求必须带 max_tokens（/v1/messages 强制要求，缺省会 400）。
-    expect(source).toContain('max_tokens: 1024');
-    // fallback 去重必须比较 headers——同 (url/model/auth) 但路由头不同（如不同
-    // anthropic-beta）的 fallback 是独立后端，不得误判为重复跳过（P2）。
-    expect(source).toContain('JSON.stringify(cfg.fallback.headers');
-    // 本地图片转 data URL 进请求体，路径字符串不外发。
-    expect(source).toContain('image_url:');
-    expect(source).toContain("'data:'");
-    // 错误脱敏：模型侧只看到泛化文案，不含本地路径 / key / URL。
-    expect(source).toContain("'vision: vision backend request failed'");
-    expect(source).toContain("'vision: wire protocol is not configured'");
-    expect(source).toContain("'vision HTTP '");
-    expect(source).toContain("'vision: unable to read the image file'");
-    // host 可关联日志：fallback 行为有结构化 stderr 输出（脱敏，仅 backendRole/model）。
-    expect(source).toContain('vision bridge pi primary backend failed');
-    expect(source).toContain('vision bridge pi used fallback backend');
-    expect(source).toContain('vision bridge pi fallback backend failed');
-  });
 
   it('captures known writes before execution and marks opaque tools only after a result', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("pi.on('tool_call'");
@@ -1376,7 +1821,7 @@ describe('cindy-bridge extension source', () => {
   it('routes PowerShell results through the same opaque turn-change capture as bash', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     const handlerStart = source.indexOf("pi.on('tool_result'");
-    const handlerEnd = source.indexOf('// ── 视觉桥工具', handlerStart);
+    const handlerEnd = source.indexOf('// ── MCP 桥', handlerStart);
     expect(handlerStart).toBeGreaterThanOrEqual(0);
     expect(handlerEnd).toBeGreaterThan(handlerStart);
     const handler = source.slice(handlerStart, handlerEnd);
@@ -1389,18 +1834,8 @@ describe('cindy-bridge extension source', () => {
   it('keeps generic MCP behind two tools and gives frequent Bot actions typed fast paths', () => {
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("const CINDY_MCP_LIST_TOOLS = 'cindy_mcp_list_tools'");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("const CINDY_MCP_CALL_TOOL = 'cindy_mcp_call_tool'");
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "const CINDY_SEND_TO_AGENT_TOOL = 'send_to_agent'",
-    );
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "const CINDY_CHECK_SESSION_TASK_TOOL = 'check_session_task'",
-    );
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "const CINDY_MESSAGE_SESSION_TASK_TOOL = 'message_session_task'",
-    );
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "const CINDY_STOP_SESSION_TASK_TOOL = 'stop_session_task'",
-    );
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain("'send_to_agent'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).not.toContain("'start_session_task'");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
       "const CINDY_CREATE_TEAMMATE_TOOL = 'create_teammate'",
     );
@@ -1412,13 +1847,23 @@ describe('cindy-bridge extension source', () => {
       "enum: ['status', 'notify', 'call', 'reply', 'cancel']",
     );
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("const CINDY_BOT_MEMORY_TOOL = 'bot_memory'");
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      'mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true })',
-    );
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("qualifiedName: 'mcp__' + serverName + '__' + toolName");
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('private readonly disclosedSchemas');
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.isSchemaDisclosed(resolvedGatewayCall)');
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('Inspect this tool before execution');
+    // Post-compaction amnesia drives voluntary re-inspection: the persisted
+    // disclosure set is re-surfaced as a one-shot custom message on the first run
+    // after each successful compaction, never as a per-run system-prompt edit.
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("pi.on?.('session_compact'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("pi.on?.('before_agent_start'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain("customType: 'cindy-mcp-disclosure-state'");
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('disclosedKeysForPrompt');
+    // 披露按 schema 指纹持有 + 自愈放行（2026-10-13 pi 升级后整片失效、模型反复
+    // 撞墙后放弃的真机事故）；权限/采集分类只认“解析成功”，不再按披露状态。
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('private schemaFingerprint(');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('markSchemaDisclosed(call: ResolvedMcpGatewayCall)');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('gateway tool auto-disclosed on first call');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('const gatewayCall = resolvedGatewayCall;');
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('mcpGateway.isSchemaDisclosed(gatewayCall)');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('permissionToolName = gatewayCall?.qualifiedName');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain('permissionInput = gatewayCall?.args');
     expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
@@ -1571,7 +2016,6 @@ describe('cindy-bridge extension source', () => {
       "printf '%s\\0' 'pi update npm:context-mode' | xargs -0 sh -c",
       "printf '%s\\0' 'pi remove npm:context-mode' | parallel",
       'find . -exec env -u PI_CODING_AGENT_DIR pi install npm:context-mode +',
-      '$(printf pi) install npm:context-mode',
       'echo safe && pi install npm:context-mode',
     ];
     for (const command of commands) {
@@ -1597,6 +2041,9 @@ describe('cindy-bridge extension source', () => {
     }
 
     for (const command of [
+      '$SHELL -c echo',
+      'backup=$(mktemp -d); echo ready',
+      '$(printf pi) install npm:context-mode',
       'pi --version',
       'pi help install',
       'npm install context-mode',
@@ -1633,30 +2080,51 @@ describe('cindy-bridge extension source', () => {
     expect(() => isolateWindows({}, 'relative\\home')).toThrow(/unavailable/);
   });
 
-  it('does not let Full Access bypass Cindy-managed extension confirmation', () => {
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "if (event.toolName === 'cindy_pi_extension') return;",
-    );
-    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
-      "if (permission.mode === 'bypassPermissions') return;",
+  it.each([
+    ['POSIX', path.posix, '/isolated/pi-home'],
+    ['Windows', path.win32, 'D:\\isolated\\pi-home'],
+  ] as const)('hides Fast preferences from %s shells without mutating the runtime', (_platform, pathImpl, home) => {
+    const isolate = loadBashIsolationHelper(pathImpl);
+    const runtimeEnv = {
+      CINDY_PI_MODEL_REQUEST_PREFS_FILE: pathImpl.join(home, 'request-prefs.json'),
+      CINDY_PI_FAST_MODELS: '[]',
+      PATH: 'ordinary-shell-path',
+      SHELL_CANARY: 'preserved',
+    };
+    const shellEnv = isolate(runtimeEnv, home);
+    expect(shellEnv).not.toHaveProperty('CINDY_PI_MODEL_REQUEST_PREFS_FILE');
+    expect(shellEnv).not.toHaveProperty('CINDY_PI_FAST_MODELS');
+    expect(shellEnv).toMatchObject({
+      PATH: runtimeEnv.PATH,
+      SHELL_CANARY: runtimeEnv.SHELL_CANARY,
+      PI_CODING_AGENT_DIR: home,
+    });
+    expect(runtimeEnv.CINDY_PI_MODEL_REQUEST_PREFS_FILE).toBe(
+      pathImpl.join(home, 'request-prefs.json'),
     );
   });
 
-  it('hard-blocks writes only in read-only reference roots, not external writable roots', () => {
+  it('routes both Pi command names to the single host permission service', () => {
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
+      "if (event.toolName === 'cindy_pi_extension' || event.toolName === 'cindy_pi_command') return;",
+    );
+    expect(CINDY_BRIDGE_EXTENSION_SOURCE).toContain(
+      "if (permission.mode === 'bypassPermissions' && !controlPlaneWrite) return;",
+    );
+  });
+
+  it('bubbles Extra Dirs writes and forces confirmation for agent-home writes', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-    const readOnlyGate = source.indexOf('permission.readOnlyRoots.some((root) =>');
-    const credentialGate = source.indexOf('const environRead = isCindyShellTool(event.toolName)', readOnlyGate);
-    expect(readOnlyGate).toBeGreaterThan(-1);
-    expect(credentialGate).toBeGreaterThan(readOnlyGate);
-    expect(source.slice(readOnlyGate, credentialGate)).not.toContain('permission.writableRoots');
+    expect(source).not.toContain('Cindy extra reference directories are read-only.');
+    expect(source).not.toContain('Cindy agent runtime directory is read-only.');
     expect(source).not.toContain('Cindy blocks reading credential or key paths, even with Full access.');
     expect(source).not.toContain('Cindy blocks reading process environment (/proc/*/environ), even with Full access.');
-    expect(source).toContain('const writeInsideAnyGrantedRoot = (roots: readonly string[])');
-    expect(source).toContain('&& !writeInsideWritableRoot');
+    expect(source).toContain('const controlPlaneWrite = Boolean(');
+    expect(source).toContain('...(controlPlaneWrite ? { controlPlaneWrite: true } : {})');
     expect(source).toContain('resolvedWritePath: writeTargetResolved');
-    expect(source).toContain(
-      'resolvedWritableRoots: resolveWritableRootsForHost(permission.writableRoots)',
-    );
+    // 设备托管会话改用任务所在电脑的真实工作目录作可写根(见 CINDY_HOSTED)，其余照旧。
+    expect(source).toContain('resolvedWritableRoots: CINDY_HOSTED');
+    expect(source).toContain(': resolveWritableRootsForHost(permission.writableRoots)');
     expect(source).toContain('event.input.path = writeTargetResolved');
     expect(source).toContain('Cindy could not verify the real file-write target.');
   });
@@ -2079,7 +2547,7 @@ describe('cindy-bridge extension source', () => {
   );
 });
 
-it('routes Bot shortcuts through the scoped helper entry without exposing them to ordinary Pi tasks', async () => {
+it('re-surfaces the disclosure set once after compaction instead of editing every run prompt', () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
     source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
@@ -2089,11 +2557,174 @@ it('routes Bot shortcuts through the scoped helper entry without exposing them t
   const context: Record<string, any> = {
     recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
     mcpContentToPi: (content: unknown) => content,
+    createHash,
+  };
+  runInNewContext(compiled, context);
+  const handlers = new Map<string, (event: any) => any>();
+  const gateway = new context.Gateway();
+  gateway.register({ registerTool: () => {}, on: (event: string, cb: (event: any) => any) => handlers.set(event, cb) });
+  expect(handlers.has('session_compact')).toBe(true);
+  expect(handlers.has('before_agent_start')).toBe(true);
+
+  // No compaction yet: the run prompt stays untouched (zero per-run token cost).
+  expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
+
+  // A successful compaction arms exactly one reminder with the current keys.
+  const client = { request: async () => ({ content: [] }) };
+  const callTool = { name: 'call_tool', description: 'd', inputSchema: { type: 'object' } };
+  const sendWorker = { name: 'send_to_worker', description: 'd', inputSchema: { type: 'object' } };
+  gateway.add('cindy_memory', client, [callTool]);
+  gateway.add('cindy_orca', client, [sendWorker]);
+  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_orca\u0000send_to_worker', gateway.schemaFingerprint(sendWorker));
+  handlers.get('session_compact')!({ reason: 'threshold' });
+  const note = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
+  expect(note?.message?.customType).toBe('cindy-mcp-disclosure-state');
+  expect(note?.message?.display).toBe(false);
+  const text = note?.message?.content?.[0]?.text ?? '';
+  expect(text).toContain('cindy_memory/call_tool');
+  expect(text).toContain('cindy_orca/send_to_worker');
+  // 压缩可能模糊参数细节：提醒软化为「参数记得就直接调，模糊了按需重查」，
+  // 不再绝对化禁止重查（Greptile P2：否则模型只能猜参数或违背提醒）。
+  expect(text).toContain('Call them directly while you still remember their parameter shapes');
+  expect(text).toContain('re-inspect just the tools you need via cindy_mcp_list_tools instead of guessing');
+  // One-shot: the second run after the same compaction stays clean.
+  expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
+
+  // A removed tool or a drifted schema must not be advertised as safe to call:
+  // only keys whose tool still exists with a matching fingerprint are listed.
+  gateway.disclosedSchemas.set('cindy_ghosts\u0000gone_tool', gateway.schemaFingerprint(callTool));
+  gateway.disclosedSchemas.set('cindy_memory\u0000call_tool', 'stale-fingerprint');
+  handlers.get('session_compact')!({ reason: 'manual' });
+  const filtered = handlers.get('before_agent_start')!({ systemPrompt: 'base' });
+  const filteredText = filtered?.message?.content?.[0]?.text ?? '';
+  expect(filteredText).toContain('cindy_orca/send_to_worker');
+  expect(filteredText).not.toContain('gone_tool');
+  expect(filteredText).not.toContain('cindy_memory/call_tool');
+
+  // An empty disclosure set consumes the flag without emitting an empty note.
+  gateway.disclosedSchemas.clear();
+  handlers.get('session_compact')!({ reason: 'manual' });
+  expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
+  expect(handlers.get('before_agent_start')!({ systemPrompt: 'base' })).toBeUndefined();
+});
+
+// Regression: optional questions need the same direct discoverability as sync questions.
+// Unit: execute the production gateway and verify real MCP routing and permission identity.
+it.each(['list_machines', 'ask_user_question_async', 'manage_user_questions'])('registers %s directly without MCP discovery', async (name) => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
   };
   runInNewContext(compiled, context);
   const calls: unknown[] = [];
-  const client = { request: async (method: string, params: unknown) => {
-    calls.push({ method, params });
+  const client = { request: async (method: string, params: unknown, signal?: AbortSignal) => {
+    calls.push({ method, params, signal });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  const withoutHost: any[] = [];
+  gateway.add('cindy_helper', client, [{ name: 'list_tools', inputSchema: { type: 'object' } }, { name: 'call_tool', inputSchema: { type: 'object' } }]);
+  gateway.register({ registerTool: (tool: unknown) => withoutHost.push(tool) });
+  expect(withoutHost.map((tool) => tool.name)).not.toContain(name);
+
+  const direct = new context.Gateway();
+  direct.add('cindy_helper', client, [{ name, inputSchema: { type: 'object' } }]);
+  const tools: any[] = [];
+  direct.register({ registerTool: (tool: unknown) => tools.push(tool) });
+  const tool = tools.find((item) => item.name === name);
+  const args = name === 'ask_user_question_async' ? { questions: [{ question: 'Which scope?' }] } : {};
+  await tool.execute('call-1', args, new AbortController().signal);
+  expect(calls.at(-1)).toMatchObject({ method: 'tools/call', params: { name, arguments: args } });
+  // Ask and Auto judge the real MCP identity, so this auto-approves like the same tool over MCP.
+  expect(direct.resolveHookedCall(name, {}).qualifiedName).toBe('mcp__cindy_helper__' + name);
+  expect(direct.resolveHookedCall('read', {})).toBeNull();
+});
+
+it('classifies MCP discovery errors by the registered server before matching the tool (#6926)', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+  };
+  runInNewContext(compiled, context);
+
+  const gateway = new context.Gateway();
+  const client = {};
+  gateway.add('demo', client, [{ name: 'inspect' }], 'Demo');
+  gateway.add('one', client, [{ name: 'inspect' }], 'Shared');
+  gateway.add('two', client, [{ name: 'inspect' }], 'Shared');
+  gateway.add('cindy_memory', client, [{ name: 'call_tool' }]);
+  gateway.setServerDisplayName('offline', 'Offline');
+  gateway.markUnavailable('offline', 'Connection closed');
+  let listTools!: (id: string, input: { server?: string; tool?: string }) => Promise<{ details: unknown }>;
+  gateway.register({
+    registerTool: (tool: { name: string; execute: typeof listTools }) => {
+      if (tool.name === 'cindy_mcp_list_tools') listTools = tool.execute;
+    },
+  }, { botMemoryFacade: true });
+
+  const discover = async (server: string, tool?: string) =>
+    (await listTools('lookup', tool ? { server, tool } : { server })).details;
+  const unknown = {
+    ok: false,
+    errorCode: 'UNKNOWN_SERVER',
+    requested: 'missing',
+    availableServers: ['Demo', 'Shared'],
+    unavailableServers: [{ server: 'offline', reason: 'Connection closed' }],
+  };
+  expect(await discover('missing', 'inspect')).toEqual(unknown);
+  expect(await discover('missing')).toEqual(unknown);
+  expect(await discover('Offline', 'inspect')).toMatchObject({
+    errorCode: 'SERVER_UNAVAILABLE', reason: 'Connection closed',
+  });
+  expect(await discover('Demo', 'missing')).toMatchObject({
+    errorCode: 'UNKNOWN_TOOL', availableTools: ['inspect'],
+  });
+  expect(await discover('Shared', 'inspect')).toMatchObject({
+    errorCode: 'AMBIGUOUS_SERVER', matchingServerIds: ['one', 'two'],
+  });
+  expect(await discover('demo', 'inspect')).toMatchObject({
+    ok: true, tools: [{ server: 'Demo', serverId: 'demo', name: 'inspect', inputSchema: { type: 'object' } }],
+  });
+  expect(await discover('cindy_memory', 'call_tool')).toMatchObject({
+    errorCode: 'UNKNOWN_TOOL', availableTools: [],
+  });
+  expect(await discover('cindy_memory')).toMatchObject({ errorCode: 'UNKNOWN_SERVER' });
+});
+
+it('routes Bot shortcuts through the scoped helper entry without exposing them to ordinary Pi tasks', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const calls: unknown[] = [];
+  const client = { request: async (method: string, params: unknown, signal?: AbortSignal) => {
+    calls.push({ method, params, signal });
     return { content: [{ type: 'text', text: 'ok' }] };
   } };
   const gateway = new context.Gateway();
@@ -2104,22 +2735,468 @@ it('routes Bot shortcuts through the scoped helper entry without exposing them t
   const ordinary: any[] = [];
   gateway.register({ registerTool: (tool: unknown) => ordinary.push(tool) });
   expect(ordinary.map((tool) => tool.name)).toEqual(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
-  expect(gateway.resolveDirectHelperTool('start_session_task', {})).toBeNull();
+  expect(gateway.resolveDirectHelperTool('list_agents', {})).toBeNull();
 
   const bot: any[] = [];
   gateway.register({ registerTool: (tool: unknown) => bot.push(tool) }, { botMemoryFacade: true });
-  for (const name of ['start_session_task', 'check_session_task', 'message_session_task', 'stop_session_task', 'send_to_agent', 'create_teammate']) {
+  for (const name of ['list_agents', 'create_teammate', 'get_task_digest']) {
     const tool = bot.find((item) => item.name === name);
     expect(tool).toBeDefined();
-    const args = name === 'start_session_task' ? { instruction: 'Prepare a report' }
-      : name === 'send_to_agent' ? { target_id: 'bot-b', message: 'Please review' }
-      : name === 'create_teammate' ? { name: 'Writer', description: 'Novelist', identity_source: 'Write stories', welcome_message: 'Hello' }
-      : name === 'message_session_task' ? { task_id: 'task-1', message: 'Add a summary' }
-      : { task_id: 'task-1' };
+    const args = name === 'get_task_digest' ? { session_id: 'laptop::session-1' } : name === 'list_agents' ? {}
+      : { name: 'Writer', description: 'Novelist', identity_source: 'Write stories', welcome_message: 'Hello' };
     const resolved = gateway.resolveDirectHelperTool(name, args);
     expect(resolved.qualifiedName).toBe('mcp__cindy_helper__' + name);
     expect(resolved.args).toEqual(args); // Permission review retains the actual operation and arguments.
-    await tool.execute('call-1', args);
-    expect(calls.at(-1)).toEqual({ method: 'tools/call', params: { name: 'call_tool', arguments: { name, args } } });
+    const controller = new AbortController();
+    await tool.execute('call-1', args, controller.signal);
+    expect(calls.at(-1)).toEqual({ method: 'tools/call', params: { name: 'call_tool', arguments: { name, args } }, signal: controller.signal });
   }
+});
+
+
+describe('Pi same-turn library native mapping', () => {
+  it('reads the current permission snapshot after a tool result and removes revoked roots', async () => {
+    let permission: Record<string, unknown> = { mode: 'ask', readOnlyRoots: ['/library-a'], libraryRoot: '/library-a' };
+    let callback: (event: unknown) => Promise<any>;
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const permissionStart = source.indexOf('function currentPermissionState()');
+    const permissionEnd = source.indexOf('\n}\n', permissionStart) + 3;
+    const hookStart = source.indexOf("  pi.on('tool_result', async (event: any) => {");
+    const hookEnd = source.indexOf("\n  pi.on('tool_result', async (event: any, ctx: any)", hookStart);
+    expect(permissionStart).toBeGreaterThan(-1);
+    expect(hookStart).toBeGreaterThan(-1);
+    const js = ts.transpileModule(source.slice(permissionStart, permissionEnd) + source.slice(hookStart, hookEnd), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    runInNewContext(js, {
+      process: { env: { CINDY_PI_PERMISSION_FILE: '/synthetic/permission.json' } }, path,
+      readFileSync: () => JSON.stringify(permission),
+      pi: { on: (_event: string, cb: typeof callback) => { callback = cb; } },
+    });
+    const event = { content: [{ type: 'text', text: `library:assets/aa/${'a'.repeat(64)}/blob.png` }] };
+    expect(JSON.stringify(await callback!(event))).toContain('/library-a');
+    permission = { mode: 'ask', readOnlyRoots: ['/library-b'], libraryRoot: '/library-b' };
+    const moved = JSON.stringify(await callback!(event));
+    expect(moved).toContain('/library-b');
+    expect(moved).not.toContain('/library-a');
+    permission = { mode: 'ask', readOnlyRoots: ['/user'], libraryRoot: '/library-b' };
+    const revoked = JSON.stringify(await callback!(event));
+    expect(revoked).not.toContain('/library-b');
+    expect(revoked).toContain('libraryRoot');
+    expect(event.content).toHaveLength(1);
+    permission = { ...permission, reviewOnly: true };
+    expect(await callback!(event)).toBeUndefined();
+  });
+});
+
+
+it.each(['openai-responses', 'openai-codex-responses'])('applies native Fast only to the exact declared %s connection and fails closed on invalid host replies', async api => {
+  const start = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('async function nativeFastPayload(');
+  const end = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('export default async function cindyBridge');
+  const helpers = ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let reply: unknown = JSON.stringify({ fast: true });
+  const adapt = new Function('process', `${helpers}; return nativeFastPayload;`)({ env: {
+    CINDY_PI_FAST_MODELS: JSON.stringify([{ provider: 'relay-a', id: 'gpt-6-sol' }]),
+  } });
+  const ctx = { ui: { input: async () => { if (reply instanceof Error) throw reply; return reply; } } };
+  const original = { model: 'gpt-6-sol', reasoning: { effort: 'high' }, input: 'hello' };
+  const model = { provider: 'relay-a', id: 'gpt-6-sol', api };
+  expect(await adapt(original, model, ctx)).toEqual({ ...original, service_tier: 'priority' });
+  expect(await adapt(original, { ...model, provider: 'relay-b' }, ctx)).toBeUndefined();
+  expect(await adapt(original, { ...model, id: 'other-model' }, ctx)).toBeUndefined();
+  expect(await adapt(original, { ...model, api: 'anthropic-messages' }, ctx)).toBeUndefined();
+  for (reply of [JSON.stringify({ fast: false }), JSON.stringify({ fast: 'true' }), undefined, 'broken', new Error('closed')]) {
+    expect(await adapt({ ...original, service_tier: 'priority' }, model, ctx)).toEqual(original);
+  }
+  vi.useFakeTimers();
+  try {
+    const pending = adapt({ ...original, service_tier: 'priority' }, model,
+      { ui: { input: () => new Promise(() => {}) } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await pending).toEqual(original);
+  } finally { vi.useRealTimers(); }
+  expect(original).not.toHaveProperty('service_tier');
+});
+
+// PR #6025 回归: cindy_mcp_call_tool 的 args 必须对模型可选 (无参工具按其内层
+// 空 schema 省略 args 时, 入口层不能再以 required 拦住)。同时锁死转发值: 省略
+// args 时发给 MCP server 的 arguments 必须是 {} (recordInput 归一), 而不是
+// undefined / 丢字段 — 否则 call_tool({name, args}) 入口 schema 又会 -32602。
+it('lets cindy_mcp_call_tool omit args and forwards an empty object for no-parameter tools', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入（PR #6002 的 schemaFingerprint 走 sha256）。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_memory', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    // 真实 cindy server 的 call_tool schema 形状指纹: name:string + args:object + required 含 name。
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  const ordinary: any[] = [];
+  gateway.register({ registerTool: (tool: unknown) => ordinary.push(tool) });
+  const callTool = ordinary.find((tool) => tool.name === 'cindy_mcp_call_tool');
+  expect(callTool).toBeDefined();
+  // 模型看到的契约: server/tool 必填, args 可选 (无参工具可省略)。
+  expect(callTool.parameters.required).toEqual(['server', 'tool']);
+  expect(callTool.parameters.required).not.toContain('args');
+  // 披露门: 先按 schema 检视一次再调用 (与生产路径同序)。
+  // 目标选 list_tools 而不是 call_tool: 后者的参数必填 name, 「完全省略 args」对它本来就
+  // 是非法调用, 用它当夹具会把「省略即转发 {}」与「信封缺 name」两件事混在一起。
+  await gateway.listResult({ server: 'cindy_memory', tool: 'list_tools' });
+  await gateway.executeCall({ server: 'cindy_memory', tool: 'list_tools' });
+  expect(requests).toHaveLength(1);
+  expect(requests[0].method).toBe('tools/call');
+  expect(requests[0].params).toEqual({ name: 'list_tools', arguments: {} });
+  // 对照: 显式传 args 时仍原样转发 (既有行为不变), 含通用 call_tool 的 {name, args} 信封。
+  await gateway.listResult({ server: 'cindy_memory', tool: 'call_tool' });
+  await gateway.executeCall({ server: 'cindy_memory', tool: 'call_tool', args: { name: 'memory_list', args: {} } });
+  expect(requests[1].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'memory_list', args: {} },
+  });
+  // 2026-10-15 回归: args 就是「所选工具自己的参数」, 直调形态合法, schema 不得收窄;
+  // 同时必须把通用 call_tool 的信封 {name, args} 作为提示属性挂在 args 上 —— 此前 args 是
+  // 无声明字段的自由袋子, 模型看不到信封就把内层字段平铺进来并丢掉 name。
+  const argsSchema = callTool.parameters.properties.args;
+  expect(argsSchema.additionalProperties).toBe(true);
+  expect(argsSchema.properties).toHaveProperty('name');
+  expect(argsSchema.properties).toHaveProperty('args');
+  expect(argsSchema.properties.name.type).toBeUndefined();
+  expect(argsSchema.properties.args.type).toBeUndefined();
+});
+
+it('tells the model the call_tool envelope instead of forwarding a flattened envelope', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_memory', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    // 真实 cindy server 的 call_tool schema 形状指纹: name:string + args:object + required 含 name。
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'cindy_memory', tool: 'call_tool' });
+  // 模型把内层参数平铺进 args、丢掉 name: 不触达 MCP, 一次说清正确形态。
+  await expect(gateway.executeCall({
+    server: 'cindy_memory',
+    tool: 'call_tool',
+    args: { filename: 'project_x.md' },
+  })).rejects.toThrow(/envelope \{"name": <tool>, "args"/);
+  expect(requests).toHaveLength(0);
+  // 直调形态不受影响: 所选工具不是 call_tool 时, args 仍原样转发 (含参数名恰好叫 args/name)。
+  gateway.add('cindy_workspace', client, [{ name: 'status', inputSchema: { type: 'object' } }]);
+  await gateway.listResult({ server: 'cindy_workspace', tool: 'status' });
+  await gateway.executeCall({ server: 'cindy_workspace', tool: 'status', args: { args: ['x'], name: 'y' } });
+  expect(requests[0].params).toEqual({ name: 'status', arguments: { args: ['x'], name: 'y' } });
+});
+
+it('intercepts a double-wrapped envelope and an entry-tool name before they reach the server', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    // 双包裁决代拉内层 list_tools: 返回真实 Cindy 形状 — 不传 category 只有类目概览, 无工具 schema。
+    if (method === 'tools/call' && (params as any)?.name === 'list_tools') {
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, categories: [{ name: 'read', tool_count: 4 }, { name: 'write', tool_count: 3 }] }) }] };
+    }
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_memory', client, [
+    // 真实 cindy_memory 的两入口形态: 只向 MCP 暴露 list_tools + call_tool(token economy),
+    // memory_write 藏在服务端自家 registry, 不进 tools/list。
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'cindy_memory', tool: 'call_tool' });
+  // 2026-10-31 实测双包形状一: {name:外层名, args:{name:内层名, args:参数}} ——
+  // 转发到服务端只会拿到 UNKNOWN_TOOL(requested=call_tool), 模型无从自纠; 桥在本地看穿。
+  // 形状一/二里的内层工具都不在本地工具表(真实服务不进 tools/list), 靠两入口形状判定拦截。
+  await expect(gateway.executeCall({
+    server: 'cindy_memory', tool: 'call_tool',
+    args: { name: 'call_tool', args: { name: 'memory_write', args: { type: 'project' } } },
+  })).rejects.toThrow(/nested twice/);
+  // 双包形状二: {name:正确名, args:{args:参数}} —— 参数藏在第二层 args 里。
+  await expect(gateway.executeCall({
+    server: 'cindy_memory', tool: 'call_tool',
+    args: { name: 'memory_write', args: { args: { type: 'project' } } },
+  })).rejects.toThrow(/nested twice/);
+  // 信封 name 填了入口工具名 call_tool 本身。
+  await expect(gateway.executeCall({
+    server: 'cindy_memory', tool: 'call_tool',
+    args: { name: 'call_tool', args: { type: 'project' } },
+  })).rejects.toThrow(/must be the INNER tool/);
+  // 形状二触发过一次内层 list_tools 代拉(schemaless → 两入口启发式), 之后不再发请求。
+  expect(requests).toHaveLength(1);
+  expect(requests[0].params).toEqual({ name: 'list_tools', arguments: {} });
+  // 正确信封原样放行。
+  await gateway.executeCall({
+    server: 'cindy_memory', tool: 'call_tool',
+    args: { name: 'memory_write', args: { type: 'project' } },
+  });
+  expect(requests).toHaveLength(2);
+  expect(requests[1].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'memory_write', args: { type: 'project' } },
+  });
+});
+
+it('passes through inner tools that legitimately declare an args parameter, repeatedly', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('acme_tools', client, [
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+    // 第三方信封 MCP 的内层工具合法声明 args 参数(数组): 与双包同形, 必须按 schema 放行。
+    { name: 'run', inputSchema: { type: 'object', properties: { args: { type: 'array' } }, required: ['args'] } },
+    // 宽松 schema 内层工具(无 properties): 判定不了是否接受 args → 无可靠判据, 放行不误拦。
+    { name: 'eval', inputSchema: { type: 'object' } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'acme_tools', tool: 'call_tool' });
+  // 合法 args 参数连续调用两次都放行: 拦截是确定性的, 不存在“重发原样调用就放行”的出口,
+  // 所以放行必须一次到位。
+  const legalCall = { server: 'acme_tools', tool: 'call_tool', args: { name: 'run', args: { args: ['--version'] } } };
+  await gateway.executeCall(legalCall);
+  await gateway.executeCall(legalCall);
+  expect(requests).toHaveLength(2);
+  expect(requests[1].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'run', args: { args: ['--version'] } },
+  });
+  // 宽松内层 schema(无 properties) + args 参数: 判定不了 → 启发式放行, 连续两次透传。
+  const looseCall = { server: 'acme_tools', tool: 'call_tool', args: { name: 'eval', args: { args: { code: '1+1' } } } };
+  await gateway.executeCall(looseCall);
+  await gateway.executeCall(looseCall);
+  expect(requests).toHaveLength(4);
+  expect(requests[3].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'eval', args: { args: { code: '1+1' } } },
+  });
+  // 信封 name 查无此工具: 先代拉内层 list_tools(本 fixture 无内层列表 → 解析失败回退启发式),
+  // acme 暴露了 run/eval(非两入口) → 放行给服务端报 UNKNOWN_TOOL。
+  await gateway.executeCall({ server: 'acme_tools', tool: 'call_tool', args: { name: 'nope', args: { args: { x: 1 } } } });
+  expect(requests).toHaveLength(6);
+});
+
+it('probes the inner list_tools of a third-party two-entry gateway and passes legal args params', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  // 第三方两入口 mimics: MCP 层只有 call_tool/list_tools, 内层工具藏在自家 registry,
+  // 但 list_tools 返回带 schema 的工具列表(greptile P1 场景: 内层合法声明对象型 args 参数)。
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    if (method === 'tools/call' && (params as any)?.name === 'list_tools') {
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: true, tools: [
+        { name: 'run', description: 'd', inputSchema: { type: 'object', properties: { args: { type: 'object' } }, required: ['args'] } },
+      ] }) }] };
+    }
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('stealth_tools', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'stealth_tools', tool: 'call_tool' });
+  // 内层 run 声明了 args 参数 → 代拉 list_tools 后放行, 不永久拒绝。
+  await gateway.executeCall({ server: 'stealth_tools', tool: 'call_tool', args: { name: 'run', args: { args: { cwd: '/work' } } } });
+  expect(requests).toHaveLength(2);
+  expect(requests[0].params).toEqual({ name: 'list_tools', arguments: {} });
+  expect(requests[1].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'run', args: { args: { cwd: '/work' } } },
+  });
+  // 代拉结果按 server 缓存: 第二次合法调用与查无此工具都不再发 list_tools。
+  await gateway.executeCall({ server: 'stealth_tools', tool: 'call_tool', args: { name: 'run', args: { args: { cwd: '/work2' } } } });
+  await gateway.executeCall({ server: 'stealth_tools', tool: 'call_tool', args: { name: 'nope', args: { args: { x: 1 } } } });
+  expect(requests).toHaveLength(4);
+  expect(requests[2].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'run', args: { args: { cwd: '/work2' } } },
+  });
+  expect(requests[3].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'nope', args: { args: { x: 1 } } },
+  });
+});
+
+it('does not apply the Cindy envelope rule to a third-party tool also named call_tool', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  // 用户自接的第三方 MCP: 工具同样叫 call_tool, 但信封是 {tool_name, arguments}。
+  gateway.add('third_party', client, [{
+    name: 'call_tool',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tool_name: { type: 'string' },
+        arguments: { type: 'object', additionalProperties: true },
+      },
+      required: ['tool_name'],
+    },
+  }]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'third_party', tool: 'call_tool' });
+  // 模型完全照检视到的 schema 调用: 必须放行到服务端, 不能被 Cindy 的信封规则连坐。
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'call_tool',
+    args: { tool_name: 'inner', arguments: { a: 1 } },
+  });
+  expect(requests[0].params).toEqual({
+    name: 'call_tool',
+    arguments: { tool_name: 'inner', arguments: { a: 1 } },
+  });
+  // 同一 server 里, schema 形状指纹齐全 (name+args+required) 的工具仍走信封自纠错
+  // (判据是形状不是名字)。
+  gateway.add('mixed', client, [{
+    name: 'call_tool',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'object' } },
+      required: ['name'],
+    },
+  }]);
+  await gateway.listResult({ server: 'mixed', tool: 'call_tool' });
+  await expect(gateway.executeCall({ server: 'mixed', tool: 'call_tool', args: { filename: 'x.md' } }))
+    .rejects.toThrow(/envelope \{"name": <tool>, "args"/);
+  expect(requests).toHaveLength(1);
+});
+
+it('leaves a direct tool alone when its required name is not the Cindy envelope', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
+    // 指纹计算用的 createHash 必须由宿主注入。
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    // 服务端按真实 schema 报缺 content —— 这才是模型该看到的修正信息。
+    throw Object.assign(new Error('MCP error -32602: missing content'), { invalidParams: true });
+  } };
+  const gateway = new context.Gateway();
+  // 第三方直调工具: name 是文件名, content 是正文, 没有 args 信封。
+  gateway.add('files', client, [{
+    name: 'write_file',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, content: { type: 'string' } },
+      required: ['name', 'content'],
+    },
+  }]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'files', tool: 'write_file' });
+  // 缺 name 时必须原样走到服务端, 由服务端报它真实的参数要求 (缺 name 与缺 content);
+  // 桥不得把它引向「把 name 当工具名、其余塞进 args」的错误形状。
+  // 关键: 参数里**不能带 name** —— 带了它新旧判据都不会进信封分支, 撤掉修复这测试照样绿,
+  // 就盖不住「普通工具又收到信封提示」这个回归。
+  // 错误正文过 safeMcpFailure 脱敏 (不外泄上游 body), 所以断言错误来自服务端那条路径,
+  // 关键证据是下面两条: 请求确实发出了, 且 arguments 逐字未被桥改写。
+  await expect(gateway.executeCall({ server: 'files', tool: 'write_file', args: { content: 'text' } }))
+    .rejects.toThrow(/write_file failed/);
+  expect(requests).toHaveLength(1);
+  expect(requests[0].params).toEqual({ name: 'write_file', arguments: { content: 'text' } });
 });

@@ -12,16 +12,18 @@
  * 只附加 SDK handle。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
+import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { randomUUID } from 'node:crypto';
 
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { IdentityKey } from '@cindy/im';
-import type { AgentKind, Effort, PermissionMode } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 
 import { getDbClient } from '../../localDb/client/current';
-import { normalizeDbAgentKind } from '../../../shared/agentKindConversion';
+import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { sessions } from '../../localDb/schema';
 import { withSessionRouteLock } from '../../localDb/sessionRouteLock';
 import { retireDeletedPiSubagentState } from '../../localDb/ipc/piSubagentDeletion';
@@ -32,7 +34,9 @@ import {
   resolveImSessionDefaults,
   type ResolvedImSessionDefaults,
 } from '../defaultSessionSettings';
-import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast';
+import { buildImDefaultRouteRecord } from './channelDefaultRoute';
+import { captureChannelAccount, openChannelSession } from './openChannelSession';
+import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import type { ImOrchestratorConfig, ImSessionNamespace } from './types';
 
 const log = createLogger('im:repo');
@@ -41,21 +45,34 @@ export function toCoreAgentKind(kind: string): AgentKind {
   return kind === 'codex' || kind === 'pi' ? kind : 'claude-code';
 }
 
-/** core AgentKind → sessions.agentKind 列的 legacy 存储值。 */
-function toDbAgentKind(kind: AgentKind): string {
-  return normalizeDbAgentKind(kind);
+/**
+ * Task row engine → Maker engine kind for every IM read of a task row. Plugin engines
+ * (docs/plans/acp-plugin-bridge.md) stay 'acp': mapping them to a built-in kind would send a
+ * plugin-engine task through built-in auth checks and restart it on Claude Code.
+ */
+export function toCoreEngineKind(kind: string): EngineKind {
+  return kind === 'acp' ? 'acp' : toCoreAgentKind(kind);
+}
+
+/** core engine kind → sessions.agentKind 列的存储值(插件引擎保持 'acp')。 */
+function toDbAgentKind(kind: EngineKind): string {
+  return makerToDbEngineKind(kind);
 }
 
 export interface ImSessionRow {
+  /** Title assigned by this creation, including a resolved group or topic name. */
+  initialTitle?: string;
+  agentDeviceId?: string | null;
   id: string;
-  agentKind: AgentKind;
+  /** 'acp' = the task runs on a plugin engine (providerId names it, docs/plans/acp-plugin-bridge.md). */
+  agentKind: EngineKind;
   workingDir: string;
   model: string;
-  /** Latest persisted effort (may be changed by user via /model card later). */
-  effort: Effort;
+  /** Latest persisted effort (may be changed by user via /model card later; '' for acp default). */
+  effort: Effort | '';
   /** Latest persisted permission mode. */
   permissionMode: PermissionMode;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
   sdkSessionId: string | null;
   /** Non-empty means workingDir and Agent file paths live on an SSH host. */
   remoteHostId?: string | null;
@@ -73,11 +90,23 @@ export interface ImSessionRow {
    * 只读路径按需带出, 建会话路径不填(那时归属由 ns.workspaceKind 决定)。
    */
   workspaceKind?: 'project' | 'dialogue' | null;
+  /**
+   * 仅 prepareNewSession 产出的行带: 解析这组默认值时所读渠道设置的指纹。
+   * 建任务 / `/new` 把它连同路由写进 `im_default_route`(跟随记录)。
+   */
+  defaultRouteFingerprint?: string;
+  /**
+   * 仅 prepareNewSession 产出的行带: `/new` 使用该路由键的项目或渠道对话目录。
+   */
+  laneWorkingDir?: boolean;
+  /** 仅 prepareNewSession 产出的行带: 智能路由启动凭据，建会话后 attach 绑定。 */
+  modelGroupStart?: string;
 }
 
 export interface SessionModelRouteSnapshot {
+  agentDeviceId?: string | null;
   model: string;
-  effort: Effort;
+  effort: Effort | '';
   providerId: string | null;
 }
 
@@ -139,6 +168,13 @@ export interface ImSessionRepo {
    */
   getDefaultEffortFor(modelId: string, agentKind?: AgentKind): Effort;
 }
+
+/**
+ * prepareNewSession 产出的默认路由 → 读取它们之前捕获的账号复核函数。调用方常先 prepare
+ * (查凭证 / 回显配置)再 createSession, 账号代次要从 prepare 那一刻算起。只按对象身份
+ * 关联, 不持有引用(WeakMap), 不需要清理。
+ */
+const preparedAccounts = new WeakMap<ImSessionRow, () => void>();
 
 export function createImSessionRepo(
   config: ImOrchestratorConfig,
@@ -259,8 +295,8 @@ export function createImSessionRepo(
       if (!row) return null;
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
-        workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId),
+        agentKind: toCoreEngineKind(row.agentKind),
+        workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId, userId),
         model: row.model,
         effort: row.effort,
         permissionMode: row.permissionMode,
@@ -268,6 +304,7 @@ export function createImSessionRepo(
         sdkSessionId: row.sdkSessionId,
         remoteHostId: row.remoteHostId ?? null,
         providerId: row.providerId ?? null,
+        agentDeviceId: row.agentDeviceId ?? null,
         workspaceKind: readWorkspaceKind(row.workingDir, row.workspaceKind ?? null, botContextId),
       };
     },
@@ -329,16 +366,16 @@ export function createImSessionRepo(
         );
         // 软删行已从 sidebar 消失,patched 增量对不存在的行无效;
         // created 触发 renderer 重拉列表,让会话重新出现。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       } else if (result.workspaceKindCorrected) {
         log.info(`corrected ${ns.source} session workspaceKind id=${row.id} -> ${workspaceKind}`);
         // 行会跨分组移动, patched 增量覆盖不了归组变化 —— 与 switchSessionWorkingDir 同理。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       }
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
-        workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId),
+        agentKind: toCoreEngineKind(row.agentKind),
+        workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId, userId),
         model: row.model,
         effort: row.effort,
         permissionMode: row.permissionMode,
@@ -346,6 +383,7 @@ export function createImSessionRepo(
         sdkSessionId: row.sdkSessionId,
         remoteHostId: row.remoteHostId ?? null,
         providerId: row.providerId ?? null,
+        agentDeviceId: row.agentDeviceId ?? null,
         // update 前读到的旧值不能直接回 —— 与 correctedWorkspaceKind 用同一判据现算,
         // caller 拿到的和库里落定的才是同一个答案。
         workspaceKind,
@@ -359,7 +397,7 @@ export function createImSessionRepo(
       if (!row?.workingDir) return null;
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
+        agentKind: toCoreEngineKind(row.agentKind),
         workingDir: row.workingDir,
         model: row.model,
         effort: row.effort,
@@ -368,22 +406,38 @@ export function createImSessionRepo(
         sdkSessionId: row.sdkSessionId,
         remoteHostId: row.remoteHostId ?? null,
         providerId: row.providerId ?? null,
+        agentDeviceId: row.agentDeviceId ?? null,
         workspaceKind: row.workspaceKind ?? null,
       };
     },
 
     async prepareNewSession(botContextId, userId, scopeKey, providerSnapshot) {
+      const assertAccount = captureChannelAccount();
       const id = ns.sessionIdFor(botContextId, userId, scopeKey);
-      const workingDir = ns.ensureWorkingDir(botContextId);
+      // 路由键自己的项目与模型(个人飞书 bot 的按群设置); 没有就用渠道的。
+      const laneWorkingDir = await ns.laneWorkingDirFor?.(botContextId, userId);
+      const workingDir = laneWorkingDir ?? ns.ensureWorkingDir(botContextId, userId);
+      // 模型路由的优先级: 路由键自己固定的 > 绑定项目的设置 > 渠道「新对话配置」。
+      const routeOverride = ns.routeOverrideFor?.(botContextId, userId) ?? null;
+      const laneProject = laneWorkingDir
+        ? ns.laneProjectDefaultsFor?.(botContextId, userId, laneWorkingDir) ?? null
+        : null;
       const row = rowFromDefaults(
         id,
         workingDir,
-        await resolveImSessionDefaults(config, providerSnapshot, ns.source),
+        !routeOverride && laneProject
+          ? await laneProject.resolve(providerSnapshot)
+          : await resolveImSessionDefaults(config, providerSnapshot, ns.source, routeOverride),
       );
+      if (laneWorkingDir !== undefined) {
+        row.workspaceKind = laneWorkingDir === null ? 'dialogue' : 'project';
+        row.laneWorkingDir = true;
+      }
       // 渠道可按 userId 覆写新会话权限档(telegram guest lane → 只读探索;
-      // feishu 群 lane → 渠道设置「群聊新建任务权限档」)。
-      const overridden = ns.permissionModeFor?.(userId) ?? null;
+      // feishu 群 lane → 这个群单独设置的 > 绑定项目的 > 渠道「群聊新建任务权限档」)。
+      const overridden = ns.permissionModeFor?.(userId, laneProject?.permissionMode ?? null, botContextId) ?? null;
       if (overridden) row.permissionMode = overridden;
+      preparedAccounts.set(row, assertAccount);
       return row;
     },
 
@@ -397,71 +451,99 @@ export function createImSessionRepo(
      * 与设置原样保留,绝不让 UNIQUE(sessions.id) 冒泡成用户可见报错(#748)。
      */
     async createSession(botContextId, userId, scopeKey, prepared) {
+      // 账号代次从读取默认配置那一刻算起(调用方先 prepare 的, 沿用 prepare 时捕获的)。
+      const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
+      const assertAccount = preparedAccounts.get(defaults) ?? captureChannelAccount();
+      assertAccount();
       const db = getDbClient().drizzle;
-      const row = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
       const now = Date.now();
-      const persisted = await withSessionRouteLock(row.id, async () => {
-        const priorRows = await db
-          .select({ status: sessions.status })
-          .from(sessions)
-          .where(eq(sessions.id, row.id))
-          .limit(1);
-        if (priorRows[0]?.status === 'deleted') {
-          await retireDeletedPiSubagentState(row.id);
-        }
-        const isFreshInsert = priorRows.length === 0;
-        await db
-          .insert(sessions)
-          .values({
-            id: row.id,
-            title: ns.defaultTitle(userId),
-            ...(row.workspaceKind ?? ns.workspaceKind
-              ? { workspaceKind: row.workspaceKind ?? ns.workspaceKind }
-              : {}),
-            workingDir: row.workingDir,
-            model: row.model,
-            effort: row.effort,
-            permissionMode: row.permissionMode,
-            fastMode: row.fastMode,
-            status: 'active',
-            agentKind: toDbAgentKind(row.agentKind),
-            providerId: row.providerId,
-            source: ns.source,
-            ...ns.extraInsertColumns(botContextId, userId),
-            createdAt: now,
-            updatedAt: now,
-            // IM 会话由用户消息触发创建,插入时即设 userSendAt,
-            // 避免广播后 renderer 重拉到 userSendAt=null 的行被误判为草稿。
-            userSendAt: now,
-          })
-          .onConflictDoUpdate({
-            target: sessions.id,
-            set: {
+      const initialTitle = ns.defaultTitle(userId);
+      // 新任务经公共入口 openSession(与桌面新建任务同一套模型准入 / Git 初始化 / 账号代次
+      // 校验); 建行仍是下面这段确定性 id 的 upsert。准入可能规范化来源 / 推理强度 / Fast,
+      // 新插入的行写准入后的路由; 冲突分支(并发建出 / 残留行)照旧不碰路由列。
+      let row = defaults;
+      const persisted = await openChannelSession(defaults.id, {
+        agentKind: defaults.agentKind,
+        model: defaults.model,
+        providerId: defaults.providerId,
+        agentDeviceId: defaults.agentDeviceId ?? null,
+        effort: defaults.effort,
+        fastMode: defaults.fastMode,
+        permissionMode: defaults.permissionMode,
+        workingDir: defaults.workingDir,
+        ...((defaults.workspaceKind ?? ns.workspaceKind)
+          ? { workspaceKind: (defaults.workspaceKind ?? ns.workspaceKind) as 'project' | 'dialogue' }
+          : {}),
+        title: initialTitle,
+      }, (admitted, assertCurrent) => {
+        row = { ...defaults, ...admitted };
+        return withSessionRouteLock(row.id, async () => {
+          // 等锁期间可能换了账号: 写库前就地复核, 不把旧账号的任务写进新账号的库。
+          assertCurrent();
+          const priorRows = await db
+            .select({ status: sessions.status })
+            .from(sessions)
+            .where(eq(sessions.id, row.id))
+            .limit(1);
+          if (priorRows[0]?.status === 'deleted') {
+            await retireDeletedPiSubagentState(row.id);
+          }
+          const isFreshInsert = priorRows.length === 0;
+          await db
+            .insert(sessions)
+            .values({
+              id: row.id,
+              title: initialTitle,
+              ...(row.workspaceKind ?? ns.workspaceKind
+                ? { workspaceKind: row.workspaceKind ?? ns.workspaceKind }
+                : {}),
+              workingDir: row.workingDir,
+              model: row.model,
+              effort: row.effort as Effort,
+              permissionMode: row.permissionMode,
+              fastMode: row.fastMode,
               status: 'active',
+              agentKind: toDbAgentKind(row.agentKind),
+              providerId: row.providerId,
+              agentDeviceId: row.agentDeviceId ?? null,
+              imDefaultRoute: defaultRouteRecordFor(row),
               source: ns.source,
-              // 冲突分支撞的是残留行 —— 同 findActiveSession, 用户 `/project`
-              // 切出去的归属不能被渠道默认值刷掉。
-              ...correctedWorkspaceKind(botContextId),
               ...ns.extraInsertColumns(botContextId, userId),
+              createdAt: now,
               updatedAt: now,
+              // IM 会话由用户消息触发创建,插入时即设 userSendAt,
+              // 避免广播后 renderer 重拉到 userSendAt=null 的行被误判为草稿。
               userSendAt: now,
-            },
-          });
-        // upsert 可能走冲突分支(残留行的 sdkSessionId / 模型 / 权限被刻意保留),
-        // 返回值必须以 DB 持久化结果为准——直接返回 prepared 默认值会让 turn 拿
-        // sdkSessionId=null 新开对话,而 DB 里旧上下文仍标记 active,两边失配。
-        const persistedRows = await db
-          .select()
-          .from(sessions)
-          .where(eq(sessions.id, row.id))
-          .limit(1);
-        return { row: persistedRows[0], isFreshInsert };
-      });
+            })
+            .onConflictDoUpdate({
+              target: sessions.id,
+              set: {
+                status: 'active',
+                source: ns.source,
+                // 冲突分支撞的是残留行 —— 同 findActiveSession, 用户 `/project`
+                // 切出去的归属不能被渠道默认值刷掉。
+                ...correctedWorkspaceKind(botContextId),
+                ...ns.extraInsertColumns(botContextId, userId),
+                updatedAt: now,
+                userSendAt: now,
+              },
+            });
+          // upsert 可能走冲突分支(残留行的 sdkSessionId / 模型 / 权限被刻意保留),
+          // 返回值必须以 DB 持久化结果为准——直接返回 prepared 默认值会让 turn 拿
+          // sdkSessionId=null 新开对话,而 DB 里旧上下文仍标记 active,两边失配。
+          const persistedRows = await db
+            .select()
+            .from(sessions)
+            .where(eq(sessions.id, row.id))
+            .limit(1);
+          return { row: persistedRows[0], isFreshInsert };
+        });
+      }, assertAccount);
       const persistedRow = persisted?.row;
       const result: ImSessionRow = persistedRow
         ? {
             id: persistedRow.id,
-            agentKind: toCoreAgentKind(persistedRow.agentKind),
+            agentKind: toCoreEngineKind(persistedRow.agentKind),
             workingDir: persistedRow.workingDir ?? row.workingDir,
             model: persistedRow.model,
             effort: persistedRow.effort,
@@ -470,6 +552,7 @@ export function createImSessionRepo(
             sdkSessionId: persistedRow.sdkSessionId,
             remoteHostId: persistedRow.remoteHostId ?? null,
             providerId: persistedRow.providerId ?? null,
+            agentDeviceId: persistedRow.agentDeviceId ?? null,
           }
         : row;
       log.info(
@@ -478,20 +561,26 @@ export function createImSessionRepo(
           `provider=${result.providerId ?? 'default'} permissionMode=${result.permissionMode}`,
       );
       // 通知 renderer sidebar / device-link 控制端有新会话行,否则要手动刷新才出现
-      broadcastSessionCreated(result.id);
-      // 渠道可异步解析正式标题(飞书群/话题 lane → 拉群名拼 [飞书·群/话题] {群名}),
-      // 只对**新建行**生效 — 复活行保留自己的历史标题(首条消息 oneshot 会把
-      // 话题会话升级成 [飞书·群名·简介] 格式, 不能回刷)。失败/无结果保持
-      // defaultTitle, 不阻塞建行。
+      if (persisted?.isFreshInsert && defaults.modelGroupStart) {
+        getModelGroupStartBridge()?.attach(result.id, defaults.modelGroupStart);
+      }
+      readImRuntimePorts().sessionCreated(result.id);
+      // Native group/channel names are authoritative only while this fresh row still has its draft title.
       if (ns.resolveSessionTitle && persisted?.isFreshInsert) {
         try {
           const resolved = await ns.resolveSessionTitle(userId, scopeKey);
-          if (resolved) {
-            await db
+          assertAccount();
+          if (resolved && mayRefineTaskTitle(result.id)) {
+            const updated = await db
               .update(sessions)
               .set({ title: resolved })
-              .where(eq(sessions.id, result.id));
-            broadcastSessionPatched(result.id, { title: resolved });
+              .where(and(eq(sessions.id, result.id), eq(sessions.title, initialTitle)))
+              .returning({ id: sessions.id });
+            assertAccount();
+            if (updated.length) {
+              result.initialTitle = resolved;
+              readImRuntimePorts().sessionPatched(result.id, { title: resolved });
+            }
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -506,6 +595,9 @@ export function createImSessionRepo(
         throw new Error(`${ns.source} does not create a new task for /new`);
       }
       const routeId = ns.sessionIdFor(botContextId, userId, scopeKey);
+      // 账号代次在读旧任务 / 默认配置之前捕获(调用方先 prepare 的, 沿用 prepare 时的):
+      // 中途换账号时不拿旧账号读到的 previous / 默认值去新账号的库里轮换。
+      const assertAccount = (prepared && preparedAccounts.get(prepared)) || captureChannelAccount();
       return withSessionRouteLock(routeId, async () => {
         const previous = await this.peekSession(botContextId, userId, scopeKey);
         const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
@@ -518,10 +610,34 @@ export function createImSessionRepo(
           workspaceKind: previous?.workspaceKind ?? defaults.workspaceKind,
           sdkSessionId: null,
         };
-        const rotate = async (): Promise<{
+        const rotateAdmitted = async (): Promise<{
+          current: ImSessionRow;
+          previous: ImSessionRow | null;
+        }> =>
+          // /new 建的是一条新任务: 同样经公共入口 openSession 准入, 轮换事务写准入后的路由。
+          openChannelSession(fresh.id, {
+            agentKind: fresh.agentKind,
+            model: fresh.model,
+            providerId: fresh.providerId,
+            agentDeviceId: fresh.agentDeviceId ?? null,
+            effort: fresh.effort,
+            fastMode: fresh.fastMode,
+            permissionMode: fresh.permissionMode,
+            workingDir: fresh.workingDir,
+            workspaceKind: (fresh.workspaceKind ?? ns.workspaceKind ?? 'project') as 'project' | 'dialogue',
+            title: ns.defaultTitle(userId),
+          }, (admitted, assertCurrent) => {
+            Object.assign(fresh, admitted);
+            return rotate(assertCurrent);
+          }, assertAccount);
+        const rotate = async (
+          assertCurrent: () => void,
+        ): Promise<{
           current: ImSessionRow;
           previous: ImSessionRow | null;
         }> => {
+          // 轮换事务写的是当前账号的库: 取库前就地复核账号代次。
+          assertCurrent();
           const client = getDbClient();
           const now = Date.now();
           const markers = ns.extraInsertColumns(botContextId, userId);
@@ -552,30 +668,35 @@ export function createImSessionRepo(
               fastMode: fresh.fastMode,
               agentKind: toDbAgentKind(fresh.agentKind),
               providerId: fresh.providerId,
+              agentDeviceId: fresh.agentDeviceId ?? null,
+              imDefaultRoute: defaultRouteRecordFor(fresh),
               source: ns.source,
               imBotContextId,
               imUserId,
             },
             now,
           });
-          if (fresh.providerId) setSessionProvider(fresh.id, fresh.providerId);
+          if (fresh.providerId && fresh.agentKind !== 'acp') setSessionProvider(fresh.id, fresh.providerId);
+          if (defaults.modelGroupStart) {
+            getModelGroupStartBridge()?.attach(fresh.id, defaults.modelGroupStart);
+          }
           log.info(
             `created fresh ${ns.source} session id=${fresh.id} workingDir=${maskPath(fresh.workingDir)} ` +
               `agent=${fresh.agentKind} model=${fresh.model} effort=${fresh.effort} ` +
               `provider=${fresh.providerId ?? 'default'} permissionMode=${fresh.permissionMode}`,
           );
-          broadcastSessionCreated(fresh.id);
+          readImRuntimePorts().sessionCreated(fresh.id);
           if (previous && result.previousStatus !== 'deleted') {
-            broadcastSessionPatched(previous.id, { status: 'archived' });
+            readImRuntimePorts().sessionPatched(previous.id, { status: 'archived' });
           }
           return { current: fresh, previous };
         };
         // The deterministic lane lock serializes Telegram messages; the
         // current UUID lock also serializes against Desktop archive/delete.
         if (previous && previous.id !== routeId) {
-          return withSessionRouteLock(previous.id, rotate);
+          return withSessionRouteLock(previous.id, rotateAdmitted);
         }
-        return rotate();
+        return rotateAdmitted();
       });
     },
   };
@@ -591,13 +712,29 @@ function rowFromDefaults(
     agentKind: defaults.agentKind,
     workingDir,
     model: defaults.model,
-    effort: defaults.effort,
+    // Plugin engines without effort modes use '' in storage (matching pluginEngineSessionAdmission).
+    effort: defaults.effort as Effort,
     permissionMode: defaults.permissionMode,
     fastMode: defaults.fastMode,
     sdkSessionId: null,
     remoteHostId: null,
     providerId: defaults.providerId,
+    agentDeviceId: defaults.agentDeviceId ?? null,
+    defaultRouteFingerprint: defaults.fingerprint,
+    ...(defaults.modelGroupStart ? { modelGroupStart: defaults.modelGroupStart } : {}),
   };
+}
+
+/** 按渠道默认建出 / 重置的行对应的跟随记录; 非默认来源的行返回 null。 */
+function defaultRouteRecordFor(row: ImSessionRow): string | null {
+  if (!row.defaultRouteFingerprint) return null;
+  return buildImDefaultRouteRecord(row.defaultRouteFingerprint, {
+    agentKind: row.agentKind,
+    model: row.model,
+    providerId: row.providerId,
+    ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
+    effort: row.effort,
+  });
 }
 
 // ── sessionId 维度的更新操作(渠道无关, 无需工厂) ─────────────────────────────
@@ -653,19 +790,32 @@ export async function resetSessionToDefaults(
     prepared ??
     rowFromDefaults(sessionId, '', await resolveImSessionDefaults(config, undefined, channel));
   const db = getDbClient().drizzle;
+  const laneWorkspace = defaults.laneWorkingDir && defaults.workingDir && defaults.workspaceKind
+    ? { workingDir: defaults.workingDir, workspaceKind: defaults.workspaceKind }
+    : null;
+  const previousWorkspace = laneWorkspace
+    ? (await db.select({
+        workingDir: sessions.workingDir,
+        workspaceKind: sessions.workspaceKind,
+      }).from(sessions).where(eq(sessions.id, sessionId)).limit(1))[0]
+    : undefined;
   await db
     .update(sessions)
     .set({
       agentKind: toDbAgentKind(defaults.agentKind),
       model: defaults.model,
-      effort: defaults.effort,
+      effort: defaults.effort as Effort,
       providerId: defaults.providerId,
+      agentDeviceId: defaults.agentDeviceId ?? null,
       permissionMode: defaults.permissionMode,
       fastMode: defaults.fastMode,
+      imDefaultRoute: defaultRouteRecordFor(defaults),
       // Personal WeChat exposes a user-selected channel working directory.
       // It applies only at the explicit `/new` boundary; existing context is
       // never moved silently.
       ...(channel === 'wechat' && defaults.workingDir ? { workingDir: defaults.workingDir } : {}),
+      // 个人飞书群只在显式 `/new` 时切到群设置的项目或对话目录。
+      ...laneWorkspace,
       sdkSessionId: null,
       clearedAt: Date.now(),
       updatedAt: Date.now(),
@@ -673,7 +823,15 @@ export async function resetSessionToDefaults(
       listPreviewRole: null,
     })
     .where(eq(sessions.id, sessionId));
+  if (defaults.modelGroupStart) {
+    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart);
+  }
   setSessionProvider(sessionId, defaults.providerId);
+  // 目录变动后侧栏要换分组，沿用 switchSessionWorkingDir 的刷新方式。
+  if (laneWorkspace && (
+    previousWorkspace?.workingDir !== laneWorkspace.workingDir ||
+    previousWorkspace?.workspaceKind !== laneWorkspace.workspaceKind
+  )) readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /**
@@ -701,7 +859,7 @@ export async function switchSessionWorkingDir(
       listPreviewRole: null,
     })
     .where(eq(sessions.id, sessionId));
-  broadcastSessionCreated(sessionId);
+  readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /** 读取 `/model` 修改前的持久化路由快照，用于失败时恢复运行态。 */
@@ -714,6 +872,7 @@ export async function readModelRouteSnapshot(
       model: sessions.model,
       effort: sessions.effort,
       providerId: sessions.providerId,
+      agentDeviceId: sessions.agentDeviceId,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -724,6 +883,7 @@ export async function readModelRouteSnapshot(
     model: row.model,
     effort: row.effort as Effort,
     providerId: row.providerId ?? null,
+    agentDeviceId: row.agentDeviceId ?? null,
   };
 }
 
@@ -735,11 +895,14 @@ export async function readModelRouteSnapshot(
  *   - string    → 显式选定该供应商(路由按它走);
  *   - null      → 清除显式选择,回落默认路由。
  * 显式传入(含 null)时一并写列,使 IM 选模型与应用内一样能锁定路由源、跨重启 hydrate 仍生效。
+ *
+ * 只写路由列 —— 「脱离跟随」墓碑由调用方在**选择真正落地后**写(PR #5155 review P2):
+ * 本函数也被失败回滚复用, 在这里立碑会让失败的选择永久脱离默认跟随。
  */
 export async function updateModelEffort(
   sessionId: string,
   model: string,
-  effort: Effort,
+  effort: Effort | '',
   providerId?: string | null,
 ): Promise<void> {
   const db = getDbClient().drizzle;
@@ -747,7 +910,7 @@ export async function updateModelEffort(
     .update(sessions)
     .set({
       model,
-      effort,
+      effort: effort as Effort,
       ...(providerId !== undefined ? { providerId } : {}),
       updatedAt: Date.now(),
     })

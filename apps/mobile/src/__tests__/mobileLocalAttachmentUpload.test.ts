@@ -1,6 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import {
+  MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
+  preprocessMobileImageForUpload,
+} from '@/session/mobileImagePreprocess';
+import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
   type MobileLocalAttachmentUploadCandidate,
@@ -101,6 +105,30 @@ describe('isCameraUnavailableOnSimulator', () => {
 });
 
 describe('createMobileLocalAttachmentUploadController', () => {
+  it('bounds a durable handoff whose local preparation never settles, then cleans a late result', async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (value: { uri: string }) => void;
+      const cleanupLocalUris = vi.fn(async () => {});
+      const { deps, uploaded } = makeDeps();
+      const controller = createMobileLocalAttachmentUploadController(deps);
+      controller.enqueue([{ ...candidate('a.jpg'), cleanupLocalUris,
+        resolve: () => new Promise((resolve) => { finish = resolve; }),
+      }], { token: new Promise(() => {}) });
+      const handoff = controller.beginHandoff();
+      const failed = handoff.prepare().catch((error: Error) => error);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(await failed).toBeInstanceOf(Error);
+      handoff.release(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 1 });
+      finish({ uri: 'file:///tmp/late-handoff.jpg' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cleanupLocalUris).toHaveBeenCalledWith(['file:///tmp/late-handoff.jpg']);
+      expect(uploaded).toEqual([]);
+      controller.dispose();
+    } finally { vi.useRealTimers(); }
+  });
   it('releases send waiters when credential preparation never settles and preserves the attachment', async () => {
     vi.useFakeTimers();
     try {
@@ -113,6 +141,34 @@ describe('createMobileLocalAttachmentUploadController', () => {
       expect(uploaded).toEqual([]);
       expect(failed).toHaveLength(1);
       expect(pendingSnapshots.at(-1)?.[0]).toMatchObject({ name: 'a.jpg', failed: true });
+      controller.dispose();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('fences old preparation when the token delay makes the upload deadline expire first', async () => {
+    vi.useFakeTimers();
+    try {
+      let tokenReady!: (value: string) => void;
+      let sourceReady!: (value: { uri: string }) => void;
+      const cleanupLocalUris = vi.fn(async () => {});
+      const original = { ...candidate('a.jpg'), cleanupLocalUris, resolve: vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { sourceReady = resolve; }))
+        .mockResolvedValueOnce({ uri: 'file:///tmp/retry.jpg' }) };
+      const { deps, uploaded } = makeDeps();
+      const controller = createMobileLocalAttachmentUploadController(deps);
+      controller.enqueue([original], { token: new Promise((resolve) => { tokenReady = resolve; }) });
+      await vi.advanceTimersByTimeAsync(100_000);
+      tokenReady('t');
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 1 });
+      controller.retry('local-attachment-upload-1', { token: 'new-token' });
+      await vi.advanceTimersByTimeAsync(0);
+      await controller.waitForIdle();
+      sourceReady({ uri: 'file:///tmp/old-source.jpg' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uploaded).toHaveLength(1);
+      expect(uploaded[0].candidate.uri).toBe('file:///tmp/retry.jpg');
+      expect(cleanupLocalUris).toHaveBeenCalledWith(['file:///tmp/old-source.jpg']);
       controller.dispose();
     } finally { vi.useRealTimers(); }
   });
@@ -143,18 +199,39 @@ describe('createMobileLocalAttachmentUploadController', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('reclaims an upload arriving after the total deadline without publishing it', async () => {
+  it('does not apply the total deadline while a large upload is transferring', async () => {
     vi.useFakeTimers();
     try {
       const gate = gatedUpload();
-      const { deps, uploaded, discarded } = makeDeps({ upload: gate.upload });
+      const { deps, uploaded, failed } = makeDeps({ upload: gate.upload });
       const controller = createMobileLocalAttachmentUploadController(deps);
       controller.enqueue([candidate('a.jpg')], { token: 't' });
+      // 传输层自己按无进度判超时;这里跨过多个 180 秒窗口仍在上传。
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(gate.inFlight()).toEqual(['a.jpg']);
+      expect(failed).toEqual([]);
+      gate.release('a.jpg');
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(uploaded).toHaveLength(1);
+      controller.dispose();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('re-arms the deadline after upload and reclaims the attachment when delivery never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = gatedUpload();
+      const { deps, discarded, failed } = makeDeps({
+        upload: gate.upload,
+        onUploaded: () => new Promise<void>(() => {}),
+      });
+      const controller = createMobileLocalAttachmentUploadController(deps);
+      controller.enqueue([candidate('a.jpg')], { token: 't' });
+      await vi.advanceTimersByTimeAsync(600_000);
+      gate.release('a.jpg');
       await vi.advanceTimersByTimeAsync(180_000);
       expect(await controller.waitForIdle()).toEqual({ failedCount: 1 });
-      gate.release('a.jpg');
-      await vi.advanceTimersByTimeAsync(0);
-      expect(uploaded).toEqual([]);
+      expect(failed).toHaveLength(1);
       expect(discarded).toEqual([attachmentFor('a.jpg')]);
       controller.dispose();
     } finally { vi.useRealTimers(); }
@@ -195,6 +272,59 @@ describe('createMobileLocalAttachmentUploadController', () => {
     // (发送后气泡的本地缩略兜底用它)。
     expect(uploaded[0]?.candidate.uri).toBe('file:///tmp/a.jpg');
     expect(uploaded[0]?.uploadedUri).toBe('file:///tmp/downsampled.jpg');
+  });
+
+  // Regression: the picker returns a tiny thumbnail before resolving the original.
+  // Existing tests only checked onUploaded; unit coverage must observe the preview
+  // while preprocessing/PUT are still pending, and after failure recycles that file.
+  it('upgrades the pending preview before upload and drops recycled originals on retry', async () => {
+    const gate = gatedUpload();
+    let finishResolve!: (value: { uri: string }) => void;
+    let finishPreprocess!: (value: { uri: string; name: string; size: number }) => void;
+    const cleaned: string[] = [];
+    const { deps, pendingSnapshots } = makeDeps({
+      upload: gate.upload,
+      preprocess: () => new Promise((resolve) => { finishPreprocess = resolve; }),
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    const latest = () => pendingSnapshots.at(-1)![0]!;
+    controller.enqueue([{
+      ...candidate('photo.jpg'),
+      uri: 'data:image/jpeg;base64,tiny-thumbnail',
+      resolve: () => new Promise((resolve) => { finishResolve = resolve; }),
+      cleanupLocalUris: async (uris) => { cleaned.push(...uris); },
+    }], { token: 't' });
+    const initial = latest();
+    try {
+      await flush();
+      expect(latest().previewUri).toBe(initial.previewUri);
+      finishResolve({ uri: 'file:///original.jpg' });
+      await flush();
+      expect(latest().previewUri).toBe('file:///original.jpg');
+      expect(latest().localId).toBe(initial.localId);
+      expect(gate.inFlight()).toEqual([]);
+      finishPreprocess({ uri: 'file:///encoded.jpg', name: 'photo.jpg', size: 500_000 });
+      await flush();
+      expect(gate.inFlight()).toEqual(['photo.jpg']);
+      expect(latest().previewUri).toBe('file:///original.jpg');
+      gate.fail('photo.jpg');
+      await controller.waitForIdle();
+      expect(cleaned).toContain('file:///original.jpg');
+      expect(latest()).toMatchObject({ previewUri: initial.previewUri, failed: true });
+      controller.retry(initial.localId, { token: 't2' });
+      await flush();
+      expect(latest().previewUri).toBe(initial.previewUri);
+      finishResolve({ uri: 'file:///retry-original.jpg' });
+      await flush();
+      expect(latest().previewUri).toBe('file:///retry-original.jpg');
+      finishPreprocess({ uri: 'file:///retry-encoded.jpg', name: 'photo.jpg', size: 500_000 });
+      await flush();
+      gate.release('photo.jpg');
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+    } finally {
+      controller.dispose();
+      finishPreprocess?.({ uri: 'file:///cleanup.jpg', name: 'photo.jpg', size: 500_000 });
+    }
   });
 
   it('resolve 型任务:onUploaded 回传就位后的 candidate,保留来源与 composer 代际', async () => {
@@ -850,5 +980,267 @@ describe('in-flight 取消(abort 传递)', () => {
     expect(uploaded).toHaveLength(1);
     expect(signals).toHaveLength(2);
     expect(signals[0]).not.toBe(signals[1]);
+  });
+  it('hands off prepared bytes without waiting for a network token and fences page disposal', async () => {
+    const token = new Promise<string>(() => undefined);
+    const cleaned: string[] = [];
+    const { deps } = makeDeps();
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([{ ...candidate('a.jpg'), cleanupLocalUris: async (uris) => { cleaned.push(...uris); } }], { token });
+    const handoff = controller.beginHandoff();
+    const sources = await handoff.prepare();
+    expect(sources[0]?.source.uri).toBe('file:///tmp/a.jpg');
+    controller.dispose();
+    expect(cleaned).toEqual([]);
+    handoff.release(true);
+  });
+  // P1-3 / unit. A legacy Plan task needs per-image results and the retained failed source for
+  // its direct enqueue. Ordinary durable commit/rollback tests never let the original PUTs finish.
+  it('hands the finished picker slots to a legacy Plan send and retries only its failed photo', async () => {
+    const gate = gatedUpload();
+    const { deps, uploaded } = makeDeps({ upload: gate.upload });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    picker.enqueue([candidate('one.jpg'), candidate('two.jpg')], { token: 'current' });
+    const [one, two] = picker.claimableTasks();
+    const completion = vi.fn();
+    try {
+      const handoff = picker.beginHandoff();
+      await handoff.prepare();
+      const done = handoff.finishPickerUploads(completion);
+      await flush();
+      gate.release('one.jpg');
+      await flush();
+      expect(completion.mock.calls).toEqual([[one!.localId, 'uploaded']]);
+      gate.fail('two.jpg');
+      await done;
+      expect(completion).toHaveBeenCalledWith(two!.localId, 'failed');
+      expect(picker.claimableTasks()).toMatchObject([{ name: 'two.jpg', failed: true }]);
+      picker.retry(two!.localId, { token: 'fresh' });
+      const retry = picker.beginHandoff();
+      await retry.prepare();
+      const retried = retry.finishPickerUploads(completion);
+      await flush();
+      gate.release('two.jpg');
+      await retried;
+      expect(uploaded.map(item => item.attachment.name)).toEqual(['one.jpg', 'two.jpg']);
+    } finally { picker.dispose(); }
+  });
+  it('rolls back a handoff when persistence fails and lets the original upload reach the composer', async () => {
+    const gate = gatedUpload();
+    const { deps, uploaded } = makeDeps({ upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([candidate('a.jpg')], { token: 't' });
+    const handoff = controller.beginHandoff(); await handoff.prepare(); await flush();
+    gate.release('a.jpg'); await flush(); expect(uploaded).toHaveLength(0);
+    handoff.release(false); await controller.waitForIdle(); expect(uploaded).toHaveLength(1);
+  });
+  it('discards the old PUT when durable ownership commits even if the PUT completed during copying', async () => {
+    const gate = gatedUpload(); const { deps, uploaded, discarded } = makeDeps({ upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([candidate('a.jpg')], { token: 't' });
+    const handoff = controller.beginHandoff(); await handoff.prepare(); await flush();
+    gate.release('a.jpg'); await flush(); handoff.release(true); await flush();
+    expect(uploaded).toHaveLength(0); expect(discarded).toHaveLength(1);
+  });
+  it('clears the delivery flag and recycles OSS when local staging fails, allowing a later handoff', async () => {
+    const { deps, discarded } = makeDeps();
+    deps.onUploaded = async () => { throw new Error('disk full'); };
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([candidate('a.jpg')], { token: 't' });
+    expect((await controller.waitForIdle()).failedCount).toBe(1);
+    expect(discarded).toHaveLength(1);
+    await controller.waitForDelivering();
+    const handoff = controller.beginHandoff();
+    expect(await handoff.prepare()).toHaveLength(1); handoff.release(false);
+  });
+
+});
+
+describe('onAbandoned(自生成输入文件的生命周期回收)', () => {
+  it('上传失败不算放弃:失败卡可重试;移除失败卡才回调一次', async () => {
+    const abandoned = vi.fn();
+    let attempts = 0;
+    const { deps, pendingSnapshots, uploaded } = makeDeps({
+      upload: (c) => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(new Error('network down')) : Promise.resolve(attachmentFor(c.name));
+      },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([{ ...candidate('a.jpg'), onAbandoned: abandoned }], { token: 't' });
+    await controller.waitForIdle();
+    expect(abandoned).not.toHaveBeenCalled();
+    const failedCard = pendingSnapshots.at(-1)?.[0];
+    controller.retry(failedCard!.localId, { token: 't2' });
+    await controller.waitForIdle();
+    expect(uploaded).toHaveLength(1);
+    expect(abandoned).not.toHaveBeenCalled(); // 成功走 onUploaded
+
+    const second = vi.fn();
+    const failing = makeDeps({ upload: () => Promise.reject(new Error('network down')) });
+    const other = createMobileLocalAttachmentUploadController(failing.deps);
+    other.enqueue([{ ...candidate('b.jpg'), onAbandoned: second }], { token: 't' });
+    await other.waitForIdle();
+    other.remove(failing.pendingSnapshots.at(-1)![0]!.localId);
+    other.remove(failing.pendingSnapshots.at(-1)?.[0]?.localId ?? 'none');
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('in-flight 被移除:等任务落定后回调(不在传输读取文件期间回收)', async () => {
+    const gate = gatedUpload();
+    const abandoned = vi.fn();
+    const { deps } = makeDeps({ upload: gate.upload });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([{ ...candidate('a.jpg'), onAbandoned: abandoned }], { token: 't' });
+    await flush();
+    controller.remove('local-attachment-upload-1');
+    expect(abandoned).not.toHaveBeenCalled();
+    gate.release('a.jpg');
+    await flush();
+    expect(abandoned).toHaveBeenCalledTimes(1);
+  });
+
+  it('removeAll / dispose / 退屏后入队 都视为放弃,每个任务恰好回调一次', async () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const c = vi.fn();
+    const e = vi.fn();
+    const { deps } = makeDeps({ upload: () => new Promise(() => undefined) });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([
+      { ...candidate('a.jpg'), onAbandoned: a },
+      { ...candidate('b.jpg'), onAbandoned: b },
+      { ...candidate('c.jpg'), onAbandoned: c },
+    ], { token: 't' });
+    await flush(); // a / b 开跑(并发 2),c 排队
+    controller.removeAll();
+    expect(c).toHaveBeenCalledTimes(1); // 排队中:立即回调
+    await flush(); // in-flight 的 a / b 在任务落定后回调
+    expect(a).toHaveBeenCalledTimes(1);
+    expect(b).toHaveBeenCalledTimes(1);
+    controller.enqueue([{ ...candidate('e.jpg'), onAbandoned: e }], { token: 't' });
+    await flush();
+    controller.dispose();
+    await flush();
+    controller.removeAll(); // 重复放弃不会二次回调
+    await flush();
+    const d = vi.fn();
+    controller.enqueue([{ ...candidate('d.jpg'), onAbandoned: d }], { token: 't' });
+    for (const fn of [a, b, c, e, d]) expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('交接给持久发件箱:提交后才回调(文件已复制),回滚不回调', async () => {
+    const committed = vi.fn();
+    const rolledBack = vi.fn();
+    const { deps } = makeDeps({ upload: () => new Promise(() => undefined) });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([{ ...candidate('a.jpg'), onAbandoned: rolledBack }], { token: new Promise(() => undefined) });
+    const first = controller.beginHandoff();
+    await first.prepare();
+    first.release(false);
+    await flush();
+    expect(rolledBack).not.toHaveBeenCalled();
+    controller.removeAll();
+    const other = createMobileLocalAttachmentUploadController(makeDeps({ upload: () => new Promise(() => undefined) }).deps);
+    other.enqueue([{ ...candidate('b.jpg'), onAbandoned: committed }], { token: new Promise(() => undefined) });
+    const handoff = other.beginHandoff();
+    await handoff.prepare();
+    expect(committed).not.toHaveBeenCalled();
+    handoff.release(true);
+    await flush();
+    expect(committed).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 测试价值:
+// - 生产入口与可观察结果: createMobileLocalAttachmentUploadController + 真实 preprocessMobileImageForUpload;
+//   验证 size 未知(0)的图片(剪贴板粘贴、最近照片条、HEIC 转 JPEG)在上传前能正确触发 30 MB OOM 熔断、
+//   >400 KB 压缩与「产物反增回退原图」,并把真实文件与体积交给 upload。
+// - Bug/规则依据: prepareTaskSource 原先在 preprocess 之后才 statSize,导致所有 size=0 来源绕过
+//   MOBILE_IMAGE_PREPROCESS_MAX_BYTES / 400 KB 阈值与反增回退保护。
+// - 现有覆盖缺口: 既有控制器用例全部传入 size=1_000_000 且使用假 preprocess,未覆盖 size=0 时的
+//   statSize → preprocess 顺序契约。
+// - 最小失败输入: 分别传入 size=0 的 >30 MB 大图、2 MB 无尺寸粘贴 JPEG、以及缩边反增的 600 KB PNG(tier: unit)。
+describe('size 未知图片在 preprocess 前先 statSize', () => {
+  it.each([
+    {
+      label: '超过 30 MB 的 size=0 大图命中 OOM 熔断,不解码直接原样上传',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/huge.jpg',
+        name: 'huge.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+        width: 4000,
+        height: 3000,
+      },
+      sourceBytes: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+      processedBytes: 500_000,
+      expectRunCalled: false,
+      expectedUploadUri: 'file:///tmp/huge.jpg',
+      expectedUploadSize: MOBILE_IMAGE_PREPROCESS_MAX_BYTES + 1,
+    },
+    {
+      label: '无宽高的 2 MB 粘贴图(size=0)按真实体积触发 JPEG 压缩',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/pasted.jpg',
+        name: 'pasted.jpg',
+        mimeType: 'image/jpeg',
+        size: 0,
+      },
+      sourceBytes: 2_000_000,
+      processedBytes: 300_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/processed.jpg',
+      expectedUploadSize: 300_000,
+    },
+    {
+      label: '缩边后体积反增的 size=0 PNG 回退原图而非上传更大产物',
+      input: {
+        kind: 'image' as const,
+        uri: 'file:///tmp/screen.png',
+        name: 'screen.png',
+        mimeType: 'image/png',
+        size: 0,
+        width: 3000,
+        height: 2000,
+      },
+      sourceBytes: 600_000,
+      processedBytes: 900_000,
+      expectRunCalled: true,
+      expectedUploadUri: 'file:///tmp/screen.png',
+      expectedUploadSize: 600_000,
+    },
+  ])('$label', async ({
+    input,
+    sourceBytes,
+    processedBytes,
+    expectRunCalled,
+    expectedUploadUri,
+    expectedUploadSize,
+  }) => {
+    const run = vi.fn(async () => ({ uri: 'file:///tmp/processed.jpg' }));
+    const sizes: Record<string, number> = {
+      [input.uri]: sourceBytes,
+      'file:///tmp/processed.jpg': processedBytes,
+    };
+    const statSize = vi.fn(async (uri: string) => sizes[uri] ?? 0);
+    const uploads: Array<{ uri: string; size: number }> = [];
+    const { deps } = makeDeps({
+      statSize,
+      preprocess: (img) => preprocessMobileImageForUpload(img, { run, statSize }),
+      upload: async (cand, fileUri) => {
+        uploads.push({ uri: fileUri, size: cand.size });
+        return attachmentFor(cand.name);
+      },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([input], { token: 't' });
+    const { failedCount } = await controller.waitForIdle();
+    expect(failedCount).toBe(0);
+    expect(run).toHaveBeenCalledTimes(expectRunCalled ? 1 : 0);
+    expect(uploads).toEqual([{ uri: expectedUploadUri, size: expectedUploadSize }]);
+    expect(statSize.mock.calls.filter(([uri]) => uri === input.uri)).toHaveLength(1);
   });
 });

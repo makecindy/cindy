@@ -4,6 +4,7 @@ import {
   activePiHistoryFromTree,
   normalizePiSessionTree,
   piContextTokensFromTree,
+  piRetryBranch,
   userDraftTextFromPiEntry,
 } from '../session-tree.js';
 
@@ -56,6 +57,130 @@ const treeData = {
 };
 
 describe('pi session tree adapter', () => {
+  function retryTree(tail: Array<Record<string, unknown>>) {
+    const entries = [
+      { type: 'message', message: { role: 'user', content: 'retry me' } },
+      ...tail,
+    ];
+    const nodes = entries.map((entry, i) => ({
+      entry: { ...entry, id: String(i), parentId: i ? String(i - 1) : null },
+      children: [] as unknown[],
+    }));
+    nodes.forEach((node, i) => { if (i) nodes[i - 1].children.push(node); });
+    return { tree: [nodes[0]], leafId: String(nodes.length - 1) };
+  }
+  const emptyFailure = {
+    type: 'message', message: {
+      role: 'assistant', stopReason: 'error', content: [], errorMessage: '413 length limit exceeded',
+    },
+  };
+  const settings = [
+    { type: 'model_change', provider: 'local', modelId: 'replacement' },
+    { type: 'thinking_level_change', thinkingLevel: 'high' },
+  ];
+
+  it('allows model and effort changes around an empty failure without mutating history', () => {
+    const tree = retryTree([...settings, emptyFailure, ...settings]);
+    const before = structuredClone(tree);
+    expect(piRetryBranch(tree, '0')).toEqual({ parentId: null, requestTooLarge: true });
+    expect(tree).toEqual(before);
+  });
+
+  it('does not mistake settings alone for a failed response', () => {
+    expect(() => piRetryBranch(retryTree(settings), '0')).toThrow('no failed response');
+  });
+
+  it('allows omission context edits around repeated empty failures', () => {
+    const omit = { type: 'context_edit', targetId: 'failed', replacement: null };
+    expect(piRetryBranch(retryTree([emptyFailure, omit, emptyFailure, omit]), '0')).toEqual({
+      parentId: null,
+      requestTooLarge: true,
+    });
+  });
+
+  it('does not treat an omission edit alone as a failed response', () => {
+    expect(() => piRetryBranch(retryTree([{ type: 'context_edit', targetId: '0', replacement: null }]), '0'))
+      .toThrow('no failed response');
+  });
+
+  // #8383: a gateway that enforces a request-body byte limit answers HTTP 400
+  // (BadRequest.TooLarge), not 413. requestTooLarge decides whether a user retry compacts
+  // before resending; missing it resends the same image history and the task stops at
+  // "Could not complete the reply". Existing cases cover only the 413 and buffer wordings.
+  // Each spelling is a separate row so dropping either alternative fails that row alone;
+  // the transport-failure row keeps the boundary from widening. The combined production
+  // payload is covered end-to-end by the gateway-400 mode in pi-provider-routing.test.ts.
+  it.each([
+    { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
+    { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
+    { spelling: 'an unrelated transport failure', errorMessage: 'upstream returned 502 Bad Gateway', requestTooLarge: false },
+  ])('scores $spelling as requestTooLarge=$requestTooLarge', ({ errorMessage, requestTooLarge }) => {
+    expect(piRetryBranch(retryTree([{
+      type: 'message', message: { role: 'assistant', stopReason: 'error', content: [], errorMessage },
+    }]), '0')).toEqual({ parentId: null, requestTooLarge });
+  });
+
+  it('still protects a context edit that replaces message content', () => {
+    expect(() => piRetryBranch(retryTree([
+      emptyFailure,
+      { type: 'context_edit', targetId: '1', replacement: 'rewritten' },
+    ]), '0')).toThrow('discard output or session state');
+  });
+
+  it.each([
+    { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'partial' }] } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'error', content: [{ type: 'toolCall', name: 'bash' }] } },
+    { type: 'message', message: { role: 'toolResult', content: [] } },
+    { type: 'custom', customType: 'plan-state' },
+    { type: 'compaction', summary: 'progress' },
+  ])('still protects output and other session state after settings changes: %j', entry => {
+    expect(() => piRetryBranch(retryTree([emptyFailure, ...settings, entry]), '0'))
+      .toThrow('discard output or session state');
+  });
+
+  // #11339, unit: branch rehydration must distinguish old and new calls even
+  // when their raw Pi tool names match. Existing tests only restored MCP calls.
+  it('distinguishes a native extension call from old and new Cindy subagent calls', () => {
+    const toolCall = (id: string, name: string) => ({
+      type: 'toolCall', id, name, arguments: {},
+    });
+    const data = retryTree([
+      { type: 'message', message: { role: 'assistant', content: [toolCall('same-call-id', 'subagent')] } },
+      { type: 'message', message: { role: 'assistant', content: [
+        toolCall('same-call-id', 'subagent'), toolCall('built-in', 'cindy_subagent'),
+      ] } },
+      { type: 'custom', customType: 'cindy-native-subagent-call', data: { toolCallId: 'same-call-id' } },
+      { type: 'message', message: { role: 'toolResult', toolCallId: 'same-call-id', content: 'extension result' } },
+    ]);
+    const snapshot = normalizePiSessionTree(data);
+    expect(snapshot.activePathIds).toEqual(['0', '1', '2', '4']);
+    expect(snapshot.roots[0].children[0].children[0].children).toEqual([
+      expect.objectContaining({ id: '4', parentId: '2', role: 'tool' }),
+    ]);
+    // A stopped turn can leave the metadata as the raw leaf.
+    expect(normalizePiSessionTree({ ...data, leafId: '3' }).leafId).toBe('2');
+    const expectedCalls = [
+      { toolUseId: 'same-call-id', toolName: 'subagent', input: {} },
+      { toolUseId: 'same-call-id', toolName: 'dynamic:subagent', input: {} },
+      { toolUseId: 'built-in', toolName: 'subagent', input: {} },
+    ];
+    for (const leafId of ['4', '2']) {
+      expect(activePiHistoryFromTree({ ...data, leafId }).filter(message => message.role === 'tool_use')
+        .map(message => message.content)).toEqual(expectedCalls);
+    }
+  });
+
+  it('restores gateway calls using the same tool contract as live events', () => {
+    const data = structuredClone(treeData);
+    const block = data.tree[0].children[0].entry.message.content[2];
+    Object.assign(block, { name: 'cindy_mcp_call_tool', arguments: {
+      server: 'cindy', tool: 'ghost_call', args: { ghost_id: 'demo', tool: 'show' },
+    } });
+    const history = activePiHistoryFromTree(data, normalizePiSessionTree(data));
+    expect(history.find(m => m.role === 'tool_use')?.content).toEqual({
+      toolUseId: 'call-1', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'demo', tool: 'show' },
+    });
+  });
   it('normalizes branches and derives the active root-to-leaf path', () => {
     const snapshot = normalizePiSessionTree(treeData);
     expect(snapshot.leafId).toBe('tool-result');

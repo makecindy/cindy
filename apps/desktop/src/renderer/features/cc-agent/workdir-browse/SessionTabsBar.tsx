@@ -35,7 +35,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Tip } from '@/components/ui/tooltip';
-import { VendorIcon } from '@/components/sidebar/VendorIcon';
+import { VendorIcon, engineIconKindOf } from '@/components/sidebar/VendorIcon';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -131,12 +131,12 @@ export function SessionTabsBar({
     // 显示标题也算「没改」(与 SessionContentHeader 同口径):未起名的会话 tab 上
     // 预填的是本地化兜底文案,它不等于库里的英文哨兵 —— 只比原始 title 的话,
     // 用户双击后原样回车会把兜底文案写进库、冲掉哨兵,自动起名从此跳过这个会话。
-    const displayed = target ? getSessionDisplayTitle(target, unnamedLabel) : '';
+    const displayed = target ? getSessionDisplayTitle(target, unnamedLabel, t) : '';
     if (!trimmed || trimmed === original || trimmed === displayed) return;
     // 预填是显示标题(legacy automation 会话已剥掉 `[Schedule] ` 前缀),落库前还原,
     // 否则会话会从 automation 分组里消失(PR #1031 review P1)。
     onRename(id, target ? toStoredSessionTitle(target, trimmed) : trimmed);
-  }, [renamingId, editValue, sessions, onRename, unnamedLabel]);
+  }, [renamingId, editValue, sessions, onRename, unnamedLabel, t]);
 
   // 进编辑态后自动 focus + 全选 input。
   useEffect(() => {
@@ -248,8 +248,9 @@ export function SessionTabsBar({
       >
         {sessions.map((session) => {
           const sessionId = session.id;
-          const title = getSessionDisplayTitle(session, unnamedLabel).trim() || unnamedLabel;
-          const vendor = session.agentKind;
+          const title = getSessionDisplayTitle(session, unnamedLabel, t).trim() || unnamedLabel;
+          // 插件引擎任务画通用引擎图标，不回落成 Claude(docs/plans/acp-plugin-bridge.md)。
+          const vendor = engineIconKindOf(session.agentKind);
           const isActive = sessionId === activeSessionId;
           const isRunning = runningMap.has(sessionId);
           const isEditing = renamingId === sessionId;
@@ -307,7 +308,7 @@ export function SessionTabsBar({
                   onClick={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   className={cn(
-                    'max-w-[160px] h-5 px-1 rounded',
+                    'max-w-[160px] h-5 px-1 rounded-full',
                     'text-12 font-medium text-foreground',
                     'bg-transparent outline-none',
                     'border-[1.5px] border-[var(--focus-ring)]',
@@ -322,7 +323,7 @@ export function SessionTabsBar({
                   onClick={(e) => handleClose(e, sessionId)}
                   aria-label={t('ccAgent.workdirBrowse.sessionTabs.closeSession', { title })}
                   className={cn(
-                    'ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded',
+                    'ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full',
                     'text-[var(--cmd-palette-item-meta)]',
                     'opacity-0 transition-opacity duration-150',
                     'group-hover/tab:opacity-100 focus-visible:opacity-100',
@@ -362,7 +363,7 @@ export function SessionTabsBar({
               type="button"
               aria-label={t('ccAgent.workdirBrowse.sessionTabs.newSession')}
               className={cn(
-                'flex size-6 items-center justify-center rounded-md',
+                'flex size-6 items-center justify-center rounded-lg',
                 'text-[var(--settings-section-desc)]',
                 'hover:bg-[var(--chat-input-chip-bg)] hover:text-foreground',
                 'data-[state=open]:bg-[var(--chat-input-chip-bg)] data-[state=open]:text-foreground',
@@ -375,25 +376,16 @@ export function SessionTabsBar({
           <DropdownMenuContent
             align="end"
             sideOffset={4}
-            className={cn(
-              // 与 ProjectNode / SessionItem 菜单同款 shadcn 覆盖,统一项目侧
-              // dropdown 视觉。
-              'rounded-xl p-0.5 overflow-hidden min-w-[140px]',
-              'bg-[var(--cmd-palette-bg)]',
-              'border border-[var(--cmd-palette-border)]',
-              'shadow-[var(--shadow-menu)]',
-            )}
+            className="min-w-[140px]"
           >
             <DropdownMenuItem
               onSelect={() => onCreateNew('cc')}
-              className="h-7 px-2.5 rounded-md text-13 text-[var(--msg-assistant-text)] focus:bg-[var(--cmd-palette-item-hover)]"
             >
               <VendorIcon vendor="cc" size={14} className="mr-2 text-foreground" />
               Claude
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => onCreateNew('codex')}
-              className="h-7 px-2.5 rounded-md text-13 text-[var(--msg-assistant-text)] focus:bg-[var(--cmd-palette-item-hover)]"
             >
               <VendorIcon vendor="codex" size={14} className="mr-2 text-foreground" />
               Codex

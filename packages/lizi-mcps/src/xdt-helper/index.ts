@@ -9,6 +9,11 @@
  */
 
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
+export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
+export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
+export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';
+export { registerSkillhubTools, type SkillhubAgentCallback, type SkillhubAgentRequest } from './skillhub.js';
 export {
   registerGetCurrentSessionIdTool,
   type GetCurrentSessionIdDeps,
@@ -33,11 +38,24 @@ export {
 export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
+  registerPinSessionsTools,
+  type PinSessionsDeps,
+  registerSnoozeSessionsTool,
   type ArchiveSessionsDeps,
+  type SnoozeSessionsDeps,
+  type SessionSnoozeChangeItem,
+  type SetSessionsSnoozeResult,
   type SessionStatus,
   type SessionStatusChangeItem,
   type SetSessionsStatusResult,
+  type RemoteSessionsStatusResult,
 } from './archive_sessions.js';
+export {
+  registerSessionImportTools,
+  type SessionImportCallbacks,
+  type SessionImportDeps,
+} from './session_import.js';
+export type { SessionShareCallbacks } from './session_share.js';
 // multi-worker Phase 1 control tools
 export {
   registerStartTeamTool,
@@ -59,7 +77,10 @@ export {
 } from './switch_focus.js';
 export {
   registerSendToWorkerTool,
+  type OrcaMessageDelivery,
   type SendToWorkerDeps,
+  type SteerFallbackReason,
+  type SupersededFailureNotice,
 } from './send_to_worker.js';
 export {
   registerGetWorkerQueueStatusTool,
@@ -80,6 +101,19 @@ export {
   type MergeQueuedMessagesDeps,
 } from './merge_queued_messages.js';
 export {
+  registerSteerQueuedMessageTool,
+  type QueuedMessageSteerReason,
+  type SteerQueuedMessageDeps,
+} from './steer_queued_message.js';
+export {
+  registerMoveQueuedMessageTool,
+  type MoveQueuedMessageDeps,
+} from './move_queued_message.js';
+export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -92,11 +126,21 @@ export {
   type ArchiveWorkerDeps,
 } from './archive_worker.js';
 export {
+  registerUpdateWorkerTool,
+  type UpdateWorkerDeps,
+} from './update_worker.js';
+export {
+  registerSetWorkerRuntimeTool,
+  type SetWorkerRuntimeDeps,
+} from './set_worker_runtime.js';
+export {
   registerListAvailableModelsTool,
   type ListAvailableModelsDeps,
   type ModelDescriptor,
 } from './list_available_models.js';
 // history tools (split out from xdt-helper but kept exports here)
+export { registerHistoryDevicesTool, historyPayload } from './_history_devices.js';
+export type { HistoryRemoteDeps, HistoryDevice, HistoryQueryTool } from './_history_devices.js';
 export {
   registerListWorkdirsTool,
   type ListWorkdirsToolDeps,
@@ -114,12 +158,21 @@ export {
   registerUpdateSessionQueuedMessageTool,
   registerCancelSessionQueuedMessageTool,
   registerSteerSessionTool,
+  registerSteerSessionQueuedMessageTool,
+  registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,
   type SessionControlDeps,
   type SessionQueueControlErrorCode,
+  type SessionQueueSteerReason,
   type SessionRuntimeProfile,
+  type SessionRuntimeRouteChange,
+  type SessionRuntimeRouteChangeActor,
+  type SessionRuntimeRouteEndpoint,
+  type SessionRuntimeRouteSource,
   type SessionRuntimeSnapshot,
   type SessionSteerErrorCode,
   type SessionStopErrorCode,
@@ -139,9 +192,38 @@ export {
   type BotSkillToolDeps,
 } from './bot_skills.js';
 export {
+  registerTeammateProjectTools,
+  type TeammateProjectsCallback,
+  type TeammateProjectToolDeps,
+} from './teammate_projects.js';
+export {
+  registerGetTaskDigestTool,
+  boundTaskDigest,
+  TASK_DIGEST_MAX_BYTES,
+  TASK_DIGEST_TEXT_MAX,
+  type GetTaskDigestToolDeps,
+  type TaskDigestCurrentRoute,
+  type TaskDigestPhase,
+  type TaskDigestRoute,
+  type TaskDigestRouteChange,
+  type TaskDigestRouteEndpoint,
+  type TaskDigestWire,
+} from './get_task_digest.js';
+export {
   registerCreateTeammateTool,
   type CreateTeammateCallbacks,
 } from './create_teammate.js';
+export {
+  registerTeammateHomeTools,
+  type TeammateHomeCallbacks,
+  type TeammateHomeComputerWire,
+} from './teammate_home.js';
+export {
+  registerBotCapabilityTools,
+  buildFindBotCapabilitiesDescription,
+  withCindyGatedBotToolDescriptions,
+  type BotCapabilityCallbacks,
+} from './bot_capabilities.js';
 export {
   registerSubmitGithubIssueTool,
   type SubmitGithubIssueDeps,
@@ -150,6 +232,13 @@ export {
   type SubmitGithubIssueHostErr,
   type SubmitGithubIssueHostErrorCode,
 } from './submit_github_issue.js';
+export {
+  registerStartSkillLearningTool,
+  type AuthorizedSkillLearningContext,
+  type AuthorizeSkillLearningCallback,
+  type StartSkillLearningCallback,
+  type StartSkillLearningParams,
+} from './start_skill_learning.js';
 export type {
   XdtHelperHistoryDeps,
   HistoryAgentKind,
@@ -160,6 +249,7 @@ export type {
   HistoryPage,
   HistoryWorkdir,
   HistorySession,
+  HistoryCompanion,
   HistoryMessage,
   ListWorkdirsArgs,
   ListSessionsArgs,

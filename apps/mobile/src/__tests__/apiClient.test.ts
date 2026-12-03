@@ -1,10 +1,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
 import {
   ApiError,
   apiFetchRaw,
   registerAccountUnavailableHandler,
 } from '@/api/client';
+import { __testing as relayRoutingTesting, setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
+const nativeMedia = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('@/device-link/agentNetMediaApi', () => ({ mobileAgentNetMediaRequest: nativeMedia.request }));
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
@@ -13,21 +18,104 @@ beforeAll(async () => {
 
 describe('apiFetchRaw', () => {
   afterEach(() => {
+    nativeMedia.request.mockReset();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    setMobileDebugSink(undefined);
+  });
+  it('routes an encrypted reference through its native adapter without passing the account token to it or HTTP', async () => {
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    const value = { getUrl: 'file:///unit-cache/decrypted', expiresAt: '2099-01-01T00:00:00Z' };
+    nativeMedia.request.mockResolvedValue({ handled: true, value });
+    await expect(apiFetchRaw('/api/device-link/media/presign-get', { baseUrl: 'https://relay.example.invalid',
+      method: 'POST', body: { key: 'agent-net-v3/public-unit-reference' }, token: 'unit-account-token' })).resolves.toBe(value);
+    expect(nativeMedia.request.mock.calls[0][1]).not.toHaveProperty('token');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('rejects a native media result when the caller scope changes while the native operation is pending', async () => {
+    let finish!: (result: unknown) => void, current = true;
+    nativeMedia.request.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const work = apiFetchRaw('/api/device-link/media/presign-get', { baseUrl: 'https://relay.example.invalid', method: 'POST',
+      body: { key: 'agent-net-v3/public-unit-reference' }, assertCurrent: () => { if (!current) throw new Error('OWNER_CHANGED'); } });
+    const rejected = expect(work).rejects.toThrow('OWNER_CHANGED');
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'), { interval: 1, timeout: 80 });
+    current = false; finish({ handled: true, value: {} }); await rejected;
   });
 
-  it('classifies RN offline failures as a typed NETWORK_UNAVAILABLE ApiError (中文文案,可被重试层识别)', async () => {
-    // RN 离线时 fetch 抛 TypeError("Network request failed")——不含 "fetch" 子串,
-    // 历史实现匹配不到,英文原文一路透传到 UI。
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed')));
+  // Unit: invitation shares carry account authorization and may not follow
+  // redirects. Existing API coverage checked headers/cache, not redirect policy.
+  it('passes an explicit redirect refusal to the native transport', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    await apiFetchRaw('/api/shares', { baseUrl: 'https://share.example.invalid', redirect: 'error' });
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error' });
+  });
+
+  it.each([
+    { response: new Response('private response body'), logged: 'SyntaxError' },
+    { response: { ok: true, status: 200,
+      json: async () => { throw new TypeError('response stream closed'); } }, logged: 'response stream closed' },
+  ])(
+    'rejects a failed successful-response body and logs its cause without body excerpts: $logged', async ({ response, logged }) => {
+      const logs: string[] = [];
+      setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+      await expect(apiFetchRaw('/api/resource', { baseUrl: 'https://api.example.invalid' }))
+        .rejects.toMatchObject({ code: 'INVALID_RESPONSE', status: 200 });
+      expect(logs.join('')).toContain(logged);
+      expect(logs.join('')).not.toContain('private response body');
+    },
+  );
+
+  it('logs the original transport cause through the existing redactor before mapping the UI error', async () => {
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network request failed', {
+      cause: new Error('proxy rejected CONNECT https://api.example.invalid/?key=private-key'),
+    })));
+    await expect(apiFetchRaw('/api/resource', { baseUrl: 'https://api.example.invalid' }))
+      .rejects.toMatchObject({ code: 'NETWORK_UNAVAILABLE' });
+    expect(logs.join('')).toContain('proxy rejected CONNECT');
+    expect(logs.join('')).not.toContain('private-key');
+  });
+
+  it('still accepts an explicitly empty 204 response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    await expect(apiFetchRaw('/api/resource', { baseUrl: 'https://api.example.invalid' })).resolves.toBeNull();
+  });
+
+  it('sends extra headers without letting them replace auth or content type', async () => {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    vi.stubGlobal('fetch', fetch);
+    await apiFetchRaw('/v1/preferences', { baseUrl: 'https://chat.example.invalid', token: 'tok',
+      headers: { 'X-Chat-Actor': 'actor-1', Authorization: 'Bearer other', 'Content-Type': 'text/plain' } });
+    expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Chat-Actor': 'actor-1', Authorization: 'Bearer tok', 'Content-Type': 'application/json' });
+  });
+
+  // #4841 (unit): the Expo 58 wrapper extends Error, so the RN case alone
+  // misses Android DNS failures at the real API boundary.
+  it.each([
+    ['RN', new TypeError('Network request failed')],
+    ['Expo Android DNS', new Error('fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname')],
+  ])('classifies %s offline failures as localized NETWORK_UNAVAILABLE', async (_runtime, transportError) => {
+    const log = vi.fn();
+    setMobileDebugSink(log);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(transportError));
 
     const err = await apiFetchRaw('/api/auth/login', { baseUrl: 'https://auth.example.invalid' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe('NETWORK_UNAVAILABLE');
-    expect((err as ApiError).message).toContain('网络连接不可用');
-    // 非 web 环境不追加 CORS 提示
-    expect((err as ApiError).message).not.toContain('CORS');
+    expect((err as ApiError).message).toBe(i18n.t('apiErrors.networkUnavailable', { webHint: '' }));
+    expect(log).toHaveBeenCalledWith('warn', 'network', ['request failed', transportError]);
+  });
+
+  it.each([
+    'fetch failed: javax.net.ssl.SSLHandshakeException: Certificate rejected',
+    'fetch failed: java.lang.SecurityException: Permission denied',
+  ])('preserves other Expo transport rejections (%s)', async (message) => {
+    const error = new Error(message);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(error));
+    await expect(apiFetchRaw('/api/resource', { baseUrl: 'https://api.example.invalid' })).rejects.toBe(error);
   });
 
   it('turns browser fetch failures into an actionable local-dev message', async () => {
@@ -61,6 +149,77 @@ describe('apiFetchRaw', () => {
       },
       body: undefined,
     }));
+  });
+
+  it('passes no-store to fetch and HTTP cache directives for native transports', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ iceServers: [], expiresAt: null }),
+    } as Response));
+    vi.stubGlobal('fetch', fetchMock);
+    await apiFetchRaw('/api/device-link/ice-servers', {
+      baseUrl: 'https://relay.example.com',
+      token: 'access-token',
+      cache: 'no-store',
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://relay.example.com/api/device-link/ice-servers',
+      expect.objectContaining({
+        cache: 'no-store',
+        headers: {
+          Authorization: 'Bearer access-token',
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache, no-store',
+          Pragma: 'no-cache',
+        },
+      }),
+    );
+  });
+
+  // PR #7145 r4371434693: caller cancellation must reach native fetch and
+  // settle promptly even if transport ignores abort; existing tests only timed out.
+  it.each([0, 100])('aborts caller-owned requests without a timeout/auth side effect (timeout=%s)', async timeoutMs => {
+    vi.useFakeTimers();
+    let nativeSignal: AbortSignal | null | undefined;
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+      nativeSignal = init.signal; return new Promise<Response>(resolve => { finish = resolve; });
+    }));
+    const terminal = vi.fn(); const dispose = registerAccountUnavailableHandler(terminal);
+    const controller = new AbortController();
+    const request = apiFetchRaw('/v1/media', { baseUrl: 'https://chat.example.invalid', signal: controller.signal, timeoutMs });
+    void request.catch(() => {});
+    try {
+      controller.abort();
+      expect(nativeSignal?.aborted).toBe(true);
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      finish(new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+      await Promise.resolve(); await Promise.resolve();
+      expect(terminal).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+    } finally { dispose(); finish(new Response('{}')); }
+  });
+
+  it('cancels while the response body is still pending', async () => {
+    vi.useFakeTimers();
+    let startedBody!: () => void;
+    const bodyStarted = new Promise<void>(resolve => { startedBody = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: () => {
+      startedBody(); return new Promise(() => {});
+    } })));
+    const controller = new AbortController();
+    const request = apiFetchRaw('/v1/media', { baseUrl: 'https://chat.example.invalid', signal: controller.signal });
+    await bodyStarted; controller.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not start a fetch after its caller already cancelled', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(() => new Promise<Response>(() => {})); vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController(); controller.abort();
+    const request = apiFetchRaw('/v1/media', { baseUrl: 'https://chat.example.invalid', signal: controller.signal }).catch(error => error);
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(request).resolves.toMatchObject({ name: 'AbortError' });
   });
 
   it('aborts hung requests instead of leaving the UI in a connecting state', async () => {
@@ -112,10 +271,13 @@ describe('apiFetchRaw', () => {
   });
 
   it('parses top-level device-link relay errors', async () => {
+    const logs: string[] = [];
+    setMobileDebugSink((level, scope, args) => { logs.push(serializeMobileDebugRecord(level, scope, args)); });
     vi.stubGlobal('fetch', vi.fn(async () => ({
       ok: false,
       status: 403,
-      json: async () => ({ code: 'REMOTE_DISABLED', message: 'remote disabled' }),
+      json: async () => ({ code: 'REMOTE_DISABLED', message: 'remote disabled',
+        details: { reason: 'private server details' } }),
     } as Response)));
 
     await expect(apiFetchRaw('/api/device-link/devices', {
@@ -124,7 +286,9 @@ describe('apiFetchRaw', () => {
       code: 'REMOTE_DISABLED',
       status: 403,
       message: 'remote disabled',
+      details: { reason: 'private server details' },
     });
+    expect(logs).toEqual([]);
   });
 
   it('notifies the terminal auth boundary for ACCOUNT_UNAVAILABLE', async () => {
@@ -161,5 +325,63 @@ describe('apiFetchRaw', () => {
     } finally {
       dispose();
     }
+  });
+
+  it('parses Retry-After onto ApiError.retryAt for 429 and 503 responses', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-26T04:00:00.000Z'));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }),
+      { status: 429, headers: { 'Retry-After': '12' } },
+    )));
+    await expect(apiFetchRaw('/v1/conversations', { baseUrl: 'https://chat.example.invalid' }))
+      .rejects.toMatchObject({
+        code: 'RATE_LIMITED',
+        status: 429,
+        retryAt: Date.parse('2026-11-26T04:00:12.000Z'),
+      });
+  });
+});
+
+// Self-hosted relay (docs/self-hosted-relay-plan.md §5.3, §8): every device-link REST consumer goes
+// through apiFetchRaw, so this is where the account token must never reach a self-hosted relay and
+// where a relay 401 must lose any meaning for the Cindy account (no refresh code, no sign-out).
+describe('apiFetchRaw with a self-hosted relay', () => {
+  const RELAY = 'https://relay.home.example';
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    relayRoutingTesting.reset();
+  });
+
+  it('sends the relay credential instead of the account token; a relay 401 cannot sign the account out', async () => {
+    setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: RELAY, credential: 'relay-credential', signing: null });
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const terminal = vi.fn();
+    const dispose = registerAccountUnavailableHandler(terminal);
+    try {
+      await expect(apiFetchRaw('/api/device-link/devices', { baseUrl: RELAY, token: 'account-token' }))
+        .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_INVALID', status: 401 });
+      const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+      expect(headers.Authorization).toBe('CindyRelay relay-credential');
+      expect(JSON.stringify(headers)).not.toContain('account-token');
+      expect(terminal).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+
+  it('never sends the account token to a known relay without a usable credential', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    // Credential missing on this phone (e.g. restored backup without THIS_DEVICE_ONLY keychain items).
+    setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: RELAY, credential: null, signing: null });
+    await expect(apiFetchRaw('/api/device-link/devices', { baseUrl: RELAY, token: 'account-token' }))
+      .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_UNAVAILABLE' });
+    // Switched back to the official relay: a late request still holding the relay address stays blocked.
+    setActiveSelfHostedRelay(null);
+    await expect(apiFetchRaw('/api/device-link/media', { baseUrl: 'https://RELAY.home.example/', token: 'account-token' }))
+      .rejects.toMatchObject({ code: 'RELAY_CREDENTIAL_UNAVAILABLE' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

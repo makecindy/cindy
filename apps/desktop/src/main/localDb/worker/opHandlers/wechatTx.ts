@@ -502,7 +502,10 @@ export function wechatCommitPreDispatchFailure(db: Database.Database, args: unkn
     const row = db
       .prepare('SELECT status FROM wechat_inbox WHERE id = ? AND binding_epoch = ?')
       .get(taskId, bindingEpoch) as InboxStatusRow | undefined;
-    if (row?.status !== 'dispatching') return false;
+    // beforeProviderStart crosses the durable acceptance barrier before send()
+    // can still reject (for example, Pi rejecting image input). Such a rejection
+    // must settle that accepted task too. Never overwrite a stop or committed final.
+    if (!row || !['dispatching', 'accepted_running', 'waiting_desktop'].includes(row.status)) return false;
     const insertOutbox = prepareOutboxInsert(db);
     for (const chunk of outbox) {
       insertOutboxChunk(insertOutbox, bindingEpoch, taskId, chunk, now);
@@ -511,7 +514,7 @@ export function wechatCommitPreDispatchFailure(db: Database.Database, args: unkn
       .prepare(
         `UPDATE wechat_inbox
          SET status = 'delivery_pending', lease_until = NULL, last_error_code = ?
-         WHERE id = ? AND binding_epoch = ? AND status = 'dispatching'`,
+         WHERE id = ? AND binding_epoch = ? AND status IN ('dispatching', 'accepted_running', 'waiting_desktop')`,
       )
       .run(errorCode, taskId, bindingEpoch);
     if (updated.changes !== 1) {
@@ -747,6 +750,7 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
   const bindingEpoch = expectId(payload.bindingEpoch, 'bindingEpoch');
   const now = expectTimestamp(payload.now, 'now');
   const errorCode = expectMachineCode(payload.errorCode, 'errorCode');
+  const cancelPending = payload.cancelPending === undefined ? false : expectBoolean(payload.cancelPending, 'cancelPending');
 
   return db.transaction(() => {
     db.prepare(
@@ -756,6 +760,10 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
     ).run(now, bindingEpoch);
     repairAcceptedTaskAttachments(db, bindingEpoch, now);
     const expired = expirePendingTasks(db, bindingEpoch, now);
+    const cancelled = cancelPending ? db.prepare(
+      `UPDATE wechat_inbox SET status = 'cancelled', lease_until = NULL, last_error_code = ?
+       WHERE binding_epoch = ? AND status IN ('pending', 'dispatching')`,
+    ).run(errorCode, bindingEpoch).changes : 0;
     const requeued = db
       .prepare(
         `UPDATE wechat_inbox
@@ -784,7 +792,7 @@ export function wechatStopAll(db: Database.Database, args: unknown): WechatStopA
       )
       .run(bindingEpoch).changes;
     releaseTerminalMediaRefs(db, bindingEpoch);
-    return { requeued, interrupted, expired, repaired };
+    return { requeued, cancelled, interrupted, expired, repaired };
   })();
 }
 

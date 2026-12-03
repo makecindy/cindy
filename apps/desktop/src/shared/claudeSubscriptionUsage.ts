@@ -20,61 +20,23 @@
  * 而不是抛错;完全解析不出内容时返回 null,调用方按"无数据"处理(绝不从 token 用量反推)。
  */
 
-/** 单个用量窗口(5h / 周 / 分模型周)。utilization 一律 0-100 已用百分比。 */
-export interface ClaudeUsageWindow {
-  utilization: number;
-  /** Unix epoch 秒;缺失 = 未知。 */
-  resetsAt?: number | null;
-  /** 服务端判定的告警级别(端点 limits[].severity,如 'normal';headers 源无此字段)。 */
-  severity?: string | null;
-}
+import {
+  matchScopedWindowForModel,
+  scopedWindowBelongsToFamily,
+  type ClaudeExtraUsageSnapshot,
+  type ClaudeScopedUsageWindow,
+  type ClaudeSubscriptionUsageSnapshot,
+  type ClaudeUsageWindow,
+} from '@cindy/maker-shared/subscription-usage';
 
-/** 分模型周窗口(端点 limits[] 里 kind=weekly_scoped 的条目)。 */
-export interface ClaudeScopedUsageWindow extends ClaudeUsageWindow {
-  /** scope.model.display_name,如 'Fable' / 'Opus' / 'Sonnet'。 */
-  modelDisplayName: string;
-  /** scope.model.id(端点常为 null)。 */
-  modelId?: string | null;
-}
-
-/** extra usage(usage credits)状态 —— 套餐打满后的按量付费通道。 */
-export interface ClaudeExtraUsageSnapshot {
-  isEnabled: boolean;
-  /** 0-100;仅启用且服务端给值时有。 */
-  utilization?: number | null;
-  /**
-   * 已用 credits(服务端原值)。单位未文档化,不要当货币金额展示;
-   * 仅保留原始值,等拿到 extra-usage 账号实样后再定展示口径。
-   */
-  usedCredits?: number | null;
-  /** 月度上限原值;0 = 不限。单位未文档化,不要当货币金额展示。 */
-  monthlyLimit?: number | null;
-}
-
-export interface ClaudeSubscriptionUsageSnapshot {
-  /** 5 小时滚动窗口。 */
-  fiveHour?: ClaudeUsageWindow | null;
-  /** 总周限窗口。 */
-  sevenDay?: ClaudeUsageWindow | null;
-  /** 分模型周窗口(仅 oauth-endpoint 源有)。 */
-  scoped?: ClaudeScopedUsageWindow[];
-  /** 订阅套餐(凭证 blob 的 subscriptionType: pro / max 等,记录时由 main 一并写入)。 */
-  subscriptionType?: string | null;
-  /** headers 源的整体状态:allowed / allowed_warning / rejected。 */
-  rateLimitStatus?: string | null;
-  /** headers 源:当前代表性(最紧)窗口名,如 'five_hour' / 'seven_day'。 */
-  representativeClaim?: string | null;
-  extraUsage?: ClaudeExtraUsageSnapshot | null;
-  source?: 'oauth-endpoint' | 'unified-headers' | string | null;
-  /** 快照生成时间(ms epoch)。 */
-  updatedAt?: number | null;
-  /**
-   * 归属账号的 OAuth token 指纹(sha256 截断, main 记录时附加, 不含 token 原文)。
-   * 同机换号时 reader 据此判定持久化快照已过期, 避免 chip 闪上一个账号的余量。
-   * 缺失(旧快照 / 仅 headers 源)时按未知归属处理, 不据此清除。
-   */
-  accountFingerprint?: string | null;
-}
+// 快照契约与模型窗口匹配在 maker-shared,mobile 任务菜单复用同一份口径。
+export type {
+  ClaudeExtraUsageSnapshot,
+  ClaudeScopedUsageWindow,
+  ClaudeSubscriptionUsageSnapshot,
+  ClaudeUsageWindow,
+} from '@cindy/maker-shared/subscription-usage';
+export { claudeModelFamily, matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -129,12 +91,17 @@ function parseLegacyWindow(v: unknown): ClaudeUsageWindow | null {
   };
 }
 
+function extraUsageNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  return toFiniteNumber(value);
+}
+
 function parseExtraUsage(v: unknown): ClaudeExtraUsageSnapshot | null {
   if (!isPlainObject(v)) return null;
   const isEnabled = v.is_enabled === true;
-  const utilization = toFiniteNumber(v.utilization);
-  const usedCredits = toFiniteNumber(v.used_credits);
-  const monthlyLimit = toFiniteNumber(v.monthly_limit);
+  const utilization = extraUsageNumber(v.utilization);
+  const usedCredits = extraUsageNumber(v.used_credits);
+  const monthlyLimit = extraUsageNumber(v.monthly_limit);
   if (!isEnabled && utilization === null && usedCredits === null) return null;
   return {
     isEnabled,
@@ -148,7 +115,7 @@ function parseExtraUsage(v: unknown): ClaudeExtraUsageSnapshot | null {
  * 解析 GET /api/oauth/usage 的响应 JSON。
  *
  * 优先走新 schema 的 `limits[]`(带 severity / scoped 模型信息);旧 schema 顶层键兜底。
- * 未知字段(实验性混淆键等)一律忽略。解析不出任何窗口时返回 null。
+ * 未知字段一律忽略。没有时间窗口时，仅接受已启用且有读数的额外用量。
  */
 export function parseClaudeOAuthUsageResponse(
   data: unknown,
@@ -208,13 +175,15 @@ export function parseClaudeOAuthUsageResponse(
     if (window) scoped.push({ ...window, modelDisplayName: displayName });
   }
 
-  if (!fiveHour && !sevenDay && scoped.length === 0) return null;
+  const extraUsage = parseExtraUsage(data.extra_usage);
+  const hasExtraReading = extraUsage?.isEnabled && (extraUsage.usedCredits != null || extraUsage.utilization != null);
+  if (!fiveHour && !sevenDay && scoped.length === 0 && !hasExtraReading) return null;
 
   return {
     fiveHour,
     sevenDay,
     scoped,
-    extraUsage: parseExtraUsage(data.extra_usage),
+    extraUsage,
     source: 'oauth-endpoint',
     updatedAt: now,
   };
@@ -277,15 +246,101 @@ export function parseClaudeUnifiedRateLimitHeaders(
   };
 }
 
+/**
+ * 解析 Claude Code SDK 的 `rate_limit_event.rate_limit_info`(CLI 从同一组 unified headers
+ * 解析出的额度信息;订阅会话由 CLI 直连 Anthropic,host 只能从这里拿到余量)。
+ *
+ * 旧版每条事件只描述一个窗口(rateLimitType);新版在 unifiedWindows 里同时给出 5h / 7d。
+ * 只认这两个总窗口,分模型周窗口与 overage 不在 headers 口径内,跳过。按 headers 源
+ * (`unified-headers`)的增量语义合并。
+ * utilization 与 headers 同为 0.0-1.0 分数(>1 时按已是百分比处理);resetsAt 为 epoch
+ * 秒(误给毫秒时折算)。无可用窗口也无状态时返回 null。
+ */
+export function parseClaudeSdkRateLimitInfo(
+  info: unknown,
+  now: number,
+): ClaudeSubscriptionUsageSnapshot | null {
+  if (!isPlainObject(info)) return null;
+  const status = toOptionalString(info.status);
+  const rateLimitType = toOptionalString(info.rateLimitType);
+  const rawUtilization = toFiniteNumber(info.utilization);
+  const utilization = rawUtilization === null
+    ? null
+    : clampPercent(rawUtilization <= 1 ? rawUtilization * 100 : rawUtilization);
+  const rawResetsAt = toFiniteNumber(info.resetsAt);
+  const resetsAt = rawResetsAt === null || rawResetsAt <= 0
+    ? null
+    : Math.floor(rawResetsAt > 1e12 ? rawResetsAt / 1000 : rawResetsAt);
+  const window = utilization === null ? null : { utilization, resetsAt };
+  // CLI 2.1.321 起事件不再带顶层 utilization,5h / 7d 两个窗口各自的用量与重置时刻放在
+  // unifiedWindows 里(实测)。有就以它为准:一条事件同时更新两个窗口。
+  const unified = isPlainObject(info.unifiedWindows) ? info.unifiedWindows : null;
+  const unifiedWindow = (name: 'five_hour' | 'seven_day') => {
+    const entry = unified?.[name];
+    if (!isPlainObject(entry)) return null;
+    const used = toFiniteNumber(entry.utilization);
+    if (used === null) return null;
+    const reset = toFiniteNumber(entry.resetsAt);
+    return {
+      utilization: clampPercent(used <= 1 ? used * 100 : used),
+      resetsAt: reset === null || reset <= 0 ? null : Math.floor(reset > 1e12 ? reset / 1000 : reset),
+    };
+  };
+  const fiveHour = unifiedWindow('five_hour') ?? (rateLimitType === 'five_hour' ? window : null);
+  const sevenDay = unifiedWindow('seven_day') ?? (rateLimitType === 'seven_day' ? window : null);
+  if (!fiveHour && !sevenDay && !status) return null;
+  return {
+    fiveHour,
+    sevenDay,
+    rateLimitStatus: status,
+    representativeClaim: rateLimitType === 'five_hour' || rateLimitType === 'seven_day' ? rateLimitType : null,
+    source: 'unified-headers',
+    updatedAt: now,
+  };
+}
+
+/** Headers omit severity. Keep it only while the previous window is still valid;
+ * a full endpoint snapshot or an explicit severity can confirm recovery. */
+function mergeHeaderWindow(
+  previous: ClaudeUsageWindow | null | undefined,
+  incoming: ClaudeUsageWindow | null | undefined,
+  updatedAt: number | null | undefined,
+  previousSource: ClaudeSubscriptionUsageSnapshot['source'],
+): ClaudeUsageWindow | null | undefined {
+  const authority = previous?.utilizationSource ?? previousSource;
+  const known: ClaudeUsageWindow | null | undefined = previous && (authority === 'oauth-endpoint' || authority === 'unified-headers')
+    ? { ...previous, utilizationSource: authority }
+    : previous;
+  if (!incoming) return known;
+  const changedWindow = previous?.resetsAt != null && incoming.resetsAt != null
+    && previous.resetsAt !== incoming.resetsAt;
+  const expiredWindow = previous?.resetsAt != null && updatedAt != null
+    && previous.resetsAt * 1000 <= updatedAt;
+  if (!previous || changedWindow || expiredWindow)
+    return { ...incoming, utilizationSource: 'unified-headers' };
+  // The endpoint owns percentages for a known live window. SDK events may use
+  // a different precision; alternating those values makes remaining quota jump.
+  // Status is still merged immediately below, independently of this percentage.
+  if (authority === 'oauth-endpoint' && previous.resetsAt != null && updatedAt != null
+      && previous.resetsAt * 1000 > updatedAt)
+    return { ...known!, severity: incoming.severity ?? previous.severity };
+  return {
+    ...incoming,
+    utilizationSource: 'unified-headers',
+    resetsAt: incoming.resetsAt ?? previous.resetsAt,
+    severity: incoming.severity ?? previous.severity,
+  };
+}
+
 // ── 双源合并 ─────────────────────────────────────────────────────────────────
 
 /**
  * 双源合并:
- *   - incoming 为 headers 源 → 以 prev 为底做增量:只覆盖 headers 有的 5h / 7d 窗口与
+ *   - incoming 为 headers 源 → 以 prev 为底做增量:只补缺失或已换周期的 5h / 7d 百分比与
  *     整体状态,保留 endpoint 独有的 scoped / extraUsage / subscriptionType / severity
  *     不被清掉(headers 没有这些维度,不代表它们消失了)。
  *   - incoming 为 endpoint 源 → 全量替换(endpoint 是权威全集),仅 subscriptionType /
- *     headers 独有的 rateLimitStatus 在 incoming 缺失时沿用 prev。
+ *     accountFingerprint 沿用 prev; 瞬时限流状态不沿用。
  */
 export function mergeClaudeSubscriptionUsageSnapshot(
   prev: ClaudeSubscriptionUsageSnapshot | null,
@@ -305,15 +360,24 @@ export function mergeClaudeSubscriptionUsageSnapshot(
     return incoming;
   }
 
+  if (typeof prev.updatedAt === 'number' && typeof incoming.updatedAt === 'number'
+      && incoming.updatedAt < prev.updatedAt) return prev;
+
   if (incoming.source === 'unified-headers') {
     return {
       ...prev,
-      fiveHour: incoming.fiveHour ?? prev.fiveHour,
-      sevenDay: incoming.sevenDay ?? prev.sevenDay,
+      fiveHour: mergeHeaderWindow(prev.fiveHour, incoming.fiveHour, incoming.updatedAt, prev.source),
+      sevenDay: mergeHeaderWindow(prev.sevenDay, incoming.sevenDay, incoming.updatedAt, prev.source),
       rateLimitStatus: incoming.rateLimitStatus ?? prev.rateLimitStatus,
-      representativeClaim: incoming.representativeClaim ?? prev.representativeClaim,
+      // A new status owns its claim, including an unknown/null claim. Reusing
+      // an older shared-window claim misattributes a later model-only rejection.
+      representativeClaim: incoming.rateLimitStatus != null
+        ? incoming.representativeClaim ?? null
+        : incoming.representativeClaim ?? prev.representativeClaim,
       updatedAt: incoming.updatedAt ?? prev.updatedAt,
       accountFingerprint: incoming.accountFingerprint ?? prev.accountFingerprint,
+      // Quota-only events omit the label; an attached status may explicitly clear it.
+      planDisplayName: incoming.planDisplayName === undefined ? prev.planDisplayName : incoming.planDisplayName,
       // 展示来源标为最近一次更新者;scoped / extraUsage 仍是 endpoint 的旧值。
       source: 'unified-headers',
     };
@@ -328,60 +392,42 @@ export function mergeClaudeSubscriptionUsageSnapshot(
   return {
     ...incoming,
     subscriptionType: incoming.subscriptionType ?? prev.subscriptionType,
+    planTier: incoming.planTier ?? prev.planTier,
+    planDisplayName: incoming.planDisplayName === undefined ? prev.planDisplayName : incoming.planDisplayName,
     accountFingerprint: incoming.accountFingerprint ?? prev.accountFingerprint,
   };
 }
 
-// ── 方案 B:当前模型 → scoped 窗口匹配 ───────────────────────────────────────
-
-/**
- * 从 model id 提取模型家族名(与端点 scope.model.display_name 对齐的小写词)。
- *   'claude-fable-5[1m]' → 'fable';'claude-opus-4-8' → 'opus';'sonnet' → 'sonnet'
- * 未识别 → null(调用方回退总周限)。
- */
-export function claudeModelFamily(modelId: string | null | undefined): string | null {
-  const normalized = (modelId ?? '').trim().toLowerCase().replace(/\[[^\]]*\]\s*$/, '');
-  if (!normalized) return null;
-  // 顺序无关 —— 家族名互斥地出现在 Anthropic model id 里。
-  for (const family of ['fable', 'mythos', 'opus', 'sonnet', 'haiku']) {
-    if (normalized.includes(family)) return family;
-  }
-  return null;
-}
-
-/**
- * 判断一个分模型周窗口是否属于指定家族。
- *
- * 优先用窗口自带的 `modelId` 经 `claudeModelFamily` 归类(权威、精确);`modelId`
- * 缺失或无法归类(端点常为 null,或 id 形态不在识别表里)时,回退用 `modelDisplayName`
- * 的变体包含匹配——端点对 display_name 的口径历史上有 "Fable" / "Claude Fable" /
- * "Fable 5" 等形态,精确等于会漏掉变体(issue #3244)。家族名互斥,不会跨家族误命中。
- *
- * matcher(`matchScopedWindowForModel`)与 legacy 兜底去重共用这一份口径,避免两份
- * includes 规则漂移。
- */
-function scopedWindowBelongsToFamily(
-  window: ClaudeScopedUsageWindow,
-  family: string,
-): boolean {
-  const fromId = claudeModelFamily(window.modelId);
-  if (fromId) return fromId === family;
-  return window.modelDisplayName.trim().toLowerCase().includes(family);
-}
-
-/**
- * 找当前会话模型对应的分模型周窗口(chip 方案 B:第二栏跟随当前模型)。
- * 找不到 → null,调用方回退 sevenDay 总周限(绝不臆造)。家族归属口径见
- * scopedWindowBelongsToFamily。
- */
-export function matchScopedWindowForModel(
-  scoped: ClaudeScopedUsageWindow[] | null | undefined,
-  modelId: string | null | undefined,
-): ClaudeScopedUsageWindow | null {
-  if (!scoped || scoped.length === 0) return null;
-  const family = claudeModelFamily(modelId);
-  if (!family) return null;
-  return scoped.find((w) => scopedWindowBelongsToFamily(w, family)) ?? null;
+/** Combine a successful endpoint read with only headers observed while it waited.
+ * The delta describes this combined observation, so its timestamp is the later
+ * observation time. Reusing the full cache would discard fresh endpoint fields. */
+export function mergeClaudeSubscriptionUsageDuringRead(
+  before: ClaudeSubscriptionUsageSnapshot | null | undefined,
+  read: ClaudeSubscriptionUsageSnapshot,
+  latest: ClaudeSubscriptionUsageSnapshot,
+): ClaudeSubscriptionUsageSnapshot {
+  if (read.accountFingerprint && latest.accountFingerprint && read.accountFingerprint !== latest.accountFingerprint)
+    return read;
+  const oldWindow = (key: 'fiveHour' | 'sevenDay') => {
+    const readReset = read[key]?.resetsAt;
+    const eventReset = latest[key]?.resetsAt;
+    return readReset != null && eventReset != null && eventReset < readReset;
+  };
+  const oldClaim = latest.representativeClaim === 'five_hour' ? oldWindow('fiveHour')
+    : latest.representativeClaim === 'seven_day' ? oldWindow('sevenDay') : false;
+  const deltaWindow = (key: 'fiveHour' | 'sevenDay') => {
+    const window = latest[key];
+    if (!window || window === before?.[key] || oldWindow(key)) return undefined;
+    return { ...window, severity: window.severity !== before?.[key]?.severity ? window.severity : undefined };
+  };
+  return mergeClaudeSubscriptionUsageSnapshot(read, {
+    source: 'unified-headers',
+    updatedAt: Math.max(read.updatedAt ?? 0, latest.updatedAt ?? 0),
+    fiveHour: deltaWindow('fiveHour'),
+    sevenDay: deltaWindow('sevenDay'),
+    rateLimitStatus: oldClaim ? undefined : latest.rateLimitStatus,
+    representativeClaim: oldClaim ? undefined : latest.representativeClaim,
+  });
 }
 
 // ── 告警判定(chip 变红的口径;tooltip 另有 status 分流,见 TodaySpendChip) ───

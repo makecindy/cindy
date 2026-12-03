@@ -1,20 +1,29 @@
 /**
- * Cross-process state machine for the globally visible Ghost skill projection.
+ * Durable owner boundary for this instance's skill projections, plus the
+ * machine-wide lock for the shared home-level skill roots.
  *
- * Owner-scoped plugin bytes live under userData, but the links consumed by
- * agents live in shared home directories. Every owner transition and every
- * Ghost reconcile therefore uses the same strict lock and durable owner state.
- * Missing, malformed, or pending state never authorizes a reconcile.
+ * Two independent layers:
+ * - Owner state (stable / pending / quarantined) lives under userData. Ghost
+ *   and built-in skill bytes are projected into owner-private roots, so the
+ *   question "is my owner stable?" belongs to this instance only. Another
+ *   Cindy instance (a different build, region, or isolated dev sandbox) using
+ *   another account must not be able to flip it.
+ * - The shared roots (~/.agents/skills, ~/.claude/skills, ~/.codex/skills and
+ *   the appData built-in bundle) are touched by every instance of this OS
+ *   user. Mutations there only need cross-process serialization; Cindy-owned
+ *   entries in them are identified by link targets inside each instance's own
+ *   userData, so no machine-wide owner is required.
+ *
+ * Missing, malformed, or pending owner state never authorizes a reconcile.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 
-import { app } from 'electron';
-
 import { withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
 import { createLogger } from './logger.js';
+import { getUserDataDir } from './userDataPath.js';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
@@ -22,7 +31,34 @@ const log = createLogger('ghost-skill-projection-boundary');
 const FILE_NAME = 'ghost-skill-projection-boundary.json';
 const QUARANTINE_FILE_NAME = 'ghost-skill-projection-boundary.quarantine.json';
 const MAX_BYTES = 16 * 1024;
+const STRICT_LOCK_WAIT_MS = 12_000;
 let processProjectionQuarantined = false;
+let strictLockWaitMs = STRICT_LOCK_WAIT_MS;
+// Not passive until the launcher says so: the Node Host never joins a shared dev profile.
+let passivePredicate: () => boolean = () => false;
+
+/**
+ * Install the launcher's "passive instance sharing another process's userData" test. The desktop
+ * passes its Electron predicate at startup (main/index.ts), before anything reads this boundary;
+ * the predicate is evaluated on every call, as the inline check it replaces was.
+ */
+export function configureProjectionBoundaryPassive(predicate: () => boolean): void {
+  passivePredicate = predicate;
+}
+
+// Allowed until a launcher says otherwise: the desktop never injects this, so its sign-in, logout and
+// projection repair commit exactly as before.
+let ownerCommitAllowed: () => boolean = () => true;
+
+/**
+ * Install the launcher's "may this process publish the projection owner" gate. The Node Host's
+ * resident process (serve) injects a refusal: under option A the window, or `cindy-host login`
+ * for a Host on its own profile, commits the owner and serve only joins it (release table row 25).
+ * Evaluated on every commit, before anything is written.
+ */
+export function configureProjectionBoundaryOwnerCommit(allowed: () => boolean): void {
+  ownerCommitAllowed = allowed;
+}
 
 export type GhostSkillProjectionBoundaryState =
   | {
@@ -76,18 +112,23 @@ type QuarantineRead =
   | { kind: 'missing' | 'invalid' };
 
 function filePath(): string {
-  // This marker deliberately lives beside the shared home-level Ghost skill
-  // projection. It must be visible to every Cindy instance using this OS user;
-  // profile-scoped application state remains under app.getPath('userData').
-  return path.join(os.homedir(), '.cindy', FILE_NAME);
+  // Instance-scoped: instances sharing one userData (passive dev joins) share
+  // this marker, separate userData directories never observe each other.
+  return path.join(getUserDataDir(), FILE_NAME);
 }
 
 function quarantinePath(): string {
-  return path.join(os.homedir(), '.cindy', QUARANTINE_FILE_NAME);
+  return path.join(getUserDataDir(), QUARANTINE_FILE_NAME);
 }
 
 function lockPath(): string {
   return `${filePath()}.lock`;
+}
+
+function sharedSkillRootsLockPath(): string {
+  // Same path as the former machine-wide marker lock, so builds that still use
+  // the home-level marker keep serializing their shared-root writes with ours.
+  return path.join(os.homedir(), '.cindy', `${FILE_NAME}.lock`);
 }
 
 function normalizeOwnerId(value: unknown): string | null | undefined {
@@ -104,7 +145,7 @@ function normalizeOwnerArgument(value: string | null): string | null {
 }
 
 function isPassiveSharedUserDataInstance(): boolean {
-  return !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1';
+  return passivePredicate();
 }
 
 function normalizeRecord(raw: unknown): GhostSkillProjectionBoundaryState | null {
@@ -183,6 +224,9 @@ function normalizeQuarantineRecord(raw: unknown): QuarantineState | null {
   };
 }
 
+// Only this instance's marker is authoritative. A passive join beside an older
+// primary that still publishes the legacy machine-wide marker fails closed
+// (known boundary for mixed dev builds; --isolated is unaffected).
 function readState(): StateRead {
   return readStateFile(filePath(), normalizeRecord);
 }
@@ -265,43 +309,65 @@ function clearQuarantineState(transitionId: string): void {
   });
 }
 
-async function withStrictBoundaryLock<T>(task: () => Promise<T>): Promise<T> {
+type StrictLock = <T>(task: () => Promise<T>) => Promise<T>;
+
+function createStrictLock(label: string, resolveLockPath: () => string): StrictLock {
   // The in-process tail and the cross-process security lock are complementary:
   // the tail preserves ordering inside this Main process, while the strict lock
-  // proves the owner of the globally shared projection transition. This is an
-  // authorization boundary, so busy/unavailable must fail closed and must not
-  // be replaced with the ordinary advisory tier.
-  const previous = inProcessBoundaryTail;
-  let releaseInProcess: () => void = () => undefined;
-  inProcessBoundaryTail = new Promise<void>((resolve) => {
-    releaseInProcess = () => resolve();
-  });
-  await previous;
-  try {
-    const file = filePath();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    return await withSecurityBoundaryLock(
-      lockPath(),
-      {
-        label: 'ghost-skill-projection-boundary',
-        waitMs: 12_000,
-      },
-      async (status) => {
-        if (!status.held) {
-          throw new Error('Ghost skill projection boundary lock is busy or unavailable');
-        }
-        return task();
-      },
-    );
-  } finally {
-    releaseInProcess();
-  }
+  // serializes other processes. This is an authorization boundary, so
+  // busy/unavailable must fail closed and must not be replaced with the
+  // ordinary advisory tier. Each lock keeps its own tail so the owner lock may
+  // hold the shared-roots lock without waiting on itself.
+  let inProcessTail: Promise<void> = Promise.resolve();
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    const previous = inProcessTail;
+    let releaseInProcess: () => void = () => undefined;
+    inProcessTail = new Promise<void>((resolve) => {
+      releaseInProcess = () => resolve();
+    });
+    await previous;
+    try {
+      const target = resolveLockPath();
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      return await withSecurityBoundaryLock(
+        target,
+        {
+          label,
+          waitMs: strictLockWaitMs,
+        },
+        async (status) => {
+          if (!status.held) {
+            throw new Error('Ghost skill projection boundary lock is busy or unavailable');
+          }
+          return task();
+        },
+      );
+    } finally {
+      releaseInProcess();
+    }
+  };
 }
 
-let inProcessBoundaryTail: Promise<void> = Promise.resolve();
+/** Owner state of this instance. Always taken before the shared-roots lock. */
+const withStrictBoundaryLock = createStrictLock('ghost-skill-projection-boundary', lockPath);
+
+const withSharedRootsLock = createStrictLock(
+  'shared-skill-roots',
+  sharedSkillRootsLockPath,
+);
 
 /**
- * Serialize an application owner commit with the global Ghost skill projection.
+ * Serialize a write to the machine-wide skill roots with every other Cindy
+ * process of this OS user. Carries no owner check: callers that need one go
+ * through withSharedGlobalSkillProjectionMutation, which takes the owner lock
+ * first (lock order: owner → shared roots).
+ */
+export async function withSharedSkillRootsLock<T>(task: () => Promise<T>): Promise<T> {
+  return withSharedRootsLock(task);
+}
+
+/**
+ * Serialize an application owner commit with this instance's Ghost skill projection owner state.
  *
  * A stable matching owner may commit without another sweep, but still commits
  * under the same lock as reconcile. Missing/invalid/pending/mismatched state
@@ -317,6 +383,9 @@ export async function withGhostSkillProjectionOwnerCommit<T>(
 ): Promise<T> {
   if (isPassiveSharedUserDataInstance()) {
     throw new Error('Passive shared-userData instances cannot publish the Ghost projection owner');
+  }
+  if (!ownerCommitAllowed()) {
+    throw new Error('This process cannot publish the Ghost projection owner');
   }
   const previousOwnerId = normalizeOwnerArgument(options.previousOwnerId);
   const nextOwnerId = normalizeOwnerArgument(options.nextOwnerId);
@@ -427,7 +496,10 @@ export async function withGhostSkillProjectionOwnerCommit<T>(
   });
 }
 
-/** Allow link mutation only for the globally stable owner, under the same lock. */
+/**
+ * Allow link mutation only for this instance's stable owner. Reconcile also
+ * retires legacy links in the shared roots, so it holds both locks.
+ */
 export async function withGhostSkillProjectionReconcile<T>(
   ownerId: string,
   reconcile: () => Promise<T>,
@@ -437,7 +509,11 @@ export async function withGhostSkillProjectionReconcile<T>(
   return withSharedGlobalSkillProjectionMutation(normalizedOwnerId, reconcile);
 }
 
-/** Serialize every mutation of the shared home-level skill discovery roots. */
+/**
+ * Mutate the shared home-level skill discovery roots for this instance's
+ * stable owner: owner check under the instance lock, then the shared-roots
+ * lock around the mutation.
+ */
 export async function withSharedGlobalSkillProjectionMutation<T>(
   ownerId: string | null,
   mutation: () => Promise<T>,
@@ -445,7 +521,7 @@ export async function withSharedGlobalSkillProjectionMutation<T>(
   if (isPassiveSharedUserDataInstance()) {
     throw new Error('Passive shared-userData instances cannot mutate global skill projections');
   }
-  return withStableOwnerBoundaryMutation(ownerId, mutation);
+  return withStableOwnerBoundaryMutation(ownerId, () => withSharedRootsLock(mutation));
 }
 
 /** Serialize non-projection state that must agree with the same durable owner. */
@@ -524,10 +600,15 @@ export const __testing = {
   filePath,
   quarantinePath,
   lockPath,
+  sharedSkillRootsLockPath,
   normalizeRecord,
   readState,
   resetProcessQuarantine: () => {
     processProjectionQuarantined = false;
+  },
+  /** Tests only: a short wait for the cross-process lock; production stays at 12 s. */
+  setStrictLockWaitMs: (ms: number | null) => {
+    strictLockWaitMs = ms ?? STRICT_LOCK_WAIT_MS;
   },
   maxBytes: MAX_BYTES,
 };

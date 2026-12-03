@@ -1,8 +1,14 @@
-import { Stack } from 'expo-router';
+import type { ViewInstance } from 'react-native';
+import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
+import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { resolveLoginGroupPlacement } from '@/auth/loginGroupPlacement';
+import { Stack, useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
+import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
+import { hasNativeLoginButtons, LoginNativeButton } from '@/components/LoginNativeButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Animated, Easing, Keyboard, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AccountDeletionStatus, SocialProvider, VerificationKind } from '@cindy/auth-client';
 
@@ -22,14 +28,11 @@ import {
 } from '@/auth/cnPhone';
 import { AuthApiError, isValidEmail } from '@cindy/auth-client';
 import { authErrorText, getAuthLocale, loginText } from '@/auth/loginMessages';
+import { isQrScanSupported } from '@/auth/qrScanSupport';
 import { canResumePendingConsent, makeConsentStamp, type ConsentStamp } from '@/auth/consentGate';
 import { acceptPrivacyConsent } from '@/analytics/analyticsConsentStore';
 import { initMobileTapdb } from '@/analytics/mobileTapdb';
-import { isNativeSocialProviderSupported } from '@/auth/nativeSocial';
-import {
-  resolveMobileSocialLoginMode,
-  type MobileSocialLoginMode,
-} from '@/auth/mobileSocialLoginMode';
+import { useMobileSocialProviderModes } from '@/auth/useMobileSocialProviderModes';
 import { Text, TextInput } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
@@ -106,6 +109,16 @@ export interface LoginScreenProps {
   onClose?: () => void;
 }
 
+const NO_SOCIAL_PROVIDERS: readonly SocialProvider[] = [];
+
+/** 注册前确认里的三方名称:品牌名原样,微信按语言;未知渠道显示原值。 */
+function socialProviderName(channel: string): string {
+  if (channel === 'apple') return 'Apple';
+  if (channel === 'google') return 'Google';
+  if (channel === 'wechat') return loginText('providerWechat');
+  return channel;
+}
+
 export function LoginScreen({
   additionalAccount = false,
   onClose,
@@ -114,6 +127,7 @@ export function LoginScreen({
   // 手动语言 override 恢复/切换时本屏跟着重渲(P2-a:不依赖 auth 重渲兜底)。
   const { t } = useTranslation();
   const auth = useAuth();
+  const router = useRouter();
   const remoteSessionStoreVersion = useRemoteSessionStoreVersion();
   const hasRunningTasks = useMemo(
     () =>
@@ -123,6 +137,8 @@ export function LoginScreen({
     [remoteSessionStoreVersion],
   );
   const stage = useLoginSurface();
+  const loginWindow = useAdaptiveWindow();
+  const systemBack = useSystemNavigationBack() && !additionalAccount;
   const insets = useSafeAreaInsets();
   // 舞台有效主题(首启亮色门可强制 light,与系统主题可能不一致):状态栏样式
   // 必须跟舞台而不是系统,经 screen option 走 VC-based 通道(见 _layout 注释)。
@@ -272,7 +288,7 @@ export function LoginScreen({
   const [ssoVerificationCode, setSsoVerificationCode] = useState('');
   const [bindingContact, setBindingContact] = useState('');
   const [bindingCode, setBindingCode] = useState('');
-  // 42s 重发倒计时(Step 3a 契约):绝对 deadline,进入 verification-code 步骤
+  // 60s 重发倒计时(Step 3a 契约):绝对 deadline,进入 verification-code 步骤
   // (= request-code 成功返回)起算;重发成功重置、失败保持;离开步骤清空。
   const [resendDeadline, setResendDeadline] = useState<number | null>(null);
   const [accountDeletionStatus, setAccountDeletionStatus] =
@@ -281,6 +297,14 @@ export function LoginScreen({
   const styles = useThemedStyles(makeStyles);
   const configIssues = getMobileConfigIssues();
   const disabled = auth.isBusy || !auth.initialized || configIssues.length > 0;
+  const advertisedSocialProviders =
+    auth.loginState?.step === 'identifier'
+      ? auth.loginState.providers.social
+      : NO_SOCIAL_PROVIDERS;
+  const socialProviderModes = useMobileSocialProviderModes({
+    providers: advertisedSocialProviders,
+    region: BUILD_AUTH_REGION,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -312,10 +336,9 @@ export function LoginScreen({
       !auth.initialized ||
       (!additionalAccount && auth.isAuthenticated) ||
       initializedLoginRef.current
-    )
-      return;
+    ) return;
     initializedLoginRef.current = true;
-    void auth.dispatchLoginAction({ type: 'reset' });
+    void auth.dispatchLoginAction({ type: 'initialize' });
   }, [additionalAccount, auth]);
 
   useEffect(() => {
@@ -446,7 +469,7 @@ export function LoginScreen({
         testID="login.accountSwitcher"
       />
     ) : null;
-  const backNode = backAction ? (
+  const backNode = backAction && !systemBack ? (
     <LoginBackButton
       disabled={auth.isBusy}
       label={loginText('back')}
@@ -459,16 +482,6 @@ export function LoginScreen({
     const state = auth.loginState;
     if (state?.step !== 'identifier') return null;
     const providers = state.providers;
-    const socialProviderModes = new Map<SocialProvider, MobileSocialLoginMode>();
-    for (const provider of providers.social) {
-      const mode = resolveMobileSocialLoginMode({
-        provider,
-        region: BUILD_AUTH_REGION,
-        platform: Platform.OS,
-        nativeSupported: isNativeSocialProviderSupported(provider),
-      });
-      if (mode) socialProviderModes.set(provider, mode);
-    }
     const socialProviders = providers.social.filter((provider) =>
       socialProviderModes.has(provider),
     );
@@ -903,10 +916,11 @@ export function LoginScreen({
           resendLabel={loginText('resendCode')}
           testID="login.resendButton"
         />
+        {/* 账号不存在时验证后进入「还没有 Cindy 账号」确认,不再直接登录,所以用「继续」(与桌面一致)。 */}
         <LoginPrimaryButton
           busy={auth.isBusy}
           disabled={disabled || verificationCode.length !== 6}
-          label={loginText('signIn')}
+          label={loginText('continue')}
           onPress={verify}
           testID="login.verifyButton"
         />
@@ -1121,6 +1135,115 @@ export function LoginScreen({
     );
   };
 
+  /**
+   * 注册前确认:验证通过但账号不存在。行一创建新账号;行二扫已登录电脑的二维码登录
+   * (老原生包没有相机模块时不显示)。返回 = 整体重置,用其他方式登录。
+   */
+  const renderSignupConfirmation = () => {
+    const state = auth.loginState;
+    if (state?.step !== 'signup-confirmation') return null;
+    const social = state.channel !== 'email' && state.channel !== 'phone';
+    const provider = social ? socialProviderName(state.channel) : '';
+    const subtitle = social
+      ? loginText('signupSubtitleSocial').replace('{provider}', provider)
+      : loginText('signupSubtitle').replace('{target}', state.targetMasked ?? '');
+    const createDesc =
+      state.channel === 'email'
+        ? loginText('signupCreateDescEmail')
+        : state.channel === 'phone'
+          ? loginText('signupCreateDescPhone')
+          : loginText('signupCreateDescSocial').replace('{provider}', provider);
+    return (
+      <LoginPanel testID="login.panel.signupConfirmation">
+        {backNode}
+        <LoginTitleBlock title={loginText('signupTitle')} subtitle={subtitle} />
+        <LoginMethodRow
+          disabled={disabled}
+          icon="person-add"
+          onPress={() => void auth.dispatchLoginAction({ type: 'confirm-signup' })}
+          subtitle={createDesc}
+          testID="login.signupCreate"
+          title={loginText('signupCreate')}
+          top={LOGIN_METHOD_ROW.firstRowTopDefault}
+        />
+        {isQrScanSupported() ? (
+          <LoginMethodRow
+            disabled={disabled}
+            icon="scan"
+            onPress={() => {
+              auth.clearAuthError();
+              router.push('/qr-scan');
+            }}
+            subtitle={loginText('signupScanDesc')}
+            testID="login.signupScan"
+            title={loginText('signupScan')}
+            top={LOGIN_METHOD_ROW.firstRowTopDefault + LOGIN_METHOD_ROW.rowStep}
+          />
+        ) : null}
+        {errorNode}
+      </LoginPanel>
+    );
+  };
+
+  /** 扫码认领后等电脑点「允许」:状态机按 2 秒轮询,过期 / 被拒回到首屏并提示。 */
+  const renderQrWaiting = () => {
+    const state = auth.loginState;
+    if (state?.step !== 'qr-waiting') return null;
+    return (
+      <LoginPanel testID="login.panel.qrWaiting">
+        <LoginTitleBlock
+          title={loginText('qrWaitingTitle')}
+          subtitle={loginText('qrWaitingSubtitle')}
+        />
+        <LoginLoadingRing
+          label={loginText('working')}
+          y={LOGIN_LOADING_RING.yBrowser}
+        />
+        <LoginPrimaryButton
+          label={loginText('cancel')}
+          onPress={reset}
+          testID="login.qrWaitingCancel"
+        />
+        {errorNode}
+      </LoginPanel>
+    );
+  };
+
+  /** 电脑装的是另一个版本:先问是否切换,同意后才向那个版本发请求。 */
+  const renderQrRegionSwitch = () => {
+    const state = auth.loginState;
+    if (state?.step !== 'qr-region-switch') return null;
+    const edition = loginText(state.targetRegion === 'cn' ? 'editionCn' : 'editionGlobal');
+    return (
+      <LoginPanel testID="login.panel.qrRegionSwitch">
+        {backNode}
+        <LoginTitleBlock
+          title={loginText('qrRegionTitle').replace('{edition}', edition)}
+          subtitle={loginText('qrRegionSubtitle').replace('{edition}', edition)}
+        />
+        <LoginMethodRow
+          disabled={disabled}
+          icon="switch"
+          onPress={() => void auth.dispatchLoginAction({ type: 'confirm-qr-region-switch' })}
+          subtitle={loginText('qrRegionSwitchDesc')}
+          testID="login.qrRegionSwitch"
+          title={loginText('qrRegionSwitch')}
+          top={LOGIN_METHOD_ROW.firstRowTopDefault}
+        />
+        <LoginMethodRow
+          disabled={disabled}
+          icon="back"
+          onPress={reset}
+          subtitle={loginText('qrRegionStayDesc')}
+          testID="login.qrRegionStay"
+          title={loginText('qrRegionStay')}
+          top={LOGIN_METHOD_ROW.firstRowTopDefault + LOGIN_METHOD_ROW.rowStep}
+        />
+        {errorNode}
+      </LoginPanel>
+    );
+  };
+
   /** browser-redirect:panel + 64 loading 环(figma §5.2 y=158)+ 取消。 */
   const renderBrowserRedirect = () => {
     const state = auth.loginState;
@@ -1136,11 +1259,11 @@ export function LoginScreen({
           y={LOGIN_LOADING_RING.yBrowser}
         />
         <LoginPrimaryButton
-          disabled={auth.isBusy}
           label={loginText('cancel')}
           onPress={reset}
           testID="login.cancelBrowserButton"
         />
+        {errorNode}
       </LoginPanel>
     );
   };
@@ -1231,6 +1354,9 @@ export function LoginScreen({
           renderAccountSelection() ??
           renderSsoVerification() ??
           renderBinding() ??
+          renderSignupConfirmation() ??
+          renderQrWaiting() ??
+          renderQrRegionSwitch() ??
           renderBrowserRedirect() ??
           renderErrorStep() ??
           renderPreparing() ??
@@ -1240,27 +1366,26 @@ export function LoginScreen({
   // 组内容缩放 = stage.scale × loginGroupScale(§3.6 pad 构图 0.794117 / 0.655357,
   // 手机 1)。Safe Area:背景 edge-to-edge(stage 宿主不裁),功能区保持 insets 内——
   // 组底边越过 bottom inset 时整组按差值上移(附录 C §3.4 工程定案)。
-  const groupScale = stage.scale * stage.loginGroupScale;
-  const groupLeftPx = stage.offsetX + stage.loginX * stage.scale;
-  const groupTopPxRaw = stage.offsetY + stage.loginY * stage.scale;
-  const bottomLimitPx = stage.viewportHeight - insets.bottom;
-  // consent PR:identifier 主视图下方多出协议行(行底 622 超出组高 560 共 62 设计px)。
-  // 流程底边全步骤恒取 622(含协议行的最低内容):一防步骤切换时 lift 释放产生
-  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/内层容器 bounds 恒包住
-  // 协议行——RN(尤其 Android)对父 bounds 外子节点不派发触摸,协议行必须在界内。
-  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.bottomOverflow;
-  const liftPx = Math.max(
-    0,
-    groupTopPxRaw + flowBottomDesignPx * groupScale - bottomLimitPx,
+  const keyboard = useLoginKeyboardRect();
+  const foldedLogin = loginWindow.regions.some(r => r.kind === 'division');
+  const scrollForKeyboard = foldedLogin || (stage.mode === 'compact-wide' && stage.viewportHeight < 480
+    && (!keyboard.visible || (keyboard.rect != null && keyboard.rect.width >= loginWindow.width * 0.95)));
+  // consent PR:identifier 主视图下方多出协议行(视觉底 622、居中触摸区底 648 超出组高 560 共 88 设计px)。
+  // 流程底边全步骤恒取 648(含协议行完整触摸区):一防步骤切换时 lift 释放产生
+  // 整组纵向跳变(规则 7,codex 审查 P1),二让下方外层/ScrollView/内层容器 bounds 恒包住
+  // 协议行下半触摸区——RN(ScrollView clipsToBounds / Android)对父 bounds 外子节点不派发触摸。
+  const flowBottomDesignPx = loginSizes.flowHeight + LOGIN_CONSENT_ROW.hitBottomOverflow;
+  const { x: groupLeftPx, y: groupTopPx, height: groupVisibleHeight, scale: groupScale } = resolveLoginGroupPlacement(
+    loginWindow, stage, flowBottomDesignPx,
+    scrollForKeyboard && keyboard.visible && keyboard.rect && keyboard.rect.width >= loginWindow.width * 0.95
+      ? Math.max(0, loginWindow.height - keyboard.rect.y) : 0,
   );
-  const groupTopPx = Math.max(0, groupTopPxRaw - liftPx);
 
   // 键盘契约(Step 5b.1,方案 B):唯一位移源 = 自定义 translate。
   // v5 冻结测量拓扑:基线只在下方「外层未变换测量 wrapper」上 measureInWindow
   // (天然不含 translate);键盘事件 / viewport 变化(Android resize)后重测,
   // 基线随 resize 更新 → 位移只计一次,无系统/自定义双算。
-  const keyboard = useLoginKeyboardRect();
-  const outerGroupRef = useRef<View>(null);
+  const outerGroupRef = useRef<ViewInstance>(null);
   const [groupBaseline, setGroupBaseline] = useState<{
     x: number;
     y: number;
@@ -1285,11 +1410,12 @@ export function LoginScreen({
   // viewport 不缩窗,需独立跟踪全高以算「全高 - 键盘高 - 系统栏底」键盘顶(见
   // loginKeyboardAvoidance computeDockedKeyboardTop)。取 max 抗缩窗/旋转噪声。
   const [fullViewportHeight, setFullViewportHeight] = useState(stage.viewportHeight);
+  const fullViewportWidthRef = useRef(stage.viewportWidth);
   useEffect(() => {
-    setFullViewportHeight((prev) =>
-      stage.viewportHeight > prev ? stage.viewportHeight : prev,
-    );
-  }, [stage.viewportHeight]);
+    const resized = fullViewportWidthRef.current !== stage.viewportWidth;
+    fullViewportWidthRef.current = stage.viewportWidth;
+    setFullViewportHeight(prev => resized || !keyboard.visible ? stage.viewportHeight : Math.max(prev, stage.viewportHeight));
+  }, [stage.viewportHeight, stage.viewportWidth, keyboard.visible]);
   const ssoOrgHistoryBottom =
     ssoOrgMode && ssoOrgHistoryOpen && ssoOrgHistory.length > 1
       ? LOGIN_SSO_ORG_HISTORY.y + LOGIN_SSO_ORG_HISTORY.maxHeight
@@ -1334,7 +1460,7 @@ export function LoginScreen({
     fullViewportHeight,
     insets.bottom,
   ]);
-  const keyboardShift = shiftResult.shift;
+  const keyboardShift = scrollForKeyboard ? 0 : shiftResult.shift;
 
   // handoff 面板入场(demo:300+moveMs 起步,自下而上 20px + 渐显 420ms;
   // reduced-motion/已登录直入由 Provider 收敛为 done,此处直落终态)
@@ -1354,6 +1480,11 @@ export function LoginScreen({
   const captchaChallengeOpen = auth.captchaChallenge !== null;
   const deletionBubbleA11yHidden =
     consentDialogOpen || realmConsentOpen || captchaChallengeOpen || handoffPhase !== 'done';
+  // Stack.Screen applies options from a layout effect; keep its object identity
+  // stable while this screen rerenders for auth or device-link state updates.
+  const loginStatusBarOptions = useMemo(() => ({
+    statusBarStyle: stageTheme === 'dark' ? 'light' : 'dark',
+  } as const), [stageTheme]);
 
   return (
     <MobileLoginHandoffStage
@@ -1362,35 +1493,19 @@ export function LoginScreen({
     >
       {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 专用:
           Android 由舞台内组件式 StatusBar 控制,不走 RNS 双轨 */}
+      {!additionalAccount ? <SystemNavigationBack available={!!backAction} disabled={auth.isBusy}
+        label={loginText('back')} onPress={() => backAction?.()} /> : null}
       {Platform.OS === 'ios' ? (
-        <Stack.Screen
-          options={{
-            statusBarStyle: stageTheme === 'dark' ? 'light' : 'dark',
-          }}
-        />
+        <Stack.Screen options={loginStatusBarOptions} />
       ) : null}
+
       {additionalAccount && onClose ? (
-        <Pressable
-          accessibilityLabel={t('shared.closePanel')}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: auth.isBusy }}
-          disabled={auth.isBusy}
-          hitSlop={8}
-          onPress={onClose}
-          style={({ pressed }) => [
-            styles.closeButton,
-            { top: insets.top + spacing.sm },
-            pressed && styles.closeButtonPressed,
-            auth.isBusy && styles.closeButtonDisabled,
-          ]}
-          testID="login.closeButton"
-        >
-          <X
-            color={colors.textPrimary}
-            size={iconSize.lg}
-            strokeWidth={iconStroke.regular}
-          />
-        </Pressable>
+        <View style={{ position: 'absolute', right: insets.right + spacing.lg, top: insets.top + spacing.sm, zIndex: 20 }}>
+          <HomeHeaderGlassButton accessibilityLabel={t('shared.closePanel')}
+            disabled={auth.isBusy} onPress={onClose} testID="login.closeButton">
+            <X color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+          </HomeHeaderGlassButton>
+        </View>
       ) : null}
       {/* 外层未变换测量 wrapper(v5 冻结拓扑):持布局基线,不参与任何 translate */}
       <View
@@ -1406,7 +1521,7 @@ export function LoginScreen({
         ref={outerGroupRef}
         style={{
           // 恒含协议行区间(622 设计px):协议行必须在父 bounds 内才可命中(见 flowBottomDesignPx 注)
-          height: flowBottomDesignPx * groupScale,
+          height: groupVisibleHeight,
           left: groupLeftPx,
           position: 'absolute',
           top: groupTopPx,
@@ -1414,7 +1529,13 @@ export function LoginScreen({
         }}
       >
         {/* 内层 translate 容器:键盘位移唯一施加处(方案 B) */}
-        <View style={{ flex: 1, transform: [{ translateY: -keyboardShift }] }}>
+        <ScrollView
+          style={{ flex: 1, transform: [{ translateY: -keyboardShift }] }}
+          contentContainerStyle={{ height: flowBottomDesignPx * groupScale }}
+          keyboardShouldPersistTaps="handled"
+          scrollEnabled={groupVisibleHeight < flowBottomDesignPx * groupScale}
+          showsVerticalScrollIndicator={false}
+        >
           <Animated.View
             style={{
               flex: 1,
@@ -1438,7 +1559,7 @@ export function LoginScreen({
               {stateContent}
             </View>
           </Animated.View>
-        </View>
+        </ScrollView>
       </View>
       <AccountSwitcherSheet
         hasRunningTasks={hasRunningTasks}
@@ -1496,14 +1617,19 @@ export function LoginScreen({
       {realmConfirmation ? (
         <LoginConsentDialog
           scale={groupScale}
-          title={loginText('realmConsentTitle')}
+          title={loginText(realmConfirmation.personalLoginAvailable
+            ? 'realmConsentPersonalTitle' : 'realmConsentTitle')}
           body={loginText(
-            realmConfirmation.targetRegion === 'cn'
-              ? 'realmConsentBodyCn'
-              : 'realmConsentBodyGlobal',
+            realmConfirmation.personalLoginAvailable
+              ? (realmConfirmation.targetRegion === 'cn'
+                ? 'realmConsentPersonalBodyCn' : 'realmConsentPersonalBodyGlobal')
+              : (realmConfirmation.targetRegion === 'cn'
+                ? 'realmConsentBodyCn' : 'realmConsentBodyGlobal'),
           )}
-          agreeLabel={loginText('realmConsentAgree')}
-          disagreeLabel={loginText('realmConsentDisagree')}
+          agreeLabel={loginText(realmConfirmation.personalLoginAvailable
+            ? 'realmConsentEnterpriseLogin' : 'realmConsentAgree')}
+          disagreeLabel={loginText(realmConfirmation.personalLoginAvailable
+            ? 'realmConsentContinuePersonal' : 'realmConsentDisagree')}
           onAgree={() =>
             void auth.dispatchLoginAction({ type: 'confirm-sso-realm' })
           }
@@ -1652,7 +1778,12 @@ function AccountDeletionStatusPanel({
             ? loginText('accountDeletionProcessingCopy')
             : loginText('accountDeletionCompletedCopy')}
       </Text>
-      {onDismiss ? (
+      {onDismiss ? (hasNativeLoginButtons ? (
+        <LoginNativeButton label={loginText('accountDeletionDismiss')} onPress={onDismiss}
+          testID="login.accountDeletionDismissButton" variant="text"
+          width={frame.width - scaled(B.padding) * 2} height={Math.max(44, scaled(B.lineHeight))} fontSize={scaled(B.font)}
+          style={{ marginTop: scaled(B.bodyLinkGap) }} />
+      ) : (
         <Pressable
           accessibilityRole="button"
           hitSlop={resolveDeletionBubbleLinkHitSlop(frame.scale)}
@@ -1669,7 +1800,7 @@ function AccountDeletionStatusPanel({
             {loginText('accountDeletionDismiss')}
           </Text>
         </Pressable>
-      ) : null}
+      )) : null}
     </View>
   );
 }

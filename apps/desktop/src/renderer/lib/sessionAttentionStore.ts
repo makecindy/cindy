@@ -1,9 +1,16 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import {
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
+  acknowledgeSharedTaskCompletion,
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -28,6 +35,43 @@ export type AttentionKind = 'done' | 'awaiting' | 'error';
  * 默认 'passive'(fail-safe):忘了声明的新调用点不会误吞未处理的报错。
  */
 export type AttentionClearIntent = 'explicit' | 'passive';
+
+type ViewedSource = { source: string | null; owner: DataOwnerGeneration };
+const viewedSources = new Map<string, Set<ViewedSource>>();
+const viewedSourceListeners = new Set<() => void>();
+
+/** Keep the existing route detail's source available only while that view is mounted. */
+export function registerViewedSessionSource(sessionId: string, source: string | null, owner: DataOwnerGeneration) {
+  const entries = viewedSources.get(sessionId) ?? new Set<ViewedSource>();
+  const entry = { source, owner };
+  entries.add(entry);
+  viewedSources.set(sessionId, entries);
+  for (const notify of viewedSourceListeners) notify();
+  return () => {
+    entries.delete(entry);
+    if (entries.size === 0) viewedSources.delete(sessionId);
+    for (const notify of viewedSourceListeners) notify();
+  };
+}
+
+function subscribeViewedSessionSource(notify: () => void) {
+  viewedSourceListeners.add(notify);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(notify);
+  return () => {
+    viewedSourceListeners.delete(notify);
+    unsubscribeOwner();
+  };
+}
+
+export function useViewedSessionSource(sessionId: string | undefined): string | null | undefined {
+  return useSyncExternalStore(subscribeViewedSessionSource, () => {
+    if (!sessionId) return undefined;
+    for (const entry of viewedSources.get(sessionId) ?? []) {
+      if (isDataOwnerGenerationCurrent(entry.owner)) return entry.source;
+    }
+    return undefined;
+  });
+}
 
 const listeners = new Set<() => void>();
 /** sessionId → 当前 attention 语义(只存最新一次)。 */
@@ -136,17 +180,24 @@ function attentionEraOf(sessionId: string): number {
   return attentionEraBySession.get(sessionId) ?? 0;
 }
 
-function remoteActivitySigOf(sessionId: string): string {
-  const activity = getRemoteSessionActivity(sessionId);
+function remoteActivitySigOf(sessionId: string, deviceId = getSessionDeviceId(sessionId)): string {
+  const activity = getRemoteSessionActivity(sessionId, deviceId);
   if (!activity) return 'none';
   return `${activity.phase}\u0000${activity.attention ? 1 : 0}\u0000${activity.compactDetail}`;
 }
 
-function rebasePendingReceiptsOnNewAttention(): void {
+function rebasePendingReceiptsOnNewAttention(
+  changedDeviceId?: string,
+  changedSessionId?: string,
+): void {
   const watched = new Set([...pendingRemoteReceipts.keys(), ...inflightReceiptSessions.keys()]);
   for (const sessionId of watched) {
-    const attention = getRemoteSessionActivity(sessionId)?.attention === true;
-    const sig = remoteActivitySigOf(sessionId);
+    if (changedSessionId && sessionId !== changedSessionId) continue;
+    // Origin can disappear during bootstrap. A pending receipt must still become
+    // conservative when new unread arrives; read that event's exact device shard.
+    const deviceId = getSessionDeviceId(sessionId) ?? changedDeviceId;
+    const attention = getRemoteSessionActivity(sessionId, deviceId)?.attention === true;
+    const sig = remoteActivitySigOf(sessionId, deviceId);
     const prevSig = pendingActivitySigSeen.get(sessionId) ?? sig;
     if (attention && sig !== prevSig) {
       attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
@@ -225,7 +276,7 @@ function flushPendingRemoteReceipt(sessionId: string): void {
     // 镜像缺条目(推送丢失 / 未达)时回落消息层终止错误探针:探到 error 同样按下不发,
     // 等用户处置横幅产生的 explicit-action 放行,fail-safe。告警一直不处置就一直挂着
     // (对应「未处理」语义正确),开销是一个 Map 条目。
-    const activity = getRemoteSessionActivity(sessionId);
+    const activity = getRemoteSessionActivity(sessionId, getSessionDeviceId(sessionId));
     const errorUnread = activity
       ? activity.phase === 'error' && activity.attention
       : remoteTerminalErrorProbe?.(sessionId) === true;
@@ -246,6 +297,12 @@ function flushPendingRemoteReceipt(sessionId: string): void {
 function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass): void {
   const deviceId = getSessionDeviceId(sessionId);
   if (!deviceId) return;
+  // The normal display/fresh-sync gates have already passed. Shared guests
+  // cannot acknowledge another account's notifications (and must not try).
+  if (isSharedTaskPeer(deviceId)) {
+    acknowledgeSharedTaskCompletion(sessionId, deviceId);
+    return;
+  }
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
@@ -389,28 +446,6 @@ export function useSessionAttentionKind(sessionId: string): AttentionKind | unde
   );
 }
 
-/** Hook —— 一组 session 聚合后的 urgent attention kind(严重度优先:error > awaiting)。
- *  给"组头聚合子行状态"的场景用(如自动化分组头角标着色):快照是 primitive
- *  (kind 字符串或 undefined),组外会话的 attention 变化、以及组内不改变聚合结果的
- *  变化都不会触发重渲染。逐行组件用 useSessionAttentionKind,聚合组件用这个,
- *  都别退回整张 Map 的 useSessionAttentionKinds。
- *  注:'done' 不参与聚合(返回 undefined)——完成未读的绿点由未读计数路径表达,
- *  本 hook 只回答"组里有没有需要处理的 error / awaiting"。 */
-export function useSessionsAttentionUrgentKind(
-  sessionIds: readonly string[],
-): 'error' | 'awaiting' | undefined {
-  const getSnapshot = (): 'error' | 'awaiting' | undefined => {
-    let hasAwaiting = false;
-    for (const id of sessionIds) {
-      const kind = attentionMap.get(id);
-      if (kind === 'error') return 'error';
-      if (kind === 'awaiting') hasAwaiting = true;
-    }
-    return hasAwaiting ? 'awaiting' : undefined;
-  };
-  return useSyncExternalStore(subscribeSessionAttention, getSnapshot, getSnapshot);
-}
-
 /** Hook —— 一组 session 的 sessionId → kind 子映射(组外会话不进结果)。
  *  给"折叠容器要按同一份判据汇总整组、且需要知道**是哪几条**"的场景用
  *  (定时任务分组头:汇总红点 + 收起态把告警行提上来,见
@@ -419,7 +454,7 @@ export function useSessionsAttentionUrgentKind(
  *  按值比较,再由 useMemo 派生出引用稳定的 Map —— 组外会话的 attention 变化、
  *  以及组内不改变本组 kind 的变化都不会触发重渲染。直接返回新 Map 会让**任何**
  *  会话的 attention 变化重渲染全部消费组件,等同退回 useSessionAttentionKinds。
- *  只回答"是什么 kind"的聚合场景仍用更省的 useSessionsAttentionUrgentKind。 */
+ */
 export function useSessionsAttentionKindMap(
   sessionIds: readonly string[],
 ): ReadonlyMap<string, AttentionKind> {

@@ -11,7 +11,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { stat } from 'node:fs/promises';
 
-import { hasClaudeAiOAuth } from '../maker-host/claude-credentials-store.js';
+import { codexHomeDir } from '../../shared/codexHome.js';
+import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { isCodexAuthInheritedFromSystemCli } from '../maker-host/auth-adapters.js';
 import { isNativeProviderAuthSelfAuthorized } from '../maker-host/nativeProviderAuthBinding.js';
 import {
@@ -22,13 +23,18 @@ import {
 
 export interface LocalCliScanDeps {
   homeDir: string;
+  /**
+   * Codex CLI 主目录(`CODEX_HOME` 绝对路径,未设置时是 `~/.codex`)。codex 的配置
+   * 目录与登录态文件都在这里,不一定是 home 下的 `.codex`(#8258)。
+   */
+  codexHomeDir: string;
   /** 路径存在且是目录。 */
   isDirectory(path: string): Promise<boolean>;
   /** 路径存在且是普通文件。 */
   isFile(path: string): Promise<boolean>;
   /**
-   * Claude Code 是否已登录 claude.ai(跨平台:macOS Keychain / 其它平台文件)。
-   * 生产 = hasClaudeAiOAuth();只返 boolean,不暴露凭证内容(规则 23)。
+   * Claude Code 是否已登录 claude.ai(内置 CLI 的 `auth status` 结果,Cindy 不读凭证)。
+   * 生产 = hasClaudeNativeLogin();只返 boolean,不暴露凭证内容(规则 23)。
    */
   hasClaudeLogin(): boolean;
   /**
@@ -40,8 +46,10 @@ export interface LocalCliScanDeps {
 
 /** 生产 deps:真实 home + fs.stat(异常一律 false)+ Claude 跨平台登录探测。 */
 export function createLocalCliScanDeps(): LocalCliScanDeps {
+  const home = homedir();
   return {
-    homeDir: homedir(),
+    homeDir: home,
+    codexHomeDir: codexHomeDir(process.env, home),
     isDirectory: async (path) => {
       try {
         return (await stat(path)).isDirectory();
@@ -58,7 +66,7 @@ export function createLocalCliScanDeps(): LocalCliScanDeps {
     },
     hasClaudeLogin: () => {
       try {
-        return hasClaudeAiOAuth();
+        return hasClaudeNativeLogin();
       } catch {
         return false;
       }
@@ -71,10 +79,9 @@ export function createLocalCliScanDeps(): LocalCliScanDeps {
         // 「已沿用本机登录、无需额外授权」，而那次授权正是他自己刚做的
         // （PR #1076 review 第三轮）。共用存储只证明账号相同，证不出凭证的来路。
         if (isNativeProviderAuthSelfAuthorized(providerId)) return false;
-        // claude:Cindy 与本机 Claude Code **共用同一处凭证存储**(macOS Keychain 的
-        // `Claude Code-credentials` / 其它平台 ~/.claude/.credentials.json,见
-        // claude-credentials-store 顶注)。物理上就是同一份,不存在「各自登录不同账号」
-        // 这种分歧,所以排除掉自己授权的那种情况后,已登录即是继承。
+        // claude:Cindy 用的就是内置 Claude Code CLI 自己的登录(CLI 默认凭证库,与终端里的
+        // claude 同一份,见 claude-native-cli 顶注)。不存在「各自登录不同账号」这种分歧,
+        // 所以排除掉自己授权的那种情况后,已登录即是继承。
         if (cli === 'claude-cli') return true;
         // codex:Cindy 有自己的 codex-home,只有账号一致时 reconcile 才建硬链 ——
         // 必须实证 inode 同一性,不能由「两边都登录了」推出来。
@@ -95,7 +102,9 @@ export function createLocalCliScanDeps(): LocalCliScanDeps {
 export async function scanLocalCliAuth(deps: LocalCliScanDeps): Promise<LocalCliDetection[]> {
   const results: LocalCliDetection[] = [];
   for (const entry of LOCAL_CLI_DETECT_MAP) {
-    const configDir = join(deps.homeDir, ...entry.configDirSegments);
+    // codex 的基准目录是它自己的主目录(CODEX_HOME),不是 home 下的 `.codex`。
+    const base = entry.homeBase === 'codex-home' ? deps.codexHomeDir : deps.homeDir;
+    const configDir = join(base, ...entry.configDirSegments);
     const dirExists = await deps.isDirectory(configDir);
     let installed = dirExists;
     let loggedIn = false;
@@ -104,7 +113,7 @@ export async function scanLocalCliAuth(deps: LocalCliScanDeps): Promise<LocalCli
       // Keychain 登录的 Mac 用户可能连 ~/.claude 目录都没有——登录了就算已安装。
       installed = dirExists || loggedIn;
     } else if (dirExists && entry.credentialFileSegments) {
-      loggedIn = await deps.isFile(join(deps.homeDir, ...entry.credentialFileSegments));
+      loggedIn = await deps.isFile(join(base, ...entry.credentialFileSegments));
     }
     // 未登录时不必探测共用性(也无从谈起);已登录才问「Cindy 用的是不是这一份」。
     const sharedWithCindy = loggedIn ? deps.isCredentialSharedWithCindy(entry.cli) : false;

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import {
   applyDesktopDevStartupConfig,
@@ -15,7 +17,10 @@ test("desktop shared userData follows the region identity", () => {
   assert.equal(desktopUserDataDirNameForRegion("global"), "CindyGlobal");
   assert.equal(desktopUserDataDirNameForRegion("cn"), "Cindy");
   assert.equal(desktopUserDataDirNameForRegion("dev"), "CindyDev");
-  assert.throws(() => desktopUserDataDirNameForRegion("us"), /expected cn, global or dev/);
+  assert.throws(
+    () => desktopUserDataDirNameForRegion("us"),
+    /expected cn, global or dev/,
+  );
 });
 
 test("desktop userData path follows platform appData rules and selected region", () => {
@@ -24,7 +29,12 @@ test("desktop userData path follows platform appData rules and selected region",
     "/Users/tester/Library/Application Support/CindyGlobal",
   );
   assert.equal(
-    desktopUserDataDirForRegion("cn", "linux", { XDG_CONFIG_HOME: "/tmp/config" }, "/home/tester"),
+    desktopUserDataDirForRegion(
+      "cn",
+      "linux",
+      { XDG_CONFIG_HOME: "/tmp/config" },
+      "/home/tester",
+    ),
     "/tmp/config/Cindy",
   );
   assert.equal(
@@ -40,10 +50,7 @@ test("desktop userData path follows platform appData rules and selected region",
 
 test("desktop dev region defaults to global and keeps the legacy env fallback", () => {
   assert.equal(resolveDesktopDevRegion([], {}), "global");
-  assert.equal(
-    resolveDesktopDevRegion([], { CINDY_AUTH_REGION: "cn" }),
-    "cn",
-  );
+  assert.equal(resolveDesktopDevRegion([], { CINDY_AUTH_REGION: "cn" }), "cn");
 });
 
 test("desktop dev region accepts both CLI forms and overrides the legacy env", () => {
@@ -175,12 +182,12 @@ test("direct dev consumes the region flag before launching Electron Forge", () =
   ]);
 });
 
-test("an explicit endpoint manifest override remains higher priority than the region default", () => {
+test("local server debugging retains its endpoint manifest", () => {
   assert.deepEqual(
     resolveDesktopDevStartupConfig({
       argv: ["--region=global"],
       env: { XDT_ENDPOINT_MANIFEST_FILE: "config/custom-endpoint.json" },
-      mode: "remote",
+      mode: "local",
     }),
     {
       region: "global",
@@ -188,4 +195,98 @@ test("an explicit endpoint manifest override remains higher priority than the re
       endpointManifestFile: "config/custom-endpoint.json",
     },
   );
+});
+
+test("remote dev replaces inherited manifests for every selected region", () => {
+  const manifests = {
+    cn: "config/endpoint.json",
+    global: "config/endpoint.global.json",
+    dev: "config/endpoint.dev.json",
+  };
+  for (const inherited of [
+    ...Object.values(manifests),
+    "config/custom-endpoint.json",
+  ]) {
+    for (const [region, manifest] of Object.entries(manifests)) {
+      const env = {
+        CINDY_AUTH_REGION: "cn",
+        VITE_CINDY_AUTH_REGION: "cn",
+        XDT_ENDPOINT_MANIFEST_FILE: inherited,
+      };
+      applyDesktopDevStartupConfig({ argv: [`--region=${region}`], env });
+      assert.equal(env.CINDY_AUTH_REGION, region);
+      assert.equal(env.VITE_CINDY_AUTH_REGION, region);
+      assert.equal(env.XDT_ENDPOINT_MANIFEST_FILE, manifest);
+      // The downstream dev wrapper parses the environment again without CLI flags.
+      applyDesktopDevStartupConfig({ argv: [], env });
+      assert.equal(env.XDT_ENDPOINT_MANIFEST_FILE, manifest);
+    }
+  }
+});
+
+test("switching regions in the same environment also switches the endpoint file", () => {
+  const env = {};
+  for (const region of ["cn", "global", "dev", "cn"]) {
+    const config = applyDesktopDevStartupConfig({
+      argv: [`--region=${region}`],
+      env,
+    });
+    assert.equal(config.region, region);
+    assert.equal(
+      env.XDT_ENDPOINT_MANIFEST_FILE,
+      `config/endpoint${region === "cn" ? "" : `.${region}`}.json`,
+    );
+  }
+});
+
+test("remote CDN startup removes inherited files and remains CDN through the child wrapper", () => {
+  for (const argv of [
+    ["--region=global", "--endpoints-cdn"],
+    ["--region=global"],
+  ]) {
+    const env = {
+      XDT_ENDPOINT_MANIFEST_FILE: "config/endpoint.json",
+      XDT_ENDPOINTS_CDN: "1",
+    };
+    applyDesktopDevStartupConfig({ argv, env });
+    assert.equal(env.XDT_ENDPOINT_MANIFEST_FILE, undefined);
+    assert.deepEqual(applyDesktopDevStartupConfig({ argv: [], env }), {
+      region: "global",
+      endpointsCdn: true,
+      endpointManifestFile: undefined,
+    });
+  }
+});
+
+// A temporary edit to config/endpoint.json restored after launch would make the next
+// restart lose CIS and hide both cloud settings entries for an admitted account.
+test("explicit private endpoint files survive the child wrapper without trusting inherited overrides", () => {
+  const manifest = "/private/cloud test/endpoint.json";
+  for (const argv of [["--endpoints-file", manifest], [`--endpoints-file=${manifest}`]]) {
+    const env = { XDT_ENDPOINT_MANIFEST_FILE: "/stale/endpoint.json" };
+    const config = applyDesktopDevStartupConfig({ argv: ["--region=cn", ...argv], env });
+    assert.equal(config.endpointManifestFile, manifest);
+    const child = spawnSync(process.execPath, [
+      fileURLToPath(new URL("../../apps/desktop/scripts/dev-remote-env.mjs", import.meta.url)),
+      process.execPath, ...argv, "-e",
+      "process.stdout.write(JSON.stringify({file:process.env.XDT_ENDPOINT_MANIFEST_FILE,region:process.env.CINDY_AUTH_REGION}))",
+    ], { encoding: "utf8", env: { ...process.env, ...env, XDT_ENDPOINTS_CDN: "0" } });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), { file: manifest, region: "cn" });
+    assert.deepEqual(stripDesktopDevRegionArgs(["start", ...argv]), ["start"]);
+    // A future invocation without the explicit option still rejects stale env.
+    assert.equal(resolveDesktopDevStartupConfig({ argv: [], env }).endpointManifestFile, "config/endpoint.json");
+  }
+});
+
+test("explicit endpoint option rejects missing, duplicate and conflicting choices", () => {
+  for (const argv of [["--endpoints-file"], ["--endpoints-file="], ["--endpoints-file", "--region=cn"]]) {
+    assert.throws(() => resolveDesktopDevStartupConfig({ argv, env: {} }), /requires a file path/);
+  }
+  assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a", "--endpoints-file=b"], env: {} }), /only be specified once/);
+  for (const env of [{}, { XDT_ENDPOINTS_CDN: "1" }]) {
+    assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a", "--endpoints-cdn"], env }), /cannot be combined/);
+  }
+  assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: { XDT_ENDPOINTS_CDN: "1" } }), /cannot be combined/);
+  assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: {}, mode: "local" }), /only supports remote/);
 });

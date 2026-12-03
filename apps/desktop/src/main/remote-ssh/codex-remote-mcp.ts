@@ -36,10 +36,14 @@ import { createLogger } from '../logger.js';
 import {
   REMOTE_ALLOWED_SERVER_NAMES,
   REMOTE_COLLAB_SERVER_NAMES,
+  REMOTE_BOT_HELPER_SERVER_NAME,
+  withMcpRouteIdentity,
   computeRemoteMcpFingerprint,
   selectRemoteInjectableServerNames,
-} from '../mcp-integrations/codexHttpBridge.js';
+} from '../mcp-integrations/codexHttpBridge.desktop.js';
 import { getRemoteMcpBridgeToken } from '../mcp-integrations/remoteMcpBridgeToken.js';
+import { appServerIds } from '../mcp-apps/runtime.js';
+import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from '../mcp-integrations/codexBuiltinToolPolicy.js';
 
 const log = createLogger('codex-remote-mcp');
 
@@ -95,62 +99,87 @@ function portPrefsPath(): string {
 
 let portPrefsCache: PortPrefs | null = null;
 
-function readPortPrefs(): PortPrefs {
-  if (portPrefsCache) return portPrefsCache;
-  const file = portPrefsPath();
-  try {
-    if (fs.existsSync(file)) {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf-8')) as unknown;
-      const out: PortPrefs = {};
-      if (raw && typeof raw === 'object') {
-        for (const [hostId, v] of Object.entries(raw as Record<string, unknown>)) {
-          const port = (v as { remotePort?: unknown })?.remotePort;
-          if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536) {
-            out[hostId] = { remotePort: port };
-            const fp = (v as { appliedFingerprint?: unknown })?.appliedFingerprint;
-            if (typeof fp === 'string' && fp.length > 0) {
-              out[hostId].appliedFingerprint = fp;
-            }
-            const blp = (v as { bridgeLocalPort?: unknown })?.bridgeLocalPort;
-            if (typeof blp === 'number' && Number.isInteger(blp) && blp > 0 && blp < 65536) {
-              out[hostId].bridgeLocalPort = blp;
-            }
-          }
+function parsePortPrefs(raw: unknown): PortPrefs {
+  const out: PortPrefs = {};
+  if (raw && typeof raw === 'object') {
+    for (const [hostId, v] of Object.entries(raw as Record<string, unknown>)) {
+      const port = (v as { remotePort?: unknown })?.remotePort;
+      if (typeof port === 'number' && Number.isInteger(port) && port > 0 && port < 65536) {
+        out[hostId] = { remotePort: port };
+        const fp = (v as { appliedFingerprint?: unknown })?.appliedFingerprint;
+        if (typeof fp === 'string' && fp.length > 0) {
+          out[hostId].appliedFingerprint = fp;
+        }
+        const blp = (v as { bridgeLocalPort?: unknown })?.bridgeLocalPort;
+        if (typeof blp === 'number' && Number.isInteger(blp) && blp > 0 && blp < 65536) {
+          out[hostId].bridgeLocalPort = blp;
         }
       }
-      portPrefsCache = out;
-      return out;
     }
+  }
+  return out;
+}
+
+function readPortPrefs(): PortPrefs {
+  if (portPrefsCache) return portPrefsCache;
+  try {
+    const file = portPrefsPath();
+    portPrefsCache = fs.existsSync(file)
+      ? parsePortPrefs(JSON.parse(fs.readFileSync(file, 'utf-8')))
+      : {};
   } catch (err) {
     log.warn('remote-mcp-forwards.json read failed → falling back to empty', {
       error: err instanceof Error ? err.message : String(err),
     });
+    portPrefsCache = {};
   }
-  portPrefsCache = {};
   return portPrefsCache;
 }
 
-function writePortPrefs(next: PortPrefs): void {
-  const file = portPrefsPath();
-  const tmp = `${file}.tmp`;
-  // userData 在真实 app 里由 electron 保证存在; 测试 stub 只拼路径不建
-  // 目录, 全新环境直接 writeFileSync 会 ENOENT (CI 回归: 目录依赖测试
-  // 执行顺序)。recursive mkdir 对已有目录是 no-op。
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  portPrefsCache = next;
+async function readPortPrefsAsync(): Promise<PortPrefs> {
+  if (portPrefsCache) return portPrefsCache;
+  let loaded: PortPrefs = {};
+  try {
+    loaded = parsePortPrefs(JSON.parse(await fs.promises.readFile(portPrefsPath(), 'utf-8')));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      log.warn('remote-mcp-forwards.json read failed → falling back to empty', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  // Another reader/writer may have populated the cache during the disk read.
+  return portPrefsCache ??= loaded;
 }
 
-function writeHostRemotePort(hostId: string, remotePort: number): void {
-  writePortPrefs({ ...readPortPrefs(), [hostId]: { ...readPortPrefs()[hostId], remotePort } });
+// Every writer shares this queue: asynchronous invalidation must not rename an
+// older snapshot over a newer bootstrap, endpoint reset or host removal.
+let portPrefsWriteChain: Promise<void> = Promise.resolve();
+
+function writePortPrefs(next: PortPrefs): Promise<void> {
+  portPrefsCache = next;
+  const content = JSON.stringify(next, null, 2);
+  const file = portPrefsPath();
+  const write = portPrefsWriteChain.then(async () => {
+    const tmp = `${file}.tmp`;
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(tmp, content, 'utf-8');
+    await fs.promises.rename(tmp, file);
+  });
+  // Return the real failure to the caller, but let subsequent writes recover.
+  portPrefsWriteChain = write.catch(() => {});
+  return write;
+}
+
+async function writeHostRemotePort(hostId: string, remotePort: number): Promise<void> {
+  await writePortPrefs({ ...readPortPrefs(), [hostId]: { ...readPortPrefs()[hostId], remotePort } });
 }
 
 /** 记录本机 bridge 当前本地端口:bridge 重建换端口时识别并拆除旧 forward。 */
-function writeHostBridgeLocalPort(hostId: string, bridgeLocalPort: number): void {
+async function writeHostBridgeLocalPort(hostId: string, bridgeLocalPort: number): Promise<void> {
   const current = readPortPrefs()[hostId];
   if (!current) return;
-  writePortPrefs({ ...readPortPrefs(), [hostId]: { ...current, bridgeLocalPort } });
+  await writePortPrefs({ ...readPortPrefs(), [hostId]: { ...current, bridgeLocalPort } });
 }
 
 /**
@@ -160,28 +189,74 @@ function writeHostBridgeLocalPort(hostId: string, bridgeLocalPort: number): void
  * 比较「应有指纹 ≠ 已生效指纹」仍会强制 bootstrap,daemon 不会永远持旧
  * env 401 (Greptile P1: 重启丢失令牌更新状态)。
  */
-function writeHostAppliedFingerprint(hostId: string, fingerprint: string): void {
+async function writeHostAppliedFingerprint(hostId: string, fingerprint: string): Promise<void> {
   const current = readPortPrefs()[hostId];
   if (!current) return; // 无端口记录 = 未曾注入, 不写孤儿行
-  writePortPrefs({ ...readPortPrefs(), [hostId]: { ...current, appliedFingerprint: fingerprint } });
+  await writePortPrefs({ ...readPortPrefs(), [hostId]: { ...current, appliedFingerprint: fingerprint } });
 }
 
 /** 清理路径 (白名单为空) bootstrap 后调用:daemon env 已清, 摘除生效记录。 */
-function clearHostAppliedFingerprint(hostId: string): void {
+async function clearHostAppliedFingerprint(hostId: string): Promise<void> {
   const current = readPortPrefs()[hostId];
   if (!current?.appliedFingerprint) return;
   const next = { ...readPortPrefs() };
+  next[hostId] = { ...next[hostId] };
   delete next[hostId].appliedFingerprint;
-  writePortPrefs(next);
+  await writePortPrefs(next);
+}
+
+/**
+ * appliedFingerprint 的失效占位:与任何真实指纹都不相等 (→ ensure / live-send
+ * 判定为漂移, 强制带 token 重 bootstrap), 但仍为非空 (→ token 不可用时依旧
+ * 被视为「曾注入过」, 走清理路径剥受管段, 不丢清理证据)。
+ */
+const DAEMON_ENV_INVALIDATED = 'daemon-env-invalidated';
+
+/** per-host daemon 重启代次:进行中的 ensure 若跨越一次外部重启, 不得写回旧指纹。 */
+const daemonEnvGenerations = new Map<string, number>();
+
+function daemonEnvGeneration(hostId: string): number {
+  return daemonEnvGenerations.get(hostId) ?? 0;
+}
+
+/**
+ * 远端 daemon 在 MCP bootstrap 之外被停掉 (auth 同步 / agent-proxy 对账 /
+ * 安装前停 daemon)。接手重启的 transport startDaemon 不带 LIZI_MCP_TOKEN,
+ * 已生效指纹不再描述 daemon env:换成失效占位, 下次 session start / live
+ * send 识别漂移并带 token 重 bootstrap (#8781)。代次递增让并发中的 ensure
+ * 不会在之后写回旧指纹。杀 daemon 前后各调用一次:杀进程期间新开始的
+ * ensure 可能已 bootstrap 并落指纹, 随后被同一次 kill 杀掉。不抛错。
+ */
+export async function invalidateRemoteCodexMcpDaemonEnv(hostId: string): Promise<void> {
+  daemonEnvGenerations.set(hostId, daemonEnvGeneration(hostId) + 1);
+  const prefs = portPrefsCache ?? await readPortPrefsAsync();
+  const current = prefs[hostId];
+  if (!current?.appliedFingerprint) return;
+  if (current.appliedFingerprint === DAEMON_ENV_INVALIDATED) {
+    await portPrefsWriteChain;
+    return;
+  }
+  const next = { ...prefs, [hostId]: { ...current, appliedFingerprint: DAEMON_ENV_INVALIDATED } };
+  // 先改进程内缓存 (drift 判定 / ensure 都读它):落盘失败时本进程仍按
+  // 已失效处理, 不会信任被杀 daemon 的指纹;下次成功写 prefs 时一并落盘。
+  portPrefsCache = next;
+  try {
+    await writePortPrefs(next);
+  } catch (err) {
+    log.warn('failed to persist remote codex MCP daemon env invalidation', {
+      host: hostId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /** host 被删时清理端口记录 (registerRemoteSshIpc 的 remove 路径调用)。 */
-export function removeRemoteMcpForwardPref(hostId: string): void {
+export async function removeRemoteMcpForwardPref(hostId: string): Promise<void> {
   const current = readPortPrefs();
   if (!(hostId in current)) return;
   const next = { ...current };
   delete next[hostId];
-  writePortPrefs(next);
+  await writePortPrefs(next);
 }
 
 /**
@@ -190,13 +265,59 @@ export function removeRemoteMcpForwardPref(hostId: string): void {
  * the old machine/connection. The next ensure must rebuild the forward and
  * bootstrap the new endpoint instead of trusting the old applied fingerprint.
  */
-export function invalidateRemoteCodexMcpEndpointState(hostId: string): void {
+export async function invalidateRemoteCodexMcpEndpointState(hostId: string): Promise<void> {
   const current = readPortPrefs()[hostId];
   if (!current || (!current.appliedFingerprint && !current.bridgeLocalPort)) return;
-  writePortPrefs({
+  await writePortPrefs({
     ...readPortPrefs(),
     [hostId]: { remotePort: current.remotePort },
   });
+}
+
+/** Bind the remote daemon's disabled helper and App transports to one concrete Session.
+ * Read the port at use time: SSH forwarding is established after host construction.
+ * Helper introspection is available to ordinary tasks too; both transports
+ * follow the thread's frozen policy and require its bound instance.
+ */
+export function buildRemoteCodexSessionMcpConfig(
+  hostId: string,
+  sessionInstanceId: string,
+  opts: {
+    bridgeInstanceId: string | null;
+    serverNames: string[];
+    collabEnabled: boolean;
+    makerMemoryEnabled: boolean;
+    vendorOptions?: Record<string, unknown>;
+  },
+): Record<string, unknown> {
+  const prefs = readPortPrefs()[hostId];
+  const token = getRemoteMcpBridgeToken();
+  if (!prefs?.appliedFingerprint || !sessionInstanceId || !token || !opts.bridgeInstanceId) return {};
+  const serverNames = selectRemoteInjectableServerNames(opts.serverNames, {
+    collabEnabled: opts.collabEnabled,
+    memoryEnabled: opts.makerMemoryEnabled,
+    botHelperEnabled: true,
+  });
+  // A written config is not proof that a busy daemon has loaded this generation.
+  // Never combine a new route with its old token or unloaded server config.
+  if (!serverNames.length || prefs.appliedFingerprint !== computeRemoteMcpFingerprint({
+    token,
+    bridgeInstanceId: opts.bridgeInstanceId,
+    remotePort: prefs.remotePort,
+    serverNames,
+  })) return {};
+  const apps = new Set(appServerIds());
+  return Object.fromEntries(serverNames
+    .filter((name) => name === REMOTE_BOT_HELPER_SERVER_NAME || apps.has(name))
+    .flatMap((name) => [
+      [`mcp_servers.${name}.url`, withMcpRouteIdentity(
+        `http://127.0.0.1:${prefs.remotePort}/mcp/${name}`, { sessionInstanceId },
+      )],
+      [`mcp_servers.${name}.bearer_token_env_var`, TOKEN_ENV],
+      [`mcp_servers.${name}.enabled`, name === REMOTE_BOT_HELPER_SERVER_NAME
+        ? isFrozenBuiltinPluginAllowed(opts.vendorOptions, 'xdt_helper')
+        : isFrozenMcpServerAllowed(opts.vendorOptions, name)],
+    ]));
 }
 
 // ── 远端 config.toml 管理段 (纯函数, 便于单测) ──────────────────────────────
@@ -218,6 +339,9 @@ export function renderManagedMcpBlock(opts: {
       `[mcp_servers.${name}]`,
       `url = "http://127.0.0.1:${opts.remotePort}/mcp/${name}"`,
       `bearer_token_env_var = "${TOKEN_ENV}"`,
+      // Only process-wide built-ins can initialize without a Session. Every
+      // other managed name is a custom App facade, bound by the thread config.
+      ...(name === REMOTE_BOT_HELPER_SERVER_NAME || !REMOTE_ALLOWED_SERVER_NAMES.has(name) ? ['enabled = false'] : []),
       'startup_timeout_sec = 600',
       'tool_timeout_sec = 600',
       '',
@@ -265,7 +389,50 @@ function isManagedResidueLine(line: string): boolean {
   if (t.startsWith(TOKEN_FINGERPRINT_PREFIX)) return true;
   const header = parseTableHeaderKey(t);
   if (header && header[0] === 'mcp_servers') return true;
-  return /^(url|bearer_token_env_var|startup_timeout_sec|tool_timeout_sec)\s*=/.test(t);
+  return isManagedScalarLine(t);
+}
+
+/**
+ * 受管 table 内我们自己写的标量行 (trim 后)。`enabled` 是 helper / App 的禁用标记,
+ * 与两个 timeout 同属受管段; 旧版本没把它当受管内容, 刷新时它连同其后的 timeout
+ * 会留在 end 标记之外, 累积两份就是 TOML duplicate-key, codex 起不来 (#4776)。
+ */
+function isManagedScalarLine(t: string): boolean {
+  return managedScalarKey(t) !== null;
+}
+
+function managedScalarKey(t: string): string | null {
+  const m = /^(url|bearer_token_env_var|enabled|startup_timeout_sec|tool_timeout_sec)\s*=/.exec(t);
+  return m ? m[1] : null;
+}
+
+/**
+ * begin 标记**之前**的旧版残留 (#4946):旧合并剥受管段时在 `enabled` 处停手, 把该标量组
+ * 留在前一个 table 之下, 再把重建段追加到文末 —— 每刷新一次就多叠一组, 全部堆在 begin
+ * 之前。只回看紧邻 begin 的连续「空行 / 受管标量」段, 仅当某个受管键在段内出现不止一次
+ * (TOML 本已非法, 重复即证明其来自被剥掉的受管 table) 才把该键的全部副本剥掉;
+ * 只出现一次的键 (用户自己写在 begin 前的合法配置) 原样保留, 遇到 header 或其他 key 即停。
+ */
+function stripDuplicatedManagedScalarsBeforeBegin(kept: string[]): void {
+  let start = kept.length;
+  while (start > 0) {
+    const t = kept[start - 1].trim();
+    if (t !== '' && !isManagedScalarLine(t)) break;
+    start -= 1;
+  }
+  const run = kept.slice(start);
+  const counts = new Map<string, number>();
+  for (const line of run) {
+    const key = managedScalarKey(line.trim());
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  if (![...counts.values()].some((n) => n > 1)) return;
+  const cleaned = run.filter((line) => {
+    const key = managedScalarKey(line.trim());
+    return !(key && (counts.get(key) ?? 0) > 1);
+  });
+  kept.length = start;
+  kept.push(...cleaned);
 }
 
 /**
@@ -274,6 +441,9 @@ function isManagedResidueLine(line: string): boolean {
  *     marker 文本的内容误判成管理段起点;
  *   - managed 段原位剥除后在文末重建 (TOML 与顺序无关, 幂等收敛);
  *     orphan begin (缺 end) 只剥连续的 managed 残留形态行, 不波及用户配置;
+ *     end 之后紧跟的受管标量 (旧版本留下的 enabled / timeout 孤儿) 一并剥除,
+ *     同样遇到 header 或其他 key 即停; begin 之前重复堆叠的受管标量组 (更旧版本的
+ *     真实输出, #4946) 按重复键剥除, 见 stripDuplicatedManagedScalarsBeforeBegin;
  *   - managed 段之外用户手写的同名 `[mcp_servers.<name>]` table 一并剥离
  *     (重复 table 是非法 TOML, codex 会直接起不来), 由 managed 段接管,
  *     名字经 strippedUserServers 返回给调用方记 warn;
@@ -292,21 +462,32 @@ export function mergeManagedMcpBlock(
   const stripped = new Set<string>();
   const kept: string[] = [];
   let inManaged = false;
+  let afterManagedEnd = false;
   let inUserBlock = false;
   for (const line of existing.split('\n')) {
     const t = line.trim();
     if (t === MANAGED_BEGIN) {
+      stripDuplicatedManagedScalarsBeforeBegin(kept);
       inManaged = true;
+      afterManagedEnd = false;
       continue;
     }
     if (t === MANAGED_END) {
       inManaged = false;
+      afterManagedEnd = true;
       continue;
     }
     if (inManaged) {
       if (isManagedResidueLine(line)) continue;
       // orphan begin: 用户内容开始, 退出 managed 状态并保留该行。
       inManaged = false;
+    }
+    if (afterManagedEnd) {
+      // end 标记之后紧跟的受管标量是旧版本写出的孤儿 (见 isManagedScalarLine):
+      // TOML 里它们仍归属 end 之前的受管 table, 与重建段重复。只剥这一段连续的
+      // 标量/空行, 遇到任何 header 或其他 key 即停, 用户配置不受影响。
+      if (t === '' || isManagedScalarLine(t)) continue;
+      afterManagedEnd = false;
     }
     const hit = userMcpServerHeader(t, serverNames);
     if (hit) {
@@ -493,7 +674,12 @@ async function ensureRemotePort(host: RemoteHost, localBridgePort: number): Prom
     onRearmed: (remotePort) => {
       // 重连后隧道口被重绑到新端口:持久化新值。旧 daemon config 仍指向旧
       // 端口,下一次 ensure 的漂移检测会重写 config 并重启 daemon 自愈。
-      writeHostRemotePort(host.id, remotePort);
+      void writeHostRemotePort(host.id, remotePort).catch((err) => {
+        log.warn('failed to persist re-armed remote MCP port', {
+          host: host.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
       log.info('remote MCP forward port re-armed to new port after reconnect', {
         host: host.id,
         remotePort,
@@ -504,11 +690,11 @@ async function ensureRemotePort(host: RemoteHost, localBridgePort: number): Prom
   if (fwd.remotePort !== preferred) {
     // 换了端口:持久化新值。旧 daemon config 指向旧端口,但接下来的
     // config 漂移检测会重写并重启 daemon,自洽恢复。
-    writeHostRemotePort(host.id, fwd.remotePort);
+    await writeHostRemotePort(host.id, fwd.remotePort);
     log.info('remote MCP forward port (re)assigned', { host: host.id, remotePort: fwd.remotePort });
   }
   if (staleBridgeLocalPort !== localBridgePort) {
-    writeHostBridgeLocalPort(host.id, localBridgePort);
+    await writeHostBridgeLocalPort(host.id, localBridgePort);
   }
   return fwd.remotePort;
 }
@@ -547,8 +733,9 @@ async function releaseRemoteMcpForwardIfAny(host: RemoteHost): Promise<void> {
   const current = readPortPrefs()[host.id];
   if (!current?.bridgeLocalPort) return;
   const next = { ...readPortPrefs() };
+  next[host.id] = { ...next[host.id] };
   delete next[host.id].bridgeLocalPort;
-  writePortPrefs(next);
+  await writePortPrefs(next);
 }
 
 // ── per-host 串行锁与共用 forward 入口 ───────────────────────────────────────
@@ -634,11 +821,11 @@ async function doStripRemoteCodexMcpConfig(
         log.info('remote codex daemon rebootstrapped with empty MCP env on bridge shutdown', {
           host: host.id,
         });
-        clearHostAppliedFingerprint(host.id);
+        await clearHostAppliedFingerprint(host.id);
         await releaseRemoteMcpForwardIfAny(host);
         return { daemonRebootstrapped: true };
       }
-      if (changed || applied) clearHostAppliedFingerprint(host.id);
+      if (changed || applied) await clearHostAppliedFingerprint(host.id);
       await releaseRemoteMcpForwardIfAny(host);
       return { daemonRebootstrapped: false };
     } catch (err) {
@@ -672,12 +859,13 @@ export function hasPendingRemoteMcpDrift(
      * 含 cindy_memory — 与 ensure 内的注入集合同源, 开关翻转构成漂移。
      */
     makerMemoryEnabled: boolean;
+    botHelperAvailable?: boolean;
     token: string | null;
     bridgeInstanceId: string | null;
   },
 ): boolean {
   const applied = readPortPrefs()[hostId]?.appliedFingerprint ?? null;
-  if ((!opts.collabEnabled && !opts.makerMemoryEnabled) || !opts.token) {
+  if ((!opts.collabEnabled && !opts.makerMemoryEnabled && !opts.botHelperAvailable && appServerIds().length === 0) || !opts.token) {
     // 清理语义:applied 存在 = 待清理 (strip / 清理路径未跑过)。
     return applied !== null;
   }
@@ -692,9 +880,10 @@ export function hasPendingRemoteMcpDrift(
     token: opts.token,
     bridgeInstanceId: opts.bridgeInstanceId,
     remotePort,
-    serverNames: selectRemoteInjectableServerNames([...REMOTE_ALLOWED_SERVER_NAMES], {
+    serverNames: selectRemoteInjectableServerNames([...REMOTE_ALLOWED_SERVER_NAMES, ...appServerIds()], {
       collabEnabled: opts.collabEnabled,
       memoryEnabled: opts.makerMemoryEnabled,
+      botHelperEnabled: opts.botHelperAvailable,
     }),
   });
   return desired !== applied;
@@ -794,6 +983,8 @@ async function doEnsureRemoteCodexMcpBridge(
     let serverNames = selectRemoteInjectableServerNames(bridge.serverNames, {
       collabEnabled,
       memoryEnabled: deps.isMakerMemoryEnabled?.() ?? false,
+      // Shared transport stays disabled; the bound Session config enables it.
+      botHelperEnabled: true,
     });
     if (
       !collabEnabled &&
@@ -904,6 +1095,7 @@ async function doEnsureRemoteCodexMcpBridge(
       return { ok: true, daemonRebootstrapped: false };
     }
     if (!daemonRunning || needApply) {
+      const generation = daemonEnvGeneration(host.id);
       await bootstrapDaemon(host, effectiveToken);
       daemonRebootstrapped = true;
       // 防御:bootstrap 若覆盖了 config.toml (managed_install 行为未文档化),
@@ -919,8 +1111,14 @@ async function doEnsureRemoteCodexMcpBridge(
       }
       // bootstrap 确认完成才落已生效指纹;失败/中断不落 → 下次 ensure
       // driftUnapplied 仍成立, 强制重试 (跨 app 重启同样成立)。
-      if (desiredFingerprint) writeHostAppliedFingerprint(host.id, desiredFingerprint);
-      else clearHostAppliedFingerprint(host.id);
+      // 期间 daemon 若被外部杀掉重启 (代次变化), 存活 daemon 不持 token —
+      // 保留失效占位, 不写回指纹 (#8781)。
+      if (generation !== daemonEnvGeneration(host.id)) {
+        log.warn('remote codex daemon restarted during MCP bootstrap — keeping env invalidated', {
+          host: host.id,
+        });
+      } else if (desiredFingerprint) await writeHostAppliedFingerprint(host.id, desiredFingerprint);
+      else await clearHostAppliedFingerprint(host.id);
       if (serverNames.length === 0) {
         // 清理真正生效 (daemon 已持空 env 重启) 才拆 MCP forward — 见
         // ensureRemotePort 调用点注释 (R21 P2: live turn defer 期间不拆)。

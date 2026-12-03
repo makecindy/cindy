@@ -24,26 +24,36 @@
  */
 
 import type { Session } from '@/lib/ccAgent.types';
+import { withProjectSessions } from './projectGrouping';
+import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
+import { isCindyMakeFamilySource } from '../../../../shared/cindyMakeMerge';
+import {
+  MACHINE_ALL,
+  MACHINE_LOCAL,
+  type MachineSelection,
+} from '@/features/device-link/selectedMachineStore';
 
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../../../shared/liveTaskPriority';
-import type {
-  FilterProjectOrder,
-  FilterSortBy,
-} from '../hooks/helpers/sidebarFilterCore';
+import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { normalizeManualProjectOrder } from '../hooks/helpers/sidebarFilterCore';
 import {
+  getAutomationSidebarGroupInfo,
   groupAutomationSidebarEntries,
   type AutomationScheduleSessionInfo,
   type SidebarSessionEntry,
 } from './automationSidebarGrouping';
-import { sessionActivityMs } from './dateSessionGrouping';
-import type { BotGroupNode, ProjectNode } from './projectGrouping';
+import { sessionActivityMs, sessionCreatedMs } from './dateSessionGrouping';
+import type { ProjectNode } from './projectGrouping';
 
 export type MainListEntry =
   | { kind: 'project'; project: ProjectNode }
   | { kind: 'dialogue-group'; sessions: Session[] }
-  /** 一个伙伴名下的全部任务。与项目行并列 —— 项目是实体目录,伙伴名是用户起的。 */
-  | { kind: 'bot-group'; bot: BotGroupNode }
+  | { kind: 'plugin-group'; sessions: Session[] }
+  | { kind: 'cindy-make-group'; sessions: Session[] }
+  /** 「自动化」组:自动化运行出来的任务(项目里的与无项目的),组内再按每条自动化收文件夹。 */
+  | { kind: 'automations-group'; sessions: Session[] }
   | SidebarSessionEntry;
 
 /** 优先级排序的运行时上下文(组装层的运行中 / 需关注集合)。 */
@@ -53,6 +63,10 @@ export interface MainListPriorityContext {
    * 让新任务立刻排在运行中档顶,而不是先沉到其余档再跳上来。
    */
   runningSessionIds: ReadonlySet<string>;
+  /** Remote rows use the activity of their own device. */
+  remotePriorityByRow?: ReadonlyMap<string, number>;
+  remoteUnreadScheduleRows?: ReadonlySet<string>;
+  remoteWaitingRows?: ReadonlySet<string>;
   /** 需关注(等待确认 / 完成未读等 attention 通知)的 sessionIds。 */
   attentionSessionIds: ReadonlySet<string>;
   /**
@@ -101,11 +115,9 @@ export function naturalPriorityRankForId(
   });
 }
 
-export function sessionNaturalPriorityRank(
-  session: Session,
-  ctx: MainListPriorityContext,
-): number {
-  return naturalPriorityRankForId(session.id, ctx);
+export function sessionNaturalPriorityRank(session: Session, ctx: MainListPriorityContext): number {
+  const remotePriority = session.deviceLinkDeviceId ? ctx.remotePriorityByRow?.get(sessionRowKey(session)) : undefined;
+  return remotePriority ?? naturalPriorityRankForId(session.id, ctx);
 }
 
 function viewedPriorityRank(natural: number, held: number | undefined): number {
@@ -174,7 +186,7 @@ export function holdViewedPriorityRank(
 }
 
 export function sessionPriorityRecencyMs(session: Session, ctx: MainListPriorityContext): number {
-  if (sessionNaturalPriorityRank(session, ctx) !== LIVE_TASK_PRIORITY.rest) {
+  if (sessionPriorityRank(session, ctx) !== LIVE_TASK_PRIORITY.rest) {
     return sessionActivityMs(session);
   }
   const viewedAt = ctx.recentlyViewedAtMs?.get(session.id) ?? 0;
@@ -183,24 +195,32 @@ export function sessionPriorityRecencyMs(session: Session, ctx: MainListPriority
 
 export function getMainListEntrySessions(entry: MainListEntry): readonly Session[] {
   if (entry.kind === 'project') return entry.project.sessions;
-  if (entry.kind === 'dialogue-group') return entry.sessions;
-  if (entry.kind === 'bot-group') return entry.bot.sessions;
+  if (
+    entry.kind === 'dialogue-group' ||
+    entry.kind === 'plugin-group' ||
+    entry.kind === 'cindy-make-group' ||
+    entry.kind === 'automations-group'
+  ) {
+    return entry.sessions;
+  }
   if (entry.kind === 'automation-group') return entry.group.sessions;
   return [entry.session];
 }
 
-function entryActivityMs(entry: MainListEntry): number {
+function entryTimeMs(entry: MainListEntry, sortBy: FilterSortBy = 'recency'): number {
   const sessions = getMainListEntrySessions(entry);
   let max = 0;
   for (const s of sessions) {
-    const ms = sessionActivityMs(s);
+    const ms = sortBy === 'created' ? sessionCreatedMs(s) : sessionActivityMs(s);
     if (ms > max) max = ms;
   }
   return max;
 }
 
-function entryPriorityRecencyMs(entry: MainListEntry, ctx: MainListPriorityContext): number {
-  const sessions = getMainListEntrySessions(entry);
+function sessionGroupPriorityRecencyMs(
+  sessions: readonly Session[],
+  ctx: MainListPriorityContext,
+): number {
   let max = 0;
   for (const s of sessions) {
     const ms = sessionPriorityRecencyMs(s, ctx);
@@ -209,8 +229,10 @@ function entryPriorityRecencyMs(entry: MainListEntry, ctx: MainListPriorityConte
   return max;
 }
 
-function entryPriorityRank(entry: MainListEntry, ctx: MainListPriorityContext): number {
-  const sessions = getMainListEntrySessions(entry);
+function sessionGroupPriorityRank(
+  sessions: readonly Session[],
+  ctx: MainListPriorityContext,
+): number {
   let min: number = LIVE_TASK_PRIORITY.rest;
   for (const s of sessions) {
     const rank = sessionPriorityRank(s, ctx);
@@ -220,10 +242,23 @@ function entryPriorityRank(entry: MainListEntry, ctx: MainListPriorityContext): 
   return min;
 }
 
+/** 项目行与折叠侧栏共用的优先级比较：档位优先，同档再比最近活动。 */
+export function compareSessionGroupsByPriority(
+  a: readonly Session[],
+  b: readonly Session[],
+  ctx: MainListPriorityContext,
+): number {
+  return (
+    sessionGroupPriorityRank(a, ctx) - sessionGroupPriorityRank(b, ctx) ||
+    sessionGroupPriorityRecencyMs(b, ctx) - sessionGroupPriorityRecencyMs(a, ctx)
+  );
+}
+
 /**
  * 组内(项目 / 对话组)会话排序的唯一入口。
  *   - priority:分档 + 同档 recency
  *   - recency:一律按最近活动倒序
+ *   - created:按创建时间倒序,消息和状态更新不改序
  * 自定义项目顺序只影响顶层项目行,组内仍走当前 sortBy。不得沿用 groupSessions 的
  * active-first 入参序——状态=全部时,刚归档的任务必须能排在陈旧活跃任务前面。
  */
@@ -241,7 +276,21 @@ export function sortSessionsForMainList(
           sessionPriorityRecencyMs(b, ctx) - sessionPriorityRecencyMs(a, ctx),
       );
   }
-  return sessions.slice().sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a));
+  if (sortBy === 'created') {
+    return sessions
+      .map((session, index) => ({ session, index, createdAt: sessionCreatedMs(session) }))
+      .sort(
+        (a, b) =>
+          b.createdAt - a.createdAt ||
+          a.session.id.localeCompare(b.session.id) ||
+          a.index - b.index,
+      )
+      .map(({ session }) => session);
+  }
+  return sessions
+    .map((session, index) => ({ session, index, activityAt: sessionActivityMs(session) }))
+    .sort((a, b) => b.activityAt - a.activityAt || a.index - b.index)
+    .map(({ session }) => session);
 }
 
 export interface BuildMainListEntriesInput {
@@ -249,14 +298,15 @@ export interface BuildMainListEntriesInput {
   projects: readonly ProjectNode[];
   /** 无项目归属(workspaceKind dialogue)的可见会话。 */
   dialogues: readonly Session[];
-  /** 按伙伴分的组。平铺模式下与项目内会话一样摊成顶层条目。 */
-  bots?: readonly BotGroupNode[];
   /** 未绑定目录的草稿。按设备分组时随条目进对应设备段。 */
   unclassified?: readonly Session[];
   /** 'project' = 项目行;'flat' = 项目内会话平铺为顶层条目。 */
   groupBy: 'project' | 'flat';
   /** true = 散排对话收进单个「对话组」条目。 */
   groupDialogue: boolean;
+  /** true = 自动化运行的任务从项目 / 散排里抽出,收进单个「自动化」组条目。 */
+  groupAutomation?: boolean;
+  groupPlugin?: boolean;
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
   manualProjectOrder: readonly string[];
@@ -266,6 +316,120 @@ export interface BuildMainListEntriesInput {
 }
 
 const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set<string>();
+
+export const CINDY_MAKE_GROUP_KEY = 'cindy-make';
+export const PLUGINS_GROUP_KEY = 'plugins';
+/** 「自动化」组折叠记忆的命名空间(与对话 / Cindy Make 组同一份折叠偏好)。 */
+export const AUTOMATIONS_GROUP_KEY = 'automations';
+
+/** Group by the task's source, never by a title or a guessed worktree path. */
+export function partitionCindyMakeSessions({
+  projects,
+  dialogues,
+  unclassified,
+}: {
+  projects: readonly ProjectNode[];
+  dialogues: readonly Session[];
+  unclassified: readonly Session[];
+}): {
+  projects: ProjectNode[];
+  dialogues: Session[];
+  unclassified: Session[];
+  cindyMake: Session[];
+} {
+  const cindyMake = new Map<string, Session>();
+  const regular = (sessions: readonly Session[]) =>
+    sessions.filter((session) => {
+      if (!isCindyMakeFamilySource(session.source)) return true;
+      cindyMake.set(session.id, session);
+      return false;
+    });
+  const regularProjects = projects.flatMap((project) => {
+    const sessions = regular(project.sessions);
+    if (sessions.length === project.sessions.length) return [project];
+    return sessions.length ? [{ ...project, sessions }] : [];
+  });
+  const regularDialogues = regular(dialogues);
+  const regularUnclassified = regular(unclassified);
+  return {
+    projects: regularProjects,
+    dialogues: regularDialogues,
+    unclassified: regularUnclassified,
+    cindyMake: [...cindyMake.values()],
+  };
+}
+
+/**
+ * 「自动化归为一组」:按来源(自动化运行 / 旧伙伴例行任务专线)抽出任务,不看标题或目录。
+ * 只因抽走任务而变空的项目随之消失(与 Cindy Make 同口径);本机登记过的持久项目
+ * 本来就允许零任务显示,保留。
+ */
+export function partitionAutomationSessions({
+  projects,
+  dialogues,
+  unclassified,
+  scheduleSessionIndex,
+}: {
+  projects: readonly ProjectNode[];
+  dialogues: readonly Session[];
+  unclassified: readonly Session[];
+  scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
+}): {
+  projects: ProjectNode[];
+  dialogues: Session[];
+  unclassified: Session[];
+  automations: Session[];
+} {
+  const automations = new Map<string, Session>();
+  const regular = (sessions: readonly Session[]) =>
+    sessions.filter((session) => {
+      if (!getAutomationSidebarGroupInfo(session, scheduleSessionIndex)) return true;
+      // 不同电脑上可能有同 id 的任务(恢复 / 复制的数据库),按设备 + id 区分,与 sessionRowKey 同口径。
+      automations.set(sessionRowKey(session), session);
+      return false;
+    });
+  const regularProjects = projects.flatMap((project) => {
+    const sessions = regular(project.sessions);
+    if (sessions.length === project.sessions.length) return [project];
+    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+  });
+  return {
+    projects: regularProjects,
+    dialogues: regular(dialogues),
+    unclassified: regular(unclassified),
+    automations: [...automations.values()],
+  };
+}
+
+/**
+ * 「对话」组菜单(全部归档 / 恢复 / 搜索)的成员:与列表分区同口径,去掉已收进 Cindy Make 组
+ * 和(开启时)「自动化」组的任务；插件页面始终是独立的分类。
+ */
+export function dialogueGroupActionSessions(
+  sessions: readonly Session[],
+  {
+    groupAutomation = false,
+    scheduleSessionIndex,
+  }: {
+    groupAutomation?: boolean;
+    scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
+  } = {},
+): Session[] {
+  return sessions.filter(
+    (session) =>
+      session.source !== 'plugin-page' &&
+      !isCindyMakeFamilySource(session.source) &&
+      !(groupAutomation && getAutomationSidebarGroupInfo(session, scheduleSessionIndex)),
+  );
+}
+
+/**
+ * 伙伴的项目只从伙伴进入(cindy-bots-runtime.md「伙伴的项目在界面上」):没有可见任务时
+ * 不作为空项目行出现;伙伴在里面开了任务时照常显示。
+ */
+function isHiddenEmptyTeammateProject(project: ProjectNode): boolean {
+  return project.sessions.length === 0 && isTeammateProjectPath(project.workingDir);
+}
 
 function buildFlatSessionEntries(
   sessions: readonly Session[],
@@ -282,10 +446,11 @@ function buildFlatSessionEntries(
 export function buildMainListEntries({
   projects,
   dialogues,
-  bots = [],
   unclassified = [],
   groupBy,
   groupDialogue,
+  groupAutomation = false,
+  groupPlugin = false,
   sortBy,
   projectOrder = 'activity',
   manualProjectOrder,
@@ -294,13 +459,65 @@ export function buildMainListEntries({
   scheduleSessionIndex,
 }: BuildMainListEntriesInput): MainListEntry[] {
   const ctx = priorityContext;
+  if (!CINDY_MAKE_ENABLED) {
+    const keep = (session: Session) => !isCindyMakeFamilySource(session.source);
+    projects = projects.flatMap((project) => {
+      const sessions = project.sessions.filter(keep);
+      if (sessions.length === project.sessions.length) return [project];
+      return sessions.length ? [{ ...project, sessions }] : [];
+    });
+    dialogues = dialogues.filter(keep);
+    unclassified = unclassified.filter(keep);
+  }
   const entries: MainListEntry[] = [];
+  const partitioned = partitionCindyMakeSessions({ projects, dialogues, unclassified });
+  projects = partitioned.projects;
+  dialogues = partitioned.dialogues;
+  unclassified = partitioned.unclassified;
+  if (partitioned.cindyMake.length) {
+    entries.push({
+      kind: 'cindy-make-group',
+      sessions: sortSessionsForMainList(partitioned.cindyMake, sortBy, ctx),
+    });
+  }
+  if (groupPlugin || groupDialogue) {
+    // Page Sessions use the dialogue workspace, but have their own sidebar category.
+    const pluginPages: Session[] = [];
+    dialogues = dialogues.filter((session) => {
+      if (session.source !== 'plugin-page') return true;
+      pluginPages.push(session);
+      return false;
+    });
+    if (pluginPages.length > 0) {
+      if (groupPlugin) {
+        entries.push({ kind: 'plugin-group', sessions: sortSessionsForMainList(pluginPages, sortBy, ctx) });
+      } else {
+        unclassified = [...pluginPages, ...unclassified];
+      }
+    }
+  }
+  if (groupAutomation) {
+    const automationPartition = partitionAutomationSessions({
+      projects,
+      dialogues,
+      unclassified,
+      scheduleSessionIndex,
+    });
+    projects = automationPartition.projects;
+    dialogues = automationPartition.dialogues;
+    unclassified = automationPartition.unclassified;
+    if (automationPartition.automations.length) {
+      entries.push({
+        kind: 'automations-group',
+        sessions: sortSessionsForMainList(automationPartition.automations, sortBy, ctx),
+      });
+    }
+  }
 
   if (groupBy === 'flat') {
     const flatEntries = buildFlatSessionEntries(
       [
         ...projects.flatMap((project) => project.sessions),
-        ...bots.flatMap((bot) => bot.sessions),
         ...dialogues,
         ...unclassified,
       ],
@@ -333,16 +550,10 @@ export function buildMainListEntries({
   }
 
   for (const project of projects) {
+    if (isHiddenEmptyTeammateProject(project)) continue;
     entries.push({
       kind: 'project',
-      project: { ...project, sessions: sortSessionsForMainList(project.sessions, sortBy, ctx) },
-    });
-  }
-
-  for (const bot of bots) {
-    entries.push({
-      kind: 'bot-group',
-      bot: { ...bot, sessions: sortSessionsForMainList(bot.sessions, sortBy, ctx) },
+      project: withProjectSessions(project, sortSessionsForMainList(project.sessions, sortBy, ctx)),
     });
   }
 
@@ -373,12 +584,17 @@ function compareEntriesBySortBy(
   ctx: MainListPriorityContext,
 ): number {
   if (sortBy === 'priority') {
-    return (
-      entryPriorityRank(a, ctx) - entryPriorityRank(b, ctx) ||
-      entryPriorityRecencyMs(b, ctx) - entryPriorityRecencyMs(a, ctx)
+    return compareSessionGroupsByPriority(
+      getMainListEntrySessions(a),
+      getMainListEntrySessions(b),
+      ctx,
     );
   }
-  return entryActivityMs(b) - entryActivityMs(a);
+  const timeDifference = entryTimeMs(b, sortBy) - entryTimeMs(a, sortBy);
+  if (timeDifference !== 0 || sortBy !== 'created') return timeDifference;
+  return (getMainListEntrySessions(a)[0]?.id ?? '').localeCompare(
+    getMainListEntrySessions(b)[0]?.id ?? '',
+  );
 }
 
 function sortMainListEntries(
@@ -388,6 +604,9 @@ function sortMainListEntries(
   manualProjectOrder: readonly string[],
   ctx: MainListPriorityContext,
 ): MainListEntry[] {
+  // Cindy Make stays above ordinary entries in every sort mode and device section.
+  const makeGroups = entries.filter((entry) => entry.kind === 'cindy-make-group');
+  entries = entries.filter((entry) => entry.kind !== 'cindy-make-group');
   if (projectOrder === 'custom') {
     // 自定义项目序:项目行按 manualProjectOrder;不在序的新项目由 normalize
     // 追加到已排序列之后。非项目条目排在项目之后,仍按当前任务排序。
@@ -398,7 +617,7 @@ function sortMainListEntries(
       .map((entry) => entry.project.projectKey);
     const normalized = normalizeManualProjectOrder(manualProjectOrder, projectKeys);
     const rank = new Map(normalized.map((key, index) => [key, index]));
-    return entries.slice().sort((a, b) => {
+    const sorted = entries.slice().sort((a, b) => {
       const aProject = a.kind === 'project';
       const bProject = b.kind === 'project';
       if (aProject !== bProject) return aProject ? -1 : 1;
@@ -412,9 +631,13 @@ function sortMainListEntries(
       }
       return compareEntriesBySortBy(a, b, sortBy, ctx);
     });
+    return [...makeGroups, ...sorted];
   }
 
-  return entries.slice().sort((a, b) => compareEntriesBySortBy(a, b, sortBy, ctx));
+  return [
+    ...makeGroups,
+    ...entries.slice().sort((a, b) => compareEntriesBySortBy(a, b, sortBy, ctx)),
+  ];
 }
 
 /* ============================== 设备分组(E 期) ============================== */
@@ -426,19 +649,41 @@ export interface MainListDeviceSection {
   entries: MainListEntry[];
 }
 
+/** Online device headers remain visible independently of task filters. */
+export function onlineDeviceSectionIds(
+  devices: ReadonlyMap<string, { online: boolean }> | null | undefined,
+  selection: MachineSelection,
+): Array<string | null> {
+  const ids: Array<string | null> = [];
+  if (selection === MACHINE_ALL || selection.includes(MACHINE_LOCAL)) ids.push(null);
+  for (const [id, device] of devices ?? []) {
+    if (device.online && (selection === MACHINE_ALL || selection.includes(id))) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * 在线设备空段能否算作「侧栏已有内容」:本机段恒算;远程段只在其任务快照已就绪时算。
+ * 首次读取中 / 失败的远程设备只有一个空段头,不能遮掉整屏的加载或失败提示
+ * (单机范围选中一台正在加载的远程设备时尤其如此)。
+ */
+export function hasSettledOnlineDeviceSection(
+  devices: ReadonlyMap<string, { online: boolean }> | null | undefined,
+  selection: MachineSelection,
+  unsettledDeviceIds: ReadonlySet<string>,
+): boolean {
+  return onlineDeviceSectionIds(devices, selection).some(
+    (id) => id === null || !unsettledDeviceIds.has(id),
+  );
+}
+
 function entryDeviceId(entry: MainListEntry): string | null {
   if (entry.kind === 'project') return entry.project.deviceLinkDeviceId ?? null;
   if (entry.kind === 'session') return entry.session.deviceLinkDeviceId ?? null;
   if (entry.kind === 'automation-group') {
     return entry.group.sessions[0]?.deviceLinkDeviceId ?? null;
   }
-  // 伙伴组:同样按组内首条会话归属。伙伴本身不绑设备 —— 它的任务可以分布在
-  // 本机与远端,设备切段只看会话自己在哪。
-  if (entry.kind === 'bot-group') {
-    return entry.bot.sessions[0]?.deviceLinkDeviceId ?? null;
-  }
-  // 对话组条目:按组内首条会话归属(散排对话在设备分组下由调用方按设备切分后
-  // 再分别成组,这里只是兜底)。
+  // 会话组已经按成员设备拆分,此时首条会话代表整个片段。
   return entry.sessions[0]?.deviceLinkDeviceId ?? null;
 }
 
@@ -448,38 +693,46 @@ function entryDeviceId(entry: MainListEntry): string | null {
  *     不在 deviceOrder 里的设备(断线缓存等)按段内最新活动排在其后。
  *   - 段内按当前 sortBy 重排(跨设备对话组拆开后,不能再沿用整组位置)。
  *   - 「对话归为一组」开启时,跨设备的对话组会被拆成每设备一组——调用方无需
- *     预切分,这里对 dialogue-group 条目按成员设备拆分。
+ *     预切分,分组身份不变,成员只保留本设备的任务。
  */
 export function splitEntriesByDevice(
   entries: readonly MainListEntry[],
   deviceOrder: readonly string[],
   options: {
+    onlineDeviceIds?: readonly (string | null)[];
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
     priorityContext?: MainListPriorityContext;
   } = {},
 ): MainListDeviceSection[] {
-  // 先把跨设备对话组拆开(组内成员可能来自不同设备)。
+  // 先把跨设备会话组拆开,再按每个片段的成员计算排序和设备聚合灯。
   const flattened: MainListEntry[] = [];
   for (const entry of entries) {
-    if (entry.kind !== 'dialogue-group') {
+    if (
+      entry.kind !== 'dialogue-group' &&
+      entry.kind !== 'plugin-group' &&
+      entry.kind !== 'cindy-make-group' &&
+      entry.kind !== 'automations-group'
+    ) {
       flattened.push(entry);
       continue;
     }
     const byDevice = new Map<string | null, Session[]>();
-    for (const s of entry.sessions) {
+    for (const s of getMainListEntrySessions(entry)) {
       const key = s.deviceLinkDeviceId ?? null;
       const list = byDevice.get(key);
       if (list) list.push(s);
       else byDevice.set(key, [s]);
     }
     for (const sessions of byDevice.values()) {
-      flattened.push({ kind: 'dialogue-group', sessions });
+      flattened.push({ kind: entry.kind, sessions });
     }
   }
 
-  const sections = new Map<string | null, MainListEntry[]>();
+  const sections = new Map<string | null, MainListEntry[]>(
+    (options.onlineDeviceIds ?? []).map((id) => [id, []]),
+  );
   for (const entry of flattened) {
     const key = entryDeviceId(entry);
     const list = sections.get(key);
@@ -491,7 +744,7 @@ export function splitEntriesByDevice(
   const result: MainListDeviceSection[] = [];
   for (const id of orderedIds) {
     const sectionEntries = sections.get(id);
-    if (sectionEntries && sectionEntries.length > 0) {
+    if (sectionEntries) {
       result.push({
         deviceId: id,
         entries: sortSectionEntries(sectionEntries, options),
@@ -508,7 +761,8 @@ export function splitEntriesByDevice(
     }))
     .sort(
       (a, b) =>
-        Math.max(...b.entries.map(entryActivityMs)) - Math.max(...a.entries.map(entryActivityMs)),
+        Math.max(...b.entries.map((entry) => entryTimeMs(entry, options.sortBy))) -
+        Math.max(...a.entries.map((entry) => entryTimeMs(entry, options.sortBy))),
     );
   result.push(...rest);
   return result;

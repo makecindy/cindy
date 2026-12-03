@@ -7,7 +7,7 @@
 
 import type {
   AgentEvent,
-  AgentKind,
+  EngineKind,
   SendOrigin,
   SessionSendResult,
   SessionStatus,
@@ -17,7 +17,7 @@ import type {
 /**
  * 目标状态机:
  *  - active        续跑中
- *  - paused        用户打断 / 用户暂停 / rewind / 连续空轮触顶 —— 用户可恢复
+ *  - paused        用户暂停 / rewind / 连续空轮触顶 —— 用户可恢复
  *  - blocked       需人工(审批 / 模型自报 blocked / turn 出错)—— 用户处理后可恢复
  *  - complete      达成(终态)
  *  - budgetLimited 撞 token 预算或轮数上限(**仅当该目标设了对应上限时才可能**;终态)
@@ -75,7 +75,8 @@ export interface GoalState {
   usageResetAt: number | null;
   /** 最近一次裁决 / 守卫给出的理由(UI 展示 + resume 续轮提示)。 */
   lastReason: string | null;
-  agentKind: AgentKind;
+  /** 'acp' = 插件引擎任务(docs/plans/acp-plugin-bridge.md)。 */
+  agentKind: EngineKind;
   startedAt: number;
   updatedAt: number;
 }
@@ -85,7 +86,7 @@ export interface SetGoalInput {
   sessionId: string;
   objective: string;
   /** 留空则由 controller 从活动会话(SessionLike.agentKind)解析。 */
-  agentKind?: AgentKind;
+  agentKind?: EngineKind;
   /** 新建时的上限(GUI 新建弹窗的高级设置)。留空 → 走系统默认(getDefaults)。仅新建路径用;编辑改 objective 不动上限。 */
   limits?: GoalLimits;
 }
@@ -139,7 +140,7 @@ export interface GoalCompletionSummary {
 /** Session 的结构子集 —— 真 Session 满足之,fake 实现供单测。 */
 export interface SessionLike {
   readonly id: string;
-  readonly agentKind: AgentKind;
+  readonly agentKind: EngineKind;
   send(
     message: UserMessage | string,
     opts?: {
@@ -152,6 +153,7 @@ export interface SessionLike {
   ): Promise<SessionSendResult>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
   getStatus?(): SessionStatus;
+  getTurnGeneration?(): number;
   isTurnRunning(): boolean;
   abort(): Promise<void>;
 }
@@ -184,17 +186,26 @@ export interface GoalControllerDeps {
    * 调用方在重新读取 live session 且 Session.send 返回后执行 release。
    */
   acquirePendingAgentSwitch?: (sessionId: string) => Promise<() => void>;
+  /** 项目资源漂移回收 seam(pi 本地根任务):空闲时经 Maker 以 runtime-refresh 原因
+   * 关闭旧运行时,调用方随后的 ensureSession 活化即重扫重建。生产装配经 Maker;
+   * 测试可不注入(跳过回收,与桌面发送事务同口径)。 */
+  recyclePiRuntimeIfResourcesDrifted?: (sessionId: string) => Promise<boolean>;
   /** ← maker-ipc/register.isSessionInTurn(main 侧 turn 活跃跟踪)。 */
   isSessionInTurn(sessionId: string): boolean;
+  /** Restore the existing input queue, then yield to its FIFO/locks/recovery. */
+  ensureInputReady?: (sessionId: string) => Promise<boolean>;
+  isInputBlocked?: (sessionId: string) => boolean;
   /**
    * 清除目标时中断由 GoalController 发起的当前 turn。生产环境接到 input coordinator
    * 的 Stop 边界，以便 vendor abort、输入队列和迟到终态事件一起收口。
    */
   stopActiveGoalTurn(sessionId: string): void;
-  beforeDispatchUserTurn?: (sessionId: string) => void | Promise<void>;
+  beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
   /** 状态变化广播到 renderer(→ GOAL_STATUS_CHANGED);goal=null 表示已清除。 */
   emitStatus(update: GoalStatusUpdate): void;
+  onGoalStopped?: (sessionId: string, atMs: number) => void;
+  onGoalUserDispatched?: (sessionId: string, atMs: number) => void;
   /**
    * 读当前"系统默认 + 用户 override"合并后的护栏默认(来自 goal-settings-store)。
    * 新建 goal 时读取最新值(规则 20)。
@@ -227,12 +238,33 @@ export interface GoalControllerDeps {
    */
   persistGoalCompletion?: (sessionId: string, summary: GoalCompletionSummary) => Promise<void>;
   /**
-   * 读某 agent 当前账号用量是否受限 + 何时重置(主动检测)。注入端读对应配额快照:
-   * codex → readCodexAccountUsageSnapshot(rateLimitReachedType / resetsAt);
-   * claude → readClaudeAccountUsageSnapshot(spend>=maxBudget / budgetResetAt)。
-   * 返回 null = 拿不到快照(按"未受限"处理)。
+   * 该任务当前是否在共享中。共享中的目标撞上账号限额不排自动恢复(访客可能已影响本目标,
+   * 等待期间撤权后到点续跑不安全),停在 usageLimited 由房主手动恢复;过载短窗口不受影响。
    */
-  getAccountLimit?: (agentKind: AgentKind) => Promise<AccountLimitInfo | null>;
+  isSessionShared?: (sessionId: string) => boolean;
+  /**
+   * 当目标任务即将因账号限额或来源故障停在 usageLimited / blocked 时，尝试按任务绑定的智能路由
+   * 切到组内下一个可用来源(支持跨引擎、跨分享/远程位置)；切换成功返回 true，目标保持 active 立刻续跑。
+   */
+  tryModelGroupRecovery?: (
+    sessionId: string,
+    signals: { message?: string; errorKind?: string; usageLimit?: boolean; reason?: string; errorData?: unknown },
+  ) => Promise<boolean>;
+  /**
+   * 读该会话所用账号当前是否受限 + 何时重置。注入端按会话 provider 所属的订阅家族
+   * 处理(ChatGPT / Claude / SuperGrok,见 usage/accountUsageLimit.ts)。ChatGPT 成功轮次
+   * 不做缓存配额的主动检测,下一轮由上游判断准入;其它订阅仍主动读快照,非订阅的
+   * Claude Code 会话退回 Cindy 网关预算快照。
+   * 本机 OpenCode Go 只在本轮被拒后读取官方受限窗口。被拒路径必须传本轮限额报错
+   * `turnError`,否则 ChatGPT 与 OpenCode Go 都会跳过重置时刻查询;
+   * 订阅账号优先用报错原文里写明的重置时刻,再回落到实际账号窗口。
+   * 返回 null = 未提供账号限额信息(主动检测不阻止续轮;被动路径仍按限额错误停止)。
+   */
+  getAccountLimit?: (
+    agentKind: EngineKind,
+    sessionId: string,
+    turnError?: unknown,
+  ) => Promise<AccountLimitInfo | null>;
   /**
    * 持久化一条 goal 提示记录(注入 createMessage,role:'assistant' + agentMeta.goalNotice)。
    * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复,继续目标"。

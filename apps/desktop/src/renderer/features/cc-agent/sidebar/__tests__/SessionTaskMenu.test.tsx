@@ -1,0 +1,632 @@
+// @vitest-environment jsdom
+import { Profiler, useRef, useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import type { Session } from '@/lib/ccAgent.types';
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { SessionTaskMenu } from '../SessionTaskMenu';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
+import { __resetInstalledGhostsStoreForTest, readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import type { InstalledGhost } from '../../../../../shared/ghost';
+
+const state = vi.hoisted(() => ({
+  host: vi.fn(),
+  rowClick: vi.fn(),
+  rename: vi.fn(),
+  pin: vi.fn(),
+  unarchive: vi.fn(),
+  account: vi.fn(),
+  closeLink: vi.fn(),
+  openLink: vi.fn(),
+  invoke: vi.fn(),
+  removeDevice: vi.fn(),
+  writeClipboard: vi.fn(),
+  setMuted: vi.fn(),
+  markRead: vi.fn(async () => {}),
+  installed: [] as InstalledGhost[],
+  listGhosts: vi.fn(),
+  ghostsChanged: vi.fn(),
+  publishGhosts: null as null | ((value: { ghosts: InstalledGhost[] }) => void),
+  runtimePlugins: vi.fn(),
+  candidates: vi.fn(),
+}));
+vi.mock('../sessionNotificationMute', () => ({ setSessionNotificationsMuted: state.setMuted }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
+  isRemoteDeviceMarkedDisconnected: () => false,
+  getSessionDeviceId: () => undefined,
+}));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
+  JoinSharedTaskDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
+    <div role="dialog" aria-label="join">
+      <button onClick={() => onOpenChange(false)}>Cancel join</button>
+    </div>
+  ),
+}));
+
+const session = { id: 'task', title: 'Task', status: 'active' } as Session;
+function Harness({
+  target = session,
+  blocked = false,
+  snooze = false,
+  allowSnoozeWhenWriteBlocked = false,
+  allowUnarchiveWhenWriteBlocked = false,
+}: {
+  target?: Session;
+  blocked?: boolean;
+  snooze?: boolean;
+  allowSnoozeWhenWriteBlocked?: boolean;
+  allowUnarchiveWhenWriteBlocked?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const slot = (text: string) => <DropdownMenuItem>{text}</DropdownMenuItem>;
+  return (
+    <MemoryRouter><div onClick={state.rowClick}>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger ref={trigger}>More</DropdownMenuTrigger>
+        <SessionTaskMenu
+          session={target}
+          open={open}
+          writeBlocked={blocked}
+          snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
+          allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
+          allowUnarchiveWhenWriteBlocked={allowUnarchiveWhenWriteBlocked}
+          returnFocus={() => trigger.current?.focus()}
+          onRename={state.rename}
+          onPin={state.pin}
+          onArchive={vi.fn()}
+          onUnarchive={state.unarchive}
+          onDelete={vi.fn()}
+          onOpenInNewWindow={vi.fn()}
+          move={target.status === 'active' ? slot('move') : null}
+          tags={slot('tags')}
+          copy={slot('copy')}
+          exportShare={slot('export')}
+        />
+      </DropdownMenu>
+    </div></MemoryRouter>
+  );
+}
+function openMenu() {
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' });
+}
+function labels() {
+  return screen.getAllByRole('menuitem').map((item) => item.textContent);
+}
+async function openSharingSubmenu() {
+  const trigger = await screen.findByRole('menuitem', { name: 'manageSharing' });
+  fireEvent.keyDown(trigger, { key: 'ArrowRight' });
+  await screen.findByRole('menuitem', { name: 'manageMembers' });
+}
+beforeEach(() => {
+  __resetInstalledGhostsStoreForTest();
+  vi.clearAllMocks();
+  state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
+  state.listGhosts.mockImplementation(() => ({ ghosts: state.installed }));
+  state.ghostsChanged.mockImplementation(listener => {
+    state.publishGhosts = listener;
+    return () => { state.publishGhosts = null; };
+  });
+  state.runtimePlugins.mockResolvedValue({});
+  state.candidates.mockResolvedValue([]);
+  setDataOwnerGeneration('owner');
+  state.host.mockResolvedValue({ available: false, detail: null });
+  state.account.mockImplementation(async ({ action, sharedTaskId }) => action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
+  state.closeLink.mockResolvedValue(undefined);
+  state.openLink.mockResolvedValue(undefined);
+  state.writeClipboard.mockResolvedValue(undefined);
+  state.setMuted.mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
+  Object.assign(window, {
+    electronAPI: { notificationClearSessionAttention: state.markRead, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+      ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
+        runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
+  });
+});
+afterEach(cleanup);
+
+// Unit: an unavailable plugin page still has native task management, including
+// explicit acknowledgement by Session ID. Its unused Agent entries stay hidden.
+it('marks an archived plugin task read through the native Session receipt', async () => {
+  render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('openInNewWindow');
+  expect(labels()).not.toContain('export');
+  expect(state.markRead).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markRead' }));
+  expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
+});
+
+// Unit, production menu/dialog: #9803 added an entry to every local task even
+// without a relevant plugin. A saved selection must remain clearable after uninstall.
+it('hides runtime plugins when no installed plugin declares a runtime control', () => {
+  state.installed = [];
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'copy', 'title',
+    'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+});
+
+it('shows runtime plugins for a declared static fragment without runtime hooks', () => {
+  state.installed = [{ manifest: { id: 'prompt', systemPrompt: [
+    { id: 'style', text: 'Task instructions', scope: 'selected-task', order: 1 },
+  ] } } as InstalledGhost];
+  render(<Harness />);
+  openMenu();
+  expect(screen.getByRole('menuitem', { name: 'taskPlugins' })).toBeTruthy();
+});
+
+it('keeps an uninstalled runtime plugin selection visible and clearable', async () => {
+  state.installed = [];
+  state.runtimePlugins.mockResolvedValue({ 'will-compose-context': [{ pluginId: 'removed', onFailure: 'block' }] });
+  render(<Harness target={{ ...session, runtimePluginsSelected: true } as Session} />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'taskPlugins' }));
+  const selected = await screen.findByRole('checkbox', { name: 'unavailable' });
+  expect((selected as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(selected);
+  fireEvent.click(screen.getByRole('button', { name: 'save' }));
+  await waitFor(() => expect(state.runtimePlugins).toHaveBeenLastCalledWith('task', { 'will-compose-context': [] }));
+});
+
+// Unit/performance: use the real window store and production closed menus. An
+// installed-list push must not create subscriptions or commits for 100 idle rows.
+it('does not subscribe or rerender closed menus when the installed list changes', () => {
+  state.installed = [];
+  const committed = vi.fn();
+  const props = { session, open: false, writeBlocked: false, returnFocus: () => {}, onRename: () => {},
+    onPin: () => {}, onArchive: () => {}, onUnarchive: () => {}, onDelete: () => {},
+    onOpenInNewWindow: () => {}, move: null, tags: null, copy: null, exportShare: null };
+  render(<Profiler id="rows" onRender={committed}>{Array.from({ length: 100 }, (_, index) =>
+    <SessionTaskMenu key={index} {...props} />)}</Profiler>);
+  expect(state.listGhosts).not.toHaveBeenCalled();
+  expect(state.ghostsChanged).not.toHaveBeenCalled();
+  expect(committed).toHaveBeenCalledTimes(1);
+  readInstalledGhostsSnapshot();
+  expect(state.listGhosts).toHaveBeenCalledTimes(1);
+  expect(state.ghostsChanged).toHaveBeenCalledTimes(1);
+  act(() => state.publishGhosts?.({ ghosts: [] }));
+  expect(committed).toHaveBeenCalledTimes(1);
+  render(<Harness />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'taskPlugins' })).toBeNull();
+  expect(committed).toHaveBeenCalledTimes(1);
+  expect(state.listGhosts).toHaveBeenCalledTimes(1);
+  expect(state.ghostsChanged).toHaveBeenCalledTimes(1);
+});
+
+it('loads only on open and groups task organization, sharing, viewing and removal in order', () => {
+  render(<Harness />);
+  expect(state.host).not.toHaveBeenCalled();
+  openMenu();
+  expect(labels()).toEqual([
+    'pin',
+    'rename',
+    'muteNotifications',
+    'tags',
+    'taskPlugins',
+    'copy',
+    'title',
+    'moveToProject',
+    'export',
+    'openInNewWindow',
+    'archived',
+    'delete',
+  ]);
+  expect(screen.getAllByRole('separator')).toHaveLength(3);
+  expect(state.host).toHaveBeenCalledWith({ action: 'state', sessionId: 'task' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'rename' }));
+  expect(state.rename).toHaveBeenCalledTimes(1);
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('offers moving a task whose agent runs on another computer to another project', () => {
+  render(<Harness target={{ ...session, agentDeviceId: 'device-b' } as Session} />);
+  openMenu();
+  expect(labels()).toContain('moveToProject');
+  expect(labels()).toContain('openInNewWindow');
+});
+
+it('mutes and unmutes one task from the menu', async () => {
+  render(<Harness />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'muteNotifications' }));
+  await waitFor(() => expect(state.setMuted).toHaveBeenCalledWith(session, true));
+});
+
+it('offers to allow notifications again once a task is muted', async () => {
+  const muted = { ...session, notificationsMuted: true } as Session;
+  render(<Harness target={muted} />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'unmuteNotifications' }));
+  await waitFor(() => expect(state.setMuted).toHaveBeenCalledWith(muted, false));
+});
+
+it('reports a failed mute instead of leaving the row showing a state that never persisted', async () => {
+  state.setMuted.mockRejectedValue(new Error('write failed'));
+  render(<Harness />);
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'muteNotifications' }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('muteNotificationsFailed'));
+});
+
+it('hides the mute entry for a task whose notifications another device sends', () => {
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'device-b' } as Session} />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'muteNotifications' })).toBeNull();
+});
+
+it('shows unpin without a branch entry even for a forked Pi task', () => {
+  render(
+    <Harness
+      target={{ ...session, pinnedAt: '2026-09-23', agentKind: 'pi', parentSessionId: 'parent' }}
+    />,
+  );
+  openMenu();
+  expect(labels()).toEqual([
+    'unpin',
+    'rename',
+    'muteNotifications',
+    'tags',
+    'taskPlugins',
+    'copy',
+    'title',
+    'moveToProject',
+    'export',
+    'openInNewWindow',
+    'archived',
+    'delete',
+  ]);
+});
+
+it('keeps restore and delete last for archived tasks and does not expose sharing', () => {
+  render(<Harness target={{ ...session, status: 'archived' }} />);
+  openMenu();
+  expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
+});
+
+// Unit regression for #13968: an archived pin must be removable without restoring the task.
+it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
+  render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
+  openMenu();
+  const unpin = screen.getByRole('menuitem', { name: 'unpin' });
+  expect(unpin.getAttribute('aria-disabled') === 'true').toBe(blocked);
+  fireEvent.click(unpin);
+  expect(state.pin).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  expect(state.unarchive).not.toHaveBeenCalled();
+});
+
+it('offers guests the task link and leave action without owner controls or separators', () => {
+  render(
+    <Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') }} />,
+  );
+  openMenu();
+  expect(labels()).toEqual(['copy', 'leaveShort']);
+  expect(screen.queryByRole('separator')).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'leaveShort' }).getAttribute('aria-disabled')).not.toBe('true');
+});
+
+it('opens only a leave confirmation for guests and preserves the task on cancel', async () => {
+  render(
+    <Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') }} />,
+  );
+  const more = screen.getByRole('button', { name: 'More' });
+  openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'leaveShort' }));
+  expect(screen.getByRole('alertdialog', { name: 'leaveTitle' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'leaveKeep' }));
+  fireEvent.click(screen.getByRole('button', { name: 'leaveKeep' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(more));
+  expect(state.account).not.toHaveBeenCalled();
+  expect(state.removeDevice).not.toHaveBeenCalled();
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('disables mutations while retaining read-only actions for an unavailable remote task', () => {
+  render(<Harness blocked />);
+  openMenu();
+  for (const name of ['pin', 'rename', 'openInNewWindow', 'archived', 'delete']) {
+    expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+  }
+  expect(screen.getByRole('menuitem', { name: 'copy' }).getAttribute('aria-disabled')).not.toBe(
+    'true',
+  );
+});
+
+it('keeps the shared dialog after closing the menu and isolates its clicks from the row', async () => {
+  render(<Harness />);
+  const more = screen.getByRole('button', { name: 'More' });
+  openMenu();
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'title' }).getAttribute('aria-disabled')).not.toBe('true'));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'title' }));
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  const dialog = screen.getByRole('dialog');
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'dismiss' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(more));
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('shows stop sharing for an active host and closes only after confirmation', async () => {
+  state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', status: 'active' } });
+  render(<Harness />); openMenu();
+  await screen.findByRole('menuitem', { name: 'manageSharing' });
+  expect(labels()).toEqual(['pin', 'rename', 'muteNotifications', 'tags', 'taskPlugins', 'copy', 'manageSharing', 'moveToProject', 'export', 'openInNewWindow', 'archived', 'delete']);
+  expect(screen.queryByRole('menuitem', { name: 'cancelSharing' })).toBeNull();
+  await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(state.account).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'closeAllKeep' }));
+  fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(state.account).toHaveBeenCalledWith({ action: 'close', sharedTaskId: 'share' });
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('routes the state lookup through the owning remote computer', async () => {
+  state.invoke.mockResolvedValue({ available: true, detail: { sharedTaskId: 'remote-share', status: 'active' } });
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'own-computer' }} />); openMenu();
+  await screen.findByRole('menuitem', { name: 'manageSharing' });
+  expect(state.invoke).toHaveBeenCalledWith('own-computer', 'maker:shared-task', [{ action: 'state', sessionId: 'task' }]);
+  expect(state.host).not.toHaveBeenCalled();
+});
+
+it('opens management while the remote menu lookup is pending and offers retry there', async () => {
+  state.invoke.mockReturnValueOnce(new Promise(() => {}))
+    .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+    .mockResolvedValue({ available: false, detail: null });
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'own-computer' }} />); openMenu();
+  const entry = screen.getByRole('menuitem', { name: 'title' });
+  expect(entry.getAttribute('aria-disabled')).not.toBe('true');
+  fireEvent.click(entry);
+  await screen.findByText('requestTimedOut');
+  fireEvent.click(screen.getByRole('button', { name: 'retryAction' }));
+  await screen.findByText('upgrade');
+  expect(state.openLink).toHaveBeenCalledWith('own-computer');
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }));
+});
+
+it('waits for the remote host close acknowledgment without using the local account close API', async () => {
+  let finish!: (value: unknown) => void;
+  state.invoke.mockImplementation(async (_device, _channel, [command]) => command.action === 'close'
+    ? new Promise(resolve => { finish = resolve; })
+    : { available: true, detail: { sharedTaskId: 'remote-share', status: 'active' } });
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'own-computer' }} />); openMenu();
+  await openSharingSubmenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+  fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+  await waitFor(() => expect(state.invoke).toHaveBeenCalledWith('own-computer', 'maker:shared-task', [{ action: 'close', sharedTaskId: 'remote-share' }]));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  expect(state.openLink).toHaveBeenCalledWith('own-computer');
+  expect(state.account).not.toHaveBeenCalled();
+  await act(async () => finish({ ok: true }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+});
+
+it.each(['connect', 'close'])('keeps remote cancellation retryable after %s failure without account fallback', async failure => {
+  state.invoke.mockImplementation(async (_device, _channel, [command]) => {
+    if (command.action === 'close') throw new Error('[DEVICE_LINK_TIMEOUT] timeout');
+    return { available: true, detail: { sharedTaskId: 'remote-share', status: 'active' } };
+  });
+  if (failure === 'connect') state.openLink.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'own-computer' }} />); openMenu();
+  await openSharingSubmenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+  fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('requestTimedOut'));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  expect(state.account).not.toHaveBeenCalled();
+  if (failure === 'connect') expect(state.invoke.mock.calls.every(([, , [command]]) => command.action === 'state')).toBe(true);
+  state.openLink.mockResolvedValue(undefined); state.invoke.mockResolvedValue({ ok: true });
+  fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+});
+
+it.each(['account', 'unmount'])('does not cancel on the remote host when %s changes while connecting', async invalidation => {
+  let connected!: () => void;
+  state.openLink.mockReturnValue(new Promise<void>(resolve => { connected = resolve; }));
+  state.invoke.mockResolvedValue({ available: true, detail: { sharedTaskId: 'remote-share', status: 'active' } });
+  render(<Harness target={{ ...session, deviceLinkDeviceId: 'own-computer' }} />); openMenu();
+  await openSharingSubmenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+  fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+  await act(async () => { if (invalidation === 'account') setDataOwnerGeneration('other'); else cleanup(); connected(); });
+  expect(state.invoke.mock.calls.every(([, , [command]]) => command.action === 'state')).toBe(true);
+  expect(state.account).not.toHaveBeenCalled();
+});
+
+it('opens the existing member management panel from the sharing submenu', async () => {
+  state.host.mockResolvedValue({ available: true, detail: { sharedTaskId: 'share', sessionId: 'task', status: 'active', title: 'Task', guests: [], memberLabels: [], hostDeviceId: 'device' } });
+  render(<Harness />); openMenu(); await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'manageMembers' }));
+  const dialog = await screen.findByRole('dialog');
+  await within(dialog).findByRole('button', { name: 'invite' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(state.account).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'close' }));
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('copies an invitation for the correct host (remote: %s)', async remote => {
+  const api = remote ? state.invoke : state.host;
+  api.mockImplementation(async (...args) => (remote ? args[2][0] : args[0]).action === 'invite'
+    ? { invitation: 'test-invitation' }
+    : { available: true, detail: { sharedTaskId: 'share', status: 'active' } });
+  render(<Harness target={{ ...session, deviceLinkDeviceId: remote ? 'own-computer' : undefined }} />);
+  openMenu(); await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'invite' }));
+  await waitFor(() => expect(state.writeClipboard).toHaveBeenCalledWith('test-invitation'));
+  expect(toast.success).toHaveBeenCalledWith('invitationCopied');
+  if (remote) expect(state.invoke).toHaveBeenCalledWith('own-computer', 'maker:shared-task', [{ action: 'invite', sharedTaskId: 'share' }]);
+  else expect(state.host).toHaveBeenCalledWith({ action: 'invite', sharedTaskId: 'share' });
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('does not copy a late invitation after the account changes', async () => {
+  let finish!: (value: { invitation: string }) => void;
+  state.host.mockImplementation(async command => command.action === 'invite'
+    ? new Promise(resolve => { finish = resolve; })
+    : { available: true, detail: { sharedTaskId: 'share', status: 'active' } });
+  render(<Harness />); openMenu(); await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'invite' }));
+  setDataOwnerGeneration('other-account');
+  await act(async () => finish({ invitation: 'old-account-invitation' }));
+  expect(state.writeClipboard).not.toHaveBeenCalled();
+});
+it('copies the public link and joining instructions from the quick sharing submenu', async () => {
+  const invitationLink = 'https://relay.example.test/shared-task/join#' + 'A'.repeat(43);
+  state.host.mockImplementation(async command => command.action === 'invite'
+    ? { invitation: 'A'.repeat(43), invitationLink }
+    : { available: true, detail: { sharedTaskId: 'share', status: 'active', title: 'Shared task' } });
+  render(<Harness />); openMenu(); await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'invite' }));
+  await waitFor(() => expect(state.writeClipboard).toHaveBeenCalledWith(`Join Shared task\n${invitationLink}\nOpen Cindy on mobile.`));
+});
+
+it('reports clipboard failure separately and allows retrying', async () => {
+  state.host.mockImplementation(async command => command.action === 'invite'
+    ? { invitation: 'test-invitation' }
+    : { available: true, detail: { sharedTaskId: 'share', status: 'active' } });
+  state.writeClipboard.mockRejectedValueOnce(new Error('clipboard unavailable'));
+  render(<Harness />); openMenu(); await openSharingSubmenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'invite' }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('invitationCopyFailed'));
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'invite' }).getAttribute('aria-disabled')).not.toBe('true'));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'invite' }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('invitationCopied'));
+});
+
+it('leaves the confirmed shared peer without calling host management', async () => {
+  const peer = sharedTaskHostPeer('share', 'device');
+  render(<Harness target={{ ...session, deviceLinkDeviceId: peer }} />); openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'leaveShort' }));
+  fireEvent.click(screen.getByRole('button', { name: 'leaveShort' }));
+  await waitFor(() => expect(state.removeDevice).toHaveBeenCalledWith(peer));
+  expect(state.account).toHaveBeenCalledWith({ action: 'leave', sharedTaskId: 'share' });
+  expect(state.closeLink).toHaveBeenCalledWith(peer);
+  expect(state.host).not.toHaveBeenCalled();
+});
+
+it('does not submit a confirmation from an old account', async () => {
+  render(<Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') }} />); openMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'leaveShort' }));
+  setDataOwnerGeneration('other-account');
+  fireEvent.click(screen.getByRole('button', { name: 'leaveShort' }));
+  expect(state.account).not.toHaveBeenCalled();
+});
+
+
+// Unit regression for review r4614436358. The real task menu previously reopened
+// its custom-time dialog after write access recovered. Existing tests cover
+// static permission gates, but not permission loss while a dialog is open.
+it('does not reopen custom snooze after remote write access recovers', async () => {
+  const target = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
+  const view = render(<Harness target={target} snooze />);
+  openMenu();
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'snooze' }), { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'custom' }));
+  await screen.findByRole('alertdialog');
+  view.rerender(<Harness target={target} snooze blocked />);
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  view.rerender(<Harness target={target} snooze />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+// Unit regression for offline inbox task context menu (docs/product-rules/task-inbox.md):
+// disconnected own-account remote tasks in Inbox mode allow queuing snooze and undoing
+// offline completion from the task menu while keeping other write actions and guest tasks blocked.
+it('allows snooze when writeBlocked with offline inbox opt-in, while keeping other owner actions disabled', async () => {
+  const target = { ...session, deviceLinkDeviceId: 'device-offline', deviceLinkConnectionStatus: 'disconnected' } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  const snoozeTrigger = await screen.findByRole('menuitem', { name: 'snooze' });
+  expect(snoozeTrigger.getAttribute('aria-disabled')).not.toBe('true');
+  for (const name of ['pin', 'rename', 'archived', 'delete', 'openInNewWindow']) {
+    expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true');
+  }
+  fireEvent.keyDown(snoozeTrigger, { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'custom' }));
+  expect(await screen.findByRole('alertdialog')).toBeTruthy();
+});
+
+it('keeps snooze hidden for shared-task guests even when offline snooze opt-in is passed', () => {
+  const target = { ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device-offline') } as Session;
+  render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
+  openMenu();
+  expect(screen.queryByRole('menuitem', { name: 'snooze' })).toBeNull();
+});
+
+it('enables unarchive when writeBlocked for an offline-completed task while keeping delete disabled', () => {
+  const target = {
+    ...session,
+    status: 'archived',
+    deviceLinkDeviceId: 'device-offline',
+    deviceLinkConnectionStatus: 'disconnected',
+  } as Session;
+  render(<Harness target={target} blocked allowUnarchiveWhenWriteBlocked />);
+  openMenu();
+  const unarchiveItem = screen.getByRole('menuitem', { name: 'unarchive' });
+  expect(unarchiveItem.getAttribute('aria-disabled')).not.toBe('true');
+  expect(screen.getByRole('menuitem', { name: 'delete' }).getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(unarchiveItem);
+  expect(state.unarchive).toHaveBeenCalledTimes(1);
+});
+
+// Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,
+// so -mx-1 DropdownMenuSeparators inside it triggered a 16px transparent horizontal scrollbar
+// below the last scroll item (openInNewWindow) and clipped separator edges.
+// Also verifies active-task shortcut hints appear only when enabled and follow live appShortcuts.
+it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
+  const { rerender } = render(<Harness />);
+  openMenu();
+  const scroller = document.querySelector('[data-task-menu-scroll]') as HTMLElement;
+  expect(scroller).toBeTruthy();
+  expect(scroller.className).toContain('overflow-x-hidden');
+  expect(scroller.className).toContain('-mx-1');
+  expect(scroller.className).toContain('px-1');
+
+  // With showActiveTaskShortcuts enabled, archive & delete receive live default shortcuts
+  // and the tags slot callback receives the edit-task-tags shortcut.
+  const tagsSlot = vi.fn((shortcut: string | undefined) => (
+    <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
+  ));
+  rerender(
+    <MemoryRouter>
+      <DropdownMenu open>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <SessionTaskMenu
+          session={session}
+          open
+          writeBlocked={false}
+          showActiveTaskShortcuts
+          archiveShortcutEnabled
+          returnFocus={() => {}}
+          onRename={state.rename}
+          onPin={state.pin}
+          onArchive={vi.fn()}
+          onUnarchive={state.unarchive}
+          onDelete={vi.fn()}
+          onOpenInNewWindow={vi.fn()}
+          move={null}
+          tags={tagsSlot}
+          copy={<DropdownMenuItem>copy</DropdownMenuItem>}
+          exportShare={null}
+        />
+      </DropdownMenu>
+    </MemoryRouter>,
+  );
+  expect(tagsSlot).toHaveBeenCalledWith(expect.stringMatching(/T$/));
+  expect(screen.getByRole('menuitem', { name: 'archived' }).textContent).toMatch(/E$/);
+  expect(screen.getByRole('menuitem', { name: 'delete' }).textContent).toMatch(/⌫|Backspace/);
+});

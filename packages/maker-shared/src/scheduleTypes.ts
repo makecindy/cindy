@@ -1,5 +1,5 @@
 export type RemoteScheduleStatus = 'active' | 'paused' | 'expired';
-export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi';
+export type RemoteScheduleAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 export type RemoteScheduleWorkspaceKind = 'project' | 'dialogue';
 export type RemoteScheduleRunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrupted' | 'skipped';
 export type RemoteScheduleExecutionMode = 'agent' | 'script';
@@ -29,17 +29,30 @@ export interface RemoteScheduleWriteInput {
    * create 里省略 = 不设间隔(纯 cron 语义),update 里省略 = 不修改现有值。
    */
   intervalMs?: number | null;
+  /** Absolute Unix milliseconds; null clears, omission preserves on update. */
+  expireAt?: number | null;
   agentKind: RemoteScheduleAgentKind;
+  modelAgentKind?: RemoteScheduleAgentKind;
+  /** Absent = inherit bound task; empty string = automation host. */
+  modelAgentDeviceId?: string;
   model?: string;
   providerId?: string;
+  /**
+   * Agent 运行位置(相对任务所在电脑的另一台电脑);null = 任务所在电脑。省略时若本次
+   * 改了模型或来源,host 把运行位置归回任务所在电脑(来源与位置成对),否则保留原值。
+   */
+  agentDeviceId?: string | null;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree: boolean;
   targetSessionId?: string;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
+  preRunHook?: { command: string; timeoutMs?: number } | null;
   notify: RemoteScheduleNotifyConfig;
 }
 
@@ -68,7 +81,7 @@ export interface RemoteScheduleTemplate {
   model?: string;
   providerId?: string;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
   notify?: RemoteScheduleNotifyConfig;
@@ -98,18 +111,28 @@ export interface RemoteSchedule {
   timezone?: string;
   recurring?: boolean;
   manual?: boolean;
+  /** 存在 = 开启了 Webhook 触发；旧版本电脑不返回。 */
+  webhookTrigger?: { endpointId: string; events?: string[] };
   intervalMs?: number;
   agentKind?: RemoteScheduleAgentKind;
+  modelAgentKind?: RemoteScheduleAgentKind;
+  /** Absent = inherit bound task; empty string = automation host. */
+  modelAgentDeviceId?: string;
   model?: string;
   providerId?: string;
+  /** Agent 运行位置;省略 = 任务所在电脑。 */
+  agentDeviceId?: string;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
+  /** Optional smart route id; null clears on update, omitted preserves / unused on older hosts. */
+  modelGroup?: string | null;
   workspaceKind?: RemoteScheduleWorkspaceKind;
   workingDir?: string;
   useWorktree?: boolean;
   targetSessionId?: string;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
+  preRunHook?: { command: string; timeoutMs?: number } | null;
   notify?: RemoteScheduleNotifyConfig;
   status: RemoteScheduleStatus;
   createdAt?: RemoteTimestamp;
@@ -118,6 +141,18 @@ export interface RemoteSchedule {
   lastFinishedAt?: RemoteTimestamp;
   nextFireAt?: RemoteTimestamp;
   expireAt?: RemoteTimestamp;
+  /**
+   * Opt-in tunnel list projection marker (`maker:schedule:list` with `{ summaryOnly: true }`).
+   * When true, heavy fields (`prompt`, `preRunHook`, execution/model/notify config) were omitted
+   * before tunnel serialization; callers must hydrate via `maker:schedule:get(id)` before editing
+   * or showing full configuration. Older hosts omit this flag and return full schedules.
+   */
+  summaryOnly?: true;
+}
+
+export interface RemoteScheduleListOptions {
+  sessionBindings?: boolean;
+  summaryOnly?: boolean;
 }
 
 export interface RemoteScheduleRun {
@@ -128,11 +163,28 @@ export interface RemoteScheduleRun {
   finishedAt?: RemoteTimestamp;
   status: RemoteScheduleRunStatus;
   errorMsg?: string;
+  /** Optional lightweight host projection; history and read receipts stay unchanged. */
+  failureKind?: 'precheck' | 'rate-limit' | 'execution';
+  failureRecovered?: boolean;
+  /** Lightweight host projection of preRunHookResult.missingPlugin. */
+  missingPlugin?: unknown;
+  prCheckDiagnosis?: unknown;
+  /** Lightweight host projection of preRunHookResult.transientQuiet (24h quiet window). */
+  preRunTransientQuiet?: true;
+  preRunHookResult?: {
+    decision?: string;
+    checkSucceeded?: boolean;
+    transientQuiet?: boolean;
+    stderr?: string;
+    prCheckDiagnosis?: unknown;
+    missingPlugin?: unknown;
+  };
   resultText?: string;
   costUsd?: number;
   estimatedValueUsd?: number;
   costMoney?: RemoteScheduleRunMoney;
   estimatedValueMoney?: RemoteScheduleRunMoney;
+  estimatedValueAmounts?: RemoteScheduleRunMoney[];
   costAttribution?: 'exact' | 'direct' | 'mixed' | 'zero' | 'unavailable' | 'legacy';
   readAt?: RemoteTimestamp;
 }

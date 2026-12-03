@@ -107,7 +107,16 @@ export class SessionActivityRelay {
   replay(
     list: readonly AgentIslandSessionActivity[],
     emit: (payload: SessionActivityPayload) => void = this.emit,
+    sessionId?: string,
   ): void {
+    // A scoped subscriber needs an explicit idle clear even after a host restart
+    // has discarded the relay's terminal replay history.
+    if (sessionId !== undefined) {
+      const activity = list.find((item) => item.sessionId === sessionId);
+      const payload = activity ? toSessionActivityPayload(activity) : null;
+      emit(payload && isPublishableActivity(payload) ? payload : toTerminalActivityPayload(sessionId));
+      return;
+    }
     const seenSessionIds = new Set<string>();
     for (const activity of list) {
       if (!activity.sessionId) continue;
@@ -215,9 +224,13 @@ export class SessionActivityRelay {
 
 function toSessionActivityPayload(activity: AgentIslandSessionActivity): SessionActivityPayload {
   return {
+    ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
+    ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
     sessionId: activity.sessionId,
     phase: activity.phase,
+    workingPhase: activity.workingPhase,
     compactDetail: activity.compactDetail,
+    ...(activity.summaryFormat ? { summaryFormat: activity.summaryFormat } : {}),
     interactionKind: activity.interactionKind,
     attention: activity.attention,
   };
@@ -246,8 +259,12 @@ function toTerminalActivityPayload(sessionId: string): SessionActivityPayload {
 
 function activitySignature(payload: SessionActivityPayload): string {
   return [
+    payload.completionToken ?? '',
     payload.phase,
+    payload.completionNotification ?? '',
     payload.compactDetail,
+    payload.summaryFormat ?? '',
+    payload.workingPhase,
     payload.interactionKind ?? '',
     payload.attention === true ? '1' : '0',
   ].join('\u0000');

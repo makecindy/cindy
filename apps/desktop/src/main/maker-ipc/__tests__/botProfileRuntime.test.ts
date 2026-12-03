@@ -11,6 +11,18 @@ import {
   withBotHomeAccess,
 } from '../botProfileRuntime';
 import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults';
+import { TEAMMATE_CORE_TOPICS } from '@cindy/mcps';
+import { TEAMMATE_CORE_MAX_CHARS } from '../teammateGuide';
+import { buildBotMcpCatalog } from '../../maker-host/botMcpCatalog';
+
+// Unit regression: default inheritance must retain engine connectors while an
+// explicit allowlist can exclude them. Previously Apps was absent from the catalog.
+it('resolves native Apps through the same Bot inheritance and selection rules', () => {
+  const catalog = buildBotMcpCatalog({ agentKind: 'codex', providers: [], builtinNames: [], customServers: [] });
+  expect(resolveBotMcpReferences({ configured: [], mode: 'inherit', catalog })).toEqual({ resolved: ['codex_apps'], unavailable: [] });
+  expect(resolveBotMcpReferences({ configured: [], mode: 'allowlist', catalog })).toEqual({ resolved: [], unavailable: [] });
+  expect(resolveBotMcpReferences({ configured: ['codex_apps'], mode: 'allowlist', catalog })).toEqual({ resolved: ['codex_apps'], unavailable: [] });
+});
 
 describe('Bot Profile runtime prompt', () => {
   it('uses the SOUL source verbatim as the complete identity slot', () => {
@@ -35,6 +47,12 @@ describe('Bot Profile runtime prompt', () => {
     expect(prompt).toContain('You are Research helper');
   });
 
+  it('uses a legacy empty identity’s role without replacing an explicit SOUL', () => {
+    const description = '负责财务分析。';
+    expect(buildBotProfilePrompt({ displayName: 'Finance', identitySource: '  ', description })).toBe(description);
+    expect(buildBotProfilePrompt({ displayName: 'Finance', identitySource: 'User-authored SOUL', description })).toBe('User-authored SOUL');
+  });
+
   it('uses the same persisted default SOUL as the runtime fallback', () => {
     const soul = buildDefaultBotIdentity('Research helper');
     expect(
@@ -48,60 +66,70 @@ describe('Bot Profile runtime prompt', () => {
     expect(context).toContain('current SOUL and user profile');
     expect(context).toContain('execution engines, not your personal identity');
     expect(context).toContain('context compaction, restarts, and model changes');
-    expect(context).toContain('teammate’s model settings in Cindy');
+    expect(context).toContain('Use available host tools for model changes');
+    expect(context).toContain('Connecting a new model or signing in to a provider is managed in Cindy settings');
+    expect(context).not.toContain('direct the user to the teammate’s model settings');
+    expect(context).not.toContain('claim access to settings you cannot operate');
     expect(context).toContain('Do not present terminal-only slash commands');
   });
 
-  it('uses direct Bot tools and avoids whole-surface discovery loops', () => {
+  // Rule (cindy-bots-runtime.md §6「伙伴技能分层」, 2026-11-01): the core keeps orchestration and points to
+  // details instead of preloading them; every detail it names must be one read away.
+  it('keeps orchestration in a capped core and the details one read away', () => {
     const prompt = buildBotCapabilityContextPrompt();
-    expect(prompt).toContain('You are running as a Cindy Bot');
-    expect(prompt).toContain('Use direct Bot tools');
-    expect(prompt).toContain('`start_session_task`');
-    expect(prompt).toContain('`check_session_task`');
-    expect(prompt).toContain('`message_session_task`');
-    expect(prompt).toContain('`stop_session_task`');
-    expect(prompt).toContain('`send_to_agent`');
-    expect(prompt).toContain('do not repeatedly list the whole tool surface');
-    expect(prompt).toContain('Completion returns automatically');
-    expect(prompt).toContain('It is not a task and has no progress or cancellation');
-    expect(prompt).toContain('does not rewrite another Bot\'s identity');
-    expect(prompt).toContain('offer either a message or a tracked Session task');
+    expect(prompt.length).toBeLessThanOrEqual(TEAMMATE_CORE_MAX_CHARS);
+    for (const tool of ['`read_teammate_skill`', '`send_to_session`', '`find_teammate_capabilities`', '`set_teammate_capability`',
+      '`get_teammate_state`', '`update_teammate_profile`', '`ghost_list`', '`connect_account`'])
+      expect(prompt).toContain(tool);
+    for (const topic of Object.keys(TEAMMATE_CORE_TOPICS)) expect(prompt).toContain(`\`${topic}\``);
+    // Moved, not dropped: the task and teammate boundaries live in their topics.
+    expect(TEAMMATE_CORE_TOPICS.tasks.body).not.toContain('notify_when_done');
+    expect(TEAMMATE_CORE_TOPICS.tasks.body).toContain('the user asks for an independent task');
+    expect(TEAMMATE_CORE_TOPICS.tasks.body).not.toContain('session_task');
+    expect(TEAMMATE_CORE_TOPICS.teammates.body).toContain('not work you track');
+    // MCP (Chris 2026-11-01): config files are not a connection and a new task is never the fix;
+    // registering uses Cindy's own form and an already-joined server is left alone.
+    expect(prompt).toContain('writing config files such as `.mcp.json` connects nothing');
+    expect(prompt).toContain('never tell the user to start a new task');
+    expect(TEAMMATE_CORE_TOPICS.mcp.body).toContain('`request_mcp_setup`');
+    expect(TEAMMATE_CORE_TOPICS.mcp.body).toContain('If it is already joined, change nothing');
+    // Tools of removed teammate features stay out of the core.
+    expect(prompt).not.toContain('list_teammate_todos');
+    expect(prompt).not.toContain('schedule_set_pre_run_hook');
     expect(prompt).not.toContain('delegate_to_bot');
-    expect(prompt).not.toContain('list_bot_delegations');
   });
 
   it('does not advertise helper discovery or delegation when the target cannot mount it', () => {
     const prompt = buildBotCapabilityContextPrompt({ helperAvailable: false });
-    expect(prompt).toContain('durable Profile');
-    expect(prompt).toContain('not a diary of every turn');
-    expect(prompt).not.toContain('`list_tools`');
-    expect(prompt).not.toContain('discover other available Bots');
-    expect(prompt).not.toContain('`start_session_task`');
-    expect(prompt).not.toContain('`save_bot_skill`');
+    expect(prompt).toContain('Respect the memory switch');
+    expect(prompt).not.toContain('`read_teammate_skill`');
+    expect(prompt).not.toContain('`send_to_session`');
+    expect(prompt).not.toContain('`save_teammate_skill`');
+    expect(prompt).not.toContain('ghost_list');
+  });
+
+  it('keeps helper capability tools when cindy is not on the remote tool surface', () => {
+    const prompt = buildBotCapabilityContextPrompt({ helperAvailable: true, cindyAvailable: false });
+    expect(prompt).toContain('`find_teammate_capabilities`');
+    expect(prompt).toContain('`set_teammate_capability`');
+    expect(prompt).toContain('discover only what the work needs');
+    expect(prompt).not.toContain('ghost_list');
+    expect(prompt).not.toContain('`plugins`');
   });
 
   it('keeps learned Skills deliberate instead of writing a diary of every turn', () => {
     const prompt = buildBotCapabilityContextPrompt();
-    expect(prompt).toContain('Use a `learned-` name only for a stable reusable working habit');
-    expect(prompt).toContain('not a diary of every turn');
-    expect(prompt).toContain('instead of waiting for repetition');
-    expect(prompt).toContain('after that first verified success');
-    expect(prompt).toContain('Never start a background review worker');
-    expect(prompt).toContain('never for a one-off conclusion');
-  });
-
-  /**
-   * 批次 ζ:「TA 学会的」列的是**真技能**,来源是伙伴自己调 `save_bot_skill`。
-   * 这条约定掉了,技能就永远长不出来 —— 判断「这次做法值不值得沉淀」是语言理解
-   * 问题,代码判不了(maker-core-and-agent-behavior.md §2 的分界)。
-   */
-  it('only saves a verified reusable workflow as a real Skill', () => {
-    const prompt = buildBotCapabilityContextPrompt();
-    expect(prompt).toContain('`save_bot_skill`');
-    expect(prompt).toContain('`list_bot_skills`');
-    expect(prompt).toContain('only after the workflow has succeeded');
-    expect(prompt).toContain('reusable steps are known');
-    expect(prompt).toContain('mounted from the next task onward');
+    expect(prompt).toContain('Save a personal Skill only when the user asks');
+    expect(prompt).toContain('Respect the memory switch');
+    const memory = TEAMMATE_CORE_TOPICS.memory.body;
+    expect(memory).toContain('Use a `learned-` name only for a stable reusable working habit');
+    expect(memory).toContain('without waiting for a request to remember');
+    expect(memory).toContain('only when the user explicitly asks you to keep a method as a Skill');
+    // 回复后复盘已于 2026-10-23 停用，提示词不得再承诺宿主会事后补漏。
+    expect(memory).not.toContain('the host also reviews the completed reply for missed learning');
+    expect(memory).toContain('Do not launch a separate review task yourself');
+    expect(memory).toContain('only after the workflow has succeeded');
+    expect(memory).toContain('at a safe turn boundary in this same chat');
   });
 
   it('keeps the same affirmative delegation guidance beside the default and every preset SOUL', () => {
@@ -117,10 +145,8 @@ describe('Bot Profile runtime prompt', () => {
         buildBotProfileContextPrompt(identity.name),
         buildBotCapabilityContextPrompt(),
       ].join('\n\n');
-      expect(runtimePrompt).toContain('`send_to_agent`');
-      expect(runtimePrompt).toContain('`start_session_task`');
-      expect(runtimePrompt).toContain('Completion returns automatically');
-      expect(runtimePrompt).toContain('offer either a message or a tracked Session task');
+      expect(runtimePrompt).toContain('`send_to_session`');
+      expect(runtimePrompt).toContain('`read_teammate_skill`');
       expect(runtimePrompt).not.toContain('redirecting them to a separate team workflow.\n\nYou are');
     }
   });
@@ -159,21 +185,21 @@ describe('Bot Profile runtime prompt', () => {
     });
   });
 
-  it('treats legacy inherit as no ambient MCP or toolset grants', () => {
+  it('inherits available MCPs and toolsets without a companion-specific opt-in', () => {
     expect(
       resolveBotMcpReferences({
         mode: 'inherit',
         configured: [],
         catalog: [{ name: 'global-search', source: 'custom', available: true }],
       }),
-    ).toEqual({ resolved: [], unavailable: [] });
+    ).toEqual({ resolved: ['global-search'], unavailable: [] });
     expect(
       resolveBotToolsetReferences({
         mode: 'inherit',
         configured: [],
         catalog: [{ id: 'browser', name: 'Browser', available: true }],
       }),
-    ).toEqual({ resolved: [], unavailable: [], disabled: ['browser'] });
+    ).toEqual({ resolved: ['browser'], unavailable: [], disabled: [] });
   });
 
   it('combines Bot toolset policy with project availability', () => {

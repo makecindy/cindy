@@ -10,9 +10,11 @@ import * as drizzleUtils from 'drizzle-orm/utils';
 
 import * as schema from '../schema.js';
 import type { DbTransport } from './DbTransport.js';
+import type { DbClient } from './DbClient.js';
 
 type AnyObject = Record<PropertyKey, unknown>;
 type SelectedField = { path: string[]; field: unknown };
+type QueryTransport = Pick<DbTransport, 'send'>;
 
 const { mapResultRow, orderSelectedFields } = drizzleUtils as unknown as {
   mapResultRow: (
@@ -31,12 +33,17 @@ const fakeSqliteClient = {
 
 const terminalMethods = new Set(['all', 'get', 'run', 'values', 'execute', 'then', 'catch', 'finally']);
 
-export function createDrizzleProxy(transport: DbTransport | (() => DbTransport)) {
+/** In-process clients execute directly and have no dispatch queue. */
+export function drizzleForWrite(client: DbClient, preSend?: () => void): DbClient['drizzle'] {
+  return preSend && client.drizzleWithPreSend ? client.drizzleWithPreSend(preSend) : client.drizzle;
+}
+
+export function createDrizzleProxy(transport: QueryTransport | (() => QueryTransport)) {
   const db = drizzle(fakeSqliteClient as unknown as Database.Database, { schema });
   return wrapDrizzleObject(db, transport);
 }
 
-function wrapDrizzleObject<T>(target: T, transport: DbTransport | (() => DbTransport)): T {
+function wrapDrizzleObject<T>(target: T, transport: QueryTransport | (() => QueryTransport)): T {
   if (!target || (typeof target !== 'object' && typeof target !== 'function')) return target;
 
   const proxy = new Proxy(target as AnyObject, {
@@ -61,7 +68,7 @@ function wrapDrizzleObject<T>(target: T, transport: DbTransport | (() => DbTrans
   return proxy as T;
 }
 
-function terminalExecutor(prop: string, builder: AnyObject, transport: DbTransport | (() => DbTransport)) {
+function terminalExecutor(prop: string, builder: AnyObject, transport: QueryTransport | (() => QueryTransport)) {
   const getTransport = () => typeof transport === 'function' ? transport() : transport;
   if (prop === 'then') {
     return (onfulfilled?: (value: unknown) => unknown, onrejected?: (reason: unknown) => unknown) =>
@@ -86,7 +93,7 @@ function terminalExecutor(prop: string, builder: AnyObject, transport: DbTranspo
   return () => executeRun(builder, getTransport());
 }
 
-async function executeAll<T>(builder: AnyObject, transport: DbTransport): Promise<T[]> {
+async function executeAll<T>(builder: AnyObject, transport: QueryTransport): Promise<T[]> {
   if (hasSelectFields(builder)) {
     const { sql, params } = toSql(builder);
     const fieldsList = orderSelectedFields(builder.config.fields);
@@ -124,7 +131,7 @@ function returningFieldsList(value: AnyObject): SelectedField[] | null {
     : null;
 }
 
-async function executeGet<T>(builder: AnyObject, transport: DbTransport): Promise<T | undefined> {
+async function executeGet<T>(builder: AnyObject, transport: QueryTransport): Promise<T | undefined> {
   if (hasSelectFields(builder)) {
     const { sql, params } = toSql(builder);
     const fieldsList = orderSelectedFields(builder.config.fields);
@@ -148,14 +155,14 @@ function normalizeJoins(value: unknown): Record<string, boolean> | undefined {
   return value && typeof value === 'object' ? (value as Record<string, boolean>) : undefined;
 }
 
-async function executeValues(builder: AnyObject, transport: DbTransport): Promise<unknown[][]> {
+async function executeValues(builder: AnyObject, transport: QueryTransport): Promise<unknown[][]> {
   const { sql, params } = toSql(builder);
   return transport.send<unknown[][]>('rawAll', { sql, params });
 }
 
 async function executeRun(
   builder: AnyObject,
-  transport: DbTransport,
+  transport: QueryTransport,
 ): Promise<{ changes: number; lastInsertRowid: number | bigint }> {
   const { sql, params } = toSql(builder);
   return transport.send('run', { sql, params });

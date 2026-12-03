@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { act } from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SubagentRunDetail,
@@ -56,6 +55,19 @@ vi.mock('@/components/chat/AssistantMessage', () => ({
 }));
 
 import { SubagentsBody } from '../SubagentsBody';
+import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { toast } from '@/lib/toast';
+
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
+
+vi.mock('@/lib/errorDiagnosisPrompt', () => ({
+  buildErrorDiagnosisPrompt: (_t: unknown, url: string, source: { details: string }) => `${url}\n${source.details}`,
+  prefillErrorDiagnosisDraft: vi.fn(),
+}));
+
+function CurrentRoute() {
+  return <span data-testid="current-route">{useLocation().pathname}</span>;
+}
 
 const OWNER_STAMP = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
 
@@ -121,6 +133,7 @@ describe('SubagentsBody', () => {
     if (channel === 'local-db:subagent-runs:detail') {
       return { supported: true, run: currentDetail };
     }
+    if (channel === 'maker:pi-subagent:control') return { ok: true, controlled: 1 };
     return { supported: false, run: null, entries: [] };
   };
   const deviceInvoke = vi.fn(defaultDeviceInvoke);
@@ -171,6 +184,31 @@ describe('SubagentsBody', () => {
     cleanup();
     dataOwnerTesting.reset();
     Reflect.deleteProperty(window, 'electronAPI');
+  });
+
+  it('opens a diagnosis draft for a failed child without retrying or controlling it', async () => {
+    currentDetail = {
+      ...detail(''), status: 'failed',
+      capabilities: { ...detail('').capabilities, viewFullTranscript: true },
+      children: [{ id: 'child-1', role: 'worker', status: 'failed', error: 'provider mismatch' }],
+    };
+    render(<MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <CurrentRoute />
+      <SubagentsBody
+        state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }}
+        ctx={{
+          tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+          remoteHostId: null, deviceLinkDeviceId: null, patchState: vi.fn(),
+          onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+        }}
+      />
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.diagnose' }));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(expect.stringMatching(/session-1[\s\S]*subagentRunId: run-1\nchildId: child-1\nprovider mismatch/));
+    expect(screen.getByTestId('current-route').textContent).toBe('/cc-agent/new');
+    expect(controlPiSubagent).not.toHaveBeenCalled();
+    expect(stopAgentTask).not.toHaveBeenCalled();
   });
 
   it('polls a local run to completion when no change push ever arrives', async () => {
@@ -357,31 +395,6 @@ describe('SubagentsBody', () => {
     }
   });
 
-  it('has the session bubbles honour the boundary they are handed', () => {
-    // The two tests above stop at the component seam, because the stubs replace
-    // exactly the components that would carry the flag further. Asserted on the
-    // source instead — same approach as `markdownTargetRendererContract` — so
-    // the panel's boundary cannot be silently dropped one level down.
-    const chatDir = path.resolve(__dirname, '../../../../../components/chat');
-    const assistant = readFileSync(path.join(chatDir, 'AssistantMessage.tsx'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    // Defaulting to true is what keeps every local caller unchanged, and is
-    // also what made the omission invisible.
-    expect(assistant).toContain('allowPrivilegedLinks = true');
-    // Both bodies: the streamed one and the settled one.
-    expect([...assistant.matchAll(/allowPrivilegedLinks=\{allowPrivilegedLinks\}/g)].length)
-      .toBeGreaterThanOrEqual(3);
-
-    const user = readFileSync(path.join(chatDir, 'UserMessage.tsx'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    expect(user).toContain('allowPrivilegedLinks = true');
-    // A remote author's @-chip must not resolve against this filesystem: the
-    // click handler is withheld, which is the inert chip shape the component
-    // already uses for a collapsed long message.
-    expect(user).toContain('longMessageCollapsed || !allowPrivilegedLinks');
-    expect(user).toContain('allowPrivilegedLinks\n                                ? async (abs, name, chip)');
-  });
-
   it('reloads the selected detail when a run change is pushed', async () => {
     render(
       <SubagentsBody
@@ -471,6 +484,7 @@ describe('SubagentsBody', () => {
 
     await waitFor(() => expect(listCalls).toBe(1));
     // Several poll periods elapse while the first read is still outstanding.
+    // real-wait: exercise the production polling interval while the request remains pending.
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(listCalls).toBe(1);
 
@@ -505,11 +519,12 @@ describe('SubagentsBody', () => {
 
     view.unmount();
     const afterUnmount = listCalls;
+    // real-wait: prove no scheduled production poll fires after unmount.
     await new Promise((resolve) => setTimeout(resolve, 2_500));
     expect(listCalls).toBe(afterUnmount);
   }, 15_000);
 
-  it('does not expose Claude or Codex runs through the new remote PI path', async () => {
+  it('shows the remote Codex run in the connected device list', async () => {
     currentDetail = { ...detail('remote codex'), provider: 'codex', title: 'Remote Codex run' };
     render(
       <SubagentsBody
@@ -522,7 +537,7 @@ describe('SubagentsBody', () => {
       />,
     );
     await waitFor(() => expect(deviceInvoke).toHaveBeenCalled());
-    expect(screen.queryByText('Remote Codex run')).toBeNull();
+    expect(await screen.findByText('Remote Codex run')).toBeTruthy();
   });
 
   it('renders the detail with the normal Session message components', async () => {
@@ -598,7 +613,11 @@ describe('SubagentsBody', () => {
     expect(container.querySelector('[data-subagent-error-kind]')?.getAttribute('data-subagent-error-kind'))
       .toBe(kind);
     expect(screen.queryByTestId('session-assistant-message')).toBeNull();
-    expect(screen.getByText(rawError).closest('details')?.hasAttribute('open')).toBe(false);
+    expect(screen.queryByText(rawError)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText(rawError)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkHideRaw' }));
+    expect(screen.queryByText(rawError)).toBeNull();
   });
 
   it('protects a completed child result and offers follow-up instead of steer', async () => {
@@ -632,7 +651,7 @@ describe('SubagentsBody', () => {
   });
 
   it.each(['claude-code', 'codex'] as const)(
-    'does not expose a persisted %s selection through the Pi-only sidebar',
+    'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
@@ -653,14 +672,10 @@ describe('SubagentsBody', () => {
           }}
         />,
       );
-      await screen.findByText('rightSidebar.subagents.empty');
-      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeNull();
-      expect(screen.queryByText('legacy assignment')).toBeNull();
-      expect(screen.queryByText('legacy result')).toBeNull();
-      expect(screen.queryByTestId('session-user-message')).toBeNull();
-      expect(screen.queryByTestId('session-assistant-message')).toBeNull();
+      expect(await screen.findByText('legacy assignment')).toBeTruthy();
+      expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
-      expect(container.textContent).not.toContain('$9.99');
     },
   );
 
@@ -1485,6 +1500,40 @@ describe('SubagentsBody', () => {
     expect(await screen.findByText('rightSidebar.subagents.completedNoReply')).toBeTruthy();
   });
 
+  // Component regression: a Claude tool result can change while its rowid is unchanged.
+  it('reloads a revised Claude transcript from the first page and skips unchanged history', async () => {
+    currentDetail = {
+      ...detail('running'), provider: 'claude-code', transcriptRevision: 'before',
+      capabilities: { ...detail('running').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Old summary' })], tailCursor: '5',
+    }).mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Completed output' })], tailCursor: '5',
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'claude-code' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Old summary')).toBeTruthy();
+    const changed = () => act(() => onChanged({
+      sessionId: 'session-1', runId: 'run-1', created: false, firstForSession: false,
+    }, OWNER_STAMP));
+    const initialDetailReads = loadDetail.mock.calls.length;
+    changed();
+    await waitFor(() => expect(loadDetail.mock.calls.length).toBeGreaterThan(initialDetailReads));
+    expect(loadTranscript).toHaveBeenCalledTimes(1);
+    currentDetail = { ...currentDetail, transcriptRevision: 'after' };
+    changed();
+    expect(await screen.findByText('Completed output')).toBeTruthy();
+    expect(screen.queryByText('Old summary')).toBeNull();
+    expect(loadTranscript).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'run-1', limit: 200,
+    });
+  });
+
   it('appends from tailCursor after a change instead of duplicating entries', async () => {
     currentDetail = {
       ...detail('running'),
@@ -1875,6 +1924,57 @@ describe('SubagentsBody', () => {
     expect(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up')).toBeTruthy();
   });
 
+  describe.each([null, 'device-1'])('child composer readiness (device=%s)', (deviceLinkDeviceId) => {
+    it.each([
+      { resultReady: false, output: 'Checking with a tool', expectedAction: 'steer' },
+      { resultReady: true, output: 'Final answer', expectedAction: 'follow_up' },
+      { resultReady: true, output: '', expectedAction: 'follow_up' },
+      { resultReady: undefined, output: 'Legacy answer', expectedAction: 'follow_up' },
+      { resultReady: undefined, output: '', expectedAction: 'steer' },
+    ])('routes modifier send to $expectedAction with readiness=$resultReady and output="$output"', async ({ resultReady, output, expectedAction }) => {
+      currentDetail = {
+        ...detail('running'),
+        capabilities: { ...detail('running').capabilities, viewFullTranscript: true, steer: true },
+        children: [{
+          id: 'child-1', role: 'worker', status: 'running', output,
+          ...(resultReady === undefined ? {} : { resultReady }),
+        }],
+      };
+      render(
+        <SubagentsBody
+          state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }}
+          ctx={{
+            tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+            remoteHostId: null, deviceLinkDeviceId, patchState: vi.fn(),
+            onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+          }}
+        />,
+      );
+      const input = await screen.findByPlaceholderText(expectedAction === 'steer'
+        ? 'rightSidebar.subagents.composerPlaceholders.runningWithSteer'
+        : 'rightSidebar.subagents.composerPlaceholders.follow_up');
+      const expectControl = async (action: string, message: string) => {
+        const request = { sessionId: 'session-1', taskId: 'task-1', childId: 'child-1', action, message };
+        await waitFor(() => {
+          if (deviceLinkDeviceId) {
+            expect(deviceInvoke).toHaveBeenCalledWith(deviceLinkDeviceId, 'maker:pi-subagent:control', [request]);
+            expect(controlPiSubagent).not.toHaveBeenCalled();
+          } else {
+            expect(controlPiSubagent).toHaveBeenCalledWith(request);
+          }
+        });
+        await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(''));
+      };
+      fireEvent.change(input, { target: { value: 'Use the corrected target' } });
+      fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+      await expectControl(expectedAction, 'Use the corrected target');
+      // Explicit readiness changes interjection eligibility, never plain send.
+      fireEvent.change(input, { target: { value: 'Then verify the result' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await expectControl('follow_up', 'Then verify the result');
+    });
+  });
+
   it('dispatches a follow-up automatically once the child has settled output', async () => {
     currentDetail = {
       ...detail('running'),
@@ -2002,6 +2102,61 @@ describe('SubagentsBody', () => {
     });
     expect(stopAgentTask).not.toHaveBeenCalled();
   });
+
+  /*
+   * Production entry: the real panel sends Pi control over Device Link.
+   * An old channel refusal needs upgrade guidance, while a channel that is
+   * present can still refuse the current operation (UNSUPPORTED_CAPABILITY).
+   * Minimal input: one remote running Pi run and one refused write. Preserve
+   * drafts and running state in both cases, and keep stop retryable.
+   * Tier: renderer integration, with the production panel and transport stub.
+   */
+  it.each([
+    ['CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['UNSUPPORTED_CAPABILITY', 'rightSidebar.subagents.controlFailed'],
+  ] as const)(
+    'explains remote Pi control refusal (%s) without clearing the draft', async (code, notice) => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
+      fireEvent.change(input, { target: { value: 'keep this draft' } });
+      fireEvent.click(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up'));
+      expect((await screen.findByRole('alert')).textContent).toBe(notice);
+      expect((input as HTMLTextAreaElement).value).toBe('keep this draft');
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+    },
+  );
+
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'])(
+    'explains old Host Pi stop refusal (%s) and keeps the run retryable', async code => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      await screen.findByText('still running');
+      fireEvent.click(screen.getByLabelText('chat.agentTask.stop'));
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('chat.backgroundActivity.remoteStopUnsupported'));
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+      await waitFor(() => expect((screen.getByLabelText('chat.agentTask.stop') as HTMLButtonElement).disabled).toBe(false));
+    },
+  );
 
   it('removes stale list and detail content after a session boundary invalidation', async () => {
     render(

@@ -1,15 +1,35 @@
-import { useCallback, useState } from 'react';
+import { imBotSettings } from './ImBotSection.settings-search';
+import { Button } from '@/components/ui/button';
+import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Eye, EyeOff, Loader2, Send, Trash2 } from 'lucide-react';
+import { Check, Eye, EyeOff, Send, Trash2 } from 'lucide-react';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useWecomBot } from '@/hooks/useWecomBot';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { ImChannelSettingsCard, useImChannelSettingsSummary } from './ImChannelSettingsCard';
+import {
+  formatImDefaultRouteSummary,
+  ImChannelSettingsCard,
+  useImChannelSettingsSummary,
+} from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
+import {
+  ImBotBlockCard,
+  ImBotPersonalWay,
+  ImBotStatusText,
+  ImBotSubPage,
+  ImPersonalBotLayout,
+  useImBotNav,
+  type ImBotStatusTone,
+} from './ImBotPageParts';
+import { ImChatSettingsCard } from './ImChatSettingsSection';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
+import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const STATUS_KEY: Record<WecomBotTransportStatus['kind'], string> = {
   idle: 'settings.wecomBot.status.needsConfig',
@@ -34,7 +54,7 @@ function statusColor(status: WecomBotTransportStatus): string {
 }
 
 const fieldClassName = cn(
-  'h-[42px] w-full rounded-full px-[14px]',
+  'h-[42px] w-full rounded-full px-3.5',
   'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
   'text-13 text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
   'outline-none transition-colors focus:border-[var(--settings-input-border-focus)]',
@@ -44,6 +64,49 @@ export function WecomBotSection({
   expanded,
   onToggle,
 }: {
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const controller = useWecomBot();
+  const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('wecom');
+  // The card body unmounts while collapsed; state read here and the unsaved URL outlive it.
+  const wecomGroup = useWecomGroupNotificationSettings();
+  const webhookDraft = useState('');
+  return (
+    <WecomBotSectionView
+      expanded={expanded}
+      onToggle={onToggle}
+      controller={controller}
+      routeSummary={routeSummary}
+      defaultSettings={
+        <ImDefaultSettingsSection channel="wecom" embedded onSummaryChange={setRouteSummary} />
+      }
+      notificationSettings={
+        <WecomGroupNotificationSectionView wecomGroup={wecomGroup} webhookDraft={webhookDraft} />
+      }
+    />
+  );
+}
+
+export function WecomBotSectionView({
+  controller,
+  idPrefix = '',
+  canDisconnect = true,
+  routeSummary,
+  defaultSettings,
+  connectionDetails,
+  notificationSettings,
+  expanded,
+  onToggle,
+}: {
+  idPrefix?: string;
+  canDisconnect?: boolean;
+  controller: ReturnType<typeof useWecomBot>;
+  routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
+  defaultSettings: React.ReactNode;
+  connectionDetails?: React.ReactNode;
+  notificationSettings?: React.ReactNode;
+
   expanded: boolean;
   onToggle: () => void;
 }) {
@@ -62,13 +125,10 @@ export function WecomBotSection({
     connect,
     reconnect,
     disconnect,
-  } = useWecomBot();
+  } = controller;
   const [showSecret, setShowSecret] = useState(false);
-  const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('wecom');
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
-  const wecomGroup = useWecomGroupNotificationSettings();
-  const [webhookUrl, setWebhookUrl] = useState('');
 
   const handleDisconnect = useCallback(async () => {
     const approved = await confirm({
@@ -82,14 +142,10 @@ export function WecomBotSection({
 
   return (
     <ImChannelSettingsCard
-      id="personal-im-wecom"
-      title={t('settings.wecomBot.title')}
+      id={`${idPrefix}${imBotSettings.wecom.targetId}`}
+      title={t(imBotSettings.wecom.titleKey)}
       description={t('settings.wecomBot.description')}
-      routeSummary={
-        routeSummary
-          ? `${t(`settings.imBot.defaults.agents.${routeSummary.agentKind}`)} · ${routeSummary.model}`
-          : null
-      }
+      routeSummary={formatImDefaultRouteSummary(routeSummary, t)}
       expanded={expanded}
       onToggle={onToggle}
       status={
@@ -117,7 +173,7 @@ export function WecomBotSection({
         </span>
       }
     >
-      <ImDefaultSettingsSection channel="wecom" embedded onSummaryChange={setRouteSummary} />
+      {defaultSettings}
       <div className="h-px w-full bg-[var(--border-default)]" />
 
       {status.kind === 'connected' ? (
@@ -136,31 +192,26 @@ export function WecomBotSection({
               <div className="text-13 font-medium text-[var(--settings-section-title)]">
                 {t('settings.wecomBot.connected.heading')}
               </div>
-              <div className="mt-1 text-12 leading-[1.6] text-[var(--settings-section-desc)]">
-                {ownerUserId
-                  ? t('settings.wecomBot.connected.ownerBound', { ownerUserId })
-                  : t('settings.wecomBot.connected.awaitingOwner')}
-              </div>
+              {connectionDetails ?? (
+                <div className="mt-1 text-12 leading-[1.6] text-[var(--settings-section-desc)]">
+                  {ownerUserId
+                    ? t('settings.wecomBot.connected.ownerBound', { ownerUserId })
+                    : t('settings.wecomBot.connected.awaitingOwner')}
+                </div>
+              )}
             </div>
           </div>
-          <button
+          <Button data-setting-id={imBotSettings.wecom.id}
+            variant="secondary"
+            size="lg"
+            loading={isDisconnecting}
             type="button"
             onClick={() => void handleDisconnect()}
-            disabled={isDisconnecting}
-            className={cn(
-              'flex h-[36px] items-center justify-center gap-1.5 rounded-full',
-              'border border-[var(--settings-btn-secondary-border)] bg-[var(--settings-btn-secondary-bg)]',
-              'text-12 font-medium text-[var(--settings-btn-secondary-text)]',
-              isDisconnecting && 'cursor-not-allowed opacity-40',
-            )}
+            disabled={!canDisconnect || isDisconnecting}
           >
-            {isDisconnecting ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : (
-              <Trash2 size={13} />
-            )}
+            <Trash2 size={13} />
             {t('settings.wecomBot.disconnect')}
-          </button>
+          </Button>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -170,8 +221,9 @@ export function WecomBotSection({
           <label className="text-12 font-medium text-[var(--settings-section-desc)]">
             {t('settings.wecomBot.botIdLabel')}
           </label>
-          <input
+          <input data-setting-id={imBotSettings.wecom.id}
             type="text"
+            aria-label={t('settings.wecomBot.botIdLabel')}
             value={botId}
             onChange={(event) => setBotId(event.target.value)}
             placeholder={t('settings.wecomBot.botIdPlaceholder')}
@@ -183,8 +235,9 @@ export function WecomBotSection({
             {t('settings.wecomBot.secretLabel')}
           </label>
           <div className="relative">
-            <input
+            <input data-setting-id={imBotSettings.wecom.id}
               type={showSecret ? 'text' : 'password'}
+              aria-label={t('settings.wecomBot.secretLabel')}
               value={secret}
               onChange={(event) => setSecret(event.target.value)}
               placeholder={t('settings.wecomBot.secretPlaceholder')}
@@ -192,7 +245,7 @@ export function WecomBotSection({
               autoComplete="new-password"
               className={cn(fieldClassName, 'pr-10')}
             />
-            <button
+            <button data-setting-id={imBotSettings.wecom.id}
               type="button"
               onClick={() => setShowSecret((shown) => !shown)}
               className="absolute right-[14px] top-1/2 -translate-y-1/2 text-[var(--settings-eye-icon)] hover:text-[var(--settings-eye-icon-hover)]"
@@ -203,10 +256,12 @@ export function WecomBotSection({
               {showSecret ? <Eye size={18} /> : <EyeOff size={18} />}
             </button>
           </div>
-          {validationError || status.kind === 'error' ? (
+          {validationError ? (
             <p className="text-12 text-[var(--settings-error-text)]" role="alert">
-              {validationError ?? (status.kind === 'error' ? status.reason : '')}
+              {validationError}
             </p>
+          ) : status.kind === 'error' ? (
+            <ImConnectionError details={status.reason} />
           ) : (
             <p className="text-12 text-[var(--settings-source-meta)]">
               {t('settings.wecomBot.ownerHint')}
@@ -214,189 +269,335 @@ export function WecomBotSection({
           )}
           <div className="flex flex-col gap-2 sm:flex-row">
             {botId.trim() && !secret.trim() ? (
-              <button
-                type="button"
-                onClick={() => void reconnect()}
+              <ImReconnectButton
+                variant="cta"
+                size="lg"
+                loading={isSaving || status.kind === 'connecting'}
+                onReconnect={reconnect}
                 disabled={!canReconnect}
-                className={cn(
-                  'flex h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full',
-                  'border border-[var(--settings-btn-primary-border)] bg-[var(--settings-btn-primary-bg)]',
-                  'text-13 font-medium text-[var(--settings-btn-primary-text)]',
-                  'hover:bg-[var(--settings-btn-primary-hover-bg)]',
-                  !canReconnect && 'cursor-not-allowed opacity-40',
-                )}
+                className="flex-1"
               >
-                {isSaving || status.kind === 'connecting' ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : null}
-                {isSaving || status.kind === 'connecting'
-                  ? t('settings.wecomBot.connectingAction')
-                  : t('settings.wecomBot.reconnect')}
-              </button>
+                {t('settings.wecomBot.reconnect')}
+              </ImReconnectButton>
             ) : (
-              <button
+              <Button data-setting-id={imBotSettings.wecom.id}
+                variant="cta"
+                size="lg"
+                loading={isSaving || status.kind === 'connecting'}
                 type="button"
                 onClick={() => void connect()}
                 disabled={!canConnect}
-                className={cn(
-                  'flex h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full',
-                  'border border-[var(--settings-btn-primary-border)] bg-[var(--settings-btn-primary-bg)]',
-                  'text-13 font-medium text-[var(--settings-btn-primary-text)]',
-                  'hover:bg-[var(--settings-btn-primary-hover-bg)]',
-                  !canConnect && 'cursor-not-allowed opacity-40',
-                )}
+                className="flex-1"
               >
-                {isSaving || status.kind === 'connecting' ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : null}
-                {isSaving || status.kind === 'connecting'
-                  ? t('settings.wecomBot.connectingAction')
-                  : t('settings.wecomBot.connect')}
-              </button>
+                {t('settings.wecomBot.connect')}
+              </Button>
             )}
             {botId.trim() ? (
-              <button
+              <Button data-setting-id={imBotSettings.wecom.id}
+                variant="secondary"
+                size="lg"
+                loading={isDisconnecting}
                 type="button"
                 onClick={() => void handleDisconnect()}
-                disabled={isDisconnecting}
-                className={cn(
-                  'flex h-[42px] flex-1 items-center justify-center gap-1.5 rounded-full',
-                  'border border-[var(--settings-btn-secondary-border)] bg-[var(--settings-btn-secondary-bg)]',
-                  'text-13 font-medium text-[var(--settings-btn-secondary-text)]',
-                  isDisconnecting && 'cursor-not-allowed opacity-40',
-                )}
+                disabled={!canDisconnect || isDisconnecting}
+                className="flex-1"
               >
-                {isDisconnecting ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Trash2 size={13} />
-                )}
+                <Trash2 size={13} />
                 {t('settings.wecomBot.disconnect')}
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
       )}
       <div className="h-px w-full bg-[var(--border-default)]" />
-      <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            <p
-              className="text-13 font-medium text-[var(--settings-section-sublabel)]"
-              style={{ letterSpacing: '0.12px' }}
-            >
-              {t('settings.notifications.wecomGroupLabel')}
-            </p>
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {wecomGroup.configured
-                ? t('settings.notifications.wecomGroupConfiguredHint', {
-                    maskedKey: wecomGroup.maskedKey,
-                  })
-                : t('settings.notifications.wecomGroupHint')}
-            </p>
-          </div>
-          <Switch
-            checked={wecomGroup.enabled && wecomGroup.configured}
-            onCheckedChange={(next) => {
-              void wecomGroup
-                .setEnabled(next)
-                .catch(() => toast.error(t('settings.notifications.wecomGroupToggleFailed')));
-            }}
-            disabled={!wecomGroup.configured || wecomGroup.busy}
-            aria-label={t('settings.notifications.wecomGroupAria')}
-          />
-        </div>
-
-        {wecomGroup.configured ? (
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={wecomGroup.busy}
-              onClick={() => {
-                void wecomGroup
-                  .test(t('settings.notifications.wecomGroupTestMessage'))
-                  .then(() => toast.success(t('settings.notifications.wecomGroupTestSuccess')))
-                  .catch(() => toast.error(t('settings.notifications.wecomGroupTestFailed')));
-              }}
-              className={cn(
-                'flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full',
-                'border border-[var(--settings-btn-secondary-border)]',
-                'bg-[var(--settings-btn-secondary-bg)] text-12 font-medium',
-                'text-[var(--settings-btn-secondary-text)]',
-                wecomGroup.busy && 'cursor-not-allowed opacity-40',
-              )}
-            >
-              {wecomGroup.busy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-              {t('settings.notifications.wecomGroupTest')}
-            </button>
-            <button
-              type="button"
-              disabled={wecomGroup.busy}
-              onClick={() => {
-                void wecomGroup
-                  .clear()
-                  .then(() => toast.success(t('settings.notifications.wecomGroupCleared')))
-                  .catch(() => toast.error(t('settings.notifications.wecomGroupClearFailed')));
-              }}
-              className={cn(
-                'flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full',
-                'border border-[var(--settings-btn-secondary-border)]',
-                'bg-[var(--settings-btn-secondary-bg)] text-12 font-medium',
-                'text-[var(--settings-btn-secondary-text)]',
-                wecomGroup.busy && 'cursor-not-allowed opacity-40',
-              )}
-            >
-              <Trash2 size={13} />
-              {t('settings.notifications.wecomGroupClear')}
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <input
-              type="password"
-              value={webhookUrl}
-              onChange={(event) => setWebhookUrl(event.target.value)}
-              placeholder={t('settings.notifications.wecomGroupPlaceholder')}
-              autoComplete="new-password"
-              spellCheck={false}
-              aria-label={t('settings.notifications.wecomGroupLabel')}
-              className={cn(
-                'h-[42px] w-full rounded-full px-[14px]',
-                'border border-[var(--settings-input-border)]',
-                'bg-[var(--settings-input-bg)] text-13 text-[var(--settings-input-text)]',
-                'placeholder:text-[var(--settings-input-placeholder)] outline-none',
-                'focus:border-[var(--settings-input-border-focus)]',
-              )}
-            />
-            <button
-              type="button"
-              disabled={wecomGroup.busy || !webhookUrl.trim()}
-              onClick={() => {
-                void wecomGroup
-                  .saveAndTest(
-                    webhookUrl.trim(),
-                    t('settings.notifications.wecomGroupTestMessage'),
-                  )
-                  .then(() => {
-                    setWebhookUrl('');
-                    toast.success(t('settings.notifications.wecomGroupSaveSuccess'));
-                  })
-                  .catch(() => toast.error(t('settings.notifications.wecomGroupSaveFailed')));
-              }}
-              className={cn(
-                'flex h-[42px] items-center justify-center gap-1.5 rounded-full',
-                'border border-[var(--settings-btn-primary-border)]',
-                'bg-[var(--settings-btn-primary-bg)] text-13 font-medium',
-                'text-[var(--settings-btn-primary-text)]',
-                (wecomGroup.busy || !webhookUrl.trim()) && 'cursor-not-allowed opacity-40',
-              )}
-            >
-              {wecomGroup.busy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              {t('settings.notifications.wecomGroupSaveAndTest')}
-            </button>
-          </div>
-        )}
-      </div>
+      {notificationSettings}
     </ImChannelSettingsCard>
+  );
+}
+
+/** Shared group-webhook control; the cloud surface supplies a target-scoped controller. */
+export function WecomGroupNotificationSectionView({
+  wecomGroup,
+  webhookDraft,
+  hint,
+}: {
+  wecomGroup: ReturnType<typeof useWecomGroupNotificationSettings>;
+  /** Draft owned by a host that remounts this view (e.g. after a cloud list reload). */
+  webhookDraft?: [string, (next: string) => void];
+  /** Replaces the unconfigured hint, e.g. to name the instance that stores the URL. */
+  hint?: string;
+}) {
+  const { t } = useTranslation();
+  const localDraft = useState('');
+  const [webhookUrl, setWebhookUrl] = webhookDraft ?? localDraft;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <p
+            className="text-13 font-medium text-[var(--settings-section-sublabel)]"
+            style={{ letterSpacing: '0.12px' }}
+          >
+            {t('settings.notifications.wecomGroupLabel')}
+          </p>
+          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+            {wecomGroup.configured
+              ? t('settings.notifications.wecomGroupConfiguredHint', {
+                  maskedKey: wecomGroup.maskedKey,
+                })
+              : (hint ?? t('settings.notifications.wecomGroupHint'))}
+          </p>
+        </div>
+        <Switch data-setting-id={imBotSettings.wecom.id}
+          checked={wecomGroup.enabled && wecomGroup.configured}
+          onCheckedChange={(next) => {
+            void wecomGroup
+              .setEnabled(next)
+              .catch(() => toast.error(t('settings.notifications.wecomGroupToggleFailed')));
+          }}
+          disabled={!wecomGroup.configured || wecomGroup.busy}
+          aria-label={t('settings.notifications.wecomGroupAria')}
+        />
+      </div>
+
+      {wecomGroup.configured ? (
+        <div className="flex gap-2">
+          <Button data-setting-id={imBotSettings.wecom.id}
+            variant="secondary"
+            size="lg"
+            loading={wecomGroup.busy}
+            type="button"
+            disabled={wecomGroup.busy}
+            onClick={() => {
+              void wecomGroup
+                .test(t('settings.notifications.wecomGroupTestMessage'))
+                .then(() => toast.success(t('settings.notifications.wecomGroupTestSuccess')))
+                .catch(() => toast.error(t('settings.notifications.wecomGroupTestFailed')));
+            }}
+            className="flex-1"
+          >
+            <Send size={13} />
+            {t('settings.notifications.wecomGroupTest')}
+          </Button>
+          <Button data-setting-id={imBotSettings.wecom.id}
+            variant="secondary"
+            size="lg"
+            type="button"
+            disabled={wecomGroup.busy}
+            onClick={() => {
+              void wecomGroup
+                .clear()
+                .then(() => toast.success(t('settings.notifications.wecomGroupCleared')))
+                .catch(() => toast.error(t('settings.notifications.wecomGroupClearFailed')));
+            }}
+            className="flex-1"
+          >
+            <Trash2 size={13} />
+            {t('settings.notifications.wecomGroupClear')}
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <input data-setting-id={imBotSettings.wecom.id}
+            type="password"
+            value={webhookUrl}
+            onChange={(event) => setWebhookUrl(event.target.value)}
+            placeholder={t('settings.notifications.wecomGroupPlaceholder')}
+            autoComplete="new-password"
+            spellCheck={false}
+            aria-label={t('settings.notifications.wecomGroupLabel')}
+            className={cn(
+              'h-[42px] w-full rounded-full px-3.5',
+              'border border-[var(--settings-input-border)]',
+              'bg-[var(--settings-input-bg)] text-13 text-[var(--settings-input-text)]',
+              'placeholder:text-[var(--settings-input-placeholder)] outline-none',
+              'focus:border-[var(--settings-input-border-focus)]',
+            )}
+          />
+          <Button data-setting-id={imBotSettings.wecom.id}
+            variant="cta"
+            size="lg"
+            loading={wecomGroup.busy}
+            type="button"
+            disabled={wecomGroup.busy || !webhookUrl.trim()}
+            onClick={() => {
+              void wecomGroup
+                .saveAndTest(webhookUrl.trim(), t('settings.notifications.wecomGroupTestMessage'))
+                .then(() => {
+                  setWebhookUrl('');
+                  toast.success(t('settings.notifications.wecomGroupSaveSuccess'));
+                })
+                .catch(() => toast.error(t('settings.notifications.wecomGroupSaveFailed')));
+            }}
+          >
+            <Send size={14} />
+            {t('settings.notifications.wecomGroupSaveAndTest')}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STATUS_TONE: Record<WecomBotTransportStatus['kind'], ImBotStatusTone> = {
+  idle: 'off',
+  connecting: 'progress',
+  connected: 'connected',
+  conflict: 'attention',
+  error: 'error',
+};
+
+export function useWecomListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string } {
+  const { status, botId } = useWecomBot();
+  return { configured: !!botId || status.kind !== 'idle', tone: STATUS_TONE[status.kind], labelKey: STATUS_KEY[status.kind] };
+}
+
+/** 设置 → IM 机器人 → 企业微信。只有「你自己的机器人」一种方式; 群通知(群机器人 Webhook)与机器人连接相互独立。 */
+export function WecomBotSettings() {
+  const bot = useWecomBot();
+  const { ownerUserId, status, isDisconnecting, disconnect } = bot;
+  const nav = useImBotNav();
+  const replyTarget = useImReplyTarget('wecom');
+  const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
+  const wecomGroup = useWecomGroupNotificationSettings();
+  const { confirm } = useConfirmDialog();
+  const { t } = useTranslation();
+  const name = t('settings.imBot.apps.wecom');
+
+  const handleDisconnect = useCallback(async () => {
+    const approved = await confirm({
+      title: t('settings.wecomBot.disconnectConfirm.title'),
+      description: t('settings.wecomBot.disconnectConfirm.description'),
+      confirmText: t('settings.wecomBot.disconnectConfirm.confirm'),
+      cancelText: t('settings.wecomBot.disconnectConfirm.cancel'),
+    });
+    if (approved) await disconnect();
+  }, [confirm, disconnect, t]);
+
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const connected = status.kind === 'connected';
+  useEffect(() => {
+    if (connected && nav.page === 'setup') nav.open('personal');
+  }, [connected, nav]);
+
+  if (nav.page === 'groupNotify') {
+    return (
+      <ImBotSubPage title={t('settings.notifications.wecomGroupLabel')} description={name}>
+        <ImBotBlockCard><WecomGroupNotificationSectionView wecomGroup={wecomGroup} /></ImBotBlockCard>
+      </ImBotSubPage>
+    );
+  }
+
+  const groupNotifyRow = (
+    <SettingsRow
+      title={t('settings.notifications.wecomGroupLabel')}
+      value={t(wecomGroup.configured && wecomGroup.enabled ? 'settings.imBot.rows.on' : 'settings.imBot.rows.off')}
+      chevron
+      onClick={() => nav.open('groupNotify')}
+    />
+  );
+
+  if (status.kind !== 'connected') {
+    return (
+      <ImBotPersonalWay id={imBotSettings.wecom.targetId}>
+        <ImBotBlockCard><WecomSetupForm bot={bot} onDisconnect={handleDisconnect} /></ImBotBlockCard>
+        <SettingsCard>{groupNotifyRow}</SettingsCard>
+      </ImBotPersonalWay>
+    );
+  }
+
+  return (
+    <ImPersonalBotLayout
+      id={imBotSettings.wecom.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="wecom" />}
+      defaults={<ImBotDefaultsCard channel="wecom" appName={name} settingId={imBotSettings.wecom.id} />}
+      chats={<ImChatSettingsCard channel="wecom" />}
+      more={groupNotifyRow}
+      connection={(
+        <SettingsCard>
+          <SettingsRow
+            title={bot.botId}
+            hint={<ImBotStatusText tone="connected">
+              {[t(STATUS_KEY.connected), ownerUserId
+                ? t('settings.wecomBot.connected.ownerBound', { ownerUserId })
+                : t('settings.wecomBot.connected.awaitingOwner')].join(' · ')}
+            </ImBotStatusText>}
+          />
+          <SettingsRow data-setting-id={imBotSettings.wecom.id} danger title={t('settings.imBot.rows.unbind')}
+            disabled={isDisconnecting} onClick={() => void handleDisconnect()} />
+        </SettingsCard>
+      )}
+    />
+  );
+}
+
+function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecomBot>; onDisconnect: () => Promise<void> }) {
+  const { botId, setBotId, secret, setSecret, status, validationError, isSaving, isDisconnecting, canConnect, canReconnect, connect, reconnect } = bot;
+  const [showSecret, setShowSecret] = useState(false);
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-12 leading-[1.6] text-[var(--settings-section-desc)]">{t('settings.wecomBot.setupHint')}</p>
+      <label className="text-12 font-medium text-[var(--settings-section-desc)]">{t('settings.wecomBot.botIdLabel')}</label>
+      <input data-setting-id={imBotSettings.wecom.id}
+        type="text"
+        aria-label={t('settings.wecomBot.botIdLabel')}
+        value={botId}
+        onChange={(event) => setBotId(event.target.value)}
+        placeholder={t('settings.wecomBot.botIdPlaceholder')}
+        spellCheck={false}
+        autoComplete="off"
+        className={fieldClassName}
+      />
+      <label className="text-12 font-medium text-[var(--settings-section-desc)]">{t('settings.wecomBot.secretLabel')}</label>
+      <div className="relative">
+        <input data-setting-id={imBotSettings.wecom.id}
+          type={showSecret ? 'text' : 'password'}
+          aria-label={t('settings.wecomBot.secretLabel')}
+          value={secret}
+          onChange={(event) => setSecret(event.target.value)}
+          placeholder={t('settings.wecomBot.secretPlaceholder')}
+          spellCheck={false}
+          autoComplete="new-password"
+          className={cn(fieldClassName, 'pr-10')}
+        />
+        <button data-setting-id={imBotSettings.wecom.id}
+          type="button"
+          onClick={() => setShowSecret((shown) => !shown)}
+          className="absolute right-[14px] top-1/2 -translate-y-1/2 text-[var(--settings-eye-icon)] hover:text-[var(--settings-eye-icon-hover)]"
+          aria-label={showSecret ? t('settings.wecomBot.hideSecret') : t('settings.wecomBot.showSecret')}
+        >
+          {showSecret ? <Eye size={18} /> : <EyeOff size={18} />}
+        </button>
+      </div>
+      {validationError ? (
+        <p className="text-12 text-[var(--settings-error-text)]" role="alert">{validationError}</p>
+      ) : status.kind === 'error' ? (
+        <ImConnectionError details={status.reason} />
+      ) : (
+        <p className="text-12 text-[var(--settings-source-meta)]">{t('settings.wecomBot.ownerHint')}</p>
+      )}
+      <div className="flex flex-col gap-2 sm:flex-row">
+        {botId.trim() && !secret.trim() ? (
+          <ImReconnectButton variant="cta" size="lg" loading={isSaving || status.kind === 'connecting'}
+            onReconnect={reconnect} disabled={!canReconnect} className="flex-1">
+            {t('settings.wecomBot.reconnect')}
+          </ImReconnectButton>
+        ) : (
+          <Button data-setting-id={imBotSettings.wecom.id} variant="cta" size="lg" loading={isSaving || status.kind === 'connecting'}
+            type="button" onClick={() => void connect()} disabled={!canConnect} className="flex-1">
+            {t('settings.wecomBot.connect')}
+          </Button>
+        )}
+        {botId.trim() ? (
+          <Button data-setting-id={imBotSettings.wecom.id} variant="secondary" size="lg" loading={isDisconnecting}
+            type="button" onClick={() => void onDisconnect()} disabled={isDisconnecting} className="flex-1">
+            <Trash2 size={13} />
+            {t('settings.wecomBot.disconnect')}
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }

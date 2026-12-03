@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BUNDLED_CATALOG } from '../catalog.js';
+import { isKnownModelBrand, modelBrand } from '../modelBrand.js';
 import {
   hasProviderLogo,
   isProviderLogoKind,
@@ -13,7 +14,7 @@ describe('provider branding', () => {
   it.each([
     ['anthropic', 'anthropic'],
     ['openai', 'openai'],
-    ['xd', 'xd'],
+    ['xd', 'cindy'],
   ] as const)('maps built-in provider %s to its official mark', (providerId, logoKind) => {
     expect(resolveProviderLogoKind(providerId)).toBe(logoKind);
   });
@@ -25,9 +26,29 @@ describe('provider branding', () => {
     }
   });
 
+  it.each(['https://chatgpt.com/backend-api/codex', 'https://api.openai.com/v1'])(
+    'uses the same OpenAI mark for independent account/API connections: %s', upstream => {
+      expect(resolveProviderLogoKind('openai-independent', {
+        codex: { upstream }, 'claude-code': { upstream }, pi: { upstream },
+      })).toBe(resolveProviderLogoKind('openai'));
+      expect(resolveProviderLogoKind('renamed-work-account', { codex: { upstream } })).toBe('openai');
+    },
+  );
+
+  it('does not brand lookalike ChatGPT endpoints as OpenAI', () => {
+    expect(resolveProviderLogoKind('custom', {
+      codex: { upstream: 'https://chatgpt.com.example.org/v1' },
+    })).toBeNull();
+  });
+
   it('uses a dedicated xAI mark', () => {
     expect(resolveProviderLogoKind('xai')).toBe('xai');
     expect(PROVIDER_LOGO_PATHS.xai).not.toBe(PROVIDER_LOGO_PATHS.openrouter);
+  });
+  it('keeps the OpenHubs mark on renamed official connections without matching lookalike domains', () => {
+    expect(resolveProviderLogoKind('openhubs')).toBe('openhubs');
+    expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com/v1' } })).toBe('openhubs');
+    expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com.evil.example/v1' } })).toBeNull();
   });
 
   it.each([
@@ -37,7 +58,8 @@ describe('provider branding', () => {
     ['cindy-local-lmstudio', 'lmstudio'],
     ['llamacpp', 'llamacpp'],
     ['vllm', 'vllm'],
-  ] as const)('maps local runtime %s to %s', (providerId, logoKind) => {
+    ['magpie', 'magpie'],
+  ] as const)('maps provider id %s to %s', (providerId, logoKind) => {
     expect(resolveProviderLogoKind(providerId)).toBe(logoKind);
     expect(hasProviderLogo(providerId)).toBe(true);
   });
@@ -55,6 +77,7 @@ describe('provider branding', () => {
   });
 
   it('guards runtime logo values before indexing shared paths', () => {
+    expect(isProviderLogoKind('cindy')).toBe(true);
     expect(isProviderLogoKind('vercel')).toBe(true);
     expect(isProviderLogoKind('future-brand')).toBe(false);
     expect(isProviderLogoKind(null)).toBe(false);
@@ -71,6 +94,30 @@ describe('provider branding', () => {
       }
       expect(hasProviderLogo('renamed-provider', routing), preset.id).toBe(true);
     }
+  });
+
+  it.each([
+    'https://aiplatform.googleapis.com',
+    'https://us-central1-aiplatform.googleapis.com',
+    'https://aiplatform.us.rep.googleapis.com',
+    'https://aiplatform.eu.rep.googleapis.com',
+  ])('brands official Vertex hosts as Google: %s', upstream => {
+    expect(resolveProviderLogoKind('renamed-vertex', { pi: { upstream } })).toBe('google');
+  });
+
+  it('does not brand a lookalike Vertex host as Google', () => {
+    expect(resolveProviderLogoKind('lookalike', {
+      pi: { upstream: 'https://aiplatform.googleapis.com.evil.test' },
+    })).toBeNull();
+  });
+
+  it('brands the official Azure Cognitive Services host as Azure', () => {
+    expect(resolveProviderLogoKind('renamed-azure', {
+      pi: { upstream: 'https://my-resource.cognitiveservices.azure.com/openai/v1' },
+    })).toBe('azure');
+    expect(resolveProviderLogoKind('lookalike', {
+      pi: { upstream: 'https://my-resource.cognitiveservices.azure.com.evil.test/openai/v1' },
+    })).toBeNull();
   });
 
   it('rejects spoofed hosts, malformed URLs, and mixed-brand routing deterministically', () => {
@@ -94,5 +141,26 @@ describe('provider branding', () => {
         codex: { upstream: 'https://api.openai.com/v1' },
       }),
     ).toBe(false);
+  });
+
+  it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
+    const cases = [
+      ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
+      ['mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
+      ['meta/muse-spark-1.2', 'meta', 'Meta', 'meta'],
+      ['meta-llama/llama-4-maverick', 'meta', 'Meta', 'meta'],
+      ['llama-4-scout', 'meta', 'Meta', 'meta'],
+      ['stepfun/step-3.7-flash', 'stepfun', 'StepFun', 'stepfun'],
+      ['step-5-preview', 'stepfun', 'StepFun', 'stepfun'],
+    ] as const;
+    for (const [id, key, label, logoKind] of cases) {
+      expect(modelBrand({ id }), id).toEqual({ key, label, logoKind });
+      expect(isKnownModelBrand(key), key).toBe(true);
+      expect(isProviderLogoKind(logoKind), logoKind).toBe(true);
+      expect(PROVIDER_LOGO_PATHS[logoKind]).toBeTruthy();
+    }
+    expect(resolveProviderLogoKind('meta')).toBe('meta');
+    expect(resolveProviderLogoKind('stepfun')).toBe('stepfun');
+    expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
   });
 });

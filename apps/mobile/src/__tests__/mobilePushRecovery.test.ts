@@ -18,19 +18,99 @@ describe('background push recovery', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(100_000); });
   afterEach(() => vi.useRealTimers());
 
-  function fixture() {
+  function fixture(pendingTransitions?: () => Promise<void>[]) {
     let background = true;
     const release = deferred<void>();
     const stop = vi.fn();
     const connect = vi.fn();
+    const report = vi.fn();
     const releaseTopics = vi.fn(() => [release.promise]);
+    let holds = 0;
     const lifecycle = createBackgroundConnection({
       isBackground: () => background,
-      releaseTopics, stop, connect,
+      isHeld: () => holds > 0,
+      releaseTopics, stop, connect, report,
+      pendingTransitions,
       graceMs: 2500, releaseWaitMs: 1000, suspendMs: 10_000,
     });
-    return { lifecycle, release, stop, connect, releaseTopics, active: () => { background = false; lifecycle.active(); } };
+    // The provider's counting: holds outlive a replaced connection, so they are not kept inside it.
+    const hold = () => {
+      holds += 1;
+      lifecycle.held();
+      let released = false;
+      return () => { if (released) return; released = true; holds -= 1; if (holds === 0) lifecycle.unheld(); };
+    };
+    return { lifecycle, hold, release, stop, connect, releaseTopics, report, active: () => { background = false; lifecycle.active(); } };
   }
+
+  it('keeps stopping and reconnecting when a diagnostic sink throws', async () => {
+    const f = fixture();
+    f.report.mockImplementation(() => { throw new Error('diagnostic unavailable'); });
+    f.lifecycle.background();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.active();
+    expect(f.connect).toHaveBeenCalledTimes(1);
+    f.release.resolve();
+    f.lifecycle.dispose();
+  });
+
+  it('records grace execution and ignores release completion from an old background', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    expect(f.report).toHaveBeenLastCalledWith({ phase: 'background', generation: 1, elapsedMs: 0, releases: 1 });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(f.report).toHaveBeenLastCalledWith({ phase: 'grace-fired', generation: 1, elapsedMs: 2500, transitions: 0 });
+    f.active();
+    const count = f.report.mock.calls.length;
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.report).toHaveBeenCalledTimes(count);
+    expect(f.stop).not.toHaveBeenCalled();
+  });
+
+  // 通知按钮：用户在后台点了「批准／回复」，连接要为这一次操作保留或恢复，做完即断。
+  // 规则依据 docs/product-rules/notification-actions.md；此前后台只有「宽限后必断」一条路径。
+  it('a hold defers the grace stop and its release stops the connection in the background', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    const release = f.hold();
+    expect(f.connect).toHaveBeenLastCalledWith('hold');
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).not.toHaveBeenCalled();
+    release();
+    release();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'stop', reason: 'hold-released' }));
+  });
+
+  it('a hold released before the grace period leaves the stop to the grace period', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    f.hold()();
+    expect(f.stop).not.toHaveBeenCalled();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a hold restarts a stopped connection, keeps it for overlapping work, and never stops a foreground one', async () => {
+    const f = fixture();
+    f.lifecycle.background();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    const first = f.hold();
+    const second = f.hold();
+    expect(f.connect).toHaveBeenCalledTimes(2);
+    first();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.active();
+    second();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+  });
 
   it('replaces a half-open socket immediately when JS was suspended during the final unsubscribe', async () => {
     const f = fixture();
@@ -41,12 +121,31 @@ describe('background push recovery', () => {
     // Wall time passes without running timers: iOS suspended the JS runtime.
     vi.setSystemTime(Date.now() + 60_000);
     f.active();
+    expect(f.report).toHaveBeenCalledWith({ phase: 'active', generation: 1, elapsedMs: 62500 });
+    expect(f.report).toHaveBeenLastCalledWith({ phase: 'stop', generation: 1, elapsedMs: 62500, reason: 'suspended' });
     expect(f.stop).toHaveBeenCalledTimes(1);
     expect(f.connect).toHaveBeenCalledTimes(1);
     expect(f.stop.mock.invocationCallOrder[0]).toBeLessThan(f.connect.mock.invocationCallOrder[0]);
     f.release.resolve();
     await vi.runAllTimersAsync();
     expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('keeps an explicitly held connection intact across a long background stay when returning to foreground', async () => {
+    const f = fixture();
+    const releaseHold = f.hold();
+    f.lifecycle.background();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    // Long CarPlay audio call in background (> suspendMs): unlocking phone must not stop the live socket.
+    vi.setSystemTime(Date.now() + 60_000);
+    f.active();
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+    releaseHold();
     f.lifecycle.dispose();
   });
 
@@ -61,6 +160,33 @@ describe('background push recovery', () => {
     expect(f.stop).not.toHaveBeenCalled();
     expect(f.connect).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['authorize', 'reject', 'timeout', 'foreground', 'dispose'])(
+    'keeps signaling through a slow media handoff without retaining heavy topics: %s', async (outcome) => {
+      const handoff = deferred<void>();
+      const f = fixture(() => [handoff.promise]);
+      f.lifecycle.background();
+      expect(f.releaseTopics).toHaveBeenCalledTimes(1);
+      f.release.resolve();
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(f.stop).not.toHaveBeenCalled();
+      if (outcome === 'foreground') f.active();
+      if (outcome === 'dispose') f.lifecycle.dispose();
+      if (outcome === 'reject') handoff.reject(new Error('denied'));
+      else if (outcome !== 'timeout') handoff.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === 'timeout') {
+        await vi.advanceTimersByTimeAsync(799);
+        expect(f.stop).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(f.stop).toHaveBeenCalledTimes(['foreground', 'dispose'].includes(outcome) ? 0 : 1);
+      handoff.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.stop).toHaveBeenCalledTimes(['foreground', 'dispose'].includes(outcome) ? 0 : 1);
+      f.lifecycle.dispose();
+    },
+  );
 
   it('bounds final unsubscribe and prevents an old tail from stopping a later background generation', async () => {
     const f = fixture();
@@ -78,6 +204,7 @@ describe('background push recovery', () => {
     g.lifecycle.background();
     await vi.advanceTimersByTimeAsync(3500);
     expect(g.stop).toHaveBeenCalledTimes(1);
+    expect(g.report).toHaveBeenLastCalledWith({ phase: 'stop', generation: 1, elapsedMs: 3500, reason: 'grace', releaseOutcome: 'timed-out' });
     g.lifecycle.dispose();
   });
 });
@@ -247,6 +374,15 @@ describe('progressive push snapshots', () => {
     const route = notificationRecoveryRoute('/sessions/a?deviceId=d&notificationResponse=old#tail', 'id:push&2');
     expect(route).toBe('/sessions/a?deviceId=d&notificationResponse=id%3Apush%262#tail');
     expect(notificationRecoveryRoute('/sessions/a', '1')).toBe('/sessions/a?notificationResponse=1');
+  });
+
+  it('keeps the teammate resource params a host adds so the chat opens as that teammate', () => {
+    const route = notificationRecoveryRoute(
+      '/sessions/chat?deviceId=mac&resourceCollectionId=teammates&resourceId=bot%2F1&resourceKind=bot', 'id:1');
+    const query = new URLSearchParams(route.split('?')[1]);
+    expect(route.startsWith('/sessions/chat?')).toBe(true);
+    expect(Object.fromEntries(query)).toEqual({ deviceId: 'mac', resourceCollectionId: 'teammates',
+      resourceId: 'bot/1', resourceKind: 'bot', notificationResponse: 'id:1' });
   });
 });
 

@@ -1,16 +1,37 @@
+import { useUninstallPlugin } from './lib/useUninstallPlugin';
+import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
+import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
+import { PluginCatalogView } from './PluginCatalogView';
+import { LocalPluginShareView } from './LocalPluginShareView';
+import { useSignInToCindy } from '@/hooks/useSignInToCindy';
+import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
+import { MyPluginsPage, contributionErrorKey, type MyPluginsPageCache, type PluginSubmitOptions } from './MyPluginsPage';
+import { localPublishingUnavailableKey, teamPublishingUnavailableKey } from './lib/ghostPluginDetailModel';
+import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPublishDialog';
+import { useTeamPlugins } from './team/useTeamPlugins';
+import { featureRetirementById, type FeatureRetirement } from '../../../shared/featureRetirements';
+import { RetiredFeatureDetail } from './RetiredFeatureDetail';
+import { Button } from '@/components/ui/button';
+import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
+import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
+import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
+import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 /**
  * Plugin catalog and detail coordinator backed by the latest Ghost host APIs.
  *
  * Inputs: installed Ghost snapshots and user actions. `embedded` mounts the same
  * catalog inside Settings; `onSelectCatalogTab` keeps Plugins / Skills in-panel.
- * Outputs: the Plugin list/detail UI, focus-stable installed queue, and Plugin action flows.
+ * Outputs: the Plugin list/detail UI, recommendation-aware return navigation, and Plugin action flows.
+ * Publishing preparation starts in the shared dialog; submission stays in-place until confirmed.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -18,54 +39,53 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Activity,
+  ArrowDownToLine,
   AlertTriangle,
-  ArrowUp,
   Bot,
-  Check,
   ChevronDown,
   ChevronRight,
   MessageCircle,
-  Plus,
+  RotateCcw,
   SlidersHorizontal,
-  Sparkles,
-  Store,
-  Upload,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAuth } from '@/contexts/AuthContext';
-import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
+import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
+import { readInstalledGhostsSnapshot, useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
   cancelPendingPluginSuggestion,
   getPendingPluginSuggestion,
+  pendingPluginSuggestionReturnPath,
+  pendingSuggestionIsForGhost,
   readyPendingPluginSuggestion,
   subscribePendingPluginSuggestion,
 } from '@/features/cc-agent/pendingPluginSuggestion';
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
+import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
+import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
 import {
   getDraft as getComposerDraft,
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
 } from '@/lib/composerDraftStore';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
-import { installGhostFromFile, pickAndUpdateGhost } from '@/cindy-brain/installFlow';
-import { Spinner } from '@/components/ui/spinner';
-import { cn } from '@/lib/utils';
+import { pickAndUpdateGhost } from '@/cindy-brain/installFlow';
+import { importCindyFile } from '@/cindy-brain/importCindyFile';
+import { Tip } from '@/components/ui/tooltip';
+import { cn, basename } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   useGhostUnread,
@@ -73,20 +93,23 @@ import {
   useGhostUnreadSummary,
 } from '@/cindy-brain/ghostUnreadStore';
 import { getLastWorkingDir, subscribeToLastWorkingDir } from '@/state/lastWorkingDir';
-import { findSplitChildByPanelKind } from '../../../shared/layoutTree';
+import { useGlobalTabs } from '@/features/right-sidebar/globalTabs';
 import { resolveSystemLocale } from '../../../shared/locale';
 import {
   ghostInstallApprovalToken,
-  ghostPanelKind,
-  isOfficialGhostId,
   type GhostSetupStatus,
   type InstalledGhost,
 } from '../../../shared/ghost';
+import {
+  createPluginLogicalIdentity,
+  findInstalledGhostByIdentity,
+  findInstalledGhostByInstanceId,
+  installedGhostStoragePart,
+} from '../../../shared/pluginIdentity';
 import type {
   PluginMarketDetail,
   PluginMarketInstallOptions,
   PluginMarketItem,
-  PluginMarketSnapshot,
 } from '../../../shared/pluginMarket';
 import type { LegacyGhostRecoveryStatus } from '../../../shared/legacyGhostRecovery';
 import {
@@ -95,30 +118,45 @@ import {
   filterGhostPluginItems,
   ghostWebviewOwnerKey,
   ghostPrimaryAction,
+  ghostPluginIconSource,
   marketPresentationForInstalledGhost,
   installedVisibleCount,
   nextOpenPanelIdForOwner,
   sortInstalledForDisplay,
   type GhostPluginListItem,
 } from './lib/ghostPluginViewModel';
-import { MyPublishesSection } from './MyPublishesSection';
-import { ignoredRoundStorageKey, isBatchFinished, updateRoundKey } from './lib/updateAllModel';
+import {
+  githubUpdateKey,
+  ignoredRoundStorageKey,
+  isBatchFinished,
+  updateRoundKey,
+  type NamedGithubReleaseUpdate,
+} from './lib/updateAllModel';
 import {
   getUpdateAllBatchState,
+  githubRowOutcome,
   reconcileUpdateAllBatch,
   setUpdateAllBatchHooks,
   startUpdateAllBatch,
   subscribeUpdateAllBatch,
 } from './lib/updateAllController';
+import {
+  githubReleaseTarget,
+  runGithubReleaseUpdate,
+  useGithubReleaseUpdates,
+  type GithubReleaseUpdate,
+} from './lib/githubReleaseUpdates';
 import { formatSetupGateDescription } from './lib/ghostSetupGateModel';
 import {
   PLUGIN_MANAGEMENT_CARD_GRID_CLASS,
   PLUGIN_INSTALLED_CARD_GRID_CLASS,
-  PluginManagementLayout,
-  PluginManagementPage,
+  CatalogManagementNotice,
 } from './PluginManagementLayout';
+import { usePluginListScrollRestoration } from './lib/usePluginListScrollRestoration';
 import { GhostPagePanelHost } from './GhostPagePanelHost';
-import { GhostPluginDetailView } from './GhostPluginDetailView';
+import { GhostPluginActions } from './GhostPluginActions';
+import { formatPluginMarketMetric, PluginSharedUsage } from './PluginSharedUsage';
+import { PluginPublisherBadge } from './PluginPublisherBadge';
 import {
   currentMainViewVisibilityOwner,
   readMainViewSidebarVisible,
@@ -126,20 +164,39 @@ import {
   writeMainViewSidebarVisible,
 } from '@/cindy-brain/mainViewVisibilityStore';
 import { UpdateAllDialog } from './UpdateAllDialog';
+import { PluginInstallRing } from './PluginInstallRing';
+import {
+  beginPluginInstallProgress,
+  clearFailedPluginInstallProgress,
+  dropStalePluginInstallProgress,
+  endPluginInstallProgress,
+  failPluginInstallProgress,
+  succeedPluginInstallProgress,
+  usePluginInstallProgress,
+} from './lib/pluginInstallProgress';
 import { GhostPluginIcon } from './GhostPluginIcon';
-import { MarketPluginDetailView } from './MarketPluginDetailView';
-import { PluginScopePicker, usePluginRecentWorkdirs } from './PluginScopePicker';
+import { relatedPluginCatalogCache, removeUnavailableRelatedPlugin, type PluginRelatedCatalog } from './PluginMoreDetails';
+import { PluginProjectMenu, usePluginRecentWorkdirs } from './PluginScopePicker';
 import {
   canOfferMarketInstall,
   ghostReapprovalRoute,
+  marketItemForInstalledGhost,
+  marketItemMatchesInstalledGhost,
+  publicPublisherFilter,
   marketReviewTargetsInstalledGhost,
+  pluginPresentationAuthor,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
   type PluginPresentationOrigin,
 } from './lib/pluginMarketPresentation';
 import { AddMarketplaceDialog } from './AddMarketplaceDialog';
-import { pluginMarketErrorKey } from './lib/pluginMarketErrorKey';
-import { usePluginIconRefresh } from './lib/usePluginIconRefresh';
+import { InstallGithubReleaseDialog } from './InstallGithubReleaseDialog';
+import {
+  pluginMarketErrorKey,
+  pluginMarketOrganizationAccessErrorKey,
+} from './lib/pluginMarketErrorKey';
+import { ICON_REFRESH_LEAD_MS, usePluginIconRefresh } from './lib/usePluginIconRefresh';
+import { forgetFailedMarketIcon } from './lib/pluginBrowserCache';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
 import { usePluginMarketLocaleRefresh } from './lib/usePluginMarketLocaleRefresh';
@@ -148,11 +205,42 @@ import './plugin-motion.css';
 const PLUGIN_CATALOG_TOOLBAR_CLASS =
   'plugin-catalog-toolbar mb-5 flex items-center justify-between gap-4';
 type PluginPresentationFilter = 'all' | PluginPresentationOrigin;
+
+function subscribeCatalogOnline(notify: () => void) {
+  window.addEventListener('online', notify);
+  window.addEventListener('offline', notify);
+  return () => {
+    window.removeEventListener('online', notify);
+    window.removeEventListener('offline', notify);
+  };
+}
+
 type PresentedGhostPluginItem = GhostPluginListItem & {
-  origin: PluginPresentationOrigin;
+  marketItem: PluginMarketItem | null;
+  author: string | null;
   /** 市场存在更新时的市场记录;列表卡片据此显示更新徽标与直达入口。 */
   marketUpdate: PluginMarketItem | null;
+  /** 本地插件从 GitHub Release 检查到的新版本;与 marketUpdate 互斥,市场优先。 */
+  githubUpdate: GithubReleaseUpdate | null;
 };
+
+function findInstalledRetirementReplacement(
+  ghosts: readonly InstalledGhost[],
+  marketItems: readonly PluginMarketItem[],
+  target: FeatureRetirement['replacement'],
+): InstalledGhost | undefined {
+  if (!target) return undefined;
+  const marketItem = marketItems.find((item) => item.pluginId === target.marketId);
+  // IDs may change before all installations update. Reuse either ID in the
+  // market row's namespace; without a row the existing root-only fallback stays.
+  for (const ghostId of [target.ghostId, ...(target.previousGhostIds ?? [])]) {
+    const installed = marketItem
+      ? ghosts.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost))
+      : findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, ghostId));
+    if (installed) return installed;
+  }
+  return undefined;
+}
 
 /** 推荐区来源过滤:本地装的必然在已安装区,不设「本地」档(设计定稿)。 */
 const RECOMMENDED_FILTERS: readonly PluginPresentationFilter[] = [
@@ -162,98 +250,10 @@ const RECOMMENDED_FILTERS: readonly PluginPresentationFilter[] = [
   'custom',
 ];
 
-/** 已安装区默认只展开一屏内的前 8 个，其余通过显式操作渐进展示。 */
-const MAX_VISIBLE_INSTALLED_PLUGINS = 8;
+/** 已安装首批展示 10 个，继续滚动时按相同批次追加。 */
+const MAX_VISIBLE_INSTALLED_PLUGINS = PLUGIN_PAGE_SIZE;
 /** 折叠入口只预览前三个隐藏插件，避免头像堆叠反过来抢占操作文案。 */
 const MAX_COLLAPSED_INSTALLED_PLUGIN_PREVIEWS = 3;
-
-/**
- * 本期隐藏「我的发布」二级 tab，避免与「已安装」争抢顶层布局。
- * 重新开放前必须先定首个 tab 的标签；当前「概览」仅为已被用户否掉的占位词，并非定案。
- */
-export const SHOW_MY_PUBLISHES_SECTION = false;
-
-/**
- * Product gate for the whole secondary tab experience. The overview stays mounted while tabs
- * switch, and a disabled gate returns it without an extra wrapper or hidden publishing effects.
- */
-export function MyPublishesSectionVisibilityGate({
-  visible,
-  overviewLabel,
-  publishesLabel,
-  tabsAriaLabel,
-  publishes,
-  children,
-}: {
-  visible: boolean;
-  overviewLabel: string;
-  publishesLabel: string;
-  tabsAriaLabel: string;
-  publishes: ReactNode;
-  children: ReactNode;
-}) {
-  const [activeTab, setActiveTab] = useState<'overview' | 'publishes'>('overview');
-  const id = useId();
-  const overviewTabId = `${id}-overview-tab`;
-  const overviewPanelId = `${id}-overview-panel`;
-  const publishesTabId = `${id}-publishes-tab`;
-  const publishesPanelId = `${id}-publishes-panel`;
-
-  if (!visible) return <>{children}</>;
-
-  return (
-    <>
-      <div
-        role="tablist"
-        aria-label={tabsAriaLabel}
-        className="mt-5 flex items-end gap-6 border-b border-[var(--border-default)]"
-      >
-        {([
-          ['overview', overviewLabel, overviewTabId, overviewPanelId],
-          ['publishes', publishesLabel, publishesTabId, publishesPanelId],
-        ] as const).map(([tab, label, tabId, panelId]) => {
-          const active = activeTab === tab;
-          return (
-            <button
-              key={tab}
-              id={tabId}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={panelId}
-              onClick={() => setActiveTab(tab)}
-              className={cn(
-                '-mb-px select-none border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                active
-                  ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
-                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
-      <div
-        id={overviewPanelId}
-        role="tabpanel"
-        aria-labelledby={overviewTabId}
-        hidden={activeTab !== 'overview'}
-      >
-        {children}
-      </div>
-      <div
-        id={publishesPanelId}
-        role="tabpanel"
-        aria-labelledby={publishesTabId}
-        hidden={activeTab !== 'publishes'}
-      >
-        {publishes}
-      </div>
-    </>
-  );
-}
 
 /** Keeps the installed-section disclosure rule deterministic and directly testable. */
 function visibleInstalledPluginItems<T>(items: readonly T[]): T[] {
@@ -367,6 +367,17 @@ export function shouldOpenInstalledDetailAfterMarketSuccess(isUpdate: boolean): 
   return !isUpdate;
 }
 
+function marketDetailFields(item?: PluginMarketItem) {
+  return { includeUpdates: !item || item.sourceType === 'server', includeReadme: true };
+}
+
+function installedGhostMarketKeyFor(ghosts: readonly InstalledGhost[]): string {
+  return ghosts
+    .map((ghost) => `${ghost.manifest.id}\0${ghost.manifest.version}`)
+    .sort()
+    .join('\0');
+}
+
 /** 读「忽略本轮更新」的持久值(键按数据归属分桶,见 ignoredRoundStorageKey)。 */
 function readIgnoredRound(storageKey: string): string {
   try {
@@ -383,25 +394,98 @@ function readIgnoredRound(storageKey: string): string {
  * real Ghost runtime. The page deliberately keeps the previous list/detail
  * interaction shape, while every displayed field comes from InstalledGhost.
  */
-export function GhostPluginPage({
+export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void } = {}) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const snapshotId = searchParams.get('share');
+  const closeShare = (ghost?: InstalledGhost) => {
+    const next = new URLSearchParams(searchParams); next.delete('share');
+    if (ghost) next.set('ghost', installedGhostStoragePart(ghost));
+    setSearchParams(next, { replace: true });
+  };
+  return <CatalogDeviceScope>{(device, online, generation, deviceControl) => snapshotId !== null
+    ? <LocalPluginShareView key={`${generation}:${snapshotId}:${device?.deviceId ?? 'local'}`} snapshotId={snapshotId}
+        deviceControl={deviceControl} onBack={() => closeShare()} onInstalled={closeShare} />
+    : device
+    ? <RemotePluginCatalogSource key={`${generation}:${device.deviceId}`} device={device} online={online} deviceControl={deviceControl} {...props} />
+    : <LocalPluginCatalogSource deviceControl={deviceControl} {...props} />}</CatalogDeviceScope>;
+}
+
+// Component previews can use a declarative router; production uses the data router.
+function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; active: boolean }) {
+  const router = useContext(UNSAFE_DataRouterContext);
+  return router && active ? <PluginDetailHistoryBlocker onBack={onBack} /> : null;
+}
+
+function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
+  const location = useLocation();
+  // Hash history has already moved when the blocker runs. Retain the index of
+  // the displayed route so POP toward a newer entry remains normal forward.
+  const displayedIndex = useRef<unknown>(window.history.state?.idx);
+  useLayoutEffect(() => {
+    displayedIndex.current = window.history.state?.idx;
+  }, [location.key]);
+  const blocker = useBlocker(({ historyAction }) => {
+    const destinationIndex: unknown = window.history.state?.idx;
+    return historyAction === 'POP'
+      && typeof displayedIndex.current === 'number'
+      && typeof destinationIndex === 'number'
+      && destinationIndex < displayedIndex.current;
+  });
+  const handled = useRef(false);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') { handled.current = false; return; }
+    if (handled.current) return;
+    handled.current = true;
+    // Keep the catalog route mounted, then use its existing detail return stack.
+    blocker.reset();
+    onBack();
+  }, [blocker, onBack]);
+  return null;
+}
+
+function LocalPluginCatalogSource({
   embedded = false,
+  active = true,
+  deviceControl,
   onSelectCatalogTab,
 }: {
   embedded?: boolean;
+  active?: boolean;
+  deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
 } = {}) {
   const { i18n, t } = useTranslation();
   const marketLocale = resolveSystemLocale(i18n.resolvedLanguage ?? i18n.language);
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm } = useConfirmDialog();
+
   const showPluginMarketActionError = useCallback(
     async (error: unknown) => {
+      // 用户在安装确认框里取消不是失败，不弹错误提示。
+      if (extractIpcError(error)?.code === 'MUTATION_CANCELLED') return;
       toast.error(t(pluginMarketErrorKey(error)));
     },
     [t],
   );
-  const { user, mode, dataOwnerId } = useAuth();
+  const { user, mode, dataOwnerId, dataOwnerGeneration } = useAuth();
+  const reviewUnread = usePluginReviewUpdates().updates.filter(item => item.unread);
+  const signInForContribution = useSignInToCindy('/plugins?myPlugins=1');
+  const contributionOwner = JSON.stringify([dataOwnerId, dataOwnerGeneration, user?.id, mode]);
+  const contributionOwnerRef = useRef(contributionOwner);
+  contributionOwnerRef.current = contributionOwner;
+  const contributionMounted = useRef(true);
+  useEffect(() => {
+    contributionMounted.current = true;
+    return () => { contributionMounted.current = false; };
+  }, []);
+  const contributionCache = useRef<MyPluginsPageCache>({});
+  const [contributionBusy, setContributionBusy] = useState(false);
+  const [submissionRevision, setSubmissionRevision] = useState(0);
+  const contributing = useRef<string | null>(null);
+  const [publicationDialog, setPublicationDialog] = useState<PluginPublishDialogRequest | null>(null);
+  const publicationDialogSequence = useRef(0);
   const [recommendationNonce] = useState(() => searchParams.get('recommendation'));
   const pendingRecommendation = useSyncExternalStore(
     subscribePendingPluginSuggestion,
@@ -426,7 +510,7 @@ export function GhostPluginPage({
     };
   }, [dataOwnerId, recommendationNonce]);
   const continueRecommendation = useCallback(
-    (nonce: string | undefined, ghostId: string) => {
+    async (nonce: string | undefined, ghostId: string) => {
       if (!recommendationPageMounted.current || !nonce) return false;
       const snapshot = readPluginRecommendationSnapshot();
       if (
@@ -434,9 +518,31 @@ export function GhostPluginPage({
         !snapshot.sources.some((s) => s.ghostId === ghostId && s.enabled)
       )
         return false;
+      const early = getPendingPluginSuggestion();
+      // Another plugin being installed or enabled while this request is open must not touch its project state.
+      if (!early || early.nonce !== nonce || !pendingSuggestionIsForGhost(early, ghostId)) return false;
+      // A plugin Skill is only usable in the task's project if the plugin is not disabled there: a
+      // project-level "off" outlives an uninstall, so a fresh install would still not offer the Skill.
+      // Do this before the request leaves the setup phase, so a failure here leaves it resumable.
+      if (early.skillName && early.workingDir) {
+        try {
+          const dir = early.workingDir;
+          if (window.electronAPI.ghosts.workdirPrefsSync(dir).disabled.includes(ghostId)) {
+            await window.electronAPI.ghosts.setWorkdirDisabled(dir, ghostId, false);
+          }
+        } catch {
+          return false;
+        }
+        if (!recommendationPageMounted.current || getPendingPluginSuggestion()?.nonce !== nonce) return false;
+      }
       const ready = readyPendingPluginSuggestion(nonce, dataOwnerId, ghostId);
-      if (!ready) return false;
-      navigate('/cc-agent/new', { state: { pluginSuggestionNonce: ready }, flushSync: true });
+      const pending = getPendingPluginSuggestion();
+      if (!ready || !pending) return false;
+      // Back to where the user asked: the new-task draft or the task they were in.
+      navigate(pendingPluginSuggestionReturnPath(pending), {
+        state: { pluginSuggestionNonce: ready },
+        flushSync: true,
+      });
       return true;
     },
     [dataOwnerId, navigate],
@@ -449,24 +555,24 @@ export function GhostPluginPage({
       <span>
         {t('newChat.pluginSuggestions.pending', { task: recommendation.suggestion.label })}
       </span>
-      <button
+      <Button
+        variant="secondary"
+        tone="quiet"
+        size="sm"
+        compact
         type="button"
-        className="shrink-0 rounded-full px-2 py-1 hover:bg-[var(--surface-hover)]"
         onClick={() => cancelPendingPluginSuggestion(recommendation.nonce)}
       >
         {t('newChat.pluginSuggestions.cancel')}
-      </button>
+      </Button>
     </div>
   ) : null;
   const showEnterprise = user?.membershipKind === 'org';
+  const contributor = mode === 'cloud' && (user?.membershipKind === 'personal' || user?.membershipKind === 'org');
   const ghosts = useInstalledGhosts();
   useMainViewVisibilityRevision();
   const installedGhostMarketKey = useMemo(
-    () =>
-      ghosts
-        .map((ghost) => `${ghost.manifest.id}\0${ghost.manifest.version}`)
-        .sort()
-        .join('\0'),
+    () => installedGhostMarketKeyFor(ghosts),
     [ghosts],
   );
   const installedGhostLocationsKey = ghosts
@@ -474,37 +580,107 @@ export function GhostPluginPage({
     .sort()
     .join('\0');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [installedExpanded, setInstalledExpanded] = useState(false);
-  const installedOverflowId = useId();
-  const [marketSnapshot, setMarketSnapshot] = useState<PluginMarketSnapshot | null>(null);
+  const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
+  const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
+  const catalogMemoryRef = useRef(catalogMemory);
+  catalogMemoryRef.current = catalogMemory;
+  const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
+  const [catalogTab, setCatalogTab] = usePluginCatalogState(catalogMemory, 'catalogTab');
+  const [installedLimit, setInstalledLimit] = usePluginCatalogState(catalogMemory, 'installedLimit');
+  const [marketTotal, setMarketTotal] = usePluginCatalogState(catalogMemory, 'marketTotal');
+  const [catalogRevision, setCatalogRevision] = usePluginCatalogState(catalogMemory, 'catalogRevision');
+  const [todayPool, setTodayPool] = usePluginCatalogState(catalogMemory, 'todayPool');
+  const [recommendationBatch, setRecommendationBatch] = usePluginCatalogState(catalogMemory, 'recommendationBatch');
+  const [consumedToday, setConsumedToday] = usePluginCatalogState(catalogMemory, 'consumedToday');
+  const [todayLoaded, setTodayLoaded] = usePluginCatalogState(catalogMemory, 'todayLoaded');
+  const browserCache = catalogMemory.browser;
+  const secondaryTabs = useRef<HTMLDivElement>(null);
+  const installedSentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let current = true;
+    void (async () => {
+      try {
+        await window.electronAPI.setApplicationMenuLocale(marketLocale);
+        const items = await readPluginRecommendations(catalogMemory);
+        if (current) { setTodayPool(items); setTodayLoaded(true); }
+      } catch { if (current) { setTodayPool([]); setTodayLoaded(true); } }
+    })();
+    return () => { current = false; };
+  }, [catalogMemory]);
+  const [marketSnapshot, setMarketSnapshot] = usePluginCatalogState(catalogMemory, 'snapshot');
   const [openPanelId, setOpenPanelId] = useState<string | null>(null);
   // 数据归属键:面板宿主按它失效(定义要早于消费点)。
   const panelOwnerKey = ghostWebviewOwnerKey(mode, dataOwnerId);
+  const relatedCache = relatedPluginCatalogCache(JSON.stringify([panelOwnerKey, dataOwnerGeneration]));
+  const installedGridCache = pluginInstalledGrid(catalogMemory, query);
   const ignoredRoundKey = ignoredRoundStorageKey(mode, dataOwnerId);
   const [ignoredRound, setIgnoredRound] = useState(() => readIgnoredRound(ignoredRoundKey));
   // 账号 / 本地云模式切换:换桶重读,不把上一个身份的「忽略本轮」带进来。
   useEffect(() => {
     setIgnoredRound(readIgnoredRound(ignoredRoundKey));
   }, [ignoredRoundKey]);
-  const [originFilter, setOriginFilter] = useState<PluginPresentationFilter>('all');
-  const [marketDetail, setMarketDetail] = useState<PluginMarketDetail | null>(null);
-  const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
+  const [originFilter, setOriginFilter] = usePluginCatalogState(catalogMemory, 'originFilter');
+  const [searchScope, setSearchScope] = usePluginCatalogState(catalogMemory, 'searchScope');
+  const [marketDetail, setMarketDetail] = useState<PluginMarketItem | PluginMarketDetail | null>(null);
+  const [marketDetailError, setMarketDetailError] = useState<string | null>(null);
+  const [marketDetailRefreshing, setMarketDetailRefreshing] = useState(false);
+  const relatedMarketTrail = useRef<{ owner: string; items: Array<PluginMarketItem | { installedId: string }> }>({ owner: catalogOwnerKey, items: [] });
+  if (relatedMarketTrail.current.owner !== catalogOwnerKey) relatedMarketTrail.current = { owner: catalogOwnerKey, items: [] };
+  useEffect(() => {
+    if (!marketDetail && !selectedId) relatedMarketTrail.current.items.length = 0;
+  }, [marketDetail, selectedId]);
+  const detailCache = marketDetailCacheFor(catalogOwnerKey);
+  const activeDetailCacheRef = useRef(detailCache);
+  const foregroundDetailRefresh = useRef<(() => Promise<void>) | null>(null);
+  activeDetailCacheRef.current = detailCache;
+  const lastDetailScrollRef = useRef(0);
+  useEffect(() => {
+    const onScroll = () => { lastDetailScrollRef.current = Date.now(); };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', onScroll, true);
+  }, []);
+  const prefetchMarketDetail = useCallback((item: PluginMarketItem, isCurrent: () => boolean) => {
+    const scrollStamp = lastDetailScrollRef.current;
+    if (Date.now() - scrollStamp < 250) return;
+    const fields = marketDetailFields(item);
+    detailCache.prefetch(item.pluginId,
+      async () => retainMarketDetailIcon(await window.electronAPI.pluginMarket.detail(item.pluginId, fields), item),
+      () => isCurrent() && lastDetailScrollRef.current === scrollStamp && activeDetailCacheRef.current === detailCache, fields);
+  }, [detailCache]);
+  const contributionViewKey = JSON.stringify([location.key, selectedId, marketDetail?.pluginId]);
+  const contributionView = useRef({ key: contributionViewKey, token: {} });
+  if (contributionView.current.key !== contributionViewKey)
+    contributionView.current = { key: contributionViewKey, token: {} };
+  // 列表与详情是互斥分支;列表节点会卸载,返回时需显式恢复进入前的滚动位置。
+  const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
+  const {
+    listRef: pluginCatalogListRef,
+    onListScroll: onPluginCatalogScroll,
+    capture: capturePluginCatalogScroll,
+    requestRestore: requestPluginCatalogScrollRestore,
+    clearPendingRestore: clearPluginCatalogScrollRestore,
+  } = usePluginListScrollRestoration(pluginCatalogVisible, catalogMemory.scroll);
+  const githubUpdates = useGithubReleaseUpdates(
+    ghosts, active && pluginCatalogVisible, dataOwnerId, dataOwnerGeneration,
+  );
+  const [marketBusy, setMarketBusy] = useState<{ pluginId: string; intent: 'detail' | 'install' } | null>(null);
+  const marketBusyId = marketBusy?.pluginId ?? null;
+  const marketInstallBusyId = marketBusy?.intent === 'install' ? marketBusy.pluginId : null;
   // 市场操作的同步互斥锁。React state 在提交前有窗口期,快速连点会让多个回调
   // 都读到 null;ref 先到先得,state 只驱动按钮禁用等 UI 展示。每次占锁都返回
   // 唯一 lease,避免账号/模式切换后的旧异步流程误释放新流程持有的同 pluginId 锁。
   const marketBusyLockRef = useRef<{ pluginId: string } | null>(null);
-  const acquireMarketBusy = useCallback((pluginId: string) => {
+  const acquireMarketBusy = useCallback((pluginId: string, intent: 'detail' | 'install' = 'install') => {
     if (marketBusyLockRef.current !== null) return null;
-    const lease = { pluginId };
+    const lease = { pluginId, intent };
     marketBusyLockRef.current = lease;
-    setMarketBusyId(pluginId);
+    setMarketBusy(lease);
     return lease;
   }, []);
   const releaseMarketBusy = useCallback((lease: { pluginId: string }) => {
     if (marketBusyLockRef.current !== lease) return;
     marketBusyLockRef.current = null;
-    setMarketBusyId((current) => (current === lease.pluginId ? null : current));
+    setMarketBusy((current) => (current === lease ? null : current));
   }, []);
   const isMarketBusyLeaseActive = useCallback(
     (lease: { pluginId: string }) => marketBusyLockRef.current === lease,
@@ -519,23 +695,28 @@ export function GhostPluginPage({
   const [legacyRecoveryStatus, setLegacyRecoveryStatus] =
     useState<LegacyGhostRecoveryStatus | null>(null);
   const [legacyRecoveryRetrying, setLegacyRecoveryRetrying] = useState(false);
-  const refreshMarket = useCallback(async (preserveOnError = false) => {
+  const refreshMarket = useCallback(async (preserveOnError = false, background = false, renewIcons = false) => {
+    installedGhostMarketKeyRef.current = installedGhostMarketKeyFor(readInstalledGhostsSnapshot());
     const requestId = ++marketRefreshRequestRef.current;
+    const owner = contributionOwnerRef.current;
+    const memory = catalogMemoryRef.current;
+    const current = () => requestId === marketRefreshRequestRef.current && contributionOwnerRef.current === owner && catalogMemoryRef.current === memory;
     try {
-      const snapshot = await window.electronAPI.pluginMarket.snapshot();
-      if (requestId !== marketRefreshRequestRef.current) return;
-      // Main intentionally represents market outages as data so the initial page can render a
-      // non-blocking empty state. During icon renewal, convert that fulfilled unavailable result
-      // back into a failure: the catch path preserves the visible snapshot and the hook retries.
+      const snapshot = await readLocalPluginSnapshot(memory, !background, renewIcons);
+      if (!current()) return;
+      setMarketSnapshot(snapshot);
+      lastMarketRefreshAtRef.current = Date.now();
+      // The icon renewal caller already refreshes catalog pages with fresh URLs.
+      if (!renewIcons && current()) await memory.browser.current.refresh?.();
+      // Publish successful sources before reporting an official outage to the
+      // existing icon-renewal retry hook. Failed sources retain their old data.
       if (preserveOnError && snapshot.unavailableReason !== null) {
         throw new Error(snapshot.unavailableReason);
       }
-      setMarketSnapshot(snapshot);
-      lastMarketRefreshAtRef.current = Date.now();
     } catch (error) {
-      if (requestId !== marketRefreshRequestRef.current) return;
+      if (!current()) return;
       setMarketSnapshot((current) =>
-        preserveOnError && current
+        current
           ? current
           : {
               items: [],
@@ -549,22 +730,40 @@ export function GhostPluginPage({
       if (preserveOnError) throw error;
     }
   }, []);
+  // 失败原因已经用提示告诉过用户;离开插件页后不再留着失败标记。
+  useEffect(() => clearFailedPluginInstallProgress, []);
   useEffect(() => {
-    setMarketSnapshot(null);
     setMarketDetail(null);
     marketBusyLockRef.current = null;
-    setMarketBusyId(null);
+    setMarketBusy(null);
+    // The page stays mounted across account and mode switches: rings started by the previous
+    // owner go now. A running batch of the current owner is untouched.
+    dropStalePluginInstallProgress();
     marketDetailRequestRef.current += 1;
+    // The retained bucket may have missed installation changes off-route.
+    // Show it immediately, but revalidate once through the existing reader.
     void refreshMarket();
-  }, [refreshMarket, mode, dataOwnerId]);
-  const refreshMarketOnForeground = useCallback(() => refreshMarket(true), [refreshMarket]);
+  }, [clearPluginCatalogScrollRestore, refreshMarket, mode, dataOwnerId, dataOwnerGeneration]);
+  const refreshMarketOnForeground = useCallback(async () => {
+    await Promise.all([refreshMarket(true), foregroundDetailRefresh.current?.()]);
+  }, [refreshMarket]);
   usePluginMarketForegroundRefresh(refreshMarketOnForeground, lastMarketRefreshAtRef);
   useEffect(() => {
-    if (installedGhostMarketKeyRef.current === installedGhostMarketKey) return;
-    installedGhostMarketKeyRef.current = installedGhostMarketKey;
+    return window.electronAPI.pluginMarket.onUpdateConsentHoldsChanged(() => {
+      void refreshMarket(true).catch(() => undefined);
+    });
+  }, [refreshMarket]);
+  useEffect(() => {
+    if (
+      installedGhostMarketKeyRef.current === installedGhostMarketKey ||
+      marketBusyLockRef.current !== null
+    ) {
+      return;
+    }
     // 已装集合或版本变化(装/卸/后台更新)时刷新市场;排序是反应式的。
+    // 安装广播早于市场账本提交；等待事务收尾，由成功刷新消费，失败/取消后补刷。
     void refreshMarket(true).catch(() => undefined);
-  }, [installedGhostMarketKey, refreshMarket]);
+  }, [installedGhostMarketKey, marketBusyId, refreshMarket]);
   const activeSessionWorkingDir = useSyncExternalStore(
     subscribeToLastWorkingDir,
     getLastWorkingDir,
@@ -573,23 +772,30 @@ export function GhostPluginPage({
   const recentWorkdirs = usePluginRecentWorkdirs();
   const [scopeDir, setScopeDir] = useState<string | null>(null);
   const scopeDirRef = useRef<string | null>(scopeDir);
+  const scopeKeyRef = useRef<string | undefined>(undefined);
   scopeDirRef.current = scopeDir;
   const [projectDisabled, setProjectDisabled] = useState<Set<string>>(() => new Set());
   const handlePickScope = useCallback((dir: string | null) => {
     setScopeDir(dir);
+    scopeDirRef.current = dir;
+    scopeKeyRef.current = undefined;
     if (!dir) {
       setProjectDisabled(new Set());
       return;
     }
     try {
-      setProjectDisabled(new Set(window.electronAPI.ghosts.workdirPrefsSync(dir).disabled));
+      const policy = window.electronAPI.ghosts.workdirPrefsSync(dir);
+      scopeKeyRef.current = policy.workdirKey;
+      setProjectDisabled(new Set(policy.disabled));
     } catch {
       setProjectDisabled(new Set());
     }
   }, []);
   useEffect(() => {
     if (!recommendation) return;
-    const target = ghosts.find((g) => g.manifest.id === recommendation.suggestion.pluginId);
+    const target = recommendation.suggestion.pluginId
+      ? findInstalledGhostByInstanceId(ghosts, recommendation.suggestion.pluginId)
+      : undefined;
     handlePickScope(target?.enabled ? recommendation.workingDir : null);
   }, [recommendation?.nonce, handlePickScope]);
   const effectiveEnabled = useCallback(
@@ -600,13 +806,20 @@ export function GhostPluginPage({
   const [recentGhostIds, setRecentGhostIds] = useState(
     () => window.electronAPI.ghosts.recentUsageSync().ids,
   );
+  useEffect(() => window.electronAPI.ghosts.onWorkdirPrefsChanged?.((policy, ownerStamp) => {
+    if (!scopeDirRef.current || !isDataOwnerPushCurrent(ownerStamp)) return;
+    if (scopeKeyRef.current === undefined) { handlePickScope(scopeDirRef.current); return; }
+    if (scopeKeyRef.current === policy.workdirKey) setProjectDisabled(new Set(policy.disabled));
+  }), [handlePickScope]);
   useEffect(
     () =>
       window.electronAPI.ghosts.onChanged(() => {
         const dir = scopeDirRef.current;
         if (dir) {
           try {
-            setProjectDisabled(new Set(window.electronAPI.ghosts.workdirPrefsSync(dir).disabled));
+            const policy = window.electronAPI.ghosts.workdirPrefsSync(dir);
+            scopeKeyRef.current = policy.workdirKey;
+            setProjectDisabled(new Set(policy.disabled));
           } catch {
             // Keep the current project snapshot if another window races the read.
           }
@@ -667,20 +880,33 @@ export function GhostPluginPage({
   }, [searchParams, setSearchParams]);
   // 引用稳定:批次对账 effect 以它为依赖,裸 `?? []` 每次渲染都是新数组会空转。
   const marketItems = useMemo(() => marketSnapshot?.items ?? [], [marketSnapshot]);
+  const publicPublishersByPluginId = useMemo(() => {
+    const publishers = new Map<string, PluginMarketItem['publisherKind']>();
+    for (const item of marketItems) {
+      if (publicPublisherFilter(item)) publishers.set(item.pluginId, item.publisherKind);
+    }
+    return publishers;
+  }, [marketItems]);
+  const todayCandidates = useMemo(() => todayPool.filter(item => {
+    const latest = marketItems.find(current => current.pluginId === item.pluginId) ?? item;
+    return !consumedToday.has(item.pluginId) && latest.installState !== 'installed' && latest.installState !== 'update-available';
+  }), [todayPool, marketItems, consumedToday]);
+  const todayItems = useMemo(() => selectPluginRecommendationBatch(todayCandidates, recommendationBatch), [todayCandidates, recommendationBatch]);
   const customSourceNames = useMemo(
     () => marketSnapshot?.customSourceNames ?? [],
     [marketSnapshot?.customSourceNames],
   );
+  const catalogDataRevision = useMemo(() => JSON.stringify([
+    catalogRevision, showEnterprise, user?.orgId, installedGhostMarketKey, customSourceNames,
+    marketSnapshot?.organizationAccessError ?? null, marketSnapshot?.unavailableCustomSourceNames ?? [],
+    marketSnapshot?.items.map(item => [item.pluginId, item.installState, item.releaseId, item.version]) ?? [],
+  ]), [catalogRevision, showEnterprise, user?.orgId, installedGhostMarketKey, customSourceNames, marketSnapshot]);
   const [addMarketplaceOpen, setAddMarketplaceOpen] = useState(false);
-  const marketByGhostId = useMemo(() => {
-    const map = new Map<string, PluginMarketItem>();
-    for (const item of marketItems) {
-      // 非当前路由的同 id 条目只出现在「可替换」市场卡片，
-      // 不得投影成已装卡片的普通更新。
-      if (item.installState !== 'conflict') map.set(item.ghostId, item);
-    }
-    return map;
-  }, [marketItems]);
+  const [githubInstallOwner, setGithubInstallOwner] = useState<string | null>(null);
+  const githubUpdateByInstanceId = useMemo(
+    () => new Map(githubUpdates.map((update) => [update.instanceId, update])),
+    [githubUpdates],
+  );
   const allInstalledItems = useMemo<PresentedGhostPluginItem[]>(
     () =>
       ghosts
@@ -692,17 +918,34 @@ export function GhostPluginPage({
             !ghosts.some((candidate) => candidate.manifest.id === 'xd-mivo'),
         )
         .map((ghost) => {
-          const marketItem = marketByGhostId.get(ghost.manifest.id) ?? null;
+          const marketItem = marketItemForInstalledGhost(marketItems, ghost);
           const presentation = marketPresentationForInstalledGhost(ghost, marketItem);
+          const listItem = toGhostPluginListItem(ghost, presentation);
+          const marketUpdate = ghost.retirement ? null : pluginUpdateForInstalledVersion(marketItem);
+          const recordedPublisher = ghost.publishingSource?.kind === 'public-market'
+            ? publicPublishersByPluginId.get(ghost.publishingSource.pluginId)
+            : undefined;
           return {
-            ...toGhostPluginListItem(ghost, presentation),
-            origin: pluginPresentationOrigin(marketItem),
+            ...listItem,
+            origin: marketItem ? pluginPresentationOrigin(marketItem) : listItem.origin,
+            publisherKind: recordedPublisher ?? listItem.publisherKind,
+            marketItem,
+            // 服务端的空署名代表匿名；公域来源缺少可信投影时也不回退包内作者。
+            author: presentation
+              ? presentation.author
+              : ghost.publishingSource?.kind === 'public-market' ||
+                  (marketItem?.sourceType === 'server' && marketItem.scope === 'public')
+                ? null
+                : ghost.manifest.author ?? null,
             // 同版本展示刷新由 main 标成 installed;legacy-unresolved 仍保留
             // update-available,以便用户用市场包替换未验证的本地字节。
-            marketUpdate: pluginUpdateForInstalledVersion(marketItem),
+            marketUpdate,
+            githubUpdate: marketUpdate
+              ? null
+              : githubUpdateByInstanceId.get(installedGhostStoragePart(ghost)) ?? null,
           };
         }),
-    [ghosts, marketByGhostId],
+    [ghosts, marketItems, publicPublishersByPluginId, githubUpdateByInstanceId],
   );
   const installedItems = useMemo(
     () =>
@@ -711,31 +954,42 @@ export function GhostPluginPage({
         : allInstalledItems.filter((item) => item.origin !== 'organization'),
     [allInstalledItems, showEnterprise],
   );
+  const publishableInstalledItems = useMemo(() => {
+    const eligible = new Set(ghosts.filter((ghost) =>
+      ghost.publishingSource?.kind === 'local' &&
+      !localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost)),
+    ).map(installedGhostStoragePart));
+    return allInstalledItems.filter((item) => eligible.has(item.id));
+  }, [ghosts, marketItems, allInstalledItems]);
+  const teamPublishableInstalledItems = useMemo(() => {
+    if (!showEnterprise) return [];
+    const eligible = new Set(ghosts.filter((ghost) => teamPublishingUnavailableKey(ghost) === null)
+      .map(installedGhostStoragePart));
+    return allInstalledItems.filter((item) => eligible.has(item.id));
+  }, [ghosts, allInstalledItems, showEnterprise]);
+  const { track: trackTeamPublish } = useTeamPublishProgress();
+  const startTeamPublish = useCallback(async (instanceId: string) => {
+    try {
+      const started = await window.electronAPI.pluginPublisher.startInstalled(instanceId);
+      const name = teamPublishableInstalledItems.find((item) => item.id === instanceId)?.name ?? instanceId;
+      trackTeamPublish(started.transferId, name);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [teamPublishableInstalledItems, trackTeamPublish]);
+  const teamPublishing = useMemo(() => showEnterprise ? {
+    orgName: user?.orgName ?? user?.orgSlug ?? '',
+    plugins: teamPublishableInstalledItems,
+    onStart: startTeamPublish,
+  } : undefined, [showEnterprise, user?.orgName, user?.orgSlug, teamPublishableInstalledItems, startTeamPublish]);
+  // The detail's 「发布插件」 marks team plugins under review or with a version already submitted, like
+  // the 「发布插件」 page: one read per opening, kept through the dialog's exit animation.
+  const detailTeamPlugins = useTeamPlugins(Boolean(teamPublishing) && publicationDialog?.owner === contributionOwner,
+    contributionOwner, publicationDialog?.id ?? 0);
   const searchedInstalledItems = useMemo(
     () => filterGhostPluginItems(installedItems, query),
     [installedItems, query],
-  );
-  const searchedAvailableMarketItems = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    return marketItems.filter((item) => {
-      if (item.installState === 'installed' || item.installState === 'update-available') {
-        return false;
-      }
-      if (!showEnterprise && pluginPresentationOrigin(item) === 'organization') return false;
-      return `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`
-        .toLocaleLowerCase()
-        .includes(normalizedQuery);
-    });
-  }, [marketItems, query, showEnterprise]);
-  const recommendedFilters = useMemo(
-    () =>
-      RECOMMENDED_FILTERS.filter((filter) => {
-        if (filter === 'organization') return showEnterprise;
-        // 未添加任何自定义市场时不显示"自定义"档(与组织档的隐藏模式一致)。
-        if (filter === 'custom') return customSourceNames.length > 0;
-        return true;
-      }),
-    [customSourceNames.length, showEnterprise],
   );
   const effectiveOriginFilter =
     !showEnterprise && originFilter === 'organization'
@@ -743,49 +997,6 @@ export function GhostPluginPage({
       : originFilter === 'custom' && customSourceNames.length === 0
         ? 'all'
         : originFilter;
-  const availableMarketItems = useMemo(
-    () =>
-      effectiveOriginFilter === 'all'
-        ? searchedAvailableMarketItems
-        : searchedAvailableMarketItems.filter(
-            (item) => pluginPresentationOrigin(item) === effectiveOriginFilter,
-          ),
-    [effectiveOriginFilter, searchedAvailableMarketItems],
-  );
-  // 「自定义」档内按来源市场分组(≥2 个源时展示小标题);组顺序沿用市场添加顺序。
-  const customGroups = useMemo(() => {
-    if (effectiveOriginFilter !== 'custom') return null;
-    const groups = new Map<string, PluginMarketItem[]>();
-    for (const item of availableMarketItems) {
-      const key = item.sourceMarketName ?? '';
-      const list = groups.get(key);
-      if (list) {
-        list.push(item);
-      } else {
-        groups.set(key, [item]);
-      }
-    }
-    return [...groups.entries()].sort((a, b) => {
-      const aIndex = customSourceNames.indexOf(a[0]);
-      const bIndex = customSourceNames.indexOf(b[0]);
-      return (
-        (aIndex === -1 ? Number.MAX_SAFE_INTEGER : aIndex) -
-        (bIndex === -1 ? Number.MAX_SAFE_INTEGER : bIndex)
-      );
-    });
-  }, [availableMarketItems, customSourceNames, effectiveOriginFilter]);
-  const recommendedCounts = useMemo(() => {
-    const counts: Record<PluginPresentationOrigin, number> = {
-      public: 0,
-      organization: 0,
-      local: 0,
-      custom: 0,
-    };
-    for (const item of searchedAvailableMarketItems) {
-      counts[pluginPresentationOrigin(item)] += 1;
-    }
-    return counts;
-  }, [searchedAvailableMarketItems]);
 
   // ── 已安装区排序:未读通知(新→旧) → 最近使用 → 基础序,实时计算 ──
   // 反应式而非冻结快照:排序信号变化即重排。安全边界——`markUsed` 只在对话里
@@ -798,13 +1009,6 @@ export function GhostPluginPage({
     () => new Map(unreadEntries.map((entry) => [entry.ghostId, entry.at])),
     [unreadEntries],
   );
-  // 切账号/模式收起折叠区:换 owner 的已装集合不同,上一个身份的展开态不带过去。
-  const collapseOwnerKeyRef = useRef(panelOwnerKey);
-  useEffect(() => {
-    if (collapseOwnerKeyRef.current === panelOwnerKey) return;
-    collapseOwnerKeyRef.current = panelOwnerKey;
-    setInstalledExpanded(false);
-  }, [panelOwnerKey]);
   const displayInstalledItems = useMemo(
     () =>
       sortInstalledForDisplay(searchedInstalledItems, {
@@ -813,28 +1017,38 @@ export function GhostPluginPage({
       }),
     [searchedInstalledItems, recentGhostIds, unreadAtById],
   );
-  // 未读通知永不折叠:可见窗口至少 MAX_VISIBLE_INSTALLED_PLUGINS 个,并容纳全部
-  // 未读——未读已排在最前,按未读数量扩窗即可保证它们都落在可见区(更新可被折叠)。
-  const visibleInstalledCount = useMemo(
-    () => installedVisibleCount(displayInstalledItems, unreadAtById, MAX_VISIBLE_INSTALLED_PLUGINS),
-    [displayInstalledItems, unreadAtById],
-  );
   const primaryInstalledItems = useMemo(
-    () => displayInstalledItems.slice(0, visibleInstalledCount),
-    [displayInstalledItems, visibleInstalledCount],
+    () => displayInstalledItems.slice(0, installedLimit),
+    [displayInstalledItems, installedLimit],
   );
-  const additionalInstalledItems = useMemo(
-    () => displayInstalledItems.slice(visibleInstalledCount),
-    [displayInstalledItems, visibleInstalledCount],
-  );
-  const hiddenInstalledCount = Math.max(0, displayInstalledItems.length - visibleInstalledCount);
+  const showInstalledEmpty = installedItems.length === 0 && !legacyRecoveryStatus &&
+    (catalogTab === 'installed' || !!query.trim());
+  useEffect(() => {
+    const sentinel = installedSentinel.current;
+    const root = pluginCatalogListRef.current;
+    if (!pluginCatalogVisible || (!query.trim() && catalogTab !== 'installed') || !sentinel || !root
+      || installedLimit >= displayInstalledItems.length) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setInstalledLimit(count => Math.min(count + PLUGIN_PAGE_SIZE, displayInstalledItems.length));
+    }, { root, rootMargin: '80px' });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [catalogTab, query, pluginCatalogVisible, installedLimit, displayInstalledItems.length, pluginCatalogListRef]);
 
   // ── 更新横幅与批量更新：作为自动更新失败／忙碌跳过后的手动重试入口 ──
   const updatableInstalledItems = useMemo(
-    () => installedItems.filter((item) => item.marketUpdate !== null),
+    () => installedItems.filter((item) => item.marketUpdate !== null || item.githubUpdate !== null),
     [installedItems],
   );
-  const currentRoundKey = useMemo(() => updateRoundKey(marketItems), [marketItems]);
+  const githubBannerUpdates = useMemo<NamedGithubReleaseUpdate[]>(
+    () => updatableInstalledItems.flatMap((item) =>
+      item.githubUpdate ? [{ ...item.githubUpdate, name: item.name }] : []),
+    [updatableInstalledItems],
+  );
+  const currentRoundKey = useMemo(
+    () => updateRoundKey(marketItems, githubBannerUpdates),
+    [marketItems, githubBannerUpdates],
+  );
   const handleIgnoreRound = useCallback(() => {
     try {
       window.localStorage.setItem(ignoredRoundKey, currentRoundKey);
@@ -864,23 +1078,57 @@ export function GhostPluginPage({
     (updatableInstalledItems.length > 0 &&
       (currentRoundKey === '' || ignoredRound !== currentRoundKey));
   const selectedGhost = selectedId
-    ? (ghosts.find((ghost) => ghost.manifest.id === selectedId) ?? null)
+    ? (findInstalledGhostByInstanceId(ghosts, selectedId) ?? null)
     : null;
   const selectedPresentation = selectedGhost
     ? marketPresentationForInstalledGhost(
         selectedGhost,
-        marketByGhostId.get(selectedGhost.manifest.id),
+        marketItemForInstalledGhost(marketItems, selectedGhost),
       )
     : null;
   const selectedDetail = selectedGhost
     ? toGhostPluginDetail(selectedGhost, selectedPresentation)
     : null;
-  const selectedMarketInstall = selectedDetail
-    ? (marketByGhostId.get(selectedDetail.id) ?? null)
+  const selectedMarketInstall = selectedGhost
+    ? marketItemForInstalledGhost(marketItems, selectedGhost)
     : null;
   const selectedMarketUpdate = selectedDetail
     ? pluginUpdateForInstalledVersion(selectedMarketInstall)
     : null;
+  const updatePluginId = selectedMarketUpdate?.pluginId;
+  const updateReleaseId = selectedMarketUpdate?.releaseId;
+  const historyPluginId = selectedMarketInstall?.sourceType === 'server' ? selectedMarketInstall.pluginId : undefined;
+  const historyReleaseId = historyPluginId ? selectedMarketInstall?.releaseId : undefined;
+  const notesPluginId = historyPluginId ?? updatePluginId;
+  const notesReleaseId = historyReleaseId ?? updateReleaseId;
+  const cachedUpdate = notesPluginId ? detailCache.peek(notesPluginId) : undefined;
+  const catalogOnline = useSyncExternalStore(subscribeCatalogOnline, () => navigator.onLine);
+  const updateNotes = updatePluginId && cachedUpdate?.releaseId === updateReleaseId
+    ? cachedUpdate?.manifest.releaseNotes : undefined;
+  const releaseUpdates = catalogOnline && cachedUpdate?.releaseId === historyReleaseId ? cachedUpdate?.updates : undefined;
+  const [, setUpdateNotesRevision] = useState(0);
+  useEffect(() => {
+    if (!active || !selectedId || !notesPluginId || !notesReleaseId || !catalogOnline) return;
+    const cached = detailCache.peek(notesPluginId);
+    if (cached?.releaseId === notesReleaseId && (!historyPluginId || cached.updates !== undefined)) return;
+    let current = true;
+    let requested = false;
+    const fields = historyPluginId ? { includeUpdates: true, includeReadme: false } : undefined;
+    const load = (mode: 'open' | 'background') => detailCache.load(notesPluginId, () => {
+      requested = true;
+      return window.electronAPI.pluginMarket.detail(notesPluginId, fields);
+    }, mode, () => current, fields).catch(() => undefined);
+    void (async () => {
+      let result = await load(cached && cached.releaseId !== notesReleaseId ? 'background' : 'open');
+      // A refreshed snapshot can join the previous release's in-flight read.
+      // If that read cannot satisfy the new snapshot, make one fresh request.
+      if (current && historyPluginId && !requested && result?.releaseId !== notesReleaseId) {
+        result = await load('background');
+      }
+      if (current && result?.releaseId === notesReleaseId) setUpdateNotesRevision(revision => revision + 1);
+    })();
+    return () => { current = false; };
+  }, [active, catalogOnline, detailCache, historyPluginId, notesPluginId, notesReleaseId, selectedId]);
   const selectedMainViewSidebarVisible = selectedDetail?.hasMainView
     ? readMainViewSidebarVisible(dataOwnerId, selectedDetail.id)
     : true;
@@ -888,10 +1136,10 @@ export function GhostPluginPage({
   // ── 面板收束:页面独占的插件面板宿主;停用/卸载/换形态自动失效 ──
   const openPanelGhost = useMemo(() => {
     if (!openPanelId) return null;
-    const ghost = ghosts.find((candidate) => candidate.manifest.id === openPanelId);
+    const ghost = findInstalledGhostByInstanceId(ghosts, openPanelId) ?? null;
     if (!ghost) return null;
     if (ghost.manifest.panel?.position !== 'tab') return null;
-    if (!effectiveEnabled(ghost.manifest.id, ghost.enabled)) return null;
+    if (!effectiveEnabled(installedGhostStoragePart(ghost), ghost.enabled)) return null;
     return ghost;
   }, [effectiveEnabled, ghosts, openPanelId]);
   useEffect(() => {
@@ -918,23 +1166,19 @@ export function GhostPluginPage({
     setOpenPanelId((current) => nextOpenPanelIdForOwner(previous, panelOwnerKey, current));
   }, [panelOwnerKey]);
 
+  // 停靠形态的面板现在以右侧栏全局页签承载:状态只分「在右侧栏中」与「已从右侧栏关闭」。
+  const globalTabs = useGlobalTabs();
   const panelStatus = useMemo(() => {
     if (!selectedDetail || selectedDetail.panelMinWidth === null) return null;
     // 页签形态(面板收束):由插件页承载,没有停靠状态可言。
     if (selectedDetail.tabPanel) return t('settings.ghosts.detail.panelPageHosted');
-    try {
-      const kind = ghostPanelKind(selectedDetail.id);
-      const docked =
-        findSplitChildByPanelKind(window.electronAPI.layout.getStateSync().layout, kind) !== null;
-      return docked
-        ? t('settings.ghosts.detail.panelDocked', {
-            min: selectedDetail.panelMinWidth,
-          })
-        : t('settings.ghosts.detail.panelNotDocked');
-    } catch {
-      return t('settings.ghosts.detail.panelNotDocked');
-    }
-  }, [selectedDetail, t]);
+    const inSidebar = globalTabs.some(
+      (tab) => (tab.state as { instanceId?: string } | null)?.instanceId === selectedDetail.id,
+    );
+    return inSidebar
+      ? t('settings.ghosts.detail.panelInSidebar')
+      : t('settings.ghosts.detail.panelDismissed');
+  }, [globalTabs, selectedDetail, t]);
 
   const handleToggle = useCallback(
     async (id: string, enabled: boolean, displayName: string) => {
@@ -943,7 +1187,7 @@ export function GhostPluginPage({
         const dir = scopeDirRef.current;
         if (dir) {
           const result = await window.electronAPI.ghosts.setWorkdirDisabled(dir, id, !enabled);
-          setProjectDisabled(new Set(result.disabled));
+          if (scopeDirRef.current === dir) setProjectDisabled(new Set(result.disabled));
           toast.success(
             t(
               enabled
@@ -955,7 +1199,7 @@ export function GhostPluginPage({
         } else {
           await window.electronAPI.ghosts.setEnabled(id, enabled);
         }
-        if (enabled) continueRecommendation(pendingNonce, id);
+        if (enabled) await continueRecommendation(pendingNonce, id);
       } catch (error) {
         toast.error(t(ghostInstallErrorKey(extractIpcError(error)?.code)));
       }
@@ -972,6 +1216,7 @@ export function GhostPluginPage({
     }): Promise<InstalledGhost | null> => {
       const result = await window.electronAPI.pluginMarket.install(input.pluginId, input.options);
       if (!input.isStillActive()) return null;
+      setConsumedToday(current => new Set([...current, input.pluginId]));
       return result.ghost;
     },
     [],
@@ -979,9 +1224,11 @@ export function GhostPluginPage({
 
   // 目录详情用于发现与能力展示；点击更新后由 Main 下载并校验真实包后直接落位。
   const handleMarketUpdate = useCallback(
-    async (ghostId: string) => {
-      const marketItem = marketByGhostId.get(ghostId);
-      const installedGhost = ghosts.find((ghost) => ghost.manifest.id === ghostId) ?? null;
+    async (instanceId: string) => {
+      const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
+      const marketItem = installedGhost
+        ? marketItemForInstalledGhost(marketItems, installedGhost)
+        : null;
       if (
         !marketItem ||
         !marketReviewTargetsInstalledGhost(marketItem, installedGhost?.approval.state)
@@ -996,6 +1243,8 @@ export function GhostPluginPage({
       // 列表每张卡都有直达入口,同步互斥防止并发更新互相覆盖忙碌状态。
       const marketBusyLease = acquireMarketBusy(marketItem.pluginId);
       if (!marketBusyLease) return;
+      // 点下去立刻显示「正在准备」,后续步骤由 Main 的进度推送填入。
+      beginPluginInstallProgress(marketItem.pluginId);
       try {
         const next = await window.electronAPI.pluginMarket.detail(marketItem.pluginId);
         if (!isMarketBusyLeaseActive(marketBusyLease)) return;
@@ -1016,6 +1265,7 @@ export function GhostPluginPage({
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
         if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        succeedPluginInstallProgress(marketItem.pluginId);
         toast.success(
           t('settings.ghosts.toast.updated', {
             name: ghost.manifest.name,
@@ -1026,9 +1276,14 @@ export function GhostPluginPage({
         await refreshMarket();
       } catch (error) {
         if (isMarketBusyLeaseActive(marketBusyLease)) {
+          // 用户在确认框里取消不是失败,不留失败标记。
+          if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
+            failPluginInstallProgress(marketItem.pluginId, t(pluginMarketErrorKey(error)));
+          }
           await showPluginMarketActionError(error);
         }
       } finally {
+        endPluginInstallProgress(marketItem.pluginId);
         releaseMarketBusy(marketBusyLease);
       }
     },
@@ -1037,7 +1292,7 @@ export function GhostPluginPage({
       ghosts,
       isMarketBusyLeaseActive,
       installMarketPackage,
-      marketByGhostId,
+      marketItems,
       refreshMarket,
       releaseMarketBusy,
       showPluginMarketActionError,
@@ -1060,15 +1315,19 @@ export function GhostPluginPage({
    * 完整安装记录，不新增能力确认。
    */
   const handleRecoverInstall = useCallback(
-    async (ghostId: string) => {
-      if (ghosts.find((ghost) => ghost.manifest.id === ghostId)?.builtin) return;
-      if (ghostReapprovalRoute(marketByGhostId.get(ghostId)) === 'market') {
-        await handleMarketUpdate(ghostId);
+    async (instanceId: string) => {
+      const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
+      if (installedGhost?.builtin) return;
+      if (
+        ghostReapprovalRoute(installedGhost ? marketItemForInstalledGhost(marketItems, installedGhost) : null) ===
+        'market'
+      ) {
+        await handleMarketUpdate(instanceId);
         return;
       }
-      await pickAndUpdateGhost(ghostId, { t });
+      await pickAndUpdateGhost(instanceId, { t });
     },
-    [ghosts, handleMarketUpdate, marketByGhostId, t],
+    [ghosts, handleMarketUpdate, marketItems, t],
   );
 
   const handleUpdateFromFile = useCallback(async () => {
@@ -1096,37 +1355,66 @@ export function GhostPluginPage({
     if (marketBusyLockRef.current !== null) return;
     startUpdateAllBatch(
       updatableInstalledItems.flatMap((item) => (item.marketUpdate ? [item.marketUpdate] : [])),
+      githubBannerUpdates,
     );
     setUpdateDialogOpen(true);
-  }, [updatableInstalledItems]);
+  }, [githubBannerUpdates, updatableInstalledItems]);
 
-  const handlePublish = useCallback(async () => {
-    const picked = await window.electronAPI.ghosts.pickFile().catch(() => null);
-    if (!picked || 'canceled' in picked) return;
-    try {
-      await window.electronAPI.pluginPublisher.start(picked.filePath);
-    } catch (error) {
-      const decoded = extractIpcError(error);
-      toast.error(
-        decoded?.code === 'PERMISSION_DENIED'
-          ? t('settings.ghosts.publish.disabled')
-          : t('settings.ghosts.publish.startFailed'),
-      );
-    }
-  }, [t]);
+  // GitHub Release 单项更新：借用市场操作的同一把互斥锁（键为 github:<实例>），
+  // 与市场单项更新、批量更新互斥；下载与校验仍在 Main 内按最新检查完成。
+  const handleGithubUpdate = useCallback(
+    async (update: GithubReleaseUpdate) => {
+      if (getUpdateAllBatchState().running) return;
+      const ghost = findInstalledGhostByInstanceId(ghosts, update.instanceId);
+      const target = ghost ? githubReleaseTarget(ghost) : null;
+      if (!ghost || !target) return;
+      const key = githubUpdateKey(update.instanceId);
+      const lease = acquireMarketBusy(key);
+      if (!lease) return;
+      beginPluginInstallProgress(key);
+      try {
+        const reply = await runGithubReleaseUpdate({ target, assetId: update.assetId, progressKey: key });
+        if (!isMarketBusyLeaseActive(lease)) return;
+        const outcome = githubRowOutcome(reply);
+        if (outcome.status === 'failed') {
+          failPluginInstallProgress(key, outcome.errorText);
+          toast.error(outcome.errorText);
+        } else if (outcome.updated) {
+          succeedPluginInstallProgress(key);
+          toast.success(
+            t('settings.ghosts.toast.updated', {
+              name: ghost.manifest.name,
+              version: outcome.version ?? update.version,
+            }),
+          );
+        }
+      } catch (error) {
+        if (isMarketBusyLeaseActive(lease) && extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
+          const text = t(pluginMarketErrorKey(error));
+          failPluginInstallProgress(key, text);
+          toast.error(text);
+        }
+      } finally {
+        endPluginInstallProgress(key);
+        releaseMarketBusy(lease);
+      }
+    },
+    [acquireMarketBusy, ghosts, isMarketBusyLeaseActive, releaseMarketBusy, t],
+  );
 
   const handleInstall = useCallback(async () => {
     const picked = await window.electronAPI.ghosts.pickFile().catch(() => null);
     if (!picked || 'canceled' in picked) return;
-    await installGhostFromFile(picked.filePath, {
+    await importCindyFile(picked.filePath, {
       t,
+      openThemes: () => navigate('/settings?tab=appearance'),
       // 已在插件页:tab 型插件安装后原地打开面板。
-      openPluginPanel: (ghostId) => {
+      openPluginPanel: (instanceId) => {
         setSelectedId(null);
-        setOpenPanelId(ghostId);
+        setOpenPanelId(instanceId);
       },
     });
-  }, [t]);
+  }, [navigate, t]);
 
   const handleRetryLegacyRecovery = useCallback(async () => {
     legacyRecoveryStatusRequestRef.current += 1;
@@ -1152,9 +1440,26 @@ export function GhostPluginPage({
     }
   }, [refreshMarket]);
 
-  const handleCreateWithCindy = useCallback(() => {
+  const handleCreateWithCindy = useCallback(async () => {
+    const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
+    // Creation starts locally without a project. Use Main-attested identity: a
+    // same-named user Skill must never own this entry, including Claude aliases.
+    const commands = await loadAllCommands(agentKind, null);
+    const creator = commands.find((command) => (
+      command.kind === 'agent-skill'
+      && command.builtIn === true
+      && command.enabled !== false
+      && !isSlashCommandUnavailable(command)
+      && (command.name === CINDY_PLUGIN_CREATOR_NAME
+        || command.name === `cindy:${CINDY_PLUGIN_CREATOR_NAME}`)
+    ));
+    if (!creator) {
+      toast.error(t('settings.ghosts.page.creatorUnavailable'));
+      return;
+    }
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc(t('settings.ghosts.page.createPrompt')),
+      text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
+      builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
       attachments: [],
       focusAtEnd: true,
     });
@@ -1178,11 +1483,9 @@ export function GhostPluginPage({
 
   const handleUseGhost = useCallback(
     async (id: string, displayName: string) => {
-      const ghost = ghosts.find((candidate) => candidate.manifest.id === id);
+      const ghost = findInstalledGhostByInstanceId(ghosts, id) ?? null;
       if (!ghost) return;
-      const opensIOSSimulator = ghost.manifest.iosSimulator === true;
-      if (!ghost.manifest.command && !opensIOSSimulator) return;
-      const usesHostCapabilityEntry = !ghost.manifest.command && opensIOSSimulator;
+      if (!ghost.manifest.command || ghost.retirement) return;
       // 使用前置门:点击时现查配置就绪度(main 侧确定性判定),未就绪先
       // 弹窗引导去配置。查询失败不拦——运行期 networkSlot 仍会兜底报错,
       // 这里拦不住只是少了一次前置提醒,不能因此把能用的插件挡在门外。
@@ -1210,8 +1513,7 @@ export function GhostPluginPage({
         attachments: existing?.attachments ?? [],
         quotes: existing?.quotes ?? [],
         browserComments: existing?.browserComments ?? [],
-        ...(ghost.manifest.command ? { pendingGhostId: ghost.manifest.id } : {}),
-        ...(usesHostCapabilityEntry ? { pendingHostCapabilityGhostId: ghost.manifest.id } : {}),
+        ...(ghost.manifest.command ? { pendingGhostId: installedGhostStoragePart(ghost) } : {}),
         focusAtEnd: existing?.focusAtEnd === true,
       });
       resetDraftWorkspaceTargets();
@@ -1222,13 +1524,13 @@ export function GhostPluginPage({
 
   /** 卡片胶囊/详情主动作分发:面板型开页面内面板,指令/Host 能力起对话。 */
   const handlePrimaryAction = useCallback(
-    (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse' | 'hostCapability'>) => {
+    (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
       if (action === 'panel') {
         setOpenPanelId(item.id);
         return;
       }
-      if (action === 'command' || action === 'capability') {
+      if (action === 'command') {
         void handleUseGhost(item.id, item.name);
         return;
       }
@@ -1272,104 +1574,185 @@ export function GhostPluginPage({
     }
   }, [selectedDetail, t]);
 
-  const handleUninstall = useCallback(async () => {
-    if (!selectedDetail) return;
-    const ok = await confirm({
-      title: t('settings.ghosts.uninstallConfirm.title', { name: selectedDetail.name }),
-      description: t('settings.ghosts.uninstallConfirm.description'),
-      confirmText: t('settings.ghosts.uninstall'),
-      cancelText: t('settings.ghosts.uninstallConfirm.cancel'),
-    });
-    if (!ok) return;
-    try {
-      if (selectedMarketInstall) {
-        await window.electronAPI.pluginMarket.uninstall(selectedMarketInstall.pluginId);
-        await refreshMarket();
-      } else {
-        await window.electronAPI.ghosts.uninstall(selectedDetail.id);
-      }
-      toast.success(t('settings.ghosts.toast.uninstalled', { name: selectedDetail.name }));
-    } catch (error) {
-      toast.error(
-        selectedMarketInstall
-          ? t(pluginMarketErrorKey(error))
-          : t(ghostInstallErrorKey(extractIpcError(error)?.code)),
-      );
+  const uninstallPlugin = useUninstallPlugin();
+  const handleUninstall = () => {
+    if (selectedGhost && selectedDetail) {
+      return uninstallPlugin(selectedGhost, selectedDetail.name, selectedMarketInstall?.pluginId, refreshMarket);
     }
-  }, [confirm, refreshMarket, selectedDetail, selectedMarketInstall, t]);
+  };
 
   const handleSelectMarket = useCallback(
-    async (pluginId: string) => {
-      // 与 handleMarketUpdate 共用同一互斥锁:更新进行中不叠加其它市场操作。
-      const marketBusyLease = acquireMarketBusy(pluginId);
-      if (!marketBusyLease) return;
+    async (item: PluginMarketItem | string, preferInstalled = false, navigation: 'catalog' | 'detail' | 'back' = 'catalog') => {
+      if (navigation !== 'back' && marketBusyLockRef.current) return;
+      const pluginId = typeof item === 'string' ? item : item.pluginId;
+      if (navigation === 'catalog') {
+        relatedMarketTrail.current.items.length = 0;
+        capturePluginCatalogScroll(pluginId);
+      }
       const requestId = ++marketDetailRequestRef.current;
+      const owner = contributionOwnerRef.current;
+      const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
+      let cached = detailCache.peek(pluginId);
+      const preview = typeof item === 'string' ? marketItems.find(item => item.pluginId === pluginId) : item;
+      if (cached && preview && (cached.releaseId !== preview.releaseId || cached.installState !== preview.installState)) {
+        detailCache.invalidate(pluginId);
+        cached = undefined;
+      }
+      setMarketDetailError(null);
+      setMarketDetailRefreshing(!detailCache.isFresh(pluginId));
+      // A list item has no authority to provide permissions or enable installation.
+      // Drop any extra fields supplied by a catalog fixture/older host.
+      const summary = marketItemSummary((preview ?? {}) as Partial<PluginMarketDetail>);
+      if (cached) setMarketDetail(cached);
+      else if (preview) setMarketDetail(summary as PluginMarketItem);
       try {
-        const detail = await window.electronAPI.pluginMarket.detail(pluginId);
-        if (
-          requestId === marketDetailRequestRef.current &&
-          isMarketBusyLeaseActive(marketBusyLease)
-        ) {
-          setMarketDetail(detail);
+        const fields = marketDetailFields(preview);
+        const detail = await detailCache.load(pluginId,
+          async () => retainMarketDetailIcon(await window.electronAPI.pluginMarket.detail(pluginId, fields), preview),
+          'open', current, fields);
+        if (current()) {
+          const installed = preferInstalled && (detail.installState === 'installed' || detail.installState === 'update-available')
+            ? ghosts.find(ghost => marketItemMatchesInstalledGhost(detail, ghost)) : undefined;
+          if (installed) {
+            setMarketDetail(null);
+            setSelectedId(installedGhostStoragePart(installed));
+          } else {
+            if (detail !== cached) setMarketDetail(detail);
+          }
         }
       } catch (error) {
-        if (
-          requestId === marketDetailRequestRef.current &&
-          isMarketBusyLeaseActive(marketBusyLease)
-        ) {
-          toast.error(t(pluginMarketErrorKey(error)));
+        if (current()) {
+          if (extractIpcError(error)?.code === 'NOT_FOUND') removeUnavailableRelatedPlugin(relatedCache, pluginId);
+          // A transient background failure must not hide usable content. A Main
+          // refusal revokes the cached permissions and install action immediately.
+          if (cached && !marketDetailAccessRejected(error)) {
+            setMarketDetailError(t(pluginMarketErrorKey(error)));
+            return;
+          }
+          if (preview || cached) {
+            const unavailable = marketItemSummary((cached ?? summary) as Partial<PluginMarketDetail>);
+            setMarketDetail(unavailable as PluginMarketItem);
+            setMarketDetailError(t(pluginMarketErrorKey(error)));
+          } else toast.error(t(pluginMarketErrorKey(error)));
         }
       } finally {
-        releaseMarketBusy(marketBusyLease);
+        if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [acquireMarketBusy, isMarketBusyLeaseActive, releaseMarketBusy, t],
+    [capturePluginCatalogScroll, detailCache, ghosts, marketItems, relatedCache, t],
   );
+  const handleMarketBack = useCallback(() => {
+    const previous = relatedMarketTrail.current.items.pop();
+    if (previous) {
+      if ('installedId' in previous) {
+        marketDetailRequestRef.current += 1;
+        setMarketDetail(null);
+        setSelectedId(previous.installedId);
+      } else {
+        void handleSelectMarket(previous, false, 'back');
+      }
+      return;
+    }
+    cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
+    requestPluginCatalogScrollRestore();
+    marketDetailRequestRef.current += 1;
+    setMarketDetail(null);
+  }, [handleSelectMarket, recommendationNonce, requestPluginCatalogScrollRestore]);
 
-  const refreshVisibleMarketDetail = useCallback(async (pluginId: string) => {
+  const refreshVisibleMarketDetail = useCallback(async (pluginId: string, background = false) => {
     // A background icon renewal may observe navigation, but must never invalidate a
     // user-initiated detail request by advancing its request generation.
     const requestId = marketDetailRequestRef.current;
+    const owner = contributionOwnerRef.current;
+    const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
     try {
-      const detail = await window.electronAPI.pluginMarket.detail(pluginId);
-      if (requestId !== marketDetailRequestRef.current) return;
+      const cached = detailCache.peek(pluginId);
+      const fields = marketDetailFields(cached);
+      const detail = await detailCache.load(pluginId, () => window.electronAPI.pluginMarket.detail(pluginId, fields),
+        background ? 'background' : 'refresh', current, fields);
+      if (!current()) return;
+      setMarketDetailError(null);
       setMarketDetail((current) => (current?.pluginId === pluginId ? detail : current));
     } catch (error) {
       // A background URL renewal must not close an otherwise usable detail page.
-      if (requestId === marketDetailRequestRef.current) throw error;
+      if (current()) {
+        if (extractIpcError(error)?.code === 'NOT_FOUND') removeUnavailableRelatedPlugin(relatedCache, pluginId);
+        if (marketDetailAccessRejected(error)) {
+          setMarketDetail(current => {
+            if (!current || current.pluginId !== pluginId) return current;
+            return marketItemSummary(current);
+          });
+          setMarketDetailError(t(pluginMarketErrorKey(error)));
+        }
+        throw error;
+      }
     }
-  }, []);
+  }, [detailCache, relatedCache, t]);
+  foregroundDetailRefresh.current = marketDetail?.pluginId
+    ? () => refreshVisibleMarketDetail(marketDetail.pluginId, true) : null;
   useEffect(() => {
     const pluginId = searchParams.get('market');
-    if (!pluginId) return;
+    if (!pluginId || marketBusyId !== null) return;
     const next = new URLSearchParams(searchParams);
     next.delete('market');
     setSearchParams(next, { replace: true });
-    void handleSelectMarket(pluginId);
-  }, [handleSelectMarket, searchParams, setSearchParams]);
+    void handleSelectMarket(pluginId, true);
+  }, [handleSelectMarket, marketBusyId, searchParams, setSearchParams]);
   usePluginMarketLocaleRefresh(
     marketLocale,
     async () => {
+      const memory = catalogMemoryRef.current;
       await window.electronAPI.setApplicationMenuLocale(marketLocale);
+      if (catalogMemoryRef.current !== memory) return;
+      if (!memory.localeReady) {
+        // A cold page may have started its snapshot before Main acknowledged the
+        // UI language. Finish that read, then refresh once in the correct bucket.
+        await memory.snapshotFlight?.catch(() => undefined);
+        if (catalogMemoryRef.current !== memory) return;
+        memory.snapshotAt = 0;
+        memory.localeReady = true;
+      }
     },
-    () => refreshMarket(true),
+    () => refreshMarket(true, true),
     marketDetail?.pluginId ? () => refreshVisibleMarketDetail(marketDetail.pluginId) : undefined,
   );
+  const visibleTodayItems = useMemo(
+    () => active && pluginCatalogVisible && !query.trim() && todayItems.length === 3 ? todayItems : [],
+    [active, pluginCatalogVisible, query, todayItems],
+  );
   const visibleMarketIcons = useMemo(
-    () => [...marketItems.map((item) => item.icon), marketDetail?.icon],
-    [marketDetail?.icon, marketItems],
+    () => [...marketItems.map((item) => item.icon), ...visibleTodayItems.map((item) => item.icon), marketDetail?.icon],
+    [marketDetail?.icon, marketItems, visibleTodayItems],
   );
   const refreshVisibleMarketIcons = useCallback(async () => {
-    const refreshes: Promise<void>[] = [refreshMarket(true)];
+    const memory = catalogMemoryRef.current;
+    const renewBefore = Date.now() + ICON_REFRESH_LEAD_MS;
+    for (const [key, icon] of memory.marketIcons) {
+      if (Date.parse(icon.expiresAt) <= renewBefore) memory.marketIcons.delete(key);
+    }
+    const refreshBrowser = memory.browser.current.refresh?.({ force: true, renewIcons: true }) ?? Promise.resolve();
+    const refreshes = [refreshMarket(true, false, true), refreshBrowser];
+    if (visibleTodayItems.some(item => item.icon)) {
+      refreshes.push(refreshBrowser.catch(() => undefined).then(async () => {
+        if (catalogMemoryRef.current !== memory) return;
+        const items = await readPluginRecommendations(memory, visibleTodayItems);
+        if (catalogMemoryRef.current === memory) setTodayPool(items);
+      }));
+    }
     if (marketDetail?.pluginId) {
       refreshes.push(refreshVisibleMarketDetail(marketDetail.pluginId));
     }
-    await Promise.all(refreshes);
-  }, [marketDetail?.pluginId, refreshMarket, refreshVisibleMarketDetail]);
+    const failed = (await Promise.allSettled(refreshes)).find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }, [marketDetail?.pluginId, refreshMarket, refreshVisibleMarketDetail, setTodayPool, visibleTodayItems]);
   const handleMarketIconLoadError = usePluginIconRefresh(
     visibleMarketIcons,
     refreshVisibleMarketIcons,
   );
+  const handleCardIconLoadError = (item: PluginMarketItem) => {
+    forgetFailedMarketIcon(catalogMemoryRef.current.marketIcons, item);
+    handleMarketIconLoadError();
+  };
 
   const runMarketInstallFlow = useCallback(
     async (marketDetailArg: PluginMarketDetail) => {
@@ -1384,15 +1767,17 @@ export function GhostPluginPage({
       const isUpdate =
         marketDetail.installState === 'update-available' ||
         marketDetail.installState === 'conflict';
+      // 详情页与市场卡片原位显示圆环;后续步骤由 Main 的进度推送填入。
+      beginPluginInstallProgress(marketDetail.pluginId, isUpdate ? 'update' : 'install');
       try {
         let installedGhost =
-          ghosts.find((ghost) => ghost.manifest.id === marketDetail.ghostId) ?? null;
+          ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
         if (isUpdate && !installedGhost) {
           try {
             installedGhost =
               window.electronAPI.ghosts
                 .listSync()
-                .ghosts.find((ghost) => ghost.manifest.id === marketDetail.ghostId) ?? null;
+                .ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
           } catch {
             // bridge 不可用或状态切换时保持 null；下面按状态变化安全终止。
           }
@@ -1421,7 +1806,8 @@ export function GhostPluginPage({
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
         if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
-        if (continueRecommendation(pendingNonce, ghost.manifest.id)) return;
+        succeedPluginInstallProgress(marketDetail.pluginId);
+        if (await continueRecommendation(pendingNonce, installedGhostStoragePart(ghost))) return;
         // 市场首装装完即开(2026-07-26 定案),toast 用"已安装";更新路径如实
         // 用"已更新"(生效状态未被改变),并留在当前页方便连续更新多个插件。
         toast.success(
@@ -1435,19 +1821,36 @@ export function GhostPluginPage({
               }),
         );
         if (shouldOpenInstalledDetailAfterMarketSuccess(isUpdate)) {
+          // The IPC receipt can precede namespace/source hydration. Use the same
+          // Host instance projection as the selected detail, keeping the exact
+          // namespace/version match rather than inventing missing identity.
+          const installedGhost = findInstalledGhostByInstanceId(readInstalledGhostsSnapshot(), installedGhostStoragePart(ghost)) ?? ghost;
+          if (marketItemMatchesInstalledGhost(marketDetail, installedGhost) && marketDetail.version === installedGhost.manifest.version) {
+            const summary = marketItemSummary(marketDetail);
+            const installed: PluginMarketItem = { ...summary, installState: 'installed', enabled: ghost.enabled };
+            // Display-only receipt projection, before selecting configuration.
+            // The normal snapshot refresh replaces it through the existing flow.
+            setMarketSnapshot(current => ({ ...(current ?? { unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] }),
+              items: [...(current?.items.filter(item => item.pluginId !== installed.pluginId) ?? []), installed] }));
+          }
           setMarketDetail((current) =>
             current?.pluginId === marketDetail.pluginId ? null : current,
           );
-          setSelectedId(ghost.manifest.id);
+          setSelectedId(installedGhostStoragePart(ghost));
         } else {
           await refreshVisibleMarketDetail(marketDetail.pluginId).catch(() => undefined);
         }
         await refreshMarket();
       } catch (error) {
         if (isMarketBusyLeaseActive(marketBusyLease)) {
+          // 用户在确认框里取消不是失败,不留失败标记。
+          if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
+            failPluginInstallProgress(marketDetail.pluginId, t(pluginMarketErrorKey(error)));
+          }
           await showPluginMarketActionError(error);
         }
       } finally {
+        endPluginInstallProgress(marketDetail.pluginId);
         releaseMarketBusy(marketBusyLease);
       }
     },
@@ -1460,34 +1863,261 @@ export function GhostPluginPage({
       refreshMarket,
       refreshVisibleMarketDetail,
       releaseMarketBusy,
+      setMarketSnapshot,
       showPluginMarketActionError,
       t,
     ],
   );
   const handleInstallFromMarket = useCallback(async () => {
-    if (!marketDetail) return;
-    await runMarketInstallFlow(marketDetail);
-  }, [marketDetail, runMarketInstallFlow]);
+    if (!marketDetail || !('manifest' in marketDetail) || marketDetailError || marketDetailRefreshing) return;
+    const requestId = marketDetailRequestRef.current;
+    const owner = contributionOwnerRef.current;
+    const view = contributionView.current.token;
+    const current = () => contributionMounted.current && contributionView.current.token === view && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
+    setMarketDetailRefreshing(true);
+    try {
+      // load joins an existing foreground read before consulting its fresh cache.
+      // Installation must consume that result, never this render's old manifest.
+      const detail = await detailCache.load(marketDetail.pluginId, () => window.electronAPI.pluginMarket.detail(marketDetail.pluginId));
+      if (!current()) return;
+      setMarketDetail(detail);
+      await runMarketInstallFlow(detail);
+    } catch (error) {
+      if (current()) {
+        if (marketDetailAccessRejected(error)) {
+          const summary = marketItemSummary(marketDetail);
+          setMarketDetail(summary);
+        }
+        setMarketDetailError(t(pluginMarketErrorKey(error)));
+      }
+    } finally {
+      if (current()) setMarketDetailRefreshing(false);
+    }
+  }, [detailCache, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
   /** 推荐卡片上的直接「安装」:先取详情,再走与详情页相同的确认+安装流。 */
   const handleInstallMarketItem = useCallback(
     async (pluginId: string) => {
       const marketBusyLease = acquireMarketBusy(pluginId);
       if (!marketBusyLease) return;
+      // 点下去立刻显示「正在准备」;取到详情后安装流程按首装或替换重新起步。
+      beginPluginInstallProgress(pluginId, 'install');
       let detail: PluginMarketDetail;
       try {
         detail = await window.electronAPI.pluginMarket.detail(pluginId);
       } catch (error) {
         if (isMarketBusyLeaseActive(marketBusyLease)) {
-          toast.error(t(pluginMarketErrorKey(error)));
+          const reason = t(pluginMarketErrorKey(error));
+          failPluginInstallProgress(pluginId, reason);
+          toast.error(reason);
         }
+        endPluginInstallProgress(pluginId);
         releaseMarketBusy(marketBusyLease);
         return;
       }
+      if (!isMarketBusyLeaseActive(marketBusyLease)) {
+        endPluginInstallProgress(pluginId);
+        return;
+      }
       releaseMarketBusy(marketBusyLease);
-      await runMarketInstallFlow(detail);
+      try {
+        await runMarketInstallFlow(detail);
+      } finally {
+        // 安装流程未能开始(例如另一项操作抢先)时,不留下停在「准备」的圆环。
+        endPluginInstallProgress(pluginId);
+      }
     },
     [acquireMarketBusy, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
   );
+
+  useEffect(() => {
+    const id = searchParams.get('retired');
+    if (!id) return;
+    if (ghosts.some((ghost) => ghost.manifest.id === id && ghost.retirement)) {
+      // The detached sidebar can navigate here while market details are still open/loading.
+      marketDetailRequestRef.current += 1;
+      setMarketDetail(null);
+      setSelectedId(id);
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('retired');
+    setSearchParams(next, { replace: true });
+  }, [ghosts, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    // Market details render first; selecting a hidden notice does not make it read.
+    if (marketDetail || !selectedGhost?.retirement?.unread) return;
+    void window.electronAPI.ghosts
+      .acknowledgeRetirement(installedGhostStoragePart(selectedGhost))
+      .catch(() => toast.error(t('settings.ghosts.retirement.saveFailed')));
+  }, [marketDetail, selectedGhost?.manifest.id, selectedGhost?.retirement?.unread, t]);
+
+  const handleReplaceRetiredFeature = async () => {
+    const descriptor =
+      selectedGhost?.retirement && featureRetirementById(selectedGhost.retirement.id);
+    const target = descriptor?.replacement;
+    if (!target || !selectedGhost?.retirement?.eligible) return;
+    const replacement = findInstalledRetirementReplacement(
+      window.electronAPI.ghosts.listSync().ghosts,
+      marketItems,
+      target,
+    );
+    if (replacement) {
+      const replacementId = installedGhostStoragePart(replacement);
+      if (replacement.enabled) {
+        setSelectedId(replacementId);
+        handlePrimaryAction(toGhostPluginListItem(replacement));
+      } else {
+        const lease = acquireMarketBusy(target.marketId);
+        if (!lease) return;
+        try {
+          await window.electronAPI.ghosts.setEnabled(
+            replacementId, true, ghostInstallApprovalToken(replacement.approval),
+          );
+          if (isMarketBusyLeaseActive(lease)) setSelectedId(replacementId);
+        } catch (error) {
+          if (isMarketBusyLeaseActive(lease)) await showPluginMarketActionError(error);
+        } finally {
+          releaseMarketBusy(lease);
+        }
+      }
+      return;
+    }
+    await handleInstallMarketItem(target.marketId);
+  };
+
+  const showMyPlugins = searchParams.has('myPlugins');
+  useEffect(() => {
+    if (!searchParams.has('contributionChild') && !searchParams.has('contributionTransfer')) return;
+    const next = new URLSearchParams(searchParams); next.delete('contributionChild'); next.delete('contributionTransfer');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+  const contributionUnavailableKey = localPublishingUnavailableKey(selectedGhost, selectedMarketInstall);
+  const showLocalPublishing = selectedGhost?.publishingSource?.kind === 'local' && !contributionUnavailableKey;
+  useEffect(() => {
+    if (showMyPlugins) { setSelectedId(null); setMarketDetail(null); }
+  }, [showMyPlugins]);
+  useEffect(() => { setPublicationDialog(null); }, [contributionOwner, selectedDetail?.id, showMyPlugins]);
+  useEffect(() => { contributing.current = null; setContributionBusy(false); }, [contributionOwner]);
+
+  const openMyPlugins = (pluginId?: string) => {
+    if (pluginCatalogVisible) capturePluginCatalogScroll();
+    setSelectedId(null); setMarketDetail(null);
+    const next = new URLSearchParams(searchParams);
+    next.set('myPlugins', '1'); next.delete('contributionChild'); next.delete('contributionTransfer');
+    if (pluginId) next.set('contribution', pluginId); else next.delete('contribution');
+    setSearchParams(next);
+  };
+  const preparePublication = (instanceId: string) => {
+    const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
+    if (!ghost || ghost.publishingSource?.kind !== 'local' ||
+      localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost)))
+      throw new Error('Current local publishing source is unavailable');
+    return window.electronAPI.pluginContributions.prepare(instanceId, {
+      directory: ghost.dir, approvalToken: ghostInstallApprovalToken(ghost.approval),
+    });
+  };
+  const contribute = async (instanceId: string, options?: PluginSubmitOptions): Promise<boolean> => {
+    if (contributing.current) return false;
+    if (!contributor) {
+      const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
+      if (!ghost || localPublishingUnavailableKey(ghost) || ghost.publishingSource?.kind !== 'local') return false;
+      const nonce = rememberContributionIntent(ghost);
+      const next = new URLSearchParams(searchParams); next.set('myPlugins', '1'); next.set('contributionIntent', nonce);
+      setSearchParams(next);
+      if (mode !== 'cloud') {
+        await signInForContribution();
+        navigate('/login', { replace: true, state: { returnTo: `/plugins?${next}` } });
+      }
+      return false;
+    }
+    const owner = contributionOwner;
+    const submittedFrom = contributionView.current.token;
+    const stillHere = () => contributionMounted.current && contributionOwnerRef.current === owner &&
+      contributionView.current.token === submittedFrom && (options?.isCurrent?.() ?? true);
+    contributing.current = owner;
+    setContributionBusy(true);
+    let preparedId: string | undefined;
+    try {
+      const clicked = findInstalledGhostByInstanceId(ghosts, instanceId);
+      if (!clicked) throw new Error('Original installed plugin is unavailable');
+      if (clicked.publishingSource?.kind !== 'local' || localPublishingUnavailableKey(clicked, marketItemForInstalledGhost(marketItems, clicked)))
+        throw new Error('Current publishing source or permission is unavailable');
+      const prepared = options?.prepared ?? await preparePublication(instanceId);
+      if (prepared.instanceId !== instanceId) throw new Error('Original installed plugin changed');
+      preparedId = prepared.preparedId;
+      if (contributionOwnerRef.current !== owner) return false;
+      let result = await window.electronAPI.pluginContributions.submit(prepared.preparedId);
+      preparedId = undefined;
+      // Keep upload bookkeeping inside this submit action. Only a confirmed
+      // server submission belongs in My Plugins; HTTP 202 is still submitting.
+      while (result.stage !== 'complete') {
+        if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
+        result = await window.electronAPI.pluginContributions.status(result.localId);
+      }
+      if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
+      if (result.operation?.status !== 'succeeded' || !result.operation.receipt) {
+        toast.error(t(`settings.ghosts.contribution.errors.${result.operation?.failure?.code ?? result.errorCode ?? 'INTERNAL'}`, {
+          defaultValue: t('settings.ghosts.contribution.submitFailed'),
+        }));
+        return false;
+      }
+      contributionCache.current.page = null; contributionCache.current.detail = null;
+      setSubmissionRevision(value => value + 1);
+      if (stillHere() && (!showMyPlugins || searchParams.get('contribution') !== result.operation.receipt.pluginId))
+        openMyPlugins(result.operation.receipt.pluginId);
+      return true;
+    } catch (error) {
+      if (contributionOwnerRef.current === owner) { toast.error(t(contributionErrorKey(error), { defaultValue: t('settings.ghosts.contribution.loadFailed') })); }
+      return false;
+    } finally {
+      if (preparedId && contributionOwnerRef.current === owner) void window.electronAPI.pluginContributions.discard(preparedId).catch(() => undefined);
+      if (contributionOwnerRef.current === owner && contributing.current === owner) { contributing.current = null; setContributionBusy(false); }
+    }
+  };
+
+  useEffect(() => {
+    const nonce = searchParams.get('contributionIntent');
+    if (!nonce || !contributor) return;
+    const target = consumeContributionIntent(nonce);
+    const next = new URLSearchParams(searchParams); next.delete('contributionIntent');
+    setSearchParams(next, { replace: true });
+    if (!target) return;
+    const matches = ghosts.filter((ghost) => matchesContributionIntent(target, ghost));
+    if (matches.length === 1) {
+      // Login returns to the exact local detail so the actual package summary is read first.
+      next.delete('myPlugins'); next.delete('contribution'); next.delete('contributionChild');
+      setSelectedId(installedGhostStoragePart(matches[0]));
+      setMarketDetail(null);
+      setSearchParams(next, { replace: true });
+    }
+    else toast.error(t('settings.ghosts.contribution.installForAccount'));
+  }, [searchParams, contributor, contributionOwner, ghosts]);
+
+  const publishingInstalledRevision = JSON.stringify([installedGhostMarketKey, installedGhostLocationsKey,
+    ghosts.map(ghost => [installedGhostStoragePart(ghost), ghostInstallApprovalToken(ghost.approval), ghost.publishingSource])]);
+  const publicationDialogView = publicationDialog && publicationDialog.owner === contributionOwner && publicationDialog.instanceId === selectedDetail?.id ? (
+    <PluginPublishDialog
+      key={publicationDialog.id}
+      open={publicationDialog.open}
+      ownerKey={contributionOwner}
+      initialInstanceId={publicationDialog.instanceId}
+      team={teamPublishing}
+      initialTarget="team"
+      teamPlugins={detailTeamPlugins.status === 'unsupported' ? null : detailTeamPlugins.plugins}
+      reader={window.electronAPI.pluginContributions}
+      localPlugins={publishableInstalledItems}
+      installedPluginCount={allInstalledItems.length}
+      onPrepare={preparePublication}
+      onSubmitUpdate={contribute}
+      submitBusy={contributionBusy}
+      installedRevision={publishingInstalledRevision}
+      submissionRevision={submissionRevision}
+      onOpenChange={open => setPublicationDialog(current => current?.id === publicationDialog.id ? { ...current, open } : current)}
+      onClosed={() => setPublicationDialog(current => current?.id === publicationDialog.id && !current.open ? null : current)}
+    />
+  ) : null;
 
   // 面板收束:aside 只挂在插件页语境里(列表/详情/市场详情共用),
   // 路由离开本页组件整体卸载 → webview 一并回收,绝不残留到别的界面。
@@ -1495,454 +2125,411 @@ export function GhostPluginPage({
     // key 纳入 owner 代际:双保险。即便将来某条路径漏了上面的清空,换身份也会
     // 强制卸载重建宿主(webview 连同它的 DOM/内存态一起丢),不会跨账号复用。
     <GhostPagePanelHost
-      key={`${panelOwnerKey}:${openPanelGhost.manifest.id}`}
+      key={`${panelOwnerKey}:${installedGhostStoragePart(openPanelGhost)}`}
       ghost={openPanelGhost}
       onClose={() => setOpenPanelId(null)}
     />
   ) : null;
 
-  if (marketDetail) {
+
+  const relatedCatalog: PluginRelatedCatalog = {
+    cache: relatedCache, ownerKey: catalogOwnerKey, catalogKey: marketLocale, local: true,
+    loadPage: window.electronAPI.pluginMarket.query, liveItems: marketSnapshot?.items,
+    installedGhosts: ghosts, iconCache: catalogMemory.marketIcons, online: catalogOnline,
+  };
+  const backFromInstalledDetail = () => {
+    requestPluginCatalogScrollRestore();
+    setSelectedId(null);
+  };
+
+  const backFromSelectedDetail = () => {
+    if (relatedMarketTrail.current.items.length) {
+      setSelectedId(null);
+      handleMarketBack();
+    } else {
+      cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
+      backFromInstalledDetail();
+    }
+  };
+
+  if (showMyPlugins) return <MyPluginsPage
+    key={contributionOwner}
+    cache={contributionCache.current}
+    reader={window.electronAPI.pluginContributions}
+    localPlugins={publishableInstalledItems}
+    teamPublishing={teamPublishing}
+    installedPluginCount={allInstalledItems.length}
+    onPrepare={preparePublication}
+    installedRevision={publishingInstalledRevision}
+    onReadPublished={window.electronAPI.pluginMarket.detail}
+    submitBusy={contributionBusy}
+    submissionRevision={submissionRevision}
+    onSubmitUpdate={contribute}
+    onViewLocal={() => {
+      const next = new URLSearchParams(searchParams); next.delete('myPlugins'); next.delete('contribution'); next.delete('contributionChild'); next.delete('contributionTransfer');
+      requestPluginCatalogScrollRestore();
+      setSelectedId(null); setMarketDetail(null); setSearchParams(next, { replace: true });
+    }}
+  />;
+
+
+  if (marketDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
+    <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
+      detail: marketDetail,
+      error: marketDetailError,
+      refreshing: marketDetailRefreshing,
+      onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
+      busy: marketBusyId === marketDetail.pluginId,
+      showInstallProgress: true,
+      onBack: handleMarketBack,
+      backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
+      relatedCatalog,
+      onOpenRelated: item => {
+        if (marketBusyLockRef.current) return;
+        relatedMarketTrail.current.items.push(marketItemSummary(marketDetail));
+        void handleSelectMarket(item, false, 'detail');
+      },
+      onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
+      onIconLoadError: handleMarketIconLoadError,
+    } }} />
+    </>
+  );
+
+  if (selectedGhost?.retirement) {
+    const target = featureRetirementById(selectedGhost.retirement.id)?.replacement;
     return (
-      <div className="flex h-full min-h-0 w-full">
-        <div className="flex min-w-0 flex-1 flex-col">
-          {recommendationNotice}
-          <div className="min-h-0 flex-1">
-            <MarketPluginDetailView
-              detail={marketDetail}
-              busy={marketBusyId === marketDetail.pluginId}
-              onBack={() => {
-                cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
-                marketDetailRequestRef.current += 1;
-                setMarketDetail(null);
-              }}
-              onInstall={
-                canOfferMarketInstall(mode, marketDetail.ghostId)
-                  ? () => void handleInstallFromMarket()
-                  : undefined
-              }
-              onIconLoadError={handleMarketIconLoadError}
-            />
-          </div>
-        </div>
-        {panelAside}
-      </div>
+      <RetiredFeatureDetail
+        ghost={selectedGhost}
+        replacement={findInstalledRetirementReplacement(ghosts, marketItems, target)}
+        busy={marketBusyId !== null}
+        onBack={backFromInstalledDetail}
+        onReplace={() => void handleReplaceRetiredFeature()}
+        onDismiss={() => {
+          void window.electronAPI.ghosts
+            .acknowledgeRetirement(installedGhostStoragePart(selectedGhost))
+            .then(backFromInstalledDetail)
+            .catch(() => toast.error(t('settings.ghosts.retirement.saveFailed')));
+        }}
+        onUninstall={() => void handleUninstall()}
+      />
     );
   }
 
-  if (selectedDetail) {
-    return (
-      <div className="flex h-full min-h-0 w-full">
-        <div className="flex min-w-0 flex-1 flex-col">
-          {recommendationNotice}
-          <div className="min-h-0 flex-1">
-            <GhostPluginDetailView
-              ghost={selectedGhost}
-              detail={selectedDetail}
-              panelStatus={panelStatus}
-              enabledOverride={
-                selectedGhost
-                  ? effectiveEnabled(selectedGhost.manifest.id, selectedGhost.enabled)
-                  : undefined
-              }
-              onBack={() => {
-                cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
-                setSelectedId(null);
-              }}
-              onToggle={(enabled) =>
-                void handleToggle(selectedDetail.id, enabled, selectedDetail.name)
-              }
-              onUse={handleUse}
-              mainViewSidebarVisible={selectedMainViewSidebarVisible}
-              onMainViewSidebarVisibleChange={handleMainViewSidebarVisibleChange}
-              onUpdate={() => void handleUpdate()}
-              onUpdateFromFile={() => void handleUpdateFromFile()}
-              onReapprove={() => void handleRecoverInstall(selectedDetail.id)}
-              updateVersion={selectedMarketUpdate?.version}
-              updateBusy={(selectedMarketUpdate !== null && marketBusyId !== null) || batchRunning}
-              onUninstall={() => void handleUninstall()}
-              // 官方保留前缀(cindy-/filo-/xd-)的插件走本地装入会被拒,
-              // 导出产物无法重装,不提供导出项。
-              onExport={
-                selectedGhost && !isOfficialGhostId(selectedDetail.id)
-                  ? () => void handleExport()
-                  : undefined
-              }
-              toggleDisabled={scopeDir !== null && selectedGhost !== null && !selectedGhost.enabled}
-              onIconLoadError={handleMarketIconLoadError}
-            />
-          </div>
-        </div>
-        {panelAside}
-      </div>
-    );
-  }
+  if (selectedDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
+    <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
+      ghost: selectedGhost,
+      sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
+      detail: selectedDetail,
+      marketItem: selectedMarketInstall,
+      installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
+      panelStatus,
+      enabledOverride: selectedGhost ? effectiveEnabled(installedGhostStoragePart(selectedGhost), selectedGhost.enabled) : undefined,
+      backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
+      onBack: backFromSelectedDetail,
+      relatedCatalog,
+      onOpenRelated: item => {
+        if (marketBusyLockRef.current) return;
+        relatedMarketTrail.current.items.push({ installedId: selectedDetail.id });
+        setSelectedId(null);
+        void handleSelectMarket(item, false, 'detail');
+      },
+      onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
+      onUse: handleUse,
+      mainViewSidebarVisible: selectedMainViewSidebarVisible,
+      onMainViewSidebarVisibleChange: handleMainViewSidebarVisibleChange,
+      onUpdate: () => void handleUpdate(),
+      onUpdateFromFile: () => void handleUpdateFromFile(),
+      onReapprove: () => void handleRecoverInstall(selectedDetail.id),
+      updateVersion: selectedMarketUpdate?.version,
+      updateNotes,
+      releaseUpdates,
+      updateBusy: (selectedMarketUpdate !== null && marketBusyId !== null) || batchRunning,
+      onUninstall: () => void handleUninstall(),
+      onExport: selectedGhost ? () => void handleExport() : undefined,
+      onContribute: !showLocalPublishing ? undefined : () => {
+        if (!contributor) { void contribute(selectedDetail.id); return; }
+        setPublicationDialog({
+          id: ++publicationDialogSequence.current, owner: contributionOwner, open: true, instanceId: selectedDetail.id,
+        });
+      },
+      contributionUnavailableReason: contributionUnavailableKey === 'officialGithubRequired' || (contributionUnavailableKey === 'reservedId' && selectedGhost?.publishingSource?.kind === 'public-market')
+        ? t(`settings.ghosts.contribution.unavailable.${contributionUnavailableKey}`)
+        : selectedGhost?.publishingSource?.kind === 'local' && contributionUnavailableKey
+          ? t(`settings.ghosts.contribution.unavailable.${contributionUnavailableKey}`) : undefined,
+      contributionBusy,
+      toggleDisabled: scopeDir !== null && selectedGhost !== null && !selectedGhost.enabled,
+      onIconLoadError: handleMarketIconLoadError,
+    } }} />
+    </>
+  );
+
+  const unreadReviewTone = reviewUnread.length === 0
+    ? undefined
+    : reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : 'done';
 
   return (
-    <PluginManagementLayout
-      activeTab="plugins"
-      query={query}
-      onQueryChange={setQuery}
-      searchPlaceholder={t('settings.ghosts.page.search')}
-      clearSearchLabel={t('settings.ghosts.page.clearSearch')}
-      embedded={embedded}
-      onSelectTab={onSelectCatalogTab}
-      headerActions={
-        <GhostPluginActions
+    <PluginCatalogView
+      aside={panelAside}
+      overlay={<>
+        {githubInstallOwner === contributionOwner && (
+          <InstallGithubReleaseDialog
+            key={contributionOwner}
+            onClose={() => setGithubInstallOwner(null)}
+            onInstalled={(id) => {
+              if (contributionOwnerRef.current !== contributionOwner) return;
+              setOpenPanelId(null);
+              setSelectedId(id);
+              setGithubInstallOwner(null);
+            }}
+          />
+        )}
+        <AddMarketplaceDialog
+          open={addMarketplaceOpen}
+          onOpenChange={setAddMarketplaceOpen}
+          onSourcesChanged={() => { setCatalogRevision(value => value + 1); void refreshMarket(); }}
+        />
+        {updateRows ? (
+          <UpdateAllDialog
+            open={updateDialogOpen}
+            rows={updateRows}
+            iconByGhostId={new Map(ghosts.map((ghost) => [ghost.manifest.id, ghost.iconDataUrl]))}
+            onClose={() => setUpdateDialogOpen(false)}
+          />
+        ) : null}
+      </>}
+      catalog={{
+        embedded,
+        onSelectCatalogTab,
+        query,
+        onQueryChange: setQuery,
+        searchScope,
+        onSearchScope: setSearchScope,
+        scrollRef: pluginCatalogListRef,
+        onScroll: onPluginCatalogScroll,
+        tabsRef: secondaryTabs,
+        tab: catalogTab,
+        onSelectTab: setCatalogTab,
+        target: {
+          computer: deviceControl,
+          projectLabel: scopeDir ? basename(scopeDir) : undefined,
+          project: <PluginProjectMenu
+            scopeDir={scopeDir}
+            activeSessionWorkingDir={activeSessionWorkingDir ?? undefined}
+            recentWorkdirs={recentWorkdirs}
+            onPick={handlePickScope}
+          />,
+        },
+        notice: recommendationNotice,
+        publication: { onClick: () => openMyPlugins(), unreadTone: unreadReviewTone },
+        headerActions: <GhostPluginActions
           onInstall={() => void handleInstall()}
+          onInstallGithubRelease={() => setGithubInstallOwner(contributionOwner)}
           onCreateWithCindy={handleCreateWithCindy}
           onAddMarketplace={() => setAddMarketplaceOpen(true)}
-        />
-      }
-    >
-      <div className="flex min-h-0 flex-1">
-        <main
-          className={cn(
-            'min-h-0 w-full min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]',
-            embedded ? 'bg-transparent' : 'bg-[var(--surface)]',
-          )}
-        >
-          <PluginManagementPage>
-            {recommendationNotice}
-            <header className="plugin-motion-page-header pb-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h1 className="text-28 font-medium leading-tight text-[var(--text-primary)]">
-                    {t('settings.ghosts.title')}
-                  </h1>
-                  <PluginScopePicker
-                    scopeDir={scopeDir}
-                    activeSessionWorkingDir={activeSessionWorkingDir ?? undefined}
-                    recentWorkdirs={recentWorkdirs}
-                    onPick={handlePickScope}
-                  />
-                </div>
-                <p className="mt-2 max-w-2xl text-14 leading-6 text-[var(--text-secondary)]">
-                  {t('settings.ghosts.description')}
+        />,
+        recommendations: !todayLoaded || todayItems.length === 3 ? {
+          loading: !todayLoaded,
+          items: todayItems,
+          order: catalogMemory.recommendationOrder,
+          shuffle: {
+            title: t('settings.ghosts.page.todayRecommendations'),
+            label: t('newChat.homeSuggestions.shuffle'),
+            candidates: todayCandidates,
+            onChange: setRecommendationBatch,
+          },
+          active,
+          busy: todayItems.some(item => item.pluginId === marketBusyId || item.pluginId === marketInstallBusyId),
+          trackInstallProgress: true,
+          renderItem: (item, featured, deck) => <MarketPluginCard compact featured={featured} item={item}
+            recommendationDeck={deck} busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
+            onSelect={() => void handleSelectMarket(item)}
+            onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
+            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+            onIconLoadError={handleCardIconLoadError} />,
+        } : undefined,
+        scopeNotice: scopeDir ? (
+          <CatalogManagementNotice
+            title={t('settings.ghosts.projectBanner.title', { name: basename(scopeDir) })}
+            action={
+              <Button
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                compact
+                onClick={() => handlePickScope(null)}
+              >
+                {t('settings.ghosts.projectBanner.backToGlobal')}
+              </Button>
+            }
+          >
+            {t('settings.ghosts.projectBanner.desc', {
+              device: t('settings.ghosts.remote.thisComputer'),
+            })}
+          </CatalogManagementNotice>
+        ) : undefined,
+        installedTotal: installedItems.length,
+        installedCount: searchedInstalledItems.length,
+        installedNotice: <>
+          {legacyRecoveryStatus ? (
+            <LegacyGhostRecoveryNotice
+              status={legacyRecoveryStatus}
+              retrying={legacyRecoveryRetrying}
+              onRetry={() => void handleRetryLegacyRecovery()}
+            />
+          ) : null}
+
+          {bannerVisible && !query.trim() ? (
+            <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--surface-hover-soft)] px-4 py-2.5">
+              <span className="plugin-update-icons flex shrink-0 gap-1.5" aria-hidden="true">
+                {updatableInstalledItems.slice(0, 5).map(item => (
+                  <span key={item.id} className="size-6"><GhostPluginIcon size="mini" iconId={item.id} iconName={item.name} iconDataUrl={item.iconDataUrl} /></span>
+                ))}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-13 font-medium text-[var(--text-primary)]">
+                  {t('settings.ghosts.page.updatesAvailable', {
+                    count: updatableInstalledItems.length,
+                  })}
+                </p>
+                <p className="sr-only">
+                  {updatableInstalledItems
+                    .map((item) => `${item.name} v${item.marketUpdate?.version ?? item.githubUpdate?.version ?? ''}`)
+                    .join(' · ')}
                 </p>
               </div>
-            </header>
-
-            <MyPublishesSectionVisibilityGate
-              visible={SHOW_MY_PUBLISHES_SECTION && showEnterprise}
-              overviewLabel={t('settings.ghosts.page.overviewTab')}
-              publishesLabel={t('settings.ghosts.publish.section')}
-              tabsAriaLabel={t('settings.ghosts.page.secondaryTabsAria')}
-              publishes={
-                <MyPublishesSection
-                  enabled={showEnterprise}
-                  onPublish={() => void handlePublish()}
-                />
-              }
-            >
-            {scopeDir ? (
-              <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                    {scopeDir}
-                  </span>
-                  <span className="truncate text-12 text-[var(--text-tertiary)]">
-                    {t('settings.ghosts.projectBanner.desc')}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handlePickScope(null)}
-                  className="shrink-0 rounded-full border border-[var(--border-default)] px-3 py-1 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover-soft)]"
-                >
-                  {t('settings.ghosts.projectBanner.backToGlobal')}
-                </button>
-              </div>
-            ) : null}
-
-            <section className="plugin-motion-page-section mt-6 min-w-0">
-              <div className="mb-4 flex items-baseline gap-2">
-                <h2 className="text-20 font-medium text-[var(--text-primary)]">
-                  {t('settings.ghosts.page.installedSection')}
-                </h2>
-                <span className="text-13 tabular-nums text-[var(--text-tertiary)]">
-                  {searchedInstalledItems.length}
-                </span>
-              </div>
-
-              {legacyRecoveryStatus ? (
-                <LegacyGhostRecoveryNotice
-                  status={legacyRecoveryStatus}
-                  retrying={legacyRecoveryRetrying}
-                  onRetry={() => void handleRetryLegacyRecovery()}
-                />
-              ) : null}
-
-              {bannerVisible ? (
-                <div className="mb-4 flex items-center gap-4 rounded-xl border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3.5">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[var(--surface-chip)] text-[var(--text-primary)]">
-                    <ArrowUp size={16} aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-13 font-medium text-[var(--text-primary)]">
-                      {t('settings.ghosts.page.updatesAvailable', {
-                        count: updatableInstalledItems.length,
-                      })}
-                    </p>
-                    <p className="truncate text-12 text-[var(--text-secondary)]">
-                      {updatableInstalledItems
-                        .map((item) => `${item.name} v${item.marketUpdate?.version ?? ''}`)
-                        .join(' · ')}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleIgnoreRound}
-                    className="shrink-0 rounded-full px-3 py-1.5 text-12 text-[var(--text-secondary)] transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    {t('settings.ghosts.page.ignoreRound')}
-                  </button>
-                  {/* 单项更新在飞时禁用:与 handleUpdateAll 的守卫同因,按钮如实变灰。 */}
-                  <button
-                    type="button"
-                    onClick={handleUpdateAll}
-                    disabled={marketBusyId !== null}
-                    className="inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--accent-cta-bg)] px-4 text-12 font-medium text-[var(--accent-pure-cta-fg)] transition-transform duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    {t('settings.ghosts.page.updateAll')}
-                  </button>
-                </div>
-              ) : null}
-
-              {primaryInstalledItems.length > 0 ? (
-                <>
-                  <div className={cn('plugin-motion-stagger', PLUGIN_INSTALLED_CARD_GRID_CLASS)}>
-                    {primaryInstalledItems.map((item) => (
-                      <GhostPluginCard
-                        key={item.id}
-                        item={item}
-                        sourceLabel={t(`settings.ghosts.page.origin.${item.origin}`)}
-                        updateVersion={item.marketUpdate?.version}
-                        updateBusy={
-                          (item.marketUpdate !== null && marketBusyId !== null) || batchRunning
-                        }
-                        updatePending={item.marketUpdate?.pluginId === marketBusyId}
-                        onUpdate={
-                          item.marketUpdate ? () => void handleMarketUpdate(item.id) : undefined
-                        }
-                        effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
-                        onPrimary={() => handlePrimaryAction(item)}
-                        onManage={() => setSelectedId(item.id)}
-                        onIconLoadError={handleMarketIconLoadError}
-                      />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  tone="quiet"
+                  compact
+                type="button"
+                onClick={handleIgnoreRound}
+                  className="shrink-0"
+              >
+                {t('settings.ghosts.page.ignoreRound')}
+                </Button>
+                {/* 单项更新在飞时禁用:与 handleUpdateAll 的守卫同因,按钮如实变灰。 */}
+                <Button
+                  variant="cta"
+                  size="sm"
+                  compact
+                  loading={marketInstallBusyId !== null}
+                type="button"
+                onClick={handleUpdateAll}
+                disabled={marketBusyId !== null}
+                  className="shrink-0"
+              >
+                {t('settings.ghosts.page.updateAll')}
+                </Button>
+            </div>
+          ) : null}
+        </>,
+        installedSentinel: primaryInstalledItems.length > 0 ? installedSentinel : undefined,
+        installedGrid: primaryInstalledItems.length > 0 ? {
+          count: primaryInstalledItems.length,
+          cache: installedGridCache,
+          renderItem: index => {
+            const item = primaryInstalledItems[index]!;
+            return (
+              <GhostPluginCard
+                key={item.id}
+                item={item}
+                sourceLabel={item.origin ? t(`settings.ghosts.page.origin.${item.origin}`) : undefined}
+                marketItem={item.marketItem}
+                author={item.author}
+                updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
+                updateBusy={
+                  ((item.marketUpdate !== null || item.githubUpdate !== null) && marketBusyId !== null) ||
+                  batchRunning
+                }
+                updatePending={
+                  item.githubUpdate
+                    ? githubUpdateKey(item.githubUpdate.instanceId) === marketInstallBusyId
+                    : item.marketUpdate?.pluginId === marketInstallBusyId
+                }
+                updateProgressKey={
+                  item.githubUpdate ? githubUpdateKey(item.githubUpdate.instanceId) : undefined
+                }
+                onUpdate={
+                  item.marketUpdate
+                    ? () => void handleMarketUpdate(item.id)
+                    : item.githubUpdate
+                      ? () => void handleGithubUpdate(item.githubUpdate!)
+                      : undefined
+                }
+                onReapprove={() => void handleRecoverInstall(item.id)}
+                effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
+                onPrimary={() => handlePrimaryAction(item)}
+                onManage={() => { capturePluginCatalogScroll(`installed:${item.id}`); setSelectedId(item.id); }}
+                onIconLoadError={handleMarketIconLoadError}
+              />
+            );
+          },
+        } : undefined,
+        installedEmpty: primaryInstalledItems.length === 0 && !legacyRecoveryStatus && installedItems.length > 0 ? (
+          <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-5 py-10 text-center">
+            <p className="text-13 text-[var(--text-secondary)]">{t('settings.ghosts.page.emptyFiltered')}</p>
+          </div>
+        ) : undefined,
+        market: {
+          cacheRef: browserCache,
+          ownerKey: catalogOwnerKey,
+          iconCache: catalogMemory.marketIcons,
+          prewarm: active && marketSnapshot !== null,
+          catalogKey: marketLocale,
+          revision: catalogDataRevision,
+          installedItems: marketSnapshot?.items,
+          installedGhosts: ghosts,
+          scope: catalogTab === 'installed' && !query.trim() ? 'official' : effectiveOriginFilter,
+          onScope: setOriginFilter,
+          showOrganization: showEnterprise,
+          visible: active && (!!query.trim() || catalogTab === 'market'),
+          loadPage: window.electronAPI.pluginMarket.query,
+          online: catalogOnline,
+          renderRevision: marketBusyId,
+          onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
+          total: marketTotal,
+          renderPublicPreview: showInstalledEmpty ? publicItems => {
+            const icons = publicItems.filter(item => publicPublisherFilter(item) === 'official').slice(0, 3);
+            return (
+              <div className="plugin-installed-empty px-5 text-center">
+                {icons.length > 0 ? (
+                  <div className="mb-7 flex justify-center gap-3.5 [&>span]:size-14" aria-hidden="true">
+                    {icons.map(item => (
+                      <GhostPluginIcon key={item.pluginId} size="detail"
+                        iconId={item.ghostId} iconName={item.name}
+                        iconDataUrl={ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
+                        onIconLoadError={handleMarketIconLoadError} />
                     ))}
                   </div>
-                  {additionalInstalledItems.length > 0 ? (
-                    <InstalledPluginOverflow id={installedOverflowId} expanded={installedExpanded}>
-                      <div
-                        className={cn(
-                          PLUGIN_INSTALLED_CARD_GRID_CLASS,
-                          'plugin-installed-overflow-grid',
-                          installedExpanded && 'plugin-motion-stagger',
-                        )}
-                      >
-                        {additionalInstalledItems.map((item) => (
-                          <GhostPluginCard
-                            key={item.id}
-                            item={item}
-                            sourceLabel={t(`settings.ghosts.page.origin.${item.origin}`)}
-                            updateVersion={item.marketUpdate?.version}
-                            updateBusy={
-                              (item.marketUpdate !== null && marketBusyId !== null) || batchRunning
-                            }
-                            updatePending={item.marketUpdate?.pluginId === marketBusyId}
-                            onUpdate={
-                              item.marketUpdate ? () => void handleMarketUpdate(item.id) : undefined
-                            }
-                            effectiveEnabled={effectiveEnabled(item.id, item.enabled)}
-                            onPrimary={() => handlePrimaryAction(item)}
-                            onManage={() => setSelectedId(item.id)}
-                            onIconLoadError={handleMarketIconLoadError}
-                          />
-                        ))}
-                      </div>
-                    </InstalledPluginOverflow>
-                  ) : null}
-                </>
-              ) : !legacyRecoveryStatus ? (
-                <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-5 py-10 text-center">
-                  <p className="text-13 text-[var(--text-secondary)]">
-                    {installedItems.length === 0
-                      ? t('settings.ghosts.empty')
-                      : t('settings.ghosts.page.emptyFiltered')}
-                  </p>
-                  {installedItems.length === 0 ? (
-                    <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
-                      {t('settings.ghosts.emptyHint')}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-              {hiddenInstalledCount > 0 ? (
-                <InstalledPluginDisclosure
-                  expanded={installedExpanded}
-                  controlsId={installedOverflowId}
-                  totalCount={displayInstalledItems.length}
-                  previewItems={additionalInstalledItems}
-                  onToggle={() => setInstalledExpanded((expanded) => !expanded)}
-                  onIconLoadError={handleMarketIconLoadError}
-                />
-              ) : null}
-            </section>
-
-            {availableMarketItems.length > 0 ||
-            searchedAvailableMarketItems.length > 0 ||
-            marketSnapshot?.unavailableReason ||
-            marketSnapshot?.unavailableCustomSourceNames.length ? (
-              <section className="plugin-motion-page-section mt-10 min-w-0">
-                <div className={PLUGIN_CATALOG_TOOLBAR_CLASS}>
-                  {/* 推荐区标题不带数字(设计定稿):数量感由卡片自身传达。 */}
-                  <h2 className="shrink-0 whitespace-nowrap text-20 font-medium text-[var(--text-primary)]">
-                    {t('settings.ghosts.page.recommendedSection')}
-                  </h2>
-                  <div
-                    className="plugin-catalog-filters flex min-w-0 max-w-full items-center gap-1"
-                    role="group"
-                    aria-label={t('settings.ghosts.page.filtersAria')}
-                    style={WINDOW_NO_DRAG_STYLE}
-                  >
-                    {recommendedFilters.map((filter) => {
-                      const selected = effectiveOriginFilter === filter;
-                      const count =
-                        filter === 'all'
-                          ? searchedAvailableMarketItems.length
-                          : recommendedCounts[filter];
-                      return (
-                        <button
-                          key={filter}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => setOriginFilter(filter)}
-                          className={cn(
-                            'shrink-0 select-none rounded-full border border-transparent px-3.5 py-2 text-12 transition-colors duration-150',
-                            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                            selected
-                              ? 'plugin-motion-selected text-[var(--text-primary)]'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)]',
-                          )}
-                        >
-                          {filter === 'all'
-                            ? t('settings.ghosts.page.filterAll')
-                            : t(`settings.ghosts.page.origin.${filter}`)}
-                          <span className="ml-1.5 tabular-nums text-[var(--text-tertiary)]">
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {marketSnapshot?.unavailableReason ? (
-                  <p className="mb-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 text-[var(--text-secondary)]">
-                    {t(
-                      marketSnapshot.unavailableReason === 'authentication-required'
-                        ? 'settings.ghosts.market.authenticationRequired'
-                        : marketSnapshot.unavailableReason === 'not-configured'
-                          ? 'settings.ghosts.market.notConfigured'
-                          : 'settings.ghosts.market.unavailable',
-                    )}
-                  </p>
                 ) : null}
-
-                {marketSnapshot?.unavailableCustomSourceNames.length ? (
-                  <p className="mb-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 text-[var(--text-secondary)]">
-                    {t('settings.ghosts.market.customSourcesUnavailable', {
-                      names: marketSnapshot.unavailableCustomSourceNames.join(', '),
-                    })}
-                  </p>
-                ) : null}
-
-                {availableMarketItems.length > 0 ? (
-                  customGroups && customGroups.length > 1 ? (
-                    <div className="flex flex-col gap-6">
-                      {customGroups.map(([marketName, groupItems]) => (
-                        <section key={marketName || 'unknown-source'}>
-                          <header className="mb-3 flex items-baseline gap-2">
-                            <h3 className="text-14 font-medium text-[var(--text-primary)]">
-                              {marketName || t('settings.ghosts.page.origin.custom')}
-                            </h3>
-                            <span className="text-12 tabular-nums text-[var(--text-tertiary)]">
-                              {groupItems.length}
-                            </span>
-                          </header>
-                          <div
-                            className={cn(
-                              'plugin-motion-stagger',
-                              PLUGIN_MANAGEMENT_CARD_GRID_CLASS,
-                            )}
-                          >
-                            {groupItems.map((item) => (
-                              <MarketPluginCard
-                                key={item.pluginId}
-                                item={item}
-                                busy={marketBusyId !== null}
-                                pending={marketBusyId === item.pluginId}
-                                onSelect={() => void handleSelectMarket(item.pluginId)}
-                                onInstall={
-                                  canOfferMarketInstall(mode, item.ghostId)
-                                    ? () => void handleInstallMarketItem(item.pluginId)
-                                    : undefined
-                                }
-                                onIconLoadError={handleMarketIconLoadError}
-                              />
-                            ))}
-                          </div>
-                        </section>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className={cn('plugin-motion-stagger', PLUGIN_MANAGEMENT_CARD_GRID_CLASS)}>
-                      {availableMarketItems.map((item) => (
-                        <MarketPluginCard
-                          key={item.pluginId}
-                          item={item}
-                          busy={marketBusyId !== null}
-                          pending={marketBusyId === item.pluginId}
-                          onSelect={() => void handleSelectMarket(item.pluginId)}
-                          onInstall={
-                            canOfferMarketInstall(mode, item.ghostId)
-                              ? () => void handleInstallMarketItem(item.pluginId)
-                              : undefined
-                          }
-                          onIconLoadError={handleMarketIconLoadError}
-                        />
-                      ))}
-                    </div>
-                  )
-                ) : marketSnapshot?.unavailableReason ||
-                  marketSnapshot?.unavailableCustomSourceNames.length ? null : (
-                  <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-5 py-10 text-center">
-                    <p className="text-13 text-[var(--text-secondary)]">
-                      {t('settings.ghosts.page.emptyFiltered')}
-                    </p>
-                  </div>
-                )}
-              </section>
-            ) : null}
-            </MyPublishesSectionVisibilityGate>
-          </PluginManagementPage>
-        </main>
-        {panelAside}
-      </div>
-      <AddMarketplaceDialog
-        open={addMarketplaceOpen}
-        onOpenChange={setAddMarketplaceOpen}
-        onSourcesChanged={() => void refreshMarket()}
-      />
-      {updateRows ? (
-        <UpdateAllDialog
-          open={updateDialogOpen}
-          rows={updateRows}
-          iconByGhostId={new Map(ghosts.map((ghost) => [ghost.manifest.id, ghost.iconDataUrl]))}
-          onClose={() => setUpdateDialogOpen(false)}
-        />
-      ) : null}
-    </PluginManagementLayout>
+                <h2 className="text-18 font-medium text-[var(--text-primary)]">{t('settings.ghosts.empty')}</h2>
+                <p className="mt-2 text-14 text-[var(--text-secondary)]">{t('settings.ghosts.emptyHint')}</p>
+                <Button className="mt-5" variant="cta" size="lg"
+                  onClick={() => {
+                    setQuery('');
+                    setOriginFilter('official');
+                    setCatalogTab('market');
+                  }}>
+                  {t('settings.ghosts.page.browseMarket')}
+                </Button>
+              </div>
+            );
+          } : undefined,
+          renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric}
+            busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
+            onSelect={() => void handleSelectMarket(item)}
+            onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
+            onInstall={canOfferMarketInstall(mode, item.ghostId) && item.installState !== 'installed' && item.installState !== 'update-available'
+              ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+            onIconLoadError={handleCardIconLoadError} />,
+        },
+      }}
+    />
   );
 }
 
@@ -1974,55 +2561,199 @@ export function LegacyGhostRecoveryNotice({
         {t(messageKey, { count: status.legacyPluginCount })}
       </p>
       {status.canRetry ? (
-        <button
+        <Button
+          variant="secondary"
+          size="lg"
+          loading={retrying}
           type="button"
           onClick={onRetry}
           disabled={retrying}
-          className={cn(
-            'mt-4 inline-flex h-9 items-center rounded-full border border-[var(--border-default)] px-4 text-12 font-medium text-[var(--text-primary)]',
-            'transition-[background-color,border-color,opacity,transform] duration-150 hover:bg-[var(--surface-hover-soft)] active:scale-[0.98]',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-wait disabled:opacity-55 disabled:active:scale-100',
-          )}
+          className="mt-4"
         >
-          {retrying
-            ? t('settings.ghosts.legacyRecovery.retrying')
-            : t('settings.ghosts.legacyRecovery.retry')}
-        </button>
+          {t('settings.ghosts.legacyRecovery.retry')}
+        </Button>
       ) : null}
     </div>
   );
 }
 
+function MarketRecommendationFace({
+  item, featured, layer, moving, metadataId, metadata, detailButton, actions, onIconLoadError,
+}: {
+  item: PluginMarketItem;
+  featured: boolean;
+  layer?: 'current' | 'outgoing';
+  moving: boolean;
+  metadataId: string;
+  metadata: ReactNode;
+  detailButton?: ReactNode;
+  actions?: ReactNode;
+  onIconLoadError: () => void;
+}) {
+  const { t } = useTranslation();
+  const icon = usePluginMarketIcon(item, { deferUntilVisible: false });
+  const origin = pluginPresentationOrigin(item);
+  const publisherFilter = publicPublisherFilter(item);
+  return <div className="plugin-recommendation-face" data-recommendation-layer={layer}
+    hidden={!layer} inert={moving || undefined} aria-hidden={layer !== 'current' || undefined}>
+    {detailButton}
+    <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
+      <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
+        iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
+        onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
+      {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
+        <div className="plugin-catalog-name-group flex min-w-0 items-center gap-2">
+          <p className={cn('plugin-catalog-name font-medium text-[var(--text-primary)]', featured ? 'text-20' : 'text-15')} title={item.name}>{item.name}</p>
+          <PluginPublisherBadge origin={origin} kind={item.publisherKind}
+            sourceLabel={origin === 'public' && publisherFilter === null ? t('mcpApps.source.market') : undefined} />
+        </div>
+        {layer === 'current' ? <div className="sr-only">{metadata}</div> : null}
+      </div> : null}
+    </div>
+    {layer ? <p id={layer === 'current' ? metadataId : undefined}
+      className={cn('plugin-recommendation-description pointer-events-none text-pretty text-[var(--text-secondary)]', featured ? 'line-clamp-3 text-16 leading-relaxed' : 'line-clamp-2 text-13 leading-[1.54]')}>{item.description || item.ghostId}</p> : null}
+    {layer ? <div className="plugin-recommendation-actions flex min-w-0 items-center gap-3">{actions}</div> : null}
+  </div>;
+}
+
+// A virtual row can remount before the visibility observer runs. Reuse icons
+// that painted successfully while their current catalog metadata stays alive.
+const loadedMarketRowIcons = new WeakMap<NonNullable<PluginMarketItem['icon']>, string>();
+
 export function MarketPluginCard({
   item,
+  compact = false,
+  featured = false,
+  recommendationDeck,
+  metric,
   busy,
   pending = false,
+  showInstallProgress = false,
   onSelect,
+  onPrefetch,
   onInstall,
   onIconLoadError,
 }: {
   item: PluginMarketItem;
+  compact?: boolean;
+  featured?: boolean;
+  recommendationDeck?: PluginRecommendationDeck;
+  metric?: PluginMarketRowMetric | null;
   busy: boolean;
   /** 本卡正在安装:主按钮换成 Spinner。 */
   pending?: boolean;
+  /**
+   * 本窗口发起的安装在卡片上原位显示圆环进度。只有本机插件页开启;远程设备页的卡片
+   * 与本机的安装无关,保持按钮运行态。
+   */
+  showInstallProgress?: boolean;
   onSelect: () => void;
+  onPrefetch?: (isCurrent: () => boolean) => void;
   /** 卡片直接安装；卡片正文、右侧空白与右上角箭头都进入详情。 */
   onInstall?: () => void;
-  onIconLoadError: () => void;
+  onIconLoadError(item: PluginMarketItem): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const metadataId = useId();
+  const sortMetric = !compact && metric && item.sourceType === 'server'
+    ? formatPluginMarketMetric(metric, item.sortValue, i18n.language)
+    : null;
+  const MetricIcon = metric?.icon === 'download' ? ArrowDownToLine : Activity;
   const marketIcon = usePluginMarketIcon(item, { deferUntilVisible: true });
+  const rowIcon = !compact && item.sourceType === 'server' ? item.icon : undefined;
+  const loadedIconUrl = rowIcon && loadedMarketRowIcons.get(rowIcon);
+  const rowIconUrl = loadedIconUrl ?? marketIcon.iconDataUrl;
+  const origin = pluginPresentationOrigin(item);
+  const author = pluginPresentationAuthor(item);
   const unavailable = busy;
+  const installProgress = usePluginInstallProgress(showInstallProgress ? item.pluginId : null);
+  const installFailed = installProgress?.download.phase === 'failed';
+  const installed = item.installState === 'installed' || item.installState === 'update-available';
+  const installOffered = Boolean(onInstall) && !installed;
+  // 失败的圆环只陪着还在的安装按钮出现,按钮此时变「重试」。
+  const installRing = (compact || !installed) && installProgress && (!installFailed || installOffered) ? installProgress : null;
+  // 安装圆环与操作按钮占同一格,卡片宽度不变。
+  const installRingCovers = installRing !== null && !installFailed;
+  const installLabel = t('settings.ghosts.page.installAria', { name: item.name });
   const replacementDescriptionId = useId();
   const replacementDescription =
     item.installState === 'conflict' ? t('settings.ghosts.market.replaceDescription') : undefined;
+  const prefetchRef = useRef(onPrefetch);
+  prefetchRef.current = onPrefetch;
+  const prefetchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefetchGeneration = useRef(0);
+  const cancelPrefetch = useCallback(() => {
+    prefetchGeneration.current += 1;
+    if (prefetchTimer.current !== null) clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = null;
+  }, []);
+  const schedulePrefetch = useCallback(() => {
+    cancelPrefetch();
+    const generation = prefetchGeneration.current;
+    prefetchTimer.current = setTimeout(() => { prefetchRef.current?.(() => prefetchGeneration.current === generation); }, 250);
+  }, [cancelPrefetch]);
+  useEffect(() => cancelPrefetch, [cancelPrefetch]);
+  const prefetchEvents = {
+    onPointerEnter: schedulePrefetch,
+    onPointerLeave: cancelPrefetch,
+    onFocusCapture: schedulePrefetch,
+    onBlurCapture: cancelPrefetch,
+  };
+  const publisherFilter = publicPublisherFilter(item);
+  const showOrigin = publisherFilter === null;
+  const sourceMark = <PluginPublisherBadge origin={origin} kind={item.publisherKind}
+    sourceLabel={origin === 'public' && showOrigin ? t('mcpApps.source.market') : undefined} />;
+  const metadata = <>
+    {showOrigin && origin !== 'public' ? <span className="shrink-0">{t(`settings.ghosts.page.origin.${origin}`)}</span> : null}
+    {showOrigin && origin !== 'public' && author ? <span aria-hidden="true">·</span> : null}
+    {author ? <span className="min-w-0 max-w-[120px] truncate">{author}</span> : null}
+    {compact ? <PluginSharedUsage detail={item} variant="list" leadingSeparator={showOrigin || Boolean(author)}
+      onClick={!unavailable ? onSelect : undefined} /> : null}
+    {sortMetric ? <span>{' '}{sortMetric.label}</span> : null}
+  </>;
+  const faceControls = compact ? {
+    pluginId: item.pluginId,
+    detailButton: <button type="button" className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+      disabled={unavailable} onClick={onSelect} aria-label={item.name} aria-describedby={metadataId} />,
+    actions: onInstall || installRing ? (
+      <span className={cn('pointer-events-auto relative z-[1] min-h-7 shrink-0 items-center justify-items-end gap-1.5', installFailed ? 'flex' : 'grid')}>
+        {installRing ? (
+          <PluginInstallRing label={installLabel} progress={installRing} className="col-start-1 row-start-1" />
+        ) : null}
+        {onInstall && installFailed ? (
+          <CardRetryButton size="sm" label={installLabel} disabled={unavailable} onClick={onInstall} />
+        ) : onInstall ? <Button className={cn('col-start-1 row-start-1 shrink-0', installRingCovers && 'invisible')} variant={featured ? "cta" : "primary"} size={featured ? "lg" : "sm"} compact
+          loading={pending && !installRing} disabled={unavailable || installRingCovers} onClick={onInstall}
+          aria-hidden={installRingCovers || undefined}
+          aria-label={installLabel}>{t('settings.ghosts.market.install')}</Button> : null}
+      </span>
+    ) : null,
+  } : undefined;
+  const outgoingId = recommendationDeck?.outgoingId;
+  const settledControls = useRef<typeof faceControls>(undefined);
+  useLayoutEffect(() => {
+    if (!outgoingId) settledControls.current = faceControls;
+  }, [faceControls, outgoingId]);
+  if (compact) return <article {...prefetchEvents} className="plugin-recommendation-card relative min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+    data-featured={featured} data-recommendation-id={item.pluginId}>
+    {(recommendationDeck?.items ?? [item]).map(candidate => {
+      const layer = candidate.pluginId === item.pluginId ? 'current' : candidate.pluginId === outgoingId ? 'outgoing' : undefined;
+      const controls = layer === 'current' ? faceControls
+        : layer === 'outgoing' && settledControls.current?.pluginId === outgoingId ? settledControls.current : undefined;
+      return <MarketRecommendationFace key={candidate.pluginId} item={candidate} featured={featured}
+        layer={layer} moving={Boolean(outgoingId)} metadata={metadata} metadataId={metadataId}
+        detailButton={controls?.detailButton} actions={controls?.actions}
+        onIconLoadError={() => onIconLoadError(candidate)} />;
+    })}
+  </article>;
+  const installedStatusId = `${metadataId}-installed`;
   return (
     <article
+      {...prefetchEvents}
       className={cn(
-        'group flex min-h-[108px] w-full select-none items-start gap-4 rounded-xl border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 text-left',
-        'transition-[background-color,border-color,transform] duration-150 ease-out',
-        'hover:-translate-y-px hover:border-[var(--text-tertiary)] hover:bg-[var(--surface-hover-soft)]',
-        'active:translate-y-0 active:scale-[0.992] motion-reduce:transform-none motion-reduce:transition-none',
+        'plugin-catalog-row group flex w-full select-none items-center gap-4 rounded-xl px-3.5 py-3 text-left',
+        'transition-colors hover:bg-[var(--surface-hover-soft)] focus-within:bg-[var(--surface-hover-soft)] motion-reduce:transition-none',
+        installed && 'relative',
       )}
     >
       <button
@@ -2030,55 +2761,69 @@ export function MarketPluginCard({
         onClick={onSelect}
         disabled={unavailable}
         aria-label={item.name}
-        aria-describedby={replacementDescription ? replacementDescriptionId : undefined}
+        aria-describedby={cn(metadataId, replacementDescription && replacementDescriptionId, installed && installedStatusId)}
         className={cn(
-          'flex min-w-0 flex-1 items-start gap-4 self-stretch text-left',
+          'flex min-w-0 flex-1 items-center gap-4 self-stretch text-left',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+          installed && 'after:absolute after:inset-0',
           unavailable ? 'cursor-wait' : 'cursor-pointer',
         )}
       >
         <GhostPluginIcon
           iconContainerRef={marketIcon.containerRef}
-          iconDataUrl={marketIcon.iconDataUrl}
+          iconDataUrl={rowIconUrl}
           iconId={item.ghostId}
           iconName={item.name}
-          onIconLoad={marketIcon.onIconLoad}
-          onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
+          officialCatalog={publisherFilter === 'official'}
+          onIconLoad={() => {
+            marketIcon.onIconLoad();
+            if (rowIcon && rowIconUrl) loadedMarketRowIcons.set(rowIcon, rowIconUrl);
+          }}
+          onIconLoadError={() => {
+            if (rowIcon) loadedMarketRowIcons.delete(rowIcon);
+            if (loadedIconUrl && loadedIconUrl !== rowIcon?.thumbnailUrl) {
+              // This is already the full icon, so refresh it as a full-source failure.
+              onIconLoadError(item);
+            } else {
+              marketIcon.onIconLoadError(() => onIconLoadError(item));
+            }
+          }}
         />
         <span className="flex min-w-0 flex-1 flex-col self-stretch pt-0.5">
-          <span className="truncate text-15 font-medium text-[var(--text-primary)]">
-            {item.name}
-          </span>
-          <span className="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-11 text-[var(--text-tertiary)]">
-            <span className="shrink-0">
-              {t(`settings.ghosts.page.origin.${pluginPresentationOrigin(item)}`)}
-            </span>
-            <span className="shrink-0" aria-hidden="true">
-              ·
-            </span>
-            <span className="shrink-0">v{item.version}</span>
-            <span className="shrink-0" aria-hidden="true">
-              ·
-            </span>
-            <span className="min-w-0 truncate font-mono">{item.ghostId}</span>
-            {item.author ? (
-              <>
-                <span className="shrink-0" aria-hidden="true">
-                  ·
+          <span className="plugin-catalog-name-group plugin-market-row-name-group flex min-w-0 items-center gap-2">
+            <span className="plugin-catalog-name truncate text-15 font-medium text-[var(--text-primary)]" title={item.name}>{item.name}</span>
+            <span className="plugin-market-row-facts contents">
+              {sourceMark}
+              {metric === undefined ? (
+                <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
+                  <PluginSharedUsage detail={item} variant="list" leadingSeparator={false} />
                 </span>
-                <span className="min-w-0 truncate">{item.author}</span>
-              </>
-            ) : null}
+              ) : sortMetric ? (
+                <Tip text={sortMetric.label}>
+                  <span role="group" aria-label={sortMetric.label} className="inline-flex shrink-0 items-center gap-1 text-12 tabular-nums text-[var(--text-tertiary)]">
+                    {metric?.kind === 'count' ? <MetricIcon size={12} className="shrink-0" aria-hidden="true" /> : null}
+                    <span aria-hidden="true">{sortMetric.text}</span>
+                  </span>
+                </Tip>
+              ) : null}
+            </span>
           </span>
+          <span id={metadataId} className="sr-only">{metadata}</span>
           <span
             id={replacementDescription ? replacementDescriptionId : undefined}
-            className="mt-1.5 line-clamp-2 text-13 leading-5 text-[var(--text-secondary)]"
+            className="mt-0.5 truncate text-13 leading-5 text-[var(--text-secondary)]"
+            title={replacementDescription ?? (item.description || item.ghostId)}
           >
             {replacementDescription ?? (item.description || item.ghostId)}
           </span>
         </span>
+        {installed ? (
+          <span id={installedStatusId} className="shrink-0 whitespace-nowrap px-2 text-13 text-[var(--text-tertiary)]">
+            {t('settings.ghosts.page.installedSection')}
+          </span>
+        ) : null}
       </button>
-      <div className="relative flex min-h-[76px] min-w-8 shrink-0 flex-col items-end justify-end self-stretch">
+      {installed ? null : <div className="relative flex min-w-8 shrink-0 items-center justify-end">
         <button
           type="button"
           onClick={onSelect}
@@ -2086,7 +2831,8 @@ export function MarketPluginCard({
           aria-label={t('settings.ghosts.market.detailsAria', { name: item.name })}
           aria-describedby={replacementDescription ? replacementDescriptionId : undefined}
           className={cn(
-            'group/market-details absolute inset-0 flex items-start justify-end rounded-xl text-[var(--text-tertiary)]',
+            'group/market-details flex items-center justify-end rounded-xl text-[var(--text-tertiary)]',
+            (onInstall || installRing) && 'sr-only focus:not-sr-only focus:absolute focus:right-full',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40',
           )}
         >
@@ -2099,127 +2845,52 @@ export function MarketPluginCard({
             <ChevronRight size={16} aria-hidden="true" />
           </span>
         </button>
-        {onInstall ? (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onInstall();
-            }}
-            disabled={unavailable}
-            aria-busy={pending || undefined}
-            aria-label={
-              item.installState === 'conflict'
-                ? t('settings.ghosts.market.replaceAria', { name: item.name })
-                : t('settings.ghosts.page.installAria', { name: item.name })
-            }
-            aria-describedby={replacementDescription ? replacementDescriptionId : undefined}
-            className={cn(
-              'relative z-[1] inline-flex h-8 min-w-[72px] shrink-0 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3.5 text-12 font-medium text-[var(--text-primary)]',
-              'transition-[background-color,border-color,transform,opacity] duration-150 hover:bg-[var(--surface-hover-soft)] active:scale-[0.98]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-40',
-            )}
-          >
-            {pending ? (
-              <Spinner size={14} />
-            ) : (
-              t(
+        <span className={cn('relative z-[1] min-h-8 items-center justify-items-end gap-1.5', installFailed ? 'flex' : 'grid')}>
+          {installRing ? (
+            <PluginInstallRing label={installLabel} progress={installRing} className="col-start-1 row-start-1" />
+          ) : null}
+          {onInstall && installFailed ? (
+            <CardRetryButton
+              size="md"
+              label={item.installState === 'conflict' ? t('settings.ghosts.market.replaceAria', { name: item.name }) : installLabel}
+              disabled={unavailable}
+              onClick={(event) => {
+                event.stopPropagation();
+                onInstall();
+              }}
+            />
+          ) : onInstall ? (
+            <Button
+              variant="primary"
+              size="sm"
+              compact
+              loading={pending && !installRing}
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                onInstall();
+              }}
+              disabled={unavailable || installRingCovers}
+              aria-busy={pending || undefined}
+              aria-hidden={installRingCovers || undefined}
+              aria-label={
+                item.installState === 'conflict'
+                  ? t('settings.ghosts.market.replaceAria', { name: item.name })
+                  : installLabel
+              }
+              aria-describedby={replacementDescription ? replacementDescriptionId : undefined}
+              className={cn('col-start-1 row-start-1 shrink-0', installRingCovers && 'invisible')}
+            >
+              {t(
                 item.installState === 'conflict'
                   ? 'settings.ghosts.market.replace'
                   : 'settings.ghosts.market.install',
-              )
-            )}
-          </button>
-        ) : null}
-      </div>
+              )}
+            </Button>
+          ) : null}
+        </span>
+      </div>}
     </article>
-  );
-}
-
-/** Plugin-specific creation and import actions rendered after the shared search. */
-function GhostPluginActions({
-  onInstall,
-  onCreateWithCindy,
-  onAddMarketplace,
-}: {
-  onInstall: () => void;
-  onCreateWithCindy: () => void;
-  onAddMarketplace: () => void;
-}) {
-  const { t } = useTranslation();
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className={cn(
-            'plugin-management-action-trigger group inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-[var(--border-default)]',
-            'bg-[var(--surface-elevated)] px-3.5 text-12 font-medium text-[var(--text-primary)] shadow-[var(--plugin-card-shadow)]',
-            'transition-[background-color,border-color,transform] duration-150 ease-out',
-            'hover:border-[var(--text-tertiary)] hover:bg-[var(--surface-hover-soft)] active:scale-[0.98]',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-            'data-[state=open]:border-[var(--text-tertiary)] data-[state=open]:bg-[var(--surface-chip)]',
-          )}
-          aria-label={t('settings.ghosts.page.addPluginAria')}
-        >
-          <Plus size={14} strokeWidth={1.8} aria-hidden="true" />
-          <span className="plugin-management-action-label">
-            {t('settings.ghosts.page.addPlugin')}
-          </span>
-          <ChevronDown
-            size={13}
-            strokeWidth={1.75}
-            className="plugin-management-action-chevron transition-transform duration-150 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
-            aria-hidden="true"
-          />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        sideOffset={8}
-        className="w-max min-w-52 max-w-[calc(100vw-2rem)] rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-1.5 text-[var(--text-primary)] shadow-[var(--shadow-menu)]"
-      >
-        <DropdownMenuItem
-          onSelect={onCreateWithCindy}
-          className="h-10 gap-3 whitespace-nowrap rounded-lg px-3 text-13 focus:bg-[var(--surface-hover-soft)] focus:text-[var(--text-primary)]"
-        >
-          <Sparkles
-            size={16}
-            strokeWidth={1.7}
-            className="text-[var(--text-secondary)]"
-            aria-hidden="true"
-          />
-          {t('settings.ghosts.page.createWithCindy')}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
-        <DropdownMenuItem
-          onSelect={onInstall}
-          className="h-10 gap-3 whitespace-nowrap rounded-lg px-3 text-13 focus:bg-[var(--surface-hover-soft)] focus:text-[var(--text-primary)]"
-        >
-          <Upload
-            size={16}
-            strokeWidth={1.7}
-            className="text-[var(--text-secondary)]"
-            aria-hidden="true"
-          />
-          {t('settings.ghosts.install')}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
-        <DropdownMenuItem
-          onSelect={onAddMarketplace}
-          className="h-10 gap-3 whitespace-nowrap rounded-lg px-3 text-13 focus:bg-[var(--surface-hover-soft)] focus:text-[var(--text-primary)]"
-        >
-          <Store
-            size={16}
-            strokeWidth={1.7}
-            className="text-[var(--text-secondary)]"
-            aria-hidden="true"
-          />
-          {t('settings.ghosts.market.sources.addMarketplace')}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -2228,40 +2899,103 @@ function GhostPluginActions({
  * - 整卡可点 = 进详情(与滑杆管理入口同目标);
  * - 主动作留在右下角胶囊(面板「使用」/ 指令或能力「对话」/ 工具型无按钮);
  * - 无启用开关(收进详情页);滑杆图标 = 管理入口;
- * - 更新 = 文字胶囊「更新到 vX」,无任何小圆点(绿点专职未读语义,PR-B 接入)。
+ * - 有新版本时显示「更新」按钮，目标版本保留在悬停提示和读屏标签中。
+ *   更新进行中胶囊原位换成 DownloadRing 圆环 + 步骤文字;失败时圆环停在原处写失败原因,
+ *   旁边换成带提示的重试图标按钮,宽度不超过原胶囊。
  */
 export function GhostPluginCard({
   item,
+  readOnly = false,
   sourceLabel,
+  showLocalUnread = true,
+  marketItem,
+  author,
   updateVersion,
   updateBusy = false,
   updatePending = false,
-  onUpdate,
+  updateProgressKey,
+  onUpdate: onPluginUpdate,
+  onReapprove,
   effectiveEnabled,
   onPrimary,
   onManage,
   onIconLoadError,
 }: {
-  item: GhostPluginListItem;
+  item: Pick<GhostPluginListItem, 'id' | 'name' | 'description'> & Partial<GhostPluginListItem>;
+  readOnly?: boolean;
   sourceLabel?: string;
+  showLocalUnread?: boolean;
+  marketItem?: PluginMarketItem | null;
+  author?: string | null;
   /** 市场存在新版本时的目标版本;与 onUpdate 同时提供。 */
   updateVersion?: string;
   updateBusy?: boolean;
-  /** 本卡正在更新:更新胶囊换成 Spinner。 */
   updatePending?: boolean;
+  /** 不走市场的更新（GitHub Release）用自己的进度键；缺省按市场 pluginId。 */
+  updateProgressKey?: string;
   onUpdate?: () => void;
+  /** 本机列表提供恢复入口，远程列表沿用原有状态和操作。 */
+  onReapprove?: () => void;
   effectiveEnabled?: boolean;
   onPrimary: () => void;
   onManage: () => void;
   onIconLoadError?: () => void;
 }) {
   const { t } = useTranslation();
+  const metadataId = useId();
+  const origin = marketItem ? pluginPresentationOrigin(marketItem) : item.origin;
+  const publisherKind = item.publisherKind ?? (marketItem?.sourceType === 'server' && marketItem.scope === 'public'
+    ? marketItem.publisherKind : undefined);
+  const hasPublicBadge = origin === 'public' && (publisherKind === 'official' || publisherKind === 'personal');
+  let installationLabel = sourceLabel;
+  if (origin === 'public') {
+    installationLabel = hasPublicBadge ? undefined : t('mcpApps.source.market');
+  } else if (item.installationLabelKey) {
+    installationLabel = t(`settings.ghosts.detail.${item.installationLabelKey}`, { name: item.installationNamespace });
+  } else if (!origin && !installationLabel) {
+    const source = item.installationSource;
+    installationLabel = t(`mcpApps.source.${source?.kind ?? 'unknown'}`, { namespace: source?.namespace });
+  }
+  const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
+  const sourceMarkLabel = !origin || (origin === 'public' && !hasPublicBadge) ? installationLabel : undefined;
+  const installationMetadata = sourceMarkLabel ? undefined : installationLabel;
   const enabled = effectiveEnabled ?? item.enabled;
-  // 未读(badge 槽):单条卡片走**呼吸**点(AttentionDot 形态规范——聚合入口
-  // 静态、单条呼吸)。有摘要时顶替静态描述:用户扫一眼就知道新内容是什么。
-  const unread = useGhostUnread(item.id);
-  const unreadSummary = useGhostUnreadSummary(item.id);
-  const primary = ghostPrimaryAction(item);
+  const needsReapproval = onReapprove !== undefined &&
+    item.approvalState !== undefined && item.approvalState !== 'approved';
+  const showDisabledStatus = !readOnly && enabled === false && !item.retirement && !needsReapproval;
+  const muted = enabled === false && !item.retirement && !needsReapproval;
+  const warningKeys = ([
+    needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
+    item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
+  ] as const).filter(key => key !== null);
+  // 远程列表不投影本机同名插件的未读状态。
+  const localUnread = useGhostUnread(item.id);
+  const localUnreadSummary = useGhostUnreadSummary(item.id);
+  const unread = showLocalUnread && localUnread;
+  const unreadSummary = showLocalUnread ? localUnreadSummary : undefined;
+  const description = item.retirement
+    ? t('settings.ghosts.retirement.cardNotice')
+    : unreadSummary || item.description || item.id;
+  // 更新进度按市场 pluginId 订阅在卡片内:进度变化只重绘这一张卡,不带动整页。
+  const updateProgress = usePluginInstallProgress(
+    readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
+  );
+  const onUpdate = needsReapproval ? undefined : onPluginUpdate;
+  const updateFailed = updateProgress?.download.phase === 'failed';
+  const updateOffered = Boolean(updateVersion && onUpdate);
+  // 失败的圆环只陪着还在的更新按钮出现;更新入口没了就不留一个孤零零的失败标记。
+  const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
+  const showUpdate = updateOffered || updateRing !== null;
+  const updateLabel = t('settings.ghosts.page.updateAria', {
+    name: item.name,
+    version: updateVersion ?? item.version ?? '',
+  });
+  const primary = ghostPrimaryAction({
+    canUse: item.canUse ?? false,
+    tabPanel: item.tabPanel ?? false,
+  });
+  const agentInvoked = !readOnly && !item.retirement && !needsReapproval && enabled && primary === 'manage'
+    ? t('settings.ghosts.page.agentInvoked') : null;
   const handleCardKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -2269,11 +3003,31 @@ export function GhostPluginCard({
     onManage();
   };
   let primaryControl: ReactNode;
-  if (!enabled) {
+  let conversationControl: ReactNode;
+  if (readOnly) {
     primaryControl = (
-      <CardPillButton onClick={onManage} label={t('settings.ghosts.page.manageAction')} />
+      <CardPillButton onClick={onManage} label={t('settings.ghosts.market.details')} />
     );
-  } else if (primary === 'panel') {
+  } else if (item.retirement) {
+    primaryControl = (
+      <CardPillButton onClick={onManage} label={t('settings.ghosts.retirement.view')} />
+    );
+  } else if (needsReapproval) {
+    if (!item.builtin) {
+      primaryControl = (
+        <CardPillButton
+          onClick={onReapprove}
+          label={t('settings.ghosts.reapproval.action')}
+          ariaLabel={t('settings.ghosts.reapproval.actionAria', { name: item.name })}
+          disabled={updateBusy}
+        />
+      );
+    }
+  } else if (item.oauthAuthorizationExpired) {
+    primaryControl = (
+      <CardPillButton onClick={onManage} label={t('newChat.pluginSetup.account.reconnect')} />
+    );
+  } else if (enabled && primary === 'panel') {
     primaryControl = (
       <CardPillButton
         onClick={onPrimary}
@@ -2281,8 +3035,8 @@ export function GhostPluginCard({
         ariaLabel={t('settings.ghosts.page.useAria', { name: item.name })}
       />
     );
-  } else if (primary === 'command' || primary === 'capability') {
-    primaryControl = (
+  } else if (enabled && primary === 'command') {
+    conversationControl = (
       <CardPillButton
         onClick={onPrimary}
         icon={<MessageCircle size={13} aria-hidden="true" />}
@@ -2290,29 +3044,21 @@ export function GhostPluginCard({
         ariaLabel={t('settings.ghosts.page.chatAria', { name: item.name })}
       />
     );
-  } else {
-    primaryControl = (
-      <span className="flex items-center gap-1.5 whitespace-nowrap text-11 text-[var(--text-tertiary)]">
-        <Bot size={13} aria-hidden="true" />
-        {t('settings.ghosts.page.agentInvoked')}
-      </span>
-    );
   }
   return (
     <article
       role="button"
       tabIndex={0}
+      data-plugin-id={`installed:${item.id}`}
+      data-fixed-actions={!readOnly && (showUpdate || Boolean(primaryControl) || showDisabledStatus)}
       onClick={onManage}
       onKeyDown={handleCardKeyDown}
       aria-label={item.name}
+      aria-describedby={showDisabledStatus ? `${metadataId} ${metadataId}-disabled` : metadataId}
       className={cn(
-        'group flex min-h-[108px] w-full cursor-pointer select-none items-start gap-4 rounded-xl border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 text-left',
-        'transition-[background-color,border-color,transform] duration-150 ease-out',
-        'hover:-translate-y-px hover:border-[var(--text-tertiary)] hover:bg-[var(--surface-hover-soft)]',
-        'active:translate-y-0 active:scale-[0.992]',
-        'motion-reduce:transform-none motion-reduce:transition-none',
+        'plugin-catalog-row plugin-installed-row group grid w-full cursor-pointer select-none gap-x-4 rounded-xl px-3.5 py-3 text-left',
+        'transition-colors hover:bg-[var(--surface-hover-soft)] focus-within:bg-[var(--surface-hover-soft)] motion-reduce:transition-none',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-        !enabled && 'opacity-60',
       )}
     >
       <GhostPluginIcon
@@ -2321,85 +3067,179 @@ export function GhostPluginCard({
         iconName={item.name}
         onIconLoadError={onIconLoadError}
       />
-      <span className="flex min-w-0 flex-1 flex-col self-stretch pt-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-15 font-medium text-[var(--text-primary)]">
-            {item.name}
+      <span className="plugin-installed-row-identity flex min-w-0 flex-col pt-0.5">
+        <span className="plugin-installed-name-group flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="flex min-w-0 max-w-full items-center gap-2">
+            <span
+              className={cn('plugin-installed-name truncate text-15 font-medium', muted ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}
+              title={item.name}
+            >
+              {item.name}
+            </span>
+            {item.retirement?.unread ? (
+              <AttentionDot tone="awaiting" size={6} className="mt-px" />
+            ) : unread ? (
+              <AttentionDot size={6} className="mt-px" />
+            ) : null}
           </span>
-          {unread ? <AttentionDot breathing size={6} className="mt-px" /> : null}
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+            <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel} />
+            {marketItem ? (
+              <span className="plugin-installed-narrow-metrics hidden text-12 text-[var(--text-tertiary)]">
+                <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={false} />
+              </span>
+            ) : null}
+            {agentInvoked ? (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-11 text-[var(--text-tertiary)]">
+                <Bot size={13} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate" title={agentInvoked}>{agentInvoked}</span>
+              </span>
+            ) : null}
+          </span>
         </span>
-        <span className="mt-1 block min-w-0 truncate text-11 text-[var(--text-tertiary)]">
-          {sourceLabel ? `${sourceLabel} · ` : ''}v{item.version}
-          {item.oauthAuthorizationExpired ? (
-            <span className="inline-flex items-center gap-1 text-[var(--warning-fg)]">
-              {' · '}
-              <AlertTriangle size={11} className="inline" aria-hidden="true" />
-              <span>{t('settings.ghosts.page.oauthAuthorizationExpired')}</span>
-            </span>
-          ) : !updateVersion ? (
-            <span className="inline-flex items-center gap-1">
-              {' · '}
-              <Check size={11} className="inline" aria-hidden="true" />
-              {t('settings.ghosts.page.upToDate')}
-            </span>
-          ) : null}
-          {!enabled ? ` · ${t('settings.ghosts.disabledTag')}` : ''}
-        </span>
-        {/* 未读摘要顶替静态描述:静态描述用户早读过了,"新内容是什么"才是这一刻
-            的信息。摘要文字提到 primary 档以区别于常态描述(不另加色,颜色语义
-            留给那颗点)。 */}
         <span
+          id={metadataId}
           className={cn(
-            'mt-1.5 line-clamp-2 text-13 leading-5',
-            unreadSummary ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+            'flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-tertiary)]',
+            !readOnly && !item.retirement && warningKeys.length === 0 && enabled !== false && 'sr-only',
           )}
         >
-          {unreadSummary || item.description || item.id}
-        </span>
-      </span>
-      {/* 右列只在真实控件上拦截冒泡;空白与「由 Agent 调用」提示仍走整卡进详情。 */}
-      <span className="flex shrink-0 flex-col items-end justify-between gap-2 self-stretch">
-        <span className="flex items-center gap-1.5">
-          {updateVersion && onUpdate ? (
-            <button
-              type="button"
-              onClick={stopAnd(onUpdate)}
-              disabled={updateBusy}
-              aria-busy={updatePending || undefined}
-              aria-label={t('settings.ghosts.page.updateAria', {
-                name: item.name,
-                version: updateVersion,
-              })}
-              className={cn(
-                'inline-flex h-7 min-w-[72px] items-center justify-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-11 font-medium text-[var(--text-primary)]',
-                'transition-colors duration-150 hover:bg-[var(--surface-hover-soft)]',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                'disabled:cursor-wait disabled:opacity-40',
-              )}
-            >
-              {updatePending ? (
-                <Spinner size={12} />
-              ) : (
-                <>
-                  <ArrowUp size={11} className="text-[var(--text-secondary)]" aria-hidden="true" />
-                  {t('settings.ghosts.page.updateTo', { version: updateVersion })}
-                </>
-              )}
-            </button>
+          {installationMetadata ? <span className="min-w-0 break-words">{installationMetadata}</span> : null}
+          {visibleAuthor ? (
+            <>
+              {installationMetadata ? <span aria-hidden="true">·</span> : null}
+              <span className="min-w-0 max-w-[120px] truncate" title={visibleAuthor}>{visibleAuthor}</span>
+            </>
           ) : null}
-          <button
-            type="button"
-            onClick={stopAnd(onManage)}
-            aria-label={t('settings.ghosts.page.manageAria', { name: item.name })}
-            title={t('settings.ghosts.page.manageAction')}
-            className="grid size-7 place-items-center rounded-full text-[var(--text-tertiary)] transition-colors duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <SlidersHorizontal size={14} aria-hidden="true" />
-          </button>
+          {marketItem ? (
+            <span className="plugin-installed-wide-metrics contents">
+              <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={Boolean(installationMetadata || visibleAuthor)} />
+            </span>
+          ) : null}
+          {readOnly && item.version ? <span>v{item.version}</span> : null}
+          {readOnly && enabled !== undefined ? (
+            <span>
+              {t(
+                enabled
+                  ? 'settings.ghosts.detail.enabledLabel'
+                  : 'settings.ghosts.detail.disabledLabel',
+              )}
+            </span>
+          ) : null}
+          {item.retirement ? (
+            <span> · {t('settings.ghosts.retirement.status')}</span>
+          ) : warningKeys.map((key, index) => (
+            <span key={key} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
+              {' · '}
+              {index === 0 ? <AlertTriangle size={11} className="shrink-0" aria-hidden="true" /> : null}
+              <span>{t(key)}</span>
+            </span>
+          ))}
         </span>
-        {primaryControl}
       </span>
+      <span
+        title={description}
+        className={cn(
+          'plugin-installed-row-description mt-0.5 truncate text-13 leading-5',
+          unreadSummary && !muted ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+        )}
+      >
+        {description}
+      </span>
+      {/* 仅真实控件拦截冒泡，右列空白仍可进入详情。 */}
+      {!readOnly ? (
+        <span className="plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1">
+          <Tip text={t('settings.ghosts.page.manageAction')}>
+            <Button
+              type="button"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              className="w-7 px-0"
+              onClick={stopAnd(onManage)}
+              aria-label={t('settings.ghosts.page.manageAria', { name: item.name })}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+            </Button>
+          </Tip>
+          {conversationControl}
+        </span>
+      ) : null}
+      {showUpdate || primaryControl || showDisabledStatus ? (
+        <span className="plugin-installed-row-fixed-actions plugin-installed-row-actions flex items-center justify-end gap-1">
+          {/* 更新进行中圆环与隐形的按钮叠在同一格,右列宽度不变,简介不会跟着换行;失败时两者并排。 */}
+          {showUpdate ? <span className={cn('min-h-7 items-center justify-items-end gap-1.5', updateFailed ? 'flex' : 'grid')}>
+            {updateRing ? (
+              <PluginInstallRing
+                label={updateLabel}
+                progress={updateRing}
+                size={16}
+                className={cn('col-start-1 row-start-1 gap-1', updateOffered && !updateFailed && 'w-full [contain:inline-size]')}
+              />
+            ) : null}
+            {updateVersion && onUpdate && updateFailed ? (
+              <CardRetryButton size="sm" label={updateLabel} disabled={updateBusy} onClick={stopAnd(onUpdate)} />
+            ) : updateVersion && onUpdate ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                compact
+                loading={updatePending && !updateRing}
+                type="button"
+                onClick={stopAnd(onUpdate)}
+                disabled={updateBusy || updateRing !== null}
+                aria-busy={updatePending || undefined}
+                aria-hidden={updateRing ? true : undefined}
+                aria-label={updateLabel}
+                title={updateLabel}
+                className={cn('col-start-1 row-start-1 min-w-20', updateRing && 'invisible')}
+              >
+                {t('settings.ghosts.installConsent.confirmUpdate')}
+              </Button>
+            ) : null}
+          </span> : null}
+          {primaryControl}
+          {showDisabledStatus ? (
+            <span id={`${metadataId}-disabled`} className="whitespace-nowrap text-12 text-[var(--text-tertiary)]">
+              {t('settings.ghosts.disabledTag')}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
     </article>
+  );
+}
+
+/**
+ * Retry beside a failed ring on a plugin card. A square icon button with a tooltip keeps the
+ * failed state no wider than the button it replaced, so the card's title is never squeezed out.
+ */
+function CardRetryButton({
+  size,
+  label,
+  disabled,
+  onClick,
+}: {
+  size: 'sm' | 'md';
+  label: string;
+  disabled?: boolean;
+  onClick: (event: { stopPropagation: () => void }) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Tip text={t('commonUi.retry')}>
+      <Button
+        variant="secondary"
+        size={size}
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        className={cn('shrink-0 px-0', size === 'sm' ? 'w-7' : 'w-8')}
+      >
+        <RotateCcw size={size === 'sm' ? 13 : 14} aria-hidden="true" />
+      </Button>
+    </Tip>
   );
 }
 
@@ -2415,25 +3255,26 @@ function CardPillButton({
   label,
   icon,
   ariaLabel,
+  disabled,
 }: {
   onClick: () => void;
   label: string;
   icon?: ReactNode;
   ariaLabel?: string;
+  disabled?: boolean;
 }) {
   return (
-    <button
+    <Button
+      variant="primary"
+      size="md"
+      compact
       type="button"
       onClick={stopAnd(onClick)}
       aria-label={ariaLabel ?? label}
-      className={cn(
-        'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-3.5 text-12 font-medium text-[var(--text-primary)]',
-        'transition-[background-color,transform] duration-150 hover:bg-[var(--surface-hover)] active:scale-[0.98]',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-      )}
+      disabled={disabled}
     >
       {icon}
       {label}
-    </button>
+    </Button>
   );
 }
