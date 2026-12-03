@@ -1296,8 +1296,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await exchange(query(crossed, 'crossed-query'), 'query.response', 'queryId', 'crossed-query')).ok, false);
     assert.equal((await exchange(query(storeBinding, 'own-query'), 'query.response', 'queryId', 'own-query')).ok, true);
     // Integration (#14439): the provider-selection unit test has only a boolean connection.
-    // One official dispatch without a personal bot must expose task_card and send it over this hook.
-    await t.test('an official-only Feishu Host sends task_card through the active hook', async t => {
+    // One official dispatch without a personal bot must expose interactive_card and send it over this hook.
+    await t.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
       assert.equal((await telegram.feishuControl({ action: 'list' })).appId, null);
       const started = Promise.withResolvers();
       takeModelTurn = started.resolve;
@@ -1322,9 +1322,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
       const [clientWire, serverWire] = InMemoryTransport.createLinkedPair();
       t.after(async () => { await mcp.close(); await instance.close(); });
       await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
-      const result = await mcp.callTool({ name: 'call_tool', arguments: { name: 'task_card', args: {
+      const result = await mcp.callTool({ name: 'interactive_card', arguments: {
         op: 'create', operationId: 'create-card', card: { markdown: 'Official card' },
-      } } });
+      } });
       const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
       assert.ok(frame, JSON.stringify(result.content));
       assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
