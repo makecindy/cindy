@@ -1,5 +1,6 @@
 import type { PluginUsageKind, PluginUsageSource } from '@cindy/plugin-protocol';
-import type { DataOwnerPushStamp } from './dataOwnerPush.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from './dataOwnerPush.js';
+import { isGhostInstanceId } from './pluginIdentity.js';
 
 /** Personal records belong to the executing host's account database. */
 export type PluginUsageOutcome = 'unknown' | 'succeeded' | 'failed' | 'timed-out' | 'cancelled';
@@ -12,6 +13,20 @@ export interface PluginViewUsageActivation {
   source: PluginUsageSource;
   owner: DataOwnerPushStamp;
   revision: string;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+export function parsePluginViewUsageActivation(value: unknown): PluginViewUsageActivation | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { eventId, instanceId, kind, source, owner, revision } = value as Record<string, unknown>;
+  if (!isGhostInstanceId(instanceId) || typeof revision !== 'string' || !UUID_PATTERN.test(revision) ||
+      typeof eventId !== 'string' || !UUID_PATTERN.test(eventId) ||
+      !isDataOwnerPushStamp(owner) ||
+      (kind !== 'main-view' && kind !== 'panel' && kind !== 'task-view') ||
+      (source !== 'user' && source !== 'automatic' && source !== 'unspecified')) return undefined;
+  const { dataOwnerId, ownerGeneration } = owner;
+  return { eventId, instanceId, kind, source, owner: { dataOwnerId, ownerGeneration }, revision };
 }
 
 export interface PluginUsageSummary {

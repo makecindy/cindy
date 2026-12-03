@@ -88,30 +88,21 @@ afterEach(() => {
 });
 
 describe('Make result dots at the real message ingress', () => {
-  // D2: opening a plugin task view counts only after the tab accepts it for the original owner.
-  // The existing routing cases do not cover a failed tab open or completion after an owner switch.
-  it('records the task-view push only after tab acceptance and within the original owner generation', async () => {
+  // D2: carry the Host event to the tab owner. Prior routing coverage only checks the focus flag.
+  it('forwards task-view usage to the tab owner only within the original owner generation', () => {
     const recordViewActivation = vi.fn(async () => {});
     window.electronAPI.ghosts.recordViewActivation = recordViewActivation;
     const owner = { dataOwnerId: 'make-owner', ownerGeneration: 1 };
-    const usageActivation = { eventId: 'host-generated', instanceId: 'sim', kind: 'task-view',
-      source: 'user', revision: 'rev', owner };
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim', kind: 'task-view',
+      source: 'user', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f', owner };
     const push = { instanceId: 'sim', sessionId, focus: true, usageActivation };
     const open = vi.mocked(openPluginTaskTab);
-    open.mockRejectedValueOnce(new Error('tab unavailable'));
     taskView(push, owner);
-    await Promise.resolve();
     expect(recordViewActivation).not.toHaveBeenCalled();
-
-    taskView(push, owner);
-    const accepted = open.mock.lastCall?.[2]?.onOpened;
-    expect(accepted).toBeTypeOf('function');
-    expect(recordViewActivation).not.toHaveBeenCalled();
-    accepted?.();
-    expect(recordViewActivation).toHaveBeenCalledExactlyOnceWith(usageActivation);
+    expect(open).toHaveBeenCalledExactlyOnceWith(sessionId, 'sim', { userInitiated: true, usageActivation });
     setDataOwnerGeneration('other-owner', 2);
-    accepted?.();
-    expect(recordViewActivation).toHaveBeenCalledTimes(1);
+    taskView(push, owner);
+    expect(open).toHaveBeenCalledTimes(1);
   });
   // 同一主进程广播只允许一个 renderer 落页签；原有消息点测试不覆盖插件开页。
   // 最小失败输入：副任务窗口收到 taskView/preview 广播（unit，无真实窗口）。

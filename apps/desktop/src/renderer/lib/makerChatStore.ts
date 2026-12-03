@@ -11191,13 +11191,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
       } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      const activation = p.usageActivation;
       void openPluginTaskTab(p.sessionId, p.instanceId, {
         userInitiated: p.focus === true,
-        ...(activation ? { onOpened: () => {
-          if (isCurrentLocalLiveIngress(ownerStamp))
-            void window.electronAPI.ghosts?.recordViewActivation?.(activation).catch(() => undefined);
-        } } : {}),
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
       }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });

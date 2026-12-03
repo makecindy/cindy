@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { installInspectedGhostFromFile } from '@/cindy-brain/installFlow';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
-import { acceptPluginViewIntent, capturePluginViewIntent, pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
+import { capturePluginViewIntent, pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { Button } from '@/components/ui/button';
 import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import {
@@ -98,10 +98,11 @@ export function GeneratedPluginPackage({
         else if (target === 'window') openPluginInWindow(matched);
         else navigate('/apps/' + encodeURIComponent(instanceId), { state: pluginViewNavigationState(instanceId, 'main-view') });
       } else if (matched.manifest.taskView) {
-        const activation = capturePluginViewIntent(instanceId, 'task-view');
-        await openPluginTaskTab(sessionId, instanceId, {
-          onOpened: () => acceptPluginViewIntent(activation, matched),
-        });
+        const { approval } = matched;
+        const usageActivation = matched.enabled && approval.state === 'approved'
+          ? { ...capturePluginViewIntent(instanceId, 'task-view'), revision: approval.revision }
+          : undefined;
+        await openPluginTaskTab(sessionId, instanceId, { usageActivation });
       } else if (
         !insertPromptIntoComposer({ targetSessionId: sessionId, pluginInstanceId: instanceId })
       ) {

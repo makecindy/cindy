@@ -710,7 +710,7 @@ import {
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import { currentPluginUsageService } from '../plugin-usage/current.js';
-import type { PluginUsageEntryKind, PluginUsageHandle, PluginUsageOutcome } from '../../shared/pluginUsage.js';
+import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginUsageHandle, type PluginUsageOutcome } from '../../shared/pluginUsage.js';
 import { PluginInvocations } from '../plugin-usage/invocations.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { pluginUsageIdentity } from '../plugin-usage/identity.js';
@@ -915,7 +915,7 @@ import {
   createLegacyGhostRecoveryIpcHandlers,
 } from './legacyGhostRecoveryIpc.js';
 import type { LegacyGhostRecoveryStatus } from '../../shared/legacyGhostRecovery.js';
-import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 
 /**
  * 意识仓库的进程级单例 + IPC 注册。
@@ -2607,15 +2607,20 @@ export function recordAcceptedPluginUsage(
   } catch { /* Telemetry must not change the outcome of the accepted operation. */ }
 }
 
+function findGhostForUsageInstance(id: string): InstalledGhost | null {
+  const ghost = findGhostForInstanceId(id);
+  return ghost && installedGhostStoragePart(ghost) === id ? ghost : null;
+}
+
 /** A turn may be queued across a host/account change; hold the original instance and owner. */
 export function observePluginEngineTurn(id: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined {
   const owner = getActiveDataOwnerPushStamp();
-  const ghost = findGhostForPhysicalStoragePart(id);
+  const ghost = findGhostForUsageInstance(id);
   if (!ghost?.enabled || ghost.approval.state !== 'approved') return undefined;
   const revision = ghost.approval.revision;
   return source => {
     if (isAppSessionBoundaryPending() || !isGhostOwnerStampCurrent(owner)) return;
-    const active = findGhostForPhysicalStoragePart(id);
+    const active = findGhostForUsageInstance(id);
     if (active?.approval.state !== 'approved' || active.approval.revision !== revision) return;
     recordAcceptedPluginUsage(id, 'engine-turn', source, sessionId);
   };
@@ -3772,7 +3777,7 @@ export async function routeGhostNewTask(pluginId: string, data: GhostStartTaskPo
   const routed = (route: GhostModelRoute): GhostStartTaskRouteResult => {
     if (ghost?.approval.state === 'approved') {
       const id = installedGhostStoragePart(ghost);
-      const approval = findGhostForPhysicalStoragePart(id)?.approval;
+      const approval = findGhostForUsageInstance(id)?.approval;
       if (approval?.state === 'approved' && approval.revision === ghost.approval.revision)
         recordAcceptedPluginUsage(id, 'control-point', 'user');
     }
@@ -12602,16 +12607,12 @@ export function registerGhostIpc(): void {
     },
     warn: () => log.warn('plugin usage IPC unavailable'),
   });
-  ipcMain.handle('ghosts:record-view-activation', (event, activation: unknown) => {
+  ipcMain.handle('ghosts:record-view-activation', (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (!activation || typeof activation !== 'object' || Array.isArray(activation)) return;
-    const { eventId, instanceId, kind, source, owner, revision } = activation as Record<string, unknown>;
-    if (typeof instanceId !== 'string' || !isGhostInstanceId(instanceId) ||
-        typeof eventId !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(eventId) ||
-        !isDataOwnerPushStamp(owner) || !isGhostOwnerStampCurrent(owner) || isAppSessionBoundaryPending() ||
-        (source !== 'user' && source !== 'automatic' && source !== 'unspecified') ||
-        (kind !== 'main-view' && kind !== 'panel' && kind !== 'task-view')) return;
-    const ghost = findGhostForPhysicalStoragePart(instanceId);
+    const activation = parsePluginViewUsageActivation(raw);
+    if (!activation || !isGhostOwnerStampCurrent(activation.owner) || isAppSessionBoundaryPending()) return;
+    const { eventId, instanceId, kind, source, revision } = activation;
+    const ghost = findGhostForUsageInstance(instanceId);
     if (!ghost?.enabled || ghost.approval.state !== 'approved' || ghost.approval.revision !== revision) return;
     const { manifest } = ghost;
     if (kind === 'main-view' ? !manifest.mainView
