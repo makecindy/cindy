@@ -308,7 +308,11 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   ) {
     return true;
   }
-  if (reason.length > 0) return false;
+  // `acp-request-failed` 是 ACP 插件未给出结构化分类（非 auth-required / usage-limit /
+  // overloaded / agent-exited）时的通用兜底 reason（见 packages/maker-core/src/agents/acp/session.ts）。
+  // 与 botCandidateRecovery.ts 对齐：放行它继续走下方的 4xx/鉴权/额度排除与 502/503/504/网络/过载
+  // 白名单判定，避免单来源 ACP 任务撞上瞬时 502 Bad Gateway 等网络抖动时完全不自动续跑。
+  if (reason.length > 0 && reason !== 'acp-request-failed') return false;
   // Prefer provider status/tags to text compatibility. In particular, an auth,
   // quota or invalid-request rejection must not become retryable just because
   // its explanation mentions temporary unavailability or also carries a 5xx.

@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "未讀取到 CLI 設定",
           "codexContextValues": "總視窗 {{total}} · 可用 {{usable}} · 自動壓縮 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 預設最多使用 272K；可在此自訂為 1M。Codex 會同步套用視窗與自動壓縮門檻，保留 5% 餘量；實際容量受模型服務限制。"
+          "contextLimitGptHint": "GPT 預設最多使用 272K；可在此自訂為 1M。Codex 會同步套用視窗與自動壓縮門檻，保留 5% 餘量；實際容量受模型服務限制。",
+          "contextLimitClaudeHint": "Claude 1M 模型預設最多使用 400K 上下文以節省用量；可在此自訂至 1M。套用至此模型的所有可用引擎，後續執行生效。實際可用長度仍受模型服務限制。"
         },
         "kindFilter": {
           "all": "全部",
@@ -9395,6 +9396,8 @@
         "agentModelPreferencesDetail": "可讀取這台電腦上的模型收藏和最近使用的模型（含推理強度與 Fast 設定），並新增、修改或移除收藏，變更會同步顯示在 Cindy 的模型選擇器裡。在插件裡選擇的模型不會記入最近使用。不包含你其他電腦上或別人分享給你的模型，也不提供任何憑證。",
         "harnesses": "提供執行引擎：{{names}}",
         "harnessesDetail": "可以在你的任務裡讀寫工作目錄、執行命令，並使用與內建 Pi 相同範圍的 Cindy 工具。",
+        "runtimeDefaultOn": "對本機所有任務預設生效",
+        "runtimeDefaultOnDetail": "可以讀取並調整本機所有任務裡發給模型的內容，包括系統提示詞和對話歷史；出錯或逾時時請求原樣發出。停用或解除安裝該插件後不再生效。",
         "agentErrand": "可建立任務、執行工作並讀取結果",
         "agentErrandDetail": "建立的任務會顯示在 Cindy 任務列表中，可查看過程並繼續交流。",
         "agentSchedule": "可以請你新建自動化",
@@ -10234,7 +10237,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "插件套件與提交目標不符，請檢查插件 ID 和版本。",
           "PUBLISH_STORAGE_UNAVAILABLE": "檔案儲存服務暫時無法使用，請稍後再試。",
           "PUBLISH_INTERNAL_ERROR": "伺服器處理失敗，請稍後再試。",
-          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中補齊更新說明，安裝更新後重新提交審核。",
+          "RELEASE_NOTES_REQUIRED": "尚未送審：請在插件原始碼的 ghost.json.releaseNotes 中填寫一份單一語言的更新說明，安裝更新後重新提交審核。譯文在市場平台依語言分別輸入。",
           "VERSION_ALREADY_SUBMITTED": "此版本已經送審，請更改版本號並安裝更新後重新提交審核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在審核，請先查看或取消該次審核。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本機插件在摘要顯示後發生變更，請重新整理摘要後核對。",
@@ -15245,6 +15248,7 @@
         "stepHint": "僅提問者可作答。點選選項即可作答，也可回覆 {{code}} 加文字答案。",
         "stepSubmitHint": "僅提問者可作答。選好後點「{{action}}」；也可回覆 {{code}} 加文字答案，再回覆 {{code}} OK。",
         "stepTextHint": "僅提問者可作答。回覆 {{code}} 加你的答案。",
+        "fallbackTitle": "需要你回答",
         "unanswered": "⚠️ 第 {{numbers}} 題尚未作答，全部答完後再送出。",
         "unansweredSingle": "⚠️ 尚未作答，請先選擇或填寫答案。",
         "numberSeparator": "、"
@@ -15965,7 +15969,11 @@
       "editSaveAria": "儲存編輯（Enter）",
       "editCancelAria": "取消編輯（Esc）",
       "syntheticContinueLabel": "繼續未完成的任務（系統指令）",
-      "syntheticTriggerLabel": "系統指令"
+      "syntheticTriggerLabel": "系統指令",
+      "holdAction": "暫停傳送",
+      "releaseHoldAction": "繼續傳送",
+      "heldRowLabel": "從這條開始暫停",
+      "heldHint": "這條和後面的訊息先不送出，目前任務會照常完成"
     },
     "newChatView": {
       "missing": {
@@ -17610,6 +17618,7 @@
       "editStopTimeout": "等待任務停止逾時，請稍後重試",
       "editQueueNotEmpty": "任務有排隊中的訊息，先傳送或移除佇列內容後再編輯",
       "editNotLast": "任務裡已有更新的訊息，這則不再是最後一則，無法編輯重發",
+      "editPendingPersist": "這則訊息尚未送出，暫時無法編輯重發",
       "editFailed": "編輯重發失敗，請重試",
       "editCancel": "取消",
       "editSend": "傳送",
