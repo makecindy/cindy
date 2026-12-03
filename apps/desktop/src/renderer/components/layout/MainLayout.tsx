@@ -1956,11 +1956,15 @@ export function MainLayout() {
     handleToggleRightSidebar();
     return true;
   });
-  useAppShortcut('toggle-review-tab', () => {
-    if (!rightSidebarAvailable) return false;
-    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
-    return true;
-  });
+  useAppShortcut(
+    'toggle-review-tab',
+    () => {
+      if (!rightSidebarAvailable) return false;
+      dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
   useAppShortcut('open-file-browser', handleToggleFileBrowser);
   useAppShortcut('open-browser-tab', () => {
     if (!rightSidebarAvailable) return false;

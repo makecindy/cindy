@@ -19,7 +19,6 @@ import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTes
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
 import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
-import { resetBotGroupMentionRecencyForTests } from '../botGroupMentionRecency';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -379,7 +378,6 @@ beforeEach(() => {
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
   resetBotReadStateForTests();
   resetBotGroupOutboxForTests();
-  resetBotGroupMentionRecencyForTests();
   mocks.groupId = 'g1';
   mocks.locationState = null;
   mocks.navigationType = 'POP';
@@ -2133,9 +2131,7 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('keep this draft');
   });
 
-  // §9, integration: with an empty local history, only a previously loaded main page
-  // mentions 小满. The topic opened from the latest page must keep that member first.
-  it('keeps an older main-page mention ahead of other members in the topic picker', async () => {
+  it('keeps the topic picker stable after loading older main-page mentions', async () => {
     const root = msg({ id: 'u1', sequence: 50, content: 'Topic root' });
     const old = msg({ id: 'old', sequence: 1, isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } });
     const base = detail({ serverBacked: true });
@@ -2152,12 +2148,10 @@ describe('BotGroupChatView', () => {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
     const names = (await panel.findAllByRole('option')).map(option => option.textContent);
-    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['小满', '咪咪']);
+    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['咪咪', '小满']);
   });
 
-  // §9, integration: only the old topic contains my cross-device mention. Both open
-  // composers must recover it, whether it was in the topic root or in a reply.
-  it.each(['root', 'reply'])('shares a mention found only in the topic %s with the main picker', async source => {
+  it.each(['root', 'reply'])('keeps both pickers stable when a mention appears in the topic %s', async source => {
     const rootId = `40000000-0000-4000-8000-00000000010${source === 'root' ? 1 : 2}`;
     const replyId = '40000000-0000-4000-8000-000000000103';
     const mention = { isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } };
@@ -2176,7 +2170,7 @@ describe('BotGroupChatView', () => {
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
       const options = await screen.findAllByRole('option');
-      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['小满', '咪咪']);
+      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['咪咪', '小满']);
       fireEvent.keyDown(input, { key: 'Escape' });
     }
   });
@@ -2407,18 +2401,19 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('opens the @ picker with Everyone first and inserts the chosen teammate', async () => {
+  it('lists local buddies before Everyone and inserts the chosen buddy', async () => {
+    const members = detail().members.map(member => ({ ...member, actorKind: 'bot' as const }));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members }) });
     renderView();
     const input = (await screen.findByRole('textbox')) as HTMLTextAreaElement;
     act(() => input.focus());
     fireEvent.change(input, { target: { value: '查一下 @', selectionStart: 5 } });
     const options = await screen.findAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual([
+      '咪咪bots.groupChat.server.settings.teammateTag',
+      '小满bots.groupChat.server.settings.teammateTag',
       'bots.groupChat.mention.allbots.groupChat.mention.allHint',
-      '咪咪',
-      '小满',
     ]);
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(input.value).toBe('查一下 @小满 ');

@@ -2853,6 +2853,8 @@ interface ElectronAPI {
     appDefaultModelRequestId?: string;
     ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedModelGroup?: import('../shared/modelGroups').ModelGroupSelection;
+    permissionMode?: string;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -4954,6 +4956,12 @@ interface ElectronAPI {
       snapshot: import('../shared/worktreeProvisioning').WorktreeProvisioningSnapshot | null;
     }) => void,
   ) => () => void;
+  onWorktreeCreateProgress?: (
+    callback: (payload: {
+      sessionId: string;
+      progress: import('../shared/worktreeProvisioning').WorktreeProvisioningProgress;
+    }) => void,
+  ) => () => void;
 
   // ── Slack Hook(中心 slack-hook-server 接入) ── 类型正本在 shared/hookControlIpc.ts
   hookControl: {
@@ -7040,7 +7048,7 @@ interface ElectronAPI {
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearError: (
         sessionId: string,
@@ -7096,6 +7104,11 @@ interface ElectronAPI {
         sessionId: string,
         clientId: string,
         locked: boolean,
+        opts?: { expectedClearBoundaryMs?: number | null },
+      ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
+      setHold: (
+        sessionId: string,
+        clientId: string | null,
         opts?: { expectedClearBoundaryMs?: number | null },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearSession: (

@@ -98,7 +98,6 @@ const MOTION_LITERAL_DEBT: Record<string, number> = {
   'features/plugin/GhostPagePanelHost.tsx': 1,
   'features/plugin/GhostPluginDetailView.tsx': 3,
   'features/plugin/GhostPluginPage.tsx': 3,
-  'features/plugin/PluginBackgroundTasksSection.tsx': 1,
   'features/plugin/PluginManagementLayout.tsx': 1,
   'features/scheduler/components/TaskListCell.tsx': 1,
   'features/scheduler/components/TemplateCard.tsx': 1,

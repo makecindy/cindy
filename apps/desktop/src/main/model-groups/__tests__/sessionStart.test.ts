@@ -47,6 +47,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const { value } = ports(routed());
     const start = createModelGroupSessionStart({ ...value, resolve: async () => { throw new Error('catalog read failed'); } });
     await expect(start.prepare('daily', { keptModelName: 'gpt-saved' })).resolves.toBeNull();
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
   });
 
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
@@ -99,7 +100,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const kept = ports({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
     const start = createModelGroupSessionStart(kept.value);
     const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
-    expect(prepared).toEqual({ token: 'tok-1' });
+    expect(prepared).toEqual({ token: 'tok-1', unavailable: { outcome: 'unavailable', groupName: 'Daily mode', trace: [] } });
     start.attach('task-1', prepared!.token);
     start.dispatched('task-1', 'msg-1');
     expect(kept.calls.bind).not.toHaveBeenCalled();

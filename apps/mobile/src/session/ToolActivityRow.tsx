@@ -136,11 +136,11 @@ export function ToolRowStatusIcon({
     <View style={stylesStatic.workActivityIconSlot}>
       {status === 'running'
         ? (
-        <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
+        <CompactActivityIndicator color={colors.toolRunning} size={iconSize.sm} />
       ) : hasError ? (
-        <CircleAlert color={colors.errorText} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        <CircleAlert color={colors.toolError} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       ) : (
-        <Check color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        <Check color={colors.toolDone} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       )}
     </View>
   );
