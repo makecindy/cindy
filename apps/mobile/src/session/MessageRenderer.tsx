@@ -4809,7 +4809,7 @@ function MessageBubble({
       ) : bubbleShown ? (
         bubble
       ) : null}
-      {actions.companion && item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
+      {item.message.kind === 'assistant' && item.message.botStartedTasks?.length ? (
         <CompanionStartedTasks
           tasks={item.message.botStartedTasks}
           hostDeviceId={actions.remoteDeviceId}
