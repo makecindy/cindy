@@ -1360,8 +1360,26 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     expect(screen.getByText('按模型拆分：')).toBeTruthy();
     expect(screen.getByText('· Opus 4.8 $0.35')).toBeTruthy();
-    expect(screen.getByText('· Haiku 4.5 $0.11')).toBeTruthy();
+    expect(screen.getByText('· Haiku 4.5-20251001 $0.11')).toBeTruthy();
     expect(screen.queryByText('claude-opus-5[1m]')).toBeNull();
+  });
+
+  // Unit, PR #14779: the status-card entry also collapsed a dated edition into the base model.
+  it('shows separate charges for the base and dated Qwen editions', () => {
+    setLatestUsageMessage({
+      turnUsageDetails: {
+        ...TURN_USAGE_DETAILS,
+        perModelCost: [
+          { model: 'qwen/qwen3-235b-a22b', money: usdMoney(0.35) },
+          { model: 'qwen/qwen3-235b-a22b-2507', money: usdMoney(0.11) },
+        ],
+      },
+    });
+    renderClaudeSubscriptionChip();
+    openCardFromHover();
+
+    expect(screen.getByText('· qwen3-235b-a22b $0.35')).toBeTruthy();
+    expect(screen.getByText('· qwen3-235b-a22b-2507 $0.11')).toBeTruthy();
   });
 
   it.each([

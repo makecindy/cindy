@@ -50,6 +50,11 @@ export function formatModelShort(id: string): string {
   return formatCanonicalModel(canonicalModelId(localModelId(id), 'all')) || id;
 }
 
+/** Cost rows already have separate amounts, so retain edition suffixes without a catalog lookup. */
+export function formatItemizedUsageModelLabel(id: string): string {
+  return formatCanonicalModel(usageModelIdentity(id)) || id;
+}
+
 function formatCanonicalModel(model: string): string {
   const claude = /^claude-(opus|sonnet|haiku|fable|mythos)(?:-([0-9]+)(?:[-.]([0-9]+))?)?/.exec(model);
   if (claude) {
