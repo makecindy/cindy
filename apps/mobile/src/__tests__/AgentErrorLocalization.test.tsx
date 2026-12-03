@@ -221,12 +221,14 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     const quotaRaw =
       'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
     const verifyRaw = 'Google account verification is required.';
-    const [quotaByReason, quotaByText, overloaded, authRequired, verification] = normalizeRemoteMessages([
+    const licenseRaw = 'The Google account has no valid license for this product.';
+    const [quotaByReason, quotaByText, overloaded, authRequired, verification, license] = normalizeRemoteMessages([
       { ...row(quotaRaw), id: 'acp-limit', clientId: 'acp-limit', content: JSON.stringify({ message: quotaRaw, reason: 'acp-usage-limit' }) },
       { ...row(quotaRaw), id: 'acp-text', clientId: 'acp-text' },
       { ...row('Upstream busy'), id: 'acp-busy', clientId: 'acp-busy', content: JSON.stringify({ message: 'Upstream busy', reason: 'acp-overloaded' }) },
       { ...row('Sign in again'), id: 'acp-auth', clientId: 'acp-auth', content: JSON.stringify({ message: 'Sign in again', reason: 'acp-auth-required' }) },
       { ...row(verifyRaw), id: 'acp-verify', clientId: 'acp-verify', content: JSON.stringify({ message: verifyRaw, reason: 'acp-auth-required' }) },
+      { ...row(licenseRaw), id: 'acp-license', clientId: 'acp-license', content: JSON.stringify({ message: licenseRaw, reason: 'acp-auth-required' }) },
     ]);
     expect(quotaByReason.body).toBe(i18n.t('session.tail.usageLimitReached'));
     expect(quotaByText.body).toBe(i18n.t('session.tail.usageLimitReached'));
@@ -234,6 +236,8 @@ describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
     expect(authRequired.body).toBe(i18n.t('chat.subscriptionAccountError.loginRequired'));
     // Antigravity's Google account check needs verification guidance, not "sign in again".
     expect(verification.body).toBe(i18n.t('chat.subscriptionAccountError.verificationRequired'));
+    // Google #3501 (no product license) explains the license instead of a bare "sign in again".
+    expect(license.body).toBe(i18n.t('chat.subscriptionAccountError.licenseRequired'));
     await act(async () => root.render(<InlineQueueSection
       projection={{ error: quotaRaw, errorReason: 'acp-usage-limit', errorRetryText: 'original' } as InputProjection}
       readOnlyReason={null} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));

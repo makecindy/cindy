@@ -6,7 +6,7 @@ import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledg
 import { createOrganizationPrefixStore } from '../../../desktop/src/main/plugin-market/organizationPrefixStore.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
-import { deliveryNamespaceFields, parsePluginInstanceId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { deliveryNamespaceFields, installedGhostPhysicalRelId, isValidPluginInstallRelId, parsePluginInstanceId, pluginInstallStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { User as AuthUser } from '../../../desktop/src/shared/authUser.js';
 import type { GhostFirstPartyFactsPurpose } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
@@ -44,9 +44,14 @@ export function createHostPluginIdentity(options: {
     readMarketInstallation: id => ledger.installationForAuthorization(target(id)),
     readLegacyFirstPartyEligible: id => manager.readLegacyFirstPartyEligible(id),
     readTrustedSource: id => {
-      const ghost = findGhost(id);
+      const lookupId = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
+      const exact = lookupId !== id ? manager.findInstalledInstance(lookupId) : undefined;
+      const ghost = exact && installedGhostPhysicalRelId(exact) === id
+        ? findGhost(lookupId)
+        : findGhost(id);
+      if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official') return null;
       const evidence = manager.approvedInstallEvidence(id);
-      if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official' || !evidence?.packageSha256) return null;
+      if (!evidence?.packageSha256) return null;
       return { kind: 'builtin-official', ghostId: ghost.manifest.id, namespace: ghost.namespace ?? null,
         packageSha256: evidence.packageSha256 };
     },
