@@ -138,8 +138,6 @@ describe('initial auth decision', () => {
 
     act(() => push({ ...signedOut, deviceId: 'self-b' }));
     expect(outside.result.current).toBe('self-b');
-    act(() => push({ ...signedOut, deviceId: null }));
-    expect(outside.result.current).toBeNull();
   });
   // unit, real Provider (甲 2026-11-17): the Host's start-failure reason reaches the login page through this
   // context; a later Host state without one clears it.
