@@ -1600,7 +1600,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           selectPluginEngine(selection);
           return;
         }
-        updatePluginEngineEffortIfCurrent(selection);
+        return updatePluginEngineEffortIfCurrent(selection);
       };
       return {
         engines: pluginEngineChoices,

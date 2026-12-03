@@ -33,6 +33,7 @@ import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
+import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
@@ -3236,6 +3237,178 @@ describe('controlled-computer plugin engine submission', () => {
       });
       expect(draftStore.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
       expect(draftStore.getDraft().pluginEngineSourcePinned).toBe(false);
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Review #14634 (6162820421) P2 · unit: merged-row slider adjustment goes through
+  // pluginEnginesProps.onSelectEffort + applyDraftSourceRouteAttach(applied, routeId, modelGroupsProps.onAttach).
+  // Minimal failure: Window 1 shows merged ACP route R (representative Computer A); Window 2 selects
+  // concrete Computer B (modelGroup=null, pluginEngineSourcePinned=true). Before the storage event
+  // reaches Window 1, adjusting effort via R's slider must return false from onSelectEffort and skip
+  // onAttach so Computer B's source, effort, pin flag, and null modelGroup all survive reload.
+  it('skips merged-route onAttach when stale Window 1 effort adjustment is rejected by another window’s pinned Computer B', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', { localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } });
+    const ownerId = 'owner-dual-win-merged-acp-attach';
+    const acpProviderId = 'acp-plugin:agy-plugin:agy';
+    const acpModelId = 'gemini-3-pro';
+    const routeId = 'src:antigravity|gemini-3-pro';
+    try {
+      // reset-modules: isolate Window 1 newMakerDraft store on shared localStorage.
+      vi.resetModules();
+      const win1 = await import('../../../state/newMakerDraft');
+      win1.__resetForTest();
+      win1.setNewMakerDraftOwner(ownerId);
+      win1.patchDraft({
+        pluginEngine: {
+          providerId: acpProviderId,
+          deviceId: 'computer-a',
+          modelId: acpModelId,
+          effort: 'medium',
+        },
+        modelGroup: { type: 'route', id: routeId },
+        pluginEngineSourcePinned: false,
+      });
+
+      // reset-modules: isolate Window 2 newMakerDraft store reading the same localStorage.
+      vi.resetModules();
+      const win2 = await import('../../../state/newMakerDraft');
+      win2.setNewMakerDraftOwner(ownerId);
+
+      // Window 2 picks concrete Computer B (unrouted, pinned, effort=low).
+      win2.patchDraft({
+        pluginEngine: {
+          providerId: acpProviderId,
+          deviceId: 'computer-b',
+          modelId: acpModelId,
+          effort: 'low',
+        },
+        modelGroup: null,
+        pluginEngineSourcePinned: true,
+      });
+      expect(win1.getDraft().pluginEngine?.deviceId).toBe('computer-a');
+
+      const buildDraftHandlers = (store: typeof win1, displayedDeviceId: string) => {
+        const activePluginEngine = {
+          ...syntheticPluginEngine,
+          engine: {
+            ...syntheticPluginEngine.engine,
+            providerId: acpProviderId,
+            deviceId: displayedDeviceId,
+          },
+          modelId: acpModelId,
+          effort: store.getDraft().pluginEngine?.effort ?? 'medium',
+        };
+        const pluginEngines = runInNewContext(executable('pluginEnginesProps'), {
+          pluginEnginesAllowed: true,
+          controlledPluginEnginesAllowed: false,
+          effectiveDeviceLinkDeviceId: null,
+          pluginEngineList: [activePluginEngine.engine],
+          pluginEngineDevices: [],
+          pluginEngineChoices: [activePluginEngine.engine],
+          activePluginEngine,
+          dlPluginEngine: null,
+          readPluginEngineCatalogues: vi.fn(),
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          getDraft: store.getDraft,
+          patchDraft: store.patchDraft,
+          updatePluginEngineEffortIfCurrent: store.updatePluginEngineEffortIfCurrent,
+          getDraftPermissionPreference: store.getDraftPermissionPreference,
+          isPluginEnginePermissionModeId: () => true,
+          setDlSel: vi.fn(),
+          dlSeedKeyRef: { current: null },
+          dlSeedCapabilitiesRef: { current: null },
+          dlRuntimeTouchedRef: { current: false },
+          dlExplicitChoiceRef: { current: false },
+          setRemoteDraftPluginEngine: vi.fn(),
+          remoteDraftPermissionForDevice: null,
+          remoteDraftPermissionRef: { current: null },
+        })();
+        const modelGroups = runInNewContext(executable('modelGroupsProps'), {
+          modelGroupsAllowed: true,
+          modelGroupsConfig: { routes: [], sourceRoutes: [] },
+          effectiveDisplayModelGroup: store.getDraft().modelGroup,
+          navigate: vi.fn(),
+          isDeviceLinkDraft: false,
+          effectiveRemoteHostId: null,
+          modelGroupDevices: [],
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(),
+          attachAlternateModelGroup: vi.fn(() => false),
+          routeTaskEffortKey: null,
+          routeTaskEffortValue: null,
+          setRouteTaskEffort: vi.fn(),
+          getDraft: store.getDraft,
+          patchDraft: store.patchDraft,
+          isDraftSourcePinned: store.isDraftSourcePinned,
+          draft: store.getDraft(),
+          dlPluginEngine: null,
+        })();
+        return { pluginEngines, modelGroups };
+      };
+
+      // Stale Window 1 adjusts effort on merged route R (representative Computer A):
+      // onSelectEffort returns false -> applyDraftSourceRouteAttach must skip onAttach.
+      const win1Handlers = buildDraftHandlers(win1, 'computer-a');
+      const win1OnAttach = vi.fn(win1Handlers.modelGroups.onAttach);
+      const staleApplied = win1Handlers.pluginEngines.onSelectEffort({
+        providerId: acpProviderId,
+        deviceId: 'computer-a',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      expect(staleApplied).toBe(false);
+      expect(applyDraftSourceRouteAttach(staleApplied, routeId, win1OnAttach)).toBe(false);
+      expect(win1OnAttach).not.toHaveBeenCalled();
+
+      // Reload from shared storage: Computer B's source, effort, pin flag, and null modelGroup remain intact.
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      const persistedAfterStale = draftStore.getDraft();
+      expect(persistedAfterStale.pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'low',
+      });
+      expect(persistedAfterStale.modelGroup).toBeNull();
+      expect(persistedAfterStale.pluginEngineSourcePinned).toBe(true);
+      expect(draftStore.isDraftSourcePinned(persistedAfterStale)).toBe(true);
+
+      // Positive path: matching Window 2 adjusts effort via merged route R -> returns true and attaches R.
+      const win2Handlers = buildDraftHandlers(win2, 'computer-b');
+      const win2OnAttach = vi.fn(win2Handlers.modelGroups.onAttach);
+      const matchedApplied = win2Handlers.pluginEngines.onSelectEffort({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      expect(matchedApplied).toBe(true);
+      expect(applyDraftSourceRouteAttach(matchedApplied, routeId, win2OnAttach)).toBe(true);
+      expect(win2OnAttach).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: routeId });
+
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      const persistedAfterMatch = draftStore.getDraft();
+      expect(persistedAfterMatch.pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      expect(persistedAfterMatch.modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(persistedAfterMatch.pluginEngineSourcePinned).toBe(false);
+      expect(draftStore.isDraftSourcePinned(persistedAfterMatch)).toBe(false);
     } finally {
       draftStore.__resetForTest();
       vi.unstubAllGlobals();
