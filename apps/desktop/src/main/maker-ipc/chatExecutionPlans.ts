@@ -6,10 +6,10 @@ import { readBotGroupThreadShareCard } from '../../shared/botGroupChat.js';
 import type { ChatExecutionCorePorts, Execution, ServerPlan } from './chatExecutionCore.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './chatServerErrors.js';
-import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
+import { chatId as id, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
 
 type PlanPorts = Pick<ChatExecutionCorePorts, 'actors' | 'changed' | 'current' | 'groupRoom' | 'hasPlanning'
-  | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'workspaces'>;
+  | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'trackAutoContinueRoom' | 'workspaces'>;
 
 /** A person's request that 「继续讨论」 may restart; a re-posted thread reply is not a new request. */
 export const discussionSource = (m: Message) => !m.deleted && m.origin !== 'system' && m.author.kind === 'human'
@@ -70,9 +70,45 @@ export function createChatExecutionPlans(
     try {
       const settings = workspaces().read(roomId) ?? { projectDir: null, plans: {} };
       workspaces().save(roomId, { ...settings, startedHere: [...(settings.startedHere ?? []).filter(known => known !== planId), planId].slice(-50) });
+      if (settings.autoContinue) ports.trackAutoContinueRoom?.(roomId, true);
     } catch (error) { deps.log?.warn('Group 分工 origin could not be saved', { groupId: roomId, ...chatErrorDiagnostic(error) }); }
   }
-  const autoContinued = new Set<string>();
+  // Null reserves an attempt and stays after success or definitive refusal. An uncertain Host write keeps its operation ID.
+  const autoContinued = new Map<string, { revision: number; operationId: string } | null>();
+  /** Host can await one check and schedule failures without waiting for another group event. */
+  async function checkAutoContinue(roomId: string, workRequest?: ChatRequest) {
+    if (!current()) return;
+    if (!workspaces().read(roomId)?.autoContinue) { ports.trackAutoContinueRoom?.(roomId, false); return; }
+    const request = workRequest ?? api;
+    const plans = await request<ServerPlan[]>(`/conversations/${roomId}/plans`);
+    if (workRequest && !current()) return;
+    const workspace = workspaces().read(roomId);
+    ports.trackAutoContinueRoom?.(roomId, workspace?.autoContinue === true && plans.some(plan =>
+      startedHere(plan, workspace) && ['proposed', 'running', 'waiting'].includes(plan.status)));
+    for (const plan of plans) {
+      const at = plan.current_step ?? 0;
+      if (!startedHere(plan, workspace) || plan.status !== 'waiting'
+        || plan.steps[at]?.status !== 'done' || at + 1 >= plan.steps.length) continue;
+      const key = `${plan.id}:${at}`;
+      const previous = autoContinued.get(key);
+      if (previous === null) continue;
+      const operationId = previous?.revision === plan.revision ? previous.operationId : randomUUID();
+      autoContinued.set(key, null);
+      if (autoContinued.size > 1000) autoContinued.delete(autoContinued.keys().next().value!);
+      try {
+        // Recheck the switch even when the server still reports the same revision.
+        if (!workspaces().read(roomId)?.autoContinue) { autoContinued.delete(key); return; }
+        await request(`/conversations/${roomId}/plans/${plan.id}`, 'POST', { operationId, expectedRevision: plan.revision, action: 'continue' });
+        changed(roomId);
+      } catch (error) {
+        if (!(error instanceof ChatResponseError) || retryableResponse(error)) {
+          if (workRequest) autoContinued.set(key, { revision: plan.revision, operationId });
+          else autoContinued.delete(key);
+        }
+        throw error;
+      }
+    }
+  }
   function autoContinuePlans(roomId: string) {
     if (!current()) return;
     if (autoContinueRuns.has(roomId)) { autoContinueRuns.set(roomId, true); return; }
@@ -80,30 +116,12 @@ export function createChatExecutionPlans(
     void (async () => {
       do {
         autoContinueRuns.set(roomId, false);
-        if (!workspaces().read(roomId)?.autoContinue) return;
-        const plans = await api<ServerPlan[]>(`/conversations/${roomId}/plans`);
-        const workspace = workspaces().read(roomId);
-        for (const plan of plans) {
-          const at = plan.current_step ?? 0;
-          if (!startedHere(plan, workspace) || plan.status !== 'waiting'
-            || plan.steps[at]?.status !== 'done' || at + 1 >= plan.steps.length) continue;
-          const key = `${plan.id}:${at}`;
-          if (autoContinued.has(key)) continue;
-          autoContinued.add(key);
-          if (autoContinued.size > 1000) autoContinued.delete(autoContinued.values().next().value!);
-          try {
-            // The switch may have been turned off while the plans were read; the revision cannot tell.
-            if (!workspaces().read(roomId)?.autoContinue) { autoContinued.delete(key); return; }
-            await api(`/conversations/${roomId}/plans/${plan.id}`, 'POST', { operationId: randomUUID(), expectedRevision: plan.revision, action: 'continue' });
-            changed(roomId);
-          } catch (error) {
-            // Someone else went on or changed the 分工 first; anything else may be tried again.
-            if (!(error instanceof ChatResponseError) || retryableResponse(error)) autoContinued.delete(key);
-            throw error;
-          }
-        }
+        await checkAutoContinue(roomId);
       } while (current() && autoContinueRuns.get(roomId));
-    })().catch(error => deps.log?.warn('Group 分工 auto-continue failed', { groupId: roomId, ...chatErrorDiagnostic(error) }))
+    })().catch(error => {
+      if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) ports.trackAutoContinueRoom?.(roomId, false);
+      deps.log?.warn('Group 分工 auto-continue failed', { groupId: roomId, ...chatErrorDiagnostic(error) });
+    })
       .finally(() => autoContinueRuns.delete(roomId));
   }
   // Personal companions belong to their owner; the group's Cindy belongs to this turn's requester.
@@ -186,5 +204,5 @@ export function createChatExecutionPlans(
   }
 
 
-  return { actPlan, autoContinuePlans, continueRound, markStartedHere, mayStopWork, startedHere, stopRound };
+  return { actPlan, autoContinuePlans, checkAutoContinue, continueRound, markStartedHere, mayStopWork, startedHere, stopRound };
 }

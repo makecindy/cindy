@@ -28,7 +28,11 @@ import {
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
-import { parseAcpMcpToolName } from './mcp-tool-result.js';
+import {
+  clipMcpToolResultText,
+  parseAcpMcpToolName,
+  shouldUseHostMcpReceipt,
+} from './mcp-tool-result.js';
 import {
   asNonEmptyString,
   asRecord,
@@ -69,7 +73,7 @@ export type AcpTurnOutcome =
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
-  return text.length > MAX_TOOL_OUTPUT_CHARS ? `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…` : text;
+  return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
 }
 
 function stringify(value: unknown): string {
@@ -151,7 +155,9 @@ function toCindyPlanStatus(status: string): 'pending' | 'in_progress' | 'complet
 export class AcpUpdateTranslator {
   private segmentText = '';
   private segmentMessageId: string | undefined;
+  private idleFlushedText = '';
   private lastText = '';
+  private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
   private planTurnSeq = 1;
@@ -163,8 +169,21 @@ export class AcpUpdateTranslator {
     this.now = options.now ?? Date.now;
   }
 
+  beginPrompt(): void {
+    this.flushedAnswerSegments = 0;
+  }
+
   verificationWarning(): boolean {
-    return /^⚠\uFE0F?\s+Verification Required$/.test((this.segmentText || this.lastText).trim());
+    const replyText = this.idleFlushedText + this.segmentText;
+    return /^⚠\uFE0F?\s+Verification Required$/.test((replyText || this.lastText).trim());
+  }
+
+  /** Antigravity answers a Google account without a product license with this lone warning (Google #3501). */
+  licenseWarning(): boolean {
+    const pendingText = (this.idleFlushedText + this.segmentText).trim();
+    if (this.flushedAnswerSegments + Number(pendingText.length > 0) !== 1) return false;
+    const text = pendingText || this.lastText.trim();
+    return text.length <= 1000 && /^⚠\uFE0F?\s+You do not have a valid license\b[\s\S]*\(#3501\)$/.test(text);
   }
 
   finishVerificationWarning(): AgentEvent[] {
@@ -273,6 +292,13 @@ export class AcpUpdateTranslator {
     const events: AgentEvent[] = [];
     this.flushText(events);
     this.closeThinking(events);
+    return events;
+  }
+
+  /** Closes only the open assistant text segment without disturbing an active thinking block or turn. */
+  flushPendingText(): AgentEvent[] {
+    const events: AgentEvent[] = [];
+    this.idleFlushedText += this.emitTextSegment(events);
     return events;
   }
 
@@ -432,8 +458,9 @@ export class AcpUpdateTranslator {
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
+          requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt && !rendered && result !== 'interrupted') {
+        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result)) {
           rendered = clip(receipt.fullText);
           if (receipt.isError) isError = true;
         }
@@ -445,12 +472,20 @@ export class AcpUpdateTranslator {
   }
 
   private flushText(events: AgentEvent[]): void {
-    if (this.segmentText.length === 0) return;
+    const replyText = this.idleFlushedText + this.emitTextSegment(events);
+    this.idleFlushedText = '';
+    this.segmentMessageId = undefined;
+    if (replyText.trim().length > 0) {
+      this.lastText = replyText;
+      this.flushedAnswerSegments += 1;
+    }
+  }
+
+  private emitTextSegment(events: AgentEvent[]): string {
     const text = this.segmentText;
     this.segmentText = '';
-    this.segmentMessageId = undefined;
-    if (text.trim().length > 0) this.lastText = text;
-    events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+    if (text.length > 0) events.push({ type: 'text', data: { text, isFinal: true, isFullText: true } });
+    return text;
   }
 
   private closeThinking(events: AgentEvent[]): void {

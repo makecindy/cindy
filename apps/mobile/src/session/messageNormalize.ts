@@ -12,6 +12,7 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
 import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
+import type { MobileBotStartedTask } from './companionStartedTasks';
 import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
@@ -165,6 +166,8 @@ export interface NormalizedRemoteMessage {
     classification: AskUserCardClassification;
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
+  /** assistant 专用:本轮伙伴回复开启或交出的任务列表(由 companionProcessItems 挂载)。 */
+  botStartedTasks?: readonly MobileBotStartedTask[];
   /** tool 消息专用:tool_result 是否已到达(含被隐藏的 orca 空结果),驱动工具行 running/done 状态。 */
   toolSettled?: boolean;
   /** Large settled tool input is fetched only when the user asks to view it. */

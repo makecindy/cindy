@@ -6,6 +6,11 @@ declare module 'electron-squirrel-startup' {
   export default started;
 }
 
+// Side-effect font CSS packages (required by TS 7 noUncheckedSideEffectImports default).
+declare module '@fontsource-variable/inter';
+declare module '@fontsource-variable/jetbrains-mono';
+declare module 'harmonyos-sans-sc-webfont-splitted';
+
 interface ElectronAPI {
   platform: string;
   windowMinimize: () => void;

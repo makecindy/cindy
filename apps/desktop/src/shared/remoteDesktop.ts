@@ -28,6 +28,8 @@ export const DESKTOP_LOCAL = {
   PERMISSIONS: 'remote-desktop:permissions',
   OPEN_PERMISSION: 'remote-desktop:open-permission',
   DISMISS_GUIDE: 'remote-desktop:dismiss-permission-guide',
+  /** Main → main window: the permission guide opened or closed; re-read `STATE`. */
+  GUIDE_CHANGED: 'remote-desktop:permission-guide-changed',
 } as const;
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
@@ -46,6 +48,7 @@ export interface DesktopHostCommand {
   /** Local-only: retain the system-selected Wayland stream for this lease. */
   portalCapture?: boolean;
   attemptId?: string;
+  retire?: true;
   candidates?: RemoteDesktopIceCandidate[];
   after?: number;
   nativeCapture?: boolean;
@@ -95,6 +98,8 @@ export type LocalDesktopPermissions = RemoteDesktopPermissions & {
 };
 export interface RemoteDesktopApi {
   state(checkWindowsSupport?: boolean): Promise<DesktopLocalState>;
+  /** The permission guide opened or closed in Main. Replaces polling `state()`. */
+  onPermissionGuideChanged(listener: () => void): () => void;
   enable(enabled: boolean): Promise<void>;
   windowsSupport(enabled: boolean): Promise<void>;
   stop(): Promise<void>;

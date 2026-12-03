@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
+import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
 import type { CloudInstanceView } from '../../../../shared/cloudInstanceControl';
 import { CloudDeviceDirectory } from '../CloudDeviceDirectory';
 
@@ -85,7 +86,7 @@ const withPolicy = (deviceId: string, autoUpdate = true) => ({
 let api: Record<string, ReturnType<typeof vi.fn>>;
 const getRemoteResource = vi.fn();
 
-function renderDevices() {
+function renderDevices(unified = false) {
   const router = createMemoryRouter(
     [
       {
@@ -97,7 +98,15 @@ function renderDevices() {
             offline={s.devices!.filter((d) => !d.online).map((d) => d.deviceId)}
             devicesOpen={false}
           >
-            {(cloud) => (
+            {(cloud) => unified ? (
+              <DeviceManagementCards
+                s={s}
+                cloud={cloud}
+                peerLinks={{ links: [], relayRttMs: null, takenAt: 0 }}
+                relayName="Official"
+                presentation="settings"
+              />
+            ) : (
               <>
                 <MyDevicesPanel s={s} variant="cloud" cloud={cloud} />
                 <MyDevicesPanel s={s} variant="others" cloud={cloud} />
@@ -162,6 +171,15 @@ afterEach(() => {
 });
 
 describe('cloud instances on My devices cards', () => {
+  it('keeps CIS-only instances and their sign-in control in the unified grid', async () => {
+    renderDevices(true);
+    const pendingCard = () => document.querySelector<HTMLElement>('div[data-device-id="' + PENDING + '"]');
+    await waitFor(() => expect(pendingCard()).toBeTruthy(), FIRST_LOAD);
+    fireEvent.click(pendingCard()!);
+    expect(await screen.findByRole('button', { name: 'cloudSettings.onboarding.initialize' })).toBeTruthy();
+    expect(api.instanceList).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['allowed', 'checking', 'hidden'])('adds instance operations only for admitted accounts (%s)', async (access) => {
     mock.access = access;
     renderDevices();
@@ -579,43 +597,25 @@ describe('the card ⋯ menu', () => {
   );
 });
 
-describe('claiming another cloud Cindy and refusals on the card', () => {
+describe('no claiming and refusals on the card', () => {
   const cloudRow = () => row(CLOUD);
-  it('offers another one below the limit, asks first, and signs in the new one', async () => {
+  // Claiming new cloud instances is closed: an admitted owner with none sees no claim row, and one
+  // with an instance below the limit CIS reports sees no 「再领取一台」 or count.
+  it('offers no claim without an instance, nor another one below the limit', async () => {
+    api.instanceList!.mockResolvedValue([]);
+    renderDevices();
+    await waitFor(() => expect(api.instanceList).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claim' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.emptyTitle')).toBeNull();
+    cleanup();
     api.instanceList!.mockResolvedValue([view(CLOUD)]);
     api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 2, used: 1 });
-    const added = view(PENDING, { loginRequired: true, ready: false, runtimeState: 'starting', nameSequence: 2 });
-    api.instanceClaim!.mockResolvedValue([view(CLOUD), added]);
     renderDevices();
-    const claim = await screen.findByRole('button', { name: 'cloudSettings.onboarding.claimAnother' });
-    expect(screen.getByText('cloudSettings.onboarding.capacity 1 2')).toBeTruthy();
-    // Declined: nothing is claimed.
-    fireEvent.click(claim);
-    await waitFor(() => expect(mock.confirm).toHaveBeenCalledTimes(1));
+    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
+    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
+    expect(screen.queryByText('cloudSettings.onboarding.capacity 1 2')).toBeNull();
     expect(api.instanceClaim).not.toHaveBeenCalled();
-    mock.confirm.mockResolvedValue(true);
-    fireEvent.click(claim);
-    await waitFor(() => expect(api.instanceClaim).toHaveBeenCalledExactlyOnceWith({ another: true }));
-    expect(mock.confirm).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'cloudSettings.onboarding.claimAnotherTitle' }),
-    );
-    // The new one waits for its sign-in, which opens on its own.
-    const login = (window as unknown as { electronAPI: { cloudLoginWindow: { open: ReturnType<typeof vi.fn> } } })
-      .electronAPI.cloudLoginWindow.open;
-    await waitFor(() => expect(login).toHaveBeenCalledWith({ deviceId: PENDING }));
-  });
-
-  it('offers no further one at the limit or when CIS does not say', async () => {
-    api.instanceList!.mockResolvedValue([view(CLOUD)]);
-    api.instanceCapacity = vi.fn().mockResolvedValue({ limit: 1, used: 1 });
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
-    cleanup();
-    api.instanceCapacity = vi.fn().mockResolvedValue(null);
-    renderDevices();
-    await within(cloudRow()).findByText(/· cloudSettings\.instance\.state\.running$/, {}, FIRST_LOAD);
-    expect(screen.queryByRole('button', { name: 'cloudSettings.onboarding.claimAnother' })).toBeNull();
   });
 
   it('says why CIS refused a wake, without a retry or a read-back', async () => {

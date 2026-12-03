@@ -70,6 +70,7 @@ export {
 } from './acp-agent.js';
 export {
   CINDY_PLUGIN_GATEWAY_MCP_SERVER,
+  CINDY_SCHEDULER_MCP_SERVER,
   collectPluginEngineSkillNames,
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
@@ -86,9 +87,14 @@ export {
 export {
   ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
   canonicalizeMcpToolInput,
+  clipMcpToolResultText,
   createAcpMcpResultBackfiller,
   createMcpToolResultBucket,
+  extractHostPresentationTokens,
+  hasHostPresentationTokens,
   parseAcpMcpToolName,
+  preservesHostPresentationTokens,
+  shouldUseHostMcpReceipt,
   type CreateMcpToolResultBucketOptions,
   type McpToolResultBucket,
   type ParsedAcpMcpToolName,

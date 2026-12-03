@@ -18,6 +18,19 @@ const h = vi.hoisted(() => {
       throw new Error('unexpected Skill scan in register test');
     }),
     oldBearer: vi.fn(() => 'fake-orphaned-old-bearer'),
+    botImConnections: vi.fn<() => Array<{ channel: string }>>(() => []),
+    officialImChannels: vi.fn<() => string[]>(() => []),
+    imSecretsReadResult: vi.fn<(key: string) => { kind: string }>(() => ({ kind: 'missing' })),
+    genericOAuth: vi.fn<(id: string) => boolean>(() => false),
+    grokOAuth: vi.fn<(id: string) => boolean>(() => false),
+    deviceLinkSettings: vi.fn(() => ({ remoteControlEnabled: false, remoteDesktopEnabled: false, keepAwake: false })),
+    ghosts: vi.fn<() => Array<{ manifest: { id: string; name: string; version: string }; namespace: string | null; enabled: boolean }>>(() => []),
+    sshHost: vi.fn<(id: string) => { getStatus(): string } | undefined>(() => undefined),
+    marketListSources: vi.fn<() => Promise<Array<{ name: string }>>>(async () => []),
+    builtinToolsList: vi.fn<() => Promise<Array<{ id: string; effectiveEnabled: boolean }>>>(async () => []),
+    customProviders: vi.fn<() => Promise<Array<Record<string, unknown>>>>(async () => []),
+    activeCatalog: vi.fn(() => ({ providers: [] })),
+    transferSourceDeps: undefined as Record<string, unknown> | undefined,
     deps: undefined as SetupMigrationServiceDeps | undefined,
     normalize: undefined as ((raw: unknown) => PersistedSetupMigrationState) | undefined,
     disk: '',
@@ -45,7 +58,9 @@ vi.mock('../service.js', () => ({
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: h.oldBearer,
-  getProviderSecretStore: h.blocked, providerSecretSavedForSetup: h.blocked, readCustomProviderKey: h.blocked,
+  getProviderSecretStore: () => ({ has: () => false, get: () => null, set: () => true }),
+  providerSecretSavedForSetup: () => false,
+  readCustomProviderKey: () => null,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => h.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: h.log }));
@@ -54,33 +69,59 @@ vi.mock('../rendererPrefsHost.js', () => ({ registerSetupMigrationRendererHost: 
 vi.mock('../../device-link/dispatch.desktop.js', () => ({
   setSetupSnapshotRemoteHandler: h.snapshotHandler, setSetupTransferRemoteHandler: h.transferHandler,
 }));
-vi.mock('../transfer.js', () => ({ createSetupTransferSource: () => h.blocked, requestSetupTransfer: h.blocked }));
+vi.mock('../transfer.js', () => ({
+  createSetupTransferSource: (deps: Record<string, unknown>) => {
+    h.transferSourceDeps = deps;
+    return h.blocked;
+  },
+  requestSetupTransfer: h.blocked,
+}));
 
 // Named host imports are cut at this file's boundary, not recursively auto-mocked.
 // None of these operations is part of the predicate/normalizer contract under test.
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: h.blocked, getActiveAppSession: h.blocked, isAppSessionBoundaryPending: h.blocked, ownerScopedUserDataPath: h.blocked }));
-vi.mock('../../cindy-brain/index.js', () => ({ createWindowGhostInstallConsentPrompt: h.blocked, getGhostManager: h.blocked, getGhostSetupAssessment: h.blocked, readGhostUserSecretsForSetup: h.blocked, hasGhostUserSecretsForSetup: h.blocked, setGhostEnabledForUser: h.blocked, storeGhostUserSecretsForSetup: h.blocked }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: h.blocked,
+  getActiveAppSession: h.blocked,
+  isAppSessionBoundaryPending: () => false,
+  ownerScopedUserDataPath: h.blocked,
+}));
+vi.mock('../../cindy-brain/index.js', () => ({
+  createWindowGhostInstallConsentPrompt: h.blocked,
+  getGhostManager: () => ({ list: h.ghosts }),
+  getGhostSetupAssessment: h.blocked,
+  hasAllGhostUserSecretsForSetup: h.blocked,
+  readGhostUserSecretsForSetup: h.blocked,
+  hasGhostUserSecretsForSetup: h.blocked,
+  setGhostEnabledForUser: h.blocked,
+  storeGhostUserSecretsForSetup: h.blocked,
+}));
 vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.blocked }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => h.instance }));
 vi.mock('../../device-link/ipc.js', () => ({ defaultDeps: h.blocked, handleListDevices: h.blocked }));
-vi.mock('../../device-link/settings-store.desktop.js', () => ({ readDeviceLinkSettings: h.blocked }));
-vi.mock('../../im/ownerScopedStorage.js', () => ({ ownerScopedImSecrets: h.blocked }));
-vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: h.blocked }));
+vi.mock('../../device-link/settings-store.desktop.js', () => ({ readDeviceLinkSettings: h.deviceLinkSettings }));
+vi.mock('../../hook-control/ipc.js', () => ({ readConfiguredOfficialImChannelsForSetup: h.officialImChannels }));
+vi.mock('../../im/ownerScopedStorage.js', () => ({ ownerScopedImSecrets: { readResult: h.imSecretsReadResult } }));
+vi.mock('../../im/shared/botImConnectionStore.js', () => ({ listBotImConnections: h.botImConnections }));
+vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: h.activeCatalog }));
 vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: h.blocked }));
-vi.mock('../../maker-host/custom-provider-header-secrets.js', () => ({ hydrateCustomProviderHeaders: h.blocked }));
-vi.mock('../../maker-host/custom-provider-store.js', () => ({ listCustomProviders: h.blocked }));
+vi.mock('../../maker-host/custom-provider-header-secrets.js', () => ({ hydrateCustomProviderHeaders: (config: unknown) => config }));
+vi.mock('../../maker-host/custom-provider-store.js', () => ({ listCustomProviders: h.customProviders }));
+vi.mock('../../maker-host/generic-oauth.desktop.js', () => ({ hasGenericOAuthLogin: h.genericOAuth }));
+vi.mock('../../maker-host/grok-oauth-login.desktop.js', () => ({ hasGrokOAuthLogin: h.grokOAuth }));
 vi.mock('../../maker-ipc/mcpHandlers.js', () => ({ createCustomMcpServerForSetup: h.blocked }));
 vi.mock('../../maker-ipc/providerHandlers.js', () => ({ createCustomProviderFromMain: h.blocked }));
-vi.mock('../../maker-host/index.js', () => ({ getPluginRegistry: h.blocked }));
-vi.mock('../../plugin-market/service.js', () => ({ getPluginMarketService: h.blocked }));
-vi.mock('../../remote-ssh/index.js', () => ({ getRemoteSshPool: h.blocked, getRemoteSshPoolHydrated: h.blocked }));
+vi.mock('../../maker-host/index.js', () => ({ getPluginRegistry: () => ({ listPlugins: h.builtinToolsList }) }));
+vi.mock('../../plugin-market/service.js', () => ({ getPluginMarketService: () => ({ listSources: h.marketListSources }) }));
+vi.mock('../../remote-ssh/index.js', () => ({ getRemoteSshPool: () => ({ get: h.sshHost }), getRemoteSshPoolHydrated: async () => ({ list: () => [] }) }));
 vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.blocked }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
+vi.mock('../../skillhub/importLocalSkill.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
 vi.mock('../../skillhub/installService.js', () => ({ install: h.blocked }));
 vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked }));
 vi.mock('../../skillhub/scanner.js', () => ({ scanAllSkills: h.scanAllSkills }));
+vi.mock('../../skillhub/zipPacker.js', () => ({ pack: h.blocked }));
 vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: h.blocked }));
 vi.mock('../transferPrompt.js', () => ({ confirmSetupTransfer: h.blocked }));
 
@@ -177,6 +218,64 @@ describe('real setup-migration registration callbacks', () => {
     expect(h.oldBearer).not.toHaveBeenCalled();
     expect(h.blocked).not.toHaveBeenCalled();
   });
+
+  it('retains providerConnectionCopied and sshAddedUnverified only on their respective kinds and checks live status', async () => {
+    const conn = normalize(stateWith([{ id: 'provider-connection:gw', kind: 'provider-connection', label: 'GW', ref: 'gw', providerConnectionCopied: true }])).lastRun!.checklist[0];
+    expect(conn.providerConnectionCopied).toBe(true);
+    expect(deps().checklistItemDone(conn)).toBe(true);
+    expect(deps().checklistItemDone({ id: 'provider-connection:gw', kind: 'provider-connection', label: 'GW', ref: 'gw' })).toBeNull();
+    // Wrong kind drops the flag cleanly.
+    const wrong = normalize(stateWith([{ ...item(), providerConnectionCopied: true, sshAddedUnverified: true }])).lastRun!.checklist[0];
+    expect(wrong.providerConnectionCopied).toBeUndefined();
+    expect(wrong.sshAddedUnverified).toBeUndefined();
+
+    // Unverified SSH entry must stay false while disconnected and only complete once ready.
+    const sshUnverified = normalize(stateWith([{ id: 'ssh-host:box', kind: 'ssh-host', label: 'Box', ref: 'box', sshAddedUnverified: true }])).lastRun!.checklist[0];
+    expect(sshUnverified.sshAddedUnverified).toBe(true);
+    h.sshHost.mockReturnValue({ getStatus: () => 'disconnected' });
+    expect(deps().checklistItemDone(sshUnverified)).toBe(false);
+    h.sshHost.mockReturnValue({ getStatus: () => 'ready' });
+    expect(deps().checklistItemDone(sshUnverified)).toBe(true);
+    h.sshHost.mockReturnValue(undefined);
+  });
+
+  it('auto-detects provider-sign-in, remote-desktop, unified IM channels, plugin-manual, market-source, skill-manual, and computer-use', async () => {
+    h.genericOAuth.mockImplementation((id) => id === 'acme');
+    expect(deps().checklistItemDone({ id: 'provider-sign-in:acme', kind: 'provider-sign-in', label: 'Acme', ref: 'acme' })).toBe(true);
+    expect(deps().checklistItemDone({ id: 'provider-sign-in:other', kind: 'provider-sign-in', label: 'Other', ref: 'other' })).toBeNull();
+
+    h.deviceLinkSettings.mockReturnValue({ remoteControlEnabled: true, remoteDesktopEnabled: true, keepAwake: false });
+    expect(deps().checklistItemDone({ id: 'remote-desktop', kind: 'remote-desktop', label: '' })).toBe(true);
+
+    h.botImConnections.mockReturnValue([{ channel: 'feishu' }, { channel: 'imessage' }]);
+    h.officialImChannels.mockReturnValue(['slack']);
+    expect(await deps().source.readHints()).toMatchObject({ imChannels: ['feishu', 'imessage', 'slack'] });
+    expect(deps().checklistItemDone({ id: 'im-channel:slack', kind: 'im-channel', label: 'slack', ref: 'slack' })).toBe(true);
+    expect(deps().checklistItemDone({ id: 'im-channel:feishu', kind: 'im-channel', label: 'feishu', ref: 'feishu' })).toBe(true);
+    expect(deps().checklistItemDone({ id: 'im-channel:discord', kind: 'im-channel', label: 'discord', ref: 'discord' })).toBe(false);
+
+    h.ghosts.mockReturnValue([{ manifest: { id: 'local-tool', name: 'Local', version: '1.0.0' }, namespace: null, enabled: true }]);
+    expect(deps().checklistItemDone({ id: 'plugin-manual:x', kind: 'plugin-manual', label: 'Local', ref: 'local-tool' })).toBe(true);
+
+    h.marketListSources.mockResolvedValue([{ name: 'Team Market' }]);
+    await expect(deps().checklistItemDone({ id: 'market-source:Team Market', kind: 'market-source', label: 'Team Market' })).resolves.toBe(true);
+
+    h.builtinToolsList.mockResolvedValue([{ id: 'computer', effectiveEnabled: true }]);
+    await expect(deps().checklistItemDone({ id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' })).resolves.toBe(true);
+  });
+
+  it('includes auth.method === none providers in transfer secret/URL collection while excluding oauth', async () => {
+    h.customProviders.mockResolvedValue([
+      { id: 'gw', name: 'Gateway', auth: { method: 'none' }, runtimes: { codex: { baseUrl: 'https://gw.example.com?key=k' } } },
+      { id: 'oauth-one', name: 'OAuth Provider', auth: { method: 'oauth' }, runtimes: {} },
+    ]);
+    const describeSecrets = h.transferSourceDeps!.describeSecrets as (req: unknown) => Promise<string[]>;
+    const collectSecrets = h.transferSourceDeps!.collectSecrets as (req: unknown) => Promise<{ providers: Array<{ id: string }> }>;
+    const req = { providers: ['gw', 'oauth-one'], mcpServers: [], builtinKeys: [], plugins: [] };
+    expect(await describeSecrets(req)).toEqual(['Gateway']);
+    const bundle = await collectSecrets(req);
+    expect(bundle.providers.map((p) => p.id)).toEqual(['gw']);
+  });
 });
 
 // PR #12070 review: startup only warms the shared Skill preparation, and that pass is rejected
@@ -184,7 +283,7 @@ describe('real setup-migration registration callbacks', () => {
 // computer sends and the plan it builds, so it must join the same preparation first. Runs last:
 // it registers again, replacing the dependencies the cases above captured.
 describe('setup migration Skill scans', () => {
-  it('joins shared Skill preparation before scanning global Skills', async () => {
+  it('joins shared Skill preparation before scanning global Skills and auto-completes skill-manual items', async () => {
     const order: string[] = [];
     h.scanAllSkills.mockImplementationOnce(async () => {
       order.push('scan');
@@ -204,5 +303,56 @@ describe('setup migration Skill scans', () => {
 
     await expect(deps().localSkills()).resolves.toEqual(new Map());
     expect(order).toEqual(['prepare', 'scan']);
+
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [{ scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'my-skill', absolutePath: '/tmp/my-skill' }],
+      sources: [],
+    });
+    await expect(
+      deps().checklistItemDone({ id: 'skill-manual:my-skill', kind: 'skill-manual', label: 'my-skill', ref: 'my-skill' }),
+    ).resolves.toBe(true);
+  });
+
+  it('shares host reads within one checklist pass without caching stale results across refreshes', async () => {
+    h.scanAllSkills.mockClear();
+    h.marketListSources.mockClear();
+    h.builtinToolsList.mockClear();
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-a', absolutePath: '/tmp/skill-a' },
+      ],
+      sources: [],
+    });
+    h.marketListSources.mockResolvedValueOnce([{ name: 'Team A' }]);
+    h.builtinToolsList.mockResolvedValueOnce([{ id: 'computer', effectiveEnabled: true }]);
+
+    const pass1 = deps().createChecklistDoneChecker!();
+    const results1 = await Promise.all([
+      pass1({ id: 'skill-manual:skill-a', kind: 'skill-manual', label: 'skill-a', ref: 'skill-a' }),
+      pass1({ id: 'skill-manual:skill-b', kind: 'skill-manual', label: 'skill-b', ref: 'skill-b' }),
+      pass1({ id: 'skill-manual:skill-c', kind: 'skill-manual', label: 'skill-c', ref: 'skill-c' }),
+      pass1({ id: 'market-source:Team A', kind: 'market-source', label: 'Team A' }),
+      pass1({ id: 'market-source:Team B', kind: 'market-source', label: 'Team B' }),
+      pass1({ id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' }),
+      pass1({ id: 'computer-use:android', kind: 'computer-use', label: 'android', ref: 'android' }),
+    ]);
+    expect(results1).toEqual([true, false, false, true, false, true, false]);
+    expect(h.scanAllSkills).toHaveBeenCalledTimes(1);
+    expect(h.marketListSources).toHaveBeenCalledTimes(1);
+    expect(h.builtinToolsList).toHaveBeenCalledTimes(1);
+
+    // Next refresh pass re-reads fresh state so newly copied skills complete immediately.
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-a', absolutePath: '/tmp/skill-a' },
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-b', absolutePath: '/tmp/skill-b' },
+      ],
+      sources: [],
+    });
+    const pass2 = deps().createChecklistDoneChecker!();
+    await expect(
+      pass2({ id: 'skill-manual:skill-b', kind: 'skill-manual', label: 'skill-b', ref: 'skill-b' }),
+    ).resolves.toBe(true);
+    expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
   });
 });

@@ -94,6 +94,41 @@ describe('background registry maintenance', () => {
     expect(fs.realpathSync(link)).toBe(fs.realpathSync(external));
   });
 
+  // CI run 46717842032: Number stat can merge distinct Windows file IDs.
+  // Unit tier: keep the real rename/recreate; only supply colliding OS metadata.
+  it.each([2n ** 63n, -(2n ** 63n)])(
+    'rejects colliding Number inode snapshots (%s)',
+    async (ino) => {
+      const { record, link } = fixture();
+      const statSync = fs.statSync;
+      const original = statSync(record.installPath, { bigint: true }).ino;
+      const stat = vi.spyOn(fs, 'statSync').mockImplementation(((file, options) => {
+        const value = statSync(file, options as { bigint: true });
+        if (String(file) !== record.installPath) return value;
+        const replacement = statSync(file, { bigint: true }).ino !== original;
+        const exact = ino + (replacement ? 1n : 0n);
+        return Object.assign(
+          Object.create(Object.getPrototypeOf(value)),
+          value,
+          typeof value.ino === 'bigint'
+            ? { ino: exact, birthtimeNs: 1700000000123456700n }
+            : { ino: Number(exact), birthtimeMs: 1700000000123.4568 },
+        );
+      }) as typeof fs.statSync);
+      vi.mocked(registryService.getInstall).mockImplementationOnce(async () => {
+        fs.renameSync(record.installPath, `${record.installPath}-old`);
+        fs.mkdirSync(record.installPath);
+        return record.entry;
+      });
+      try {
+        await reconcileScannedInstall(record, false);
+        expect(fs.existsSync(link)).toBe(false);
+      } finally {
+        stat.mockRestore();
+      }
+    },
+  );
+
   it('does not remove an orphan record if its source is restored during the registry read', async () => {
     const { record } = fixture(false);
     vi.mocked(registryService.getInstall).mockImplementationOnce(async () => {

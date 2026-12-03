@@ -201,8 +201,10 @@ import {
 } from '../shared/analyticsSettings';
 import {
   LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL,
+  type LogUploadPreviewPayload,
   type LogUploadResult,
   type LogUploadSettingsPayload,
+  type ManualLogUploadOptions,
 } from '../shared/logUpload';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 import {
@@ -319,6 +321,18 @@ import {
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_TAB_HANDOFF_CHANNEL,
 } from '../shared/rightSidebarWindow';
+import {
+  SECONDARY_WINDOW_ASSIGN_CHANNEL,
+  SECONDARY_WINDOW_CLAIM_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_PRESENTATION_READY_CHANNEL,
+  SECONDARY_WINDOW_RENDERER_READY_CHANNEL,
+  SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+  type SecondaryWindowAssignment,
+  type SecondaryWindowRightSidebarClaimResult,
+  type SecondaryWindowRightSidebarHandoffPayload,
+  type SecondaryWindowYieldRightSidebarPayload,
+} from '../shared/secondaryWindow';
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowOpenRequest,
@@ -687,6 +701,7 @@ const fanOutAppUpdateProgress = createIpcFanOut('app-update-progress');
 // 否则徽标会停在回收前的旧条目上。只在本机窗口内广播。
 const fanOutWorktreeChanged = createIpcFanOut('worktree:changed');
 const fanOutWorktreeProvisioningChanged = createIpcFanOut('worktree:provisioning:changed');
+const fanOutWorktreeCreateProgress = createIpcFanOut('worktree:create-progress');
 const fanOutAuthStateChange = createIpcFanOut('auth:state-change');
 const fanOutAuthSessionExpired = createIpcFanOut('auth:session-expired');
 // 使用统计(TapDB)的同意状态 / 开关变化;renderer 据此即时 init 或 opt-out
@@ -1007,6 +1022,7 @@ const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:contro
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
+const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
 const fanOutProviderGroupChanged = createIpcFanOut(PROVIDER_GROUP_IPC.CHANGED);
 const fanOutSubscriptionAccountsChanged = createIpcFanOut('subscription-accounts:changed');
@@ -1042,6 +1058,7 @@ const fanOutWorkerCreationPrefsApply = createIpcFanOut('maker:worker-creation-pr
 const fanOutWorkerRolesApplyRequest = createIpcFanOut('maker:worker-roles:apply-request');
 const fanOutMakerSessionPrefApply = createIpcFanOut('maker:session-pref:apply');
 const fanOutAppearanceSettingsChanged = createIpcFanOut('appearance-settings:changed');
+const fanOutCompanionWallpapersChanged = createIpcFanOut('companion-wallpapers:changed');
 
 // 跨 Agent 迁移项的 wire 形态（同 main/cross-agent-convert/types.ts 的 MigrationItem，
 // 但 preload 是单独编译单元，不便 import；renderer 真正消费在 vite-env.d.ts 重新声明）。
@@ -1227,6 +1244,16 @@ ipcRenderer.on('appearance-settings:changed', (_event, settings: AppearanceSetti
   appearanceSettingsInfo = settings;
 });
 
+let companionWallpapersInfo = (ipcRenderer.sendSync(
+  'companion-wallpapers:get-sync',
+) as import('../shared/companionWallpapers').CompanionWallpaperMap | null) ?? {};
+ipcRenderer.on(
+  'companion-wallpapers:changed',
+  (_event, map: import('../shared/companionWallpapers').CompanionWallpaperMap) => {
+    companionWallpapersInfo = map ?? {};
+  },
+);
+
 const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
@@ -1234,6 +1261,8 @@ const remoteReads = createRemoteReadBridge(ipcRenderer);
 contextBridge.exposeInMainWorld('electronAPI', {
   /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
+    ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {
@@ -1416,6 +1445,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('appearance-settings:select-theme', selection),
     resetFields: (fields: string[]): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance-settings:reset-fields', fields),
     onChanged: fanOutAppearanceSettingsChanged,
+  },
+  companionWallpapers: {
+    getSync: (): import('../shared/companionWallpapers').CompanionWallpaperMap => companionWallpapersInfo,
+    get: (): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:get'),
+    setPatch: (
+      key: string,
+      patch: import('../shared/companionWallpapers').CompanionWallpaperPatch,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:set-patch', key, patch),
+    reset: (key: string): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:reset', key),
+    importWallpaper: (
+      key: string,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap | null> =>
+      ipcRenderer.invoke('companion-wallpapers:import-wallpaper', key),
+    removeWallpaper: (
+      key: string,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:remove-wallpaper', key),
+    deleteEntry: (key: string): Promise<void> =>
+      ipcRenderer.invoke('companion-wallpapers:delete-entry', key),
+    onChanged: fanOutCompanionWallpapersChanged,
   },
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void): (() => void) =>
     fanOutApplicationMenuCommand((payload) => {
@@ -1782,8 +1834,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onModelPickerDismissed: fanOutGhostModelPickerDismissed,
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) =>
       ipcRenderer.invoke('device-link:plugin-settings:answer-model-picker', { viewId, requestId, route }),
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) =>
-      ipcRenderer.invoke('ghosts:model-picker:resolve', { requestId, route }),
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginTasks').PluginTaskRoute | null,
+      options?: { cleared?: true },
+    ) =>
+      ipcRenderer.invoke('ghosts:model-picker:resolve', {
+        requestId,
+        route,
+        ...(options?.cleared ? { cleared: true } : {}),
+      }),
     // 确认弹窗回包(confirm 槽):renderer 把用户的点击送回 main 结算那条挂起的
     // 管子请求。requestId 是 main 铸的,陌生/重复 id 由桥忽略。
     resolveConfirm: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
@@ -2013,19 +2073,50 @@ contextBridge.exposeInMainWorld('electronAPI', {
     detail: (pluginId: string, cursor?: string) => ipcRenderer.invoke('plugin-contributions:detail', { pluginId, ...(cursor ? { cursor } : {}) }),
   } satisfies import('../shared/pluginContributions').PluginContributionsApi,
   pluginPublisher: {
-    start: (filePath: string): Promise<{ transferId: string; uploadId: string | null }> =>
-      ipcRenderer.invoke('plugin-publisher:start', filePath),
+    startInstalled: (
+      instanceId: string,
+      expected?: import('../shared/pluginContributions').ContributionInstallationBinding,
+    ): Promise<{ transferId: string; uploadId: string | null }> =>
+      ipcRenderer.invoke('plugin-publisher:start-installed', { instanceId, ...(expected ? { expected } : {}) }),
     status: (transferId: string): Promise<{ progress: unknown }> =>
       ipcRenderer.invoke('plugin-publisher:status', transferId),
     cancel: (transferId: string): Promise<{ cancelled: boolean }> =>
       ipcRenderer.invoke('plugin-publisher:cancel', transferId),
-    listMine: (cursor?: string): Promise<{ releases: unknown[]; nextCursor: string | null }> =>
-      ipcRenderer.invoke('plugin-publisher:list-mine', cursor ? { cursor } : {}),
     onProgress: fanOutPluginPublisherProgress,
     onConfirm: fanOutPluginPublisherConfirm,
-    resolveConfirm: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
-      ipcRenderer.invoke('plugin-publisher:resolve-confirm', { requestId, confirmed }),
+    resolveConfirm: (
+      requestId: string,
+      confirmed: boolean,
+      visibilityAudience?: import('../shared/pluginAuthor').AuthorVisibilityAudience,
+    ): Promise<{ handled: boolean }> =>
+      ipcRenderer.invoke('plugin-publisher:resolve-confirm', {
+        requestId,
+        confirmed,
+        ...(visibilityAudience ? { visibilityAudience } : {}),
+      }),
   },
+  pluginAuthor: {
+    listPlugins: (cursor?: string) => ipcRenderer.invoke('plugin-author:list-plugins', cursor),
+    reviewUpdates: () => ipcRenderer.invoke('plugin-author:review-updates'),
+    plugin: (pluginId: string) => ipcRenderer.invoke('plugin-author:plugin', pluginId),
+    updatePlugin: (pluginId: string, update: import('../shared/pluginAuthor').PersonalPluginUpdate) =>
+      ipcRenderer.invoke('plugin-author:update-plugin', { pluginId, update }),
+    cancelReview: (pluginId: string, releaseId: string) =>
+      ipcRenderer.invoke('plugin-author:cancel-review', { pluginId, releaseId }),
+    releases: (pluginId: string, cursor?: string) =>
+      ipcRenderer.invoke('plugin-author:releases', { pluginId, ...(cursor ? { cursor } : {}) }),
+    maintainers: (pluginId: string) => ipcRenderer.invoke('plugin-author:maintainers', pluginId),
+    addMaintainer: (pluginId: string, membershipId: string) =>
+      ipcRenderer.invoke('plugin-author:add-maintainer', { pluginId, membershipId }),
+    removeMaintainer: (pluginId: string, authorizationId: string) =>
+      ipcRenderer.invoke('plugin-author:remove-maintainer', { pluginId, authorizationId }),
+    departments: () => ipcRenderer.invoke('plugin-author:departments'),
+    departmentMembers: (departmentId: string, page: number) =>
+      ipcRenderer.invoke('plugin-author:department-members', { departmentId, page }),
+    searchColleagues: (query: string) => ipcRenderer.invoke('plugin-author:search-colleagues', query),
+    lookupColleagues: (membershipIds: string[]) =>
+      ipcRenderer.invoke('plugin-author:lookup-colleagues', membershipIds),
+  } satisfies import('../shared/pluginAuthor').PluginAuthorRendererApi,
   voiceConversation: {
     realtimeCustomVoices: (route, id) => ipcRenderer.invoke('voice-conversation:realtime-custom-voices', route, id),
     cancelRealtimeCustomVoices: (id) => ipcRenderer.invoke('voice-conversation:cancel-realtime-custom-voices', id),
@@ -3370,23 +3461,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('update-get-status'),
   getAutoUpdateSettings: (): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-get'),
   setAutoUpdateSettings: (settings: {
-    autoRelaunchOnIdle: boolean;
+    autoRelaunchOnIdle?: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
   }): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-set', settings),
   resetAutoUpdateSettings: (): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-reset'),
   // beta 测试渠道(设备级)开关
   getUpdateChannelSettings: (): Promise<{
@@ -4552,15 +4653,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // BrowserTabBody 焦点 chrome URL bar。payload 是 null,只用作信号。
   onRsbBrowserFocusUrlBar: (callback: () => void): (() => void) =>
     fanOutRsbBrowserFocusUrlBar(() => callback()),
-  // RSB web-browser plugin:guest webview 内浏览器级快捷键(导航 + ⌘W 关 tab)。
+  // RSB web-browser plugin:guest webview 内浏览器级快捷键(导航 + ⌘W 关 tab + 高频全局键转发)。
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'app-shortcut';
+      shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
   ): (() => void) =>
     fanOutRsbBrowserCommand((payload) => {
-      const command = (payload as { command?: unknown } | null)?.command;
+      const record = payload as { command?: unknown; shortcutId?: unknown } | null;
+      const command = record?.command;
       if (
         command === 'go-back' ||
         command === 'go-forward' ||
@@ -4570,6 +4679,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'right-tab-next'
       ) {
         callback({ command });
+      } else if (command === 'app-shortcut' && typeof record?.shortcutId === 'string') {
+        callback({
+          command: 'app-shortcut',
+          shortcutId: record.shortcutId as import('../shared/appShortcuts').AppShortcutId,
+        });
       }
     }),
 
@@ -4600,6 +4714,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'provider-share-join'; link: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
@@ -4619,6 +4734,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         code?: unknown;
         invitation?: unknown;
         token?: unknown;
+        address?: unknown;
         server?: unknown;
         link?: unknown;
         tab?: unknown;
@@ -4684,6 +4800,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'chat-invite', token: p.token });
       } else if (p.type === 'chat-invite-malformed') {
         callback({ type: 'chat-invite-malformed' });
+      } else if (p.type === 'public-group' && typeof p.address === 'string' && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(p.address)) {
+        callback({ type: 'public-group', address: p.address });
       } else if (p.type === 'shared-task-join' && typeof p.invitation === 'string' && /^[A-Za-z0-9_-]{43}$/.test(p.invitation) && typeof p.server === 'string' && p.server.length <= 2048) {
         callback({ type: 'shared-task-join', invitation: p.invitation, server: p.server });
       } else if (
@@ -4738,6 +4856,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'provider-share-join'; link: string }
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
+    | { type: 'public-group'; address: string }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null
@@ -4967,8 +5086,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('log-upload:reset-crash-auto'),
   acceptManualLogUploadConsent: (policyVersion: string): Promise<LogUploadSettingsPayload> =>
     ipcRenderer.invoke('log-upload:accept-manual-consent', policyVersion),
+  /** 只读采集并返回脱敏后的手动上传预览快照（不落盘、不发网络请求）。 */
+  previewManualLogUpload: (): Promise<LogUploadPreviewPayload> =>
+    ipcRenderer.invoke('log-upload:preview-manual'),
   /** 手动上传一次。失败以 IPC 错误码返回(LOG_UPLOAD_* / PRIVACY_CONSENT_REQUIRED)。 */
-  uploadLogsNow: (): Promise<LogUploadResult> => ipcRenderer.invoke('log-upload:upload-now'),
+  uploadLogsNow: (options?: ManualLogUploadOptions): Promise<LogUploadResult> =>
+    options?.previewToken
+      ? ipcRenderer.invoke('log-upload:upload-now', { previewToken: options.previewToken })
+      : ipcRenderer.invoke('log-upload:upload-now'),
   onLogUploadSettingsChange: (
     callback: (payload: LogUploadSettingsPayload) => void,
   ): (() => void) => {
@@ -5446,6 +5571,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
   remoteDesktop: {
     state: (checkWindowsSupport) => ipcRenderer.invoke(DESKTOP_LOCAL.STATE, checkWindowsSupport),
+    onPermissionGuideChanged: (listener) => fanOutRemoteDesktopGuideChanged(() => listener()),
     permissions: () => ipcRenderer.invoke(DESKTOP_LOCAL.PERMISSIONS),
     openPermission: (permission) => ipcRenderer.invoke(DESKTOP_LOCAL.OPEN_PERMISSION, permission),
     dismissPermissionGuide: () => ipcRenderer.invoke(DESKTOP_LOCAL.DISMISS_GUIDE),
@@ -5502,6 +5628,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   deviceLink: {
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
+    cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST),
+    cloudComputerPower: (
+      request: import('../shared/cloudComputer').CloudComputerPowerRequest,
+    ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, request),
+    cloudComputerReconnect: (
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, { computerId }),
     confirmSkillMutation: (deviceId: string, operationId: string): Promise<import('../shared/remoteSkills').RemoteSkillReceipt> => ipcRenderer.invoke('device-link:confirm-skill-mutation', { deviceId, operationId }),
     pickPluginPackage: (deviceId: string): Promise<{ attachment: string } | null> => ipcRenderer.invoke('device-link:pick-plugin-package', deviceId),
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest): Promise<import('@cindy/device-link').TaskMigrationView> =>
@@ -6038,8 +6174,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeWorkspaceClutterSummary: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary', req),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
-  // P1: 删除/归档确认预检(有无 worktree、是否有未提交更改)
-  worktreeRemovalPreview: (sessionId: string): Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }> =>
+  // P1: 删除/归档确认预检(有无 worktree、是否有未提交更改/进行中 Git 操作/超时)
+  worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   // P1: worktree 被回收后的可恢复状态 + 一键恢复(分支重建 + 快照 apply)
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>
@@ -6062,6 +6198,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     message?: string;
   }> => ipcRenderer.invoke('worktree:provisioning:retry', sessionId),
   onWorktreeProvisioningChanged: fanOutWorktreeProvisioningChanged,
+  onWorktreeCreateProgress: fanOutWorktreeCreateProgress,
 
   // ── Slack Hook(公司中心 slack-hook-server 接入, 单内置连接) ─────────────
   // 通道名与 shared/hookControlIpc.ts 保持一致(preload 因 vite chunking 不
@@ -7386,7 +7523,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // 模型供应商目录（只读）—— 内置目录元数据 + 各供应商实时连接状态。
     setProviderPresentation: (input: {
       providerId?: string;
-      action: 'rename' | 'remove' | 'restore' | 'appearance';
+      action: 'rename' | 'resetName' | 'remove' | 'restore' | 'appearance';
       icon?: import('@cindy/model-providers/branding').ConnectionArtwork | null;
       name?: string;
       dataOwnerId: string | null;
@@ -7819,7 +7956,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<import('../shared/modelContextLimit').ModelContextLimitView> =>
       ipcRenderer.invoke('maker:model-context-limit:reset', target, owner),
 
-    // 「在新窗口打开」会话多开 —— 新建一个完整窗口定位到该 session。
+    // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session。
     openSessionInNewWindow: (
       sessionId: string, deviceId?: string | null, messageClientId?: string | null,
     ): Promise<void> =>
@@ -7833,6 +7970,50 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId,
         deviceId,
       ),
+    notifySecondaryWindowRendererReady: (): void =>
+      ipcRenderer.send(SECONDARY_WINDOW_RENDERER_READY_CHANNEL),
+    notifySecondaryWindowPresentationReady: (assignmentId: number): void =>
+      ipcRenderer.send(SECONDARY_WINDOW_PRESENTATION_READY_CHANNEL, assignmentId),
+    onSecondaryWindowAssign: (
+      callback: (assignment: SecondaryWindowAssignment) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        assignment: SecondaryWindowAssignment,
+      ) => callback(assignment);
+      ipcRenderer.on(SECONDARY_WINDOW_ASSIGN_CHANNEL, handler);
+      return () => ipcRenderer.removeListener(SECONDARY_WINDOW_ASSIGN_CHANNEL, handler);
+    },
+    claimSecondaryWindowRightSidebar: (
+      sessionId: string,
+    ): Promise<SecondaryWindowRightSidebarClaimResult> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_CLAIM_RIGHT_SIDEBAR_CHANNEL, sessionId),
+    handoffSecondaryWindowRightSidebar: (
+      payload: SecondaryWindowRightSidebarHandoffPayload,
+    ): Promise<boolean> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
+    onSecondaryWindowYieldRightSidebar: (
+      callback: (payload: SecondaryWindowYieldRightSidebarPayload) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: SecondaryWindowYieldRightSidebarPayload,
+      ) => callback(payload);
+      ipcRenderer.on(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, handler);
+      return () =>
+        ipcRenderer.removeListener(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, handler);
+    },
+    onSecondaryWindowRightSidebarHandoff: (
+      callback: (payload: SecondaryWindowRightSidebarHandoffPayload) => void,
+    ): (() => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: SecondaryWindowRightSidebarHandoffPayload,
+      ) => callback(payload);
+      ipcRenderer.on(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, handler);
+      return () =>
+        ipcRenderer.removeListener(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, handler);
+    },
     beginSessionDragPreview: (
       label: string,
       sessionId: string,
@@ -8349,7 +8530,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       model: string,
       providerId?: string | null,
       expectedAgentSwitchRevision?: number,
-      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean },
+      selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },
     ): Promise<{ deferred: boolean; superseded?: boolean } | undefined> =>
       ipcRenderer.invoke(
         'maker:set-model',
@@ -8908,7 +9089,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:images:retry', sessionId, imageId),
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:retry-last-error', sessionId, opts),
       clearError: (
@@ -8975,6 +9156,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      setHold: (
+        sessionId: string,
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null },
+      ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
+        ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (
         sessionId: string,
         lockId: string,

@@ -6,6 +6,7 @@
  */
 
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react';
+import { shouldShowPrAttentionDot } from '@cindy/maker-shared';
 
 import type { GitContextDirSource, PrStatusKind, PrStatusResult } from '@/lib/gitContext.types';
 
@@ -168,11 +169,5 @@ export function prStatusIconColor(
   return 'var(--text-tertiary)';
 }
 
-/** open / draft 且有未解决 review thread 才打角点;merged / closed 当历史噪声。 */
-export function shouldShowPrUnresolvedDot(
-  kind: PrStatusKind | null,
-  unresolvedCount: number | null | undefined,
-): boolean {
-  if (!unresolvedCount || unresolvedCount <= 0) return false;
-  return kind === 'open' || kind === 'draft';
-}
+/** open / draft 且有未解决 review thread 或 CI 检查失败才打角点;merged / closed 当历史噪声。 */
+export { shouldShowPrAttentionDot };

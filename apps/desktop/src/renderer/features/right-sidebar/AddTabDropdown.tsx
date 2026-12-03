@@ -16,6 +16,7 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu';
 import type { TabCreationMenu, TabCreationSelectionOptions } from './lib/useTabCreationMenu';
 import type { TabKindId } from './types';
@@ -82,6 +83,7 @@ export function AddTabDropdown({
       label={item.labelText ?? t(item.labelKey)}
       trailing={item.alreadyOpen || (item.singleton && existingKinds?.has(item.kind))
         ? t('rightSidebar.tabs.menu.alreadyOpen') : undefined}
+      shortcut={item.shortcut}
       disabled={item.disabled}
       onSelect={() => {
         onClose();
@@ -128,23 +130,30 @@ function AddTabItem({
   icon: Icon,
   label,
   trailing,
+  shortcut,
   onSelect,
   disabled = false,
 }: {
   icon: LucideIcon;
   label: string;
   trailing?: string;
+  shortcut?: string;
   onSelect?: () => void;
   disabled?: boolean;
 }) {
   return (
-    <DropdownMenuItem disabled={disabled} onSelect={onSelect} className="gap-2">
+    <DropdownMenuItem aria-label={label} disabled={disabled} onSelect={onSelect} className="gap-2">
       <Icon size={14} className="shrink-0" />
       <span className="flex-1">{label}</span>
       {trailing && (
         <span className="pl-4 text-12 font-normal text-[var(--cmd-palette-item-meta)]">
           {trailing}
         </span>
+      )}
+      {shortcut && !disabled && (
+        <DropdownMenuShortcut aria-hidden className={trailing ? 'ml-0 pl-2' : undefined}>
+          {shortcut}
+        </DropdownMenuShortcut>
       )}
     </DropdownMenuItem>
   );

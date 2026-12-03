@@ -5,8 +5,10 @@
  * 「能不能为新任务选用」由调用方给，与解析路由时用的是同一个判断。
  */
 import { createHash } from 'node:crypto';
+import { scrubProviderShareLabel } from '@cindy/device-link';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
+  effectiveSubscriptionAccountKeys,
   listedSourceFolds,
   recommendedAgentForModel,
   resolveWireModelId,
@@ -14,7 +16,7 @@ import {
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
-import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import {
   MODEL_GROUP_AUTO_PREFIX,
   MODEL_GROUP_EXPANDED_LIMIT,
@@ -131,9 +133,39 @@ type FamilyMember = {
   sameModelsOnly?: true;
 };
 
+/**
+ * 本机插件引擎的未暂停账号池成员；没有账号池机制的引擎返回 null(保留整引擎行为)，
+ * 有账号池但当前全部暂停或已全部移出为独立连接时返回 []。
+ */
+function activeLocalPluginEngineAccounts(
+  catalog: Pick<SourceCatalog, 'localAccounts'>,
+  providerId: string,
+): readonly SourceCatalogAccount[] | null {
+  if (!catalog.localAccounts?.has(providerId)) return null;
+  const all = catalog.localAccounts.get(providerId) ?? [];
+  return all.filter((account) => account.paused !== true);
+}
+
+function localPluginEngineAccountsOfferModel(
+  accounts: readonly SourceCatalogAccount[] | null,
+  modelId: string,
+): boolean {
+  if (accounts === null) return true;
+  if (accounts.length === 0) return false;
+  if (modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return true;
+  return accounts.some((account) => !account.supportedModelIds || account.supportedModelIds.has(modelId));
+}
+
 /** 一个插件执行引擎此刻可以选用的模型各自的身份(与供应商的模型按同一把尺对得上的那些；「默认模型」没有身份，不算)。 */
-function pluginEngineModelKeys(engine: PluginEngineView): Set<string> {
-  return new Set(engine.models.filter((model) => isPluginEngineModelSelectable(engine, model.id)).map((model) => pluginEngineSourceModelKey(model.id)));
+function pluginEngineModelKeys(
+  engine: PluginEngineView,
+  activeAccounts: readonly SourceCatalogAccount[] | null = null,
+): Set<string> {
+  return new Set(
+    engine.models
+      .filter((model) => isPluginEngineModelSelectable(engine, model.id) && localPluginEngineAccountsOfferModel(activeAccounts, model.id))
+      .map((model) => pluginEngineSourceModelKey(model.id)),
+  );
 }
 
 const memberSourceKey = (member: Pick<FamilyMember, 'id' | 'agentDeviceId' | 'accountId'>) =>
@@ -165,7 +197,7 @@ function accountKeysFor(
   account: SourceCatalogAccount | undefined,
 ): readonly string[] {
   if (accountId) return account?.accountKey ? [account.accountKey] : [];
-  return view?.subscriptionAccountKeys ?? [];
+  return view ? (effectiveSubscriptionAccountKeys(view) ?? []) : [];
 }
 
 interface RunnableProviderModel {
@@ -286,10 +318,31 @@ function withoutRepeatedAccounts(
   });
 }
 
+const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
+const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
+const FAMILY_FALLBACK_NAME = new Map<string, string>(
+  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
+);
+
+/**
+ * 自动合成路由代表整个品牌/引擎家族，不应把首个成员的账号邮箱、登录名或副本序号带进路由名
+ * (例如「xAI · dashhuang@gmail.com」→「xAI」)。
+ */
+function autoSourceRouteName(family: string, own: readonly FamilyMember[]): string {
+  const lead = own.find((member) => !PLUGIN_ACCOUNT_SUFFIX.test(member.id)) ?? own[0];
+  const fallback = FAMILY_FALLBACK_NAME.get(family) ?? lead.name;
+  const raw = PLUGIN_ACCOUNT_SUFFIX.test(lead.id)
+    ? lead.name.replace(/\s*·[\s\S]*$/, '').trim() || lead.name
+    : lead.name;
+  const identities = [lead.view?.subscriptionAccount?.identity, lead.view?.openAiAccount?.identity];
+  const cleaned = scrubProviderShareLabel(raw, identities, fallback).replace(COPY_SUFFIX, '').trim();
+  return (cleaned || fallback).slice(0, MODEL_GROUP_LIMITS.name);
+}
+
 /**
  * 同一家有两个以上能用的独立来源时自动合成一条：本机多账号池先拆平为各自独立的账号来源（不再两层自动），
  * 再与本机其他同品牌供应商、其他电脑上的、别人分享来的一并汇总。同一个登录在几处出现只算一个；
- * 名字用这一家里排在最前的那个的名字。
+ * 名字用这一家里排在最前的那个的品牌/基础名（去掉单账号详情与副本编号）。
  */
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
@@ -325,11 +378,28 @@ export function buildAutoSourceRoutes(
   // 能用的插件引擎连同它提供的模型：别家(Anthropic、OpenAI)的合并路由按同名模型把它算作一个来源。
   const engineOffers: { engine: PluginEngineView; agentDeviceId?: string; family: string | null; keys: ReadonlySet<string> }[] = [];
   const addPluginEngine = (engine: PluginEngineView, agentDeviceId?: string) => {
-    const ok = agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine);
-    const hasModels = engine.models.length > 0 || engine.defaultModelAllowed !== false;
+    const activeAccounts = !agentDeviceId ? activeLocalPluginEngineAccounts(catalog, engine.providerId) : null;
+    const poolHasActive = activeAccounts === null || activeAccounts.length > 0;
+    const ok = poolHasActive && (agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine));
+    const hasModels = engine.models.some((model) => isPluginEngineModelSelectable(engine, model.id) && localPluginEngineAccountsOfferModel(activeAccounts, model.id))
+      || (engine.models.length === 0 && engine.defaultModelAllowed !== false);
     const family = ok && hasModels ? pluginEngineFamily(engine) : null;
-    if (family) families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
-    const keys = ok ? pluginEngineModelKeys(engine) : null;
+    if (family) {
+      // 本机多账号插件引擎(如 Antigravity)与 Anthropic/OpenAI 一样按账号拆平并自动合成合并路由(2026-12-02 用户裁决)。
+      const accounts = !agentDeviceId ? flattenableAccounts(catalog, engine.providerId) : null;
+      if (accounts) {
+        const expanded = accounts.map((account): FamilyMember => ({
+          id: engine.providerId,
+          name: engine.name,
+          accountId: account.id,
+          account,
+        }));
+        families.set(family, [...(families.get(family) ?? []), ...expanded]);
+      } else {
+        families.set(family, [...(families.get(family) ?? []), { id: engine.providerId, name: engine.name, ...(agentDeviceId ? { agentDeviceId } : {}) }]);
+      }
+    }
+    const keys = ok ? pluginEngineModelKeys(engine, activeAccounts) : null;
     if (keys && keys.size > 0) engineOffers.push({ engine, ...(agentDeviceId ? { agentDeviceId } : {}), family, keys });
   };
   /**
@@ -405,7 +475,7 @@ export function buildAutoSourceRoutes(
       }));
     routes.push({
       id,
-      name: own[0].name.slice(0, MODEL_GROUP_LIMITS.name),
+      name: autoSourceRouteName(family, own),
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
@@ -512,22 +582,40 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
         const key = pluginEngineSourceModelKey(model.id);
         if (!stopped.has(key)) stopped.set(key, model.displayName || model.id);
       }
+      const hasLocalPool = !source.agentDeviceId && Boolean(catalog.localAccounts?.has(source.providerId));
+      const poolAccounts = hasLocalPool ? (catalog.localAccounts?.get(source.providerId) ?? []) : null;
+      const activePoolAccounts = !source.agentDeviceId ? activeLocalPluginEngineAccounts(catalog, source.providerId) : null;
+      if (!source.agentDeviceId && source.accountId && poolAccounts !== null) {
+        const named = poolAccounts.find((item) => item.id === source.accountId);
+        if (!named || named.paused === true) continue;
+      } else if (!source.agentDeviceId && !source.accountId && activePoolAccounts !== null && activePoolAccounts.length === 0) {
+        continue;
+      }
+      const account = !source.agentDeviceId && source.accountId
+        ? poolAccounts?.find((item) => item.id === source.accountId)
+        : undefined;
       const models = engine.models.length > 0
         ? engine.models
         : (engine.defaultModelAllowed !== false ? [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }] : []);
       const seen = new Set<string>();
       for (const model of models) {
         if (!isPluginEngineModelSelectable(engine, model.id)) continue;
+        if (source.accountId) {
+          if (account?.supportedModelIds && model.id !== PLUGIN_ENGINE_DEFAULT_MODEL && !account.supportedModelIds.has(model.id)) continue;
+        } else if (!localPluginEngineAccountsOfferModel(activePoolAccounts, model.id)) {
+          continue;
+        }
         const key = pluginEngineSourceModelKey(model.id);
         if (seen.has(key)) continue;
         const candidate: ModelGroupCandidate = {
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
+          ...(source.accountId ? { accountId: source.accountId } : {}),
           ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);
-        push(key, model.displayName || model.id, { candidate, off: source.off }, whole);
+        push(key, model.displayName || model.id, { candidate, account, off: source.off }, whole);
       }
       continue;
     }

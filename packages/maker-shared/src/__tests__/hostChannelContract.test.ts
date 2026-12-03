@@ -56,6 +56,15 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
+// Regression: dropping the third argument let a request issued before /clear
+// mutate the queue that replaced it, clearing a newer stop point.
+it('forwards the remote control options for set-hold, like remove', () => {
+  const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
+  expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))
+    .toEqual({ sessionId: 's', clientId: 'c', options: { expectedClearBoundaryMs: 42 } });
+  expect(entry.body?.(['s', null])).toEqual({ sessionId: 's', clientId: null });
+});
+
 // Trusted Desktop settings must not silently become privileged Web shim calls.
 // Exercise dispatch, not only channel declarations; no network or timers.
 it('keeps privileged browser settings out of the web adapter', async () => {
@@ -94,4 +103,13 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   const clear = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'notification:clear-session-attention')!;
   expect(clear.hostPath).toBe('/api/notifications/clear-session-attention');
   expect(clear.body?.(['s1', 'explicit'])).toEqual({ sessionId: 's1', intent: 'explicit' });
+  const retry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:retry-last-error')!;
+  expect(retry.body?.(['s1'])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true }])).toEqual({ sessionId: 's1' });
+  expect(retry.body?.(['s1', { ownerConfirmed: true, confirmedRecoveryClientId: 'r-1' }])).toEqual({
+    sessionId: 's1',
+    ownerConfirmed: true,
+    confirmedRecoveryClientId: 'r-1',
+  });
+  expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
 });

@@ -10,6 +10,7 @@ import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
   createBuddyModelSaveQueue,
+  modelSelectionPatch,
 } from '@/features/bots/botModelChainPatch';
 import type { BotProfile } from '@/features/bots/botStore';
 import { useBotTranslation } from '@/features/bots/botPronounContext';
@@ -91,7 +92,7 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
           ? capabilitiesWithModelChain(profile.capabilities, chain)
           : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
         if (!next) return;
-        const saved = await store.update({ capabilities: next });
+        const saved = await store.update({ capabilities: modelSelectionPatch(profile.capabilities, next) });
         if (active) setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
       },
       onError: () => latestRef.current.saveFailed(),

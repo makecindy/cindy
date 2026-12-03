@@ -15,6 +15,7 @@ import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-provide
 import type { TFunction } from 'i18next';
 
 import {
+  attachedSourceRouteForPluginEngine,
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
   isSourceRouteProviderId,
@@ -25,6 +26,7 @@ import {
 } from '@/features/model-groups/sourceRouteProviders';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { deviceDisplayName } from '@/lib/deviceName';
+import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -34,6 +36,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   buildModelGroupPickerRows,
   isModelGroupSelected,
@@ -52,6 +55,8 @@ export interface ModelSelectorRoutingModeInput {
   currentProviderId?: string | null;
   modelId: string;
   remoteAgentDeviceId: string | null;
+  /** 草稿当前选中的插件引擎（仅非待切态草稿传入）：合并路由校验与隐式查找按该引擎执行，不落回休眠内置模型。 */
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   catalogHostDeviceId?: string;
   homeDeviceId?: string;
   deviceIdProp?: string;
@@ -70,6 +75,8 @@ export interface ModelSelectorRoutingMode {
   activeExpandedRoute: ModelGroupRoute | null;
   /** 打开面板时当前选择是否落在合并供应商路由下（决定初始浏览目录与是否保留具体成员单列）。 */
   activeSourceRouteAtOpen: boolean;
+  /** 打开面板时当前是否选着或由「自定义智能路由」持续托管（此时留在宿主目录并直接落到智能路由栏）。 */
+  customModelGroupActiveAtOpen: boolean;
   /** 进行中任务未绑定合并路由时，保留当前真实运行成员单列，不强行收进 `sroute:`。 */
   keepCurrentMember: boolean;
   /** 读取合并路由里的跨机/分享成员目录时，应向哪台电脑发起目录转发（undefined = 本机）。 */
@@ -88,6 +95,7 @@ export function resolveModelSelectorRoutingMode(
     currentProviderId,
     modelId,
     remoteAgentDeviceId,
+    activePluginEngine,
     catalogHostDeviceId,
     homeDeviceId,
     deviceIdProp,
@@ -103,13 +111,38 @@ export function resolveModelSelectorRoutingMode(
     ? modelGroups?.config ?? null
     : null;
 
-  const effectiveActive: ModelGroupSelection | null = modelGroups?.active ?? (
-    modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && currentProviderId)
-      ? implicitSourceRouteSelection(modelGroups.config, {
-          providerId: currentProviderId,
-          model: modelId,
-          agentDeviceId: remoteAgentDeviceId,
-        })
+  const explicitActive: ModelGroupSelection | null = (() => {
+    const active = modelGroups?.active ?? null;
+    if (!active) return null;
+    if (!activePluginEngine || active.deviceId) return active;
+    const route = modelGroups!.config.routes.find((item) => item.id === active.id);
+    // 选着自定义路由（!route.parent）时保留其高优先级展示；合并供应商路由（route.parent）在插件引擎草稿下
+    // 必须归属当前插件引擎，避免休眠内置模型或跨窗口残留的合并路由串台。
+    if (route?.parent) {
+      return attachedSourceRouteForPluginEngine(modelGroups!.config, active, activePluginEngine);
+    }
+    return active;
+  })();
+
+  const implicitProviderId = activePluginEngine ? activePluginEngine.providerId : currentProviderId;
+  const effectiveActive: ModelGroupSelection | null = explicitActive ?? (
+    modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && implicitProviderId)
+    && !modelGroups.memberPinned
+      ? implicitSourceRouteSelection(
+          modelGroups.config,
+          activePluginEngine
+            ? {
+                agentKind: 'acp',
+                providerId: activePluginEngine.providerId,
+                model: activePluginEngine.modelId,
+                agentDeviceId: activePluginEngine.deviceId ?? null,
+              }
+            : {
+                providerId: currentProviderId,
+                model: modelId,
+                agentDeviceId: remoteAgentDeviceId,
+              },
+        )
       : null
   );
 
@@ -119,7 +152,10 @@ export function resolveModelSelectorRoutingMode(
       ) ?? null
     : null;
 
-  const activeSourceRouteAtOpen = !!activeExpandedRoute;
+  const activeSourceRouteAtOpen = !!activeExpandedRoute || modelGroups?.managedMeta?.isSourceRoute === true;
+  const customModelGroupActiveAtOpen =
+    (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+    || (!!effectiveActive && !activeSourceRouteAtOpen && !modelGroups?.managedMeta?.isSourceRoute);
   const keepCurrentMember = !modelGroups?.onAttach && !activeSourceRouteAtOpen;
   // 远控被控电脑但未传 remoteAgent（如协同/无跨机位置列表的会话或设置页）时，回退到 deviceIdProp，
   // 避免被控端合并路由中的分享/跨机成员误查控制端本机目录。
@@ -131,6 +167,7 @@ export function resolveModelSelectorRoutingMode(
     effectiveActive,
     activeExpandedRoute,
     activeSourceRouteAtOpen,
+    customModelGroupActiveAtOpen,
     keepCurrentMember,
     sourceRouteCatalogHostId,
   };
@@ -220,28 +257,60 @@ export function resolveStoredSourceRouteIdentity(
   return localCandidate ? { providerId: localCandidate.providerId, modelId: localCandidate.model } : null;
 }
 
-/** 将收藏 / 最近里保存的真实本机成员映射到面板当前展示的合并供应商路由行。 */
+/**
+ * 将收藏 / 最近里保存的真实本机成员映射到合并后的供应商里的那一行。收藏与最近只记模型、不记「只用这一家」：
+ * 成员已并进一条合并的供应商时，它们照旧算作交给路由(与升级前相同)，显示在合并后的那一行上。
+ */
 export function resolveStoredSourceRouteAlias(
-  sourceRoutes: Pick<SourceRouteProviders, 'shownAs' | 'shownModelId'>,
+  sourceRoutes: Pick<SourceRouteProviders, 'mergedOf'>,
   sourceRoutesListed: boolean,
   providerId: string,
   storedModelId: string,
 ): { providerId: string; modelId: string } | null {
   if (!sourceRoutesListed) return null;
-  const shown = sourceRoutes.shownAs(providerId, null, null);
-  if (!shown) return null;
+  return sourceRoutes.mergedOf(providerId, storedModelId, null);
+}
+
+/** 从合并插件引擎路由虚拟行还原真实成员身份，避免 `sroute:` 泄漏到跨设备收藏。优先选本机成员，其次选路由代表成员。 */
+export function resolveStoredPluginEngineIdentity(
+  sourceRoutePluginEngines: Pick<SourceRoutePluginEngines, 'hit'>,
+  providerId: string,
+  storedModelId: string,
+): { providerId: string; modelId: string; deviceId?: string } | null {
+  if (!isSourceRouteProviderId(providerId)) return null;
+  const hit = sourceRoutePluginEngines.hit(providerId, storedModelId);
+  if (!hit) return null;
+  const chosen = !hit.candidate.agentDeviceId
+    ? hit.candidate
+    : (hit.route.candidates.find((candidate) => !candidate.off && !candidate.agentDeviceId && candidate.agentKind === 'acp')
+      ?? hit.candidate);
   return {
-    providerId: shown,
-    modelId: sourceRoutes.shownModelId(providerId, storedModelId, null, null) ?? storedModelId,
+    providerId: chosen.providerId,
+    modelId: chosen.model,
+    ...(chosen.agentDeviceId ? { deviceId: chosen.agentDeviceId } : {}),
   };
+}
+
+/** 将收藏里保存的真实插件引擎成员映射到合并后的插件引擎路由行（成员并入合并路由后，点击收藏照旧按路由走）。 */
+export function resolveStoredPluginEngineAlias(
+  sourceRoutePluginEngines: Pick<SourceRoutePluginEngines, 'mergedOf'>,
+  sourceRoutesListed: boolean,
+  providerId: string,
+  storedModelId: string,
+  deviceId?: string | null,
+): { providerId: string; modelId: string } | null {
+  if (!sourceRoutesListed) return null;
+  return sourceRoutePluginEngines.mergedOf(providerId, storedModelId, deviceId ?? null);
 }
 
 export function buildMergedPickContext(
   effort?: string | null,
   fast?: boolean | 'ultrafast',
-): { effort?: string; fastMode?: true | 'ultrafast' } {
+  taskEffort?: true,
+): { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' } {
   return {
     ...(effort ? { effort } : {}),
+    ...(effort && taskEffort ? { taskEffort: true as const } : {}),
     ...(fast ? { fastMode: fast === 'ultrafast' ? 'ultrafast' : true } : {}),
   };
 }
@@ -249,10 +318,14 @@ export function buildMergedPickContext(
 export function applyDraftSourceRouteAttach<T extends void | boolean | Promise<void | boolean>>(
   applied: T,
   routeId: string,
-  onAttach?: (selection: ModelGroupSelection) => void,
+  onAttach?: ModelGroupsPickerProps['onAttach'],
+  taskEffort?: string,
 ): T {
   const attach = (ok: void | boolean) => {
-    if (ok !== false) onAttach?.({ type: 'route', id: routeId });
+    if (ok === false || !onAttach) return;
+    const selection = { type: 'route' as const, id: routeId };
+    if (taskEffort) onAttach(selection, taskEffort);
+    else onAttach(selection);
   };
   if (applied instanceof Promise) void applied.then(attach);
   else attach(applied);
@@ -262,7 +335,7 @@ export function applyDraftSourceRouteAttach<T extends void | boolean | Promise<v
 export function invokeMergedRoutePick(
   pickMerged: NonNullable<ModelGroupsPickerProps['onPickMerged']>,
   routeId: string,
-  context: { effort?: string; fastMode?: true | 'ultrafast' },
+  context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   onCommitted?: () => void,
 ): boolean | Promise<boolean> {
   const result = pickMerged({ type: 'route', id: routeId }, context);
@@ -279,6 +352,8 @@ export function invokeMergedRoutePick(
 
 export interface ModelSelectorTriggerRoutingInput {
   modelGroups?: ModelGroupsPickerProps;
+  /** Explicit/optimistic model choices already take precedence in the composer. */
+  pendingSelection?: boolean;
   hasUnifiedSelect: boolean;
   providersOverride: boolean;
   sshCatalog: boolean;
@@ -287,6 +362,7 @@ export interface ModelSelectorTriggerRoutingInput {
   activeSourceId?: string | null;
   modelId: string;
   agentDeviceId: string | null;
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   t: TFunction;
 }
 
@@ -316,6 +392,7 @@ export function resolveModelSelectorTriggerRouting(
     activeSourceId,
     modelId,
     agentDeviceId,
+    activePluginEngine,
     t,
   } = input;
 
@@ -327,6 +404,7 @@ export function resolveModelSelectorTriggerRouting(
     currentProviderId: currentProviderId ?? activeSourceId,
     modelId,
     remoteAgentDeviceId: agentDeviceId,
+    activePluginEngine,
     checkSavedSource,
   });
 
@@ -338,8 +416,13 @@ export function resolveModelSelectorTriggerRouting(
         )?.parent?.name ?? null
       : null;
 
-  const activeManagedRouteName = modelGroups?.managedMeta?.routeName ?? null;
-  const activeRouteBadgeName = activeSourceRouteName ?? activeManagedRouteName;
+  // A staged route is accepted for the next send, not the current running model.
+  const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
+  const supersededRoute = pendingRoute && input.pendingSelection;
+  const activeManagedRouteName = pendingRoute ? null : modelGroups?.managedMeta?.routeName ?? null;
+  const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
+  const activeRouteBadgeName = supersededRoute ? null : activeSourceRouteName
+    ?? (modelGroups?.managedMeta?.isSourceRoute ? modelGroups.managedMeta.routeName : null);
 
   const activeModelGroupDevice = modelGroups?.active?.deviceId
     ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)
@@ -358,11 +441,26 @@ export function resolveModelSelectorTriggerRouting(
       ).find((row) => isModelGroupSelected(modelGroups.active, row.selection)) ?? null
     : null;
 
-  // 供应商路由下的模型在草稿里保留具体模型名；进行中任务托管时也保留实际运行的模型名（图标叠路由角标）。
+  // 待用路由显示选中的路由行；供应商路由落地后显示实际运行模型，自定义路由保持主干的路由名展示。
+  // 显式/乐观模型选择仍优先于尚未清除的路由回流，目录暂缺时至少保留已接受的路由名。
   const shownModelGroupRow =
-    modelGroups?.managedMeta || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
+    supersededRoute ? null
+    : pendingRoute ? (modelGroups?.active?.deviceId && !activeModelGroupDevice ? null : activeModelGroupRow) ?? {
+        selection: modelGroups!.managedMeta!.selection,
+        name: modelGroups!.managedMeta!.routeName,
+        hint: '',
+        hintWithoutEffort: '',
+      }
+    : modelGroups?.managedMeta?.isSourceRoute || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
       ? null
-      : activeModelGroupRow;
+      : activeModelGroupRow ?? (isManagedCustomRoute && modelGroups?.managedMeta
+          ? {
+              selection: modelGroups.managedMeta.selection,
+              name: modelGroups.managedMeta.routeName,
+              hint: '',
+              hintWithoutEffort: '',
+            }
+          : null);
 
   return {
     effectiveTriggerModelGroup: mode.effectiveActive,
@@ -381,6 +479,8 @@ export interface UseModelSelectorSmartRoutingOptions<TUnifiedSelect extends {
   agentDevice?: { deviceId: string; name: string } | null;
 }> {
   modelGroupsProp?: ModelGroupsPickerProps;
+  /** Explicit/optimistic model choices already take precedence over a pending route. */
+  pendingSelection?: boolean;
   routingMode: ModelSelectorRoutingMode;
   onUnifiedSelectProp?: (selection: TUnifiedSelect) => void | boolean | Promise<void | boolean>;
   currentProviderIdProp?: string | null;
@@ -409,6 +509,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
 }>(options: UseModelSelectorSmartRoutingOptions<TUnifiedSelect>) {
   const {
     modelGroupsProp,
+    pendingSelection = false,
     routingMode,
     onUnifiedSelectProp,
     currentProviderIdProp,
@@ -477,17 +578,6 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     [sourceRouteRemoteIds, sourceRouteRemoteCatalogKeys, sourceRouteRemoteCatalogs],
   );
 
-  const sourceRouteCurrent = useMemo(
-    () => ({
-      providerId: currentProviderIdProp,
-      modelId,
-      agentDeviceId: remoteAgentDeviceId,
-      keepMember: keepCurrentMember,
-      keepMembers: listMembers,
-    }),
-    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember, listMembers],
-  );
-
   const sourceRoutePluginCurrent = useMemo(
     () =>
       pluginEngines?.active
@@ -502,14 +592,14 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   );
 
   const sourceRoutes = useMemo(
-    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 有其他电脑可选时，宿主侧栏独立从宿主目录构建，切去浏览「其他电脑」时左栏本机/宿主合并格保持稳定。
   const homeSourceRoutes = useMemo(
-    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 插件引擎格同样属于左栏稳定区：使用 homeSourceRouteConfig（而非随 remoteBrowse 置空的 sourceRouteConfig），
@@ -535,42 +625,86 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   const attachSourceRoute = modelGroupsProp?.onAttach;
   const pickMerged = modelGroupsProp?.onPickMerged;
 
-  // 存下的选择是用户建的路由(不是托管中的任务，也不是供应商合并路由)：引擎那一格不点亮路由此刻挑中的成员，
-  // 否则面板里同时亮着路由和一个具体模型，看起来像是自己选的那个模型。内置模型行在面板体里同样处理。
-  const savedUserRouteActive = !!modelGroupsProp?.active && !modelGroupsProp.managedMeta && !activeSourceRoute;
+  // 存下的选择或进行中任务托管是用户建的自定义路由（非合并供应商路由）：引擎那一格不点亮路由此刻挑中的成员，
+  // 面板里只高亮自定义路由本身（2026-12-02 用户裁决）。内置模型行在面板体里同样处理。
+  const customRouteActive =
+    (!!modelGroupsProp?.managedMeta && !modelGroupsProp.managedMeta.isSourceRoute)
+    || (!!effectiveModelGroupsActive && !!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
+  const pendingManagedRoute = modelGroupsProp?.managedMeta?.pendingSwitch === true && !pendingSelection;
+  const deferredManagedEffort = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredEffort : undefined;
+  const pendingSourceRouteAgent = useMemo<AgentKind | null>(() => {
+    if (!pendingManagedRoute || !modelGroupsProp?.managedMeta?.isSourceRoute || !isSourceRouteProviderId(currentProviderId)) {
+      return null;
+    }
+    const hit = sourceRoutes.hit(currentProviderId, shownModelId);
+    if (!hit || hit.candidate.agentKind === 'acp') return null;
+    return hit.candidate.agentKind === 'cc' ? 'claude-code' : hit.candidate.agentKind;
+  }, [pendingManagedRoute, modelGroupsProp?.managedMeta?.isSourceRoute, currentProviderId, shownModelId, sourceRoutes]);
   const effectivePluginEngines = useMemo<PluginEnginesPickerProps | undefined>(() => {
     if (!pluginEngines) return undefined;
     const mapSelection = (sel: PluginEnginesPickerProps['active']): PluginEnginesPickerProps['active'] => {
-      if (!sel || savedUserRouteActive) return null;
+      if (!sel || customRouteActive) return null;
       const shown = sourceRoutePluginEngines.shownAs(sel.providerId, effectiveModelGroupsActive?.id, sel.deviceId);
       if (!shown) return sel;
       return { ...sel, providerId: shown, deviceId: undefined };
     };
+    // 进行中任务已登记待用路由（saveDeferredRouteChoice）：目标落在合并插件引擎路由时，直接投影成面板的
+    // active（含已接受的思考强度），避免行仍停留在未选中/旧档位，重开面板也不致回跳到旧内置模型；
+    // 目标落在自定义路由或合并内置路由时清空插件引擎 active，不再同时点亮旧运行引擎。
+    const active: PluginEnginesPickerProps['active'] = (() => {
+      if (customRouteActive) return null;
+      if (pendingManagedRoute) {
+        const pendingProviderId = sourceRoutePluginEngines.shownAs(null, effectiveModelGroupsActive?.id);
+        const pendingModelId = sourceRoutePluginEngines.shownModelId(effectiveModelGroupsActive?.id);
+        if (!pendingProviderId || !pendingModelId) return null;
+        return {
+          providerId: pendingProviderId,
+          modelId: pendingModelId,
+          ...(isPluginEngineEffort(deferredManagedEffort) ? { effort: deferredManagedEffort } : {}),
+        };
+      }
+      return mapSelection(pluginEngines.active);
+    })();
+    const wrapPluginSelect = (
+      selectDirect: PluginEnginesPickerProps['onSelect'],
+      selectMerged: PluginEnginesPickerProps['onSelect'] = selectDirect,
+    ) => (selection: PluginEngineSelection) => {
+      const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
+      if (!hit) return selectDirect(selection);
+      if (pickMerged) {
+        return invokeMergedRoutePick(
+          pickMerged,
+          hit.route.id,
+          selection.effort ? { effort: selection.effort, taskEffort: true } : {},
+        );
+      }
+      const applied = selectMerged({
+        ...selection,
+        providerId: hit.candidate.providerId,
+        modelId: hit.candidate.model,
+        ...(hit.candidate.agentDeviceId ? { deviceId: hit.candidate.agentDeviceId } : { deviceId: undefined }),
+      });
+      return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute, selection.effort);
+    };
     return {
       ...pluginEngines,
       engines: sourceRoutePluginEngines.engines,
-      active: mapSelection(pluginEngines.active),
+      active,
       running: mapSelection(pluginEngines.running ?? null),
-      onSelect: (selection) => {
-        const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
-        if (!hit) return pluginEngines.onSelect(selection);
-        if (pickMerged) {
-          return invokeMergedRoutePick(
-            pickMerged,
-            hit.route.id,
-            selection.effort ? { effort: selection.effort } : {},
-          );
-        }
-        const applied = pluginEngines.onSelect({
-          ...selection,
-          providerId: hit.candidate.providerId,
-          modelId: hit.candidate.model,
-          ...(hit.candidate.agentDeviceId ? { deviceId: hit.candidate.agentDeviceId } : { deviceId: undefined }),
-        });
-        return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
-      },
+      onSelect: wrapPluginSelect(pluginEngines.onSelect),
+      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort) } : {}),
     };
-  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, savedUserRouteActive]);
+  }, [
+    pluginEngines,
+    sourceRoutePluginEngines,
+    effectiveModelGroupsActive?.id,
+    pickMerged,
+    attachSourceRoute,
+    customRouteActive,
+    activeSourceRoute,
+    pendingManagedRoute,
+    deferredManagedEffort,
+  ]);
 
   const resolveStoredProviderAlias = useCallback(
     (providerId: string, storedModelId: string) =>
@@ -582,6 +716,18 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     (providerId: string, storedModelId: string) =>
       resolveStoredSourceRouteIdentity(sourceRoutes, providerId, storedModelId),
     [sourceRoutes],
+  );
+
+  const resolveStoredPluginAlias = useCallback(
+    (providerId: string, storedModelId: string, deviceId?: string | null) =>
+      resolveStoredPluginEngineAlias(sourceRoutePluginEngines, sourceRoutesListed, providerId, storedModelId, deviceId),
+    [sourceRoutePluginEngines, sourceRoutesListed],
+  );
+
+  const resolveStoredPluginIdentity = useCallback(
+    (providerId: string, storedModelId: string) =>
+      resolveStoredPluginEngineIdentity(sourceRoutePluginEngines, providerId, storedModelId),
+    [sourceRoutePluginEngines],
   );
 
   const onUnifiedSelect = useMemo<typeof onUnifiedSelectProp>(
@@ -640,6 +786,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       chosenModelId: string,
       options: {
         effort?: string;
+        taskEffort?: true;
         fast?: boolean | 'ultrafast';
         onCommitted?: () => void;
       },
@@ -650,7 +797,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       return invokeMergedRoutePick(
         pickMerged,
         hit.route.id,
-        buildMergedPickContext(options.effort, options.fast),
+        buildMergedPickContext(options.effort, options.fast, options.taskEffort),
         options.onCommitted,
       );
     },
@@ -676,6 +823,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         onCrossEngineConfigure: (args) => {
           const picked = tryPickMergedBuiltIn(args.providerId, args.modelId, {
             effort: args.effort || undefined,
+            ...(args.effort ? { taskEffort: true as const } : {}),
             fast: args.fast,
           });
           return picked !== null ? picked : (baseSessionEngineFilter.onCrossEngineConfigure?.(args) ?? false);
@@ -696,9 +844,13 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     currentProviderId,
     shownModelId,
     activeSourceRoute,
+    pendingManagedRoute,
+    pendingSourceRouteAgent,
     effectivePluginEngines,
     resolveStoredProviderAlias,
     resolveStoredIdentity,
+    resolveStoredPluginAlias,
+    resolveStoredPluginIdentity,
     onUnifiedSelect,
     checkSourceRouteVisibility,
     tryPickMergedBuiltIn,

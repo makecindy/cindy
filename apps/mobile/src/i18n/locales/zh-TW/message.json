@@ -762,5 +762,24 @@
       "action1": "查看下方的錯誤提示了解具體中斷原因，並確認是否需要重試。",
       "action2": "可以直接點擊重試或傳送新訊息繼續，已保留的內容仍可作參考，無需從頭說明。"
     }
+  },
+  "botStartedTasks": {
+    "started": "開出的任務",
+    "handedTo": "交出的任務",
+    "open": "開啟任務「{{title}}」",
+    "untitled": "未命名任務",
+    "startedOne": "開了任務",
+    "handedToOne": "交給任務",
+    "status": {
+      "running": "執行中",
+      "needsAction": "待確認",
+      "error": "出錯",
+      "idle": "閒置"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "回信",
+    "toggle": "展開或收起「{{title}}」的回信",
+    "openTask": "開啟任務"
   }
 }

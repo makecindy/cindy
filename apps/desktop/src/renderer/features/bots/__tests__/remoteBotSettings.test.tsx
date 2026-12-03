@@ -18,6 +18,7 @@ vi.mock('@/components/settings/avatarCropImage', () => ({
 }));
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  deleteWallpaper: vi.fn(),
   confirm: vi.fn(async () => true),
   model: null as any,
   portrait: null as any,
@@ -132,6 +133,7 @@ beforeEach(() => {
   );
   Object.assign(window, {
     electronAPI: {
+      companionWallpapers: { deleteEntry: h.deleteWallpaper },
       deviceLink: {
         invoke: h.invoke,
         onRemotePush: (cb: any) => {
@@ -143,6 +145,27 @@ beforeEach(() => {
       },
     },
   });
+});
+
+// Unit regression for legacy resource actions: an acknowledged deletion must
+// clear the current computer's wallpaper even though the host uses its own key.
+it('clears the viewing computer’s wallpaper after a legacy teammate deletion', async () => {
+  const remote = {
+    ...resource(),
+    actions: [{ id: 'delete-grant', label: 'Delete teammate' }],
+    blocks: [{
+      id: 'delete', title: 'Delete teammate', primitive: 'form', fallbackMarkdown: '',
+      data: { actionId: 'delete-grant', values: {} },
+    }],
+  };
+  h.invoke.mockImplementation(async (_device: string, channel: string) =>
+    channel === REMOTE_RESOURCE_GET_CHANNEL ? remote : { effects: [] },
+  );
+  const onDeleted = vi.fn();
+  render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={onDeleted} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete teammate' }));
+  await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+  expect(h.deleteWallpaper).toHaveBeenCalledWith('remote:host:bot');
 });
 afterEach(() => {
   cleanup();
