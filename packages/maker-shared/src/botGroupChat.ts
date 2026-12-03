@@ -597,29 +597,83 @@ export function botGroupLiveThreadsSignature(threads: readonly BotGroupThreadSum
   ].join('\u001f')).join('\u001e');
 }
 
+function parseThreadReadSignature(signature: string | undefined): {
+  readSeqByRoot: Map<string, bigint>;
+  mentionReadIds: Set<string>;
+} | null {
+  if (!signature) return null;
+  const hashIdx = signature.indexOf('#');
+  const readPart = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
+  const mentionPart = hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
+  const readSeqByRoot = new Map<string, bigint>();
+  if (readPart) {
+    for (const entry of readPart.split('|')) {
+      const firstColon = entry.indexOf(':');
+      const lastColon = entry.lastIndexOf(':');
+      if (firstColon <= 0 || lastColon <= firstColon + 1) continue;
+      const rootKey = entry.slice(0, firstColon).toLowerCase();
+      const seqStr = entry.slice(firstColon + 1, lastColon);
+      if (!DECIMAL_SEQ.test(seqStr)) continue;
+      const seq = BigInt(seqStr);
+      const prev = readSeqByRoot.get(rootKey);
+      if (prev === undefined || seq > prev) readSeqByRoot.set(rootKey, seq);
+    }
+  }
+  const mentionReadIds = new Set(mentionPart ? mentionPart.split(',').filter(Boolean) : []);
+  if (readSeqByRoot.size === 0 && mentionReadIds.size === 0) return null;
+  return { readSeqByRoot, mentionReadIds };
+}
+
+function reconcileUnreadWithReads(
+  item: BotGroupThreadSummary,
+  parsedReads: { readSeqByRoot: Map<string, bigint>; mentionReadIds: Set<string> } | null,
+): BotGroupThreadUnread {
+  if (!parsedReads || (item.unread.count === 0 && !item.unread.mentioned)) return item.unread;
+  const readSeq = parsedReads.readSeqByRoot.get(item.rootId.toLowerCase());
+  if (readSeq !== undefined) {
+    const itemLastSeq = item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
+      ? BigInt(item.lastReplySeq)
+      : item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0
+        ? BigInt(item.unread.latest)
+        : null;
+    if (itemLastSeq !== null && readSeq >= itemLastSeq) {
+      return { count: 0, mentioned: false };
+    }
+  }
+  if (item.unread.mentioned && item.lastMention?.messageId && parsedReads.mentionReadIds.has(item.lastMention.messageId)) {
+    return { ...item.unread, mentioned: false };
+  }
+  return item.unread;
+}
+
 /**
  * Overlay fresher live snapshot summaries onto server-indexed thread rows without letting a
- * 100-message window truncate historical unread counts or older code refs.
+ * 100-message window truncate historical unread counts or older code refs. When authoritative
+ * read positions (`threadReadSignature`) cover a loaded thread's newest reply sequence (including
+ * paginated older rows preserved across head refreshes), clears its stale unread count immediately.
  */
 export function mergeBotGroupLiveThreadOverlay(
   serverItems: readonly BotGroupThreadSummary[],
   liveThreads: readonly BotGroupThreadSummary[],
   filter: 'mine' | 'all',
   includeLiveOnly: boolean,
+  threadReadSignature?: string,
 ): BotGroupThreadSummary[] {
+  const parsedReads = parseThreadReadSignature(threadReadSignature);
   const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
   const seen = new Set<string>();
   const merged = serverItems.map(item => {
     seen.add(item.rootId);
+    const reconciledUnread = reconcileUnreadWithReads(item, parsedReads);
     const live = liveById.get(item.rootId);
-    if (!live) return item;
+    if (!live) return reconciledUnread === item.unread ? item : { ...item, unread: reconciledUnread };
     const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
     // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
-    // window-truncated 0 wipe out a non-zero server unread count. Authoritative read clears arrive
-    // via the live-invalidation server refresh.
-    const unreadCount = Math.max(item.unread.count, live.unread.count);
-    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
-    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
+    // window-truncated 0 wipe out a non-zero server unread count unless authoritative read state
+    // already covers the thread's newest reply sequence.
+    const unreadCount = Math.max(reconciledUnread.count, live.unread.count);
+    const unreadMentioned = reconciledUnread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(reconciledUnread.latest ?? 0, live.unread.latest ?? 0) || undefined;
     const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
     return {
       ...item,

@@ -8305,6 +8305,90 @@ describe('sidebar topic reply navigation', () => {
     expect(within(reopened).queryByRole('button', { name: 'bots.groupChat.server.thread.following' })).toBeNull();
   });
 
+  // Unit, PR #15099 Greptile P2 (clear stale unread on paginated older rows when cross-device read advances):
+  // Existing tests only checked head-page unread refresh, not page-2 rows preserved in olderItems.
+  // Minimal input: page 1 (seq 100) + page 2 unread thread (seq 50, unread 2) -> threadReadSignature advances to >= 50 -> head refresh preserves page 2.
+  it('clears stale unread badges on paginated page-2 threads when cross-device threadReadSignature covers their lastReplySeq', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000b1';
+    const idPage2 = '80000000-0000-4000-8000-0000000000b2';
+    const now = Date.now();
+    const headRow = {
+      rootId: idHead,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: 'Page 1 topic',
+      rootCreatedAt: now - 60_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '100',
+      lastReply: { authorName: 'Alice', text: 'Latest head', createdAt: now - 1_000 },
+    };
+    const page2UnreadRow = {
+      rootId: idPage2,
+      rootAuthorName: 'Bob',
+      rootAuthorBotId: null,
+      rootText: 'Page 2 unread topic',
+      rootCreatedAt: now - 120_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: true,
+      unread: { count: 2, mentioned: true, latest: 50 },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Bob', text: 'Old unread reply', createdAt: now - 30_000 },
+    };
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [page2UnreadRow], hasMore: false, nextBefore: null });
+      }
+      return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idPage2}:40:1`,
+      threads: [headRow],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Page 1 topic');
+
+    // Load page 2 -> page-2 unread row shows unread badge (2).
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 2 unread topic');
+    expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeTruthy();
+
+    // Another device reads page 2 up to seq 50 -> threadReadSignature advances; head refresh preserves page 2 with cleared unread.
+    vi.useFakeTimers();
+    try {
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: `${idPage2}:50:1`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Page 2 unread topic')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-index-unread]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

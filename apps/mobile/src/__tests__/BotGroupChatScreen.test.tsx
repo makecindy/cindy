@@ -5196,6 +5196,79 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
   }
 });
 
+// Unit, PR #15099 Greptile P2 (clear stale unread on paginated page-2 rows on mobile when threadReadSignature advances):
+// Existing mobile server-index tests did not cover cross-device read clearing for older paginated rows.
+// Minimal input: page 1 (seq 100) + page 2 unread row (seq 50, unread 2) -> threadReadSignature advances to >= 50.
+it('clears stale unread indicators on mobile page-2 threads when cross-device threadReadSignature covers their lastReplySeq', async () => {
+  const now = Date.now();
+  const headRow = {
+    rootId: 'root-m-p1',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Mobile page 1',
+    rootCreatedAt: now - 60_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Alice', text: 'Head reply', createdAt: now - 1_000 },
+  };
+  const page2Row = {
+    rootId: 'root-m-p2',
+    rootAuthorName: 'Bob',
+    rootAuthorBotId: 'bob',
+    rootText: 'Mobile page 2 unread',
+    rootCreatedAt: now - 120_000,
+    replyCount: 2,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    unread: { count: 2, mentioned: true, latest: 50 },
+    lastReplySeq: '50',
+    lastReply: { authorName: 'Bob', text: 'Old reply', createdAt: now - 30_000 },
+  };
+  const listThreads = vi.fn().mockImplementation((options?: { before?: string }) => {
+    if (options?.before === '100') return Promise.resolve({ threads: [page2Row], hasMore: false, nextBefore: null });
+    return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threadReadSignature: 'root-m-p2:40:1',
+    threads: [headRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  await click('botGroup.threadIndex.loadMore');
+  expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
+
+  vi.useFakeTimers();
+  try {
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'root-m-p2:50:1',
+        threads: [headRow],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+    expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

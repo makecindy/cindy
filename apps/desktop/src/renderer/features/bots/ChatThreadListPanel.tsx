@@ -670,13 +670,13 @@ export function ChatThreadListPanel({
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;
     }
     return [];
-  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threads]);
+  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadReadSignature, threads]);
 
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
