@@ -226,7 +226,7 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
-import { manageAppPreferences } from '../../app-settings/preferences.js';
+import { readWindowUserPrompt } from '../../maker-host/userPromptWindowRead.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
 
@@ -2898,10 +2898,7 @@ export function createTurnRunner(
       // 失败沿用「不带注入」的旧行为，由发布点栅栏/下次发送收敛。
       let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
       try {
-        const latestPrompt = await maker.readLatestStartupUserPrompt(async () => {
-          const prefs = await manageAppPreferences('user-prompt');
-          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
-        });
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         if (typeof latestPrompt.userPrompt === 'string') {
           rebuiltPromptPatch = {
             userPrompt: latestPrompt.userPrompt,

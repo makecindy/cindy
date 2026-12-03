@@ -157,7 +157,7 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
-import { manageAppPreferences } from '../app-settings/preferences.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import { imText } from '../im/shared/imText.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
@@ -1366,30 +1366,25 @@ export function createMakerHookSessionRunner(
           createOpts.providerId = rowProviderId;
         }
         if (!req.isNew) {
-          // 自定义提示词保存的软退役意图挂起时：复用路径直发前先关旧运行时
-          // （闲态立即关；后台在跑则 deferred，直发按原样投递、由回合收口
-          // 边界收敛）。随后的 startSession 经 createSessionOnce 重建为最新
-          // 指令运行时。
+          // 复用路径直发前：软退役意图挂起且闲态时先关旧运行时（后台在跑
+          // 则 deferred，直发按原样投递、由回合收口边界收敛）。
           const existing = readImRuntimePorts().maker().getSession(req.sessionId);
           if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
-            // 重建后的运行时必须接住最新自定义指令：软退役重建不走
-            // bootstrapSession 的 admit 终读，这里同边界补读（先代数后值）。
-            // 仅退役重建路径注入，普通 hook resume 维持原语义（不带注入）。
-            try {
-              const resolved = await readImRuntimePorts()
-                .maker()
-                .readLatestStartupUserPrompt(async () => {
-                  const prefs = await manageAppPreferences('user-prompt');
-                  return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
-                });
-              if (typeof resolved.userPrompt === 'string') {
-                (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
-                (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-                  resolved.generation;
-              }
-            } catch { /* 读取失败沿用请求快照（不带注入） */ }
           }
+          // 重建与普通恢复都必须接住最新自定义指令：该路径不走
+          // bootstrapSession 的 admit 终读，这里同边界补读（先代数后值）。
+          // 普通恢复此前沿用请求快照，保存后的第一次恢复会拿旧值。
+          try {
+            const resolved = await readImRuntimePorts()
+              .maker()
+              .readLatestStartupUserPrompt(readWindowUserPrompt);
+            if (typeof resolved.userPrompt === 'string') {
+              (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+              (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+                resolved.generation;
+            }
+          } catch { /* 读取失败沿用请求快照（不带注入） */ }
         }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {

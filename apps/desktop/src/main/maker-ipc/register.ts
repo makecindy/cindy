@@ -53,7 +53,8 @@ import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
-import { manageAppPreferences, registerPreferenceControlIpc } from '../app-settings/preferences.js';
+import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -9917,10 +9918,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 预检横跨保存的窗口；终读失败时保留早读代数，发布点栅栏仍会命中。
     if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
       try {
-        const fresh = await maker.readLatestStartupUserPrompt(async () => {
-          const prefs = await manageAppPreferences('user-prompt');
-          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
-        });
+        const fresh = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；
         // 仓库惯例用局部投影解除（同 remoteHostId 的 mutableCreateOpts 先例）。
         const mutable = o as {
@@ -10013,10 +10011,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && !o.reviewMode
       && o.agentKind !== 'acp' && bootstrapUserPromptBase !== undefined) {
       try {
-        const latest = await maker.readLatestStartupUserPrompt(async () => {
-          const prefs = await manageAppPreferences('user-prompt');
-          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
-        });
+        const latest = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         const current = o.userPrompt ?? '';
         const suffix = current.startsWith(bootstrapUserPromptBase)
           ? current.slice(bootstrapUserPromptBase.length)

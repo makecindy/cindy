@@ -1851,8 +1851,31 @@ export class Session {
    * 收口边界若已闲置则关闭，后台仍在跑则保留意图、由空闲回收通道兜底完成。
    */
   async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent; soft?: boolean }): Promise<'closed' | 'deferred'> {
-    if (opts?.soft) this.softRetirementRequested = true;
-    else this.retirementRequested = true;
+    const soft = opts?.soft === true;
+    if (soft) {
+      // soft 退役用于「换提示词」这类非终局退役：不置 retirementRequested
+      // （硬意图会让 send 抛 SESSION_CLOSING、把用户锁在旧运行时外），新消息
+      // 照常受理；后台任务/待唤醒续延在跑时保留意图、由空闲回收通道兜底。
+      this.softRetirementRequested = true;
+      if (this.hasUnsettledTurn() || this.sendReservation !== null
+        || this.hostTurnLeases.size > 0
+        || this.retirementContinuationGeneration === this.turnGeneration
+        || this.listBackgroundTasks().length > 0
+        || this.countPendingWakeContinuations() > 0
+        // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理。
+        || (await this.hasLiveBackgroundWork())) {
+        return 'deferred';
+      }
+      // 探针等待窗内可能已进入新回合/发送：重查与 finish 入口同组的同步条件，
+      // 不裸调 close() 打断在跑回合。不用 closeIfIdle：它要求 status==='active'，
+      // 会堵死 Stop/中止路径从中间态退役（见 canRetireAfterProbeWindow 注释）。
+      if (!this.canRetireAfterProbeWindow()) return 'deferred';
+      await this.close();
+      return 'closed';
+    }
+    // 硬退役（包安装/更新等终局语义）：维持既有行为 —— 回合收口即关，跨回合
+    // 后台工作随之终止；不查后台、不保留意图，避免硬标记把 send 锁死。
+    this.retirementRequested = true;
     if (!this.retirementFailureEvent && opts?.failureEvent) {
       const createEvent = opts.failureEvent;
       const generation = this.turnGeneration;
@@ -1865,19 +1888,9 @@ export class Session {
     }
     if (this.hasUnsettledTurn() || this.sendReservation !== null
       || this.hostTurnLeases.size > 0
-      || this.retirementContinuationGeneration === this.turnGeneration
-      // 后台任务/待唤醒续延在跑时同样延后：立即关停分支不得绕过后台守卫，
-      // 否则回合已收口但后台仍在跑的会话会被 close() 终止在跑工作。
-      || this.listBackgroundTasks().length > 0
-      || this.countPendingWakeContinuations() > 0
-      // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理。
-      || (await this.hasLiveBackgroundWork())) {
+      || this.retirementContinuationGeneration === this.turnGeneration) {
       return 'deferred';
     }
-    // 探针等待窗内可能已进入新回合/发送：重查与 finish 入口同组的同步条件，
-    // 不裸调 close() 打断在跑回合。不用 closeIfIdle：它要求 status==='active'，
-    // 会堵死 Stop/中止路径从中间态退役（见 canRetireAfterProbeWindow 注释）。
-    if (!this.canRetireAfterProbeWindow()) return 'deferred';
     await this.close();
     return 'closed';
   }
@@ -1928,9 +1941,17 @@ export class Session {
       || this.hasUnsettledTurn()
       || this.sendReservation !== null || this.hostTurnLeases.size > 0
       || this.retirementContinuationGeneration === this.turnGeneration) return;
-    // 回合收口时可能已经冒出后台任务 / 待唤醒续延（登记退役时的快照过期了）。
-    // 不在这里关闭 —— 跨回合的后台工作会被拦腰截断；退役意图保持登记，交给
-    // 既有空闲回收通道（closeIfIdle 同样守后台）在真正闲置时完成。
+    if (this.retirementRequested) {
+      // 硬退役（包更新等终局语义）：回合收口即关，跨回合后台工作随之终止。
+      void this.close().catch((error) => {
+        this.logger.warn('runtime retirement close failed', { error: String(error) });
+      });
+      return;
+    }
+    // soft 退役：回合收口时可能已经冒出后台任务 / 待唤醒续延（登记退役时
+    // 的快照过期了）。不在这里关闭 —— 跨回合的后台工作会被拦腰截断；退役
+    // 意图保持登记，交给既有空闲回收通道（closeIfIdle 同样守后台）在真正
+    // 闲置时完成。
     if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
     // Codex 原生在跑工作（子代理等）只经异步探针可见；探针异常按忙处理，
     // 与空闲回收通道同口径（回收器在调 closeIfIdle 前自行探针）。
