@@ -300,18 +300,20 @@ export class PathRouter<R> {
     return value !== null && now - at <= PATH_RTT_STALE_MS ? value : null;
   }
 
-  pathMetrics(): PeerPathMetrics {
+  pathMetrics(mode?: 'passive'): PeerPathMetrics {
     const now = this.now();
     const active = this.port.path();
     const activeRtt = this.port.activeRttMs();
-    const pathChanged = active !== null && active !== this.lastObservedPath;
-    if (active !== null) this.lastObservedPath = active;
+    const pathChanged = mode !== 'passive' && active !== null && active !== this.lastObservedPath;
+    if (pathChanged) this.lastObservedPath = active;
     if (active === 'direct') {
-      const addr = this.port.closed() ? null : this.port.directAddress();
-      if (addr) this.lastDirectAddress = addr;
-      if (activeRtt !== null) {
-        this.measuredDirectRttMs = activeRtt;
-        this.measuredDirectAt = now;
+      if (mode !== 'passive') {
+        const addr = this.port.closed() ? null : this.port.directAddress();
+        if (addr) this.lastDirectAddress = addr;
+        if (activeRtt !== null) {
+          this.measuredDirectRttMs = activeRtt;
+          this.measuredDirectAt = now;
+        }
       }
       const relayRttMs = this.freshRtt(this.measuredRelayRttMs, this.measuredRelayAt, now);
       if (pathChanged && relayRttMs === null) this.measureStandbyPath();
@@ -323,7 +325,7 @@ export class PathRouter<R> {
       };
     }
     if (active === 'relay') {
-      if (activeRtt !== null) {
+      if (mode !== 'passive' && activeRtt !== null) {
         this.measuredRelayRttMs = activeRtt;
         this.measuredRelayAt = now;
       }

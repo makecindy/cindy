@@ -603,7 +603,10 @@ export class RemoteAgentRunClient implements PolledRun {
           attempt,
           error: String(error),
         });
-        if (!retryable) return;
+        if (!retryable) {
+          this.inflight.get(requestId)?.abort();
+          return;
+        }
         if (!isDeliveryBackpressure(error)) await sleep(delay);
         delay = Math.min(delay * 2, 5_000);
       }

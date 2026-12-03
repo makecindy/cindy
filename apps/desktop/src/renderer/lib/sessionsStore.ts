@@ -3,6 +3,7 @@ import { isOrdinaryTaskListSession } from '../../shared/sessionSource';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
 /**
  * sessionsStore — CC Agent Session 列表的模块级单例 store
  * ---------------------------------------------------------------------------
@@ -897,9 +898,14 @@ export const sessionsStore = {
           // 当前桶认领的 request 才能提交，避免旧账号请求回填新账号缓存。
           if (inflight.get(filter) === request) {
             const current = !opts?.isCurrent || opts.isCurrent();
-            if (current) cache.set(filter, data);
+            let changed = false;
+            if (current) {
+              const reconciled = reconcileSessionListIdentity(cache.get(filter), data);
+              changed = reconciled.changed;
+              if (changed) cache.set(filter, reconciled.sessions);
+            }
             inflight.delete(filter);
-            if (current) notify();
+            if (current && changed) notify();
             runTrailingFilterBackfill(filter);
           }
           request.resolve();

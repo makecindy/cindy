@@ -409,15 +409,29 @@ export function archiveConfirmDescription(
   {
     dirtyWorktree,
     unmergedWorktree = false,
+    gitOperationWorktree = false,
+    worktreeCheckStatus,
     scheduleNames,
-  }: { dirtyWorktree: boolean; unmergedWorktree?: boolean; scheduleNames: readonly string[] },
+  }: {
+    dirtyWorktree: boolean;
+    unmergedWorktree?: boolean;
+    gitOperationWorktree?: boolean;
+    worktreeCheckStatus?: 'timed-out' | 'unknown';
+    scheduleNames: readonly string[];
+  },
   baseDescription = t('ccAgent.sidebar.confirmArchive.description'),
 ): string {
   const worktreeWarning = unmergedWorktree
     ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
-    : dirtyWorktree
-      ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-      : '';
+    : gitOperationWorktree
+      ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+      : worktreeCheckStatus === 'timed-out'
+        ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
+        : worktreeCheckStatus === 'unknown'
+          ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+          : dirtyWorktree
+            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+            : '';
   return [
     baseDescription,
     worktreeWarning,

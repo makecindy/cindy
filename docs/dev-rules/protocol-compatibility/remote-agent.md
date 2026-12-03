@@ -613,9 +613,16 @@ Codex 原生图片恢复（#6412）在既有 `maker:remote-agent:v1` 上追加�
   「闲置收回(分钟)」(`RemoteAgentLimits.idleMinutes`，0～1440，默认 30，0 = 不收回)，对全部控制端统一生效。仍用
   `maker:remote-agent:v1`，不改 relay、服务器、数据库或协议版本；新增的都是可选字段：
   - **B 收回**：巡检(每 5 秒)看到任务不忙且闲置满这个时长，就结束它的 Agent 进程。「忙」= 有等 A 回包的反向请求、
-    执行中的调用、Claude Code 待生效的回退(`commitRewindFiles` 成功后到下一个 `done`；Codex / Pi 返回时已完成回退)、还没启动好，或 Agent 状态里有在跑 / 在准备的
-    回合、后台任务、待唤醒续跑(中转任务看组内电脑报来的同一组字段)；巡检时忙就把闲置起点移到此刻。活动 = 打开、
+    执行中的调用、宿主独占操作(`hasPendingHostOperation`)、活跃后台工作(`hasActiveBackgroundWork`)、自动压缩中的回复(`isCompactingDeliveredReply`)、
+    Claude Code 待生效的回退(`commitRewindFiles` 成功后到下一个 `done`；Codex / Pi 返回时已完成回退)、还没启动好，或 Agent 状态里有在跑 / 在准备的
+    回合、后台任务、待唤醒续跑(中转任务看组内电脑报来的同一组字段)；巡检时忙就把闲置起点移到此刻；不可续接引擎(`canResumeAfterClose() === false`)不收回。活动 = 打开、
     `call` / `reply` / `push`、写进事件流的非 `state` 行；只被 `poll` 不算(闲着的任务 A 也一直在拉)。
+  - **本机温和提前回收护栏(2026-12-02)**：当 `idleMinutes > 0` 时(`idleMinutes === 0` 全部停用)，B 另对本机实际驻留进程(不含中转 run)施加两道本地护栏，
+    共用既有 `ended` + `idleReclaimed: true` 无感收回通道，**不改协议版本、caps、配置 schema 或自建中转**，且绝不提前收回未答异步提问卡(`ask_user_question` + `delivery: 'async'`)或经 `hasLiveBackgroundWork` 探测仍在忙/探测失败的进程；
+    为准确区分异步提问卡回答与普通 `send`/`steer`，`RemoteAgentWireSendOptions.cindy` 追加可选布尔标记 `asyncQuestionAnswer?: true`（透传既有 `ASYNC_QUESTION_ANSWER` Symbol，仅在该次回答实际被底层句柄接受后才递减未答卡计数，普通输入与被拒 `steer` 不递减；旧运行端忽略未知字段，旧控制端缺省时新运行端保守保留提前回收保护至固定 `idleMinutes` 到期，供应商组与自建中转原样透传）：
+    1) **空闲驻留 LRU 上限**：本机空闲驻留数超默认高水位（`> 16 GiB` 宿主机 16→12，`<= 16 GiB` 宿主机 12→8）时按 `activeAt` 从最冷开始温和回落（最小空闲 10 分钟，单次巡检最多 4 个）；
+    2) **低可用内存危险水位**：跨平台采样可用内存与压力状态（Windows `os.freemem()`、macOS 异步 `/usr/bin/vm_stat` 按 `File-backed pages` 修正 `Pages inactive` 并提取 `Pages occupied by compressor`，叠加 `/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level`、Linux 异步 `/proc/meminfo` `MemAvailable`，采样失败 fail-safe 返回 `null`），
+    任一危险信号触发进入压力态（可用内存 `< min(10%, 4 GiB)`、或 OS 压力 `warn`/`critical`、或压缩器物理占用 `>= 25%`），全部恢复至安全水位（可用内存 `>= min(16%, 6 GiB)`、`normal` 且压缩器 `<= 15%`）后才退出迟滞，仅回收空闲满 5 分钟的冷进程（每批最多 2 个，在异步探测与进程关闭全部完成前保留批次占位，关闭完成后起算 15 秒冷却）。
   - **收尾**：`closed` 行写 `reason: 'ended'` 并带可选 `idleReclaimed: true`，保留 3 分钟以覆盖 A 的 2 分钟断链重试
     （普通收尾保留 1 分钟）；Agent 进程与名额仍在收回时立即释放。旧 A 不认识这个字段，按 `ended` 静默收起，
     Maker 把事件流结束当成句柄已死、自动关闭任务，下次发送照常重建并带原生会话 id 接回(本机后台命令随句柄结束)；

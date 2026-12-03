@@ -80,7 +80,8 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
               ? convertedCustomIdentities.get(coordinate)
               : convertedCustomAliases.get(item.name) === item.namespace ? item.name : undefined;
             if (wireName !== undefined) {
-              const { namespace: _namespace, ...rest } = item;
+              const rest = { ...item };
+              delete rest.namespace;
               changed = true;
               return { ...rest, name: wireName };
             }

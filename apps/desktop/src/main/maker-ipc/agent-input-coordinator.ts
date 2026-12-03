@@ -1587,6 +1587,12 @@ export class AgentInputCoordinator {
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  /**
+   * Host-confirmed owner manual retries (and their provider-group continuations)
+   * may trigger companion provider-group failover without rewriting origin or
+   * owner-author boundaries. Never persisted or inherited by unattended inputs.
+   */
+  private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
   // Provenance belongs to this queue object and this live target. An edit or
   // snapshot restore produces a new object and does not inherit eligibility.
   private readonly localSessionReconnectTargets = new WeakMap<AgentInputQueuedMessage, Session>();
@@ -1733,7 +1739,21 @@ export class AgentInputCoordinator {
       item = state.activeTurn?.item;
       if (item?.clientId !== context.clientId) return false;
     }
-    return this.inputHasOwnerAuthor(item, true);
+    return this.inputHasOwnerAuthor(item, true) || this.hasOwnerManualCompanionFailover(item);
+  }
+
+  private hasOwnerManualCompanionFailover(item: AgentInputQueuedMessage | null | undefined): boolean {
+    return Boolean(item && !item.sharedTaskAuthor && this.ownerManualCompanionFailoverItems.has(item));
+  }
+
+  private revokeOwnerManualCompanionFailover(state: SessionInputState): void {
+    if (state.activeTurn?.item) this.ownerManualCompanionFailoverItems.delete(state.activeTurn.item);
+    if (state.recovery?.kind === 'active-turn') {
+      this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
+    }
+    for (const item of state.pendingQueue) {
+      this.ownerManualCompanionFailoverItems.delete(item);
+    }
   }
 
   /** Host-owned quota input only; a scheduler-looking message is not a recovery lease. */
@@ -2543,7 +2563,7 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state);
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     // —— queue-head recovery 解锁(2026-08 事故复盘)——
     // queue-head recovery 表示队首消息从未跨过 accepted 边界(派发前失败 /
     // cancelled-before-dispatch)。getDrainableHead 见 recovery 即返回 null,
@@ -2683,7 +2703,7 @@ export class AgentInputCoordinator {
   async compact(
     sessionId: string,
     createOpts: AgentInputCreateOpts,
-    opts?: { userName?: string; beforeMutation?: () => Promise<void> },
+    opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
     // 手动 /compact 是用户接管，与 composer 新消息同语义。先撤掉尚未跨过
@@ -2695,7 +2715,10 @@ export class AgentInputCoordinator {
     // 放弃 active-turn retry,让 /compact 在真实 dispatch boundary 空闲时立即执行,
     // 仍忙时则进入 pendingCompacts。queue-head recovery 表示消息从未受理且仍在
     // 队首,不能越过它静默改变顺序,继续保留原阻塞语义。
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(
+      state,
+      opts?.ownerConfirmed === true && !getDeviceLinkInvokeContext()?.sharedTask,
+    );
     if (state.recovery) {
       log.info('compact ignored while dispatch boundary is busy', { sessionId });
       state.error = 'Cannot compact while the session is busy';
@@ -3828,6 +3851,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
     state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
@@ -4103,15 +4127,33 @@ export class AgentInputCoordinator {
     sessionId: string,
     expectedQueueHeadClientId?: string,
     expectedSwitchRevision?: number,
-    guards?: { beforeMutation: () => Promise<void>; beforeDelivery: () => Promise<void> },
+    guards?: {
+      beforeMutation?: () => Promise<void>;
+      beforeDelivery?: () => Promise<void>;
+      /**
+       * Interactive owner retries must opt in explicitly and bind their confirmation
+       * to the recovery item's clientId seen at click time. Internal, tool, automatic,
+       * or stale-target retries leave these unset/mismatched and never elevate
+       * unattended companion turns into provider-group failover.
+       */
+      ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
+    },
   ): Promise<AgentInputProjection> {
+    const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
+      && guards.confirmedRecoveryClientId.trim().length > 0
+      ? guards.confirmedRecoveryClientId.trim()
+      : undefined;
+    const ownerConfirmed = guards?.ownerConfirmed === true
+      && Boolean(confirmedRecoveryClientId)
+      && !getDeviceLinkInvokeContext()?.sharedTask;
     const recovery = this.getState(sessionId).recovery;
     const claim = expectedQueueHeadClientId === undefined && recovery?.kind === 'active-turn'
       ? recovery : undefined;
     if (claim) this.manualRetryClaims.set(claim, (this.manualRetryClaims.get(claim) ?? 0) + 1);
     try {
       const { projection } = await this.performRetryLastError(sessionId, {
-        expectedQueueHeadClientId, expectedSwitchRevision, ...guards,
+        expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed, confirmedRecoveryClientId,
       });
       return projection;
     } finally {
@@ -4177,6 +4219,8 @@ export class AgentInputCoordinator {
       attemptToken?: number;
       beforeMutation?: () => Promise<void>;
       beforeDelivery?: () => Promise<void>;
+      ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
       /** Quota/group continuation shares the wait token, but retains its actual recovery owner. */
@@ -4453,12 +4497,24 @@ export class AgentInputCoordinator {
     }
     state.usageLimitWait = null;
     state.recovery = null;
+    const recoveryClientId = recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId;
+    const ownerConfirmedManualRetry = !automatic
+      && opts?.ownerConfirmed === true
+      && typeof opts?.confirmedRecoveryClientId === 'string'
+      && opts.confirmedRecoveryClientId.length > 0
+      && opts.confirmedRecoveryClientId === recoveryClientId
+      && !getDeviceLinkInvokeContext()?.sharedTask;
     if (recovery.kind === 'queue-head' && state.pendingQueue[0]?.clientId === recovery.clientId) {
       const head = state.pendingQueue[0];
       if (expectedHead !== undefined && opts?.expectedSwitchRevision !== undefined) {
         this.retrySwitchRevisions.set(head, opts.expectedSwitchRevision);
       } else {
         this.retrySwitchRevisions.delete(head);
+      }
+      if (ownerConfirmedManualRetry && !head.sharedTaskAuthor) {
+        this.ownerManualCompanionFailoverItems.add(head);
+      } else if (usageWait?.recoveryOwner !== 'provider-group') {
+        this.ownerManualCompanionFailoverItems.delete(head);
       }
     }
     if (waitingQueueHead && automaticResumeInfo) {
@@ -4490,6 +4546,16 @@ export class AgentInputCoordinator {
             createdAt: new Date().toISOString(),
           },
         });
+      }
+      // Owner manual retry (and provider-group continuations derived from it)
+      // may trigger companion group failover while preserving original origin
+      // and authority boundaries.
+      if (!item.sharedTaskAuthor && (
+        ownerConfirmedManualRetry
+        || (usageWait?.recoveryOwner === 'provider-group'
+          && this.hasOwnerManualCompanionFailover(recovery.item))
+      )) {
+        this.ownerManualCompanionFailoverItems.add(item);
       }
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
@@ -4568,7 +4634,10 @@ export class AgentInputCoordinator {
       state.detachedSteerPersistenceError = null;
     }
     const head = state.pendingQueue[0];
-    if (head) this.queuedRemoteCompatRefusals.delete(head);
+    if (head) {
+      this.queuedRemoteCompatRefusals.delete(head);
+    }
+    this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
     this.cancelPreparedAutoResume(sessionId, state);
     const shouldDrainTail = state.recovery?.kind === 'active-turn';
@@ -4595,6 +4664,7 @@ export class AgentInputCoordinator {
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
     const failed = state.pendingQueue.find(item => item.clientId === clientId);
     if (failed) {
+      this.ownerManualCompanionFailoverItems.delete(failed);
       state.pendingQueue = state.pendingQueue.filter(item => item.clientId !== clientId);
       this.removePendingCompactWaitClientId(state, clientId);
       state.queueEditLocks = state.queueEditLocks.filter(id => id !== clientId);
@@ -4650,7 +4720,7 @@ export class AgentInputCoordinator {
     state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
     this.cancelPreparedAutoResume(sessionId, state);
     state.unsentInputs.delete(item.clientId);
-    this.clearTurnRecoveryForNewInput(state);
+    this.clearTurnRecoveryForNewInput(state, !getDeviceLinkInvokeContext()?.sharedTask);
     const recovery = state.recovery;
     if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
       this.retireFailedQueueHead(sessionId, state, recovery.clientId);
@@ -4885,6 +4955,9 @@ export class AgentInputCoordinator {
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
       if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.add(replacement);
+      }
+      if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
+        this.ownerManualCompanionFailoverItems.add(replacement);
       }
       // Editing content cannot erase or forge the host's stable retry lineage.
       replacement.retrySourceClientId = current.retrySourceClientId;
@@ -5179,6 +5252,7 @@ export class AgentInputCoordinator {
   clearSession(sessionId: string, clearedAt: string | number = Date.now()): AgentInputProjection {
     this.deps.noteSessionClearBoundary?.(sessionId, clearedAt);
     const prev = this.getState(sessionId);
+    this.revokeOwnerManualCompanionFailover(prev);
     this.supersedePendingAutoResumeRecoveries(sessionId);
     const observedClearBoundaryMs = normalizeAgentInputClearBoundaryMs(clearedAt) ?? Date.now();
     const clearBoundaryMs =
@@ -8315,7 +8389,7 @@ export class AgentInputCoordinator {
       this.deps.onUserEnqueue?.(sessionId);
       this.deps.previewQueuedUserTurn?.(sessionId, item);
     }
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, this.isOwnerTakeoverInput(item));
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
     state.queuePaused = false;
     this.clearSteeringMarker(state, item.clientId);
@@ -8648,11 +8722,19 @@ export class AgentInputCoordinator {
     });
   }
 
-  private clearTurnRecoveryForNewInput(state: SessionInputState): void {
+  private isOwnerTakeoverInput(item: AgentInputQueuedMessage): boolean {
+    return !isAutomaticOriginItem(item)
+      && !item.autoResume
+      && !item.clientId.startsWith('plugin-task:')
+      && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
+      && !getDeviceLinkInvokeContext()?.sharedTask;
+  }
+
+  private clearTurnRecoveryForNewInput(state: SessionInputState, revokeOwnerFailover = false): void {
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
     markPendingTerminalSupersededByUser(state.activeTurn);
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, revokeOwnerFailover);
     this.clearErrorUnlessQueueHeadBlocked(state);
   }
 
@@ -8694,8 +8776,10 @@ export class AgentInputCoordinator {
    * 新消息是对会话现状的明确表态,三类来源一视同仁(2026-07-13 拍板口径
    * "上一条消息失败了 → 新消息 = 不重试",Stop/派发失败同属"没执行成功")。
    */
-  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState): void {
+  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState, revokeOwnerFailover = false): void {
+    if (revokeOwnerFailover) this.revokeOwnerManualCompanionFailover(state);
     if (state.recovery?.kind !== 'active-turn') return;
+    this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
     state.workerRecoveryAbandonment += 1;
     state.error = null;
     clearErrorProjectionSignals(state);
@@ -9444,6 +9528,7 @@ export class AgentInputCoordinator {
     for (const item of [...state.pendingQueue]) {
       if (restore(item)) this.remove(sessionId, item.clientId);
     }
+    this.revokeOwnerManualCompanionFailover(state);
     return this.getProjection(sessionId);
   }
 
