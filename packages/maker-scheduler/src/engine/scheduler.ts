@@ -3483,7 +3483,12 @@ export class Scheduler extends EventEmitter {
     return { ...plugin, pluginId: this.resolvePreRunPlugin(plugin.pluginId) };
   }
 
-  private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async updateUnlocked(
+    id: string,
+    patch: UpdateScheduleInput,
+    expected?: ScheduleMutationGuard,
+    retryState?: { attempt: number; lastKey?: string },
+  ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
     // patch 显式给了真实 workingDir 而未指明 workspaceKind 时,同步翻成 project
@@ -3775,6 +3780,10 @@ export class Scheduler extends EventEmitter {
                 : 'reclaim-stale-claim-no-run'
               : undefined
           : undefined;
+    const attemptKey = `${stableJson(existing)}|${claimedRun?.id ?? ''}|${claimedRun?.status ?? ''}|${updateMode ?? ''}`;
+    if (retryState && (retryState.lastKey === attemptKey || retryState.attempt >= 8)) {
+      throw new Error('Schedule update could not be persisted: conditional write rejected an unchanged snapshot');
+    }
     const updated = await this.storage.update(
       id,
       updates,
@@ -3784,7 +3793,12 @@ export class Scheduler extends EventEmitter {
     );
     // Do not reuse scheduling or validation decisions after a concurrent write.
     // A deleted row or stale approval guard is rejected by the fresh read.
-    if (!updated) return this.updateUnlocked(id, patch, expected);
+    if (!updated) {
+      return this.updateUnlocked(id, patch, expected, {
+        attempt: (retryState?.attempt ?? 0) + 1,
+        lastKey: attemptKey,
+      });
+    }
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
       this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -3883,10 +3897,18 @@ export class Scheduler extends EventEmitter {
     return this.serializeScheduleMutation(id, () => this.resumeUnlocked(id, expected));
   }
 
-  private async resumeUnlocked(id: string, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async resumeUnlocked(
+    id: string,
+    expected?: ScheduleMutationGuard,
+    retryState?: { attempt: number; lastKey?: string },
+  ): Promise<Schedule> {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
+    const attemptKey = stableJson(existing);
+    if (retryState && (retryState.lastKey === attemptKey || retryState.attempt >= 8)) {
+      throw new Error('Schedule resume could not be persisted: conditional write rejected an unchanged snapshot');
+    }
     // A host that cannot execute a desktop-only definition may still change
     // its paused state. Automatic dispatch remains gated by canManageAutomaticSchedule.
     if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
@@ -3915,7 +3937,12 @@ export class Scheduler extends EventEmitter {
       expected ? { matchDefinition: true } : undefined,
     );
     if (!updated) {
-      if (expected) return this.resumeUnlocked(id, expected);
+      if (expected) {
+        return this.resumeUnlocked(id, expected, {
+          attempt: (retryState?.attempt ?? 0) + 1,
+          lastKey: attemptKey,
+        });
+      }
       throw new Error(`Schedule not found: ${id}`);
     }
     // resume 同样是**排期语义**的改动(这一版的排期由用户重新起算),作废该任务名下

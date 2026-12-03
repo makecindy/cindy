@@ -5710,3 +5710,253 @@ it('guards shortened expireAt against running->success transitions and preserves
     }
   }
 });
+
+// 2026-12-03 review (#11999 10:30Z #6167985244), integration (real SQLite + production Scheduler):
+// - matchDefinition must use fastModeToStorage (0/1/2) so 'ultrafast' approvals succeed and a
+//   same-millisecond downgrade ('ultrafast' -> true) by another storage instance rejects stale approval.
+// - Disabled preRunHook rows ({ command: '', timeoutMs: 1500 }) and legacy non-canonical JSON must
+//   compare using the same normalization rules as scheduleToCamel so untouched approved rows succeed.
+// - updateUnlocked and resumeUnlocked must throw an explicit error instead of looping infinitely
+//   when a conditional write persistently rejects an unchanged snapshot.
+it('matches fastModeToStorage, disabled preRunHook, full definition round-trip, and bounds stuck approval retries on SQLite', async () => {
+  const baseDef = {
+    name: 'approval-roundtrip',
+    prompt: 'check build',
+    kind: 'cron' as const,
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex' as const,
+    workspaceKind: 'project' as const,
+    workingDir: '/tmp/approval-roundtrip',
+    useWorktree: false,
+    persistentSession: false,
+    notify: { desktop: false, feishu: false },
+  };
+
+  // 1. P1: 'ultrafast' (stored as 2) approval succeeds on updateFromCurrent & resume;
+  //    same-millisecond downgrade to fast (stored as 1) rejects stale 'ultrafast' approval.
+  {
+    const h = createStorageHarness();
+    const now = Date.UTC(2026, 5, 1, 17, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    let aUpdateCalls = 0;
+    const origUpdateA = storageA.update.bind(storageA);
+    storageA.update = async (...args) => {
+      aUpdateCalls += 1;
+      if (aUpdateCalls > 6) throw new Error('infinite retry guard tripped in test');
+      return origUpdateA(...args);
+    };
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: { fire: async () => ({ sessionId: '' }) },
+    });
+    try {
+      await schedulerA.start();
+      const created = await schedulerA.create({
+        ...baseDef,
+        fastMode: 'ultrafast',
+      });
+      expect(created.fastMode).toBe('ultrafast');
+      expect((h.sqlite.prepare('SELECT fast_mode FROM schedules WHERE id = ?').get(created.id) as { fast_mode: number }).fast_mode).toBe(2);
+
+      // Valid untouched 'ultrafast' approval must succeed in a single write.
+      aUpdateCalls = 0;
+      const approved = (await schedulerA.get(created.id))!;
+      const renamed = await schedulerA.updateFromCurrent(
+        created.id,
+        async () => ({ name: 'ultrafast-approved' }),
+        approved,
+      );
+      expect(aUpdateCalls).toBe(1);
+      expect(renamed.name).toBe('ultrafast-approved');
+      expect(renamed.fastMode).toBe('ultrafast');
+
+      // Approved resume on 'ultrafast' must also succeed in a single write.
+      await schedulerA.pause(created.id);
+      aUpdateCalls = 0;
+      const approvedPaused = (await schedulerA.get(created.id))!;
+      const resumed = await schedulerA.resume(created.id, approvedPaused);
+      expect(aUpdateCalls).toBe(1);
+      expect(resumed.status).toBe('active');
+      expect(resumed.fastMode).toBe('ultrafast');
+
+      // Cross-instance same-millisecond downgrade 'ultrafast' -> true (same updatedAt, same scheduleRevision):
+      // stale 'ultrafast' approval must be REJECTED and must NOT rename the schedule.
+      const staleUltraApproved = (await schedulerA.get(created.id))!;
+      let downgradedOnce = false;
+      storageA.update = async (...args) => {
+        if (!downgradedOnce) {
+          downgradedOnce = true;
+          await storageB.update(created.id, { fastMode: true });
+        }
+        return origUpdateA(...args);
+      };
+      await expect(
+        schedulerA.updateFromCurrent(
+          created.id,
+          async () => ({ name: 'stale-rename-should-fail' }),
+          staleUltraApproved,
+        ),
+      ).rejects.toThrow('Schedule changed; refresh before executing the approved action');
+
+      const afterReject = await h.storage.get(created.id);
+      expect(afterReject?.name).toBe('ultrafast-approved');
+      expect(afterReject?.fastMode).toBe(true);
+    } finally {
+      await schedulerA.stop();
+      h.close();
+    }
+  }
+
+  // 2. P2a: Disabled preRunHook ({ command: '', timeoutMs: 1500 }) + full definition fields +
+  //    legacy non-canonical JSON round-trip all pass approved updateFromCurrent & resume.
+  {
+    const h = createStorageHarness();
+    const now = Date.UTC(2026, 5, 1, 18, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    let aUpdateCalls = 0;
+    const origUpdateA = storageA.update.bind(storageA);
+    storageA.update = async (...args) => {
+      aUpdateCalls += 1;
+      if (aUpdateCalls > 6) throw new Error('infinite retry guard tripped in test');
+      return origUpdateA(...args);
+    };
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      resolvePreRunPlugin: (pluginId) => pluginId,
+      runner: { fire: async () => ({ sessionId: '' }) },
+    });
+    try {
+      await schedulerA.start();
+      const disabledHook = await schedulerA.create({
+        ...baseDef,
+        name: 'disabled-hook-task',
+        preRunHook: { command: '', timeoutMs: 1500 },
+      });
+      const rawHookRow = h.sqlite
+        .prepare('SELECT pre_run_hook_command, pre_run_hook_timeout_ms FROM schedules WHERE id = ?')
+        .get(disabledHook.id) as { pre_run_hook_command: string | null; pre_run_hook_timeout_ms: number | null };
+      expect(rawHookRow.pre_run_hook_command).toBe('');
+      expect(rawHookRow.pre_run_hook_timeout_ms).toBe(1500);
+      expect(disabledHook.preRunHook).toBeUndefined();
+
+      aUpdateCalls = 0;
+      const approvedHook = (await schedulerA.get(disabledHook.id))!;
+      const updatedHook = await schedulerA.updateFromCurrent(
+        disabledHook.id,
+        async () => ({ name: 'disabled-hook-renamed' }),
+        approvedHook,
+      );
+      expect(aUpdateCalls).toBe(1);
+      expect(updatedHook.name).toBe('disabled-hook-renamed');
+
+      // Richly populated schedule covering every definition field + legacy non-canonical webhook JSON.
+      const rich = await schedulerA.create({
+        ...baseDef,
+        name: 'rich-def',
+        prompt: 'full fields',
+        cronExpr: '*/15 * * * *',
+        intervalMs: 900_000,
+        timezone: 'Asia/Shanghai',
+        expireAt: now + 86_400_000,
+        fastMode: 'ultrafast',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+        modelGroup: 'default-group',
+        agentDeviceId: 'dev-1',
+        modelAgentKind: 'codex',
+        modelAgentDeviceId: 'dev-2',
+        useWorktree: true,
+        persistentSession: true,
+        silentWhenIdle: true,
+        preRunHook: { command: 'echo ok', timeoutMs: 2500 },
+        preRunPlugin: { pluginId: 'plug-1', onFailure: 'skip' },
+        webhookTrigger: { events: ['push'] },
+        notify: { desktop: true, feishu: true, wecomGroup: true },
+      });
+      // Inject legacy non-canonical JSON (empty events array) while domain value matches scheduleToCamel.
+      h.sqlite
+        .prepare(`UPDATE schedules SET webhook_trigger = '{"events":[],"endpointId":"ep-legacy"}' WHERE id = ?`)
+        .run(rich.id);
+
+      aUpdateCalls = 0;
+      const approvedRich = (await schedulerA.get(rich.id))!;
+      const updatedRich = await schedulerA.updateFromCurrent(
+        rich.id,
+        async () => ({ name: 'rich-def-approved' }),
+        approvedRich,
+      );
+      expect(updatedRich.name).toBe('rich-def-approved');
+      expect(updatedRich.fastMode).toBe('ultrafast');
+      expect(updatedRich.preRunHook).toEqual({ command: 'echo ok', timeoutMs: 2500 });
+      expect(updatedRich.preRunPlugin).toEqual({ pluginId: 'plug-1', onFailure: 'skip' });
+      expect(updatedRich.notify).toEqual({ desktop: true, feishu: true, wecomGroup: true });
+
+      // Also verify PR-triggered + script executionMode round-trip approval.
+      const prScript = await schedulerA.create({
+        ...baseDef,
+        name: 'pr-script-def',
+        executionMode: 'script',
+        scriptConfig: { command: 'echo hi', capabilities: ['feishu.read'], timeoutMs: 5000 },
+        prTrigger: { url: 'https://github.com/makecindy/cindy/pull/1', change: 'any' },
+      });
+      aUpdateCalls = 0;
+      const approvedPrScript = (await schedulerA.get(prScript.id))!;
+      const updatedPrScript = await schedulerA.updateFromCurrent(
+        prScript.id,
+        async () => ({ name: 'pr-script-approved' }),
+        approvedPrScript,
+      );
+      expect(aUpdateCalls).toBe(1);
+      expect(updatedPrScript.name).toBe('pr-script-approved');
+      expect(updatedPrScript.scriptConfig).toEqual({ command: 'echo hi', capabilities: ['feishu.read'], timeoutMs: 5000 });
+      expect(updatedPrScript.prTrigger).toEqual({ url: 'https://github.com/makecindy/cindy/pull/1', change: 'any' });
+    } finally {
+      await schedulerA.stop();
+      h.close();
+    }
+  }
+
+  // 3. P2b: Persistently failing conditional write on an unchanged snapshot throws an explicit error
+  //    in both update() and resume() instead of retrying infinitely.
+  {
+    const h = createStorageHarness();
+    const now = Date.UTC(2026, 5, 1, 19, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: { fire: async () => ({ sessionId: '' }) },
+    });
+    try {
+      await schedulerA.start();
+      const created = await schedulerA.create({ ...baseDef, name: 'stuck-guard' });
+      await schedulerA.pause(created.id);
+      const approved = (await schedulerA.get(created.id))!;
+
+      const updateSpy = vi.spyOn(storageA, 'update').mockResolvedValue(null);
+      await expect(
+        schedulerA.update(created.id, { name: 'never-persists' }, approved),
+      ).rejects.toThrow(/conditional write rejected an unchanged snapshot/);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      updateSpy.mockClear();
+      await expect(
+        schedulerA.resume(created.id, approved),
+      ).rejects.toThrow(/conditional write rejected an unchanged snapshot/);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await schedulerA.stop();
+      h.close();
+    }
+  }
+});

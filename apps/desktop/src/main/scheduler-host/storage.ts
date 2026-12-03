@@ -44,6 +44,7 @@ import {
   scheduleSessionLatestRuns,
   sessions,
 } from '../localDb/schema';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import { readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
 import {
   scheduleToCamel,
@@ -456,6 +457,14 @@ function canSwitchRunPluginEngine() {
   )`.mapWith(Boolean);
 }
 
+function stableScheduleJson(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableScheduleJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).filter((k) => record[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableScheduleJson(record[k])}`).join(',')}}`;
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -613,7 +622,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       } : {}),
     };
     const expectedRow = expected && options?.matchDefinition ? scheduleCreateToRow(expected) : null;
-    const where = and(
+    const buildWhere = (rawJsonOverrides?: {
+      scriptConfig: string | null;
+      prTrigger: string | null;
+      webhookTrigger: string | null;
+    }) => and(
       eq(schedules.id, id),
       // Evaluate the deadline inside SQLite: the request may have stalled in
       // transit long enough for the proposed slot to become overdue.
@@ -676,11 +689,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           eq(schedules.prompt, expectedRow.prompt),
           sql`${schedules.jobType} IS ${expectedRow.jobType}`,
           sql`${schedules.jobConfig} IS ${expectedRow.jobConfig}`,
-          sql`COALESCE(${schedules.executionMode}, 'agent') = ${expectedRow.executionMode}`,
-          sql`${schedules.scriptConfig} IS ${expectedRow.scriptConfig}`,
-          sql`NULLIF(${schedules.prTrigger}, '') IS ${expectedRow.prTrigger}`,
-          sql`${schedules.webhookTrigger} IS ${expectedRow.webhookTrigger}`,
-          sql`COALESCE(${schedules.source}, 'user') = ${expectedRow.source}`,
+          sql`CASE WHEN ${schedules.executionMode} = 'script' THEN 'script' ELSE 'agent' END = ${expectedRow.executionMode}`,
+          sql`${schedules.scriptConfig} IS ${rawJsonOverrides ? rawJsonOverrides.scriptConfig : expectedRow.scriptConfig}`,
+          rawJsonOverrides
+            ? sql`${schedules.prTrigger} IS ${rawJsonOverrides.prTrigger}`
+            : sql`NULLIF(${schedules.prTrigger}, '') IS ${expectedRow.prTrigger}`,
+          sql`${schedules.webhookTrigger} IS ${rawJsonOverrides ? rawJsonOverrides.webhookTrigger : expectedRow.webhookTrigger}`,
+          sql`CASE WHEN ${schedules.source} IN ('project', 'bot') THEN ${schedules.source} ELSE 'user' END = ${expectedRow.source}`,
           sql`${schedules.projectConfigId} IS ${expectedRow.projectConfigId}`,
           sql`${schedules.kind} IS ${expectedRow.kind}`,
           sql`${schedules.agentKind} IS ${expectedRow.agentKind}`,
@@ -691,22 +706,22 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           sql`${schedules.agentDeviceId} IS ${expectedRow.agentDeviceId}`,
           sql`${schedules.effort} IS ${expectedRow.effort}`,
           sql`${schedules.modelGroup} IS ${expectedRow.modelGroup}`,
-          sql`COALESCE(${schedules.fastMode}, 0) = ${expectedRow.fastMode ? 1 : 0}`,
-          sql`COALESCE(${schedules.workspaceKind}, 'project') = ${expectedRow.workspaceKind}`,
+          sql`CASE WHEN ${schedules.fastMode} = 2 THEN 2 WHEN ${schedules.fastMode} = 1 THEN 1 ELSE 0 END = ${fastModeToStorage(expectedRow.fastMode)}`,
+          sql`CASE WHEN ${schedules.workspaceKind} = 'dialogue' THEN 'dialogue' ELSE 'project' END = ${expectedRow.workspaceKind}`,
           sql`${schedules.inheritedProjectDir} IS ${expectedRow.inheritedProjectDir}`,
           sql`${schedules.workingDir} IS ${expectedRow.workingDir}`,
-          sql`COALESCE(${schedules.useWorktree}, 0) = ${expectedRow.useWorktree ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.useWorktree} THEN 1 ELSE 0 END = ${expectedRow.useWorktree ? 1 : 0}`,
           sql`${schedules.targetSessionId} IS ${expectedRow.targetSessionId}`,
-          sql`COALESCE(${schedules.persistentSession}, 0) = ${expectedRow.persistentSession ? 1 : 0}`,
-          sql`COALESCE(${schedules.silentWhenIdle}, 0) = ${expectedRow.silentWhenIdle ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.persistentSession} THEN 1 ELSE 0 END = ${expectedRow.persistentSession ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.silentWhenIdle} THEN 1 ELSE 0 END = ${expectedRow.silentWhenIdle ? 1 : 0}`,
           sql`NULLIF(${schedules.preRunHookCommand}, '') IS ${expectedRow.preRunHookCommand}`,
-          sql`${schedules.preRunHookTimeoutMs} IS ${expectedRow.preRunHookTimeoutMs}`,
+          sql`CASE WHEN NULLIF(${schedules.preRunHookCommand}, '') IS NOT NULL THEN ${schedules.preRunHookTimeoutMs} ELSE NULL END IS ${expectedRow.preRunHookTimeoutMs}`,
           sql`${schedules.primaryHostKey} IS ${expectedRow.primaryHostKey}`,
-          sql`${schedules.preRunPluginId} IS ${expectedRow.preRunPluginId}`,
-          sql`CASE WHEN ${schedules.preRunPluginId} IS NOT NULL THEN COALESCE(${schedules.preRunPluginOnFailure}, 'block') ELSE NULL END IS ${expectedRow.preRunPluginOnFailure}`,
-          sql`COALESCE(${schedules.notifyDesktop}, 0) = ${expectedRow.notifyDesktop ? 1 : 0}`,
-          sql`COALESCE(${schedules.notifyFeishu}, 0) = ${expectedRow.notifyFeishu ? 1 : 0}`,
-          sql`COALESCE(${schedules.notifyWecomGroup}, 0) = ${expectedRow.notifyWecomGroup ? 1 : 0}`,
+          sql`NULLIF(${schedules.preRunPluginId}, '') IS ${expectedRow.preRunPluginId}`,
+          sql`CASE WHEN NULLIF(${schedules.preRunPluginId}, '') IS NOT NULL THEN CASE WHEN ${schedules.preRunPluginOnFailure} IN ('allow', 'skip', 'block') THEN ${schedules.preRunPluginOnFailure} ELSE 'block' END ELSE NULL END IS ${expectedRow.preRunPluginOnFailure}`,
+          sql`CASE WHEN ${schedules.notifyDesktop} THEN 1 ELSE 0 END = ${expectedRow.notifyDesktop ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.notifyFeishu} THEN 1 ELSE 0 END = ${expectedRow.notifyFeishu ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.notifyWecomGroup} THEN 1 ELSE 0 END = ${expectedRow.notifyWecomGroup ? 1 : 0}`,
           eq(schedules.createdAt, expectedRow.createdAt),
           eq(schedules.updatedAt, expectedRow.updatedAt),
           sql`${schedules.lastFinishedAt} IS ${expectedRow.lastFinishedAt}`,
@@ -726,11 +741,37 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         ) : undefined,
       ) : undefined,
     );
+    const where = buildWhere();
     if (Object.keys(setObj).length === 0) {
       const [current] = await db.select().from(schedules).where(where).limit(1);
       return current ? scheduleToCamel(current) : null;
     }
-    const [updated] = await db.update(schedules).set(setObj).where(where).returning();
+    let [updated] = await db.update(schedules).set(setObj).where(where).returning();
+    if (!updated && expected && expectedRow) {
+      // Legacy rows can carry non-canonical JSON strings (e.g. empty `events: []` or key order)
+      // that still normalize identically through `scheduleToCamel`. Verify domain equality via
+      // the exact read-side mapper, then retry atomically bound to the raw persisted JSON strings.
+      const [rawCurrent] = await db.select().from(schedules).where(eq(schedules.id, id)).limit(1);
+      if (rawCurrent) {
+        const jsonFormatDiffers =
+          rawCurrent.scriptConfig !== expectedRow.scriptConfig ||
+          (rawCurrent.prTrigger || null) !== expectedRow.prTrigger ||
+          rawCurrent.webhookTrigger !== expectedRow.webhookTrigger;
+        if (jsonFormatDiffers && stableScheduleJson(scheduleToCamel(rawCurrent)) === stableScheduleJson(expected)) {
+          [updated] = await db
+            .update(schedules)
+            .set(setObj)
+            .where(
+              buildWhere({
+                scriptConfig: rawCurrent.scriptConfig,
+                prTrigger: rawCurrent.prTrigger,
+                webhookTrigger: rawCurrent.webhookTrigger,
+              }),
+            )
+            .returning();
+        }
+      }
+    }
     if (!updated) return null;
     this.bumpSidebarIndexCache();
     return scheduleToCamel(updated);

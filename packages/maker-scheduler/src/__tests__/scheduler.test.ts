@@ -10131,7 +10131,16 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
             if (hasBlockingRun) return null;
           }
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
-          if (options?.matchDefinition && JSON.stringify(ex) !== JSON.stringify(expected)) return null;
+          if (options?.matchDefinition) {
+            const stable = (v: unknown): string => {
+              if (v === undefined) return 'null';
+              if (v === null || typeof v !== 'object') return JSON.stringify(v);
+              if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+              const rec = v as Record<string, unknown>;
+              return `{${Object.keys(rec).filter((k) => rec[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stable(rec[k])}`).join(',')}}`;
+            };
+            if (stable(ex) !== stable(expected)) return null;
+          }
         }
         const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
         const preservesClaim =
