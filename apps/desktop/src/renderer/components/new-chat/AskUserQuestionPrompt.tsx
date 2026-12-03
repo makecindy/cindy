@@ -1934,7 +1934,7 @@ function AskUserQuestionForm({
               const selected = isMultiSelect || singleSelectDraftMode ? selectedLabels.has(opt.label) : existingAnswer === opt.label;
               const rowClassName = cn(
                 'flex w-full items-center justify-between px-4 py-3.5 text-left',
-                'transition-colors focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]',
+                'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
                 recommended && recommendedOptionSurface,
                 recommended ? recommendedOptionHover : 'hover:bg-[var(--ask-option-hover)]',
                 selected && (recommended ? recommendedOptionSelected : !isMultiSelect && 'bg-[var(--ask-option-hover)]'),
