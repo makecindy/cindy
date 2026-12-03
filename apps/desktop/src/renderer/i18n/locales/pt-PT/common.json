@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
@@ -3723,7 +3724,13 @@
       "hiddenCount_many": "{{count}} ocultas",
       "groupTasks_many": "{{count}} sessões",
       "selectedSummary_many": "{{count}} selecionadas · {{size}}",
-      "importCount_many": "Importar {{count}} sessões"
+      "importCount_many": "Importar {{count}} sessões",
+      "timeRangeAria": "Intervalo de tempo",
+      "timeRangeAll": "Todo o período",
+      "timeRange7d": "Últimos 7 dias",
+      "timeRange30d": "Últimos 30 dias",
+      "quickSelect7d": "Selecionar últimos 7 dias ({{count}})",
+      "quickSelectExistingDir": "Apenas pastas existentes"
     },
     "connections": {
       "codex": {
@@ -7356,7 +7363,9 @@
             "title": "Regras de encaminhamento automático",
             "faster": "Escolhe a rota com menor latência, preferindo direta quando a diferença é mínima.",
             "thresholds": "Muda para relay quando é 25–50 ms+ mais rápido; regressa a direta quando fica a ≤ 15 ms do relay.",
-            "cooldown": "Intervalo de 30 s para evitar oscilações; muda de imediato em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "idle": "Compara as duas rotas pela latência em repouso; não muda por latência quando há muita atividade, como numa transferência de ficheiro grande.",
+            "cooldown": "Só muda quando duas verificações seguidas coincidem; mudanças normais têm intervalo mínimo de 30 s, menor em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "returnToRelay": "Se o relay é a rota escolhida, mas uma falha breve do relay passou a ligação para direta, regressa ao relay após cerca de 30 s; se as falhas se repetirem, a espera aumenta, até 10 minutos.",
             "peerOverride": "Se o outro dispositivo fixou direta/relay ou usa uma versão antiga, prevalece a definição ou capacidade dele."
           }
         },
@@ -13772,6 +13781,7 @@
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
           "chooseComputer": "Selecionar computador",
+          "thisComputer": "Este computador",
           "notifications": {
             "title": "Notificações de mensagens",
             "all": "Todas as mensagens",
@@ -14026,7 +14036,8 @@
       "bots": "Bots de mensagens",
       "botsNote": "Após a importação, estes bots param em {{source}} e o amigo assume o controlo.",
       "sourceDisabled": "Já desligado",
-      "botOwner": "ID do proprietário {{id}}"
+      "botOwner": "ID do proprietário {{id}}",
+      "loading": "A verificar Agents instalados…"
     },
     "learning": {
       "memory": "Memorizado: {{title}}",
@@ -16887,6 +16898,19 @@
       },
       "detectedLabel": "Detetado",
       "oauthSub": "Abre uma página de verificação no navegador — liga automaticamente"
+    },
+    "homeEmptyImport": {
+      "title": "Continuar sessões recentes de outras ferramentas",
+      "desc": "O Cindy encontrou trabalho recente neste computador. Os originais mantêm-se inalterados.",
+      "dismiss": "Fechar",
+      "pick": "Escolher nas Definições",
+      "importRecent_one": "Importar esta sessão recente",
+      "importRecent_other": "Importar estas {{count}} sessões recentes",
+      "importRecent_many": "Importar estas {{count}} sessões recentes",
+      "started_one": "A importar 1 sessão em segundo plano.",
+      "started_other": "A importar {{count}} sessões em segundo plano.",
+      "started_many": "A importar {{count}} sessões em segundo plano.",
+      "startFailed": "Não foi possível iniciar a importação. Tente novamente em Definições → Importação de sessões."
     }
   },
   "voiceInputOverlay": {
@@ -24826,13 +24850,24 @@
       "body": "Isto é o que o Cindy encontrou noutras ferramentas de IA deste computador. O Cindy apenas lê os originais e nunca os altera.",
       "empty": "Não foi encontrado nada para importar neste computador.",
       "tasksHeading": "Sessões",
-      "tasksHint": "Selecione ferramentas para trazer as sessões delas para o Cindy e continuar a trabalhar.",
+      "tasksHint": "Selecione sessões recentes ou ferramentas para trazer para o Cindy e continuar a trabalhar.",
       "pick": "Escolher uma a uma",
       "started": "A importação começou em segundo plano. Acompanhe o progresso em Definições → Importação de sessões.",
       "startFailed": "A importação não começou. Importe novamente em Definições → Importação de sessões.",
       "teammatesHeading": "Amigos",
       "teammatesHint": "Importe um Agent de outra ferramenta como amigo, com a memória, as Skills e as automatizações dele.",
-      "importTeammate": "Importar como amigo"
+      "importTeammate": "Importar como amigo",
+      "viewModeAria": "Modo de visualização de sessões",
+      "recentTab": "Recentes ({{count}})",
+      "byToolTab": "Por ferramenta ({{count}})",
+      "clearSelection": "Limpar seleção",
+      "runningProgress": "A importar em segundo plano…",
+      "readySummary_one": "1 sessão pronta para continuar",
+      "readySummary_other": "{{count}} sessões prontas para continuar",
+      "readySummary_many": "{{count}} sessões prontas para continuar",
+      "buddyImported_one": "1 amigo importado",
+      "buddyImported_other": "{{count}} amigos importados",
+      "buddyImported_many": "{{count}} amigos importados"
     },
     "finish": {
       "title": "Está tudo pronto",
@@ -24840,8 +24875,17 @@
       "modelReady": "Há um modelo ligado",
       "modelMissing": "Ainda não há nenhum modelo ligado. Pode ligar um quando iniciar uma sessão.",
       "importStarted": "As sessões de outras ferramentas estão a ser importadas em segundo plano",
-      "native": "As suas Skills e os seus servidores MCP do Claude Code e do Codex funcionam aqui diretamente; não há nada para importar.",
-      "start": "Iniciar a sua primeira sessão"
+      "native": "As suas competências e servidores MCP do Claude Code, Codex e Pi funcionam aqui diretamente; não é necessário importar.",
+      "start": "Iniciar a sua primeira sessão",
+      "importReady_one": "1 sessão importada está pronta para continuar",
+      "importReady_other": "{{count}} sessões importadas estão prontas para continuar",
+      "importReady_many": "{{count}} sessões importadas estão prontas para continuar",
+      "importRunning": "A importar sessões em segundo plano ({{done}} / {{total}})",
+      "buddyImported_one": "1 amigo importado de outra ferramenta",
+      "buddyImported_other": "{{count}} amigos importados de outras ferramentas",
+      "buddyImported_many": "{{count}} amigos importados de outras ferramentas",
+      "openImported": "Abrir a última sessão importada",
+      "newBlank": "Iniciar uma sessão em branco"
     },
     "resume": {
       "label": "Guia em curso · {{step}}",
@@ -25254,7 +25298,11 @@
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
       "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização",
       "paygReserve": "Reserva de pagamento por utilização; usada apenas quando as restantes fontes estiverem indisponíveis",
-      "standbyQuotaNeutral": "Restam {{left}}% da quota, reposta {{reset}}; não escolhida desta vez"
+      "standbyQuotaNeutral": "Restam {{left}}% da quota, reposta {{reset}}; não escolhida desta vez",
+      "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
+      "secondaryReserve": "Nível de reserva; guardado enquanto houver fontes principais disponíveis",
+      "tierFallback": "Fontes principais e de reserva indisponíveis; a usar fonte de contingência",
+      "tierReserve": "Nível de contingência; usado apenas quando os níveis superiores estiverem indisponíveis"
     },
     "settings": {
       "autoSwitch": {
@@ -25339,7 +25387,17 @@
         "needOtherRoute": "Crie outra rota para poder mudar para ela por horário."
       },
       "sourceEffortFollow": "Seguir a rota",
-      "sourceEffort": "Esforço de raciocínio desta fonte"
+      "sourceEffort": "Esforço de raciocínio desta fonte",
+      "tier": "Prioridade",
+      "tierAria": "Prioridade de «{{name}}»",
+      "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por quota e carga.",
+      "tierDefault": "Predefinição",
+      "tierFollowSource": "Seguir fonte",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Reserva",
+        "fallback": "Contingência"
+      }
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

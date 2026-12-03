@@ -1119,7 +1119,8 @@
     "bots": "Messaging bots",
     "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
     "sourceDisabled": "Already off",
-    "botOwner": "Owner ID {{id}}"
+    "botOwner": "Owner ID {{id}}",
+    "loading": "Checking installed Agents…"
   },
   "glance": {
     "open": "{{name}} at a glance",

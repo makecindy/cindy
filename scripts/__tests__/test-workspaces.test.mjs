@@ -17,8 +17,10 @@ import {
 	acquireTestGateLock,
 	classifyTestGateLockProbeError,
 	decideTestGateLock,
+	isTestGateLockEnvEnabled,
 	resolveTestGateCommonDir,
 	shouldUseTestGateLock,
+	TEST_GATE_LOCK_ENV,
 	TEST_GATE_LOCK_TIMEOUT_EXIT_CODE,
 	testGateLockIdentity,
 } from "../test-gate-lock.mjs";
@@ -28,6 +30,7 @@ import {
 	checkTestFiles,
 	classifyFailure,
 	createBoundedOutputBuffer,
+	createChildTestEnv,
 	createOutputForwarder,
 	createWorkspaceRunReporter,
 	defaultWorkspaceConcurrency,
@@ -1484,7 +1487,25 @@ test("unit CI shard arguments cover valid halves and reject malformed input", ()
 	}
 });
 
-test("cross-worktree locking is opt-in and CI never participates", () => {
+test("cross-worktree locking is opt-in via --lock or CINDY_TEST_GATE_LOCK, with CI and --no-lock taking precedence", () => {
+	assert.equal(TEST_GATE_LOCK_ENV, "CINDY_TEST_GATE_LOCK");
+	for (const disabledValue of [undefined, "", "   ", "0", "false", "FALSE", "False", " false "]) {
+		const env = disabledValue === undefined ? {} : { [TEST_GATE_LOCK_ENV]: disabledValue };
+		assert.equal(isTestGateLockEnvEnabled(env), false, `disabledValue=${String(disabledValue)}`);
+		assert.equal(shouldUseTestGateLock({ tier: "unit", env }), false);
+		assert.equal(shouldUseTestGateLock({ all: true, env }), false);
+		// Explicit CLI --lock still enables locking even if env is explicitly disabled.
+		assert.equal(shouldUseTestGateLock({ tier: "unit", lock: true, env }), true);
+	}
+	for (const enabledValue of ["1", " 1 ", "true", "TRUE", "yes"]) {
+		const env = { [TEST_GATE_LOCK_ENV]: enabledValue };
+		assert.equal(isTestGateLockEnvEnabled(env), true, `enabledValue=${enabledValue}`);
+		for (const tier of ["unit", "db", "git-integration", "integration", "e2e"]) {
+			assert.equal(shouldUseTestGateLock({ tier, env }), true);
+		}
+		assert.equal(shouldUseTestGateLock({ all: true, env }), true);
+		assert.equal(shouldUseTestGateLock({ tier: "guard", env }), false);
+	}
 	for (const tier of ["unit", "db", "git-integration", "integration", "e2e"]) {
 		assert.equal(shouldUseTestGateLock({ tier, env: {} }), false);
 		assert.equal(shouldUseTestGateLock({ tier, lock: true, env: {} }), true);
@@ -1493,10 +1514,26 @@ test("cross-worktree locking is opt-in and CI never participates", () => {
 	assert.equal(shouldUseTestGateLock({ all: true, lock: true, env: {} }), true);
 	assert.equal(shouldUseTestGateLock({ tier: "guard", lock: true, env: {} }), false);
 	assert.equal(shouldUseTestGateLock({ lock: true, noLock: true, env: {} }), false);
-	for (const env of [{ CI: "1" }, { CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+	assert.equal(
+		shouldUseTestGateLock({ noLock: true, env: { [TEST_GATE_LOCK_ENV]: "1" } }),
+		false,
+	);
+	for (const env of [
+		{ CI: "1" },
+		{ CI: "true" },
+		{ GITHUB_ACTIONS: "true" },
+		{ CI: "1", [TEST_GATE_LOCK_ENV]: "1" },
+		{ CI: "true", [TEST_GATE_LOCK_ENV]: "1" },
+		{ GITHUB_ACTIONS: "true", [TEST_GATE_LOCK_ENV]: "1" },
+	]) {
 		assert.equal(shouldUseTestGateLock({ lock: true, env }), false);
+		assert.equal(shouldUseTestGateLock({ env }), false);
 	}
 	assert.equal(shouldUseTestGateLock({ lock: true, env: { CI: "false" } }), true);
+	assert.equal(
+		shouldUseTestGateLock({ env: { CI: "false", [TEST_GATE_LOCK_ENV]: "1" } }),
+		true,
+	);
 });
 
 test("test gate lock identity is stable per clone and normalizes Windows case", () => {
@@ -2731,7 +2768,7 @@ test("printSummary includes complete command line and skipped workspaces", () =>
 	);
 });
 
-test("CLI runs independently while another worktree budget is held, and waits only with --lock", async () => {
+test("CLI runs independently while another worktree budget is held, and waits with --lock or CINDY_TEST_GATE_LOCK", async () => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "test-lock-opt-in-")));
 	let heldLock;
 	try {
@@ -2764,11 +2801,23 @@ export const acquireTestGateLock = (options) => acquire({ ...options, ...${JSON.
 			} }],
 		})};`);
 		const pnpmStub = path.join(root, "pnpm-probe.mjs");
-		fs.writeFileSync(pnpmStub, 'import assert from "node:assert/strict"; assert.ok(process.argv.includes("probe")); console.log("PROBE_EXECUTED");');
-		heldLock = await acquireTestGateLock({ repoRoot: root, owner: { pid: process.pid, tier: "unit", cwd: root }, ...lockPorts });
-		const run = (args, onOutput) => new Promise((resolve, reject) => {
+		fs.writeFileSync(
+			pnpmStub,
+			'import assert from "node:assert/strict"; assert.ok(process.argv.includes("probe")); assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "CINDY_TEST_GATE_LOCK"), false); console.log("PROBE_EXECUTED");',
+		);
+		const acquireHeldLock = () =>
+			acquireTestGateLock({ repoRoot: root, owner: { pid: process.pid, tier: "unit", cwd: root }, ...lockPorts });
+		heldLock = await acquireHeldLock();
+		const run = (args, { env: extraEnv, onOutput } = {}) => new Promise((resolve, reject) => {
+			const env = {
+				...createChildTestEnv(undefined, process.env),
+				CI: "false",
+				GITHUB_ACTIONS: "false",
+				npm_execpath: pnpmStub,
+				...extraEnv,
+			};
 			const child = spawn(process.execPath, [path.join(root, "scripts/test-workspaces.mjs"), ...args], {
-				env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", npm_execpath: pnpmStub },
+				env,
 				stdio: ["ignore", "pipe", "pipe"],
 			});
 			let output = "";
@@ -2789,23 +2838,38 @@ export const acquireTestGateLock = (options) => acquire({ ...options, ...${JSON.
 				else resolve({ code, output });
 			});
 		});
-		for (const args of [[], ["--no-lock"]]) {
-			const result = await run(args);
+		for (const { args, env } of [
+			{ args: [] },
+			{ args: ["--no-lock"] },
+			{ args: ["--no-lock"], env: { [TEST_GATE_LOCK_ENV]: "1" } },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "1", CI: "true" } },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "0" } },
+		]) {
+			const result = await run(args, { env });
 			assert.equal(result.code, 0, result.output);
 			assert.match(result.output, /PASS packages\/sample unit/);
 			assert.doesNotMatch(result.output, /WAIT test gate/);
 		}
-		let releasePromise;
-		const queued = await run(["--lock"], (output) => {
-			if (output.includes("WAIT test gate") && !releasePromise) {
-				releasePromise = heldLock.release();
-				heldLock = undefined;
-			}
-		});
-		await releasePromise;
-		assert.equal(queued.code, 0, queued.output);
-		assert.match(queued.output, /WAIT test gate/);
-		assert.match(queued.output, /PASS packages\/sample unit/);
+		for (const { args, env } of [
+			{ args: ["--lock"] },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "1" } },
+		]) {
+			if (!heldLock) heldLock = await acquireHeldLock();
+			let releasePromise;
+			const queued = await run(args, {
+				env,
+				onOutput: (output) => {
+					if (output.includes("WAIT test gate") && !releasePromise) {
+						releasePromise = heldLock.release();
+						heldLock = undefined;
+					}
+				},
+			});
+			await releasePromise;
+			assert.equal(queued.code, 0, queued.output);
+			assert.match(queued.output, /WAIT test gate/);
+			assert.match(queued.output, /PASS packages\/sample unit/);
+		}
 	} finally {
 		await heldLock?.release();
 		fs.rmSync(root, { recursive: true, force: true });
@@ -2855,4 +2919,18 @@ test("the runner drops agent-shell variables that change test results, and nothi
 	assert.deepEqual(stripAgentEnvPollutants(env), ["NODE_ENV", "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "CINDY_INPUT_HANDOFF_ROUTE"]);
 	assert.deepEqual(env, { PATH: "/bin", CI: "true" });
 	assert.deepEqual(stripAgentEnvPollutants(env), []);
+});
+
+test("createChildTestEnv strips CINDY_TEST_GATE_LOCK case-insensitively while preserving other vars and overlays", () => {
+	const baseEnv = {
+		PATH: "/bin",
+		[TEST_GATE_LOCK_ENV]: "1",
+		cindy_test_gate_lock: "1",
+	};
+	assert.deepEqual(createChildTestEnv({ EXTRA_FLAG: "yes" }, baseEnv), {
+		PATH: "/bin",
+		EXTRA_FLAG: "yes",
+	});
+	// Must not mutate the caller's baseEnv object.
+	assert.equal(baseEnv[TEST_GATE_LOCK_ENV], "1");
 });

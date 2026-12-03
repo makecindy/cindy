@@ -30,11 +30,12 @@ export interface InboxDisposition {
   originAt: number;
   status: 'pending' | 'success';
   origin: InboxClearOrigin | null;
+  skipCelebrationHaptic?: true;
 }
 
 export type InboxClearResult =
   | { status: 'waiting' | 'invalid' }
-  | { status: 'success'; origin: InboxClearOrigin | null };
+  | { status: 'success'; origin: InboxClearOrigin | null; skipCelebrationHaptic?: true };
 
 export interface SettleInboxDispositionOptions {
   /** Pass `null` to clear to fallback header origin; omit/`undefined` to keep existing origin. */
@@ -145,7 +146,9 @@ export function createInboxClearTracker(): InboxClearTracker {
     }
     const last = entries.reduce((latest, entry) => (entry!.originAt >= latest!.originAt ? entry : latest))!;
     for (const key of departedKeys) dispositions.delete(key);
-    return { status: 'success', origin: last.origin };
+    return last.skipCelebrationHaptic
+      ? { status: 'success', origin: last.origin, skipCelebrationHaptic: true }
+      : { status: 'success', origin: last.origin };
   };
 
   const observe = (

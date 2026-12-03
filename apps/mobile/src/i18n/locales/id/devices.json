@@ -1119,7 +1119,8 @@
     "bots": "Bot pesan",
     "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
     "sourceDisabled": "Sudah nonaktif sebelumnya",
-    "botOwner": "ID pemilik {{id}}"
+    "botOwner": "ID pemilik {{id}}",
+    "loading": "Memeriksa Agent yang terpasang…"
   },
   "glance": {
     "open": "Sekilas {{name}}",

@@ -1119,7 +1119,8 @@
     "bots": "讯之机器人",
     "botsNote": "纳后，{{source}} 中此等机器人将禁用，由同伴接掌。",
     "sourceDisabled": "原已禁用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "loading": "方寻此机已安装之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近况",

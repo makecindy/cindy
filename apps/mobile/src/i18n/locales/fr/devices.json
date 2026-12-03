@@ -1127,7 +1127,8 @@
     "bots": "Bots de messagerie",
     "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
     "sourceDisabled": "Déjà désactivé",
-    "botOwner": "ID du propriétaire {{id}}"
+    "botOwner": "ID du propriétaire {{id}}",
+    "loading": "Recherche des Agents installés…"
   },
   "glance": {
     "open": "{{name}} en un coup d'œil",

@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",
     "DEVICE_LINK_STANDBY": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "远程连接尚未就绪，请察网络而后再试。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暂不支持易 Harness。请择今 Harness 下之模型，或以所需 Harness 新立 SSH 差事。",
@@ -3633,7 +3634,13 @@
         "end": "以上为自 {{source}} 纳入之记录",
         "endHandoff": "以上为自 {{source}} 纳入之记录，此后由 {{harness}} 接续"
       },
-      "projectMenu": "导入差事…"
+      "projectMenu": "导入差事…",
+      "timeRangeAria": "时日范围",
+      "timeRangeAll": "历来皆列",
+      "timeRange7d": "近七日",
+      "timeRange30d": "近三十日",
+      "quickSelect7d": "选近七日（{{count}}）",
+      "quickSelectExistingDir": "仅选目录犹存者"
     },
     "connections": {
       "codex": {
@@ -7246,7 +7253,9 @@
             "title": "自动择路之规",
             "faster": "择延迟更低之途，微差则尚直连。",
             "thresholds": "中转快于直连 25–50 ms 以上则转中转；直连复至差 15 ms 以内则归直连。",
-            "cooldown": "常易隔三十息以防抖；若今途骤劣（慢二倍且逾 100 ms）则立易。",
+            "idle": "两途皆以闲时之延迟相较；传巨档等繁忙之时，不以延迟易途。",
+            "cooldown": "连判二次皆同乃易；常易隔三十息，若今途骤劣（慢二倍且逾 100 ms）则不待其隔。",
+            "returnToRelay": "当行中转而中转暂断、退归直连者，约三十息后自归中转；屡断则所待渐长，至多十分钟。",
             "peerOverride": "若彼端自定直连或中转，或版本尚旧，则从彼端之设与能。"
           }
         },
@@ -13616,6 +13625,7 @@
           "accessMenu": "于本群之权柄",
           "assistantComputer": "执行之机",
           "chooseComputer": "择机",
+          "thisComputer": "此机",
           "notifications": {
             "title": "消息告知",
             "all": "凡讯皆告",
@@ -13866,7 +13876,8 @@
       "bots": "传讯机器人",
       "botsNote": "纳入后，{{source}} 中此等机器人将禁用，由同伴接掌。",
       "sourceDisabled": "原已禁用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "方寻此机已安装之 Agent…"
     },
     "learning": {
       "memory": "已记之：{{title}}",
@@ -16683,6 +16694,15 @@
       },
       "detectedLabel": "已察得",
       "oauthSub": "于浏览器启授权之页，登门后自连"
+    },
+    "homeEmptyImport": {
+      "title": "接续他器近日差事",
+      "desc": "于此机得见近日他处差事，仅读不改原录。",
+      "dismiss": "关闭",
+      "pick": "赴设定挑选",
+      "importRecent_other": "纳此 {{count}} 件近日差事",
+      "started_other": "已于幕后开纳 {{count}} 件差事",
+      "startFailed": "未能启纳，可赴「设定 → 差事导入」重试"
     }
   },
   "voiceInputOverlay": {
@@ -24612,13 +24632,20 @@
       "body": "以下乃此机其他 AI 器具中所得。唯读原录，不改其分毫。",
       "empty": "此机未见可纳之物。",
       "tasksHeading": "差事",
-      "tasksHint": "勾选器具，将其中差事接至 Cindy 续做。",
+      "tasksHint": "勾选近日差事或按器具批次纳入，接至 Cindy 续做。",
       "pick": "逐一拣选",
       "started": "已于后台开始纳入，可于「设置 → 差事导入」察其进度。",
       "startFailed": "纳入未始。可于「设置 → 差事导入」重新纳入。",
       "teammatesHeading": "同伴",
       "teammatesHint": "将其他器具中的 Agent 连同记忆、技艺与自动化纳为同伴。",
-      "importTeammate": "纳为同伴"
+      "importTeammate": "纳为同伴",
+      "viewModeAria": "差事检视式",
+      "recentTab": "近日常用（{{count}}）",
+      "byToolTab": "按器具尽列（{{count}}）",
+      "clearSelection": "清空所选",
+      "runningProgress": "方于幕后纳入，可径行下一步",
+      "readySummary_other": "{{count}} 件差事已备妥，可径直续做",
+      "buddyImported_other": "已纳 {{count}} 位同伴"
     },
     "finish": {
       "title": "诸事已备",
@@ -24626,8 +24653,13 @@
       "modelReady": "模型已连",
       "modelMissing": "尚未连模型。新建差事时可随时连之。",
       "importStarted": "其他器具之差事正于后台纳入",
-      "native": "你在 Claude Code、Codex 中的技艺与 MCP 可径直使用，无须纳入。",
-      "start": "始第一件差事"
+      "native": "你在 Claude Code、Codex 与 Pi 中的技艺与 MCP 可径直使用，无须纳入。",
+      "start": "始第一件差事",
+      "importReady_other": "已纳 {{count}} 件差事，可径启续做",
+      "importRunning": "幕后方纳差事（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已自他处纳入 {{count}} 位同伴",
+      "openImported": "启新纳之差事",
+      "newBlank": "另起空白差事"
     },
     "resume": {
       "label": "引导进行中 · {{step}}",
@@ -24908,7 +24940,11 @@
       "lessBusy": "他源方有事务在行，先用此闲源",
       "paygFallback": "订阅与共享皆暂不可用，暂以按量之源兜底",
       "paygReserve": "按量计费之源，待他源皆不可用再启",
-      "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及"
+      "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及",
+      "secondaryFallback": "主力之源暂不可用或方紧，改用备用之源",
+      "secondaryReserve": "备用之级，主力尚可用时姑留之",
+      "tierFallback": "主力与备用皆暂不可用，改用兜底之源",
+      "tierReserve": "兜底之级，待前级皆不可用再启"
     },
     "settings": {
       "autoSwitch": {
@@ -24993,7 +25029,17 @@
         "needOtherRoute": "再立一路，方可依时段改行之。"
       },
       "sourceEffortFollow": "从路",
-      "sourceEffort": "此源之思深"
+      "sourceEffort": "此源之思深",
+      "tier": "先后层级",
+      "tierAria": "「{{name}}」之先后层级",
+      "tierHint": "循「主力 → 备用 → 兜底」之序择用，同级之中依限额与负载自理。",
+      "tierDefault": "常例",
+      "tierFollowSource": "从其源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "备用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "今如何行",
