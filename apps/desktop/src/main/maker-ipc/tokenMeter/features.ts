@@ -120,15 +120,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** 不参与特征的二进制与签名载荷：图片、内联文件、加密思考。 */
+const SKIP_KEYS = new Set(['data', 'signature', 'thinking_signature', 'cache_control']);
+
 function countUnknown(counts: FeatureCounts, value: unknown): void {
   try {
-    countFeatureChars(counts, JSON.stringify(value) ?? '');
+    const serialized = JSON.stringify(value, (key, item) => {
+      if (SKIP_KEYS.has(key)) return undefined;
+      if (typeof item === 'string' && item.startsWith('data:')) return undefined;
+      return item;
+    });
+    countFeatureChars(counts, serialized ?? '');
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
 }
 
-/** 递归统计消息内容块（text / thinking / tool 调用与结果 / 未知块整体序列化）。 */
+const TEXT_BLOCK_TYPES = new Set(['text', 'thinking', 'input_text', 'output_text', 'summary_text']);
+const CALL_BLOCK_TYPES = new Set(['tool_use', 'toolCall', 'function_call', 'custom_tool_call']);
+const RESULT_BLOCK_TYPES = new Set([
+  'tool_result',
+  'function_call_output',
+  'custom_tool_call_output',
+]);
+const MEDIA_BLOCK_TYPES = new Set([
+  'image',
+  'input_image',
+  'image_url',
+  'document',
+  'audio',
+  'input_audio',
+  'file',
+]);
+
+/**
+ * 递归统计内容块。四种线上格式（Anthropic messages、OpenAI Responses、
+ * chat completions、Gemini contents）的字段名不同，但都归纳为「文本块 /
+ * 调用块 / 结果块 / 媒体块」；未知形状整体序列化，宁可多计不可漏计。
+ */
 function walkContent(counts: FeatureCounts, content: unknown): void {
   if (content === null || content === undefined) return;
   if (typeof content === 'string') {
@@ -140,21 +169,40 @@ function walkContent(counts: FeatureCounts, content: unknown): void {
     return;
   }
   if (isRecord(content)) {
-    const kind = content.type;
-    if (typeof kind === 'string') {
-      if ((kind === 'text' || kind === 'thinking') && typeof content[kind] === 'string') {
-        countFeatureChars(counts, content[kind] as string);
-        return;
-      }
-      if (kind === 'tool_use' || kind === 'toolCall') {
-        if (typeof content.name === 'string') countFeatureChars(counts, content.name);
-        countUnknown(counts, content.input ?? content.arguments);
-        return;
-      }
-      if (kind === 'tool_result') {
-        walkContent(counts, content.content);
-        return;
-      }
+    const kind = typeof content.type === 'string' ? content.type : undefined;
+    if (kind && MEDIA_BLOCK_TYPES.has(kind)) return;
+    if (kind && TEXT_BLOCK_TYPES.has(kind)) {
+      const text = typeof content.text === 'string' ? content.text : content[kind];
+      if (typeof text === 'string') countFeatureChars(counts, text);
+      else countUnknown(counts, content);
+      return;
+    }
+    if (kind && CALL_BLOCK_TYPES.has(kind)) {
+      if (typeof content.name === 'string') countFeatureChars(counts, content.name);
+      walkContent(counts, content.arguments ?? content.input);
+      return;
+    }
+    if (kind && RESULT_BLOCK_TYPES.has(kind)) {
+      walkContent(counts, content.content ?? content.output);
+      return;
+    }
+    if (kind === 'reasoning') {
+      walkContent(counts, content.summary);
+      walkContent(counts, content.content);
+      return;
+    }
+    // Gemini：{role, parts:[{text}|{functionCall}|{functionResponse}]}
+    if (Array.isArray(content.parts)) {
+      for (const part of content.parts) walkContent(counts, part);
+      return;
+    }
+    if (isRecord(content.functionCall)) {
+      countUnknown(counts, content.functionCall);
+      return;
+    }
+    if (isRecord(content.functionResponse)) {
+      countUnknown(counts, content.functionResponse);
+      return;
     }
     // OpenAI 风格 tool_calls：{function:{name, arguments}}
     const fn = content.function;
@@ -175,36 +223,49 @@ function walkMessage(counts: FeatureCounts, message: unknown): void {
     return;
   }
   if (typeof message.role === 'string') countFeatureChars(counts, message.role);
-  walkContent(counts, message.content);
+  if (message.content !== undefined) walkContent(counts, message.content);
+  if (Array.isArray(message.parts)) {
+    for (const part of message.parts) walkContent(counts, part);
+  }
   if (Array.isArray(message.tool_calls)) {
     for (const call of message.tool_calls) walkContent(counts, call);
   }
+  // Responses 的 input 项（function_call / function_call_output / reasoning）没有
+  // role，也没有 content/parts：整项按内容块处理。
+  if (
+    typeof message.type === 'string' &&
+    message.content === undefined &&
+    !Array.isArray(message.parts)
+  ) {
+    walkContent(counts, message);
+  }
 }
+
+/** 系统提示词的四种容器名。 */
+const SYSTEM_KEYS = ['system', 'instructions', 'systemInstruction', 'system_instruction', 'prompt'];
+/** 逐条消息的四种容器名。 */
+const MESSAGE_KEYS = ['messages', 'input', 'contents'];
 
 /**
  * 对真实发送体（JSON 请求对象）做一次渲染 + 特征统计。
  *
- * 计入：system（字符串或文本块数组）、tools 工具定义、messages 逐条
- * （角色名 + 正文 + 工具调用参数 + 工具结果正文）。消息框架、角色标记、
- * 工具调用结构因此都在特征里，两侧相减时逐条抵消。
+ * 计入系统提示词、工具定义、逐条消息（正文 + 工具调用参数 + 工具结果正文）与
+ * Gemini 的系统指令。四种线上格式共用同一套归纳，所以同一处折叠在哪个 harness
+ * 上都能被两侧的相同口径看到。消息框架与角色标记也计入，两侧相减时逐条抵消。
  */
 export function featureCountsOfRequestBody(body: unknown): FeatureCounts {
   const counts = emptyFeatureCounts();
   if (!isRecord(body)) return counts;
-  const system = body.system;
-  if (typeof system === 'string') {
-    countFeatureChars(counts, system);
-  } else if (Array.isArray(system)) {
-    for (const block of system) {
-      if (isRecord(block) && typeof block.text === 'string') countFeatureChars(counts, block.text);
-      else if (typeof block === 'string') countFeatureChars(counts, block);
-    }
+  for (const key of SYSTEM_KEYS) {
+    if (body[key] !== undefined) walkContent(counts, body[key]);
   }
   if (Array.isArray(body.tools)) {
     for (const tool of body.tools) countUnknown(counts, tool);
   }
-  if (Array.isArray(body.messages)) {
-    for (const message of body.messages) walkMessage(counts, message);
+  for (const key of MESSAGE_KEYS) {
+    const list = body[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) walkMessage(counts, item);
   }
   return counts;
 }

@@ -3394,9 +3394,16 @@ type PendingActivityRequest = {
  * 子代理、断点续跑）的用量算到本回合的请求上。
  */
 function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void {
+  if (ev.type === 'error') {
+    // 出错回合不会有用量回来，排队等待的请求必须当场丢弃：留着会与下一回合的
+    // 请求混在一起，导致整轮配对失败、连续弃样。
+    tokenMeter().discardTurn(sessionId);
+    return;
+  }
   if (ev.type !== 'done') return;
   const usage = tokenMeterTurnUsageOf(ev);
   if (usage) tokenMeter().noteTurnUsage(sessionId, usage);
+  else tokenMeter().discardTurn(sessionId);
 }
 
 /**
@@ -3537,6 +3544,8 @@ export function createGhostSessionTap(sessionId: string): {
             activity?.finishTurn();
             // TokenMeter 的配对结果只在真实用量到达后才产生,回合末尾一次性送出。
             const requests = tokenMeter().takeSettlements(sessionId);
+            // 本回合没有用量(中断、截断、出错)时排队请求仍留着,回合边界一律清空。
+            tokenMeter().discardTurn(sessionId);
             gw.publish('turn', 'did-turn-end', requests.length > 0 ? { ...d, usage: { ...d.usage, requests } } : d);
           },
         },

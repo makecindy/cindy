@@ -4,14 +4,14 @@
  * 拟合目标是每个请求的**绝对用量** y = input + cacheRead + cacheWrite，
  * 不用相邻请求差值（差值里混着工具定义披露、图片、重发块，噪声压过信号）。
  *
- * 模型只有 8 个系数、没有截距：截距是系统提示词与工具定义这类「每个会话固定、
- * 每个请求相同」的常量，它跟特征总量近乎共线。放在同一次拟合里，截距会去吸收
- * 「请求整体变大」的方差，训练区间窄、外推到长会话时把内容量算错。这里把常量
- * 交给调用方按会话单独估（`y − w·x` 的中位数），估计器只负责内容增量。
+ * 模型是 `y = c + Σ w_i x_i`，c 是按路由求出的截距。截距不可省：系统提示词与
+ * 工具定义是每个请求都带的几万 Token，不建模时它们会被摊进 w，把每个系数整体
+ * 抬高，于是 `measure(orig) − measure(sent)` 也按同一比例放大。拟合在中心化数据上
+ * 进行（等价于带截距的最小二乘，见 fitEstimator），于是「样本里恒定的那一块」
+ * 只进 c、不进 w，恒定特征的系数会自动留在先验上。
  *
- * 状态只保存原始正规方程的和（rawX / rawA / rawB / n，共 63 个浮点数），
- * 每次求解时按当前特征均值归一化后再加正则项——增量更新与一次性拟合等价，
- * 不必回放历史样本。
+ * 状态只保存原始正规方程的和（rawX / rawA / rawB / rawY / n），每次求解时
+ * 按特征均值归一化后再加正则项——增量更新与一次性拟合等价，不必回放历史样本。
  */
 import { FEATURE_KEYS, type FeatureCounts, type FeatureKey } from './features.js';
 import { FEATURE_PRIOR, MIN_FIT_SAMPLES, RIDGE_ALPHA } from './priors.js';
@@ -31,11 +31,15 @@ export interface TokenEstimatorState {
   rawA: number[];
   /** Σ x_i y。 */
   rawB: number[];
+  /** Σ y，中心化用（截距的充分统计量）。 */
+  rawY: number;
 }
 
 export interface TokenEstimatorFit {
   /** 每类字符的 tokens / char。 */
   weights: Record<FeatureKey, number>;
+  /** 与 requests 无关的固定部分（系统提示词、工具定义等），用于估计绝对用量。 */
+  intercept: number;
   samples: number;
 }
 
@@ -46,6 +50,7 @@ export function createEstimatorState(renderVersion: number): TokenEstimatorState
     rawX: new Array(DIM).fill(0),
     rawA: new Array(TRI_LEN).fill(0),
     rawB: new Array(DIM).fill(0),
+    rawY: 0,
   };
 }
 
@@ -75,6 +80,7 @@ export function addEstimationSample(
     }
   }
   state.samples += 1;
+  state.rawY += tokens;
 }
 
 function solve(matrix: number[][], rhs: number[]): number[] | null {
@@ -114,9 +120,14 @@ function solve(matrix: number[][], rhs: number[]): number[] | null {
 /**
  * 求解当前系数。样本不足或数值退化时返回 null，调用方退回纯先验。
  *
- * 归一化用 x / mean：z 的量级恒定在 1 附近，正则强度不随字符类绝对量级漂移。
- * 试过 (x − mean) / sd，小方差特征（假名、谚文在工具输出里偶发）的系数会失控，
- * 折叠误差尾部从 12% 恶化到 74%——这里不能追求统计上「更标准」，要的是尾部稳。
+ * 拟合在中心化且标准化后的数据上做：`y − ȳ ≈ Σ β_a z_a`，`z = (x − mean) / sd`，
+ * 截距由 c = ȳ − Σ w_a·mean_a 单独给出。这样协方差里的常量部分自动消掉。写回 w 时
+ * 要除回 sd（先验同理乘上 sd）。这个形式与离线实验（`exp_e.py` 的 ridge）逐项一致，
+ * 先验、alpha 与实测误差都是在那上面得出的。
+ *
+ * 归一化用 (x − mean) / sd 而不是 x / mean：后者保留原点，截距只能靠调用方补，
+ * 而实际这样做时系数会把会话常量吸进去。sd 太小的维度（假名、谚文在工具输出里
+ * 偶发）直接不参与拟合，留给截距和先验，避免系数被除成天文数字。
  */
 export function fitEstimator(
   state: TokenEstimatorState,
@@ -127,39 +138,54 @@ export function fitEstimator(
   if (n < MIN_FIT_SAMPLES) return null;
 
   const mean = FEATURE_KEYS.map((_, i) => state.rawX[i]! / n);
+  const meanY = state.rawY / n;
   const active: number[] = [];
-  for (let i = 0; i < DIM; i += 1) if (mean[i]! > 0) active.push(i);
+  const scale: number[] = new Array<number>(DIM).fill(0);
+  for (let i = 0; i < DIM; i += 1) {
+    const variance = state.rawA[triIndex(i, i)]! / n - mean[i]! * mean[i]!;
+    const sd = variance > 0 ? Math.sqrt(variance) : 0;
+    // 几乎恒定的维度留给截距，不参与拟合：否则系数会被除成天文数字，
+    // 而它在 orig/sent 差值里的贡献本来就极小。
+    if (sd > 0 && sd >= mean[i]! * 1e-3) {
+      active.push(i);
+      scale[i] = sd;
+    }
+  }
   if (active.length === 0) return null;
 
   const size = active.length;
   const matrix: number[][] = Array.from({ length: size }, () => new Array<number>(size).fill(0));
   const rhs = new Array<number>(size).fill(0);
-  const scale: number[] = [];
 
   for (let a = 0; a < size; a += 1) {
     const i = active[a]!;
-    const si = mean[i]!;
-    scale.push(si);
+    const sd = scale[i]!;
     for (let b = 0; b < size; b += 1) {
       const j = active[b]!;
-      matrix[a]![b] = state.rawA[triIndex(i, j)]! / (si * mean[j]!);
+      // 中心化协方差：恒定维度归零，只进截距，系数不被常量抬高。
+      matrix[a]![b] = (state.rawA[triIndex(i, j)]! - n * mean[i]! * mean[j]!) / (sd * scale[j]!);
     }
-    rhs[a] = state.rawB[i]! / si;
+    rhs[a] = (state.rawB[i]! - n * mean[i]! * meanY) / sd;
   }
 
   // 向先验收缩：先验是 tokens/char，z 空间里对应 pri × mean。
   for (let a = 0; a < size; a += 1) {
     const key = FEATURE_KEYS[active[a]!]!;
     matrix[a]![a]! += RIDGE_ALPHA * n;
-    rhs[a]! += RIDGE_ALPHA * n * FEATURE_PRIOR[key] * scale[a]!;
+    rhs[a]! += RIDGE_ALPHA * n * FEATURE_PRIOR[key] * scale[active[a]!]!;
   }
 
   const solved = solve(matrix, rhs);
   if (!solved) return null;
 
   const weights = { ...FEATURE_PRIOR } as Record<FeatureKey, number>;
-  for (let a = 0; a < size; a += 1) weights[FEATURE_KEYS[active[a]!]!] = solved[a]! / scale[a]!;
-  return { weights, samples: n };
+  let intercept = meanY;
+  for (let a = 0; a < size; a += 1) {
+    const weight = solved[a]! / scale[active[a]!]!;
+    weights[FEATURE_KEYS[active[a]!]!] = weight;
+    intercept -= weight * mean[active[a]!]!;
+  }
+  return { weights, samples: n, intercept };
 }
 
 /** 用通用先验估算一组特征（无路由系数时的回退）。 */
@@ -172,7 +198,7 @@ export function estimateTokens(counts: FeatureCounts): number {
 /** 用拟合结果估算一组特征。 */
 export function estimateWithFit(fit: TokenEstimatorFit | null, counts: FeatureCounts): number {
   if (!fit) return estimateTokens(counts);
-  let total = 0;
+  let total = fit.intercept;
   for (const key of FEATURE_KEYS) total += fit.weights[key] * counts[key];
   return Math.max(0, total);
 }

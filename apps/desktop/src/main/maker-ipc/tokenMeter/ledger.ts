@@ -165,8 +165,10 @@ export class TokenMeterLedger {
       const state = this.routeState(key);
       const fit = fitBefore.get(key) ?? null;
       if (Number.isFinite(actual) && actual > 0 && !request.bodyOnly) {
-        addEstimationSample(state.estimator, request.orig, actual);
-        const estimate = estimateWithFit(fit, request.orig);
+        // 真实用量是插件处理后发出的那份正文产生的，校准只能用 sent 的特征：
+        // 拿 orig 训练会把较小的实际用量配给较大的原始正文，持续折叠会把系数压低。
+        addEstimationSample(state.estimator, request.sent, actual);
+        const estimate = estimateWithFit(fit, request.sent);
         if (actual > 0) {
           state.residuals.push(Math.abs(actual - estimate) / actual);
           if (state.residuals.length > RESIDUAL_WINDOW) state.residuals.shift();

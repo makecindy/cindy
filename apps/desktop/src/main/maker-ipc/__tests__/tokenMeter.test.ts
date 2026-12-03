@@ -81,6 +81,48 @@ describe('token meter features', () => {
     expect(counts.han).toBe(2);
     expect(counts.latin).toBeGreaterThan(10);
   });
+
+  it('counts the text a Responses or Gemini body actually carries', () => {
+    // Codex sends `instructions` + `input` items, Gemini sends `contents` + `systemInstruction`.
+    // Reading only `system`/`messages` would score those harnesses as empty.
+    const responses = featureCountsOfRequestBody({
+      instructions: 'sys',
+      input: [
+        { type: 'function_call_output', call_id: 'call_1', output: 'tool output text' },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+      ],
+    });
+    expect(responses.latin).toBeGreaterThanOrEqual(
+      'sys'.length + 'tool output text'.length + 'hi'.length,
+    );
+
+    const gemini = featureCountsOfRequestBody({
+      systemInstruction: { parts: [{ text: 'sys' }] },
+      contents: [{ role: 'user', parts: [{ text: '\u4e2d\u6587\u5185\u5bb9' }] }],
+    });
+    expect(gemini.han).toBe(4);
+  });
+
+  it('leaves image payloads out of the character counts', () => {
+    // Base64 image data is a per-turn constant that no character ratio explains; counting it
+    // would swamp every real text feature.
+    const counts = featureCountsOfRequestBody({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'describe' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo'.repeat(500) },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(counts.latin).toBe('describe'.length + 'user'.length);
+  });
 });
 
 describe('token meter estimator', () => {
@@ -240,7 +282,7 @@ describe('token meter ledger', () => {
   it('scores a request with the coefficients it was sent under, not the ones it trained', () => {
     const ledger = new TokenMeterLedger();
     for (let i = 0; i < MIN_FIT_SAMPLES * 3; i += 1) {
-      record(ledger, 1_000);
+      record(ledger, 1_000 + i * 37);
       ledger.noteTurnUsage('session-1', { inputTokens: [10_000] });
       ledger.takeSettlements('session-1');
     }
@@ -253,6 +295,32 @@ describe('token meter ledger', () => {
 
     expect(settlement!.origTokens).toBeGreaterThan(0);
     expect(settlement!.savedTokens).toBeGreaterThan(0);
+  });
+
+  it('calibrates on the body that was sent, not the one before folding', () => {
+    // The provider counts the folded body. Pairing its usage with `orig` would teach the
+    // model that thousands of folded characters cost nothing.
+    const ledger = new TokenMeterLedger();
+    let last = emptyFeatureCounts();
+    for (let i = 0; i < MIN_FIT_SAMPLES * 2; i += 1) {
+      const sent = emptyFeatureCounts();
+      sent.latin = 4_000 + i * 60;
+      sent.han = 700 + i * 20;
+      const orig = emptyFeatureCounts();
+      orig.latin = sent.latin + 9_000;
+      orig.han = sent.han + 1_200;
+      ledger.record('session-1', ROUTE, { orig, sent, unchanged: false, bodyOnly: false });
+      ledger.noteTurnUsage('session-1', { inputTokens: [sampleFor(sent)] });
+      ledger.takeSettlements('session-1');
+      last = sent;
+    }
+
+    const fit = ledger.inspectRoute(ROUTE).fit;
+    expect(fit).not.toBeNull();
+    const error = Math.abs(estimateWithFit(fit, last) - sampleFor(last)) / sampleFor(last);
+    // 强收缩（alpha=30）在小样本上本来就留几个百分点的偏差；关键是不被折叠掉的那
+    // 九千字符带偏。若拿 orig 校准，这里的误差会是数倍。
+    expect(error).toBeLessThan(0.08);
   });
 });
 
@@ -271,6 +339,22 @@ describe('token meter usage collection', () => {
     });
 
     expect(usage?.inputTokens).toEqual([21_003, 27_000]);
+  });
+
+  it('reads per-request usage from a Claude Code done event', () => {
+    // Claude Code reports one row per request under the top-level `usageSegments`, while Pi
+    // nests the same shape under `usage.segments`; both use these camelCase field names.
+    const usage = tokenMeterTurnUsageOf({
+      type: 'done',
+      data: {
+        usageSegments: [
+          { inputTokens: 900, outputTokens: 10 },
+          { inputTokens: 1_100, cacheReadTokens: 400, cacheCreationTokens: 100 },
+        ],
+      },
+    });
+
+    expect(usage?.inputTokens).toEqual([900, 1_600]);
   });
 
   it('reads per-request usage from an ACP done event', () => {
