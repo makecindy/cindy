@@ -1125,3 +1125,36 @@ it('resets pagination on mentionReadChanged while the first older page is still 
   );
   expect(merged.paginationReset).toBe(true);
 });
+
+// Unit, PR #15099 Codex P2 (reset pagination when a head-window thread disappears after its latest reply is deleted):
+// Existing pagination tests only checked head bumps/gaps; when thread 100's latest reply is deleted and its seq drops
+// below the tail while previous.hasMore=false, dropping it without resetting pagination hid the thread permanently.
+// Minimal failing input: previous items seq 100..61 (hasMore=false) -> fresh head seq 99..80 (hasMore=true, nextBefore='80').
+it('resets pagination when a head-window thread disappears from fresh head so demoted threads remain reachable', () => {
+  const row = (seq: number): BotGroupThreadSummary => ({
+    rootId: `root-${seq}`,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: `Topic ${seq}`,
+    rootCreatedAt: seq * 1_000,
+    replyCount: 2,
+    following: false,
+    participated: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: String(seq),
+    lastReply: { authorName: 'Alice', text: `Reply ${seq}`, createdAt: seq * 1_000 },
+  });
+  const headOld = [row(100), row(99), row(80)];
+  const tailOld = [row(70), row(61)];
+  const freshHead = [row(99), row(80)];
+
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [...headOld, ...tailOld], olderItems: tailOld, hasMore: false, nextBefore: null },
+    { threads: freshHead, hasMore: true, nextBefore: '80' },
+  );
+  expect(merged.paginationReset).toBe(true);
+  expect(merged.hasMore).toBe(true);
+  expect(merged.nextBefore).toBe('80');
+  expect(merged.items.map(item => item.rootId)).toEqual(['root-99', 'root-80']);
+  expect(merged.olderItems).toEqual([]);
+});

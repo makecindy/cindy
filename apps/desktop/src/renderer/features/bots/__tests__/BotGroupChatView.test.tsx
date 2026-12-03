@@ -7723,22 +7723,22 @@ describe('sidebar topic reply navigation', () => {
       });
       expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(2);
 
-      // Resolve live refresh #1: headDeleteId (seq 95 >= 90) is evicted, page2Id (seq 40 < 90) is preserved,
-      // AND exactly one coalesced trailing refresh (#3) starts.
+      // Resolve live refresh #1: head advances (101, 95) pushing headBottomId (90 < 95) and page2Id (40 < 95)
+      // into preservedTail, AND exactly one coalesced trailing refresh (#3) starts.
       await act(async () => {
         resolveLive1({
           ok: true,
           threads: [
             makeRow(headKeepId, 'Head thread v2', '101', now - 2_000),
-            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
           ],
           hasMore: true,
-          nextBefore: '90',
+          nextBefore: '95',
         });
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(3);
-      expect(within(panel).queryByText('Head deleted thread')).toBeNull();
+      expect(within(panel).getByText('Head bottom thread')).toBeTruthy();
       expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
 
       await act(async () => {
@@ -7746,14 +7746,15 @@ describe('sidebar topic reply navigation', () => {
           ok: true,
           threads: [
             makeRow(headKeepId, 'Head thread v3', '102', now - 1_000),
-            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
           ],
           hasMore: true,
-          nextBefore: '90',
+          nextBefore: '95',
         });
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(within(panel).getByText('Head thread v3')).toBeTruthy();
+      expect(within(panel).getByText('Head bottom thread')).toBeTruthy();
       expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
     } finally {
       vi.useRealTimers();

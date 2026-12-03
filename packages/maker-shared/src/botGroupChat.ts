@@ -565,16 +565,23 @@ export function mergeBotGroupServerThreadHeadPage(
   const seenTail = new Set<string>();
   for (const item of previous.items) {
     if (freshIds.has(item.rootId) || seenTail.has(item.rootId)) continue;
-    let keep = false;
-    if (freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
-      keep = BigInt(item.lastReplySeq) < freshBoundary;
-    } else {
-      keep = olderIds.has(item.rootId);
+    const isBelowFreshHead = freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
+      ? BigInt(item.lastReplySeq) < freshBoundary
+      : olderIds.has(item.rootId);
+    if (!isBelowFreshHead) {
+      // A previously loaded head-window thread vanished from `fresh.threads` (e.g. its newest reply was
+      // deleted so its activity seq fell below `freshBoundary`). Reset pagination rather than keeping
+      // a stale tail/cursor that could hide the demoted thread behind `hasMore: false`.
+      return {
+        items: [...fresh.threads],
+        olderItems: [],
+        hasMore: fresh.hasMore,
+        nextBefore: fresh.nextBefore,
+        paginationReset: true,
+      };
     }
-    if (keep) {
-      seenTail.add(item.rootId);
-      preservedTail.push(item);
-    }
+    seenTail.add(item.rootId);
+    preservedTail.push(item);
   }
   const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
   return {
