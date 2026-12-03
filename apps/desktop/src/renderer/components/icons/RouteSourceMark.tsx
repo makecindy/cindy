@@ -13,7 +13,7 @@ export function RouteSourceMark({ markSize = 16, children }: {
   /** 品牌图形(ProviderMark 等，不要带外边距)。 */
   children: ReactNode;
 }) {
-  const size = Math.max(8, Math.round(markSize * 0.56));
+  const size = Math.max(7, Math.round(markSize * 0.56));
   return (
     <span aria-hidden data-route-source-mark className="relative inline-flex shrink-0">
       {children}

@@ -217,11 +217,46 @@ async function checkModelIdentity(page, ui) {
   const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
   await managed.locator('[data-route-source-mark]').waitFor();
   assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
+  // DESIGN §15.14 (2026-12-03): the short pills, not the menus or detail,
+  // use the dense artwork, proportional badges and marked-only extra gap.
+  // Measure actual browser geometry because jsdom cannot expose CSS gaps.
+  const pillChecks = [];
+  const measurePill = async (pill, badge) => {
+    const dimensions = await pill.locator('[data-worker-source-mark]').evaluate(el => {
+      const logo = el.querySelector('svg').getBoundingClientRect();
+      const avatar = el.getBoundingClientRect();
+      const text = el.nextElementSibling.getBoundingClientRect();
+      const star = el.querySelector('[data-route-source-mark] > svg:last-child')?.getBoundingClientRect();
+      const remote = el.querySelector('[data-remote-source-mark] > svg:last-child')?.getBoundingClientRect();
+      return { width: logo.width, height: el.parentElement.getBoundingClientRect().height,
+        gap: text.left - avatar.right, star: star?.width, remote: remote?.width,
+        starTop: star && star.top - el.parentElement.getBoundingClientRect().top };
+    });
+    // Defer assertions until after capture so --compare retains the matching
+    // before screenshots even when the baseline fails the new contract.
+    pillChecks.push(() => {
+      assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
+      assert.equal(dimensions.gap, badge ? 8 : 6);
+      if (badge === 'route') {
+        assert.equal(dimensions.star, 7);
+        assert.ok(closeTo(dimensions.starTop, 3.5), JSON.stringify(dimensions));
+      } else if (badge === 'remote') {
+        assert.ok(Math.abs(dimensions.remote - 15.744) < 0.05);
+      }
+    });
+  };
+  await measurePill(managed, 'route');
+  await measurePill(scroller.getByRole('button', { name: /^researcher/ }).nth(1), 'remote');
+  await measurePill(scroller.getByRole('button', { name: /^普通来源/ }), null);
+  await measurePill(scroller.getByRole('button', { name: /^Unknown source/ }), null);
+  await ui.capture('source-pills');
   await managed.hover();
   const card = page.getByRole('dialog', { name: 'researcher', exact: true });
   await card.getByText(await t('status.running')).waitFor();
   await card.getByText('Codex', { exact: true }).waitFor();
   assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').first().boundingBox()).width, 13);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
   await ui.capture('source-detail');
   await page.keyboard.press('Escape');
   await page.mouse.move(0, 0);
@@ -263,6 +298,7 @@ async function checkModelIdentity(page, ui) {
     const bounds = await mark.boundingBox();
     assert.equal(bounds.width, 13);
     assert.equal(bounds.height, 13);
+    assert.equal((await route.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
     assert.equal(await legacy.locator('[data-worker-model-name]').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
   };
   await check();
@@ -270,9 +306,12 @@ async function checkModelIdentity(page, ui) {
   await menu.getByRole('button', { name: await t('layoutDropdown') }).click();
   const trigger = panel.getByRole('button', { name: /^researcher/ }).first();
   await trigger.locator('[data-route-source-mark]').waitFor();
+  await measurePill(trigger, 'route');
+  await ui.capture('source-collapsed-trigger');
   await trigger.click();
   await check();
   await ui.capture('source-dropdown-menu');
+  pillChecks.forEach(checkPill => checkPill());
 }
 
 // UI regression. The previous error badge and blue dot occupied a different vertical slot
