@@ -13,6 +13,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
+import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
+import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
+import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
+import { resolveSharedProviderId } from '../../desktop/src/main/remote-agent/host/providerAccess.ts';
+import { bindHostedSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.ts';
+import { DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import WebSocket from 'ws';
+import { createHostDeviceLink } from '../src/device-link.ts';
+import { createHostService } from '../src/service.mjs';
+import { startClassicDeviceLinkRelay } from '../src/test-support/classic-device-link-relay.mjs';
 import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
@@ -20,7 +31,8 @@ import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
 import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
 import { createHostToolService } from '../src/agent/host-tools.ts';
-import { createHostRuntimeSelection } from '../src/agent/runtime-selection.ts';
+import { createContextOverflowRollover } from '../../desktop/src/main/maker-ipc/contextOverflowRollover.ts';
+import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../src/agent/runtime-selection.ts';
 import { createHostAgentHandoffPending } from '../src/agent/handoff-pending.ts';
 import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { Maker } from '@cindy/maker-core';
@@ -59,7 +71,7 @@ const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host, secondHost, hostScheduler, queue, maker, usageRecording;
+let database, host, secondHost, hostScheduler, queue, maker, usageRecording, scheduledAgentHost;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -159,9 +171,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const nativeStarts = [];
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
-      .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
-    async startSession(opts) {
-      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
+      .map(key => [key, (key === 'switchModel' || (key === 'effort' && agentKind === 'codex')) ? { supported: true } : { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
+    async startSession(opts, recordLocal = true) {
+      if (recordLocal) nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model, effort: opts.effort });
       const close = Promise.withResolvers();
       const pending = [];
       let wake = null;
@@ -201,7 +213,167 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     async dispose() {},
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
-  maker = new Maker({ agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])), storage, logger });
+  const remoteStarts = [];
+  const remoteSends = [];
+  const remoteSendSettings = [];
+  const remoteMemory = [];
+  const hostedRuns = [];
+  const archivedRemoteSessions = new Set();
+  const remotePeer = 'scheduled-agent-computer';
+  let remoteAccess = true;
+  let remoteOnline = true;
+  let remoteGeneration = 0;
+  let loseCallReceipt = false;
+  let legacyExecutor = false;
+  let legacyRuntimeSelection = false;
+  let withdrawnProvider;
+  let withdrawnModel;
+  let withdrawnAxis;
+  let executorRejectsFast = false;
+  let runtimeCase;
+  const runtimeReceipts = [];
+  const runtimeWireModel = 'fixture-verified-wire-model';
+  const selectionModel = 'fixture-next-model';
+  const appliedModel = (model) => {
+    if (model !== selectionModel) return model;
+    if (runtimeCase === 'verified alias') return runtimeWireModel;
+    if (runtimeCase === 'wrong model') return 'fixture-unverified-model';
+    return model;
+  };
+  const changeAfterApply = (model) => {
+    if (model !== selectionModel) return;
+    if (runtimeCase === 'source revoked after apply') withdrawnProvider = 'remote-provider';
+    if (runtimeCase === 'Fast withdrawn after apply') withdrawnAxis = 'Fast';
+  };
+  let catalogOverlap;
+  const executorProviders = () => [{
+    ...providers[0], id: 'remote-provider', remoteInvocationEnabled: true,
+    models: {
+      ...providers[0].models,
+      'claude-code': [
+        ...providers[0].models['claude-code'], { id: 'fixture-next-model', name: 'Next model' },
+      ].map(model => ({ ...model, contextWindow: 200_000, contextWindowVerified: true })),
+      codex: ['fixture-model', 'fixture-next-model'].filter(id => id !== withdrawnModel).map(id => ({
+        id, name: id, contextWindow: 200_000, contextWindowVerified: true,
+        efforts: id === 'fixture-next-model' && withdrawnAxis === 'effort' ? ['low'] : ['low', 'high'],
+        defaultEffort: 'low', supportsFastMode: id !== 'fixture-next-model' || withdrawnAxis !== 'Fast',
+        ...(id === selectionModel && runtimeCase === 'verified alias' ? {
+          selectedInterface: { wireModelId: runtimeWireModel },
+        } : {}),
+      })),
+    },
+  }];
+  scheduledAgentHost = createRemoteAgentHost({
+    runtimeSelectionDeviceId: () => remotePeer,
+    bindOwnerProviderRoute: bindHostedSessionProvider,
+    runsRoot: path.join(profile, 'remote-agent-host'),
+    captureOwner: () => 'fixture',
+    isOwnerCurrent: () => true,
+    isControllerAuthorized: id => id === 'schedule-host' && remoteAccess,
+    isAgentAvailable: kind => kind === 'claude-code' || kind === 'codex',
+    providerAccess: {
+      resolve: async (kind, model, providerId, _controller, _sessionId, context) =>
+        resolveSharedProviderId(executorProviders(), id => remoteAccess && id !== withdrawnProvider, kind, model, providerId, context),
+      isAllowed: (providerId) => providerId === 'remote-provider' && remoteAccess && providerId !== withdrawnProvider,
+    },
+    async startHosted(input) {
+      hostedRuns.push(input);
+      remoteStarts.push({ providerId: input.options.providerId, model: input.options.model });
+      remoteMemory.push({ enabled: input.options.makerMemoryEnabled, index: input.options.makerMemoryIndexSnapshot });
+      const handle = await fixtureAgent(input.kind).startSession({ ...input.options, sessionId: remotePeer + remoteStarts.length }, false);
+      let model = appliedModel(input.options.model);
+      changeAfterApply(input.options.model);
+      let effort = input.options.effort;
+      let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
+      return {
+        ...handle,
+        get model() { return model; },
+        get appliedHostedStartupSelection() {
+          return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
+        },
+        async applyHostedRuntimeSelection(newModel, settings) {
+          await this.setModel(newModel);
+          if (runtimeCase === 'native Fast rejected') throw new Error('Fixture native Fast update refused');
+          if (settings.effort !== null) await this.setEffort(runtimeCase === 'native effort downgraded' ? 'high' : settings.effort);
+          await this.setFastMode(settings.fastMode);
+          if (runtimeCase === 'native tier unconfirmed') throw new Error('Fixture native request tier unavailable');
+          return { model, effort: effort ?? null, fastMode };
+        },
+        async setModel(newModel) { model = appliedModel(newModel); changeAfterApply(newModel); },
+        async setEffort(value) { effort = value; },
+        async setFastMode(value) { fastMode = executorRejectsFast ? false : value; },
+        getEffort: () => effort,
+        getFastMode: () => fastMode,
+        async requiresModelSwitchRebuild() { return false; },
+        getUsageSnapshot: () => ({ contextTokens: 1000, contextWindow: 200_000 }),
+        async send(prompt, options) {
+          remoteSends.push(prompt);
+          remoteSendSettings.push({ model, effort, fastMode });
+          return handle.send(prompt, options);
+        },
+      };
+    },
+  });
+  const remoteLink = {
+    captureRemoteAgentAccess(peer) {
+      const generation = remoteGeneration;
+      const assertCurrent = () => {
+        if (!remoteAccess || generation !== remoteGeneration) throw new Error('[REMOTE_AGENT_ACCESS_DENIED] Fixture access revoked');
+      };
+      assertCurrent();
+      return assertCurrent;
+    },
+    async listAccountDevices() {
+      return { devices: [{ deviceId: remotePeer, name: 'Fixture Agent computer', isSelf: false,
+        online: remoteOnline, controlEnabled: remoteAccess, remoteControlEnabled: remoteAccess }] };
+    },
+    async invokeRemoteAgent(peer, channel, [request], options) {
+      assert.equal(peer, remotePeer);
+      options?.beforeDispatch?.();
+      if (channel === 'maker:provider:list') {
+        const providers = catalogOverlap?.snapshot ?? executorProviders();
+        if (catalogOverlap) {
+          assert.equal(options?.noResultCache, true);
+          catalogOverlap.reads++;
+          await catalogOverlap.release.promise;
+        }
+        return { ok: true, result: { providers } };
+      }
+      assert.equal(channel, REMOTE_AGENT_CHANNEL);
+      const result = await scheduledAgentHost.handle('schedule-host', request);
+      if (legacyExecutor && request.op === 'caps') return { ok: true, result: { ...result, virtualWorkspace: false } };
+      if (legacyRuntimeSelection && request.op === 'caps') return { ok: true, result: { ...result, runtimeSelectionReceipt: undefined } };
+      if (request.op === 'poll' && runtimeCase) {
+        for (const run of result.runs) {
+          if (!run.data) continue;
+          const data = Buffer.from(run.data, 'base64').toString('utf8');
+          const forwarded = data.replace(/"deviceId":"scheduled-agent-computer"[^\n]*?"requestedModel":"fixture-next-model"[^\n]*?}/g, receipt => {
+            runtimeReceipts.push(JSON.parse('{' + receipt));
+            return runtimeCase === 'wrong receipt device' ? receipt.replace(remotePeer, 'X' + remotePeer.slice(1)) : receipt;
+          });
+          if (forwarded !== data) run.data = Buffer.from(forwarded).toString('base64');
+        }
+      }
+      if (loseCallReceipt && request.op === 'call' && request.method === 'send') {
+        return { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'Lost send receipt' } };
+      }
+      return { ok: true, result };
+    },
+  };
+  maker = new Maker({
+    agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])),
+    storage,
+    logger,
+    startDeviceAgentSession: createHostScheduleAgentStarter({
+      link: () => remoteLink, rgPath: () => 'rg', codexPath: 'fixture-unused-codex', mcpProviders: [],
+      prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
+      makerMemory: {
+        isEnabled: () => true,
+        getProjectMemoryDirectory: () => undefined,
+        getStore: async () => ({ getIndex: async () => 'fixture Host memory index' }),
+      },
+    }),
+  });
   const hub = createEventHub();
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
@@ -213,7 +385,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     codexProxyAuthInjection: () => 'env-key',
     isProfileHeld: () => queue.isHeldForDesktop(),
   });
-  queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+  const pendingHandoff = createHostAgentHandoffPending({
+    getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
+  });
+  let selectionId;
+  const selectionTasks = new Set();
+  const runtimeQueueHooks = hostRuntimeSelectionQueueHooks(() => runtimeSelection, { isSessionRestarting: () => false });
+  queue = createInputQueue({
+    applyPendingAgentSwitch: (id, options) => selectionTasks.has(id) ? runtimeQueueHooks.applyPendingAgentSwitch(id, options) : undefined,
+    readDispatchRoute: session => selectionTasks.has(session.id) ? runtimeQueueHooks.readDispatchRoute(session) : undefined,
+    supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -222,8 +403,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
-      const row = opened.db.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
-      return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled), status: 'active', workingDir: meta.workDir };
+      const row = opened.db.prepare('SELECT source, permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
+      return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled),
+        status: archivedRemoteSessions.has(id) ? 'archived' : 'active', workingDir: meta.workDir };
+    },
+    async restoreArchivedSessionForSend(id, options) {
+      options?.assertAdmitted();
+      if (archivedRemoteSessions.delete(id)) {
+        opened.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(id);
+      }
     },
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
   });
@@ -265,12 +453,19 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
   let projectBootstrapBarrier;
   const groupPreparations = [];
+  const agentLocation = createHostScheduleAgentLocation(() => remoteLink);
+  const windowProtection = createContextOverflowRollover({
+    getSessionRow: async id => opened.db.prepare('SELECT sdk_session_id AS sdkSessionId, agent_kind AS agentKind, status FROM sessions WHERE id = ?').get(id),
+    getLiveSession: id => maker.getSession(id),
+    drainPersistQueue: async () => {},
+    withCloseSuppressed: async (_id, run) => run(),
+    log: logger,
+  });
   const runtimeSelection = createHostRuntimeSelection({
+    agentLocation,
     getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
-    createDbMessage: createMessage, userDataDir: profile, inputQueue: queue,
-    pendingHandoff: createHostAgentHandoffPending({
-      getOwner: getCurrentDbClientSnapshot, publish: event => hub.publish(event), log: logger,
-    }),
+    createDbMessage: createMessage, userDataDir: profile, inputQueue: { ...queue, contextRecoveryRollover: () => windowProtection },
+    pendingHandoff,
     listProviderViews: async () => providers,
     resolveConfiguredContextWindow: () => null,
     readStoredSessionContextWindowBudget: async () => null,
@@ -279,6 +474,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   hostScheduler = createHostScheduler({
+    agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
     teammateProjects: {
@@ -718,6 +914,380 @@ setInterval(() => {}, 1000);
   assert.equal(costRun.costMoney?.currency, 'USD');
   assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
+  // Production scheduler, Maker remote controller and hosted run state machine.
+  // Only transport delivery and the native model process are fixture ports.
+  const localStartsBeforeRemote = nativeStarts.length;
+  const remoteInput = { ...input, name: 'Remote Agent plan', agentDeviceId: remotePeer,
+    model: 'fixture-model', providerId: 'remote-provider' };
+  // The Host starter must expose the same hosted recovery as Desktop. 600 kB crosses the transport's chunk boundary.
+  async function assertRecoveredAttachment(sessionId, fill) {
+    const { hostSessionId, tunnel } = hostedRuns.at(-1);
+    const batch = hostedAttachmentPreservation(hostSessionId);
+    assert.equal(typeof batch, 'function', 'the Host scheduled Agent accepts attachment preservation');
+    const bytes = Buffer.alloc(600_000, fill);
+    const reference = await batch(new AbortController().signal, preserve => preserve(bytes, 'application/octet-stream', 0));
+    assert.deepEqual(path.dirname(reference).split(path.sep).slice(-3), ['additional', 'attachments', 'files']);
+    const response = await fetch(new URL('/exec/fs.read', tunnel.url), {
+      method: 'POST', headers: { authorization: 'Bearer ' + tunnel.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: reference, encoding: 'base64' }),
+    });
+    assert.equal(response.status, 200);
+    const read = await response.json();
+    assert.ok(Buffer.from(read.data, 'base64').equals(bytes));
+    const attachmentDir = path.join(profile, 'hook-attachments', sessionId);
+    const matches = await Promise.all((await fs.readdir(attachmentDir)).map(async file =>
+      (await fs.readFile(path.join(attachmentDir, file))).equals(bytes)));
+    assert.ok(matches.includes(true), 'preservation writes to the task computer and the original task directory');
+  }
+  const remotePlan = await invoke('create', remoteInput);
+  const manualRemote = await invoke('run-now', remotePlan.id);
+  let [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.id, manualRemote.runId);
+  assert.equal(remoteRun.status, 'success', JSON.stringify(remoteRun));
+  assert.deepEqual(remoteStarts, [{ providerId: 'remote-provider', model: 'fixture-model' }]);
+  assert.equal(remoteSends.length, 1);
+  assert.equal((await storage.get(remoteRun.sessionId)).agentDeviceId, remotePeer);
+  assert.equal(path.normalize((await storage.get(remoteRun.sessionId)).workDir), path.normalize(profile));
+  await assertRecoveredAttachment(remoteRun.sessionId, 7);
+  await maker.closeSession(remoteRun.sessionId);
+
+  assert.deepEqual(remoteMemory, [{ enabled: true, index: 'fixture Host memory index' }]);
+  const resumedId = remoteRun.sessionId;
+  archivedRemoteSessions.add(resumedId);
+  opened.db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(resumedId);
+  await queue.enqueue(resumedId, { clientId: 'archived-remote-input', text: 'Follow-up after archive' }, undefined, {});
+  for (let remaining = 125; remaining > 0; remaining--) {
+    if (remoteSends.length === 2 && !queue.isTurnRunning(resumedId)) break;
+    await delay(80);
+  }
+  assert.equal(remoteSends.length, 2, 'an archived scheduled task still sends on its saved device');
+  assert.equal(opened.db.prepare('SELECT status FROM sessions WHERE id = ?').get(resumedId).status, 'active');
+  await assertRecoveredAttachment(resumedId, 8);
+  await maker.closeSession(resumedId);
+  assert.equal(hostedAttachmentPreservation(hostedRuns.at(-1).hostSessionId), undefined);
+  console.log('PASS Host scheduled Agent: 600,000-byte attachment preserved and read through the execution tunnel for a new and a restored task');
+
+  const automaticRemote = await invoke('create', { ...remoteInput, name: 'Automatic remote Agent plan', manual: false,
+    intervalMs: 250, kind: 'interval' });
+  for (let remaining = 125; remaining > 0; remaining--) {
+    [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'success') break;
+    assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
+    await delay(80);
+  }
+  assert.equal(remoteRun?.status, 'success', JSON.stringify(remoteRun));
+  assert.equal(remoteSends.length, 3);
+  await maker.closeSession(remoteRun.sessionId);
+
+  remoteOnline = false;
+  await invoke('run-now', remotePlan.id);
+  [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.status, 'failed');
+  assert.match(remoteRun.errorMsg ?? '', /offline/i);
+  assert.equal(remoteStarts.length, 3);
+  remoteOnline = true;
+  remoteAccess = false;
+  remoteGeneration++;
+  await invoke('run-now', remotePlan.id);
+  [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
+  assert.equal(remoteRun.status, 'failed');
+  assert.equal(remoteStarts.length, 3);
+  remoteAccess = true;
+  loseCallReceipt = true;
+  await invoke('run-now', remotePlan.id);
+  loseCallReceipt = false;
+  assert.equal(remoteStarts.length, 4);
+  assert.equal(remoteSends.length, 4, 'the received input is never resent after a lost receipt');
+  assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
+  console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
+
+
+  // Regression: a run-now task, owner model picker over the classic relay, then
+  // the Host queue and the hosted Agent handle. Only the native model process and
+  // the delivery of remote-Agent requests to the executor are fixture ports.
+  const selectionPlan = await invoke('create', { ...remoteInput, name: 'Remote model selection', agentKind: 'codex', effort: 'low' });
+  await invoke('run-now', selectionPlan.id);
+  const [selectionRun] = await invoke('list-runs', selectionPlan.id, 1);
+  assert.equal(selectionRun.status, 'success', JSON.stringify(selectionRun));
+  selectionId = selectionRun.sessionId;
+  selectionTasks.add(selectionId);
+  const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
+  const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
+  const createWebSocket = (address, headers) => new WebSocket(address, { headers });
+  let selectionLink;
+  const mobile = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-ios', createWebSocket,
+    getHello: () => ({ deviceName: 'Fixture iOS', platform: 'ios', appVersion: 'test', remoteControlEnabled: false }),
+  });
+  async function waitFor(check) {
+    for (let attempts = 125; attempts > 0; attempts--) {
+      if (check()) return;
+      await delay(80);
+    }
+    assert.ok(check(), 'the expected Device Link or queue state was not reached');
+  }
+  try {
+    selectionLink = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true, createWebSocket,
+      schedules: hostScheduler.operations,
+      invoke: createHostService({
+        setSessionModel: runtimeSelection.setModel,
+        setSessionEffort: runtimeSelection.setEffort,
+        setSessionFastMode: runtimeSelection.setFastMode,
+      }),
+      subscribe: hub.subscribe, sessionInTurn: queue.isTurnRunning,
+      disableShareAvailability: unexpected,
+    });
+    await selectionLink.setEnabled(true);
+    mobile.start();
+    await waitFor(() => selectionLink.state().status === 'online' && mobile.getStatus() === 'online');
+    await mobile.openLink('host', { controllerName: 'Fixture iOS', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+    const request = (channel, ...args) => mobile.invoke('host', { channel, args });
+    const call = async (channel, ...args) => {
+      const reply = await request(channel, ...args);
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      return reply.result;
+    };
+    const choose = (model, id = selectionId) => request('maker:set-model',
+      id, model, 'remote-provider', undefined, { effort: 'low', fastMode: false });
+    const before = readRoute();
+    assert.deepEqual(before, { model: 'fixture-model', providerId: 'remote-provider', agentDeviceId: remotePeer });
+    const assertRejected = async (model, code) => {
+      const reply = await choose(model);
+      assert.equal(reply.ok, false, JSON.stringify(reply));
+      assert.ok(reply.error.code === code || reply.error.message.startsWith('[' + code + ']'), JSON.stringify(reply));
+      assert.deepEqual(readRoute(), before);
+      assert.equal(runtimeSelection.projectIntent(selectionId), null);
+    };
+    await assertRejected('fixture-model-not-offered', 'MODEL_SELECTION_UNAVAILABLE');
+    remoteOnline = false;
+    await assertRejected('fixture-next-model', 'DEVICE_LINK_DEVICE_OFFLINE');
+    remoteOnline = true;
+    legacyExecutor = true;
+    await assertRejected('fixture-next-model', 'UNSUPPORTED_CAPABILITY');
+    legacyExecutor = false;
+    legacyRuntimeSelection = true;
+    await assertRejected('fixture-next-model', 'UNSUPPORTED_CAPABILITY');
+    legacyRuntimeSelection = false;
+    const accepted = await choose('fixture-next-model');
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    assert.equal(accepted.result.pendingUntilSend, true);
+    assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    // Settings for the pending model used to fail at the Host's catalog port.
+    // The Device Link settings endpoints must stage them without writing the old route.
+    const axesBefore = readAxes();
+    await call('maker:set-effort', selectionId, 'high');
+    await call('maker:set-fast-mode', selectionId, true);
+    for (const [channel, value] of [['maker:set-effort', 'medium'], ['maker:set-fast-mode', 'ultrafast']]) {
+      const unsupported = await request(channel, selectionId, value);
+      assert.equal(unsupported.ok, false, JSON.stringify(unsupported));
+      assert.match(unsupported.error.message, /unavailable/i);
+    }
+    assert.deepEqual(readRoute(), before);
+    assert.deepEqual(readAxes(), axesBefore);
+    const sendsBeforeSwitch = remoteSends.length;
+    await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
+    await waitFor(() => Boolean(queue.projection(selectionId).error) ||
+      (remoteSends.length > sendsBeforeSwitch && !queue.isTurnRunning(selectionId)));
+    assert.ok(!queue.projection(selectionId).error, JSON.stringify(queue.projection(selectionId)));
+    assert.equal(remoteSends.length, sendsBeforeSwitch + 1);
+    assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', effort: 'high', fastMode: true });
+    const switched = { ...before, model: 'fixture-next-model' };
+    assert.deepEqual(readRoute(), switched);
+    assert.deepEqual(readAxes(), { effort: 'high', fastMode: 1 });
+
+    // Editing the plan is separate from staging the existing task's next turn.
+    await call('maker:schedule:update', selectionPlan.id, { effort: 'high' });
+    const effortPlan = await call('maker:schedule:get', selectionPlan.id);
+    assert.deepEqual([effortPlan.effort, effortPlan.fastMode], ['high', false]);
+    await call('maker:schedule:update', selectionPlan.id, { fastMode: true });
+    const savedPlan = await call('maker:schedule:get', selectionPlan.id);
+    assert.deepEqual([savedPlan.agentDeviceId, savedPlan.effort, savedPlan.fastMode], [remotePeer, 'high', true]);
+    for (const patch of [{ effort: 'medium' }, { fastMode: 'ultrafast' }]) {
+      const rejected = await request('maker:schedule:update', selectionPlan.id, patch);
+      assert.equal(rejected.ok, false, JSON.stringify(rejected));
+      assert.match(rejected.error.message, /does not support/);
+      assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), savedPlan);
+    }
+    await call('maker:schedule:run-now', selectionPlan.id);
+    const [updatedRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
+    assert.equal(updatedRun.status, 'success', JSON.stringify(updatedRun));
+    assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-model', effort: 'high', fastMode: true });
+    // Acceptance regression: a joined catalog read can be stale even with
+    // noResultCache. Exercise a hot switch and a cold open independently of it.
+    for (const [boundary, removed] of [
+      ['live', 'model'], ['live', 'effort'], ['live', 'Fast at runtime'],
+      ['cold', 'provider'], ['cold', 'Fast'], ['cold', 'Fast at runtime'], ['cold', null],
+    ]) {
+      await call('maker:schedule:run-now', selectionPlan.id);
+      const [raceRun] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
+      assert.equal(raceRun.status, 'success', JSON.stringify(raceRun));
+      const raceId = raceRun.sessionId;
+      selectionTasks.add(raceId);
+      const originalRoute = readRoute(raceId);
+      const originalAxes = readAxes(raceId);
+      assert.ok(maker.getSession(raceId));
+      if (boundary === 'cold') await maker.closeSession(raceId);
+      const requested = { effort: removed === 'effort' ? 'high' : 'low', fastMode: removed?.startsWith('Fast') ?? false };
+      await call('maker:set-model', raceId, 'fixture-next-model', 'remote-provider', undefined, requested);
+      const overlap = { snapshot: executorProviders(), reads: 0, release: Promise.withResolvers() };
+      catalogOverlap = overlap;
+      if (removed === 'provider') withdrawnProvider = 'remote-provider';
+      else if (removed === 'model') withdrawnModel = 'fixture-next-model';
+      else if (removed === 'Fast at runtime') executorRejectsFast = true;
+      else if (removed) withdrawnAxis = removed;
+      const beforeSend = remoteSends.length;
+      const beforeStart = remoteStarts.length;
+      const enqueued = queue.enqueue(raceId, { clientId: 'overlapped-catalog', text: 'Apply the selected runtime configuration' }, undefined, {});
+      try { await waitFor(() => overlap.reads > 0); }
+      finally {
+        catalogOverlap = undefined;
+        overlap.release.resolve();
+      }
+      await enqueued;
+      await waitFor(() => Boolean(queue.projection(raceId).error) ||
+        (remoteSends.length > beforeSend && !queue.isTurnRunning(raceId)));
+      console.log('Final runtime admission:', JSON.stringify({
+        boundary, removed, requested, error: queue.projection(raceId).error ?? null,
+        executorStarts: remoteStarts.slice(beforeStart), executorTurns: remoteSendSettings.slice(beforeSend),
+        persisted: { ...readRoute(raceId), ...readAxes(raceId) },
+      }));
+      if (removed) {
+        const startedBeforeRejecting = boundary === 'cold' && removed === 'Fast at runtime';
+        assert.equal(remoteStarts.length, beforeStart + Number(startedBeforeRejecting));
+        assert.equal(remoteSends.length, beforeSend);
+        assert.match(String(queue.projection(raceId).error), /REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+        assert.deepEqual(readRoute(raceId), originalRoute);
+        assert.deepEqual(readAxes(raceId), originalAxes);
+      } else {
+        assert.ok(!queue.projection(raceId).error, JSON.stringify(queue.projection(raceId)));
+        assert.deepEqual(remoteStarts.slice(beforeStart), [{ model: 'fixture-next-model', providerId: 'remote-provider' }]);
+        assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', ...requested });
+        assert.deepEqual(readRoute(raceId), { ...originalRoute, model: 'fixture-next-model' });
+        assert.deepEqual(readAxes(raceId), { effort: requested.effort, fastMode: Number(requested.fastMode) });
+      }
+      withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
+      executorRejectsFast = false;
+      await maker.closeSession(raceId);
+    }
+    for (const [boundary, scenario] of [
+      ['live', 'verified alias'], ['cold', 'verified alias'],
+      ['live', 'wrong model'], ['cold', 'wrong model'],
+      ['live', 'native effort downgraded'], ['live', 'native Fast rejected'],
+      ['live', 'native tier unconfirmed'], ['cold', 'native tier unconfirmed'],
+      ['live', 'native tier confirmed'], ['cold', 'native tier confirmed'],
+      ['live', 'source revoked after apply'], ['cold', 'Fast withdrawn after apply'],
+      ['live', 'wrong receipt device'], ['cold', 'wrong receipt device'],
+    ]) {
+      await call('maker:schedule:run-now', selectionPlan.id);
+      const [run] = await call('maker:schedule:list-runs', selectionPlan.id, 1);
+      assert.equal(run.status, 'success', JSON.stringify(run));
+      const id = run.sessionId;
+      selectionTasks.add(id);
+      const original = { ...readRoute(id), ...readAxes(id) };
+      if (boundary === 'cold') await maker.closeSession(id);
+      runtimeCase = scenario;
+      runtimeReceipts.length = 0;
+      const requested = { effort: 'low', fastMode: ['Fast withdrawn after apply', 'native Fast rejected',
+        'native tier unconfirmed', 'native tier confirmed'].includes(scenario) };
+      await call('maker:set-model', id, selectionModel, 'remote-provider', undefined, requested);
+      const sent = remoteSends.length;
+      await queue.enqueue(id, { clientId: 'runtime-receipt', text: 'Use only a confirmed selection' }, undefined, {});
+      await waitFor(() => Boolean(queue.projection(id).error) || (remoteSends.length > sent && !queue.isTurnRunning(id)));
+      const persisted = { ...readRoute(id), ...readAxes(id) };
+      const error = queue.projection(id).error;
+      if (scenario === 'verified alias' || scenario === 'native tier confirmed') {
+        const actualModel = scenario === 'verified alias' ? runtimeWireModel : selectionModel;
+        assert.ok(!error, JSON.stringify(queue.projection(id)));
+        assert.equal(remoteSends.length, sent + 1);
+        assert.deepEqual(remoteSendSettings.at(-1), { model: actualModel, ...requested });
+        assert.deepEqual(runtimeReceipts[0], {
+          deviceId: remotePeer, providerId: 'remote-provider', requestedModel: selectionModel, model: actualModel, ...requested,
+        });
+        assert.deepEqual(persisted, { ...original, model: selectionModel, effort: 'low', fastMode: Number(requested.fastMode) });
+      } else {
+        assert.match(String(error), /REMOTE_AGENT_(PROVIDER_NOT_ALLOWED|RUNTIME_UNCONFIRMED)/);
+        assert.equal(remoteSends.length, sent);
+        assert.deepEqual(persisted, original);
+        assert.ok(!maker.getSession(id));
+        assert.equal(runtimeReceipts.length, Number(scenario === 'wrong receipt device'));
+      }
+      console.log('Verified runtime receipt:', JSON.stringify({ boundary, scenario, receipts: runtimeReceipts,
+        execution: remoteSendSettings.slice(sent), persisted, error }));
+      runtimeCase = withdrawnProvider = withdrawnAxis = undefined;
+      await maker.closeSession(id);
+    }
+    // A profile can still have the owner's saved selection under an automation override.
+    // Seed that pre-existing row and go through the same Device Link entry as the pending pick.
+    const savedTask = updatedRun.sessionId;
+    const savedBaseline = { ...before, agentKind: 'codex', scopeId: 'saved-owner-selection', effort: 'high', fastMode: true };
+    opened.db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(JSON.stringify(savedBaseline), savedTask);
+    const readBaseline = () => JSON.parse(opened.db.prepare('SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?').get(savedTask).baseline);
+    const runningAxes = readAxes(savedTask);
+    await call('maker:set-effort', savedTask, 'low');
+    await call('maker:set-fast-mode', savedTask, false);
+    const modifiedBaseline = { ...savedBaseline, effort: 'low', fastMode: false };
+    assert.deepEqual(readBaseline(), modifiedBaseline);
+    assert.deepEqual(readAxes(savedTask), runningAxes);
+    await maker.closeSession(savedTask);
+
+    await maker.closeSession(selectionId);
+    assert.equal((await choose('fixture-model')).ok, true);
+    remoteAccess = false;
+    const axesAfterSwitch = readAxes();
+    for (const [channel, value] of [['maker:set-effort', 'high'], ['maker:set-fast-mode', true]]) {
+      const rejected = await request(channel, selectionId, value);
+      assert.equal(rejected.ok, false, JSON.stringify(rejected));
+      assert.match(rejected.error.message, /revoked/i);
+    }
+    assert.deepEqual(readAxes(), axesAfterSwitch);
+    const rejectedBaseline = await request('maker:set-effort', savedTask, 'high');
+    assert.equal(rejectedBaseline.ok, false, JSON.stringify(rejectedBaseline));
+    assert.match(rejectedBaseline.error.message, /revoked/i);
+    assert.deepEqual(readBaseline(), modifiedBaseline);
+    const planBeforeRejection = await call('maker:schedule:get', selectionPlan.id);
+    for (const patch of [{ effort: 'low' }, { fastMode: false }]) {
+      const rejected = await request('maker:schedule:update', selectionPlan.id, patch);
+      assert.equal(rejected.ok, false, JSON.stringify(rejected));
+      assert.match(rejected.error.message, /revoked/i);
+      assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), planBeforeRejection);
+    }
+    const rejectedPlan = await request('maker:schedule:update', selectionPlan.id, {
+      model: 'fixture-next-model', modelAgentKind: 'codex', modelAgentDeviceId: remotePeer,
+      providerId: 'remote-provider', effort: 'low', fastMode: false,
+    });
+    assert.equal(rejectedPlan.ok, false, JSON.stringify(rejectedPlan));
+    assert.match(rejectedPlan.error.message, /revoked/i);
+    assert.deepEqual(await call('maker:schedule:get', selectionPlan.id), planBeforeRejection);
+    await call('maker:schedule:update', selectionPlan.id, { name: 'Rename while executor is unavailable' });
+    const renamed = await call('maker:schedule:get', selectionPlan.id);
+    assert.deepEqual([renamed.name, renamed.model, renamed.agentDeviceId, renamed.effort, renamed.fastMode],
+      ['Rename while executor is unavailable', savedPlan.model, remotePeer, 'high', true]);
+    const sendsBeforeRevocation = remoteSends.length;
+    await queue.enqueue(selectionId, { clientId: 'remote-model-revoked', text: 'Do not dispatch' }, undefined, {});
+    await waitFor(() => Boolean(queue.projection(selectionId).error));
+    assert.match(String(queue.projection(selectionId).error), /revoked/i);
+    assert.deepEqual(readRoute(), switched);
+    assert.equal(remoteSends.length, sendsBeforeRevocation);
+    assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start after a rejected remote model change');
+    console.log('PASS Host scheduled task: Device Link model, effort and Fast stage until send; saved plan axes apply on the next run; unsupported and revoked settings preserve the route');
+  } finally {
+    catalogOverlap?.release.resolve();
+    catalogOverlap = undefined;
+    withdrawnModel = undefined;
+    withdrawnAxis = undefined;
+    remoteAccess = true;
+    remoteOnline = true;
+    legacyExecutor = false;
+    legacyRuntimeSelection = false;
+    mobile.stop();
+    await selectionLink?.stop();
+    await relay.close();
+    await maker.closeSession(selectionId);
+  }
+
   const confirmations = createHostConfirmations({ current: () => true });
   const localI18n = createMainI18n(() => ['zh-CN']);
   const tools = createHostToolService({
@@ -757,10 +1327,16 @@ setInterval(() => {}, 1000);
     const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
     const catalog = await readModels({ agent: 'claude-code' });
     assert.equal(catalog.ok, true, JSON.stringify(catalog));
-    assert.deepEqual(catalog.data.locations, [{ agentDeviceId: 'local', name: 'local' }]);
+    assert.deepEqual(catalog.data.locations, [
+      { agentDeviceId: 'local', name: 'local' },
+      { agentDeviceId: remotePeer, name: 'Fixture Agent computer' },
+    ]);
     const offered = catalog.data.claude_code.find(entry => entry.id === 'chosen-model');
     assert.equal(offered.defaultProviderId, 'chosen-source');
-    assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'REMOTE_UNSUPPORTED');
+    const remoteCatalog = await readModels({ agent: 'claude-code', agentDeviceId: remotePeer });
+    assert.equal(remoteCatalog.ok, true, JSON.stringify(remoteCatalog));
+    assert.equal(remoteCatalog.data.claude_code[0].defaultProviderId, 'remote-provider');
+    assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'PERMISSION_DENIED');
     // The actual Host Agent tool must stabilize locally saved hooks before the
     // ordinary timer can run them. Verify the result with a real subprocess.
     const mcpEngine = hostScheduler.mcp.getScheduler();
@@ -1264,6 +1840,7 @@ setInterval(() => {}, 1000);
   usageRecording?.close();
   await queue?.dispose();
   await maker?.shutdown();
+  await scheduledAgentHost?.abortAll();
   await host?.resetScheduler();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });

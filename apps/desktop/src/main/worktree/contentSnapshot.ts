@@ -12,6 +12,7 @@ import {
   computeStage0IndexTree,
   hasActiveGitOperation,
   hasActiveGitOperationInDir,
+  hasPreservableGitDirStateInDir,
   liveConflictStateMatches,
   readUnmergedIndexEntries,
   resolveWorktreeIndexAndGitDir,
@@ -366,7 +367,7 @@ export async function captureWorktreeContent(
       indexTree = await computeStage0IndexTree(worktreePath, stage0Index, unmergedEntries);
     }
     let conflict: CapturedConflictState | null = null;
-    if (captureConflictState && (unmergedEntries.length > 0 || await hasActiveGitOperationInDir(gitDir))) {
+    if (captureConflictState && (unmergedEntries.length > 0 || await hasPreservableGitDirStateInDir(gitDir))) {
       try {
         conflict = await captureWorktreeConflictState(worktreePath, temp, unmergedEntries, head, identity, gitDir);
       } catch (error) {

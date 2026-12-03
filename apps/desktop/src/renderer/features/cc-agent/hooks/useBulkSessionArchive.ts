@@ -5,7 +5,8 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
+import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
@@ -72,7 +73,7 @@ export function useBulkSessionArchive({
     }
 
     const scheduleWarning = await archiveScheduleWarningMany(t, candidates);
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
@@ -90,15 +91,27 @@ export function useBulkSessionArchive({
         : t('ccAgent.sidebar.bulkSelection.confirmArchive.description', {
             count: candidates.length,
           });
-    const description =
-      baseDescription +
-      (dirtyCount > 0
-        ? ' ' +
-          t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
+    const description = [
+      baseDescription,
+      dirtyCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
             count: dirtyCount,
           })
-        : '') +
-      (scheduleWarning ? ' ' + scheduleWarning : '');
+        : '',
+      gitOperationCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', {
+            count: gitOperationCount,
+          })
+        : '',
+      unverifiedCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.unverifiedWorktreeWarning', {
+            count: unverifiedCount,
+          })
+        : '',
+      scheduleWarning,
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmArchive.title'),
@@ -123,6 +136,10 @@ export function useBulkSessionArchive({
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
           }
           makerChatStore.purgeSession(session.id);
+          invalidateSessionScrollBookmark(
+            session.id,
+            statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined,
+          );
           // Archive is reversible: retain the unsent draft and staged attachments.
         } catch (err) {
           log.error('[bulk session archive]', err);
