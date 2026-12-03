@@ -116,22 +116,23 @@ export function currentBuddyName(
   return name || null;
 }
 
-/** The live title of a task this chat refers to; remote chats read that computer's mirror. */
+/** The live title of a task this chat refers to; reads the target computer's store, never mixing local and remote IDs. */
 export function useLinkedTaskTitle(sessionId: string | undefined, hostSessionId: string | undefined, fallback: string | null): string | null {
   const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const resolvedId = target?.sessionId ?? sessionId;
   const hostDeviceId = getStickySessionDeviceId(hostSessionId);
-  // An explicit receipt device wins over the computer hosting the teammate chat.
-  // Only a session owned by this computer may borrow a local buddy's name.
+  // An explicit receipt device wins over the computer hosting the chat.
+  // Only a session owned by this computer may read a local buddy's name or local task title.
   const deviceId = target?.deviceId ?? hostDeviceId ?? getStickySessionDeviceId(resolvedId);
-  const buddyName = currentBuddyName(resolvedId, !deviceId || deviceId === selfDeviceId, useBotProfiles());
+  const onThisComputer = !deviceId || deviceId === selfDeviceId || deviceId === 'local';
+  const buddyName = currentBuddyName(resolvedId, onThisComputer, useBotProfiles());
   const localTitle = useSyncExternalStore(
     (onChange) => sessionsStore.subscribe(onChange),
-    () => (hostDeviceId || !resolvedId ? null : sessionsStore.getTitleById(resolvedId)),
+    () => (onThisComputer && resolvedId ? sessionsStore.getTitleById(resolvedId) : null),
   );
-  const remoteTitle = useRemoteSessionTitle(hostDeviceId ? resolvedId : undefined);
-  return buddyName || (hostDeviceId ? remoteTitle : localTitle) || fallback;
+  const remoteTitle = useRemoteSessionTitle(onThisComputer ? undefined : resolvedId, deviceId ?? undefined);
+  return buddyName || (onThisComputer ? localTitle : remoteTitle) || fallback;
 }
 
 /** Opens a task this chat refers to, or null where the chat cannot navigate there. */

@@ -1780,11 +1780,13 @@ export function retryRemoteSessionBootstrap(deviceId: string): void {
   bootstrapRetryImpl?.(deviceId);
 }
 
-/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。 */
-export function useRemoteSessionTitle(sessionId: string | undefined): string | null {
-  return useSyncExternalStore(subscribe, () =>
-    sessionId ? actions.getSessionTitle(sessionId) : null,
-  );
+/** 组件内订阅:单个远端任务的当前标题(按 id 索引,不随其它任务变化而扫描列表)。传 deviceId 时仅在该设备持有该任务时返回。 */
+export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {
+  return useSyncExternalStore(subscribe, () => {
+    if (!sessionId) return null;
+    if (deviceId && actions.getSessionDeviceId(sessionId) !== deviceId) return null;
+    return actions.getSessionTitle(sessionId);
+  });
 }
 
 /** 组件内订阅:返回扁平远端会话快照(喂给 sidebar 合并点)。 */
