@@ -1354,15 +1354,32 @@ function markdownEscaped(text: string, index: number): boolean {
 
 function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = [];
-  let fence: { start: number; marker: string; length: number; quoteDepth: number } | undefined;
-  const fences = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d+\.)[ \t]+)?)(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm;
-  for (const match of text.matchAll(fences)) {
-    const quoteDepth = match[1].replace(/[^>]/g, "").length;
+  let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
+  let list: { quoteDepth: number; indent: number } | undefined;
+  const fences = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d+\.)[ \t]+)?)(`{3,}|~{3,})([^\n]*)(?:\n|$)/;
+  for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
+    if (!line[0]) continue;
+    const quote = line[0].match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+    const quoteDepth = quote.replace(/[^>]/g, "").length;
+    const content = line[0].slice(quote.length);
+    const indent = content.match(/^[ \t]*/)?.[0].length ?? 0;
+    if (fence && (quoteDepth < fence.quoteDepth ||
+      (fence.listIndent > 0 && content.trim() && indent < fence.listIndent))) {
+      ranges.push({ start: fence.start, end: line.index, block: true });
+      fence = undefined;
+    }
+    if (!fence) {
+      if (list && (quoteDepth !== list.quoteDepth || (content.trim() && indent < list.indent))) list = undefined;
+      const item = content.match(/^[ \t]*(?:[-+*]|\d+\.)[ \t]+/);
+      if (item) list = { quoteDepth, indent: item[0].length };
+    }
+    const match = line[0].match(fences);
+    if (!match) continue;
     if (!fence) {
       if (match[2][0] === "`" && match[3].includes("`")) continue;
-      fence = { start: match.index, marker: match[2][0], length: match[2].length, quoteDepth };
+      fence = { start: line.index, marker: match[2][0], length: match[2].length, quoteDepth, listIndent: list?.indent ?? 0 };
     } else if (quoteDepth === fence.quoteDepth && match[2][0] === fence.marker && match[2].length >= fence.length && !match[3].trim()) {
-      ranges.push({ start: fence.start, end: match.index + match[0].length, block: true });
+      ranges.push({ start: fence.start, end: line.index + line[0].length, block: true });
       fence = undefined;
     }
   }
