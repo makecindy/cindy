@@ -214,7 +214,11 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    // 本机组设置异步读入；同意按钮在目录分类完成前是禁用的，等它真正可用再点，
+    // 避免共享 CI 上读组慢于弹窗出现时点击被吞掉（Windows shard 7 曾偶发失败）。
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
