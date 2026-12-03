@@ -3213,6 +3213,7 @@
             "hint": "Pilih format pesan yang benar-benar diterapkan layanan ASR.",
             "ariaLabel": "Protokol ASR real-time kustom",
             "openai": "Protokol transkripsi OpenAI",
+            "azureOpenai": "Azure OpenAI (api-key)",
             "qwen": "ASR real-time Qwen"
           },
           "websocketUrl": {

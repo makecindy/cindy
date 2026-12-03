@@ -24,7 +24,10 @@ import {
   makeRecorderSessionId,
 } from './VoiceInputSessionRecorder.js';
 
+type RealtimeAuthMode = 'bearer' | 'azure-api-key';
+
 export type RealtimeAsrWebSocketProviderOptions = {
+  authMode?: RealtimeAuthMode;
   accessTokenProvider: () => Promise<string | null>;
   connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
   /** Optional WS origin hint so system proxy resolution can overlap connectionProvider(). */
@@ -143,6 +146,7 @@ export function invalidatePrewarmedRealtimeAsrWebSocketSession(): void {
 }
 
 type RealtimeConnectionConfig = {
+  authMode: RealtimeAuthMode;
   realtimeUrl: string;
   extraHeaders: Record<string, string>;
   connectionKey: string;
@@ -150,11 +154,13 @@ type RealtimeConnectionConfig = {
 
 function resolveRealtimeConnectionConfig(options: RealtimeAsrWebSocketProviderOptions): RealtimeConnectionConfig {
   const realtimeUrl = options.realtimeUrl ?? OPENAI_REALTIME_TRANSCRIPTION_URL;
+  const authMode = options.authMode ?? 'bearer';
   const extraHeaders = normalizeExtraHeaders(options.extraHeaders);
   return {
     realtimeUrl,
     extraHeaders,
-    connectionKey: realtimeConnectionKey(realtimeUrl, extraHeaders),
+    authMode,
+    connectionKey: realtimeConnectionKey(realtimeUrl, extraHeaders, authMode),
   };
 }
 
@@ -170,19 +176,21 @@ function normalizeExtraHeaders(headers: Record<string, string> | undefined): Rec
   return normalized;
 }
 
-function realtimeConnectionKey(realtimeUrl: string, extraHeaders: Record<string, string>): string {
+function realtimeConnectionKey(realtimeUrl: string, extraHeaders: Record<string, string>, authMode: RealtimeAuthMode): string {
   const headerKey = Object.entries(extraHeaders)
     .map(([key, value]) => `${key.toLowerCase()}=${value}`)
     .sort()
     .join('&');
-  return `${realtimeUrl}::${headerKey}`;
+  return `${authMode}::${realtimeUrl}::${headerKey}`;
 }
 
-function realtimeHeaders(accessToken: string, extraHeaders: Record<string, string>): Record<string, string> {
-  return {
-    Authorization: `Bearer ${accessToken}`,
-    ...extraHeaders,
-  };
+function realtimeHeaders(
+  accessToken: string,
+  connection: RealtimeConnectionConfig,
+  dynamicHeaders?: Record<string, string>,
+): Record<string, string> {
+  if (connection.authMode === 'azure-api-key') return { 'api-key': accessToken };
+  return { Authorization: 'Bearer ' + accessToken, ...connection.extraHeaders, ...dynamicHeaders };
 }
 
 function warmConfigKey(
@@ -381,7 +389,7 @@ function createWarmRealtimeSession(
 
     await new Promise<void>((resolve, reject) => {
       const socket = new WebSocket(connection.realtimeUrl, {
-        headers: realtimeHeaders(accessToken, connection.extraHeaders),
+        headers: realtimeHeaders(accessToken, connection),
         agent: wsAgent,
       });
       let settled = false;
@@ -718,10 +726,8 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
   private readonly recognitionHints?: AsrRecognitionHints;
   private readonly hintsFingerprint: string;
   private readonly model: string;
-  private readonly realtimeUrl: string;
   private activeRealtimeUrl: string;
-  private readonly extraHeaders: Record<string, string>;
-  private readonly connectionKey: string;
+  private readonly connection: RealtimeConnectionConfig;
   private readonly credentialCacheKey: string;
   private readonly pcmSampleRate: number;
   private readonly protocolProfile: VoiceInputRealtimeProtocolProfile;
@@ -802,10 +808,8 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     this.protocolProfile = options.protocolProfile ?? 'openai-transcription-manual';
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
     const connection = resolveRealtimeConnectionConfig(options);
-    this.realtimeUrl = connection.realtimeUrl;
     this.activeRealtimeUrl = connection.realtimeUrl;
-    this.extraHeaders = connection.extraHeaders;
-    this.connectionKey = connection.connectionKey;
+    this.connection = connection;
     this.credentialCacheKey = options.credentialCacheKey ?? '';
     this.providerKind = options.providerKind ?? 'openai-realtime-whisper';
     this.missingCredentialMessage =
@@ -864,12 +868,12 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     if (this.stopRequested) throw new Error('Realtime ASR connection stopped.');
     const accessToken = dynamicConnection?.authorizationToken ?? await this.accessTokenProvider();
     if (!accessToken) throw new Error(this.missingCredentialMessage);
-    const realtimeUrl = dynamicConnection?.websocketUrl ?? this.realtimeUrl;
+    const realtimeUrl = dynamicConnection?.websocketUrl ?? this.connection.realtimeUrl;
     this.activeRealtimeUrl = realtimeUrl;
     this.resetTranscriptState();
 
     const warm = dynamicConnection ? null : takeWarmRealtimeSession(
-      this.connectionKey,
+      this.connection.connectionKey,
       this.credentialCacheKey,
       this.model,
       this.sourceLanguage,
@@ -907,10 +911,7 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
     // 代理解析期间可能已停录:复查后再建连,不留没人回收的 socket。
     if (this.stopRequested) throw new Error('Realtime ASR connection stopped.');
     const socket = new WebSocket(realtimeUrl, {
-      headers: realtimeHeaders(accessToken, {
-        ...this.extraHeaders,
-        ...dynamicConnection?.headers,
-      }),
+      headers: realtimeHeaders(accessToken, this.connection, dynamicConnection?.headers),
       agent: wsAgent,
     });
     if (dynamicConnection?.onUpgradeResponse) {
@@ -1688,10 +1689,7 @@ export class RealtimeAsrWebSocketProvider implements AsrProvider {
       : await createOutboundHttpAgent(dynamicConnection.websocketUrl);
     if (this.stopRequested) throw new Error('Realtime ASR standby connection stopped.');
     const socket = new WebSocket(dynamicConnection.websocketUrl, {
-      headers: realtimeHeaders(dynamicConnection.authorizationToken, {
-        ...this.extraHeaders,
-        ...dynamicConnection.headers,
-      }),
+      headers: realtimeHeaders(dynamicConnection.authorizationToken, this.connection, dynamicConnection.headers),
       agent: wsAgent,
     });
     if (dynamicConnection.onUpgradeResponse) {

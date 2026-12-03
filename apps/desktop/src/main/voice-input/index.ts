@@ -1291,7 +1291,7 @@ function buildCustomRealtimeAsrProviderOptions(
   recognitionHints?: AsrRecognitionHints,
 ): RealtimeAsrWebSocketProviderOptions {
   const profile = getVoiceInputAsrProfile('custom-realtime-asr');
-  const openAiProtocol = config.protocol === 'openai-realtime';
+  const openAiProtocol = config.protocol !== 'qwen-realtime';
   const apiKey = getProviderSecretStore().get('voice-asr');
   const ownerIdentity = getActiveAppSession().dataOwnerId ?? 'local';
   return {
@@ -1301,6 +1301,7 @@ function buildCustomRealtimeAsrProviderOptions(
       : '',
     model: config.model,
     realtimeUrl: resolveVoiceInputCustomAsrWebsocketUrl(config),
+    authMode: config.protocol === 'azure-openai-realtime' ? 'azure-api-key' : 'bearer',
     sourceLanguage,
     recognitionHints,
     pcmSampleRate: openAiProtocol ? 24_000 : 16_000,
