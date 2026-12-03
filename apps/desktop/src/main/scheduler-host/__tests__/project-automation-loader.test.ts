@@ -172,6 +172,7 @@ async function withConcurrentProject(
     scheduler: Scheduler;
     sessionDirs: string[];
     sessionProjectDirs: Array<string | null>;
+    sessionRemoteHostIds: Array<string | null>;
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
@@ -186,6 +187,7 @@ async function withConcurrentProject(
   const stored = new Map<string, Schedule>();
   const sessionDirs: string[] = [];
   const sessionProjectDirs: Array<string | null> = [];
+  const sessionRemoteHostIds: Array<string | null> = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
@@ -212,11 +214,15 @@ async function withConcurrentProject(
     scheduler,
     storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
     getDb: () => ({
-      select: (projection: { projectDir?: unknown } = {}) => ({
+      select: (projection: { projectDir?: unknown; remoteHostId?: unknown } = {}) => ({
         from: (table: unknown) => ({
           where: () => {
             if (table === sessions) return 'projectDir' in projection
-              ? sessionDirs.map((workingDir, index) => ({ workingDir, projectDir: sessionProjectDirs[index] ?? null }))
+              ? sessionDirs.map((workingDir, index) => ({
+                workingDir,
+                projectDir: sessionProjectDirs[index] ?? null,
+                remoteHostId: sessionRemoteHostIds[index] ?? null,
+              }))
               : sessionDirs.map((workingDir) => ({ workingDir }));
             if (table === schedules) return [...stored.values()].filter((s) => s.source === 'project');
             return { limit: async () => [] };
@@ -243,7 +249,7 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, validate,
+    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
       setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
@@ -343,6 +349,29 @@ it('discovers base project automations when a session runs in a managed worktree
     expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
     expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
     expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+// Test value
+// - Production entry and visible result: listPendingImports never presents a local configuration for a remote SSH session.
+// - Bug / rule basis: PR #14971 review thread; SSH session paths belong to the remote host, while this loader reads local disk.
+// - Coverage gap: the base-project candidate added for managed worktree sessions did not retain the session host identity.
+// - Minimum failing input: a managed-worktree SSH session whose remote project path also has a local fixture configuration.
+// - Tier: unit; the production loader's path selection is exercised with a colliding in-memory fixture.
+// - Single-file command wall time: approximately 2.3 seconds.
+it('does not discover local project automations from SSH session paths', async () => {
+  await withConcurrentProject(async ({
+    dir, loader, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, files, fileKey,
+  }) => {
+    const remoteProjectDir = path.join(dir, 'remote-project');
+    const remoteWorktreeDir = path.join(remoteProjectDir, '.cindy-worktrees', 'task');
+    files.set(fileKey(path.join(remoteProjectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(remoteWorktreeDir);
+    sessionProjectDirs.push(remoteProjectDir);
+    sessionRemoteHostIds.push('ssh-host');
+
     expect(await loader.listPendingImports()).toEqual([]);
   });
 });

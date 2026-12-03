@@ -601,10 +601,16 @@ export class ProjectAutomationLoader {
     for (const row of projectSchedules) await add(row.workingDir);
 
     const projectSessions = await this.deps.getDb()
-      .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
+      .select({
+        workingDir: sessions.workingDir,
+        projectDir: sessions.projectDir,
+        remoteHostId: sessions.remoteHostId,
+      })
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
     for (const row of projectSessions) {
+      // SSH session paths belong to the remote host; this loader reads only local files.
+      if (row.remoteHostId) continue;
       await add(row.workingDir);
       // Tasks may execute in managed worktrees while their base project remains
       // the ordinary project directory. Keep that project discoverable for import.
