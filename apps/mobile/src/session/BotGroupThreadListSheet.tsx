@@ -193,6 +193,8 @@ function mergeLiveThreads(
 export function BotGroupThreadListSheet({
   visible,
   groupId,
+  historyRevision,
+  threadReadSignature,
   threads,
   filter,
   onFilterChange,
@@ -205,6 +207,8 @@ export function BotGroupThreadListSheet({
 }: {
   visible: boolean;
   groupId?: string;
+  historyRevision?: string;
+  threadReadSignature?: string;
   threads: readonly BotGroupThreadSummary[];
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
@@ -240,8 +244,11 @@ export function BotGroupThreadListSheet({
     loadingMore: boolean;
     loadMoreError: boolean;
   }>({ status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
-  const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
-  const lastLiveSignatureRef = useRef(liveThreadsSignature);
+  const liveInvalidationKey = useMemo(
+    () => `${liveThreadsSignatureOf(threads)}\n${threadReadSignature ?? ''}`,
+    [threadReadSignature, threads],
+  );
+  const lastLiveSignatureRef = useRef(liveInvalidationKey);
 
   useEffect(() => {
     setQuery('');
@@ -264,8 +271,15 @@ export function BotGroupThreadListSheet({
     headControllerRef.current = controller;
     headInFlightRef.current = true;
     pendingLiveRefreshRef.current = false;
-    const cacheKey = `${groupId ?? ''}:${filter}`;
+    const roomPrefix = `${groupId ?? ''}:`;
+    const revPrefix = `${roomPrefix}${historyRevision ?? ''}:`;
+    const cacheKey = `${revPrefix}${filter}`;
     if (mode === 'query') {
+      for (const existingKey of [...pageCacheRef.current.keys()]) {
+        if (existingKey.startsWith(roomPrefix) && !existingKey.startsWith(revPrefix)) {
+          pageCacheRef.current.delete(existingKey);
+        }
+      }
       const cached = !debouncedQuery ? pageCacheRef.current.get(cacheKey) : undefined;
       setServerState(cached
         ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
@@ -290,10 +304,15 @@ export function BotGroupThreadListSheet({
           }
         }
         if (mode === 'live') {
+          if (!result.hasMore) {
+            loadMoreControllerRef.current?.abort();
+            loadMoreControllerRef.current = null;
+          }
           setServerState(previous => ({
             ...previous,
             status: 'ready',
             refreshing: false,
+            loadingMore: result.hasMore ? previous.loadingMore : false,
             ...mergeBotGroupServerThreadHeadPage(previous, result),
           }));
         } else {
@@ -329,11 +348,11 @@ export function BotGroupThreadListSheet({
 
   useEffect(() => {
     if (!visible || !serverIndexEnabled) {
-      lastLiveSignatureRef.current = liveThreadsSignature;
+      lastLiveSignatureRef.current = liveInvalidationKey;
       return;
     }
-    if (lastLiveSignatureRef.current === liveThreadsSignature) return;
-    lastLiveSignatureRef.current = liveThreadsSignature;
+    if (lastLiveSignatureRef.current === liveInvalidationKey) return;
+    lastLiveSignatureRef.current = liveInvalidationKey;
     if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
     liveRefreshTimerRef.current = setTimeout(() => {
       liveRefreshTimerRef.current = null;
@@ -345,7 +364,7 @@ export function BotGroupThreadListSheet({
         liveRefreshTimerRef.current = null;
       }
     };
-  }, [liveThreadsSignature, serverIndexEnabled, visible]);
+  }, [liveInvalidationKey, serverIndexEnabled, visible]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -389,7 +408,7 @@ export function BotGroupThreadListSheet({
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
     };
-  }, [debouncedQuery, filter, groupId, listThreads, reloadNonce, serverIndexEnabled, visible]);
+  }, [debouncedQuery, filter, groupId, historyRevision, listThreads, reloadNonce, serverIndexEnabled, visible]);
 
   const handleLoadMore = useCallback(() => {
     if (!serverIndexEnabled || !listThreads || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
@@ -408,6 +427,7 @@ export function BotGroupThreadListSheet({
       .then(result => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setServerState(previous => {
+          if (!previous.loadingMore) return previous;
           const seen = new Set(previous.items.map(item => item.rootId));
           const appended = result.threads.filter(item => !seen.has(item.rootId));
           return {
@@ -424,7 +444,9 @@ export function BotGroupThreadListSheet({
       })
       .catch(() => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+        setServerState(previous => (previous.loadingMore
+          ? { ...previous, loadingMore: false, loadMoreError: true }
+          : previous));
       });
   }, [debouncedQuery, filter, listThreads, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 

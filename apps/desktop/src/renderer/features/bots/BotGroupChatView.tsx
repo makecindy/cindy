@@ -2148,6 +2148,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         filter={threadListFilter} onFilterChange={setThreadListFilter}
         syncing={group.threadsSyncing === true}
         serverIndexed={group.supportsGroupThreadIndex === true}
+        historyRevision={group.historyRevision}
+        threadReadSignature={group.threadReadSignature}
         pageCache={threadListPageCacheRef.current}
         onOpenThread={openThreadFromList} onLocateRoot={locateThreadRoot}
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />

@@ -7765,6 +7765,192 @@ describe('sidebar topic reply navigation', () => {
     expect(listThreadsCalls.some(call => call.before === '40')).toBe(true);
   });
 
+  // Unit, PR #15099 Codex Wave-3 (P1 historyRevision reset + P2 in-flight load-more boundary +
+  // P2 cross-device threadReadSignature refresh + P2 pause live refreshes while window hidden).
+  // Minimal input: 2-item page 1 + in-flight page 2 + live head push + hidden read-sig change + historyRevision bump.
+  it('preserves in-flight pagination boundary, refreshes on read-state changes while pausing when hidden, and resets on historyRevision change', async () => {
+    const id101 = '80000000-0000-4000-8000-000000000071';
+    const id100 = '80000000-0000-4000-8000-000000000072';
+    const id81 = '80000000-0000-4000-8000-000000000073';
+    const id80 = '80000000-0000-4000-8000-000000000074';
+    const idNewRev = '80000000-0000-4000-8000-000000000075';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, unreadCount = 0) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: unreadCount, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    const hiddenListeners = new Set<(hidden: boolean) => void>();
+    const prevOnWindowHiddenChange = (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange;
+    (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = (cb: (hidden: boolean) => void) => {
+      hiddenListeners.add(cb);
+      return () => { hiddenListeners.delete(cb); };
+    };
+
+    let resolveLoadMore!: (value: unknown) => void;
+    let headCallCount = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '81') {
+        return new Promise(resolve => { resolveLoadMore = resolve; });
+      }
+      headCallCount += 1;
+      if (headCallCount === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id100, 'Thread 100', '100', 2), makeRow(id81, 'Boundary 81', '81')],
+          hasMore: true,
+          nextBefore: '81',
+        });
+      }
+      if (headCallCount === 2) {
+        // Live refresh arrives while Load more (before: '81') is STILL in flight, pushing '81' past nextBefore '82'.
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id101, 'New Thread 101', '101'), makeRow(id100, 'Thread 100', '100', 2)],
+          hasMore: true,
+          nextBefore: '82',
+        });
+      }
+      if (headCallCount === 3) {
+        // Triggered on window restore after cross-device threadReadSignature update: unread cleared to 0.
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id101, 'New Thread 101', '101'), makeRow(id100, 'Thread 100', '100', 0)],
+          hasMore: true,
+          nextBefore: '82',
+        });
+      }
+      // After historyRevision changes (RESET_REQUIRED): only newly authorized thread exists.
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(idNewRev, 'Authorized Rev2 Thread', '200')],
+        hasMore: true,
+        nextBefore: '200',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      historyRevision: 'rev-1',
+      threadReadSignature: `${id100}:50:1`,
+      threads: [makeRow(id100, 'Thread 100', '100', 0)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    try {
+      renderView();
+      const headerBtn = await screen.findByTestId('bot-group-threads-button');
+      fireEvent.click(headerBtn);
+      const panel = await screen.findByTestId('bot-group-thread-list-panel');
+      await within(panel).findByText('Boundary 81');
+      expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeTruthy();
+
+      // 1) Start first Load more (before: '81') — leave it in flight.
+      fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+      await waitFor(() => expect(resolveLoadMore).toBeTypeOf('function'));
+
+      vi.useFakeTimers();
+      try {
+        // 2) Live head refresh lands BEFORE Load more finishes -> 'Boundary 81' must NOT be dropped.
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threadReadSignature: `${id100}:50:1`,
+          threads: [makeRow(id101, 'New Thread 101', '101', 0), makeRow(id100, 'Thread 100', '100', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(headCallCount).toBe(2);
+        expect(within(panel).getByText('New Thread 101')).toBeTruthy();
+        expect(within(panel).getByText('Boundary 81')).toBeTruthy();
+
+        // Now resolve Load more ('80'): all of 101, 100, 81, 80 must be present with zero gaps.
+        await act(async () => {
+          resolveLoadMore({
+            ok: true,
+            threads: [makeRow(id80, 'Page2 80', '80')],
+            hasMore: true,
+            nextBefore: '80',
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Boundary 81')).toBeTruthy();
+        expect(within(panel).getByText('Page2 80')).toBeTruthy();
+
+        // 3) Hide desktop window -> cross-device threadReadSignature changes (window-local group.threads unchanged).
+        // Must NOT call /threads while hidden!
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(true);
+        });
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threadReadSignature: `${id100}:100:1`,
+          threads: [makeRow(id101, 'New Thread 101', '101', 0), makeRow(id100, 'Thread 100', '100', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(headCallCount).toBe(2);
+
+        // Restore window -> single coalesced refresh runs and clears historical unread badge.
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(false);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(headCallCount).toBe(3);
+        expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeNull();
+
+        // 4) historyRevision changes (RESET_REQUIRED) -> older tail pages from rev-1 MUST be cleared!
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-2',
+          threadReadSignature: `${id100}:100:1`,
+          threads: [makeRow(idNewRev, 'Authorized Rev2 Thread', '200', 0)],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(headCallCount).toBe(4);
+        expect(within(panel).getByText('Authorized Rev2 Thread')).toBeTruthy();
+        expect(within(panel).queryByText('Boundary 81')).toBeNull();
+        expect(within(panel).queryByText('Page2 80')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = prevOnWindowHiddenChange;
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

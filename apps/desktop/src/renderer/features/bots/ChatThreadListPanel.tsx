@@ -22,6 +22,7 @@ import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmente
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { useRelativeTime, formatAbsolute } from '@/hooks/useRelativeTime';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
@@ -356,6 +357,8 @@ export function ChatThreadListPanel({
   onFilterChange,
   syncing = false,
   serverIndexed = false,
+  historyRevision,
+  threadReadSignature,
   pageCache,
   onOpenThread,
   onLocateRoot,
@@ -370,6 +373,8 @@ export function ChatThreadListPanel({
   onFilterChange: (filter: BotGroupThreadFilter) => void;
   syncing?: boolean;
   serverIndexed?: boolean;
+  historyRevision?: string;
+  threadReadSignature?: string;
   pageCache?: Map<string, ServerThreadListPageCache>;
   onOpenThread: (rootId: string, focusMessageId?: string) => void;
   onLocateRoot?: (rootId: string) => void;
@@ -379,6 +384,9 @@ export function ChatThreadListPanel({
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
+  const windowShown = useWindowShown();
+  const windowShownRef = useRef(windowShown);
+  windowShownRef.current = windowShown;
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [olderExpandedOverride, setOlderExpandedOverride] = useState<boolean | null>(null);
@@ -386,7 +394,7 @@ export function ChatThreadListPanel({
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
   const [reloadNonce, setReloadNonce] = useState(0);
   const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
-  const cacheKey = `${groupId}:${filter}`;
+  const cacheKey = `${groupId}:${historyRevision ?? ''}:${filter}`;
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     refreshing: boolean;
@@ -410,8 +418,11 @@ export function ChatThreadListPanel({
   const pendingLiveRefreshRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
-  const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
-  const lastLiveSignatureRef = useRef(liveThreadsSignature);
+  const liveInvalidationKey = useMemo(
+    () => `${liveThreadsSignatureOf(threads)}\n${threadReadSignature ?? ''}`,
+    [threadReadSignature, threads],
+  );
+  const lastLiveSignatureRef = useRef(liveInvalidationKey);
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -426,15 +437,26 @@ export function ChatThreadListPanel({
     if (!serverIndexEnabled) return;
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
-    if (mode === 'live' && headInFlightRef.current) {
-      pendingLiveRefreshRef.current = true;
-      return;
+    if (mode === 'live') {
+      if (!windowShownRef.current || headInFlightRef.current) {
+        pendingLiveRefreshRef.current = true;
+        return;
+      }
     }
     const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
     headInFlightRef.current = true;
     pendingLiveRefreshRef.current = false;
-    const keyForCache = `${groupId}:${filter}`;
+    const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
+    const keyForCache = `${revPrefix}${filter}`;
     if (mode === 'query') {
+      if (pageCache) {
+        const roomPrefix = `${groupId}:`;
+        for (const existingKey of [...pageCache.keys()]) {
+          if (existingKey.startsWith(roomPrefix) && !existingKey.startsWith(revPrefix)) {
+            pageCache.delete(existingKey);
+          }
+        }
+      }
       const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
       setServerState(cached
         ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
@@ -469,6 +491,7 @@ export function ChatThreadListPanel({
               ...previous,
               status: 'ready',
               refreshing: false,
+              loadingMore: result.hasMore ? previous.loadingMore : false,
               ...mergeBotGroupServerThreadHeadPage(previous, result),
             }));
           } else {
@@ -484,7 +507,7 @@ export function ChatThreadListPanel({
             });
           }
         }
-        if (pendingLiveRefreshRef.current) {
+        if (pendingLiveRefreshRef.current && windowShownRef.current) {
           pendingLiveRefreshRef.current = false;
           runHeadFetchRef.current('live');
         }
@@ -494,7 +517,7 @@ export function ChatThreadListPanel({
         setServerState(previous => (mode === 'live' && previous.items.length > 0
           ? previous
           : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
-        if (pendingLiveRefreshRef.current) {
+        if (pendingLiveRefreshRef.current && windowShownRef.current) {
           pendingLiveRefreshRef.current = false;
           runHeadFetchRef.current('live');
         }
@@ -504,8 +527,32 @@ export function ChatThreadListPanel({
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
-    if (lastLiveSignatureRef.current === liveThreadsSignature) return;
-    lastLiveSignatureRef.current = liveThreadsSignature;
+    if (!windowShown) {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+        pendingLiveRefreshRef.current = true;
+      }
+      return;
+    }
+    if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
+      pendingLiveRefreshRef.current = false;
+      runHeadFetchRef.current('live');
+    }
+  }, [serverIndexEnabled, windowShown]);
+
+  useEffect(() => {
+    if (!serverIndexEnabled) return;
+    if (lastLiveSignatureRef.current === liveInvalidationKey) return;
+    lastLiveSignatureRef.current = liveInvalidationKey;
+    if (!windowShownRef.current) {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+      }
+      pendingLiveRefreshRef.current = true;
+      return;
+    }
     if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
     liveRefreshTimerRef.current = setTimeout(() => {
       liveRefreshTimerRef.current = null;
@@ -517,7 +564,7 @@ export function ChatThreadListPanel({
         liveRefreshTimerRef.current = null;
       }
     };
-  }, [liveThreadsSignature, serverIndexEnabled]);
+  }, [liveInvalidationKey, serverIndexEnabled]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -545,7 +592,7 @@ export function ChatThreadListPanel({
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
     };
-  }, [debouncedQuery, filter, groupId, pageCache, reloadNonce, serverIndexEnabled]);
+  }, [debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
 
   const handleLoadMore = useCallback(async () => {
     if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
@@ -564,10 +611,13 @@ export function ChatThreadListPanel({
       });
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       if (!result.ok) {
-        setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+        setServerState(previous => (previous.loadingMore
+          ? { ...previous, loadingMore: false, loadMoreError: true }
+          : previous));
         return;
       }
       setServerState(previous => {
+        if (!previous.loadingMore) return previous;
         const seen = new Set(previous.items.map(item => item.rootId));
         const appended = result.threads.filter(item => !seen.has(item.rootId));
         return {
@@ -584,7 +634,9 @@ export function ChatThreadListPanel({
       setOlderExpandedOverride(true);
     } catch {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+      setServerState(previous => (previous.loadingMore
+        ? { ...previous, loadingMore: false, loadMoreError: true }
+        : previous));
     }
   }, [debouncedQuery, filter, groupId, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 

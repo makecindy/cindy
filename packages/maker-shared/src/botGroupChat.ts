@@ -450,8 +450,28 @@ export interface BotGroupThreadSummary {
 const DECIMAL_SEQ = /^\d+$/;
 
 /**
+ * Compact fingerprint of this reader's thread read/follow positions (excluding the main timeline).
+ * Changes whenever any thread read cursor or follow flag moves on any device, even if that thread's
+ * replies slid outside the latest 100-message snapshot window.
+ */
+export function botGroupThreadReadSignature(
+  reads?: ReadonlyArray<{ thread_key: string; read_seq: string; following?: boolean }>,
+  mentionReadIds?: readonly string[],
+): string | undefined {
+  if (!reads) return undefined;
+  const readPart = reads
+    .filter(read => read.thread_key !== 'main')
+    .map(read => `${read.thread_key}:${read.read_seq}:${read.following ? 1 : 0}`)
+    .sort()
+    .join('|');
+  const mentionPart = mentionReadIds?.length ? [...mentionReadIds].sort().join(',') : '';
+  return mentionPart ? `${readPart}#${mentionPart}` : readPart;
+}
+
+/**
  * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
- * so live updates never discard paginated history or rewind `nextBefore`.
+ * (or an in-flight first "Load more" boundary) so live updates never discard paginated history,
+ * drop pushed-down boundary items, or rewind `nextBefore`.
  */
 export function mergeBotGroupServerThreadHeadPage(
   previous: {
@@ -459,6 +479,7 @@ export function mergeBotGroupServerThreadHeadPage(
     olderItems: readonly BotGroupThreadSummary[];
     hasMore: boolean;
     nextBefore: string | null;
+    loadingMore?: boolean;
   },
   fresh: {
     threads: readonly BotGroupThreadSummary[];
@@ -471,7 +492,7 @@ export function mergeBotGroupServerThreadHeadPage(
   hasMore: boolean;
   nextBefore: string | null;
 } {
-  if (!fresh.hasMore || previous.olderItems.length === 0) {
+  if (!fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
       items: [...fresh.threads],
       olderItems: [],
@@ -497,11 +518,12 @@ export function mergeBotGroupServerThreadHeadPage(
       preservedTail.push(item);
     }
   }
+  const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
   return {
     items: [...fresh.threads, ...preservedTail],
     olderItems: preservedTail,
-    hasMore: preservedTail.length > 0 ? previous.hasMore : fresh.hasMore,
-    nextBefore: preservedTail.length > 0 ? previous.nextBefore : fresh.nextBefore,
+    hasMore: preserveCursor ? previous.hasMore : fresh.hasMore,
+    nextBefore: preserveCursor ? previous.nextBefore : fresh.nextBefore,
   };
 }
 
@@ -973,6 +995,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadsSyncing?: boolean;
   /** True once historical thread discovery and summary hydration are complete and cached for this room. */
   threadsReady?: boolean;
+  /** Compact fingerprint of this reader's thread read/follow state across all threads (not bounded to snapshot window). */
+  threadReadSignature?: string;
 }
 
 export type BotGroupErrorCode =
