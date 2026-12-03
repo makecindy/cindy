@@ -885,8 +885,16 @@ export function providerShareGuestDenial(controller: string): ProviderShareGuest
 export async function ensureProviderSharePeerKnown(controller: string): Promise<void> {
   const rt = runtime;
   if (!rt || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
-  // A second task may arrive on an already admitted executor connection.
-  try { await prepareShareAvailability(controller); } catch { /* Old server or no registered standby: retain the existing owner path. */ }
+  if (!readDeviceLinkSettings().remoteControlEnabled) return;
+  const peer = parseProviderSharePeer(controller);
+  const selfDeviceId = getDeviceId();
+  const ownedShareOnThisDevice = peer?.role === 'guest' && rt.shares.some(
+    share => share.shareId === peer.shareId && (!selfDeviceId || !share.hostDeviceId || share.hostDeviceId === selfDeviceId),
+  );
+  if (!ownedShareOnThisDevice) {
+    // A second task may arrive on an already admitted executor connection.
+    try { await prepareShareAvailability(controller, { opportunistic: true, forLinkOpen: true }); } catch { /* Old server or no registered standby: retain the existing owner path. */ }
+  }
   if (providerShareGuestAccess(controller)) return;
   const now = Date.now();
   if (now - rt.lastOnDemandAt < ON_DEMAND_MIN_INTERVAL_MS) {
