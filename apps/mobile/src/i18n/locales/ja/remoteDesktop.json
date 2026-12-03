@@ -145,6 +145,7 @@
   "directConnection": "パソコンに直接接続",
   "videoRelay": "サーバー経由の映像",
   "screenshotRelay": "サーバー経由のスクリーンショット",
+  "packetLoss": "パケット損失 {{value}}",
   "roundTrip": "往復 {{ms}} ms",
   "frameTime": "画像準備 {{ms}} ms",
   "rotate": "画面を回転",

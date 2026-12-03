@@ -2344,6 +2344,80 @@ describe('owner-only subscription identity', () => {
     expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
   });
 
+  // Unit, #12052: losing the native cache made a fallback reply overwrite a
+  // same-account success. Exercise the refresh and both catalog projections.
+  it.each(['confirmed contraction', 'confirmed empty'])(
+    'keeps the last display catalog through a missing-cache contraction until %s', async outcome => {
+      h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }, { id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-astra' }], nextCursor: null });
+      await refreshSubscriptionPool('openai');
+      await refreshSubscriptionPoolCodexModels();
+      const saved = [...h.savedModelFiles.values()];
+      expect(saved).toHaveLength(1);
+      const savedAt = JSON.parse(saved[0]).confirmedAt;
+      h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
+      for (let attempt = 0; attempt < 2; attempt++) await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy']);
+      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+      const savedFallback = [...h.savedModelFiles.values()];
+      expect(savedFallback).not.toEqual(saved);
+
+      // Reopen the same owner's runtime with an RPC failure. The disk snapshot
+      // must restore the current route independently from the historical display.
+      const owner = h.owner;
+      h.owner = 'another-owner';
+      readSubscriptionPoolCodexModels();
+      h.owner = owner;
+      await refreshSubscriptionPool('openai');
+      h.rpc.mockRejectedValueOnce(new Error('model read failed'));
+      await refreshSubscriptionPoolCodexModels();
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+
+      h.modelCacheRead.mockResolvedValue(JSON.stringify({
+        models: ['legacy', 'gpt-6.2-sol', 'gpt-6.2-astra', 'new-model']
+          .map(slug => ({ slug, supported_in_api: true, visibility: 'list' })),
+      }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }, { id: 'new-model' }], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels('openai', { includeBoundAccounts: true })?.map(model => model.id))
+        .toEqual(['legacy', 'new-model']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'new-model', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+
+      // A second cache loss must retain the model confirmed during recovery.
+      h.modelCacheRead.mockRejectedValue(Object.assign(new Error('missing native cache'), { code: 'ENOENT' }));
+      h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(readSubscriptionPoolCodexModels()?.map(model => model.id)).toEqual(['legacy']);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(['legacy', 'new-model', 'gpt-6.2-sol', 'gpt-6.2-astra']);
+      expect(lastConfirmedSubscriptionModelsAt('openai')).toBe(savedAt);
+
+      if (outcome === 'confirmed empty') h.rpc.mockResolvedValue({ data: [], nextCursor: null });
+      if (outcome === 'confirmed contraction') {
+        h.rpc.mockResolvedValue({ data: [{ id: 'legacy' }], nextCursor: null });
+        h.modelCacheRead.mockResolvedValue(JSON.stringify({
+          models: [{ slug: 'legacy', supported_in_api: true, visibility: 'list' }],
+        }));
+      }
+      await refreshSubscriptionPoolCodexModels(true);
+      expect(hasUnavailableSubscriptionPoolAccount('openai')).toBe(false);
+      expect(readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true })?.map(model => model.id))
+        .toEqual(outcome === 'confirmed empty' ? [] : ['legacy']);
+      expect(JSON.parse([...h.savedModelFiles.values()][0]).retainedDisplay).toBeUndefined();
+    },
+  );
+
   // Unit regression: a restart followed by a slow RPC used to hide a verified model
   // until the request finished. Assert the published directory while the real refresh is pending.
   it('publishes the same-workspace disk snapshot before discovery finishes', async () => {
@@ -10818,4 +10892,176 @@ it('does not lock out the sole unpaused subscription account with cooling when s
   const failover = await acquireSubscriptionAccount('openai', 'gpt-6', []);
   expect(failover?.accountId).toBe('default');
   failover?.release();
+});
+
+// Unit, 2026-12-04 incident (subscription-account-pools.md):
+// 1) A live Claude pool handle or unpooled default Claude session must refuse the next send
+//    with [SUBSCRIPTION_ACCOUNT_LIMITED] as soon as plan quota hits 100% (status='allowed')
+//    or active overage (isUsingOverage=true), preventing silent Extra Usage credit burn.
+// 2) Pausing or removing a hosted subscription account must fail next send with
+//    [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] and allow canSwitchHostedSubscriptionAccount when a sibling exists.
+describe('Claude Extra Usage pre-dispatch guard and hosted pause/remove switching', () => {
+  it.each([
+    ['100% allowed window', { status: 'allowed', rateLimitType: 'five_hour', utilization: 1 }],
+    ['active overage flag', { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.9, isUsingOverage: true }],
+  ] as const)('blocks next send on a live Claude pool handle after %s without calling the CLI', async (_label, event) => {
+    const now = 1_800_000_000_000;
+    const reset = now / 1000 + 3600;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+      h.usage.mockResolvedValue({
+        claudeUsage: {
+          source: 'oauth-endpoint',
+          updatedAt: now,
+          fiveHour: { utilization: 60, resetsAt: reset },
+          sevenDay: { utilization: 20, resetsAt: reset + 86_400 },
+        },
+      });
+      const nativeSend = vi.fn(async () => undefined);
+      let capturedAccount: StartSessionOptions[typeof NATIVE_SUBSCRIPTION_ACCOUNT];
+      const agent = withSubscriptionAccounts({
+        kind: 'claude-code',
+        startSession: async (options: StartSessionOptions) => {
+          capturedAccount = options[NATIVE_SUBSCRIPTION_ACCOUNT];
+          return {
+            id: 'native-claude-extra',
+            model: options.model,
+            send: nativeSend,
+            events: () => ({ async *[Symbol.asyncIterator]() {} }),
+            close: async () => undefined,
+          };
+        },
+      } as unknown as BaseAgent);
+      const handle = await agent.startSession({
+        sessionId: 'claude-extra-live',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        observeSubscriptionAccountUsage(capturedAccount!, { ...event, resetsAt: reset });
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('blocks startSession and next send on an unpooled legacy Claude subscription when cached quota is exhausted', async () => {
+    h.pools = {};
+    const now = 1_800_000_000_000;
+    const reset = now / 1000 + 3600;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      let currentSnapshot: {
+        source: 'oauth-endpoint' | 'unified-headers';
+        updatedAt: number;
+        fiveHour?: { utilization: number; resetsAt: number };
+        usingOverage?: boolean;
+      } = {
+        source: 'oauth-endpoint',
+        updatedAt: now,
+        fiveHour: { utilization: 50, resetsAt: reset },
+      };
+      const nativeSend = vi.fn(async () => undefined);
+      const nativeStart = vi.fn(async (options: StartSessionOptions) => ({
+        id: 'legacy-claude-1',
+        model: options.model,
+        send: nativeSend,
+        events: () => ({ async *[Symbol.asyncIterator]() {} }),
+        close: async () => undefined,
+      }));
+      const agent = withSubscriptionAccounts(
+        { kind: 'claude-code', startSession: nativeStart } as unknown as BaseAgent,
+        {
+          getState: async () => ({ authenticated: true }),
+          peekClaudeSubscriptionUsage: () => currentSnapshot,
+        },
+      );
+      const handle = await agent.startSession({
+        sessionId: 'legacy-claude-session',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        currentSnapshot = { source: 'unified-headers', updatedAt: now, usingOverage: true };
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+      } finally {
+        await handle.close();
+      }
+      // Fresh start while exhausted is also blocked before spawning CLI.
+      await expect(agent.startSession({
+        sessionId: 'legacy-claude-new',
+        model: 'claude-opus-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+      } as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_LIMITED]');
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['paused', 'removed'] as const)(
+    'rejects live send with [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] and reports hosted switch availability when account is %s',
+    async (action) => {
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      const nativeSend = vi.fn(async () => undefined);
+      const agent = withSubscriptionAccounts({
+        kind: 'claude-code',
+        startSession: async (options: StartSessionOptions) => ({
+          id: `native-${action}`,
+          model: options.model,
+          send: nativeSend,
+          events: () => ({ async *[Symbol.asyncIterator]() {} }),
+          close: async () => undefined,
+        }),
+      } as unknown as BaseAgent);
+      const sessionId = `hosted-${action}-task`;
+      const handle = await agent.startSession({
+        sessionId,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        workingDir: '/tmp',
+        deviceHosted: { guest: true },
+      } as StartSessionOptions);
+      try {
+        await handle.send({ type: 'user', content: 'turn-1' });
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        if (action === 'paused') {
+          h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('second')] };
+        } else {
+          h.pools.anthropic = { strategy: 'order', accounts: [account('second')] };
+        }
+        await expect(handle.send({ type: 'user', content: 'turn-2' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+        expect(nativeSend).toHaveBeenCalledTimes(1);
+        expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(true);
+        const accountView = () => readSubscriptionSessionAccount('anthropic', {
+          sessionId, model: 'claude-sonnet-4-6', routeProviderId: 'anthropic',
+        }, { remote: true, ownComputer: true });
+        if (action === 'removed') {
+          await expect(accountView()).resolves.toMatchObject({
+            state: 'unavailable', routeProviderId: 'anthropic', replacementProviderId: 'anthropic',
+          });
+        }
+
+        // When the remaining sibling is also paused, hosted switch availability becomes false.
+        h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('second'), paused: true }] };
+        expect(await canSwitchHostedSubscriptionAccount('anthropic', sessionId, 'claude-sonnet-4-6')).toBe(false);
+        expect((await accountView()).replacementProviderId).toBeUndefined();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 });
