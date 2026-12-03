@@ -43,7 +43,6 @@ export function useDeviceManagement(apiFetch: ApiFetch, focused: boolean) {
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refreshVersion, setRefreshVersion] = useState(0);
   const [renameTarget, setRenameTarget] = useState<DeviceView | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameSaving, setRenameSaving] = useState(false);
@@ -51,55 +50,102 @@ export function useDeviceManagement(apiFetch: ApiFetch, focused: boolean) {
   const [deleteTarget, setDeleteTarget] = useState<DeviceView | null>(null);
   const [deleteSaving, setDeleteSaving] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const devicesRef = useRef<DeviceView[]>(devices);
+  devicesRef.current = devices;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const savingRef = useRef(false);
   const editingRef = useRef(false);
   editingRef.current = renameTarget !== null || deleteTarget !== null;
+  const requestSeqRef = useRef(0);
+  const refreshWaitersRef = useRef<Set<(devices: DeviceView[] | null) => void>>(
+    new Set(),
+  );
+  const settleRefreshWaiters = useCallback((result: DeviceView[] | null) => {
+    if (refreshWaitersRef.current.size === 0) return;
+    const waiters = [...refreshWaitersRef.current];
+    refreshWaitersRef.current.clear();
+    for (const resolve of waiters) resolve(result);
+  }, []);
   const lifetimeRef = useRef({ active: true, owner: getMobileAuthOwner() });
   useEffect(() => {
     const lifetime = { active: true, owner: lifetimeRef.current.owner };
     lifetimeRef.current = lifetime;
     return () => {
       lifetime.active = false;
+      requestSeqRef.current += 1;
+      settleRefreshWaiters(null);
     };
-  }, []);
+  }, [settleRefreshWaiters]);
+
+  const loadDevices = useCallback((): Promise<DeviceView[] | null> => {
+    const lifetime = lifetimeRef.current;
+    const owner = lifetime.owner;
+    if (
+      !lifetime.active ||
+      !focusedRef.current ||
+      savingRef.current ||
+      editingRef.current ||
+      !isMobileAuthOwnerCurrent(owner)
+    ) {
+      return Promise.resolve(null);
+    }
+    const seq = ++requestSeqRef.current;
+    const isCurrent = () =>
+      lifetime.active &&
+      focusedRef.current &&
+      requestSeqRef.current === seq &&
+      isMobileAuthOwnerCurrent(owner);
+    setLoading(true);
+    setError(null);
+    return new Promise<DeviceView[] | null>((resolve) => {
+      refreshWaitersRef.current.add(resolve);
+      void apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', {
+        baseUrl: DEVICE_LINK_API_BASE_URL,
+        timeoutMs: DEVICE_TIMEOUT_MS,
+      })
+        .then((result) => {
+          if (!isCurrent()) return;
+          const next = reconcileListedDevices(result.devices, devicesRef.current);
+          devicesRef.current = next;
+          setDevices(next);
+          setLoading(false);
+          settleRefreshWaiters(next);
+        })
+        .catch((cause) => {
+          // Keep the last successful list on transient network errors.
+          if (!isCurrent()) return;
+          setError(formatRemoteError(cause));
+          setLoading(false);
+          settleRefreshWaiters(null);
+        })
+        .finally(() => {
+          // If this was still the latest request when owner/focus/unmount invalidated it,
+          // release any awaiting pull-to-refresh indicator cleanly.
+          if (requestSeqRef.current === seq && !isCurrent()) {
+            settleRefreshWaiters(null);
+          }
+        });
+    });
+  }, [apiFetch, settleRefreshWaiters]);
 
   useEffect(() => {
     // Closing an editor must preserve scroll position and keep the next action
     // immediately available. Refresh only on focus or an explicit retry.
-    if (!focused || editingRef.current) return;
-    let cancelled = false;
-    const owner = lifetimeRef.current.owner;
-    const isCurrent = () => !cancelled && isMobileAuthOwnerCurrent(owner);
-    if (!isCurrent()) return;
-    setLoading(true);
-    setError(null);
-    void apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', {
-      baseUrl: DEVICE_LINK_API_BASE_URL,
-      timeoutMs: DEVICE_TIMEOUT_MS,
-    })
-      .then((result) => {
-        if (!isCurrent()) return;
-        setDevices((current) => {
-          if (!isCurrent()) return current;
-          return reconcileListedDevices(result.devices, current);
-        });
-      })
-      .catch((cause) => {
-        // Keep the last successful list on transient network errors.
-        if (isCurrent()) setError(formatRemoteError(cause));
-      })
-      .finally(() => {
-        if (isCurrent()) setLoading(false);
-      });
+    if (!focused) {
+      requestSeqRef.current += 1;
+      settleRefreshWaiters(null);
+      return;
+    }
+    if (editingRef.current) return;
+    void loadDevices();
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
+      settleRefreshWaiters(null);
     };
-  }, [apiFetch, focused, refreshVersion]);
+  }, [focused, loadDevices, settleRefreshWaiters]);
 
-  const refresh = useCallback(() => {
-    if (!savingRef.current && !renameTarget && !deleteTarget)
-      setRefreshVersion((value) => value + 1);
-  }, [renameTarget, deleteTarget]);
+  const refresh = loadDevices;
 
   const openRename = useCallback(
     (device: DeviceView) => {

@@ -353,6 +353,10 @@ verify_binary() {
   fi
   if [ -n "$V" ]; then
     emit "INSTALL_LOG [verify-fail] $AGENT_KIND version $V does not match managed pin"
+    # The binary ran and identified a stale release. Reinstall without launching
+    # binary-failure diagnostics (notably file's magic database on Git Bash).
+    rm -f "$_STDERR_LOG"
+    return 1
   fi
   # Diagnostics on failure — these go to INSTALL_LOG so the desktop main process
   # logs them (silent install pipeline forwards INSTALL_LOG lines verbatim).

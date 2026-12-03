@@ -572,10 +572,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     else super.sendInvokeResult(dst, requestId, payload);
   }
 
-  override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendLinkAccept(dst, requestId, payload);
-    else super.sendLinkAccept(dst, requestId, payload);
+    return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
   override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {

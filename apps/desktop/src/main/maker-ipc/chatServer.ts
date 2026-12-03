@@ -82,6 +82,7 @@ import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../sha
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
+import { createChatServerAgentTools } from './chatServerAgentTools.js';
 import { discussionSource } from './chatExecutionPlans.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 
@@ -234,6 +235,7 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
   };
   return {
     get chatServer() { return service().chatServer; },
+    get agentTools() { return service().agentTools; },
     listGroups: (...args) => service().listGroups(...args),
     getGroup: (...args) => service().getGroup(...args),
     createGroup: (...args) => service().createGroup(...args),
@@ -325,6 +327,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
   let supportsPublicAddress = false;
+  let supportsMessageSearch = false;
   const personalList = createConversationListState();
   const attentionGroups = new Set<string>();
   const clearGroupAttention = (roomId: string) => {
@@ -1020,6 +1023,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
+      supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
       independentReplies = groupCaps.independentReplies;
       singleSpeaker = me.capabilities?.groupSingleSpeaker === 1;
@@ -2398,8 +2402,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     deferredAt: error => error instanceof SnapshotReadDeferred ? error.retryAt : undefined,
   });
   const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
+  const executionPorts = desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current);
   const executionCore = createChatExecutionCore({
-    ...desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current),
+    ...executionPorts,
     current, runtime: deps,
     request: (...args) => api(...args), workRequest: (...args) => workApi(...args),
     get selfId() { return selfId; },
@@ -2924,11 +2929,44 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       summaries.set(room.id, { key, value, at: Date.now() });
     return value;
   }
+  const agentTools = createChatServerAgentTools({
+    async ensureReady() {
+      await ensureRegistered();
+      await syncPersonalList();
+    },
+    selfId: () => selfId,
+    supportsMessageSearch: () => supportsMessageSearch,
+    supportsListRemoval: () => supportsListRemoval,
+    supportsPublicAddress: () => supportsPublicAddress,
+    caps: () => ({
+      independentReplies,
+      supportsMemberMentionAll,
+      supportsMentionAudiences,
+      supportsPersonalMentionHistory,
+    }),
+    api: (...args) => api(...args),
+    changed,
+    isHiddenRoom: roomId => personalList.hidden(roomId),
+    resolveGroup,
+    recentSnapshot: roomId => recentSnapshot(roomId, false),
+    quoteSnapshot,
+    readMessage,
+    projection: {
+      memberName,
+      shownMessages,
+      isAssistant,
+      attachmentName,
+    },
+    localBot,
+    assistantSessions: () => executionPorts.assistantSessionStore().read(),
+    taskCards: () => executionPorts.taskCardStore().read(),
+  });
   // A lost controller ACK must not consume the phone upload or submit the same message twice.
   const pendingSends = new Map<string, ReturnType<BotGroupChatService['sendMessage']>>();
   const sendReceipts = new Map<string, Awaited<ReturnType<BotGroupChatService['sendMessage']>>>();
   return {
     chatServer,
+    agentTools,
     refreshPendingInteraction: local.refreshPendingInteraction,
     listGroups: () => safe(async () => {
       backgroundGate.check();

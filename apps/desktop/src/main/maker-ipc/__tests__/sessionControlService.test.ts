@@ -66,6 +66,65 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
+// Unit: remote-provider ACP tasks (agentDeviceId set) must still resolve through get_session_runtime
+// and expose their provider device id and route source instead of falling through to the built-in reader.
+it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => (id === 'remote-acp' ? {
+      model: 'gemini-4-neon',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'dev-studio-1',
+    } : null),
+    readActivity: async (id) => ({
+      ...await deps.getSessionActivitySnapshot(),
+      sessionId: id,
+      phase: 'running',
+      source: 'live',
+    }),
+    live: (id) => (id === 'remote-acp' ? { ...live, agentKind: 'acp', model: 'gemini-4-neon' } : undefined),
+    readControl: async (_id, agentDeviceId) => ({
+      runtimeGeneration: 2,
+      fallbackEnabled: false,
+      routeSource: {
+        kind: agentDeviceId ? 'device' : 'local',
+        providerDeviceId: agentDeviceId ?? 'local',
+        providerDeviceName: agentDeviceId ? 'Mac Studio' : null,
+        managedBy: null,
+      },
+    }),
+    ownerGuard: () => () => true,
+    readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  try {
+    const response = await server.hostTools.call('get_session_runtime', { session_id: 'remote-acp' });
+    const part = response.content[0];
+    expect(JSON.parse(part.type === 'text' ? part.text : '{}')).toMatchObject({
+      ok: true,
+      session_id: 'remote-acp',
+      phase: 'running',
+      generation: 2,
+      effective: {
+        harness: 'acp',
+        model: 'gemini-4-neon',
+        provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        provider_device_id: 'dev-studio-1',
+      },
+      route_source: {
+        kind: 'device',
+        provider_device_id: 'dev-studio-1',
+        provider_device_name: 'Mac Studio',
+      },
+    });
+  } finally {
+    await server.close();
+  }
+});
+
 function item(origin?: AgentInputQueuedMessage['origin']): AgentInputQueuedMessage {
   return {
     clientId: 'queued-1',
@@ -206,6 +265,11 @@ function setup(opts?: {
     removeQueuedMessage: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
+    // 停点要回读确认：模拟协调器真的挂上，否则服务按「刚好开始投递」拒绝。
+    holdQueuedMessage: vi.fn((_sessionId: string, clientId: string) => {
+      if (clientId === queueItem.clientId) queueItem.held = true;
+    }),
+    releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
   };
   return { deps, live, service: createSessionControlService(deps) };
@@ -334,7 +398,7 @@ describe('session control domain service', () => {
     });
   });
 
-  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage'] as const)(
+  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage', 'holdQueuedMessage'] as const)(
     'allows plugin %s on a user row and still rejects a consuming row', async operation => {
       const { deps, service } = setup({ queueItem: item() });
       deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
@@ -345,13 +409,28 @@ describe('session control domain service', () => {
     },
   );
 
+  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+    // 插件能挂停点就能解；session 调用仍只能解自己的队列。
+    const { deps, service } = setup({ queueItem: item() });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
+      .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
+    deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
+      .toMatchObject({ ok: true, released: true });
+    // 插件权限断言随请求带进宿主持久化闸门,排队等压缩/发送让完之后重断言。
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
+  });
+
   it('rechecks plugin installation after the queue read and before mutation', async () => {
     const { deps, service } = setup({ queueItem: item() });
     const assertCurrent = vi.fn(() => { throw new Error('plugin revoked'); });
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent });
     await expect(service.cancelQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
       .rejects.toThrow('plugin revoked');
+    await expect(service.holdQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .rejects.toThrow('plugin revoked');
     expect(deps.removeQueuedMessage).not.toHaveBeenCalled();
+    expect(deps.holdQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('marks ordinary send_to_session queue rows with the dispatcher identity', () => {

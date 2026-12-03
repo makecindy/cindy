@@ -170,7 +170,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
   const userRoutes = useMemo(() => config.routes.filter((item) => !item.parent), [config]);
   // 路由只有一种，来源分两类：某个模型，或一整个供应商(含其他电脑上的、分享来的)。后一类存在 sourceRoutes 里。
   const sourceRoutes = config.sourceRoutes ?? [];
-  const sourceOptions = useSourceOptions();
+  const rememberedSourceDeviceIds = useMemo(
+    () => sourceRoutes.flatMap((item) => item.sources.flatMap((source) => (source.agentDeviceId ? [source.agentDeviceId] : []))),
+    [sourceRoutes],
+  );
+  const sourceOptions = useSourceOptions(rememberedSourceDeviceIds);
   // 时段例外可能改走别的路线：「试一下」里会出现别的路线的来源，名字一起备好。
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
@@ -693,7 +697,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                               onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
                           ) : merged.name}
                           {` · ${t('modelGroups.kinds.byProvider')}`}
-                          {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: merged.owner.sources.filter((item) => !item.off).length })}` : null}
+                          {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
@@ -768,15 +772,35 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                                 engines: pickerPluginEngines.engines,
                                 active: null,
                                 readCatalogue: pickerPluginEngines.readCatalogue,
-                                onSelect: (selection: PluginEngineSelection) => {
+                                onSelect: async (selection: PluginEngineSelection) => {
                                   const added: ModelGroupCandidate = {
                                     agentKind: 'acp',
                                     providerId: selection.providerId,
                                     model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
                                     ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
                                   };
-                                  if (route.candidates.some((item) => modelGroupCandidateKey(item) === modelGroupCandidateKey(added))) return true;
-                                  return updateRoute(route.id, (current) => ({ ...current, candidates: [...current.candidates, added] }));
+                                  const addedKey = modelGroupCandidateKey(added);
+                                  const outcome: { value: 'applied' | 'duplicate' | 'full' | 'unavailable' } = { value: 'unavailable' };
+                                  const ok = await save((latest) => {
+                                    const index = latest.routes.findIndex((item) => item.id === route.id);
+                                    const current = latest.routes[index];
+                                    if (!current) return latest;
+                                    if (current.candidates.some((item) => modelGroupCandidateKey(item) === addedKey)) {
+                                      outcome.value = 'duplicate';
+                                      return latest;
+                                    }
+                                    if (current.candidates.length >= MODEL_GROUP_LIMITS.candidates) {
+                                      outcome.value = 'full';
+                                      return latest;
+                                    }
+                                    outcome.value = 'applied';
+                                    return {
+                                      ...latest,
+                                      routes: latest.routes.map((item, i) => (i === index ? { ...item, candidates: [...item.candidates, added] } : item)),
+                                    };
+                                  });
+                                  if (ok && outcome.value === 'duplicate') toast.error(t('modelGroups.settings.duplicateSource'));
+                                  return ok && outcome.value === 'applied';
                                 },
                               }
                             : undefined

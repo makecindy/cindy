@@ -227,8 +227,13 @@ beforeEach(() => {
   });
 });
 
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(name: RegExp) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' })).getByRole('radio', { name });
+}
+function selectedSource() {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getAllByRole('radio').find(radio => radio.getAttribute('aria-checked') === 'true')?.textContent;
 }
 
 function openPluginSearch() {
@@ -518,13 +523,11 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const reads = query.mock.calls.length;
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   expect(screen.getByRole('button', { name: detail.name })).toBeTruthy();
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: /publisherKind.official/ }).textContent).toMatch(/1$/);
-  const community = screen.getByRole('option', { name: /publisherKind.community/ });
+  expect(sourceChoice(/publisherKind.official/).textContent).toMatch(/1$/);
+  const community = sourceChoice(/publisherKind.community/);
   expect(community.textContent).toMatch(/0$/);
   fireEvent.click(community);
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria.*publisherKind\.community 0$/ }).textContent)
-    .toBe('settings.ghosts.market.publisherKind.community0');
+  expect(selectedSource()).toBe('settings.ghosts.market.publisherKind.community0');
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(query).toHaveBeenCalledTimes(reads);
 });
@@ -537,8 +540,7 @@ it('reopens the installed list with a clean view while retaining catalog data af
   await screen.findByRole('button', { name: detail.name });
   const search = openPluginSearch();
   fireEvent.change(search, { target: { value: 'Navigation' } });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }));
+  fireEvent.click(sourceChoice(/^settings\.ghosts\.market\.publisherKind\.official\d*$/));
   await screen.findByRole('button', { name: detail.name });
   fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 640 } });
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -645,19 +647,15 @@ it.each(['official', 'community'])('starts search across all plugins after brows
   render(page('/plugins'));
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   await screen.findByRole('button', { name: detail.name });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: new RegExp(`publisherKind\\.${source}`) }));
+  fireEvent.click(sourceChoice(new RegExp(`publisherKind\\.${source}`)));
   let input = openPluginSearch();
   fireEvent.change(input, { target: { value: 'Navigation' } });
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.page.filterAll');
+  expect(selectedSource()).toContain('settings.ghosts.page.filterAll');
   await screen.findByRole('button', { name: detail.name });
   await screen.findByRole('button', { name: community.name });
-  openSourceMenu();
-  fireEvent.click(screen.getByRole('option', { name: /publisherKind\.official/ }));
+  fireEvent.click(sourceChoice(/publisherKind\.official/));
   fireEvent.change(input, { target: { value: 'Navigation ' } });
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(selectedSource()).toContain('settings.ghosts.market.publisherKind.official');
   expect(screen.queryByRole('button', { name: community.name })).toBeNull();
   // Review regression: author management unmounts the catalog while its query
   // remains; returning must retain the chosen source as well as the query.
@@ -666,8 +664,7 @@ it.each(['official', 'community'])('starts search across all plugins after brows
   fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.title' }));
   input = screen.getByRole('textbox', { name: 'settings.ghosts.page.search' });
   expect((input as HTMLInputElement).value).toBe('Navigation ');
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(selectedSource()).toContain('settings.ghosts.market.publisherKind.official');
   expect(screen.queryByRole('button', { name: community.name })).toBeNull();
   fireEvent.change(input, { target: { value: '' } });
   fireEvent.change(input, { target: { value: 'Navigation' } });
@@ -2792,9 +2789,8 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   await screen.findByRole('button', { name: detail.name });
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }).getAttribute('data-state')).toBe('checked');
-  const option = screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.community' });
+  expect(sourceChoice(/publisherKind\.official/).getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice(/publisherKind\.community/);
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50;

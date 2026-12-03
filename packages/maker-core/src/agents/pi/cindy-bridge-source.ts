@@ -4707,6 +4707,70 @@ function reserveLargeCompletionHeadroom(payload, model, ctx) {
   return { ...payload, [field]: ceiling };
 }
 
+// A completed stream can still leave Pi with an empty tool id/name (#14523).
+// The native transcript remains the source of truth; project only the outgoing
+// Chat history, without guessing names, re-executing tools or changing schemas.
+function completeChatToolHistory(payload, model) {
+  if (model?.api !== 'openai-completions' || !Array.isArray(payload?.messages)) return payload;
+  const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+  let changed = false;
+  let resultOccurrences = new Map();
+  const messages = [];
+  for (const message of payload.messages) {
+    if (message?.role === 'assistant') {
+      // IDs can repeat within a batch and across turns. Pi records results in
+      // call order, so preserve each valid occurrence rather than the whole ID.
+      resultOccurrences = new Map();
+      if (Array.isArray(message.tool_calls)) {
+        const removedIds = new Set();
+        const kept = message.tool_calls.filter(call => {
+          if (call?.type !== 'function') return true;
+          if (nonempty(call.id) && nonempty(call.function?.name)) return true;
+          removedIds.add(call.id);
+          return false;
+        });
+        if (kept.length !== message.tool_calls.length) {
+          // Only malformed IDs need occurrence tracking; normal batches keep
+          // their existing projection, including complete unknown tool names.
+          for (const call of message.tool_calls) {
+            if (!removedIds.has(call?.id)) continue;
+            let occurrences = resultOccurrences.get(call?.id);
+            if (!occurrences) {
+              occurrences = { keep: [], next: 0 };
+              resultOccurrences.set(call?.id, occurrences);
+            }
+            occurrences.keep.push(call?.type !== 'function'
+              || (nonempty(call.id) && nonempty(call.function?.name)));
+          }
+          changed = true;
+          const next = { ...message };
+          if (kept.length) next.tool_calls = kept;
+          else {
+            delete next.tool_calls;
+            // A tool-only assistant message has nothing left to send. Mixed
+            // messages keep their text and all other provider fields.
+            if (next.content == null || next.content === ''
+                || (Array.isArray(next.content) && !next.content.length)) continue;
+          }
+          messages.push(next);
+          continue;
+        }
+      }
+    } else if (message?.role === 'tool') {
+      const occurrences = resultOccurrences.get(message.tool_call_id);
+      if (!nonempty(message.tool_call_id)
+          || (occurrences && occurrences.keep[occurrences.next++] !== true)) {
+        changed = true;
+        continue;
+      }
+    } else {
+      resultOccurrences = new Map();
+    }
+    messages.push(message);
+  }
+  return changed ? { ...payload, messages } : payload;
+}
+
 // Chat gateways can carry Gemini thought signatures inside tool IDs, then route
 // the same history to a backend with a 64-character limit. Change only the wire
 // projection: Gemini still needs those signatures, and Responses has its own
@@ -5052,6 +5116,7 @@ export default async function cindyBridge(piApi: any) {
         model: model.id, request: next });
       next = response.request ?? next;
     }
+    next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.

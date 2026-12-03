@@ -52,12 +52,16 @@ import {
   renderHistoryView,
   historyPrefetchThreshold,
   historyViewLeaves,
+  isHistoryViewUnavailable,
+  resolveHistoryReadingTail,
+  type HistoryReadingTail,
   historyWorkSummaries,
 } from '@cindy/maker-shared/message-window';
 import {
   getRemoteHistoryView,
   makerChatStore,
   type HistoryChatMessage,
+  type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -140,7 +144,11 @@ import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
 import {
   readSessionScroll,
+  resetSessionScrollToLatest,
   saveSessionScroll,
+  sessionScrollKey,
+  subscribeSessionScrollInvalidation,
+  shouldRestoreSessionScrollSnapshot,
   updateRenderWindowFloor,
   clearRenderWindowFloor,
   type SessionScrollSnapshot,
@@ -532,6 +540,7 @@ interface MessageStreamProps {
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
   historyLoaded: boolean;
+  historyReadSource?: HistoryReadSource;
   /** The task shell remains, but all prior message content was intentionally cleared. */
   historyCleared?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -1283,14 +1292,16 @@ export function resolveViewportRestoreMessage(
   const representative = snapshot.messageClientId
     ? collapsedMessageRepresentative(item, snapshot.messageClientId)
     : undefined;
-  const oldOffsetOutOfBounds = itemHeight > 0 && snapshot.offset >= itemHeight
-    && collapsedMessageRepresentative(item) !== undefined;
+  // A measured viewport-top row always satisfies offset < rect.height;
+  // offset >= itemHeight means the row shrank (e.g. an expanded work_group
+  // remounted collapsed or a shorter replacement card). Clamp to its top edge.
+  const oldOffsetOutOfBounds = itemHeight > 0 && snapshot.offset >= itemHeight;
   return {
     clientId: representative ?? snapshot.messageClientId,
     // A replacement card may be shorter than the old card's expanded details.
     messageOffset: representative !== undefined ? 0 : (snapshot.messageOffset ?? 0),
-    // A saved offset into the old journal can point below its replacement,
-    // including snapshots taken between cards without an exact child anchor.
+    // A saved offset into the old journal or expanded group can point below
+    // its collapsed/replacement row, including snapshots without an exact child anchor.
     itemOffset: representative !== undefined || oldOffsetOutOfBounds ? 0 : snapshot.offset,
   };
 }
@@ -2705,7 +2716,7 @@ export function buildRenderItems(
   return { items, singleResultMap };
 }
 
-type RenderProjection = ReturnType<typeof buildRenderItems>;
+type RenderProjection = ReturnType<typeof buildRenderItems> & { readingTail?: HistoryReadingTail };
 const recentRenderProjections: {
   dependencies: readonly unknown[];
   projection: RenderProjection;
@@ -2772,6 +2783,8 @@ export function buildCachedRenderItems(
   return projection;
 }
 
+const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
+
 /** Build the displayed remote history without evaluating the raw transcript fallback. */
 export function buildMessageStreamRenderProjection({
   historyView,
@@ -2803,6 +2816,7 @@ export function buildMessageStreamRenderProjection({
     const buildHistory = (): RenderProjection => {
       // Build only the displayed projection; the raw fallback is lazy below.
       const results = new Map<string, string>();
+      let orderedOverlayTail: HistoryChatMessage | undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2810,9 +2824,10 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: (row) => row.isLocalSystemCard === true,
+        isLocalMessage: isEphemeralHistoryRow,
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -2863,6 +2878,8 @@ export function buildMessageStreamRenderProjection({
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
+        readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
+          orderedOverlayTail, isEphemeralHistoryRow),
       };
     };
     if (!historyProjection) return buildHistory();
@@ -3342,6 +3359,7 @@ export function MessageStream({
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
   historyLoaded,
+  historyReadSource,
   historyCleared = false,
   taskUpdates,
   subagentRunStatuses,
@@ -3435,14 +3453,45 @@ export function MessageStream({
   // ── 切会话恢复浏览位置(默认常开) ──
   // 父组件用 key={sessionId} 重挂载本组件,所以这里在 mount 时一次性读取快照即可:
   // 该 session 的快照在第一次 render 时确定,后续不再变。
-  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 → undefined)。 */
-  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
-    sessionId ? readSessionScroll(sessionId) : undefined,
+  // While the outline is loading, the raw mirror may only contain old prose.
+  // Do not discard a valid bookmark before the authoritative endpoint is known.
+  const hasOutline = historySnapshot?.ready === true;
+  const canUseRawTail = historyReadSource !== 'outline'
+    && (!historyView || isHistoryViewUnavailable(historySnapshot?.error));
+  const currentTail = !hasOutline && canUseRawTail
+    ? resolveHistoryReadingTail(undefined, messages, undefined, isEphemeralHistoryRow)
+    : undefined;
+  const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
+  if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const scrollKey = sessionId ? sessionScrollKey(sessionId, ownerDeviceId) : undefined;
+  const initialSavedScrollRef = useRef(scrollKey ? readSessionScroll(scrollKey) : undefined);
+  const bookmarkInvalidatedRef = useRef(false);
+  useLayoutEffect(() => {
+    bookmarkInvalidatedRef.current = false;
+    if (!scrollKey) return;
+    return subscribeSessionScrollInvalidation(scrollKey, () => {
+      bookmarkInvalidatedRef.current = true;
+    });
+  }, [scrollKey]);
+  const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail
+    && (historyReadSource === 'raw' || (!ownerDeviceId && historyReadSource === undefined)));
+  const rawEntryReady = entryTailReady && !hasOutline;
+  const entryTailCheckedRef = useRef(rawEntryReady);
+  const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
+    initialSavedScrollRef.current,
+    rawEntryReady ? currentTail : undefined,
   );
-  /** 是否正处于「还原中」:有快照且离开时不在底部。还原中关闭 auto-follow,
+  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
+  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
+    initialRestoreAllowed ? initialSavedScrollRef.current : undefined,
+  );
+  /** 是否正处于「还原中」:有快照且离开时不在底部、且末尾未推进。还原中关闭 auto-follow,
    *  并在内容异步settle期间持续按锚点重定位,直到用户第一次手动滚动接管。 */
-  const restoringRef = useRef<boolean>(
-    restoreSnapshotRef.current ? restoreSnapshotRef.current.isNearBottom === false : false,
+  const restoringRef = useRef<boolean>(initialRestoreAllowed);
+  const droppedStaleRestoreOnMountRef = useRef<boolean>(
+    Boolean(initialSavedScrollRef.current?.isNearBottom === false && !initialRestoreAllowed),
   );
   const restoreLoadRef = useRef<'idle' | 'pending' | 'loaded' | 'failed' | 'settled'>('idle');
   const restoredScrollGeometryRef = useRef<RestoredScrollGeometry | null>(null);
@@ -3643,7 +3692,7 @@ export function MessageStream({
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
   const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
-  const { items: ungroupedRenderItems, singleResultMap } = useMemo(() => buildMessageStreamRenderProjection({
+  const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
@@ -3714,6 +3763,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
   ]);
+  if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
     [visibleMetadataMessages],
@@ -3905,14 +3955,14 @@ export function MessageStream({
   // viewId 按挂载视图记录:同会话双面板各自跟踪，卸载时清掉自己的。
   const floorViewId = useMemo(() => `floor-${++floorViewSeq}`, []);
   useEffect(() => {
-    if (!sessionId) return;
-    return () => clearRenderWindowFloor(sessionId, floorViewId);
-  }, [sessionId, floorViewId]);
+    if (!scrollKey) return;
+    return () => clearRenderWindowFloor(scrollKey, floorViewId);
+  }, [scrollKey, floorViewId]);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!scrollKey) return;
     const floor = renderWindowFloorClientId(visibleRenderItems);
-    if (floor) updateRenderWindowFloor(sessionId, floor, floorViewId);
-  }, [sessionId, visibleRenderItems, floorViewId]);
+    if (floor) updateRenderWindowFloor(scrollKey, floor, floorViewId);
+  }, [scrollKey, visibleRenderItems, floorViewId]);
   const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
 
   // 镜像 ref：unmount cleanup / ResizeObserver / 落定回调里读最新值（闭包会 stale）。
@@ -3942,8 +3992,21 @@ export function MessageStream({
     const cTop = container.getBoundingClientRect().top;
     const indexedRow = messageViewportRef.current?.getViewportTopRow();
     // The viewport connects during mount; retain the DOM fallback until its
-    // index is available. Normal scrolling reads only the indexed visible row.
-    const children = indexedRow ? [indexedRow] : items.children;
+    // index is available. Verify the indexed row still owns the viewport top so
+    // a drifted height cache falls back to scanning items.children instead of
+    // returning null and leaving a stale bookmark behind.
+    let children: ArrayLike<Element> = items.children;
+    if (indexedRow) {
+      const indexedRect = indexedRow.getBoundingClientRect();
+      const prevSibling = indexedRow.previousElementSibling as HTMLElement | null;
+      const indexedIsTop =
+        indexedRect.height > 0 &&
+        indexedRect.bottom - cTop > 0 &&
+        (indexedRect.top <= cTop ||
+          !prevSibling ||
+          prevSibling.getBoundingClientRect().bottom - cTop <= 0);
+      if (indexedIsTop) children = [indexedRow];
+    }
     for (let i = 0; i < children.length; i++) {
       const itemElement = children[i] as HTMLElement;
       const rect = itemElement.getBoundingClientRect();
@@ -4394,6 +4457,7 @@ export function MessageStream({
       return;
     }
     lastMissingFocusRef.current = null;
+    bookmarkInvalidatedRef.current = false;
     // A search owns the reading position even while rebuilding its window.
     // Otherwise a newly clamped history window can be mistaken for tail follow.
     restoringRef.current = false;
@@ -4779,6 +4843,31 @@ export function MessageStream({
   // 流式每 token(visibleRenderItems 变)都 disconnect/reconnect。
   const applyRestoreRef = useRef(applyRestore);
   applyRestoreRef.current = applyRestore;
+  const pinToBottomRef = useRef<(fromLayout?: boolean) => void>(() => {});
+
+  // A cached outline can already settle the DOM anchor. Check the first fresh
+  // entry tail independently, but never move the viewport after user takeover.
+  useLayoutEffect(() => {
+    if (droppedStaleRestoreOnMountRef.current && scrollKey) {
+      droppedStaleRestoreOnMountRef.current = false;
+      resetSessionScrollToLatest(scrollKey);
+    }
+    if (!entryTailReady || entryTailCheckedRef.current) return;
+    entryTailCheckedRef.current = true;
+    if (!restoringRef.current || restoreCancelledRef.current) return;
+    const snap = restoreSnapshotRef.current;
+    if (!snap || !scrollKey) return;
+    if (shouldRestoreSessionScrollSnapshot(snap, readingTailRef.current)) return;
+    restoreLoadRef.current = 'settled';
+    restoringRef.current = false;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    setFirstVisibleItemKey(null);
+    resetSessionScrollToLatest(scrollKey);
+    // A provenance-only update can leave the default tail window unchanged.
+    // An anchored window will pin when the reset above commits the tail window.
+    if (firstVisibleItemKeyRef.current === null) pinToBottomRef.current(true);
+  }, [entryTailReady, scrollKey]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
@@ -4843,14 +4932,32 @@ export function MessageStream({
     (includeHeights = false) => {
       // Do not overwrite the reading position with the temporary tail while loading it.
       if (restoringRef.current && restoreLoadRef.current !== 'settled') return;
-      const measured = refreshViewportAnchor(true);
-      if (!sessionId || !measured) return;
+      if (!scrollKey) return;
       const items = itemsRef.current;
+      const container = scrollRef.current;
+      // 离开时若仍在真实尾部的近底容差内（例如只点开过底部折叠卡或轻碰滚轮），
+      // 不应把这次离开记成「历史书签」；仅真正上翻浏览历史时才记为非贴底。
+      const withinBottomToleranceOnLeave =
+        includeHeights &&
+        windowCoversEndRef.current &&
+        container !== null &&
+        container.clientHeight > 0 &&
+        container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
+      const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
+      const measured = refreshViewportAnchor(true);
+      if (bookmarkInvalidatedRef.current) return;
+      if (!measured) {
+        // Leaving at the bottom (or within bottom tolerance) when the viewport
+        // cannot be measured (e.g. hidden pane) must still clear any stale
+        // non-bottom bookmark from an earlier visit.
+        if (savedIsNearBottom) resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
       // Only capture sizes on leave, bounded to the last mounted window. Match
       // keys because async cards can disappear without occupying a DOM row.
-      if (includeHeights && !isNearBottomRef.current && items) {
+      if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
@@ -4872,8 +4979,16 @@ export function MessageStream({
       }
       // 渲染窗口覆盖地板:窗口首 item 覆盖的最老原始行(纯数据,无量测)。
       const windowFloorClientId = renderWindowFloorClientId(visible);
-      saveSessionScroll(sessionId, {
-        windowAnchorKey: firstVisibleItemKeyRef.current,
+      // Avoid writing a tailless non-bottom bookmark while an outline is still
+      // loading: preserve the prior tail or fall back to the raw row tail so
+      // newer messages arriving later can still invalidate the bookmark.
+      const readingTail = savedIsNearBottom
+        ? undefined
+        : (readingTailRef.current ??
+          readSessionScroll(scrollKey)?.readingTail ??
+          resolveHistoryReadingTail(undefined, messagesRef.current, undefined, isEphemeralHistoryRow));
+      saveSessionScroll(scrollKey, {
+        windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
         offset: measured.offset,
         messageClientId: measured.messageClientId,
@@ -4885,13 +5000,16 @@ export function MessageStream({
           })(),
         messageOffset: measured.messageOffset,
         itemHeights,
-        isNearBottom: isNearBottomRef.current,
+        isNearBottom: savedIsNearBottom,
+        ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
-          firstVisibleItemKeyRef.current !== null ? anchoredForwardItemsRef.current : undefined,
+          !savedIsNearBottom && firstVisibleItemKeyRef.current !== null
+            ? anchoredForwardItemsRef.current
+            : undefined,
       });
     },
-    [sessionId, refreshViewportAnchor],
+    [scrollKey, refreshViewportAnchor],
   );
 
   // perf-baseline (见 perfLog 注释):
@@ -5133,7 +5251,6 @@ export function MessageStream({
   // 滚动条拖拽:只记按下时的 scrollTop。单纯 mousedown 不解除;上移过死区才 unpin。
   // 按下期间停掉流式 pin,避免 programmatic 窗口把拖拽 scroll 吞掉后再钉回。
   const scrollbarDragStartTopRef = useRef<number | null>(null);
-  const pinToBottomRef = useRef<() => void>(() => {});
   // 拖拽态必须有界结束:mouseup / blur / pointercancel / 页签隐藏都走这里。
   // Alt-Tab 后在别处松手收不到 mouseup,不清理则 pinToBottom 会永久提前返回。
   const endScrollbarDrag = useCallback(() => {
@@ -5396,6 +5513,7 @@ export function MessageStream({
       clearChipJumpSuppression();
       if (isUpwardWheelIntent(event)) {
         if (hasNestedScrollableAncestorThatCanScrollUp(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         if (
           shouldUnpinOnWheel({
             deltaX: event.deltaX,
@@ -5411,6 +5529,7 @@ export function MessageStream({
       }
       if (event.deltaY > 0) {
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (
           shouldRepinOnWheel({
@@ -5434,6 +5553,7 @@ export function MessageStream({
       if (currentY - startY > TOUCH_HISTORY_INTENT_THRESHOLD_PX) {
         userHistoryTouchStartYRef.current = currentY;
         if (hasNestedScrollableAncestorThatCanScrollUp(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         if (
           shouldUnpinOnUpIntent({
             scrollHeight: root.scrollHeight,
@@ -5448,6 +5568,7 @@ export function MessageStream({
       if (startY - currentY > TOUCH_HISTORY_INTENT_THRESHOLD_PX) {
         userHistoryTouchStartYRef.current = currentY;
         if (hasNestedScrollableAncestorThatCanScrollDown(root, event.target)) return;
+        bookmarkInvalidatedRef.current = false;
         const distanceFromBottom = root.scrollHeight - root.scrollTop - root.clientHeight;
         if (shouldRepinOnDownIntent({ distanceFromBottom })) {
           pinAutoFollowForUserDownIntent();
@@ -5548,6 +5669,7 @@ export function MessageStream({
       }
       if (!HISTORY_NAVIGATION_KEYS.has(event.key)) return;
       if (editableTargetConsumesKey(event.target, event.key)) return;
+      bookmarkInvalidatedRef.current = false;
       clearChipJumpSuppression();
       const el = scrollRef.current;
       if (
@@ -5570,6 +5692,20 @@ export function MessageStream({
     unpinAutoFollowForUserUpIntent,
   ]);
   useNavigationKeyListener(clearChipJumpSuppression, ownsHardwareScrollActions);
+
+  const runViewportProgrammaticScroll = useCallback((write: () => void) => {
+    if (programmaticScrollRef.current) {
+      write();
+      return;
+    }
+    const generation = beginProgrammaticScroll();
+    write();
+    requestAnimationFrame(() => {
+      if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
+        refreshViewportAnchor();
+      }
+    });
+  }, [beginProgrammaticScroll, finishProgrammaticScroll, refreshViewportAnchor]);
 
   const pinToBottom = useCallback((fromLayout = false) => {
     const el = scrollRef.current;
@@ -6393,6 +6529,10 @@ export function MessageStream({
       draggingScrollbar &&
       currentScrollTop < prevScrollTopRef.current - SCROLL_DIRECTION_DEAD_ZONE_PX;
     if (!programmaticScrollRef.current || draggingScrollbar) {
+      const delta = currentScrollTop - prevScrollTopRef.current;
+      if (draggingScrollbar && Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX) {
+        bookmarkInvalidatedRef.current = false;
+      }
       // 用户手动滚动 = 接管浏览,退出「还原中」,后续恢复正常 auto-follow 判定。
       restoringRef.current = false;
       // 持续保存浏览位置（rAF 节流，DOM 必然存活），内含删除前快照刷新——纯滚动后
@@ -6412,7 +6552,6 @@ export function MessageStream({
       // 方向增量 — 比较当前 scrollTop 与 prevScrollTopRef(在本函数末尾才会被
       // 覆盖,这里读的还是上一次值)。跟随态迁移与 jump-down chip 共用。
       // programmatic scroll 不进本分支 — auto-follow 自己滚不该参与判定。
-      const delta = currentScrollTop - prevScrollTopRef.current;
       // 滚动条上拖:前 100px 内 resolveNearBottomOnScroll 会保持跟随。流式 pin
       // 下一帧又钉回,必须在这里按拖拽上移立即解除。
       if (
@@ -7030,11 +7169,12 @@ export function MessageStream({
               态丢失 / 滚动锚点漂走。 */}
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
-                  initialAnchor: restoreSnapshotRef.current?.viewportTopKey,
-                  initialHeights: restoreSnapshotRef.current?.itemHeights?.byKey,
+                  initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
+                  initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
                   // Refresh ownership before virtualization mutates the DOM.
                   onProgrammaticScroll: () => handleScroll(),
+                  runProgrammaticScroll: runViewportProgrammaticScroll,
                 }}>{(messageViewport) => (
                     <div
                   ref={itemsRef}
@@ -7653,6 +7793,7 @@ const MessageItem = memo(function MessageItem({
             sessionRunning={sessionRunning}
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
+            isPendingPersist={message.isPendingPersist}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}

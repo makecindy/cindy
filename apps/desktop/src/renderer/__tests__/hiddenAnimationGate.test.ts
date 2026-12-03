@@ -154,6 +154,30 @@ describe('installHiddenAnimationGate', () => {
     h.setVisibility('hidden');
     expect(h.isFrozen()).toBe(true);
   });
+
+  // Regression: duplicate visibility/window-hidden notifications with unchanged
+  // hidden state must not redundantly scan iframes via getAnimations().
+  it('隐藏状态未变化时跳过重复的 iframe getAnimations 扫描', () => {
+    let getAnimCalls = 0;
+    const h = createHarness('visible');
+    h.target.document.querySelectorAll = () =>
+      [{ contentDocument: { getAnimations: () => { getAnimCalls++; return []; } } }] as unknown as ArrayLike<{
+        contentDocument?: { getAnimations?: () => ArrayLike<GateAnimation> } | null;
+      }>;
+    installHiddenAnimationGate(h.target);
+    expect(getAnimCalls).toBe(1);
+
+    // Redundant visible signals must be no-ops.
+    h.emitWindowHidden(false);
+    h.setVisibility('visible');
+    expect(getAnimCalls).toBe(1);
+
+    // Transition to hidden scans once; redundant hidden signal does not rescan.
+    h.emitWindowHidden(true);
+    expect(getAnimCalls).toBe(2);
+    h.setVisibility('hidden');
+    expect(getAnimCalls).toBe(2);
+  });
 });
 
 describe('同源子文档（Ghost 卡片 iframe）动画同步', () => {

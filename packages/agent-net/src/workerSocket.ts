@@ -50,6 +50,8 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     restrictPeers?(rule: PeerRule): void;
     /** Change a peer's local path preference (`auto` / `direct` / `relay`). */
     setPeerPathPreference?(deviceId: string, preference: PathPreference): void;
+    /** Trigger a bounded, single-flight directory + delegation refresh on this socket. */
+    refreshDirectory?(): void;
   };
 export function workerClient(client: AgentNetClient) {
   return { base: client.base, identity: client.identity, certificate: client.certificate, rootPublicKey: client.rootPublicKey,
@@ -252,6 +254,15 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a relayed request timeout');
     }
     this.worker.postMessage({ type: 'relay-stalled', ...(deviceId ? { deviceId } : {}) });
+  }
+  private lastDirectoryRefreshAt = -Infinity;
+  /** Trigger a bounded, single-flight directory + delegation refresh on this worker socket. */
+  refreshDirectory(): void {
+    if (this.closed) return;
+    const now = performance.now();
+    if (now - this.lastDirectoryRefreshAt < 1_500) return;
+    this.lastDirectoryRefreshAt = now;
+    this.worker.postMessage({ type: 'refresh-directory' });
   }
   private readonly probing = new WeakSet<WebSocket>();
   /** Relay connections open now. The socket stays open without one (direct peers keep working); `relay` reports the change. */
@@ -514,13 +525,17 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.delegations = Array.isArray(message.delegations) ? message.delegations.filter((d: unknown): d is Delegation =>
         verifyDelegation(this.client.rootPublicKey, d) && d.networkId === this.client.certificate.networkId
         && delegationVisibleTo(d, this.client.identity, this.client.delegation)) : [];
-      this.options.onDelegations?.(this.delegations); return;
+      this.options.onDelegations?.(this.delegations);
+      this.emit('delegations', this.delegations);
+      return;
     }
     if (message.type === 'directory') {
       const directory = message.directory as DeviceView[];
       this.directory = new Map(directory.map((view) => [view.certificate.deviceId, view.certificate]));
       for (const view of directory) { this.known.add(view.certificate.deviceId); this.lastCertificates.set(view.certificate.deviceId, view.certificate); }
-      if (!message.cached) this.options.onDirectory?.(directory); return;
+      if (!message.cached) this.options.onDirectory?.(directory);
+      this.emit('directory', directory);
+      return;
     }
     if (message.type === 'status') {
       this.setRemoteQueued(message.queued);
@@ -544,6 +559,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'engine') { this.noteEngine(message.engine, message.code); return; }
     if (message.type === 'ws-open') {
       this.relayAttemptAt = performance.now();
+      // Capture only diagnostic fields at creation, independent of whether a
+      // pending replacement later succeeds, times out or reconnects. Old workers
+      // may omit them; do not guess from this.client or a pending renewal.
+      const grant = typeof message.grant?.id === 'string' && message.grant.id.length > 0 && message.grant.id.length <= 128
+        && typeof message.grant.expiresAt === 'number' && Number.isFinite(message.grant.expiresAt)
+        ? { id: message.grant.id, expiresAt: message.grant.expiresAt } : undefined;
       const expected = this.client.base.replace(/^http/, 'ws') + this.client.path('/ws');
       if (message.url !== expected || this.network.size >= 4 || this.network.has(message.id)) { this.dispose(1006); return; }
       const factory = this.client.transport.createWebSocket ?? ((url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options));
@@ -571,17 +592,27 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           this.options.log?.warn(`agent-net relay connection refused status=${response.statusCode}`);
           relay('unexpected-response', response.statusCode);
         });
-        ws.on('close', (code) => {
-          this.network.delete(message.id);
+        ws.on('close', (code, reason) => {
+          const current = this.network.get(message.id) === ws;
+          if (current) this.network.delete(message.id);
           if (opened) this.relayCounted(-1);
-          if (!this.closed) this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code}`);
+          if (!this.closed && current) {
+            // The server's reason was previously lost here. Only fixed categories
+            // leave this boundary: a relay may put arbitrary content in its reason.
+            const text = reason.toString();
+            const category = ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout'].includes(text)
+              ? text : text ? 'other' : 'empty';
+            this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
+            this.options.onRelayClosed?.(code, category, undefined, grant);
+            this.emit('relay-closed', code, category);
+          }
           relay('close', code);
         });
       }).catch(() => { if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event: 'error' }); });
       return;
     }
     const ws = this.network.get(message.id);
-    if (message.type === 'ws-close') { ws?.terminate(); this.network.delete(message.id); }
+    if (message.type === 'ws-close') { this.network.delete(message.id); ws?.terminate(); }
     else if (message.type === 'ws-send' && ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < RELAY_SEND_BUFFER_CAP_BYTES) {
       this.sendToRelay(ws, message.data);
     }
