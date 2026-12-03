@@ -1957,8 +1957,17 @@ export class LibraryVault {
       if (!st) return { ok: true as const, path: relPath, existed: false }; // 幂等
       // 目标本体身份(bigint dev/ino):退避等待期间编辑器原子替换同名文件时,
       // 祖先边界仍一致,只有本体身份能识别「已不是当初要删的那个对象」。
-      const stId = await this.lstatTargetBigInt(resolved.target);
-      if (!stId) return { ok: true as const, path: relPath, existed: false };
+      // 只有确认的 ENOENT 才算「不存在」;EPERM 等瞬时 I/O 错误必须报失败,
+      // 否则调用方会把未删除的原件当成已删除(staging 会接着清掉 manifest)。
+      let stId: fs.BigIntStats;
+      try {
+        stId = await fs.promises.lstat(resolved.target, { bigint: true });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          return { ok: true as const, path: relPath, existed: false };
+        }
+        return this.tmpFailure(err, '删除失败(读取目标身份时主机 IO 错误)');
+      }
       const expectedTarget = toLibraryFileIdentity(stId);
       const isTargetIdentityCurrent = async (): Promise<boolean> => {
         const current = await this.lstatTargetBigInt(resolved.target);

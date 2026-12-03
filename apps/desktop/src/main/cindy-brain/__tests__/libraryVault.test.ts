@@ -2240,6 +2240,31 @@ describe('LibraryVault', () => {
       await expect(fs.promises.access(path.join(libraryRoot, 'z', 'c.txt'))).rejects.toThrow();
     });
 
+    it('delete 读取目标身份遇 EPERM 时报失败而非 existed:false，原件保留', async () => {
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'del/keep.txt', content: 'keep' })).toMatchObject({ ok: true });
+      const target = path.join(libraryRoot, 'del', 'keep.txt');
+      const realLstat = fs.promises.lstat.bind(fs.promises) as (p: fs.PathLike, o?: fs.StatOptions) => Promise<fs.Stats | fs.BigIntStats>;
+      let injected = false;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
+        if (!injected && opts?.bigint && path.resolve(String(p)) === path.resolve(target)) {
+          injected = true;
+          throw errno('EPERM');
+        }
+        return realLstat(p, opts);
+      }) as typeof fs.promises.lstat);
+      let result: Awaited<ReturnType<typeof vault.delete>>;
+      try {
+        result = await vault.delete({ path: 'del/keep.txt' });
+      } finally {
+        lstatSpy.mockRestore();
+      }
+      expect(injected).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('keep');
+    });
+
     it('win32 退避期间父目录被换成指向库外的链接时，write 与 delete 的重试都中止且不碰库外文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
