@@ -10,6 +10,18 @@
 
 export type SessionGetCallerScope = 'local' | 'remote';
 
+const WRITE_SQL_KEYWORD_RE = /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
+const SESSION_GET_AFFECTED_TABLES_RE =
+  /\b(?:sessions|messages|session_task_tags|task_tags|im_session_bindings)\b/i;
+
+/**
+ * 判断一条 SQL 写语句是否可能改变 `local-db:sessions:get` 的返回值。
+ * 供 DbClient / drizzleProxy 在写边界统一作废在途 single-flight，避免散落直写遗漏屏障。
+ */
+export function sqlMayAffectSessionGet(sql: string): boolean {
+  return WRITE_SQL_KEYWORD_RE.test(sql) && SESSION_GET_AFFECTED_TABLES_RE.test(sql);
+}
+
 const inflight = new Map<string, Promise<unknown>>();
 const keysBySessionId = new Map<string, Set<string>>();
 
