@@ -1362,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
+    "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
@@ -13671,6 +13672,7 @@
           "accessMenu": "Berechtigungen in dieser Gruppe",
           "assistantComputer": "Ausführender Computer",
           "chooseComputer": "Computer auswählen",
+          "thisComputer": "Dieser Computer",
           "notifications": {
             "title": "Nachrichtenbenachrichtigungen",
             "all": "Alle Nachrichten",
@@ -25016,7 +25018,11 @@
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
       "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle",
       "paygReserve": "Nutzungsbasierte Reserve; wird nur genutzt, wenn andere Quellen ausfallen",
-      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt"
+      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt",
+      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "secondaryReserve": "Reservestufe; bleibt ungenutzt, solange primäre Quellen verfügbar sind",
+      "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle",
+      "tierReserve": "Notfallstufe; wird nur genutzt, wenn höhere Stufen ausfallen"
     },
     "settings": {
       "autoSwitch": {
@@ -25101,7 +25107,17 @@
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
       },
       "sourceEffortFollow": "Route folgen",
-      "sourceEffort": "Denkaufwand dieser Quelle"
+      "sourceEffort": "Denkaufwand dieser Quelle",
+      "tier": "Prioritätsstufe",
+      "tierAria": "Prioritätsstufe für „{{name}}“",
+      "tierHint": "Nutzt zuerst Primär, dann Reserve, dann Notfall. Innerhalb einer Stufe wird nach Kontingent und Auslastung gewählt.",
+      "tierDefault": "Standard",
+      "tierFollowSource": "Quelle folgen",
+      "tierOptions": {
+        "primary": "Primär",
+        "secondary": "Reserve",
+        "fallback": "Notfall"
+      }
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",

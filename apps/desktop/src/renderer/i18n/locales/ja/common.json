@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
     "DEVICE_LINK_STANDBY": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
+    "DEVICE_LINK_NOT_CONNECTED": "リモート接続の準備ができていません。ネットワークを確認してから再試行してください。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "この SSH タスクでは Harness を切り替えられません。現在の Harness のモデルを選ぶか、必要な Harness で新しい SSH タスクを作成してください。",
@@ -13490,6 +13491,7 @@
         "settings": {
           "assistantComputer": "実行するコンピュータ",
           "chooseComputer": "コンピュータを選択",
+          "thisComputer": "このパソコン",
           "notifications": {
             "title": "メッセージ通知",
             "all": "すべてのメッセージ",
@@ -24913,7 +24915,11 @@
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
       "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック",
       "paygReserve": "従量課金ソース（他のソースが使えないときの予備）",
-      "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）"
+      "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）",
+      "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
+      "secondaryReserve": "予備段階。主力ソースが使える間は温存",
+      "tierFallback": "主力と予備ソースが利用できないため、フォールバックを使用",
+      "tierReserve": "フォールバック段階。上位段階が使えない場合のみ使用"
     },
     "settings": {
       "autoSwitch": {
@@ -24998,7 +25004,17 @@
         "needOtherRoute": "時間帯で切り替えるには、ルートをもうひとつ作成してください。"
       },
       "sourceEffortFollow": "ルートに従う",
-      "sourceEffort": "このソースの推論の強さ"
+      "sourceEffort": "このソースの推論の強さ",
+      "tier": "優先度",
+      "tierAria": "「{{name}}」の優先度",
+      "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
+      "tierDefault": "デフォルト",
+      "tierFollowSource": "ソースに従う",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "予備",
+        "fallback": "フォールバック"
+      }
     },
     "overview": {
       "mapTitle": "新しいタスクのモデルの決まり方",

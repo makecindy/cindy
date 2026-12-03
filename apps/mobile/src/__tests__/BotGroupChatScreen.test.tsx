@@ -7,6 +7,8 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -1391,6 +1393,41 @@ describe('group timeline', () => {
     expect(byId('botGroup.assistantDevice.computerButton')).toBeNull();
     await click('botGroup.assistantDevice.cancel');
     expect(h.chat.act).toHaveBeenCalledWith('cancelAssistantDeviceWait', { executionId: 'e1' });
+  });
+
+  // Unit: Mobile's waiting card shares the device directory naming, stale-device filtering,
+  // online-first ordering, and self label with group settings instead of showing raw hostnames.
+  it('resolves directory names, filters retired computers, and picks the online computer first on the waiting card', async () => {
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'offline-pc', name: 'Office PC', online: false, isSelf: false },
+      { deviceId: 'online-mac', name: 'Dash Studio', online: true, isSelf: false },
+    ], true);
+    try {
+      await render(group({
+        serverBacked: true,
+        assistantDeviceId: null,
+        assistantComputers: [
+          { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+          { id: 'offline-pc', name: 'DESKTOP-RAW.local' },
+          { id: 'online-mac', name: 'DashdeMac-Studio.local' },
+        ],
+        assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+      }));
+      expect(byId('botGroup.assistantDevice.computerButton')?.textContent).toBe('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
+      expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      // PR #15182: revoking phone control leaves the computer registered for cloud group execution.
+      act(() => markDeviceAccessRevoked('offline-pc'));
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      await click('botGroup.assistantDevice.continue');
+      expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'online-mac' });
+    } finally {
+      act(() => {
+        clearDeviceAccessRevoked('offline-pc');
+        remoteSessionStore.clear();
+      });
+    }
   });
 
   it('starts, dismisses and edits a proposed plan through the group actions', async () => {
@@ -3934,8 +3971,9 @@ describe('mobile group threads', () => {
     await openTopicMenu(rootId);
     expect(byId(`botGroup.thread.context.${rootId}.action.quote`)).not.toBeNull();
     // Timestamp stays next to the author name on the timeline and is omitted from the long-press action menu.
+    const { formatBotTimelineClock } = await import('@cindy/maker-shared/botTimeline');
     expect(byId(`botGroup.row.${rootId}`)?.textContent)
-      .toContain(new Date(rootMessage().createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+      .toContain(formatBotTimelineClock(rootMessage().createdAt, 'zh-CN'));
     expect(byId(`botGroup.thread.context.${rootId}`)?.textContent)
       .not.toContain(new Date(rootMessage().createdAt).toLocaleString('zh-CN'));
   });
@@ -4446,9 +4484,9 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(h.scrollTo).not.toHaveBeenCalled();
 });
 
-it('reuses history time grouping across unrelated UI renders and invalidates for messages', async () => {
+it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
   const timeline = await import('@cindy/maker-shared/botTimeline');
-  const grouping = vi.spyOn(timeline, 'collectBotMessageTimeGroups');
+  const grouping = vi.spyOn(timeline, 'collectBotGroupTimelineMarks');
   const data = group();
   await render(data);
   const before = grouping.mock.calls.length;
@@ -5078,6 +5116,7 @@ it('keeps time group dividers outside ShareMessageCheckbox so share checkboxes a
     messages: [
       message('m-time-1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第一条消息', createdAt: 1_700_000_000_000 }),
       message('m-time-2', 2, { authorKind: 'bot', authorBotId: 'abu', authorName: '阿布', content: '第二条消息', createdAt: 1_700_000_060_000 }),
+      message('m-time-3', 3, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第三条消息', createdAt: 1_700_000_120_000 }),
     ],
   }), 'ready', undefined, '');
   await openTopicMenu('m-time-1');
@@ -5408,4 +5447,101 @@ it('waits for a verified read before alerting or paging backwards when locating 
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
     el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
   expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
+});
+
+// #15046 review, unit: a quiet group shows one clock for two own messages in the same minute, then gains Yesterday
+// while the same timeline stays open or on foreground resume. Prior tests only loaded static dates.
+it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)', async state => {
+  vi.useFakeTimers();
+  const sentAt = new Date(2026, 11, 3, 23, 59, 55).getTime();
+  vi.setSystemTime(sentAt + 2_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    await render(group({ serverBacked: true, messages: [
+      message('late', 1, { authorKind: 'user', isSelf: true, createdAt: sentAt }),
+      message('same-minute', 2, { authorKind: 'user', isSelf: true, createdAt: sentAt + 2_000 }),
+    ] }), 'ready', undefined, '');
+    const time = () => byId('botGroup.selfInlineTime')?.textContent;
+    expect(time()).toBe('23:59');
+    expect(node.querySelectorAll('[data-testid="botGroup.selfInlineTime"]')).toHaveLength(1);
+
+    if (state === 'background') {
+      await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+      vi.setSystemTime(sentAt + 5_000);
+      await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+
+    expect(time()).toBe('昨天 23:59');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// User feedback (2026-12-03), unit: active days get one centered date divider (never 5-minute cuts),
+// sparse 1–2 message days (including self bubbles) fold date + clock inline with zero dividers,
+// system notices across days never create date dividers, and same-speaker messages within 5 minutes merge.
+it('renders active-day date dividers, folds sparse 1-message days inline, and merges same-speaker messages within 5 minutes', async () => {
+  vi.useFakeTimers();
+  const todayBase = new Date(2026, 11, 3, 9, 25, 0).getTime();
+  const yesterday = new Date(2026, 11, 2, 18, 10, 0).getTime();
+  const twoDaysAgo = new Date(2026, 11, 1, 14, 20, 0).getTime();
+  const threeDaysAgo = new Date(2026, 10, 30, 10, 0, 0).getTime();
+  vi.setSystemTime(todayBase + 40 * 60_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const { formatBotTimelineClock, formatBotTimelineInlineTime } = await import('@cindy/maker-shared/botTimeline');
+    await render(group({
+      serverBacked: true,
+      members: [
+        { botId: 'u-xl', actorId: 'u-xl', actorKind: 'human', name: 'xl huang', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-gu', actorId: 'u-gu', actorKind: 'human', name: '古代鑫', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-join', actorId: 'u-join', actorKind: 'human', name: 'join', avatar: '', avatarColor: '', status: 'active', external: true },
+      ],
+      messages: [
+        message('d-join', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined', authorName: '新成员', content: '新成员加入了群聊', createdAt: threeDaysAgo }),
+        message('d-self-sparse', 2, { authorKind: 'user', isSelf: true, authorName: '我', content: '前天自己发的一句', createdAt: twoDaysAgo }),
+        message('d-prev', 3, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '昨天的一条消息', createdAt: yesterday }),
+        message('d-1', 4, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '9:25 的消息', createdAt: todayBase }),
+        message('d-2', 5, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:33 的消息', createdAt: todayBase + 8 * 60_000 }),
+        message('d-2b', 6, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:34 同一人连发', createdAt: todayBase + 9 * 60_000 }),
+        message('d-2c', 7, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:41 超过五分钟再发', createdAt: todayBase + 16 * 60_000 }),
+        message('d-3', 8, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '9:45 的消息', createdAt: todayBase + 20 * 60_000 }),
+        message('d-invalid', 9, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '无时间消息', createdAt: 0 }),
+      ],
+    }), 'ready', undefined, '');
+
+    // Only Today (active day with >= 3 messages) gets a centered date divider.
+    // The 3-days-ago join notice, 2-days-ago single self message, and yesterday single message do NOT stack dividers.
+    const dividers = Array.from(node.querySelectorAll('[data-testid="botGroup.dateDivider"]'));
+    expect(dividers.map(el => el.textContent)).toEqual(['今天']);
+
+    // Sparse self message carries a quiet inline date+clock above its bubble; sparse other message folds Yesterday inline.
+    expect(byId('botGroup.row.d-self-sparse')?.querySelector('[data-testid="botGroup.selfInlineTime"]')?.textContent)
+      .toBe(formatBotTimelineInlineTime(twoDaysAgo, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+    expect(byId('botGroup.row.d-prev')?.textContent)
+      .toContain(formatBotTimelineInlineTime(yesterday, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+
+    // Same-day messages 8 and 12 minutes apart must not receive extra centered dividers.
+    expect(byId('botGroup.row.d-1')?.querySelector('[data-testid="botGroup.dateDivider"]')?.textContent).toBe('今天');
+    expect(byId('botGroup.row.d-2')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+    expect(byId('botGroup.row.d-3')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+
+    // Inline clock time stays beside each speaker's name once (not duplicated as a centered divider).
+    expect(byId('botGroup.row.d-2')?.textContent).toContain(formatBotTimelineClock(todayBase + 8 * 60_000, 'zh-CN'));
+    expect(byId('botGroup.row.d-3')?.textContent).toContain(formatBotTimelineClock(todayBase + 20 * 60_000, 'zh-CN'));
+
+    // Same human speaker within 5 minutes merges (no repeated author name/clock); >5 minutes starts a new header.
+    expect(byId('botGroup.row.d-2b')?.textContent).not.toContain('古代鑫');
+    expect(byId('botGroup.row.d-2c')?.textContent).toContain('古代鑫');
+
+    // Invalid timestamp never leaks "Invalid Date".
+    expect(byId('botGroup.row.d-invalid')?.textContent).not.toContain('Invalid Date');
+  } finally {
+    vi.useRealTimers();
+  }
 });
