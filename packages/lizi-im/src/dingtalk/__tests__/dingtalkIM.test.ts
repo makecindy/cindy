@@ -351,6 +351,62 @@ describe("DingTalkIM", () => {
     }
   });
 
+  // #14742: a missing quote parent cannot lend its old list indentation to
+  // a fence. Otherwise an outside image bypasses the native-upload fallback.
+  // Exercise commitFinal with both no image fetcher and an explicitly failed
+  // guarded fetch; existing container-fence cases protect real code examples.
+  it.each([
+    ["> - paragraph\n    ~~~\n", false],
+    ["> - paragraph\n    ~~~\n", true],
+    ["> - paragraph\n    ```\n", false],
+    ["> > - paragraph\n>     ~~~\n", false],
+    ["> - - paragraph\n      ~~~\n", false],
+    ["- - > - paragraph\n        ~~~\n", false],
+  ] as const)("escapes an image after the quoted list loses its parent: %s (fetch fails %s)", async (prefix, fails) => {
+    const { host } = makeHost();
+    const fetchRemoteImage = vi.fn().mockRejectedValue(new Error("unavailable"));
+    if (fails) {
+      host.media = {
+        cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+        getCachedImage: vi.fn(async () => null),
+        resolveMediaUrl: vi.fn(() => null),
+        fetchRemoteImage,
+      };
+    }
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${prefix}![outside](https://example.com/image.png)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      if (fails) expect(fetchRemoteImage).toHaveBeenCalledOnce();
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text.replace("![outside]", "!\\[outside]"));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([">-", "> -"])("retains the outer list fence after its %s child quote ends", async (quotedList) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const code = `# Result\n- ${quotedList} paragraph\n     ~~~\n  ![inside](url)`;
+    const outside = "![outside](url)";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${code}\n${outside}`, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(`${code}\n!\\[outside](url)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["HTTPS", "HtTp"])("recognizes case-insensitive %s link schemes", async (scheme) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
