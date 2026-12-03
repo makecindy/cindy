@@ -25398,7 +25398,7 @@
   },
   "modelArena": {
     "title": "模型榜",
-    "description": "Arena 智能體之數與每務之費；但以擇路，不發一請。",
+    "description": "Arena Agent 之數與每務之費；但以擇路，不發一請。",
     "boardLabel": "分榜",
     "board": {
       "code": "程式",

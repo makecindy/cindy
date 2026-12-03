@@ -25393,7 +25393,7 @@
   },
   "modelArena": {
     "title": "模型榜",
-    "description": "Arena 智能體榜的分數與每任務成本；只用於選路，不發請求。",
+    "description": "Arena Agent 榜的分數與每任務成本；只用於選路，不發請求。",
     "boardLabel": "分榜",
     "board": {
       "code": "程式碼",

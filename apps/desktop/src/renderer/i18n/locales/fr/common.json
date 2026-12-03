@@ -25754,7 +25754,7 @@
   },
   "modelArena": {
     "title": "Classement des modèles",
-    "description": "Scores des agents Arena et coût par tâche. Sert uniquement au routage ; aucune requête n'est envoyée.",
+    "description": "Scores des Agents Arena et coût par tâche. Sert uniquement au routage ; aucune requête n'est envoyée.",
     "boardLabel": "Tableau",
     "board": {
       "code": "Code",
