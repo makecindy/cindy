@@ -121,8 +121,8 @@ interface UsageBucket {
 
 interface SessionState {
   pending: PendingEntry[];
-  /** 最近若干请求的「真实用量 − 系数部分」，用于本会话截距。 */
-  interceptSamples: number[];
+  /** 每条路由各自的「真实用量 − 系数部分」窗口；跨路由混池会把切换前路由的残差算进切换后的结算。 */
+  interceptByRoute: Map<string, number[]>;
   /** 窗口里样本的估计基准：true=路由拟合、false=纯先验。基准翻转时清窗重估。 */
   interceptBasis: boolean | null;
   /** 已配对但尚未随 did-turn-end 下发的结算结果。 */
@@ -131,8 +131,6 @@ interface SessionState {
   buckets: UsageBucket[];
   /** 终态错误后关闭：忽略 Pi 重试耗尽时 error 之后补发的同结算 done。 */
   closed?: boolean;
-  /** 回合代次：结算/弃样时 +1；过期登记（回合边界后才完成的旁路扫描）按此丢弃。 */
-  epoch: number;
 }
 
 function median(values: number[]): number {
@@ -148,6 +146,9 @@ function toFeatureCounts(value: FeatureCounts | undefined): FeatureCounts {
 export class TokenMeterLedger {
   private readonly routes = new Map<string, RouteState>();
   private readonly sessions = new Map<string, SessionState>();
+  /** 回合代次按会话独立存账：缺席会话也要换代，否则「首个请求 >512k」的旁路扫描
+   * 在排程与提交之间跨越回合边界时拿不到过期证据（缺席恒 0 的空洞）。 */
+  private readonly epochs = new Map<string, number>();
 
   /** 记录一次已发出的请求（折叠前后的特征）。 */
   record(
@@ -157,24 +158,27 @@ export class TokenMeterLedger {
     at = Date.now(),
     epoch?: number,
   ): void {
+    // 过期登记：扫描跨过回合边界才完成（代次已换代），这些特征不可配对，丢弃。
+    // 按会话独立存账的代次在会话缺席时也有效。
+    if (epoch !== undefined && epoch !== (this.epochs.get(sessionId) ?? 0)) return;
     let session = this.sessions.get(sessionId);
     if (!session) {
       session = {
         pending: [],
-        interceptSamples: [],
+        interceptByRoute: new Map(),
         interceptBasis: null,
         ready: [],
         buckets: [],
-        epoch: 0,
       };
       this.sessions.set(sessionId, session);
       if (this.sessions.size > MAX_SESSIONS) {
         const oldest = this.sessions.keys().next().value;
-        if (oldest !== undefined && oldest !== sessionId) this.sessions.delete(oldest);
+        if (oldest !== undefined && oldest !== sessionId) {
+          this.sessions.delete(oldest);
+          this.epochs.delete(oldest);
+        }
       }
     }
-    // 过期登记：扫描跨过回合边界才完成（代次已换代），这些特征不可配对，丢弃。
-    if (epoch !== undefined && epoch !== session.epoch) return;
     // 新回合的第一个请求重新开门（终态错误关闭的会话在这里恢复计量）。
     session.closed = false;
     // unchanged 意味着插件原样放行：sent 与 orig 同体（估计与校准共用同一体）。
@@ -200,17 +204,18 @@ export class TokenMeterLedger {
    * 放弃某会话本回合的待配对请求与用量（终态失败 / 回合兜底清理时调用）。
    */
   discardTurn(sessionId: string): void {
+    // 代次换代不依赖会话存在：缺席会话也要推进，封住首扫描跨界的空洞。
+    this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1);
     const session = this.sessions.get(sessionId);
     if (!session) return;
     session.pending.length = 0;
     session.buckets.length = 0;
     session.closed = true;
-    session.epoch += 1;
   }
 
   /** 当前回合代次；登记方在旁路回调里比对，过期即丢弃。 */
   epochOf(sessionId: string): number {
-    return this.sessions.get(sessionId)?.epoch ?? 0;
+    return this.epochs.get(sessionId) ?? 0;
   }
 
   /**
@@ -254,18 +259,17 @@ export class TokenMeterLedger {
         // 混进拟合后的窗口会把同一段常量重复计进结算。
         const basis = fit !== null;
         if (session.interceptBasis !== basis) {
-          session.interceptSamples.length = 0;
+          for (const pool of session.interceptByRoute.values()) pool.length = 0;
           session.interceptBasis = basis;
         }
-        session.interceptSamples.push(actual - estimate);
-        if (session.interceptSamples.length > INTERCEPT_WINDOW) session.interceptSamples.shift();
+        // 残差按路由分池：会话内切换 provider/模型时，切换前路由的截距不得
+        // 泄漏进切换后路由的结算（两者基线量级可以差一个数量级）。
+        const pool = session.interceptByRoute.get(key) ?? [];
+        session.interceptByRoute.set(key, pool);
+        pool.push(actual - estimate);
+        if (pool.length > INTERCEPT_WINDOW) pool.shift();
       }
     }
-
-    const sessionIntercept =
-      session.interceptSamples.length >= MIN_INTERCEPT_SAMPLES
-        ? median(session.interceptSamples)
-        : null;
 
     for (const entry of pending) {
       const request = entry.request;
@@ -276,7 +280,9 @@ export class TokenMeterLedger {
       // 系数只管内容增量；会话常量（系统提示词、工具定义）单算。
       // body-only 续写体里没有会话常量，估计不得再叠加全上下文截距。
       const withIntercept = !request.bodyOnly;
-      const interceptSum = sessionIntercept ?? 0;
+      const routePool = session.interceptByRoute.get(key);
+      const interceptSum =
+        routePool && routePool.length >= MIN_INTERCEPT_SAMPLES ? median(routePool) : 0;
       const errorPct = this.routeErrorPct(this.routeState(key));
       const tokens = (counts: FeatureCounts): number =>
         Math.max(
@@ -349,7 +355,7 @@ export class TokenMeterLedger {
       session.ready = this.pair(session);
       // 真正消耗了请求队列才换代：此后才完成的旁路扫描属于过期代次。
       // 只有用量桶（计量被关的回合）不算边界，避免顶掉下一回合的有效代次。
-      if (hadPending) session.epoch += 1;
+      if (hadPending) this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1);
     }
     const ready = session.ready;
     session.ready = [];

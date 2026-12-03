@@ -378,6 +378,8 @@ describe('token meter features', () => {
       dataUri: 'data:image/png;base64,AAAA'.repeat(40),
       signature: 'should-be-skipped',
       nestedList,
+      // 单个超大字符串叶子（接近请求上限的工具结果）也必须分片序列化。
+      hugeLeaf: '长'.repeat(300_000),
       deep: { deeper: { deepest: [{ leaf: 1 }, null, { leaf: '终' }] } },
     };
     const value = { functionResponse: { name: 'terminal', response: { output: bigResult } } };
@@ -582,6 +584,93 @@ describe('token meter ledger', () => {
     const settlements = ledger.takeSettlements('session-1');
     expect(settlements).toHaveLength(1);
     expect(settlements[0]!.savedTokens).toBeGreaterThan(0);
+  });
+
+  it('keeps intercept pools route-specific when a session switches routes', () => {
+    // 会话内切换 provider/模型：切换前路由的截距残差（含固定基线）不得泄漏进
+    // 切换后路由的结算——两者的基线量级可以差一个数量级。
+    const ledger = new TokenMeterLedger();
+    const routeB: TokenMeterRouteKey = { ...ROUTE, providerId: 'p-2', model: 'm-2' };
+    const offset = 30_000;
+    // 路由 A：四条全量请求，真实用量恒高于先验估计 30_000（截距池蓄满正截距）。
+    for (let i = 0; i < 4; i += 1) {
+      recordAt += 1_000;
+      const counts = latinCounts(10_000);
+      ledger.record(
+        'session-1',
+        ROUTE,
+        { orig: counts, sent: counts, unchanged: true, bodyOnly: false },
+        recordAt,
+      );
+    }
+    const priorA = estimateTokens(latinCounts(10_000));
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: snapshotRows(
+        ['a1', priorA + offset],
+        ['a2', priorA + offset],
+        ['a3', priorA + offset],
+        ['a4', priorA + offset],
+      ),
+    });
+    const settlementsA = ledger.takeSettlements('session-1');
+    // 对照：截距池已蓄满，A 的结算含正截距。
+    expect(settlementsA).toHaveLength(4);
+    expect(settlementsA[0]!.origTokens).toBeGreaterThan(priorA + offset - 2_000);
+
+    // 切换到路由 B：真实用量与先验估计持平，B 的结算不得再叠加 A 的截距。
+    for (let i = 0; i < 4; i += 1) {
+      recordAt += 1_000;
+      const counts = latinCounts(8_000);
+      ledger.record(
+        'session-1',
+        routeB,
+        { orig: counts, sent: counts, unchanged: true, bodyOnly: false },
+        recordAt,
+      );
+    }
+    const priorB = estimateTokens(latinCounts(8_000));
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: snapshotRows(['b1', priorB], ['b2', priorB], ['b3', priorB], ['b4', priorB]),
+    });
+    const settlementsB = ledger.takeSettlements('session-1');
+    expect(settlementsB).toHaveLength(4);
+    expect(settlementsB[0]!.origTokens).toBeLessThan(priorB + 2_000);
+  });
+
+  it('drops a scan that crosses a turn boundary before the session existed', async () => {
+    // 首个大请求的旁路扫描还在让步让出时，回合边界（弃样/结算）先行换代；
+    // 代次按会话独立存账，缺席会话也要推进，否则过期扫描会漏进下一回合。
+    resetTokenMeter();
+    const retention = {
+      meta: () => undefined,
+      readFull: () => undefined,
+    } as unknown as ToolResultRetention;
+    const base = {
+      sessionId: 'session-epoch',
+      route: ROUTE,
+      restorePlaceholders: false,
+      retention,
+      readOwnerId: () => undefined,
+      bodyOnly: false,
+    };
+    // 会话尚不存在时排程（捕获代次 0），随后 discardTurn 换代到 1。
+    scheduleTokenMeterRecord({
+      ...base,
+      origBody: { messages: [{ role: 'user', content: 'hello' }] },
+      sentBody: undefined,
+    });
+    tokenMeter().discardTurn('session-epoch');
+    await waitForMeterBypass();
+    expect(tokenMeter().inspect(ROUTE).pending).toBe(0);
+
+    // 新回合的排程捕获换代后的代次，照常入账。
+    scheduleTokenMeterRecord({
+      ...base,
+      origBody: { messages: [{ role: 'user', content: 'hello again' }] },
+      sentBody: undefined,
+    });
+    await waitForMeterBypass();
+    expect(tokenMeter().inspect(ROUTE).pending).toBe(1);
   });
 
   it('reports no error band until the rolling residual median clears the gate', () => {

@@ -194,7 +194,14 @@ async function serializeUnknownValueAsync(
     const rawType = typeof replaced;
     if (rawType === 'string' || rawType === 'number' || rawType === 'boolean') {
       const leaf = JSON.stringify(replaced, SKIP_REPLACER);
-      if (leaf !== undefined) push(leaf);
+      if (leaf !== undefined) {
+        // 超大字符串叶子（如接近请求上限的工具结果）也分片推送，避免整叶同步阻塞：
+        // 切片按序拼接还原原串，代理对不会被切断。
+        for (let i = 0; i < leaf.length; i += TOKEN_METER_SLICE_CHARS) {
+          push(leaf.slice(i, i + TOKEN_METER_SLICE_CHARS));
+          await breathe();
+        }
+      }
       return;
     }
     if (Array.isArray(replaced)) {
@@ -235,7 +242,12 @@ async function serializeUnknownValueAsync(
       return;
     }
     const leaf = JSON.stringify(replaced, SKIP_REPLACER);
-    if (leaf !== undefined) push(leaf);
+    if (leaf !== undefined) {
+      for (let i = 0; i < leaf.length; i += TOKEN_METER_SLICE_CHARS) {
+        push(leaf.slice(i, i + TOKEN_METER_SLICE_CHARS));
+        await breathe();
+      }
+    }
   };
   const root = SKIP_REPLACER('', value);
   if (root === undefined || typeof root === 'function') return '';
@@ -520,10 +532,20 @@ async function countUnknownAsync(
       const prepared = prepareUnknownValue(counts, value, resolve);
       // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
       if (prepared.unresolved) return;
-      await countTextAsync(counts, await serializeUnknownValueAsync(prepared.value, maybeYield), resolve, maybeYield);
+      await countTextAsync(
+        counts,
+        await serializeUnknownValueAsync(prepared.value, maybeYield),
+        resolve,
+        maybeYield,
+      );
       return;
     }
-    await countTextAsync(counts, await serializeUnknownValueAsync(value, maybeYield), resolve, maybeYield);
+    await countTextAsync(
+      counts,
+      await serializeUnknownValueAsync(value, maybeYield),
+      resolve,
+      maybeYield,
+    );
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
