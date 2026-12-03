@@ -35,7 +35,7 @@
 | [新建任务页](../design-rules/new-task-home.md) | 改动新建任务页的内容位置、提示卡片或标题栏悬停之前 | 路径 |
 | [模型供应商设置页](../design-rules/provider-settings-ui.md) | 改动供应商详情页头部或供应商弹窗里的折叠区之前 | 路径 |
 | [远程连接 V2](../design-rules/remote-connection-v2.md) | 改动远程连接 V2 的拓扑、状态色或消息流动画之前 | 路径 |
-| [设置里的单页](../design-rules/settings-pages.md) | 改动设备访问胶囊、伙伴模型与能力页或「关于」里的 harness 版本之前 | 路径 |
+| [设置里的单页](../design-rules/settings-pages.md) | 改动设备访问胶囊、设备卡片的操作菜单与详情、伙伴模型与能力页或「关于」里的 harness 版本之前 | 路径 |
 | [任务侧栏](../design-rules/task-sidebar.md) | 改动桌面任务侧栏、伙伴侧栏或任务创建者筛选之前 | 路径 |
 | [用量历史图表与日期选择](../design-rules/usage-history-charts.md) | 改动设置里的用量历史、首页用量热力图与柱图，或供应商「远程与分享」页的用量块之前 | 路径 |
 | [应用壁纸](../design-rules/wallpaper.md) | 改动应用壁纸的显示、切换动效或壁纸设置之前 | 路径 |
@@ -126,7 +126,7 @@
 | [新建任务页](../design-rules/new-task-home.md) | `apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx`<br>`apps/desktop/src/renderer/components/layout/ContentHeader.tsx` |
 | [模型供应商设置页](../design-rules/provider-settings-ui.md) | `apps/desktop/src/renderer/components/settings/Provider*.tsx` |
 | [远程连接 V2](../design-rules/remote-connection-v2.md) | `apps/desktop/src/renderer/features/remote-connection-v2/**` |
-| [设置里的单页](../design-rules/settings-pages.md) | `apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx`<br>`apps/desktop/src/renderer/components/settings/CloudComputerRow.tsx`<br>`apps/desktop/src/renderer/components/settings/HarnessVersionMenuRow.tsx`<br>`apps/desktop/src/renderer/features/bots/BotCapabilitySettings.tsx`<br>`apps/desktop/src/renderer/features/bots/BotModelChainEditor.tsx` |
+| [设置里的单页](../design-rules/settings-pages.md) | `apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx`<br>`apps/desktop/src/renderer/features/remote-device/DeviceManagementCards.tsx`<br>`apps/desktop/src/renderer/features/remote-device/DeviceActionsMenu.tsx`<br>`apps/desktop/src/renderer/components/settings/CloudComputerRow.tsx`<br>`apps/desktop/src/renderer/components/settings/HarnessVersionMenuRow.tsx`<br>`apps/desktop/src/renderer/features/bots/BotCapabilitySettings.tsx`<br>`apps/desktop/src/renderer/features/bots/BotModelChainEditor.tsx` |
 | [任务侧栏](../design-rules/task-sidebar.md) | `apps/desktop/src/renderer/features/cc-agent/sidebar/**`<br>`apps/desktop/src/renderer/features/bots/TeammatesSection.tsx`<br>`apps/mobile/src/session/HomeDisplayMenu*.tsx`<br>`apps/mobile/src/session/homeChromeMenus.ts`<br>`apps/mobile/src/session/homeDisplaySettings.ts`<br>`apps/mobile/src/session/homeViewPreferenceStore.ts`<br>`apps/mobile/src/platform/chrome/useNativeMenuReminderImage.ts` |
 | [用量历史图表与日期选择](../design-rules/usage-history-charts.md) | `apps/desktop/src/renderer/components/settings/usage/**`<br>`apps/desktop/src/renderer/components/new-chat/UsageHeatmap.tsx`<br>`apps/desktop/src/renderer/components/new-chat/UsageDailyBars.tsx`<br>`apps/desktop/src/renderer/features/provider-share/ProviderUsageSection.tsx` |
 | [应用壁纸](../design-rules/wallpaper.md) | `apps/desktop/src/renderer/appearance/WallpaperPresenter.ts`<br>`apps/desktop/src/renderer/components/settings/WallpaperSection.tsx`<br>`apps/mobile/src/theme/wallpaper.ts`<br>`apps/mobile/src/theme/customWallpaper.ts`<br>`apps/mobile/src/theme/Wallpaper*.tsx` |
