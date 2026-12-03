@@ -7357,7 +7357,9 @@
             "title": "Reglas de enrutamiento automático",
             "faster": "Elige la ruta con menor latencia y prefiere conexión directa si la diferencia es mínima.",
             "thresholds": "Cambia a relay cuando es 25–50 ms+ más rápido; vuelve a directa cuando queda a ≤ 15 ms del relay.",
-            "cooldown": "Usa 30 s de enfriamiento para evitar oscilaciones; cambia de inmediato ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "idle": "Compara ambas rutas por su latencia en reposo; no cambia por latencia mientras hay mucha actividad, como al transferir un archivo grande.",
+            "cooldown": "Solo cambia si dos comprobaciones seguidas coinciden; los cambios normales se separan al menos 30 s, antes ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "returnToRelay": "Si debe usar relay pero un corte breve del relay pasó la conexión a directa, vuelve al relay tras unos 30 s; si los cortes se repiten, la espera se alarga hasta 10 minutos.",
             "peerOverride": "Si el otro equipo fijó directa/relay o usa una versión anterior, prevalece su ajuste o capacidad."
           }
         },

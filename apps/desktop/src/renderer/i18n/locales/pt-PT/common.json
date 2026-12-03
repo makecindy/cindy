@@ -7357,7 +7357,9 @@
             "title": "Regras de encaminhamento automático",
             "faster": "Escolhe a rota com menor latência, preferindo direta quando a diferença é mínima.",
             "thresholds": "Muda para relay quando é 25–50 ms+ mais rápido; regressa a direta quando fica a ≤ 15 ms do relay.",
-            "cooldown": "Intervalo de 30 s para evitar oscilações; muda de imediato em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "idle": "Compara as duas rotas pela latência em repouso; não muda por latência quando há muita atividade, como numa transferência de ficheiro grande.",
+            "cooldown": "Só muda quando duas verificações seguidas coincidem; mudanças normais têm intervalo mínimo de 30 s, menor em degradação grave (≥ 2× mais lento e ≥ 100 ms pior).",
+            "returnToRelay": "Se o relay é a rota escolhida, mas uma falha breve do relay passou a ligação para direta, regressa ao relay após cerca de 30 s; se as falhas se repetirem, a espera aumenta, até 10 minutos.",
             "peerOverride": "Se o outro dispositivo fixou direta/relay ou usa uma versão antiga, prevalece a definição ou capacidade dele."
           }
         },
