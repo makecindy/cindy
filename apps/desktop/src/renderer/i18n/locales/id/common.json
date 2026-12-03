@@ -1227,6 +1227,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
       "open": "Buka desktop jarak jauh",
@@ -1250,6 +1251,7 @@
       "controlMode": "Kontrol",
       "settings": "Kontrol",
       "sound": "Suara",
+      "showConnectionInfo": "Tampilkan info koneksi di layar",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",

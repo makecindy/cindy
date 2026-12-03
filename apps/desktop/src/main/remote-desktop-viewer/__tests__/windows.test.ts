@@ -56,7 +56,7 @@ vi.mock('../../device-link/index', () => ({
     return { ok: true, result: { lease: 'lease-' + args[0] } };
   }),
 }));
-vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: async () => [] }));
+vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopVideoIceConfig: async () => ({ kind: 'stun' }) }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
   isTrustedTopLevelCindyRendererEvent: (event: any) => event.senderFrame === event.sender.mainFrame,

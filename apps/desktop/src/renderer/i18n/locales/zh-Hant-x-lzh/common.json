@@ -1216,6 +1216,7 @@
     "directConnection": "直連此機",
     "videoRelay": "經伺服器轉影",
     "screenshotRelay": "經伺服器轉圖",
+    "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "啟遠端桌面",
       "checking": "方察遠端桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操控",
       "settings": "操持",
       "sound": "聲",
+      "showConnectionInfo": "於畫面顯連線之訊",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
