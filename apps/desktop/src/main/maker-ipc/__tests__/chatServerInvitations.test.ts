@@ -74,6 +74,26 @@ describe('Chat Server invitation contract', () => {
     service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, {} as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.clearAllMocks(); });
+  // Server contract docs/chat-server-public-addresses.md: a group with a live public address is shared by it for every
+  // member (no personal invite is created), and a /g/ link previews and joins by the address. Minimal input: one room
+  // with public_address on a server advertising groupPublicAddress.
+  it('shares a live public address instead of creating a personal invite, and joins by address', async () => {
+    members = [{ id: selfId, ownerActorId: selfId, state: 'joined', role: 'member' }];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupPublicAddress: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { id: groupId, kind: 'group', dissolved_at: null, archived: false, public_address: 'cindy' }, members, cursor: '0' } };
+      if (route === '/public-addresses/preview') return { body: { address: 'cindy', groupId, name: 'Group', description: '', joined: false, avatar: null, memberCount: 2, memberAvatars: [] } };
+      if (route === '/public-addresses/join') return { body: { groupId } };
+      return { body: [] };
+    });
+    expect(await service.chatServer!.createInvite({ groupId, clientId })).toEqual({ ok: true, link: 'https://relay.example.test/g/cindy', expiresAt: null, reusable: true, publicAddress: true });
+    expect(fixture.handle.mock.calls.some(([route]) => String(route).includes('/invite-links'))).toBe(false);
+    expect(fixture.share).not.toHaveBeenCalled();
+    expect(await service.chatServer!.previewInvite({ link: 'https://share.elsewhere.test/g/cindy' })).toEqual({ ok: true, groupId, name: 'Group', joined: false, expiresAt: null, reusable: true, publicAddress: 'cindy' });
+    expect(await service.chatServer!.acceptInvite({ link: 'cindy://public-group/cindy', clientId })).toEqual({ ok: true, groupId });
+    expect(fixture.handle).toHaveBeenCalledWith('/public-addresses/join', 'POST', { address: 'cindy', operationId: clientId }, expect.anything());
+    expect(await service.chatServer!.revokeInvite({ groupId, link: 'https://relay.example.test/g/cindy', clientId })).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+  });
   it.each([[null, true], ['2026-10-10T12:00:00.000Z', false], ['2026-10-10T12:00:00.000Z', undefined]] as const)('preserves expiry %s / reusable %s across creation and preview', async (value, reuse) => {
     expiresAt = value; reusable = reuse;
     expect(await service.chatServer!.createInvite({ groupId, clientId })).toEqual({ ok: true, link: shareLink, expiresAt, ...(reusable !== undefined ? { reusable } : {}) });

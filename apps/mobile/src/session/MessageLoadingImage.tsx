@@ -15,6 +15,7 @@ import {
   registerChatServerPurgedRoomStore,
 } from "@/chat/chatServerMediaCache";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
+import { ChatMediaTint } from "./ChatMediaTint";
 import {
   iconSize,
   motionDuration,
@@ -107,6 +108,7 @@ function ImageLoad({ style, onDisplay, onError, ...props }: ImageProps) {
           }}
         />
       )}
+      {status === "displayed" && <ChatMediaTint />}
     </View>
   );
 }

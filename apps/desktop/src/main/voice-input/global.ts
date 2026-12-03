@@ -90,6 +90,11 @@ const modifierShortcutRecordingCleanupWebContentsIds = new Set<number>();
 const modifierShortcutRecordingSessionIds = new Set<number>();
 const activeInlineVoiceInputWebContentsIds = new Set<number>();
 const activeInlineVoiceInputCleanupWebContentsIds = new Set<number>();
+let escapeLayerSeq = 0;
+let overlayEscapePresentedSeq = 0;
+const foregroundLightboxSeqByWebContents = new Map<number, Map<number, number>>();
+const MAX_TRACKED_LIGHTBOX_LAYERS = 64;
+const foregroundLightboxCleanupWebContentsIds = new Set<number>();
 
 /**
  * 有任何窗口的快捷键录制框开着时，全局快捷键的**新激活**一律丢弃。
@@ -734,6 +739,39 @@ export function registerActiveInlineVoiceInputWebContents(sender: WebContents): 
 
 export function unregisterActiveInlineVoiceInputWebContents(webContentsId: number): void {
   activeInlineVoiceInputWebContentsIds.delete(webContentsId);
+}
+
+function setForegroundLightboxOpenForWebContents(sender: WebContents, layerId: number, open: boolean): void {
+  if (isGlobalVoiceInputOverlaySender(sender)) return;
+  const webContentsId = sender.id;
+  const layers = foregroundLightboxSeqByWebContents.get(webContentsId);
+  if (!open) {
+    layers?.delete(layerId);
+    if (layers?.size === 0) foregroundLightboxSeqByWebContents.delete(webContentsId);
+    return;
+  }
+  if (layers) {
+    if (layers.has(layerId) || layers.size >= MAX_TRACKED_LIGHTBOX_LAYERS) return;
+    layers.set(layerId, ++escapeLayerSeq);
+  } else {
+    foregroundLightboxSeqByWebContents.set(webContentsId, new Map([[layerId, ++escapeLayerSeq]]));
+  }
+  if (foregroundLightboxCleanupWebContentsIds.has(webContentsId)) return;
+  foregroundLightboxCleanupWebContentsIds.add(webContentsId);
+  const clear = (): void => {
+    foregroundLightboxSeqByWebContents.delete(webContentsId);
+  };
+  sender.on?.(
+    'did-start-navigation',
+    (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) clear();
+    },
+  );
+  sender.on?.('render-process-gone', clear);
+  sender.once?.('destroyed', () => {
+    foregroundLightboxCleanupWebContentsIds.delete(webContentsId);
+    clear();
+  });
 }
 
 export type GlobalVoiceInputIpcDeps = {
@@ -1449,6 +1487,20 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     log.debug('focused window claimed global shortcut', { id });
   });
 
+  ipcMain.on(
+    'voice-input:foreground-lightbox-state',
+    (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
+      try {
+        assertTrustedAppRendererEvent(event);
+      } catch {
+        return;
+      }
+      if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
+          !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
+      setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);
+    },
+  );
+
   ipcMain.handle('voice-input:open-accessibility-settings', async (): Promise<VoiceInputGlobalResult> => {
     if (process.platform !== 'darwin') {
       return {
@@ -1628,6 +1680,8 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     windowsFunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
     unregisterOverlayCancelShortcut();
+    foregroundLightboxSeqByWebContents.clear();
+    foregroundLightboxCleanupWebContentsIds.clear();
     destroyOverlayWindow();
   });
 }
@@ -2294,6 +2348,20 @@ function registerOverlayCancelShortcut(): void {
   releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
+    const focusedWindow = BrowserWindow.getFocusedWindow();
+    if (
+      focusedWindow &&
+      !focusedWindow.isDestroyed() &&
+      focusedWindow !== overlay &&
+      !focusedWindow.webContents.isDestroyed()
+    ) {
+      const layers = foregroundLightboxSeqByWebContents.get(focusedWindow.webContents.id);
+      if (layers && [...layers.values()].some((seq) => seq > overlayEscapePresentedSeq)) {
+        focusedWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        focusedWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        return;
+      }
+    }
     overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
   });
   if (!releaseOverlayCancel) {
@@ -2638,6 +2706,7 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
       log.warn('capture paste target failed', { error: stringifyError(error) });
     });
 
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   // macOS transforms the whole process type by default when changing
@@ -2720,6 +2789,7 @@ function showPassiveOverlayWindow(window: BrowserWindow): void {
   } else {
     positionOverlayWindow(window);
   }
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   window.setVisibleOnAllWorkspaces(true, {

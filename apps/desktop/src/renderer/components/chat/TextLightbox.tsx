@@ -25,6 +25,7 @@ import {
   PreviewFooter,
   PreviewButton,
   PreviewScrim,
+  LoadingPreview,
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
@@ -35,7 +36,7 @@ import {
   useCallback,
   useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
@@ -63,6 +64,7 @@ const FileLightbox = lazy(() =>
 );
 
 interface TextLightboxProps {
+  trackPresence?: boolean;
   /** Absolute path of the file being previewed. */
   filePath: string;
   /** Display name shown in the toolbar. Defaults to the path's basename. */
@@ -131,6 +133,7 @@ type LoadState =
 
 export function TextLightbox(props: TextLightboxProps) {
   const items = useOpeningCollection(props.filePath);
+  useLightboxLayerPresence(!items && props.trackPresence !== false);
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -149,24 +152,9 @@ export function TextLightbox(props: TextLightboxProps) {
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
-      fallback={createPortal(
-        <>
-          <PreviewScrim onClose={props.onClose} />
-          <div
-            className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
-            style={PREVIEW_PANEL_STYLE}
-          >
-            <PreviewHeader
-              name={props.fileName ?? basename(props.filePath)}
-              onClose={props.onClose}
-            />
-            <Spinner />
-          </div>
-        </>,
-        document.body,
-      )}
+      fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} />
+      <FileLightbox {...props} trackPresence={false} />
     </Suspense>
   );
 }
@@ -336,6 +324,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         setSearch(false);
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', onEscape);

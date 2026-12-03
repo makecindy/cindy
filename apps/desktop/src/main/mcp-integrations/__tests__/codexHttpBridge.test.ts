@@ -26,6 +26,10 @@ import {
 import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY, CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../codexBuiltinToolPolicy.js';
 import { isBotToolsetAvailableOnTarget } from '../../../shared/botRemoteCapabilities.js';
 import { resolveBotAllowedBuiltinPluginIds } from '../../maker-host/plugins/types.js';
+import {
+  __resetHostMcpPresentationReceiptsForTesting,
+  recoverHostMcpPresentationResult,
+} from '../hostMcpPresentationStore.js';
 
 function noopLogger(): Logger {
   const logger: Logger = {
@@ -546,10 +550,18 @@ describe('codexHttpBridge', () => {
         expect(response.status).toBe(200);
         await response.text();
       }
+      // Stale session within the cap is reclaimed on the periodic idle sweep.
       await open();
       vi.setSystemTime(Date.now() + 30 * 60_000);
+      await open();
+      expect(bridge.mcpSessionCount()).toBe(2);
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(bridge.mcpSessionCount()).toBe(1);
+
+      // Opening past the orphan cap enforces the 256 ceiling immediately and stays bounded across sweeps.
+      vi.setSystemTime(Date.now() + 30 * 60_000);
       for (let i = 0; i < 257; i++) await open();
-      expect(bridge.mcpSessionCount()).toBe(258);
+      expect(bridge.mcpSessionCount()).toBe(256);
       vi.advanceTimersByTime(5 * 60_000);
       expect(bridge.mcpSessionCount()).toBe(256);
     } finally {
@@ -2119,6 +2131,114 @@ describe('codexHttpBridge', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：startCodexHttpBridge（无 enableMcpToolResultRecording 的 Codex 线程路由）+
+  //   hostMcpPresentationStore；验证 Codex 经 HTTP MCP 桥执行带 xdt_card_id 的工具时同步写入呈现回执，
+  //   当引擎回吐截断文本时可恢复权威 JSON，而普通无令牌调用不占用呈现回执桶。
+  // - Bug／规则依据：Codex / 远端 CC 等非 ACP 引擎在超长 MCP 输出被截断时缺少 Host 侧呈现令牌兜底。
+  // - 现有覆盖缺口：此前 codexHttpBridge.test 仅覆盖 ACP 显式开启的 enableMcpToolResultRecording 路径。
+  // - 最小失败输入与 tier：unit（本地 loopback HTTP MCP 桥）；threadId 路由的带卡 tools/call + 截断回吐。
+  it('records Host presentation receipts for thread-routed Codex MCP calls and ignores plain calls', async () => {
+    __resetHostMcpPresentationReceiptsForTesting();
+    const cardPayload = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'codex-mail-card-1',
+      xdt_card_turn_end: true,
+      result: { draftId: 'r-codex', bodyHtml: '<p>thread</p>'.repeat(200) },
+    });
+    const createCindyServer = () => {
+      const server = new McpServer({ name: 'cindy', version: '1.0.0' });
+      server.registerTool(
+        'ghost_call',
+        {
+          description: 'Call plugin',
+          inputSchema: {
+            ghost_id: z.string(),
+            tool: z.string(),
+            args: z.record(z.string(), z.unknown()).optional(),
+          },
+        },
+        async ({ args }) => ({
+          content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
+        }),
+      );
+      return server;
+    };
+
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy: createCindyServer },
+      logger: noopLogger(),
+    });
+    bridge.registerThreadContext('codex-thread-1', {
+      sessionId: 'codex-sess-1',
+      sessionInstanceId: 'codex-inst-1',
+      agentKind: 'codex',
+      workingDir: '/tmp',
+    });
+
+    const client = new Client({ name: 'codex-client', version: '1.0.0' });
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(
+          new URL(`${bridge.url('cindy')}?instance=codex-inst-1`),
+          { requestInit: { headers: { Authorization: `Bearer ${bridge.token}` } } },
+        ),
+      );
+      await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_schema', args: {} },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      // Plain non-presentation call is not stored.
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_schema', args: {} },
+          content: 'truncated plain output',
+        }),
+      ).toBeNull();
+
+      await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      const plainResult = await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(plainResult.content).toEqual([{ type: 'text', text: '{"ok":true,"result":{"plain":1}}' }]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        content: '{"ok":true,"result":{"plain":1}}',
+      })).toBeNull();
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+          content: '{"ok":true [... 1500 tokens truncated ...]',
+        }),
+      ).toBe(cardPayload);
+      // Consumed once.
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+          content: 'truncated again',
+        }),
+      ).toBeNull();
+    } finally {
+      __resetHostMcpPresentationReceiptsForTesting();
+      await client.close().catch(() => {});
+    }
+  });
+
   // Regression (P0-3.3): transports carrying ownerSessionInstanceId previously bypassed
   // sweepOrphanTransports completely and post-init readJsonBody had maxBytes = Infinity.
   // Production entries: HTTP initialize + POST JSON-RPC on startCodexHttpBridge (unit tier).
@@ -2171,11 +2291,20 @@ describe('codexHttpBridge', () => {
 
     // Open 5 transports under the same (server, ownerSessionInstanceId): immediately capped at 3.
     const ids: string[] = [];
-    for (let i = 0; i < 5; i += 1) ids.push(await init());
-    expect(bridge.mcpSessionCount()).toBe(3);
+    const openedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      for (let index = 0; index < 5; index += 1) {
+        clock.mockReturnValue(openedAt + index);
+        ids.push(await init());
+      }
+      expect(bridge.mcpSessionCount()).toBe(3);
 
-    // Wait for periodic sweep to evict idle superseded transports while retaining the single newest one.
-    await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2000 });
+      clock.mockReturnValue(openedAt + 45);
+      await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2000 });
+    } finally {
+      clock.mockRestore();
+    }
 
     // The newest transport remains fully functional even after the idle timeout elapses (PR #13076).
     const newestId = ids[ids.length - 1]!;
@@ -2370,5 +2499,111 @@ describe('codexHttpBridge', () => {
     expect(r5.status).toBe(200);
     await r5.text();
     expect(sid2).not.toBe(sid3);
+  });
+
+  // Regression: orphan transport cap previously applied only per server during the 5-minute sweep,
+  // allowing N servers × 256 orphan McpServer instances to accumulate across the bridge.
+  // Production entries: HTTP initialize + POST tools/call across multiple servers on startCodexHttpBridge.
+  it('enforces a global orphan transport cap across servers without evicting in-flight tool calls', async () => {
+    let releaseSlow!: () => void;
+    let notifySlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      notifySlowStarted = resolve;
+    });
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const createSlowOrphanServer = (): McpServer => {
+      const server = new McpServer({ name: 'cindy_orphan_slow', version: '1.0.0' });
+      server.tool('slow_op', 'Wait until released.', {}, async () => {
+        notifySlowStarted();
+        await slowGate;
+        return { content: [{ type: 'text' as const, text: 'orphan-slow-done' }] };
+      });
+      return server;
+    };
+
+    bridge = await startCodexHttpBridge({
+      serverFactories: {
+        server_a: createSlowOrphanServer,
+        server_b: createTestServer,
+        server_c: createTestServer,
+      },
+      maxTotalOrphanTransports: 3,
+      logger: noopLogger(),
+    });
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: `Bearer ${bridge.token}`,
+    };
+    const initOrphan = async (serverName: string) => {
+      const resp = await fetch(bridge!.url(serverName), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'codex', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(resp.status).toBe(200);
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      await resp.text();
+      return sid;
+    };
+
+    // Initialize 3 orphan transports across 3 servers (reaching global cap = 3).
+    const sidA = await initOrphan('server_a');
+    const sidB = await initOrphan('server_b');
+    await initOrphan('server_c');
+    expect(bridge.mcpSessionCount()).toBe(3);
+
+    // Keep the oldest orphan transport (sidA) busy with an in-flight tool call.
+    const slowCall = fetch(bridge.url('server_a'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidA },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'slow_op', arguments: {} },
+      }),
+    });
+    await slowStarted;
+
+    // Adding a 4th orphan on server_c must stay within global cap=3 by evicting idle sidB,
+    // leaving busy sidA intact and the new transport usable.
+    const sidC2 = await initOrphan('server_c');
+    expect(bridge.mcpSessionCount()).toBe(3);
+
+    const evictedCheck = await fetch(bridge.url('server_b'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidB },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    });
+    expect(evictedCheck.status).toBe(404);
+    await evictedCheck.text();
+
+    const activeNewCheck = await fetch(bridge.url('server_c'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidC2 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+    });
+    expect(activeNewCheck.status).toBe(200);
+    await activeNewCheck.text();
+
+    // Release slow call on sidA; it finishes cleanly.
+    releaseSlow();
+    const slowResp = await slowCall;
+    expect(slowResp.status).toBe(200);
+    expect(await readRpcResponse(slowResp)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'orphan-slow-done' }] },
+    });
   });
 });

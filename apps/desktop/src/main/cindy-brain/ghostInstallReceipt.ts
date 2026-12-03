@@ -120,6 +120,80 @@ function isValidIconDataUrl(value: unknown): value is string {
   return true;
 }
 
+const MAX_PARSED_RECEIPT_CACHE_ENTRIES = 64;
+const MAX_PARSED_RECEIPT_CACHE_BYTES = 24 * 1024 * 1024;
+interface CachedParsedReceipt {
+  expectedGhostId: string;
+  rawBytes: Buffer;
+  receipt: GhostInstallReceipt;
+  retainedBytes: number;
+}
+/**
+ * 内容精确校验的已解析 receipt 复用表（按 `<realRoot>\0<relId>` 索引）。
+ *
+ * 每次查询仍新鲜 open + no-follow + within-root 读取完整原始字节，绝不凭 mtime/inode
+ * 或时间窗口跳过读盘；只有读到的新鲜字节与上次已验正的原始字节逐字节完全一致时，才复用
+ * 深度冻结的解析结果，免除热路径反复 UTF-8 解码、JSON.parse、manifest/icon 校验与 GC。
+ */
+const parsedReceiptCache = new Map<string, CachedParsedReceipt>();
+let cachedParsedReceiptBytes = 0;
+
+let syncReceiptScratchBuffer: Buffer | null = null;
+let syncReceiptScratchInUse = false;
+
+function acquireSyncReceiptScratchBuffer(size: number): Buffer {
+  if (size <= 0) return Buffer.alloc(0);
+  if (!syncReceiptScratchBuffer || syncReceiptScratchBuffer.byteLength < size) {
+    let nextSize = 64 * 1024;
+    while (nextSize < size && nextSize < MAX_RECEIPT_BYTES) nextSize *= 2;
+    syncReceiptScratchBuffer = Buffer.allocUnsafe(Math.min(nextSize, MAX_RECEIPT_BYTES));
+  }
+  return syncReceiptScratchBuffer;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    deepFreeze((value as Record<string, unknown>)[key]);
+  }
+  return value;
+}
+
+function evictParsedReceipt(cacheKey: string): void {
+  const existing = parsedReceiptCache.get(cacheKey);
+  if (!existing) return;
+  parsedReceiptCache.delete(cacheKey);
+  cachedParsedReceiptBytes -= existing.retainedBytes;
+}
+
+function storeParsedReceipt(
+  cacheKey: string,
+  expectedGhostId: string,
+  rawBytes: Buffer,
+  receipt: GhostInstallReceipt,
+): void {
+  evictParsedReceipt(cacheKey);
+  const iconBytes = receipt.iconDataUrl ? Buffer.byteLength(receipt.iconDataUrl, 'utf8') : 0;
+  const retainedBytes = rawBytes.byteLength + iconBytes;
+  if (retainedBytes > MAX_PARSED_RECEIPT_CACHE_BYTES) return;
+  while (
+    parsedReceiptCache.size >= MAX_PARSED_RECEIPT_CACHE_ENTRIES ||
+    cachedParsedReceiptBytes + retainedBytes > MAX_PARSED_RECEIPT_CACHE_BYTES
+  ) {
+    const oldest = parsedReceiptCache.keys().next().value;
+    if (oldest === undefined) break;
+    evictParsedReceipt(oldest);
+  }
+  parsedReceiptCache.set(cacheKey, {
+    expectedGhostId,
+    rawBytes: Buffer.from(rawBytes),
+    receipt: deepFreeze(receipt),
+    retainedBytes,
+  });
+  cachedParsedReceiptBytes += retainedBytes;
+}
+
 /**
  * 一次明确批准的插件安装事实；只允许 Host 写入安装目录之外的状态根。
  *
@@ -158,6 +232,8 @@ export interface GhostInstallReceipt {
    * 读到时按未知字段忽略,不判损坏。
    */
   approvedHarnesses?: string[];
+  /** 同意过 `subscribe.defaultOn`;旧 receipt 缺字段 = 未同意。 */
+  approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
@@ -358,6 +434,7 @@ export class GhostInstallReceiptStore {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
     let bytes: Buffer | null;
+    let cacheKey: string | undefined;
     try {
       let parent = root;
       for (const segment of id.split('/').slice(0, -1)) {
@@ -366,16 +443,19 @@ export class GhostInstallReceiptStore {
           throw new Error('managed plugin parent is not a real directory');
         }
       }
+      const realRoot = await fs.promises.realpath(root);
+      cacheKey = `${realRoot}\0${id}`;
       bytes = await readBoundedFileNoFollow(receiptPath, MAX_RECEIPT_BYTES, {
         nonBlocking: true,
-        containWithin: await fs.promises.realpath(root),
+        containWithin: realRoot,
       });
     } catch (error) {
+      if (cacheKey) evictParsedReceipt(cacheKey);
       return (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? { state: 'legacy-unapproved' }
         : { state: 'invalid', reason: error instanceof Error ? error.message : String(error) };
     }
-    return this.parseReceiptBytes(id, bytes);
+    return this.parseReceiptBytes(id, bytes, cacheKey);
   }
 
   captureLegacyFirstPartyEligibilitySync(id: string, expectedRevision: string): void {
@@ -411,15 +491,22 @@ export class GhostInstallReceiptStore {
     // root for this read. Every approval lookup opens and validates fresh bytes.
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
-    let bytes: Buffer | null;
+    let cacheKey: string | undefined;
+    const useScratch = !syncReceiptScratchInUse;
+    if (useScratch) syncReceiptScratchInUse = true;
     try {
       if (!this.assertPathParentSync(receiptPath, false, root)) {
         return { state: 'missing' };
       }
-      bytes = readBoundedFileNoFollowSync(receiptPath, MAX_RECEIPT_BYTES, {
-        containWithin: fs.realpathSync(root),
+      const realRoot = fs.realpathSync(root);
+      cacheKey = `${realRoot}\0${id}`;
+      const bytes = readBoundedFileNoFollowSync(receiptPath, MAX_RECEIPT_BYTES, {
+        containWithin: realRoot,
+        ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
+      return this.parseReceiptBytes(id, bytes, cacheKey);
     } catch (error) {
+      if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return { state: 'missing' };
       }
@@ -427,35 +514,60 @@ export class GhostInstallReceiptStore {
         state: 'unreadable',
         reason: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      if (useScratch) syncReceiptScratchInUse = false;
     }
-    return this.parseReceiptBytes(id, bytes);
   }
 
-  private parseReceiptBytes(id: string, bytes: Buffer | null): Extract<GhostInstallReceiptReadResult, { state: 'approved' | 'invalid' }> {
+  private parseReceiptBytes(
+    id: string,
+    bytes: Buffer | null,
+    cacheKey?: string,
+  ): Extract<GhostInstallReceiptReadResult, { state: 'approved' | 'invalid' }> {
     if (!bytes) {
+      if (cacheKey) evictParsedReceipt(cacheKey);
       return { state: 'invalid', reason: 'receipt 不是普通文件或超过大小上限' };
+    }
+    const expectedGhostId = parsePluginInstallRelId(id)?.ghostId ?? id;
+    if (cacheKey) {
+      const cached = parsedReceiptCache.get(cacheKey);
+      if (
+        cached &&
+        cached.expectedGhostId === expectedGhostId &&
+        cached.rawBytes.byteLength === bytes.byteLength &&
+        cached.rawBytes.equals(bytes)
+      ) {
+        parsedReceiptCache.delete(cacheKey);
+        parsedReceiptCache.set(cacheKey, cached);
+        return { state: 'approved', receipt: cached.receipt };
+      }
     }
     const text = bytes.toString('utf8');
     let parsed: unknown;
     try {
       parsed = JSON.parse(text) as unknown;
     } catch (error) {
+      if (cacheKey) evictParsedReceipt(cacheKey);
       return { state: 'invalid', reason: error instanceof Error ? error.message : String(error) };
     }
-    const expectedGhostId = parsePluginInstallRelId(id)?.ghostId ?? id;
     const validated = validateReceipt(parsed, expectedGhostId);
-    return validated.ok
-      ? { state: 'approved', receipt: validated.receipt }
-      : { state: 'invalid', reason: validated.reason };
+    if (!validated.ok) {
+      if (cacheKey) evictParsedReceipt(cacheKey);
+      return { state: 'invalid', reason: validated.reason };
+    }
+    if (cacheKey) {
+      storeParsedReceipt(cacheKey, expectedGhostId, bytes, validated.receipt);
+    }
+    return { state: 'approved', receipt: validated.receipt };
   }
 
   /**
    * 写入批准事实。`skillSourceDir` 是快照缺失时的取字节来源:装入/更新传新
    * 内容目录，纯状态改写(启停)传当前安装目录即可自愈。
    *
-   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用):快照
-   * 已被外部删掉时不该把插件卡在"既不能用也不能关"的状态，此时按无 skill
-   * 落链继续写批准事实，由对账撤掉链接。
+   * `requireSkillSnapshot: false` 用于**必须成功的收敛方向**(停用)。停用时保留
+   * 现有快照，不启动快照子进程验证或重建；由对账撤掉链接，下次启用仍须验证／重建。
+   * 启用状态的恢复写入仍尝试重建，只在显式允许时容忍快照不可用。
    */
   async write(
     receipt: GhostInstallReceipt,
@@ -473,10 +585,12 @@ export class GhostInstallReceiptStore {
     const receiptFile = this.receiptPath(relId);
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
-    try {
-      await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
-    } catch (error) {
-      if (options.requireSkillSnapshot !== false) throw error;
+    if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
+      try {
+        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir);
+      } catch (error) {
+        if (options.requireSkillSnapshot !== false) throw error;
+      }
     }
     // 此处**绝不**自动写 migration ledger —— 自动写 completed 的旧逻辑会在迁移
     // 扫描因瞬时故障失败、且 builtin/市场写入首份 receipt 后永久关闭迁移门，使所有
@@ -536,6 +650,11 @@ export class GhostInstallReceiptStore {
       throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
     } else {
       await fs.promises.rm(receiptPath, { force: true });
+      try {
+        evictParsedReceipt(`${await fs.promises.realpath(this.rootDir())}\0${id}`);
+      } catch {
+        // Best-effort cache release; next read checks disk directly.
+      }
     }
     // Validate both managed snapshot path segments before recursive deletion.
     // Missing segments mean cleanup is already complete; links, non-directories,
@@ -567,6 +686,11 @@ export class GhostInstallReceiptStore {
       throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
     } else {
       fs.rmSync(receiptPath, { force: true });
+      try {
+        evictParsedReceipt(`${this.realRootDirSync()}\0${id}`);
+      } catch {
+        // Best-effort cache release; next read checks disk directly.
+      }
     }
     const snapshotPath = this.assertManagedSnapshotParentSync(id, { createMissing: false });
     if (!snapshotPath) return;
@@ -1350,6 +1474,11 @@ export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): {
   return approved.length > 0 ? { approvedHarnesses: approved } : {};
 }
 
+/** 清单仍声明 `subscribe.defaultOn` 且确认里同意过才保留;清单不再声明时同意随之作废。 */
+export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { approvedRuntimeDefaultOn?: true } {
+  return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
+}
+
 export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
   approvedFileOpenerExtensions?: string[];
 } {
@@ -1360,6 +1489,7 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
 
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
+  approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
@@ -1416,6 +1546,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
@@ -1640,6 +1771,7 @@ function validateReceipt(
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),

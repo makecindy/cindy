@@ -524,14 +524,22 @@ export const LOGIN_CONSENT_ROW = {
   font: 20,
   /** 声明文字行高(figma 600:661 文本框 23 高,与桌面协议行同值) */
   lineHeight: 23,
-  /** 行底(622)超出登录组(560)的设计 px,安全区抬升按此追加预留 */
+  /** 行底(622)超出登录组(560)的设计 px */
   bottomOverflow: 62,
+  /**
+   * 命中区垂直居中扩展(总高 88 = 向上 22 + 行高 40 + 向下 26):
+   * - 向上仅扩 22(582 - 22 = 560), 贴齐社交圆钮行底(560), 不侵入社交按钮;
+   * - 向下扩 26(622 + 26 = 648), 视觉圈体(592..612)上下分别有 32 / 36 设计px 命中余量;
+   * - 父容器按 hitBottomOverflow(88 → 648)兜住, 避免 ScrollView / Android 父 bounds 裁切。
+   */
+  pressTopExpand: 22,
+  pressBottomExpand: 26,
+  hitBottomOverflow: 88,
   /**
    * 对勾线宽 3(figma 600:632 stroke-width 3 round,设计 px)。
    * pressSize 88 = 无障碍触摸目标(codex P1):登录组 phone 缩放 ~0.5 → 88 设计px
-   * ≈ 44 物理pt(iOS HIG)/ ≥48dp 近似达标;命中区右下锚定扩张(向左/向上),
-   * 右缘与视觉 24 槽位右缘对齐(不侵入协议链接命中区)、底缘与协议行底 622 对齐
-   * (不越父容器 flowBottom bounds——Android 界外触摸不派发,hitSlop 方案已被否)。
+   * ≈ 44 物理pt(iOS HIG)/ ≥48dp 近似达标;命中区在协议行内垂直居中并配合整行可点,
+   * 不侵入上方社交圆钮与右侧内联链接,且完整落在父容器 flowBottom bounds 内。
    */
   radio: { hitSize: 24, ringSize: 20, ringRadius: 9, ringStroke: 2, checkStroke: 3, pressSize: 88 },
 } as const;

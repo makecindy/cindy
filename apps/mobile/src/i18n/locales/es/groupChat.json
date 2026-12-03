@@ -65,6 +65,7 @@
     "label": "Menciona a un amigo",
     "avatarHint": "Menciona a este amigo al final del borrador.",
     "allBots": "Todos los amigos",
+    "groupBuddyTag": "Amigo del grupo",
     "allBotsHint": "Solo amigos"
   },
   "composer": {
@@ -680,6 +681,7 @@
     "resetAvatar": "Usar foto predeterminada",
     "avatarFailed": "No se pudo cambiar tu foto en este grupo. Inténtalo de nuevo.",
     "inviteLinkNote": "Envía el enlace a un amigo. Se unirá después de confirmar.",
+    "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
     "copy": "Copiar",
     "close": "Cerrar",
     "copied": "Enlace de invitación copiado",
@@ -695,6 +697,7 @@
     "inviteLink": "Enlace de invitación",
     "pasteLink": "Pegar enlace de invitación",
     "invitedBy": "Invitado por {{name}}",
+    "publicGroup": "Grupo público: cualquiera con este enlace puede unirse",
     "accept": "Aceptar y unirse",
     "previewInvite": "Continuar",
     "loadingInvite": "Cargando invitación…",

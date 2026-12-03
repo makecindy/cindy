@@ -30,6 +30,30 @@ import {
 } from './mobileVoiceCallStore';
 
 export function MobileVoiceCallTranscriptSheet() {
+  const { target, transcriptOpen } = useMobileVoiceCallState();
+  const [mounted, setMounted] = useState(transcriptOpen);
+
+  useEffect(() => {
+    if (!target) {
+      setMounted(false);
+      return;
+    }
+    if (transcriptOpen) {
+      setMounted(true);
+    } else if (Platform.OS !== 'ios') {
+      setMounted(false);
+    }
+  }, [target, transcriptOpen]);
+
+  if (!target || (!transcriptOpen && !mounted)) return null;
+  return <MobileVoiceCallTranscriptSheetContent onDismissed={() => setMounted(false)} />;
+}
+
+function MobileVoiceCallTranscriptSheetContent({
+  onDismissed,
+}: {
+  onDismissed: () => void;
+}) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -96,7 +120,14 @@ export function MobileVoiceCallTranscriptSheet() {
       visible={transcriptOpen}
       animationType="slide"
       presentationStyle="pageSheet"
-      onDismiss={Platform.OS === 'ios' ? () => mobileVoiceCallStore.finishTranscriptDismiss() : undefined}
+      onDismiss={
+        Platform.OS === 'ios'
+          ? () => {
+              mobileVoiceCallStore.finishTranscriptDismiss();
+              onDismissed();
+            }
+          : undefined
+      }
       onRequestClose={() => mobileVoiceCallStore.closeTranscript()}
     >
       <View style={[styles.root, { paddingTop: spacing.md, paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>

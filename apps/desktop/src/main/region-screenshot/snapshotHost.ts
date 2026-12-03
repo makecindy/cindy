@@ -169,6 +169,11 @@ interface Pending {
 
 /** 一次截图会话内的识别程序进程。所有请求失败都返回空结果, 不抛错。 */
 export class SnapshotHelper {
+  /** 原生识别程序子进程是否存活且可写；以实际能力为准，不按平台硬编码。 */
+  isAvailable(): boolean {
+    return Boolean(this.child && this.child.exitCode === null && this.child.stdin.writable);
+  }
+
   /** Resolve through input-transparent overlays, but only within the captured windows. */
   async scrollTarget(candidates: readonly SnapshotWindow[], x: number, y: number): Promise<SnapshotWindow | null> {
     const response = await this.request({ op: 'scroll-target', x, y });

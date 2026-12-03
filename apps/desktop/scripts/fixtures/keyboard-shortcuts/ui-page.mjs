@@ -19,9 +19,15 @@ export default {
     assert.ok(await remove.isDisabled());
     for (const [kind, button] of [['edit', edit], ['delete', remove]]) {
       const neighbor = await action(bound, 'toggle-sidebar', kind);
-      assert.equal((await button.boundingBox()).x, (await neighbor.boundingBox()).x);
+      const rightEdge = async (control) => {
+        const { x, width } = await control.boundingBox();
+        return x + width;
+      };
+      // Keycaps can grow with their label; align the edge next to the delete control.
+      assert.equal(await rightEdge(button), await rightEdge(neighbor));
     }
     const checkEmptyTip = async () => {
+      await remove.scrollIntoViewIfNeeded();
       const box = await remove.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.getByRole('tooltip', { name: await ui.t('settings.shortcuts.none') }).waitFor();

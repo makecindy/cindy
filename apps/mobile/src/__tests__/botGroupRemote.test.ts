@@ -16,7 +16,7 @@ import {
   parseBotGroupChatData,
   canManageBotGroup,
 } from '@/session/botGroupRemote';
-import { BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 
 function chatData(overrides: Record<string, unknown> = {}) {
   return {
@@ -62,6 +62,13 @@ describe('parseBotGroupChatData', () => {
       fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: false }) }] });
     expect(parsed?.supportsGroupExecution).toBe(false);
   });
+  // G2 unit: only an explicit boolean in the execution block opens the composer.
+  it.each([[true, true], [false, false], [undefined, false], ['true', false]])(
+    'for the cloud execution primitive parses capability %s as %s', (wire, expected) => {
+      const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive: BOT_GROUP_EXECUTION_PRIMITIVE,
+        fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: wire }) }] });
+      expect(parsed?.supportsGroupExecution).toBe(expected);
+    });
   // Unit regression: exercise the real wire parser and stop predicate. Existing member
   // fixtures omitted public Cindy; losing assistant hid the requester's valid stop control.
   it.each([[true, true, true], [true, false, false], [undefined, true, false], ['true', true, false]])(
@@ -222,6 +229,9 @@ describe('parseBotGroupChatData', () => {
       members: [{ botId: 'human', actorId: 'actor', actorKind: 'human', isOwned: false, name: 'Person', status: 'active' }] }));
     expect(parsed).toMatchObject({ serverBacked: true, supportsMemberRemoval: true,
       members: [expect.objectContaining({ actorId: 'actor', actorKind: 'human', isOwned: false })] });
+    // Older local hosts return only bot profiles. An unknown server member has no such guarantee.
+    expect(parseBotGroupChatData(chatData())!.members[0]!.actorKind).toBe('bot');
+    expect(parseBotGroupChatData(chatData({ serverBacked: true }))!.members[0]!.actorKind).toBeUndefined();
   });
 
   it('keeps a validated 引用回复 and the tombstone it degrades to', () => {

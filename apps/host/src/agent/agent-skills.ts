@@ -14,6 +14,7 @@ import path from 'node:path';
 import type { EngineKind, Maker } from '@cindy/maker-core';
 
 import { builtInSkillDescriptorsAsync } from '../../../desktop/src/main/maker-host/built-in-skills.ts';
+import { withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.ts';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 
@@ -41,7 +42,12 @@ export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('workingDir must be absolute');
     if (kind !== 'codex' && !ports.isProfileHeld()) await ports.ensureSharedGlobalSkills();
     // The desktop's readActivation: the verified built-in descriptors, then the disabled paths.
-    const readDisabled = async () => readDisabledSkillPaths(await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()));
+    const readDisabled = async () => {
+      const userDisabledPaths = readDisabledSkillPaths(await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()));
+      return kind === 'claude-code' || kind === 'codex'
+        ? withHostSuppressedSkillPaths(userDisabledPaths)
+        : userDisabledPaths;
+    };
     const result = await maker.listAgentSkills(kind, {
       ...(workingDir ? { workingDir } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),

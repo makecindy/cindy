@@ -2,7 +2,7 @@ import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/cl
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
 import type { PortableSocketOptions } from './socketPorts.js';
-import type { TransportOptions } from './types.js';
+import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
 import { BonjourDiscovery } from './bonjour.js';
@@ -88,11 +88,15 @@ export class AgentNetSocket extends PortableSocket {
   }
 }
 
-/** This computer's IPv4 addresses, as the WASM transport announces them (transport.ts `gatherCandidates`); read again on network changes. */
+/** This computer's IPv4 and usable IPv6 addresses; read again on network changes. */
 async function interfaceAddresses(): Promise<string[]> {
   const found: string[] = [];
   for (const entries of Object.values(os.networkInterfaces())) {
-    for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push(entry.address);
+    for (const entry of entries ?? []) {
+      if (entry.internal) continue;
+      if (entry.family === 'IPv4') found.push(entry.address);
+      else if (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address)) found.push(entry.address);
+    }
   }
   return [...new Set(found)];
 }

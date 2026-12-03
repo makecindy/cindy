@@ -79,6 +79,7 @@ export function ChromeActions({
   const sidebarToggleLabel = t(
     isSidebarCollapsed ? 'contentHeader.expandSidebar' : 'contentHeader.collapseSidebar',
   );
+  const sidebarToggleShortcut = useAppShortcutDisplay('toggle-sidebar');
 
   return (
     <div
@@ -93,7 +94,7 @@ export function ChromeActions({
         } as React.CSSProperties
       }
     >
-      <Tip text={sidebarToggleLabel} side="bottom">
+      <Tip text={sidebarToggleLabel} shortcut={sidebarToggleShortcut} side="bottom">
         <button
           {...peekTriggerProps}
           className={cn(
@@ -136,9 +137,6 @@ export function SessionHistoryButtons({
   const { t } = useTranslation();
   const backShortcut = useAppShortcutDisplay('session-history-back');
   const forwardShortcut = useAppShortcutDisplay('session-history-forward');
-  // 与其它快捷键提示同形:动作 + 生效组合(跟随用户改绑)。
-  const withShortcut = (label: string, shortcut: string) =>
-    shortcut ? `${label} (${shortcut})` : label;
 
   return (
     <>
@@ -146,7 +144,8 @@ export function SessionHistoryButtons({
         className="disabled:opacity-40"
         disabled={!canBack}
         onClick={goBack}
-        tooltip={withShortcut(t('titleBar.historyBack'), backShortcut)}
+        tooltip={t('titleBar.historyBack')}
+        tooltipShortcut={backShortcut}
         disabledTooltip={t('titleBar.historyBackUnavailable')}
         tooltipSide="bottom"
         aria-label={t('titleBar.historyBack')}
@@ -157,7 +156,8 @@ export function SessionHistoryButtons({
         className="disabled:opacity-40"
         disabled={!canForward}
         onClick={goForward}
-        tooltip={withShortcut(t('titleBar.historyForward'), forwardShortcut)}
+        tooltip={t('titleBar.historyForward')}
+        tooltipShortcut={forwardShortcut}
         disabledTooltip={t('titleBar.historyForwardUnavailable')}
         tooltipSide="bottom"
         aria-label={t('titleBar.historyForward')}

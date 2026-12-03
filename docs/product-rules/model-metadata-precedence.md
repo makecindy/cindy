@@ -267,8 +267,9 @@ Server `catalog/providers.json` 是数据正本；客户端 `catalog/model-regis
 供应商总容量与客户端工作预算分开：OpenAI 订阅采用 Server Registry 的 `perAgent` 工作默认，
 Pi 跟随 Codex 的订阅预算；GPT-6.1 Sol 为 500K，Astra 仍为 272K。未声明订阅预算及其它来源
 （含第三方、自定义与组织连接）继续采用至多 272K 的工作默认，不扩大较小的已解析窗口。
+Claude 1M 聊天模型同样在全部来源和三个引擎采用至多 400K 的默认工作窗口（订阅支持 Server Registry 的 `perAgent['claude-code']` 声明，Pi 跟随 `claude-code`），200K 型号保持不变。
 不能从 route 或公共型号的总容量推导工作预算。用户显式窗口覆盖仍最高，恢复默认重新读取当前
-订阅预算或 272K 回退。这里的 `contextWindowMax` 指客户端 CatalogModel 投影，不是 Server 字段，
+订阅预算或 272K／400K 回退。这里的 `contextWindowMax` 指客户端 CatalogModel 投影，不是 Server 字段，
 不随工作默认缩小；Registry 资料中的 contextWindow 与合法 perAgent 工作默认分别维护。
 协议和实际执行能力门禁继续由运行时负责，元数据不能解锁未实现协议或伪造可售性。
 
