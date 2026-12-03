@@ -77,6 +77,9 @@ export function SetupMigrationHost() {
       return;
     }
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
+    // Prewarm the read-only local session scan during the settle window so the
+    // get-started guide opens with warm scan results instead of waiting on slow disks.
+    void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
     const timer = window.setTimeout(() => {
       askedOwners.current.add(signedInOwner);
       void (async () => {

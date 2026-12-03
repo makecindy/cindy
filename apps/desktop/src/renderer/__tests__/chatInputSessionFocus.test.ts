@@ -110,6 +110,7 @@ describe('ChatInput session switch focus contract', () => {
       'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
+    expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
       'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
     );
