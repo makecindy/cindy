@@ -42,6 +42,8 @@ export interface RelayAuthCrypto {
   ed25519PublicKey(seed: Uint8Array): Uint8Array;
   ed25519Sign(seed: Uint8Array, message: Uint8Array): Uint8Array;
   ed25519Verify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean;
+  /** 帧专用验签可复用当前证书的公钥对象。每帧仍须独立验签。 */
+  ed25519VerifyFrame?: RelayAuthCrypto['ed25519Verify'];
   randomBytes(size: number): Uint8Array;
   /** 可选的原生 UTF-8 编码(Node 的 Buffer 更快);缺省用纯 JS 实现。 */
   utf8?(text: string): Uint8Array;
@@ -435,7 +437,9 @@ export class RelayFrameAuthenticator {
     if (!signature) return 'malformed';
     let valid = false;
     try {
-      valid = this.crypto.ed25519Verify(
+      const verify = this.crypto.ed25519VerifyFrame ?? this.crypto.ed25519Verify;
+      valid = verify.call(
+        this.crypto,
         signer.publicKey,
         this.digest({ kind, id, payload: frame.payload }, src, this.deviceId, auth.t, auth.b, auth.r, auth.c),
         signature,

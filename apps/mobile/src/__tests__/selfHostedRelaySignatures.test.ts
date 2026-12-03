@@ -12,6 +12,7 @@
  * - 实测耗时：单独运行 1.8 秒,用例本身 38ms(apps/mobile 下 npx vitest run src/__tests__/selfHostedRelaySignatures.test.ts)。
  */
 import { randomBytes } from 'node:crypto';
+import { hexToBytes } from '@noble/hashes/utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   acceptRelayDeviceCert,
@@ -44,6 +45,41 @@ afterEach(() => {
   relayRouting.reset();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+// RFC 8032 §7.1, TEST 1. Reuse the signer across all inputs, as consecutive relay frames do.
+it('accepts the RFC 8032 signature and rejects altered messages, signatures and noncanonical scalars', () => {
+  const publicKey = hexToBytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
+  const r = 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155';
+  const s = '5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b';
+  const message = new Uint8Array();
+  const signature = hexToBytes(r + s);
+  const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
+  expect(verify(publicKey, message, signature)).toBe(true);
+  expect(verify(publicKey, Uint8Array.of(1), signature)).toBe(false);
+
+  const wrongSignature = signature.slice();
+  wrongSignature[32] ^= 1;
+  expect(verify(publicKey, message, wrongSignature)).toBe(false);
+
+  // S + L is equivalent modulo the group order but must be rejected on input.
+  const noncanonical = hexToBytes(r + '4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b');
+  expect(verify(publicKey, message, noncanonical)).toBe(false);
+});
+
+// An identity key would make the public-key term vanish. Strict noble verification rejects it.
+it('rejects small-order signer keys and noncanonical point encodings', () => {
+  const message = new Uint8Array();
+  const identity = new Uint8Array(32);
+  identity[0] = 1;
+  const base = '58' + '66'.repeat(31);
+  const signature = hexToBytes(base + '01' + '00'.repeat(31));
+  const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
+  expect(verify(identity, message, signature)).toBe(false);
+
+  // y = p + 1 also encodes the identity under ZIP-215's reduction rule.
+  const noncanonical = hexToBytes('ee' + 'ff'.repeat(30) + '7f');
+  expect(verify(noncanonical, message, signature)).toBe(false);
 });
 
 it('phone (@noble) and computer (node:crypto) accept each other’s pairing proof, certificate and frame signatures', async () => {
