@@ -1376,8 +1376,9 @@ async function activate(scope: Scope, record: IncomingMigration) {
   scope.assertCurrent();
   const active: IncomingMigration = { ...record, stage: 'active' };
   scope.save(active);
-  for (const id of [active.sessionId, ...(active.workers ?? []).map((w) => w.sessionId)])
-    emitSessionCreated(id);
+  emitSessionCreated(active.sessionId);
+  for (const worker of active.workers ?? [])
+    emitSessionCreated(worker.sessionId, { includeArchived: true });
   return view(scope, active);
 }
 

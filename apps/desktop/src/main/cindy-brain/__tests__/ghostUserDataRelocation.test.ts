@@ -223,7 +223,7 @@ it('completes source replacement and another plugin uninstall without reversing 
   const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionInstallationKey', code);
+  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
   const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),

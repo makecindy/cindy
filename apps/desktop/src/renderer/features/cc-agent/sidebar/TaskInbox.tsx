@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -18,6 +18,10 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import {
+  getInflightSilencedSessionIdsSnapshot,
+  subscribeInflightSilencedSessionIds,
+} from '@/lib/silencedSessionDoneStore';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
 import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
@@ -90,6 +94,10 @@ export function TaskInbox({
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const inflightSilencedSessions = useSyncExternalStore(
+    subscribeInflightSilencedSessionIds,
+    getInflightSilencedSessionIdsSnapshot,
+  );
   // The inbox spans more tasks than the regular list (e.g. outside its status filter), so remote
   // running / unread / waiting phases are read for every inbox task, not only the list's scope.
   const remoteActivityRevision = useRemoteSessionActivityRevision();
@@ -168,7 +176,8 @@ export function TaskInbox({
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
-          following: followingSessions.has(session),
+          following: followingSessions.has(session)
+            || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
           teammate: isTeammateTask?.(session) === true,
         },
         now,
@@ -183,7 +192,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return result;
-  }, [sortedSessions, inboxContext, now, followingSessions, isTeammateTask, settledWhileOpen]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);

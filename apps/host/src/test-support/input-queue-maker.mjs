@@ -19,6 +19,7 @@ export function createFakeMaker() {
     },
     async createSession(opts) {
       const listeners = new Set();
+      const statusListeners = new Set();
       const session = {
         id: opts.id,
         instanceId: `runtime-${opts.id}-${Math.random()}`,
@@ -48,6 +49,14 @@ export function createFakeMaker() {
         onEvent(listener) {
           listeners.add(listener);
           return () => listeners.delete(listener);
+        },
+        onStatusChange(listener) {
+          statusListeners.add(listener);
+          return () => statusListeners.delete(listener);
+        },
+        emitStatus(status) {
+          if (status === 'closed' && sessions.get(session.id) === session) sessions.delete(session.id);
+          for (const listener of [...statusListeners]) listener(status);
         },
         emit(event) {
           if (event.type === 'done' || event.type === 'error') session.running = false;

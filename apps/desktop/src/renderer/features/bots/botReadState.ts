@@ -42,6 +42,7 @@ function bindHost(): void {
   if (!isDataOwnerGenerationCurrent(hostOwner)) {
     hostOff?.(); hostOff = undefined; seededHost = false; hostOwner = current;
   }
+  if (hostUsers === 0) return;
   const api = hostApi();
   if (!api || !current.dataOwnerId) return;
   if (!hostOff) {
@@ -62,9 +63,14 @@ export function startBotReadStateSync(): () => void {
   const stop = startLocalReadSync();
   if (hostUsers++ === 0) projectionOff = botReadStateProjection.subscribe(bindHost);
   bindHost();
+  let stopped = false;
   return () => {
+    if (stopped) return;
+    stopped = true;
     stop();
-    if (--hostUsers === 0) { hostOff?.(); hostOff = undefined; projectionOff?.(); projectionOff = undefined; seededHost = false; }
+    if (hostUsers > 0 && --hostUsers === 0) {
+      hostOff?.(); hostOff = undefined; projectionOff?.(); projectionOff = undefined; seededHost = false;
+    }
   };
 }
 
@@ -96,7 +102,7 @@ export function seedMissingBotReadState(botIds: readonly string[], at: number = 
 export function pruneBotReadState(botIds: readonly string[]): boolean { void botIds; return false; }
 export const subscribeBotReadState = (listener: () => void): (() => void) => botReadStateProjection.subscribe(listener);
 export const resetBotReadStateForTests = () => {
-  hostOff?.(); hostOff = undefined; seededHost = false;
+  hostOff?.(); hostOff = undefined; projectionOff?.(); projectionOff = undefined; hostUsers = 0; seededHost = false;
   hostOwner = getDataOwnerGeneration();
   botReadStateProjection.reset();
 };

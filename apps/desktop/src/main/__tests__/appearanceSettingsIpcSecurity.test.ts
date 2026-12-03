@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   boundaryPending: false,
   importWallpaper: vi.fn(),
   removeWallpaper: vi.fn(),
+  importCompanionWallpaper: vi.fn(),
+  removeCompanionWallpaper: vi.fn(),
+  deleteCompanionWallpaper: vi.fn(),
+  readCompanionWallpapers: vi.fn(),
+  patchCompanionWallpaper: vi.fn(),
+  resetCompanionWallpaper: vi.fn(),
   ensureVideo: vi.fn(),
   fromWebContents: vi.fn(),
   refreshTheme: vi.fn(),
@@ -33,6 +39,14 @@ vi.mock('../appSessionState.js', () => ({
 vi.mock('../custom-wallpaper.js', () => ({
   importCustomWallpaper: mocks.importWallpaper,
   removeCustomWallpaper: mocks.removeWallpaper,
+  importCompanionCustomWallpaper: mocks.importCompanionWallpaper,
+  removeCompanionCustomWallpaper: mocks.removeCompanionWallpaper,
+  deleteCompanionWallpaper: mocks.deleteCompanionWallpaper,
+}));
+vi.mock('../companion-wallpaper-settings.js', () => ({
+  readCompanionWallpapers: mocks.readCompanionWallpapers,
+  patchCompanionWallpaper: mocks.patchCompanionWallpaper,
+  resetCompanionWallpaper: mocks.resetCompanionWallpaper,
 }));
 vi.mock('../wallpaper-video.js', () => ({
   ensureWallpaperVideo: mocks.ensureVideo,
@@ -302,6 +316,11 @@ describe('appearance settings IPC authorization', () => {
     mocks.boundaryPending = false;
     mocks.importWallpaper.mockReset();
     mocks.removeWallpaper.mockReset();
+    mocks.importCompanionWallpaper.mockReset();
+    mocks.removeCompanionWallpaper.mockReset();
+    mocks.readCompanionWallpapers.mockReset().mockReturnValue({});
+    mocks.patchCompanionWallpaper.mockReset().mockResolvedValue({});
+    mocks.resetCompanionWallpaper.mockReset().mockResolvedValue({});
     mocks.ensureVideo.mockReset();
     mocks.allWindows.length = 0;
     mocks.trustedRead.mockReset();
@@ -577,5 +596,105 @@ describe('appearance settings IPC authorization', () => {
     await expect(getSetHandler()({}, { terminalFamily: 'Menlo', terminalSize: 16 }))
       .rejects.toThrow('untrusted app renderer');
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
+  });
+
+  // Per-buddy wallpaper IPC boundary: utility windows must never receive custom
+  // media URLs (sync bootstrap or live broadcast); untrusted callers, invalid
+  // keys, and renderer-supplied URLs/paths must be rejected before persistence.
+  it('restricts companion wallpaper sync and broadcast strictly to app-content windows', async () => {
+    const buddyMap = {
+      'bot-a': {
+        wallpaperId: 'custom' as const,
+        customWallpaperUrl: `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp`,
+      },
+    };
+    const utility = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn() },
+    };
+    const content = {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: vi.fn(), setZoomFactor: vi.fn() },
+    };
+    markAppContentWindow(content as never);
+    mocks.trustedRead.mockReturnValue(true);
+    mocks.readCompanionWallpapers.mockReturnValue(buddyMap);
+
+    const sync = mocks.ipcOn.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:get-sync',
+    )![1] as (event: { sender: unknown; returnValue?: unknown }) => void;
+
+    const utilityEvent: { sender: unknown; returnValue?: unknown } = { sender: {} };
+    mocks.fromWebContents.mockReturnValue(utility);
+    sync(utilityEvent);
+    expect(utilityEvent.returnValue).toEqual({});
+
+    const contentEvent: { sender: unknown; returnValue?: unknown } = { sender: {} };
+    mocks.fromWebContents.mockReturnValue(content);
+    sync(contentEvent);
+    expect(contentEvent.returnValue).toEqual(buddyMap);
+
+    mocks.allWindows.push(utility, content);
+    mocks.patchCompanionWallpaper.mockResolvedValue(buddyMap);
+    const setPatch = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:set-patch',
+    )![1] as (event: unknown, key: unknown, patch: unknown) => Promise<unknown>;
+    await setPatch({}, 'bot-a', { wallpaperId: 'cindy-neon', wallpaperBlur: 6 });
+    expect(utility.webContents.send).not.toHaveBeenCalled();
+    expect(content.webContents.send).toHaveBeenCalledWith('companion-wallpapers:changed', buddyMap);
+
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
+    mocks.deleteCompanionWallpaper.mockResolvedValue({});
+    await deleteEntry({}, 'remote:mac:bot-a');
+    expect(mocks.deleteCompanionWallpaper).toHaveBeenCalledWith('remote:mac:bot-a');
+    expect(content.webContents.send).toHaveBeenLastCalledWith('companion-wallpapers:changed', {});
+  });
+
+  it('rejects untrusted callers, invalid buddy keys, and injected media URLs on companion wallpaper channels', async () => {
+    const setPatch = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:set-patch',
+    )![1] as (event: unknown, key: unknown, patch: unknown) => Promise<unknown>;
+    const reset = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:reset',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const importWp = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:import-wallpaper',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const removeWp = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:remove-wallpaper',
+    )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
+
+    for (const badKey of ['', '../etc', '__proto__', 'constructor', 'a b', 'x'.repeat(257), null]) {
+      await expect(setPatch({}, badKey, { wallpaperId: 'cindy-neon' })).rejects.toThrow('INVALID_PARAMS');
+      await expect(reset({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(importWp({ sender: {} }, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(removeWp({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(deleteEntry({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+    }
+
+    await expect(
+      setPatch({}, 'bot-a', { customWallpaperUrl: `cindy-media://client-wallpaper/${'a'.repeat(64)}.webp` }),
+    ).rejects.toThrow('unknown buddy wallpaper field');
+    await expect(
+      setPatch({}, 'bot-a', { wallpaperPath: '/private.png' }),
+    ).rejects.toThrow('unknown buddy wallpaper field');
+    await expect(
+      setPatch({}, 'bot-a', { wallpaperId: 'aurora' }),
+    ).rejects.toThrow('wallpaperId is not supported');
+    expect(mocks.patchCompanionWallpaper).not.toHaveBeenCalled();
+
+    mocks.assertTrustedAppRendererEvent.mockImplementation(() => {
+      throw new Error('untrusted app renderer');
+    });
+    await expect(setPatch({}, 'bot-a', { wallpaperId: 'cindy-neon' })).rejects.toThrow('untrusted app renderer');
+    await expect(reset({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(importWp({ sender: {} }, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(removeWp({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(deleteEntry({}, 'remote:mac:bot-a')).rejects.toThrow('untrusted app renderer');
   });
 });

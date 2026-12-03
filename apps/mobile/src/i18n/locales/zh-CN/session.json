@@ -325,6 +325,7 @@
     "nextAgentSwitch": "下条切到 {{agent}} · {{model}}",
     "nextModelSelection": "下条 · {{model}}",
     "createFailedTitle": "任务创建失败",
+    "fileUploadFailed": "“{{name}}”上传失败。{{reason}}",
     "createFailedDefault": "任务创建失败。",
     "createFailedNotice": "任务创建失败：{{message}}",
     "backToEdit": "返回编辑",
@@ -403,7 +404,6 @@
     "forkConfirm": "开启新任务",
     "forkCancel": "取消",
     "modelSwitchPreparation": {
-      "pending": "下条消息",
       "preparing": "准备中…",
       "failed": "切换失败",
       "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"

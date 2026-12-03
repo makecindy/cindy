@@ -5,6 +5,7 @@ import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'r
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatGroupSettings } from '../ChatGroupSettings';
+import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
 import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
 const mocks = vi.hoisted(() => ({ manage: vi.fn(), updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })), ownedBots: vi.fn(), refresh: vi.fn(), confirm: vi.fn(), toastSuccess: vi.fn(), toastError: vi.fn() }));
@@ -36,7 +37,7 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
 /** A settings row's accessible name is its title followed by its one-line hint. */
@@ -166,6 +167,31 @@ it('appends original-name pinyin matches after existing matches and restores the
   expect(visibleNames()).toEqual(['Yu', 'Yuna', 'Yuri', 'Mayu', '俞', '山雨', 'Other', 'River']);
   fireEvent.change(field('searchMembers'), { target: { value: '' } });
   expect(visibleNames()).toEqual(names);
+});
+
+// Unit: Members tab must follow the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+// other AI/buddies -> human members) instead of arbitrary server order, and restore it after search.
+it('orders group members by role and AI identity in the Members tab and keeps that order on search clear', () => {
+  const data = group();
+  data.members = [
+    { actorId: 'h1', botId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'other-bot', botId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'admin', botId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'my-bot', botId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'cindy', botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'owner', botId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+    { actorId: 'h2', botId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+  ];
+  const expected = ['Chris', 'Bryan', 'Cindy', '小满', 'ss5 (whoissp)', 'Timon', 'BigOrange'];
+  renderAt(data);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const rows = within(screen.getByTestId('chat-group-members'));
+  const visibleNames = () => rows.getAllByText(text => expected.includes(text)).map(node => node.textContent);
+  expect(visibleNames()).toEqual(expected);
+  fireEvent.change(field('searchMembers'), { target: { value: 'c' } });
+  expect(visibleNames()).toEqual(['Chris', 'Cindy']);
+  fireEvent.change(field('searchMembers'), { target: { value: '' } });
+  expect(visibleNames()).toEqual(expected);
 });
 
 // Unit: the real management page must expose the permission only to managers;
@@ -341,10 +367,11 @@ function renderGroupEntry(groupValue: BotGroupSummary, page: string) {
   ], { initialEntries: [`/bots/groups/room?groupSettings=1&groupSettingsPage=${encodeURIComponent(page)}`] })} />);
 }
 
-it('guides a sole owner to archive instead of offering an impossible leave', async () => {
+it('guides a sole owner to archive and removes that group from the pinned list', async () => {
+  expect(writePinnedBotGroups('owner', { room: 10, other: 20 })).toBe(true);
   const alone = group();
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
-  renderAt(alone);
+  const view = renderAt(alone);
   expect(queryRow(LEAVE)).toBeNull();
   expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
   expect(screen.getByText(key('soleOwnerHint'))).toBeTruthy();
@@ -357,6 +384,14 @@ it('guides a sole owner to archive instead of offering an impossible leave', asy
     description: key('archiveHint'), confirmText: key('archive'),
   }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+
+  view.unmount();
+  renderAt({ ...alone, archived: true }, 'manage');
+  fireEvent.click(row(key('unarchive')));
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+  writePinnedBotGroups('owner', {});
 });
 
 it('keeps a sole archived owner in the group and offers restoring its history', async () => {

@@ -380,6 +380,7 @@ test("client CI keeps the complete sharded unit gate on Windows", () => {
 	assert.doesNotMatch(runnerChecks, /^    strategy:/m);
 	assert.equal([...runnerChecks.matchAll(/^        run: pnpm test:runner$/gm)].length, 1);
 	assert.match(runnerChecks, /botCanonicalSession\.test\.ts/);
+	assert.match(runnerChecks, /^        run: pnpm --dir apps\/desktop exec vitest run src\/main\/maker-ipc\/__tests__\/botGroupWorkDir\.git-integration\.test\.ts --maxWorkers=1$/m);
 	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
 	// conditional real-upgrade job on a supported runner behind the required check.
 	assert.match(runnerChecks, /^          lfs: true$/m);
@@ -445,7 +446,7 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");
 	assert.match(tcMobile, /^    needs: changes$/m);
 	assert.match(tcMobile, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
-	assert.match(tcMobile, /^        run: pnpm --filter mobile typecheck$/m);
+	assert.match(tcMobile, /^        run: pnpm mobile:typecheck$/m);
 
 	const shards = workflowJob(workflow, "linux-unit-shards");
 	assert.ok(shards, "client CI must define Linux desktop unit shards");

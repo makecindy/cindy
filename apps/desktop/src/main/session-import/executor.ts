@@ -418,8 +418,15 @@ async function runJob(job: Job): Promise<void> {
   persist(job);
   // 页面可以已经关闭；由执行器在批次写完后通知所有已加载的任务列表。
   // 部分失败／取消也可能留下可见任务；整批只需一次重拉，避免逐项广播放大读取。
-  const visible = job.view.items.find((item) => item.sessionId && (item.status === 'ready' || item.status === 'action'));
-  if (visible?.sessionId) emitSessionCreated(visible.sessionId);
+  const visibleItems = job.view.items.filter(
+    (item) => item.sessionId && (item.status === 'ready' || item.status === 'action'),
+  );
+  const visible = visibleItems[0];
+  if (visible?.sessionId) {
+    const includeArchived = visibleItems.some((item) => sources.get(item.key)?.archived !== false);
+    if (includeArchived) emitSessionCreated(visible.sessionId, { includeArchived: true });
+    else emitSessionCreated(visible.sessionId);
+  }
   emit(job, true);
   log.info('session import job finished', {
     requestId: job.view.requestId,

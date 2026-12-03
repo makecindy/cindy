@@ -17,7 +17,7 @@
 
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, Check } from 'lucide-react';
 import {
   answerKey,
   askQuestionOptions,
@@ -224,23 +224,50 @@ export function AskUserQuestionBubble({
   );
   const answerImageRepeats = repeatIndexes(answerImageSrcs);
 
+  const hasHeaderBadges = Boolean(collaboratorLabel || partialLabel || followUpEntry || showSourceLink);
+  const inlineFirstFollowUp = !hasHeaderBadges && allowFollowUp && classification.items.length > 0;
+
+  const followUpToggleButton = allowFollowUp ? (
+    <Button
+      type="button"
+      variant="secondary"
+      tone={followUpEntry ? 'quiet' : 'default'}
+      size="xs"
+      compact
+      data-testid="ask-user-followup-toggle"
+      className="shrink-0"
+      onClick={() => setFollowUpOpen((open) => !open)}
+    >
+      {followUpOpen
+        ? t('chat.askUserQuestion.cancelFollowUp')
+        : followUpEntry
+          ? t('chat.askUserQuestion.addFollowUp')
+          : t('chat.askUserQuestion.answerAsFollowUp')}
+    </Button>
+  ) : null;
+
   return (
     <div
       data-testid="ask-user-history-bubble"
       className={cn(
-        'flex w-full min-w-0 flex-col gap-2',
+        'flex w-full min-w-0 flex-col gap-2.5',
         'rounded-xl border border-[var(--border-default)]',
         'bg-[var(--surface-elevated)] py-3.5 px-4',
         'select-text',
       )}
     >
-      {(collaboratorLabel || partialLabel || followUpEntry || showSourceLink || allowFollowUp) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-          <div className="flex flex-wrap items-center gap-2 text-12 text-[var(--text-tertiary)]">
+      {(hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) && (
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2',
+            classification.items.length > 0 && 'border-b border-[var(--border-default)] pb-2.5',
+          )}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-12 text-[var(--text-tertiary)]">
             {partialLabel && (
               <span
                 data-testid="ask-user-partial-badge"
-                className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
+                className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
               >
                 {partialLabel}
               </span>
@@ -256,7 +283,7 @@ export function AskUserQuestionBubble({
                   type="button"
                   data-testid="ask-user-followup-status-badge"
                   onClick={() => onJumpToMessage(followUpEntry.clientId)}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <span>{t('chat.askUserQuestion.followedUpBelow')}</span>
                   <ArrowUpRight size={11} aria-hidden="true" />
@@ -264,7 +291,7 @@ export function AskUserQuestionBubble({
               ) : (
                 <span
                   data-testid="ask-user-followup-status-badge"
-                  className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
+                  className="inline-flex items-center rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
                 >
                   {followUpEntry.status === 'sending'
                     ? t('chat.askUserQuestion.followUpSending')
@@ -277,30 +304,14 @@ export function AskUserQuestionBubble({
                 type="button"
                 data-testid="ask-user-history-source-jump"
                 onClick={() => onJumpToMessage(sourceContextTarget.clientId)}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-transparent px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-transparent px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <span>{t('chat.askUserQuestion.jumpToSourceImages')}</span>
                 <ArrowUpRight size={11} aria-hidden="true" />
               </button>
             )}
           </div>
-          {allowFollowUp && (
-            <Button
-              type="button"
-              variant="secondary"
-              tone={followUpEntry ? 'quiet' : 'default'}
-              size="xs"
-              compact
-              data-testid="ask-user-followup-toggle"
-              onClick={() => setFollowUpOpen((open) => !open)}
-            >
-              {followUpOpen
-                ? t('chat.askUserQuestion.cancelFollowUp')
-                : followUpEntry
-                  ? t('chat.askUserQuestion.addFollowUp')
-                  : t('chat.askUserQuestion.answerAsFollowUp')}
-            </Button>
-          )}
+          {followUpToggleButton}
         </div>
       )}
 
@@ -308,6 +319,8 @@ export function AskUserQuestionBubble({
         const options = askQuestionOptions(item.question);
         const showImages = answerImages.length > 0 && index === classification.items.length - 1;
         const effectiveStatus = showImages && item.status !== 'withdrawn' ? 'answered' : item.status;
+        const showInlineToggleOnQuestion = inlineFirstFollowUp && index === 0 && Boolean(item.question.question);
+        const showInlineToggleOnAnswer = inlineFirstFollowUp && index === 0 && !item.question.question;
         return (
           <div
             key={`${item.key}:${index}`}
@@ -315,80 +328,86 @@ export function AskUserQuestionBubble({
             data-question-status={effectiveStatus}
             className={cn(
               'flex min-w-0 flex-col gap-2',
-              index > 0 && 'border-t border-[var(--border-default)] pt-2',
+              index > 0 && 'border-t border-[var(--border-default)] pt-2.5',
             )}
           >
             {item.question.question && (
-              <div className="flex min-w-0 items-start gap-2">
-                <span className="mt-0.5 w-[14px] shrink-0 select-none text-11 font-medium leading-[1.4] text-[var(--text-tertiary)]">
-                  Q
-                </span>
-                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-normal leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                  {item.question.question}
-                </span>
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <span className="mt-0.5 w-[14px] shrink-0 select-none text-11 font-medium leading-[1.4] text-[var(--text-tertiary)]">
+                    Q
+                  </span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-normal leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    {item.question.question}
+                  </span>
+                </div>
+                {showInlineToggleOnQuestion && followUpToggleButton}
               </div>
             )}
 
-            <div className="flex min-w-0 items-start gap-2">
-              <span
-                className={cn(
-                  'mt-px w-[14px] shrink-0 select-none text-12 font-medium leading-[1.4]',
-                  effectiveStatus === 'answered' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <span
+                  className={cn(
+                    'mt-px w-[14px] shrink-0 select-none text-12 font-medium leading-[1.4]',
+                    effectiveStatus === 'answered' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                  )}
+                >
+                  {effectiveStatus === 'answered' ? '✓' : '–'}
+                </span>
+                {effectiveStatus === 'withdrawn' ? (
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    {classification.withdrawalReason
+                      ? `${t('chat.askUserQuestion.withdrawn')} · ${classification.withdrawalReason}`
+                      : t('chat.askUserQuestion.withdrawn')}
+                  </span>
+                ) : effectiveStatus === 'unanswered' ? (
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    {t('chat.askUserQuestion.unanswered')}
+                  </span>
+                ) : effectiveStatus === 'skipped' ? (
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-medium italic leading-[1.45] text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
+                    {t('chat.askUserQuestion.skippedAnswer')}
+                  </span>
+                ) : (
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    {item.answerItems.length > 0 && (
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        {item.answerItems.map((ans, ansIndex) => (
+                          <span
+                            key={ansIndex}
+                            className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                          >
+                            {ans}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {showImages && (
+                      <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
+                        {answerImages.map((img, imgIdx) => {
+                          const isUrlMode = 'url' in img;
+                          const src = answerImageSrcs[imgIdx]!;
+                          const filename = img.originalName ?? `image-${imgIdx + 1}`;
+                          return (
+                            <ChatImageView
+                              key={`ask-img-${imgIdx}`}
+                              src={src}
+                              filename={filename}
+                              variant="user-attached"
+                              sessionId={sessionId}
+                              annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                              annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                              galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
-              >
-                {effectiveStatus === 'answered' ? '✓' : '–'}
-              </span>
-              {effectiveStatus === 'withdrawn' ? (
-                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                  {classification.withdrawalReason
-                    ? `${t('chat.askUserQuestion.withdrawn')} · ${classification.withdrawalReason}`
-                    : t('chat.askUserQuestion.withdrawn')}
-                </span>
-              ) : effectiveStatus === 'unanswered' ? (
-                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                  {t('chat.askUserQuestion.unanswered')}
-                </span>
-              ) : effectiveStatus === 'skipped' ? (
-                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-medium italic leading-[1.45] text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
-                  {t('chat.askUserQuestion.skippedAnswer')}
-                </span>
-              ) : (
-                <div className="flex min-w-0 flex-1 flex-col gap-2">
-                  {item.answerItems.length > 0 && (
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      {item.answerItems.map((ans, ansIndex) => (
-                        <span
-                          key={ansIndex}
-                          className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                        >
-                          {ans}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {showImages && (
-                    <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
-                      {answerImages.map((img, imgIdx) => {
-                        const isUrlMode = 'url' in img;
-                        const src = answerImageSrcs[imgIdx]!;
-                        const filename = img.originalName ?? `image-${imgIdx + 1}`;
-                        return (
-                          <ChatImageView
-                            key={`ask-img-${imgIdx}`}
-                            src={src}
-                            filename={filename}
-                            variant="user-attached"
-                            sessionId={sessionId}
-                            annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
-                            annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
-                            galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+              </div>
+              {showInlineToggleOnAnswer && followUpToggleButton}
             </div>
 
             {/* Inline follow-up editor for genuinely unanswered questions */}
@@ -403,52 +422,53 @@ export function AskUserQuestionBubble({
                       const selected = item.question.multiSelect
                         ? (multiSelections[item.key] ?? []).includes(opt.label)
                         : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
-                      return (
-                        <div
+                      const optionFrameClass = cn(
+                        'flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors',
+                        submitting ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                        selected
+                          ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
+                          : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
+                      );
+                      return item.question.multiSelect ? (
+                        <label key={`${opt.label}:${optIdx}`} className={optionFrameClass}>
+                          <Checkbox
+                            checked={selected}
+                            disabled={submitting}
+                            onChange={() => {
+                              setMultiSelections((prev) => {
+                                const current = new Set(prev[item.key] ?? []);
+                                if (current.has(opt.label)) current.delete(opt.label);
+                                else current.add(opt.label);
+                                return { ...prev, [item.key]: [...current] };
+                              });
+                            }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
+                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
+                          </div>
+                        </label>
+                      ) : (
+                        <button
                           key={`${opt.label}:${optIdx}`}
+                          type="button"
+                          disabled={submitting}
+                          aria-pressed={selected}
+                          onClick={() => {
+                            setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
+                            setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
+                          }}
                           className={cn(
-                            'flex items-center gap-2.5 rounded-lg border px-2.5 py-2 transition-colors',
-                            selected
-                              ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
-                              : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
+                            optionFrameClass,
+                            'justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                           )}
                         >
-                          {item.question.multiSelect ? (
-                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left">
-                              <Checkbox
-                                checked={selected}
-                                disabled={submitting}
-                                onChange={() => {
-                                  setMultiSelections((prev) => {
-                                    const current = new Set(prev[item.key] ?? []);
-                                    if (current.has(opt.label)) current.delete(opt.label);
-                                    else current.add(opt.label);
-                                    return { ...prev, [item.key]: [...current] };
-                                  });
-                                }}
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="text-13 font-medium text-[var(--text-primary)]">{opt.label}</div>
-                                {opt.description && <div className="text-12 text-[var(--text-secondary)]">{opt.description}</div>}
-                              </div>
-                            </label>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={submitting}
-                              onClick={() => {
-                                setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
-                                setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
-                              }}
-                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="text-13 font-medium text-[var(--text-primary)]">{opt.label}</div>
-                                {opt.description && <div className="text-12 text-[var(--text-secondary)]">{opt.description}</div>}
-                              </div>
-                            </button>
-                          )}
-                        </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="break-words text-13 font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{opt.label}</div>
+                            {opt.description && <div className="mt-0.5 break-words text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{opt.description}</div>}
+                          </div>
+                          {selected && <Check size={14} aria-hidden="true" className="shrink-0 text-[var(--text-primary)]" />}
+                        </button>
                       );
                     })}
                   </div>
@@ -476,7 +496,7 @@ export function AskUserQuestionBubble({
                     }
                   }}
                   placeholder={t('chat.askUserQuestion.answerPlaceholder')}
-                  className="w-full rounded-lg border border-[var(--ask-input-border)] bg-[var(--ask-input-bg)] px-3 py-1.5 text-13 text-[var(--ask-input-text)] placeholder:text-[var(--ask-input-placeholder)] outline-none focus:border-[var(--chat-input-border-focus)]"
+                  className="h-9 w-full rounded-lg border border-[var(--ask-input-border)] bg-[var(--ask-input-bg)] px-3 text-13 text-[var(--ask-input-text)] placeholder:text-[var(--ask-input-placeholder)] outline-none focus:border-[var(--chat-input-border-focus)]"
                 />
               </div>
             )}
@@ -486,10 +506,10 @@ export function AskUserQuestionBubble({
 
       {followUpOpen && allowFollowUp && (
         <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-2.5">
-          <span className="min-w-0 flex-1 text-12 text-[var(--text-tertiary)]">
+          <span className="min-w-[180px] flex-1 text-12 leading-[1.45] text-[var(--text-tertiary)]">
             {t('chat.askUserQuestion.followUpDisclaimer')}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button
               type="button"
               variant="secondary"

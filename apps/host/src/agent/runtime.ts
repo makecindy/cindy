@@ -47,7 +47,7 @@ import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
 import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
-import { DESKTOP_CAPABILITY_ROUTING_POLICY } from '../../../desktop/src/main/maker-host/capability-routing.js';
+import { DESKTOP_CAPABILITY_ROUTING_POLICY, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../../../desktop/src/main/maker-host/engineModelResolvers.js';
@@ -66,7 +66,7 @@ import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activ
 import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
-import { assertHostTaskExecutionSupported } from './send-preflight.js';
+import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
@@ -96,9 +96,13 @@ export interface HostGateway { readonly endpoint?: string; readonly credential?:
 export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string | null }
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;
 
+import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
+import type { createHostDeviceLink } from '../device-link.js';
+
 export interface HostAgentGraphOptions {
   userDataDir: string;
   providerConfig: HostProviderConfig;
+  deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
   /** The Claude and Pi loopback proxy (claude-proxy-runtime.ts). Without it the engines reach the gateway directly. */
@@ -621,13 +625,14 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun'>,
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: applyProjectDirectoriesForTurn,
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
-      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady);
+      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady,
+        Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
     },
@@ -756,6 +761,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // As the desktop's getPluginRegistry(): the owner's registry, read at each check.
     createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
   );
+  const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
@@ -784,8 +790,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       readGatewayKey: () => options.gateway?.credential ?? null,
       listProviderViews: () => config.publicViews(Boolean(options.gateway?.credential)),
     }),
-    // Skills the user disabled in Cindy, from the profile's activation preferences.
-    getDisabledSkillPaths: readDisabledSkillPaths,
+    // Skills the user disabled in Cindy, plus host-suppressed desktop-driver Skills.
+    getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     // The native recovery topic is only published by the Desktop assembly.
     nativeRecoveryObserver: undefined,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
@@ -847,7 +853,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           readAuthRealm: () => options.readAuthRealm?.() ?? null,
         }),
         ...codexModelResolvers,
-        getDisabledSkillPaths: readDisabledSkillPaths,
+        getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
         getManagedSkills: options.getManagedSkills,
         // A getter, as on the desktop: evaluated after the MCP bridge is prepared.
         get capabilityRouting() { return codexCapabilityRouting.capabilityRouting(); },
@@ -1058,8 +1064,17 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
-    // Starting the agent on another computer of the account (B5): the Host refuses device tasks at entry.
-    startDeviceAgentSession: undefined,
+    startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
+      link: options.deviceLink,
+      rgPath: runtimeConfigs.getRipgrepBinaryPath,
+      codexPath: codexBinaryPath,
+      mcpProviders,
+      prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+      makerMemory: options.makerMemory,
+      managedSkills: options.getManagedSkills,
+      disabledSkillPaths: readRuntimeDisabledSkillPaths,
+      ghostRoster: options.getGhostRosterPrompt,
+    }),
     lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
     logger: LOGGER,
     // Pi and Codex sessions read the tool-loop reviewer from Maker, as on the desktop.
@@ -1073,7 +1088,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // SkillHub discovery isolation is M2 (release table section 4), matching Claude/Codex/Pi above;
     // once M2 adds Host's isolated customization scanner, wire it here too.
     scanCustomizations: (_engine, scanOpts) => scanPiCustomizations(scanOpts),
-    readDisabledSkillPaths: () => readDisabledSkillPaths(),
+    readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
   });
   const disposePluginEngines = installPluginEnginesCore({
     maker,

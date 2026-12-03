@@ -60,6 +60,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: mocks.owner === null ? null : `account-${mocks.owner}`, generation: mocks.generation }),
   isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string | null; generation: number }) =>
     owner.dataOwnerId === (mocks.owner === null ? null : `account-${mocks.owner}`) && owner.generation === mocks.generation,
@@ -1268,4 +1269,62 @@ it('preserves the losing edit snapshot and source when another window consumes t
   expect(losing).toMatchObject({ draft: '我的未发送正文', editSource: source, enqueueOperationId: 'my-operation' });
   expect((await bridge.snapshot()).entries.map(row => row.input.clientId)).toEqual(['other']);
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+// Unit regression: an unauthorized/unassigned window previously retried outbox-command every 5s
+// forever on PERMISSION_DENIED. Production entry: startBotGroupOutbox() with fake timers.
+it('stops background outbox polling on PERMISSION_DENIED and resumes if a later push succeeds', async () => {
+  vi.useFakeTimers();
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  let deliver: ((event: BotGroupOutboxChanged) => void) | undefined;
+  mocks.onOutboxChanged = callback => { deliver = callback; return () => { deliver = undefined; }; };
+  let denied = true;
+  const actions: string[] = [];
+  mocks.command = vi.fn(async request => {
+    actions.push(request.action);
+    if (denied) throw new Error("Error invoking remote method 'maker:bot-group:outbox-command': Error: [PERMISSION_DENIED] 此操作仅限 Cindy 完整应用窗口");
+    return { ok: true as const, owner: request.owner, instanceId: 'main', revision: 1, entries: [] };
+  });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // Polling timer and online/focus events must stay quiet while denied.
+    await vi.advanceTimersByTimeAsync(30_000);
+    events.dispatchEvent(new Event('online'));
+    events.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // Unmount while denied skips pointless release IPC.
+    stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions).toEqual(['snapshot']);
+
+    // A second lifecycle that becomes admitted later resumes polling on an authorized push.
+    const stop2 = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(actions).toEqual(['snapshot', 'snapshot']);
+
+      denied = false;
+      deliver?.({ owner: { dataOwnerId: 'account-1', generation: 0 }, instanceId: 'main', revision: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot']);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(actions).toEqual(['snapshot', 'snapshot', 'snapshot', 'snapshot']);
+    } finally {
+      stop2();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions.at(-1)).toBe('release');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

@@ -762,5 +762,24 @@
       "action1": "Prüfe die Fehlerkarte darunter, um die genaue Ursache zu sehen und ob sich ein Neuversuch lohnt.",
       "action2": "Klicke auf „Erneut versuchen“ oder sende eine neue Nachricht — den sichtbaren Teil kannst du weiterhin als Referenz nutzen."
     }
+  },
+  "botStartedTasks": {
+    "started": "Gestartete Aufgaben",
+    "handedTo": "Übergebene Aufgaben",
+    "open": "Aufgabe „{{title}}“ öffnen",
+    "untitled": "Unbenannte Aufgabe",
+    "startedOne": "Gestartet",
+    "handedToOne": "Übergeben an",
+    "status": {
+      "running": "Läuft",
+      "needsAction": "Wartet auf dich",
+      "error": "Fehler",
+      "idle": "Inaktiv"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "hat geantwortet",
+    "toggle": "Antwort von „{{title}}“ ein- oder ausblenden",
+    "openTask": "Aufgabe öffnen"
   }
 }

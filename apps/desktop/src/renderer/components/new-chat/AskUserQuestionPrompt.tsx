@@ -41,7 +41,7 @@ import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ImagePlus, Minus } from
 import { InteractionPromptCardShell } from '@/components/interaction-portal';
 import { ChatSessionFileProvider, useChatSessionFile, useChatSessionFileValue } from '@/components/chat/ChatSessionFileContext';
 import { MarkdownRenderer, QuestionReferenceText } from '@/components/chat/MarkdownRenderer';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
@@ -265,6 +265,22 @@ function AskUserQuestionForm({
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;
   const queueIndex = pendingQuestions?.findIndex((q) => q.requestId === requestId) ?? -1;
+  const hasPendingQueue = Boolean(
+    pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && onSelectQuestion,
+  );
+  const queueRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const queue = queueRef.current;
+    const chip = queue?.querySelector('[aria-selected="true"]');
+    if (!queue || !chip || queue.scrollWidth <= queue.clientWidth) return;
+    const rowBounds = queue.getBoundingClientRect();
+    const chipBounds = chip.getBoundingClientRect();
+    if (chipBounds.left < rowBounds.left) {
+      queue.scrollLeft += chipBounds.left - rowBounds.left;
+    } else if (chipBounds.right > rowBounds.right) {
+      queue.scrollLeft += chipBounds.right - rowBounds.right;
+    }
+  }, [hasPendingQueue, queueIndex, requestId, viewerState]);
   const [openPreviewSources, setOpenPreviewSources] = useState<ReadonlySet<string>>(() => new Set());
   const referencePreviewOpen = openPreviewSources.size > 0;
   const setPreviewSourceOpen = useCallback((source: string, open: boolean) => {
@@ -973,7 +989,7 @@ function AskUserQuestionForm({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;
-      if (event.key === 'Escape' && (referencePreviewOpen || getTextPreviewHost())) return;
+      if (event.key === 'Escape' && (referencePreviewOpen || hasOpenLightboxLayer())) return;
       if (event.key === 'Escape' && dictationRef.current.isBusy && shortcutCard.owns(event.target)) {
         event.preventDefault();
         event.stopPropagation();
@@ -1063,7 +1079,7 @@ function AskUserQuestionForm({
   useEffect(() => {
     if (!imageAttachmentsEnabled || viewerState === 'minimized' || !hostVisible) return;
     const onWindowPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || referencePreviewOpen || getTextPreviewHost()) return;
+      if (event.defaultPrevented || referencePreviewOpen || hasOpenLightboxLayer()) return;
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -1221,7 +1237,7 @@ function AskUserQuestionForm({
     const handler = (e: KeyboardEvent) => {
       // File previews can keep focus on their question or option link. Their keys
       // must never select or skip an answer, including during the closing fade.
-      if (referencePreviewOpen || getTextPreviewHost()) return;
+      if (referencePreviewOpen || hasOpenLightboxLayer()) return;
       // F-AUQ-MIN-5: minimized 时数字键 1-N / 回车 / N+1 全部透传，
       // 避免"无视觉反馈地选中选项"。Escape 仍保留——满足 F-AUQ-MIN-5 的取消语义。
       if (viewerState === 'minimized' && e.key !== 'Escape') return;
@@ -1645,6 +1661,173 @@ function AskUserQuestionForm({
       </div>
     ) : null;
 
+  const showStepTabs = totalQuestions > 1 && !isWithdrawn;
+
+  const headerChip = currentQ?.header ? (
+    <Tip text={currentQ.header}>
+      <span
+        tabIndex={0}
+        className="inline-block min-w-0 truncate rounded-full bg-[var(--ask-header-chip-bg)] px-2 py-0.5 text-12 font-medium text-[var(--ask-badge-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        {currentQ.header}
+      </span>
+    </Tip>
+  ) : null;
+
+  const stepTabs = showStepTabs ? (
+    <div
+      data-testid="ask-user-question-steps"
+      className="flex flex-wrap items-center gap-1.5"
+      role="tablist"
+      aria-label={t('chat.askUserQuestion.questionStepsAria')}
+    >
+      {questions.map((q, idx) => {
+        const k = answerKey(q);
+        const hasAns = confirmedKeys.has(k);
+        const isSkipped = skippedKeys.has(k);
+        const active = idx === currentIndex;
+        const headerLabel = q.header?.trim();
+        return (
+          <Tip key={`${k}:${idx}`} text={q.question}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-label={`${idx + 1}. ${headerLabel || q.question}`}
+              data-testid={`ask-user-step-${idx}`}
+              disabled={voiceLocked || isAnimating}
+              onClick={() => jumpToQuestion(idx)}
+              className={cn(
+                'inline-flex h-7 cursor-pointer items-center rounded-full border text-12 transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                'disabled:cursor-not-allowed disabled:opacity-50',
+                headerLabel ? 'max-w-[200px] gap-1.5 px-2.5' : 'w-7 justify-center px-0',
+                active
+                  ? 'border-[var(--border-strong)] bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
+                  : hasAns
+                    ? 'border-[var(--border-default)] bg-[var(--surface-chip)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center justify-center text-12 leading-none tabular-nums',
+                  active
+                    ? 'text-[var(--text-primary)]'
+                    : hasAns || !headerLabel
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-tertiary)]',
+                )}
+              >
+                {hasAns ? <Check size={12} aria-hidden="true" /> : isSkipped ? <Minus size={12} aria-hidden="true" /> : `${idx + 1}`}
+              </span>
+              {headerLabel ? <span className="truncate">{headerLabel}</span> : null}
+            </button>
+          </Tip>
+        );
+      })}
+    </div>
+  ) : null;
+
+  const headerLeading = hasPendingQueue && pendingQuestions && onSelectQuestion ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="shrink-0 text-12 font-medium text-[var(--text-secondary)]">
+        {t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
+      </span>
+      {queueIndex >= 0 && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button size="xs" tone="quiet" compact disabled={queueIndex === 0 || voiceLocked || isAnimating}
+            aria-label={t('chat.askUserQuestion.back')}
+            onClick={() => onSelectQuestion(pendingQuestions[queueIndex - 1].requestId)}><ChevronLeft size={16} /></Button>
+          <span className="px-1 text-12 tabular-nums text-[var(--text-secondary)]">{queueIndex + 1} / {pendingQuestions.length}</span>
+          <Button size="xs" tone="quiet" compact disabled={queueIndex === pendingQuestions.length - 1 || voiceLocked || isAnimating}
+            aria-label={t('chat.askUserQuestion.next')}
+            onClick={() => onSelectQuestion(pendingQuestions[queueIndex + 1].requestId)}><ChevronRight size={16} /></Button>
+        </div>
+      )}
+      {!showStepTabs ? headerChip : null}
+    </div>
+  ) : showStepTabs ? (
+    stepTabs
+  ) : headerChip ? (
+    <div className="flex min-w-0 items-center">{headerChip}</div>
+  ) : (
+    <span className="truncate text-12 font-medium text-[var(--text-tertiary)]">
+      {t(pending.withdrawalReason ? 'chat.askUserQuestion.withdrawn' : 'chat.askUserQuestion.pendingTitle')}
+    </span>
+  );
+
+  const headerSubContent = hasPendingQueue && pendingQuestions && onSelectQuestion ? (
+    <div className="flex flex-col gap-2">
+      {/* Pending question overview across queued async questions: see all unanswered at a glance & jump directly */}
+      <div
+        data-testid="ask-user-pending-overview"
+        className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/50 px-2.5 py-2"
+      >
+        <div
+          ref={queueRef}
+          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain [scrollbar-color:var(--msg-scrollbar)_transparent] [scrollbar-width:thin]"
+          role="tablist"
+          aria-label={t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
+        >
+          {pendingQuestions.map((item, idx) => {
+            const firstQ = item.questions[0];
+            const shortLabel = firstQ?.header?.trim() || firstQ?.question?.split('\n')[0]?.trim() || `#${idx + 1}`;
+            const isSelected = item.requestId === requestId;
+            return (
+              <Tip key={item.requestId} text={firstQ?.question ?? shortLabel}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`ask-user-queue-item-${idx}`}
+                  disabled={voiceLocked || isAnimating}
+                  onClick={() => onSelectQuestion(item.requestId)}
+                  className={cn(
+                    'inline-flex h-7 max-w-[min(220px,100%)] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-12 transition-colors',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+                    'disabled:cursor-not-allowed disabled:opacity-50',
+                    isSelected
+                      ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'
+                      : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'shrink-0 text-11 tabular-nums',
+                      isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="truncate">{shortLabel}</span>
+                </button>
+              </Tip>
+            );
+          })}
+        </div>
+        {closeableAsyncQuestions.length > 1 && (
+          <button
+            type="button"
+            data-testid="ask-user-close-all"
+            disabled={voiceLocked || isAnimating}
+            onClick={() => {
+              if (voiceSubmitRef.current) return;
+              discardImageAttachments();
+              for (const item of closeableAsyncQuestions) {
+                onAnswer(item.requestId, {});
+              }
+            }}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('chat.askUserQuestion.closeAll')}
+          </button>
+        )}
+      </div>
+      {stepTabs}
+    </div>
+  ) : null;
+
   // ── Render ──
   return (
     <div
@@ -1684,136 +1867,10 @@ function AskUserQuestionForm({
         : customAnswerEntry && speakerFilteredNotice
           ? <div className="flex flex-col gap-2">{customAnswerEntry}{speakerFilteredNotice}</div>
           : customAnswerEntry}
-      headerLeading={
-        <div className="flex min-w-0 items-center gap-2">
-          {pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && queueIndex >= 0 && onSelectQuestion && (
-            <div className="flex shrink-0 items-center gap-1">
-              <Button size="xs" tone="quiet" compact disabled={queueIndex === 0 || voiceLocked || isAnimating}
-                aria-label={t('chat.askUserQuestion.back')}
-                onClick={() => onSelectQuestion(pendingQuestions[queueIndex - 1].requestId)}><ChevronLeft size={16} /></Button>
-              <span className="text-12 text-[var(--text-secondary)]">{queueIndex + 1} / {pendingQuestions.length}</span>
-              <Button size="xs" tone="quiet" compact disabled={queueIndex === pendingQuestions.length - 1 || voiceLocked || isAnimating}
-                aria-label={t('chat.askUserQuestion.next')}
-                onClick={() => onSelectQuestion(pendingQuestions[queueIndex + 1].requestId)}><ChevronRight size={16} /></Button>
-            </div>
-          )}
-        {currentQ?.header ? (
-          <Tip text={currentQ.header}>
-            <span
-              tabIndex={0}
-              className="mr-3 inline-block min-w-0 truncate rounded-full bg-[var(--ask-header-chip-bg)] px-[8px] py-[2px] text-12 font-medium text-[var(--ask-badge-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              {currentQ.header}
-            </span>
-          </Tip>
-        ) : null}
-        </div>
-      }
+      headerLeading={headerLeading}
+      headerSubContent={headerSubContent}
       footer={footerActions}
     >
-      {/* Pending question overview across queued async questions: see all unanswered at a glance & jump directly */}
-      {pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && onSelectQuestion && (
-        <div
-          data-testid="ask-user-pending-overview"
-          className="flex flex-col gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/50 px-3 py-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-11 font-medium text-[var(--text-tertiary)]">
-              {t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
-            </span>
-            {closeableAsyncQuestions.length > 1 && (
-              <button
-                type="button"
-                data-testid="ask-user-close-all"
-                disabled={voiceLocked || isAnimating}
-                onClick={() => {
-                  if (voiceSubmitRef.current) return;
-                  discardImageAttachments();
-                  for (const item of closeableAsyncQuestions) {
-                    onAnswer(item.requestId, {});
-                  }
-                }}
-                className="rounded px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
-              >
-                {t('chat.askUserQuestion.closeAll')}
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}>
-            {pendingQuestions.map((item, idx) => {
-              const firstQ = item.questions[0];
-              const shortLabel = firstQ?.header?.trim() || firstQ?.question?.split('\n')[0]?.trim() || `#${idx + 1}`;
-              const isSelected = item.requestId === requestId;
-              return (
-                <Tip key={item.requestId} text={firstQ?.question ?? shortLabel}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={`ask-user-queue-item-${idx}`}
-                    disabled={voiceLocked || isAnimating}
-                    onClick={() => onSelectQuestion(item.requestId)}
-                    className={cn(
-                      'inline-flex max-w-[220px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-12 transition-colors',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      isSelected
-                        ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'
-                        : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)]',
-                    )}
-                  >
-                    <span className="shrink-0 text-11 text-[var(--text-tertiary)]">{idx + 1}</span>
-                    <span className="truncate">{shortLabel}</span>
-                  </button>
-                </Tip>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Multi-question random-access step picker: inspect answered/skipped/unanswered status and jump to any question */}
-      {totalQuestions > 1 && !isWithdrawn && (
-        <div
-          data-testid="ask-user-question-steps"
-          className="flex flex-wrap items-center gap-1.5"
-          role="tablist"
-          aria-label={t('chat.askUserQuestion.questionStepsAria')}
-        >
-          {questions.map((q, idx) => {
-            const k = answerKey(q);
-            const hasAns = confirmedKeys.has(k);
-            const isSkipped = skippedKeys.has(k);
-            const active = idx === currentIndex;
-            const headerLabel = q.header?.trim();
-            return (
-              <Tip key={`${k}:${idx}`} text={q.question}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-label={`${idx + 1}. ${headerLabel || q.question}`}
-                  data-testid={`ask-user-step-${idx}`}
-                  disabled={voiceLocked || isAnimating}
-                  onClick={() => jumpToQuestion(idx)}
-                  className={cn(
-                    'inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-12 transition-colors',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                    active
-                      ? 'border-[var(--border-strong)] bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
-                      : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)]',
-                  )}
-                >
-                  <span className="inline-flex shrink-0 items-center text-11 text-[var(--text-tertiary)]">
-                    {hasAns ? <Check size={12} aria-hidden="true" /> : isSkipped ? <Minus size={12} aria-hidden="true" /> : `${idx + 1}`}
-                  </span>
-                  {headerLabel ? <span className="truncate">{headerLabel}</span> : null}
-                </button>
-              </Tip>
-            );
-          })}
-        </div>
-      )}
-
       {pending.withdrawalReason && (
         <p role="status" className="whitespace-pre-wrap break-words text-13 leading-[1.45] text-[var(--text-secondary)]">
           {t('chat.askUserQuestion.withdrawnDraft', { reason: pending.withdrawalReason })}
@@ -1826,14 +1883,14 @@ function AskUserQuestionForm({
           slideClass,
         )}
       >
-        {/* Question Row (header chip moved to top header bar above) */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="min-w-0 break-words whitespace-pre-wrap text-15 font-medium text-[var(--ask-header-text)]">
+        {/* Question Row (header chip / step pills moved to top header bar above) */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between gap-4">
+            <span className="min-w-0 break-words whitespace-pre-wrap text-15 font-medium leading-[1.45] text-[var(--ask-header-text)]">
               <QuestionReferenceText text={currentQ?.question ?? ''} onPreviewOpenChange={handleQuestionPreviewOpenChange} />
             </span>
             {pageIndicator && (
-              <span className="ml-4 shrink-0 text-13 text-[var(--ask-page-text)]">
+              <span className="shrink-0 text-13 tabular-nums text-[var(--ask-page-text)]">
                 {pageIndicator}
               </span>
             )}
@@ -1844,7 +1901,7 @@ function AskUserQuestionForm({
                 type="button"
                 data-testid="ask-user-source-jump"
                 onClick={() => onJumpToMessage(sourceContextTarget.clientId)}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)]/60 px-2.5 py-0.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)]/60 px-2.5 py-1 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <span>
                   {sourceContextTarget.kind === 'image'
@@ -1867,18 +1924,18 @@ function AskUserQuestionForm({
               );
               const optionText = (
                 <div className="min-w-0 flex-1">
-                  <div className="text-14 font-medium text-[var(--ask-option-label)]">
+                  <div className="break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
                     {opt.label}
                   </div>
                   {opt.description && (
-                    <div className="mt-1 text-13 text-[var(--ask-option-desc)]">
+                    <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
                       {opt.description}
                     </div>
                   )}
                 </div>
               );
               const numberBadge = (
-                <div className="ml-3 flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium text-[var(--ask-badge-text)]">
+                <div className="ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
                   {idx + 1}
                 </div>
               );
@@ -1895,7 +1952,7 @@ function AskUserQuestionForm({
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
                       )}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
                         <Checkbox
                           checked={selectedLabels.has(opt.label)}
                           disabled={voiceLocked}
@@ -1913,6 +1970,7 @@ function AskUserQuestionForm({
                       aria-pressed={singleSelectDraftMode ? selectedLabels.has(opt.label) : undefined}
                       className={cn(
                         rowClassName,
+                        voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
                         // Highlight selected option in draft mode or when revisiting single-select via Back
                         (singleSelectDraftMode ? selectedLabels.has(opt.label) : existingAnswer === opt.label) &&
                           'bg-[var(--ask-option-hover)]',

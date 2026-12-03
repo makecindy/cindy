@@ -56,6 +56,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -158,7 +159,7 @@ import {
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
-import { ProviderAccountHeader, ConnectedPill } from './ProviderAccountHeader';
+import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
 import { ProviderAppearanceDialog } from './ProviderAppearanceDialog';
@@ -579,6 +580,24 @@ function useProviderManagement(provider?: ProviderView) {
       setBusy(false);
     }
   };
+  const resetName = async () => {
+    if (!provider || busy || provider.source !== 'builtin' || !provider.customName) return;
+    try {
+      const scope = await window.electronAPI.maker.listProviders();
+      setBusy(true);
+      await window.electronAPI.maker.setProviderPresentation({
+        providerId: provider.id,
+        action: 'resetName',
+        dataOwnerId: scope.dataOwnerId,
+        ownerGeneration: scope.ownerGeneration,
+      });
+      refetch();
+    } catch {
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
@@ -616,7 +635,7 @@ function useProviderManagement(provider?: ProviderView) {
       refetch();
     }
   };
-  return { busy, rename, removeBuiltin, editor };
+  return { busy, rename, resetName, removeBuiltin, editor };
 }
 
 function ManagedProviderHeader({
@@ -899,6 +918,15 @@ function DetailHeader({
                     >
                       <Pencil size={18} className="mr-2.5" />
                       {t(provider.source === 'user' ? 'settings.providers.menu.appearance' : 'settings.providers.pill.rename')}
+                    </DropdownMenuItem>
+                  )}
+                  {canRename && provider.source === 'builtin' && provider.customName && (
+                    <DropdownMenuItem
+                      onClick={() => void management.resetName()}
+                      disabled={management.busy}
+                    >
+                      <RotateCcw size={18} className="mr-2.5" />
+                      {t('settings.providers.menu.resetName')}
                     </DropdownMenuItem>
                   )}
                   {editAction && !provider?.auth.native && (
@@ -3956,16 +3984,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             className="flex w-[224px] shrink-0 flex-col border-r"
             style={{ borderColor: 'var(--settings-theme-card-border)' }}
           >
+            {/* 智能路由是左栏的固定顶栏：与右栏头部同高（box-content 让下边线落在头部之下而不是之内），
+                两栏的分隔线连成一条，列表滚动时也不跟着走。 */}
             <div
-              data-testid="provider-list-scroll"
-              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
-              // (它打开添加向导)不算选中供应商，留在智能路由。
-              onClickCapture={(event) => {
-                if (routing && !(event.target as HTMLElement).closest(
-                  '[data-provider-routing-entry],[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
-                )) onRoutingChange?.(false);
-              }}
+              data-testid="provider-routing-bar"
+              className={cn('box-content flex shrink-0 items-center border-b px-2', PROVIDER_PANE_HEADER_HEIGHT)}
+              style={{ borderColor: 'var(--settings-theme-card-border)' }}
             >
               <button
                 data-provider-routing-entry
@@ -3993,7 +4017,18 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   {t('modelGroups.title')}
                 </span>
               </button>
-              <div aria-hidden className="mx-2.5 my-1.5 h-px shrink-0 bg-[var(--settings-theme-card-border)]" />
+            </div>
+            <div
+              data-testid="provider-list-scroll"
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
+              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
+              // (它打开添加向导)不算选中供应商，留在智能路由。
+              onClickCapture={(event) => {
+                if (routing && !(event.target as HTMLElement).closest(
+                  '[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
+                )) onRoutingChange?.(false);
+              }}
+            >
               {showCindySignin && (
                 <CindySigninRow
                   selected={!routing && cindySigninActive && !otherDeviceSelected}

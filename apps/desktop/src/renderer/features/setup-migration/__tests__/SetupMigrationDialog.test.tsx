@@ -476,3 +476,47 @@ it('keeps the chosen same-name source in every confirmation description', async 
     .toBe(locale.t('setupMigration.review.sshDescription', { name: 'Same Mac' }));
   expect(reviewPlan.source).toEqual({ deviceId: 'd2', name: 'Same Mac', platform: 'darwin' });
 });
+
+it('uses thisComputer fallback before directory loads, supports Refresh, diffs rendererPrefs, and shows unavailable sections + local skills/MCP', async () => {
+  const locale = createInstance();
+  await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });
+  translation.t = (key, options) => locale.t(key, options);
+  const { setupMigration, deviceLink } = installApi();
+  deviceLink.listDevices.mockResolvedValueOnce({ devices: [] });
+  window.localStorage.setItem('theme', 'light');
+  try {
+    const richPlan: SetupMigrationPlan = {
+      ...plan,
+      skills: [{ key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true }],
+      mcpServers: [{ key: 'mcp:blender', state: 'unavailable', reason: 'local-only', server: { id: 'blender', name: 'Blender MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } }],
+      rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark' } },
+      unavailable: ['rendererPrefs', 'skills'],
+    };
+    setupMigration.preview.mockResolvedValue(richPlan);
+    render(<SetupMigrationDialog />);
+    act(() => openSetupMigration());
+    await screen.findAllByRole('radio');
+    expect(screen.getByText(locale.t('setupMigration.source.receivingOn', { name: locale.t('setupMigration.source.thisComputer') }))).toBeTruthy();
+
+    // Refresh reloads both sources and device directory.
+    deviceLink.listDevices.mockResolvedValueOnce({ devices: [{ deviceId: 'self', name: 'New Studio', isSelf: true }] });
+    fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.refresh') }));
+    await screen.findByText(locale.t('setupMigration.source.receivingOn', { name: 'New Studio' }));
+    expect(setupMigration.sources).toHaveBeenCalledTimes(2);
+    expect(deviceLink.listDevices).toHaveBeenCalledTimes(2);
+
+    fireEvent.click((await screen.findAllByRole('radio'))[0]);
+    fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.next') }));
+    await screen.findByText('my-notes');
+    expect(screen.getByText(locale.t('setupMigration.review.skillLocalTransfer', { name: 'Mac mini' }))).toBeTruthy();
+    expect(screen.getByText('Blender MCP')).toBeTruthy();
+    expect(screen.getByText(locale.t('setupMigration.review.reason.local-only'))).toBeTruthy();
+    // Local theme differs from source -> rendererPrefs resolves to 'kept', not 'ready'.
+    expect(screen.getByText(locale.t('setupMigration.review.kept'))).toBeTruthy();
+    // Unavailable sections are named explicitly.
+    const expectedSections = [locale.t('setupMigration.sections.rendererPrefs'), locale.t('setupMigration.sections.skills')].join(locale.t('setupMigration.listSeparator'));
+    expect(screen.getByText(locale.t('setupMigration.review.partialSections', { sections: expectedSections }))).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem('theme');
+  }
+});

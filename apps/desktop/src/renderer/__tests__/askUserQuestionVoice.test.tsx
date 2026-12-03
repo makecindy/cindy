@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import i18n from '@/i18n';
 import type { AskUserQuestionItem, PendingAskUser } from '@/lib/makerChatStore';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
+import { ImageLightbox } from '../components/chat/ImageLightbox';
 
 import type { VoiceQuestionBridge } from '../components/new-chat/voiceQuestionSelection';
 
@@ -759,6 +760,44 @@ describe('companion voice mode integration', () => {
       f.say('第一项');
       expect(f.props.onViewerStateChange).toHaveBeenCalledWith('expanded');
     });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:真实 AskUserQuestionPrompt 听写态叠加真实 ImageLightbox；
+  //   首次 Escape 关闭图片并保留听写，图片卸载后再次 Escape 取消听写。
+  // - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
+  // - 现有覆盖缺口:AskUserQuestionPrompt 此前仅对文本预览(getTextPreviewHost)让位，未覆盖图片预览。
+  // - 最小失败输入:提问卡开启语音输入 + 挂载 ImageLightbox → 两次 Escape。
+  // - tier:unit (jsdom)。
+  it('closes an open ImageLightbox on Escape before cancelling question dictation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { view } = renderAsk([{ question: '补充一句' }]);
+      fireEvent.click(view.getByTestId('ask-user-voice'));
+      expect(start).toHaveBeenCalledOnce();
+
+      const onClose = vi.fn();
+      const lightbox = render(createElement(ImageLightbox, { src: 'data:image/png;base64,AA==', onClose }));
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+        vi.advanceTimersByTime(250);
+      });
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(cancel).not.toHaveBeenCalled();
+
+      lightbox.unmount();
+
+      await act(async () => {
+        fireEvent.keyDown(view.getByRole('textbox'), { key: 'Escape' });
+      });
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

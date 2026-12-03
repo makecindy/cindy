@@ -2,7 +2,7 @@
 
 // 2026-11-13 主人试用反馈：模式不能收藏、也不在「全部」里。现在「全部」整段列出模式，行尾 ☆ 收藏后出现在「收藏」，
 // 点 ☆ 只收藏不选中。真实入口：ModelGroupsPickerSection + 本机收藏存储(localStorage)。Tier: unit。
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
@@ -47,5 +47,72 @@ describe('ModelGroupsPickerSection', () => {
     const reopened = render(<ModelGroupsPickerSection picker={picker} query="" onPicked={vi.fn()} variant="all" />);
     expect(reopened.container.querySelector('[data-model-group-favorite="cheap"]')?.getAttribute('aria-pressed')).toBe('false');
     reopened.unmount();
+  });
+
+  // 回归(2026-12-01 PR 设置跟进模型选模型组无反应): 异步 onSelect 解析前不得提前调 onPicked 关闭弹窗，
+  // 否则像 GhostCardModelSelect / PluginModelPickerPopover 这类关闭即结算的选择器会吞掉选择。Tier: unit。
+  it('waits for async onSelect before calling onPicked and stays open when selection returns false or rejects', async () => {
+    let settle!: (applied: boolean) => void;
+    const onSelect = vi.fn(() => new Promise<boolean>((resolve) => { settle = resolve; }));
+    const onPicked = vi.fn();
+    const view = render(
+      <ModelGroupsPickerSection picker={{ config, active: null, onSelect }} query="" onPicked={onPicked} variant="all" />,
+    );
+    fireEvent.click(screen.getByText('Dev'));
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: 'dev' });
+    expect(onPicked).not.toHaveBeenCalled();
+
+    // 解析期间重复点击不并发触发第二次解析。
+    fireEvent.click(screen.getByText('Cheap'));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+
+    await act(async () => { settle(false); });
+    expect(onPicked).not.toHaveBeenCalled();
+
+    // 失败后释放锁，再次点击成功时才收起。
+    onSelect.mockImplementationOnce(() => Promise.reject(new Error('network')));
+    await act(async () => { fireEvent.click(screen.getByText('Cheap')); });
+    expect(onPicked).not.toHaveBeenCalled();
+
+    onSelect.mockImplementationOnce(() => Promise.resolve(true));
+    await act(async () => { fireEvent.click(screen.getByText('Dev')); });
+    expect(onPicked).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  // 回归(PR #14880 review): 插件表单 / 选模弹窗传入临时 favoritesOverride 时，点星标只改草稿副本，不写全局 localStorage。Tier: unit。
+  it('routes star toggles to favoritesOverride without mutating localStorage', () => {
+    localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));
+    let draft = ['dev'];
+    const toggle = vi.fn((id: string) => {
+      draft = draft.includes(id) ? draft.filter((item) => item !== id) : [...draft, id];
+    });
+    const picker = { config, active: null, onSelect: vi.fn() };
+    const view = render(
+      <ModelGroupsPickerSection
+        picker={picker}
+        query=""
+        onPicked={vi.fn()}
+        variant="all"
+        favoritesOverride={{ items: draft, toggle }}
+      />,
+    );
+    expect(view.container.querySelector('[data-model-group-favorite="dev"]')?.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(view.container.querySelector('[data-model-group-favorite="cheap"]')!);
+    expect(toggle).toHaveBeenCalledExactlyOnceWith('cheap');
+    expect(localStorage.getItem('cindy:modelGroupFavorites:v1:owner-a')).toBe(JSON.stringify(['dev']));
+
+    view.rerender(
+      <ModelGroupsPickerSection
+        picker={picker}
+        query=""
+        onPicked={vi.fn()}
+        variant="favorites"
+        favoritesOverride={{ items: draft, toggle }}
+      />,
+    );
+    expect(screen.getByText('Dev')).toBeTruthy();
+    expect(screen.getByText('Cheap')).toBeTruthy();
+    view.unmount();
   });
 });

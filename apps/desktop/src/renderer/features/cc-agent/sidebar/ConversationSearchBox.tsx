@@ -48,7 +48,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { requestFollowLatest } from '@/components/chat/autoFollowIntent';
 import type { Session } from '@/lib/ccAgent.types';
-import { resetSessionScrollToLatest } from '@/lib/sessionScrollStore';
+import { resetSessionScrollToLatest, sessionScrollKey } from '@/lib/sessionScrollStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
@@ -664,7 +664,7 @@ export function useConversationSearch({
         }
         const baseRoute = standardSessionRoute(item.session.id, remoteDeviceId);
         if (!hit) {
-          resetSessionScrollToLatest(item.session.id);
+          resetSessionScrollToLatest(sessionScrollKey(item.session.id, remoteDeviceId));
           requestFollowLatest(item.session.id);
         }
         navigate(baseRoute, {
