@@ -541,9 +541,9 @@ export function ProjectSettingsSheet({
           ),
           busy: busy || imageBusy,
           disabled:
-            disabled || !!conflict ||
+            disabled ||
             (stage === "profile"
-              ? !dirty ||
+              ? !!conflict || !dirty ||
                 (create &&
                   (snapshot?.settingsVersion ?? 0) < 7 &&
                   !directory.trim())

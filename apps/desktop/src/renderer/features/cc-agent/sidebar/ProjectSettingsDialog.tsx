@@ -966,9 +966,9 @@ export function ProjectSettingsDialog({
                   variant="cta"
                   loading={busy || imageBusy}
                   disabled={
-                    !available || !!conflict ||
+                    !available ||
                     (stage === 'profile'
-                      ? !dirty ||
+                      ? !!conflict || !dirty ||
                         (create && (snapshot?.settingsVersion ?? 0) < 7 && !directory.trim())
                       : pickerInvalid)
                   }

@@ -150,6 +150,14 @@ describe('ProjectSettingsDialog', () => {
     expect(await view.findByText(candidate)).toBeTruthy();
     expect(onCreated).not.toHaveBeenCalled();
     expect(view.getByRole('button', { name: 'projectSettings.useExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.changeIcon' }));
+    fireEvent.click(view.getByRole('button', { name: 'Folder' }));
+    const applyIcon = view.getByRole('button', { name: 'projectSettings.applyIcon' }) as HTMLButtonElement;
+    expect(applyIcon.disabled).toBe(false);
+    fireEvent.click(applyIcon);
+    expect((view.getByRole('button', { name: 'projectSettings.createAction' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.getByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
     fireEvent.click(view.getByRole('button', { name: 'projectSettings.createNamedFolder' }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(actual));
     expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
