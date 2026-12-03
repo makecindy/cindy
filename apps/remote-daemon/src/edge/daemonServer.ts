@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
+import { REMOTE_DESKTOP_CHANNEL, REMOTE_INVOKE_ALLOWLIST, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import {
   isSupportedBridgeProtocol,
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
@@ -59,7 +59,7 @@ interface PendingUpstreamInvoke {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const UPSTREAM_INVOKE_TIMEOUT_MS = 30_000;
+const DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS = 30_000;
 
 class HttpBodyError extends Error {
   constructor(
@@ -327,12 +327,15 @@ export class RemoteDaemonServer {
       );
     }
 
+    const timeoutMs = Math.max(
+      resolveRemoteInvokeTimeoutMs(channel, args, 'desktop') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
+      resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') ?? DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS,
+    );
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pendingUpstreamInvokes.delete(id);
-        reject(new Error('UPSTREAM_INVOKE_TIMEOUT'));
-      }, UPSTREAM_INVOKE_TIMEOUT_MS);
+        this.takePendingUpstreamInvoke(id)?.reject(new Error('UPSTREAM_INVOKE_TIMEOUT'));
+      }, timeoutMs);
       timer.unref?.();
 
       this.pendingUpstreamInvokes.set(id, { resolve, reject, timer });
@@ -345,9 +348,7 @@ export class RemoteDaemonServer {
           args,
         });
       } catch (err) {
-        this.pendingUpstreamInvokes.delete(id);
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        this.takePendingUpstreamInvoke(id)?.reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
   }
@@ -563,11 +564,17 @@ export class RemoteDaemonServer {
     }
   }
 
+  private takePendingUpstreamInvoke(id: string): PendingUpstreamInvoke | undefined {
+    const waiter = this.pendingUpstreamInvokes.get(id);
+    if (!waiter) return undefined;
+    this.pendingUpstreamInvokes.delete(id);
+    clearTimeout(waiter.timer);
+    return waiter;
+  }
+
   private rejectPendingUpstreamInvokes(reason: string): void {
-    for (const [id, waiter] of this.pendingUpstreamInvokes.entries()) {
-      this.pendingUpstreamInvokes.delete(id);
-      clearTimeout(waiter.timer);
-      waiter.reject(new Error(reason));
+    for (const id of this.pendingUpstreamInvokes.keys()) {
+      this.takePendingUpstreamInvoke(id)?.reject(new Error(reason));
     }
   }
 
@@ -651,10 +658,8 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'invoke-result') {
-        const waiter = this.pendingUpstreamInvokes.get(msg.id);
+        const waiter = this.takePendingUpstreamInvoke(msg.id);
         if (!waiter) return;
-        this.pendingUpstreamInvokes.delete(msg.id);
-        clearTimeout(waiter.timer);
         if (msg.ok) waiter.resolve(msg.result);
         else waiter.reject(new Error(msg.error || 'UPSTREAM_INVOKE_FAILED'));
       }
@@ -682,11 +687,7 @@ export class RemoteDaemonServer {
   async close(): Promise<void> {
     this.upgradeController.dispose();
     this.remoteDesktop.dispose();
-    for (const [id, waiter] of this.pendingUpstreamInvokes.entries()) {
-      this.pendingUpstreamInvokes.delete(id);
-      clearTimeout(waiter.timer);
-      waiter.reject(new Error('REMOTE_DAEMON_STOPPED'));
-    }
+    this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     if (this.upstream) {
       this.upstream.ws.close(1001, 'daemon-shutdown');
       this.upstream = null;

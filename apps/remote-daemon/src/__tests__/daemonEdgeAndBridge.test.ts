@@ -8,10 +8,11 @@
  * - 最小失败输入：Desktop 调用 prepareForAppUpgrade 后断开连接，若守护进程停止远桌则心跳/输入失败。
  * - tier：unit（本地 loopback 0 端口 + 内存假媒体，无真实等待，运行 < 1s）。
  */
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL, type DesktopInput } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
@@ -36,6 +37,51 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     desktopV2 = null;
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {
+    const rootDir = path.join(tmpRoot, 'invoke-budget');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    } });
+    daemon = server;
+    await server.start();
+    const upstream = new EventEmitter();
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0',
+      onInvoke: (_src, channel) => new Promise((resolve) => upstream.emit('invoke', channel, resolve)),
+    });
+    await desktopV1.connect();
+
+    const forward = async (channel: string, args: unknown[] = []) => {
+      const received = once(upstream, 'invoke');
+      const outcome = server.routeInboundInvoke('controller', channel, args).then(
+        (value) => ({ value }), (error: Error) => ({ error: error.message }),
+      );
+      const [receivedChannel, reply] = await received as [string, (value: unknown) => void];
+      expect(receivedChannel).toBe(channel);
+      return { outcome, reply };
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ordinary = await forward('maker:list-active');
+      const slowChannel = await forward('worktree:create');
+      const slowAction = await forward('sidebar-settings:set-project-info', [{ create: true, repositoryUrl: 'https://example.invalid/test.git' }]);
+      const mobileSchedule = await forward('maker:schedule:list');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(ordinary.outcome).resolves.toEqual({ error: 'UPSTREAM_INVOKE_TIMEOUT' });
+      ordinary.reply('late reply');
+      slowChannel.reply('worktree ready');
+      slowAction.reply('project ready');
+      mobileSchedule.reply('schedule ready');
+      await expect(slowChannel.outcome).resolves.toEqual({ value: 'worktree ready' });
+      await expect(slowAction.outcome).resolves.toEqual({ value: 'project ready' });
+      await expect(mobileSchedule.outcome).resolves.toEqual({ value: 'schedule ready' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects non-loopback bind hosts and unauthorized local API requests', async () => {
