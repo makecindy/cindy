@@ -2053,8 +2053,12 @@ export function TodaySpendChip({
   if (mixed) {
     // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
-    summaryNode = mixedBalanceSegments(mixed, t)[0] ?? sessionSegment ?? labelNode;
+    const mixedSegments = mixedBalanceSegments(mixed, t);
+    labelNode = renderSegmentedLabel([...mixedSegments, ...(sessionSegment ? [sessionSegment] : [])]);
+    // 收起态也要保留「快过期」提示：路由级额度快用完时不能只剩一个百分比(#15000 同类)。
+    summaryNode = mixedSegments.length > 1
+      ? renderSegmentedLabel(mixedSegments)
+      : mixedSegments[0] ?? sessionSegment ?? labelNode;
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
@@ -2190,6 +2194,9 @@ export function TodaySpendChip({
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             if (quotaPopoverOpenSourceRef.current !== 'focus') return;
+            // 收起态不把焦点搬进卡片：焦点留在触发器上，Enter/Space 才能触发 onClick
+            // 展开并记住偏好 —— 收起态的展开入口只有这一个，焦点进卡后就再也回不来。
+            if (collapsed) return;
             const dashboardButton = quotaPopoverDashboardButtonRef.current;
             const focusTarget =
               dashboardButton ??
