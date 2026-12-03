@@ -52,12 +52,14 @@ export interface ModelGroupRuntimePorts {
   warmLocalAccounts?(views: readonly ProviderView[], pluginEngines?: readonly PluginEngineView[]): Promise<void>;
   localAccount?: ModelGroupResolverDeps['localAccount'];
   localCandidateAvailable?: ModelGroupResolverDeps['localCandidateAvailable'];
+  localPluginCandidateAvailable?: ModelGroupResolverDeps['localPluginCandidateAvailable'];
   /** 任务在本机账号池里实际绑定的账号(订阅账号池的任务绑定)。 */
   taskAccount?(sessionId: string, providerId: string): string | undefined;
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
   quotaWindows: ModelGroupResolverDeps['quotaWindows'];
+  poolQuota?: ModelGroupResolverDeps['poolQuota'];
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null>;
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
@@ -251,6 +253,10 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views.find((item) => item.id === providerId) : undefined;
   }
 
+  function localProviderViews(): readonly ProviderView[] {
+    return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
+  }
+
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
     const hasRemoteReader = Boolean(ports.locations && (ports.remoteViews || ports.remotePluginEngines));
     const remoteMissing = Boolean(options.waitRemote && hasRemoteReader && (remoteCatalogs?.scope !== ports.scope() || remoteCatalogs.provisional));
@@ -276,7 +282,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     agents: () => ports.localAgents(),
     harnessInstalled: (agent, agentDeviceId) => ports.harnessInstalled(agent, agentDeviceId),
     quotaWindows: (options) => ports.quotaWindows(options),
-    localCandidateAvailable: ports.localCandidateAvailable ? (view, agent) => ports.localCandidateAvailable!(view, agent) : undefined,
+    poolQuota: ports.poolQuota ? (source, nowMs, quota) => ports.poolQuota!(source, nowMs, quota) : undefined,
+    localCandidateAvailable: ports.localCandidateAvailable ? (view, agent, model) => ports.localCandidateAvailable!(view, agent, model) : undefined,
+    localPluginCandidateAvailable: ports.localPluginCandidateAvailable ? (providerId, model) => ports.localPluginCandidateAvailable!(providerId, model) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
     innerQuota: ports.innerQuota ? (source) => ports.innerQuota!(source) : undefined,
     usageProfile: ports.usageProfile ? (options) => ports.usageProfile!(options) : undefined,
@@ -307,8 +315,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     isShared: (sessionId: string) => ports.isShared(sessionId),
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
-    candidateFacts: (route: Parameters<typeof resolver.candidateFacts>[0], context?: ModelGroupResolveRequest['context'], options?: { sshHostId?: string; cachedQuota?: boolean }) =>
-      resolver.candidateFacts(route, context, options),
+    candidateFacts: (
+      route: Parameters<typeof resolver.candidateFacts>[0],
+      context?: ModelGroupResolveRequest['context'],
+      options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+    ) => resolver.candidateFacts(route, context, { ...options, freshQuota: options?.freshQuota ?? true }),
     now,
   };
 
@@ -385,6 +396,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   return {
     resolver,
     localProviderView,
+    localProviderViews,
     autoModelPriorities,
     refreshLocalPluginEngines,
     refreshLocalAccounts,

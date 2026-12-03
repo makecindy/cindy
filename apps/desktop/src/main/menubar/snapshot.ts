@@ -109,6 +109,35 @@ export interface MenubarRemoteDevice {
   name: string;
 }
 
+export type QuotaRoutingPoolAccountStatus = 'ready' | 'limited' | 'signed-out' | 'unavailable';
+
+/** Per-account routing/health projection for a subscription or plugin-engine pool (not rendered by menubar UI). */
+export interface QuotaRoutingPoolAccount {
+  id: string;
+  paused: boolean;
+  status: QuotaRoutingPoolAccountStatus;
+  windows: MenubarWindowInput[];
+  balances?: readonly MenubarCurrencyBalance[];
+  /** Active cooldown expiry timestamps keyed by normalized cooling scope (`''` = account-wide). */
+  coolingScopes?: Record<string, number>;
+  /** OpenAI API key slot merged into a subscription pool. */
+  payAsYouGo?: boolean;
+}
+
+export interface QuotaRoutingPoolSummary {
+  /** Undefined for local pools; set for another computer of the same Cindy account. */
+  deviceId?: string;
+  providerId: string;
+  accounts: QuotaRoutingPoolAccount[];
+}
+
+export interface QuotaRoutingSnapshot {
+  /** All fresh subscription readings before menubar deduplication (local + fresh remote + received shares). */
+  subscriptions: MenubarSubscriptionInput[];
+  /** Complete per-account pool summaries (local + fresh remote) including paused/signed-out/unavailable/limited accounts. */
+  pools: QuotaRoutingPoolSummary[];
+}
+
 export interface MenubarResetCredits {
   count: number;
   /** Soonest expiry among the available resets; null when none expires. */

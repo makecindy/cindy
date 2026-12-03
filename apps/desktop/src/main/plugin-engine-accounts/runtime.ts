@@ -249,8 +249,12 @@ export interface LocalPluginEngineAccountSource {
   accountKey?: string;
   paused: boolean;
   usable: boolean;
+  /** Structural availability (not paused, signed-in/admissible, model offered), excluding quota/cooling limits. */
+  admissible?: boolean;
   running: number;
   supportedModelIds?: ReadonlySet<string>;
+  coolingScopes?: Record<string, number>;
+  usage?: GhostHarnessUsage | null;
 }
 
 /**
@@ -265,6 +269,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
   const pool = effectivePluginEnginePool(ref.engineKey);
   const raw = providerAccounts(pool, ref.suffix);
   if (raw.length === 0) return null;
+  const now = Date.now();
   return raw.map((account) => {
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
@@ -275,15 +280,22 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const models = snapshot?.status?.state === 'signed-in' && snapshot.status.models?.length
       ? new Set(snapshot.status.models)
       : undefined;
+    const admissible = !account.paused && admissibleFor(snapshot, account)
+      && (model === undefined || offersModel(snapshot, model));
+    const scopes = currentCooling(state.cooling.get(key), now);
+    const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
+    const usage = state.usage.get(key)?.usage ?? null;
     return {
       id: account.id,
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: !account.paused && admissibleFor(snapshot, account)
-        && (model === undefined || (offersModel(snapshot, model) && !accountBlocked(state, ref.engineKey, account, model))),
+      usable: admissible && (model === undefined || !accountBlocked(state, ref.engineKey, account, model)),
+      admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
+      ...(coolingScopes ? { coolingScopes } : {}),
+      ...(usage ? { usage } : {}),
     };
   });
 }
@@ -1254,6 +1266,8 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
   const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
   const usage = state.usage.get(key)?.usage;
+  const activeCooling = currentCooling(state.cooling.get(key), Date.now());
+  const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
   let directory = '';
   try { directory = dirOf(ref, account.id) ?? ''; } catch { /* another owner's id: shown without a folder */ }
   return {
@@ -1272,6 +1286,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
         ? { authIssue: 'verification-required' as const, verificationUrl: snapshot.status.verification.url } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
+    ...(coolingScopes ? { coolingScopes } : {}),
   };
 }
 

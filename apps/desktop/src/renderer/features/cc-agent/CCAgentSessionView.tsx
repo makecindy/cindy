@@ -142,6 +142,7 @@ import {
   bindModelGroupSession,
   stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
+  modelGroupLocationNameFrom,
   resolveModelGroup,
   unbindModelGroupSession,
   useModelGroups,
@@ -161,6 +162,7 @@ import {
   hasPendingAgentSwitchOperation,
 } from '@/lib/agentSwitchCoordinator';
 import type { ModelGroupSelection } from '../../../shared/modelGroups';
+import { modelGroupSwitchOfferModelLabel } from '../../../shared/modelGroupRouteNoteText';
 import { CindyMakeComposerMask } from '@/components/cindy-make/CindyMakeComposerMask';
 import {
   getCindyMakeTestRecovery,
@@ -3067,6 +3069,10 @@ function CCAgentSessionContent({
     modelGroupsTaskDeviceId,
     providerGroupExhausted,
   );
+  const modelGroupSwitchLocationName = useMemo(
+    () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
+    [selectableDevices, providerShareDeviceName],
+  );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
@@ -3114,16 +3120,17 @@ function CCAgentSessionContent({
       }
       return applied;
     };
+    const targetLabel = modelGroupSwitchOfferModelLabel(offer, modelGroupSwitchLocationName, t);
     return {
-      label: t('modelGroups.switchOffer.action', { model: `${offer.modelName} · ${offer.sourceName}` }),
+      label: t('modelGroups.switchOffer.action', { model: targetLabel }),
       onSwitch: async () => {
         const applied = await switchToOffer();
         // 没换成不能悄悄什么都不做：说一句，错误、等待与重试照旧。
-        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: `${offer.modelName} · ${offer.sourceName}` }));
+        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: targetLabel }));
         return applied;
       },
     };
-  }, [modelGroupSwitchOffer, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
+  }, [modelGroupSwitchOffer, modelGroupSwitchLocationName, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
   // 进行中的任务里选智能路由(2026-11-27 全面持续托管)：涵盖普通任务、伙伴对话、SSH 任务、远程控制任务、
   // 协同任务、目标任务与宿主侧共享任务；仅只读与共享任务客人端不提供。
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);

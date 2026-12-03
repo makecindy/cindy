@@ -557,6 +557,18 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
     : t(`models.modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('models.modelGroups.why.separator'));
 }
 
+/** 横幅「换到 X 继续」里的模型与来源名：跨电脑或分享时标出位置名，与桌面端同口径。 */
+export function formatHostModelGroupSwitchOfferModel(
+  offer: Pick<HostModelGroupSwitchOffer, 'modelName' | 'sourceName' | 'agentDeviceId'>,
+  t: TFunction,
+  deviceName: (agentDeviceId: string) => string,
+): string {
+  const source = offer.agentDeviceId
+    ? t('models.modelGroups.sourceOnDevice', { provider: offer.sourceName, device: deviceName(offer.agentDeviceId) })
+    : offer.sourceName;
+  return `${offer.modelName} · ${source}`;
+}
+
 /**
  * 任务里那一行说明(与电脑上同一张说明卡)：选到了写模型 · 来源和原因；没有能用的来源写沿用了原来的模型；
  * 模式已被删除时不写。deviceName 给另一台电脑或分享来的来源起名。
