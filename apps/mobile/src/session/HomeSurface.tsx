@@ -1255,14 +1255,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       preflightWorktree: async (targetDeviceId, sessionId) => {
         try {
-          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown } | null | undefined>(
+          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown } | null | undefined>(
             targetDeviceId,
             'worktree:removal-preview',
             [sessionId],
           );
           if (!preview || typeof preview !== 'object') return 'unknown';
-          if (preview.hasWorktree !== true || preview.dirty !== true) return 'clean';
-          return 'dirty';
+          if (preview.hasWorktree === false) return 'clean';
+          if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+          if (preview.state === 'timed-out' || preview.state === 'check-failed') return 'unknown';
+          if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
+          if (preview.state === 'dirty' || preview.state === 'git-operation') return 'dirty';
+          if (preview.state !== undefined) return 'unknown';
+          return preview.dirty ? 'dirty' : 'clean';
         } catch (err) {
           if (isWorktreeChannelNotAllowedError(err)) return 'unknown';
           return isOfflineInboxTransientError(err) ? 'transient' : 'unknown';
@@ -3845,21 +3850,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [runDisclosure, swipeRegistry]);
 
   const openProjectSessions = useCallback((project: MobileHomeProjectGroup, search = false) => {
-    if (!project.deviceId) return;
+    if (!project.deviceId || !project.workingDir) return;
     swipeRegistry.closeOpenRow();
     guardedPush({
       pathname: '/devices/[deviceId]',
       // 带上 workingDir + 项目名,让目标页只显示「这个项目」的会话(名副其实地"查看全部 N 条")。
-      // 未归类组(workingDir 为空)不传过滤参数,退化为整台设备的会话列表。
       // statusFilter 跟首页当前筛选走,归档/全部入口不能掉回默认 active。
       params: {
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter,
         ...(search ? { search: '1' } : {}),
-        ...(project.workingDir
-          ? { workingDir: project.workingDir, projectName: project.title }
-          : {}),
+        workingDir: project.workingDir,
+        projectName: project.title,
       },
     });
   }, [guardedPush, statusFilter, swipeRegistry]);

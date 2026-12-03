@@ -12245,6 +12245,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const agentSwitchPending = createPendingAgentSwitchRegistry({
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+    onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
   const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -14952,22 +14953,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：走统一排队通道（空闲时立刻拉起，
   // 忙时排队并支持模型已用 BashOutput 读到完成态时撤回），保留目标会话原 planMode 与权限档。
   setRemoteExecBackgroundContinuation({
-    dispatch: async ({ sessionId, clientId, message, assertDispatchCurrent }) => {
-      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-      const result = await sendToSessionInternal({
-        targetSessionId: sessionId,
-        message,
-        persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
-        clientId,
-        forceQueue: true,
-        inheritTargetPlanMode: true,
-        resumeWithStoredPermissionMode: true,
-        assertDispatchCurrent,
-      }, 'bot');
-      return result.ok
-        ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
-        : { ok: false };
-    },
+    dispatch: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
+      // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
+      runTaskActionRequest(async () => {
+        await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+        const result = await sendToSessionInternal({
+          targetSessionId: sessionId,
+          message,
+          persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+          clientId,
+          forceQueue: true,
+          inheritTargetPlanMode: true,
+          resumeWithStoredPermissionMode: true,
+          assertDispatchCurrent,
+        }, 'bot');
+        return result.ok
+          ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
+          : { ok: false };
+      }),
     cancelQueued: (sessionId, clientId) => {
       if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
       inputCoordinator.remove(sessionId, clientId);
@@ -19819,7 +19822,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
-        return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery });
+        return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
       },
     }),
     getPluginCaller: () => {
@@ -24194,7 +24197,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return inputCoordinator.compact(
         sid,
         typedCreateOpts,
-        opts && typeof opts === 'object' ? (opts as { userName?: string }) : undefined,
+        {
+          ...(opts && typeof opts === 'object' ? (opts as { userName?: string }) : {}),
+          ownerConfirmed: true,
+        },
       );
     },
   );
@@ -24522,6 +24528,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
       if (opts && typeof opts === 'object' && 'expectedQueueHeadClientId' in opts) {
         const expected = requireClientId(opts.expectedQueueHeadClientId);
         const revision = 'expectedSwitchRevision' in opts ? opts.expectedSwitchRevision : undefined;
@@ -24531,9 +24546,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision);
+        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId });
       }
-      return inputCoordinator.retryLastError(sid);
+      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId });
     },
   );
 
