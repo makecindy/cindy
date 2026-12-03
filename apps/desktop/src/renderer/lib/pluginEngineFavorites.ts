@@ -60,6 +60,12 @@ export interface PluginEngineFavoriteResolveOptions {
   homeDeviceId?: string | null;
   sharedFavoriteSources?: ReadonlyMap<string, string>;
   running?: PluginEngineSelection | null;
+  /** 真实成员并入合并插件引擎路由(`sroute:`)时，映射到合并后的路由行(按路由走，不退回单成员)。 */
+  resolveAlias?: (
+    providerId: string,
+    modelId: string,
+    deviceId?: string | null,
+  ) => { providerId: string; modelId: string } | null;
 }
 
 /** Stable flash/animation key for the source model row's ☆ star feedback. */
@@ -153,21 +159,28 @@ export function resolvePluginEngineFavorite(
 ): ResolvedPluginEngineFavorite | null {
   const target = unwrapPluginEngineTarget(item.providerId, options);
   if (!target) return null;
-  const engine = engines.find((candidate) => isSamePluginEngineChoice(candidate, target));
-  if (!engine || !isPluginEngineSelectable(engine)) return null;
-  const purpose = isSamePluginEngineChoice(options?.running, engine) ? 'session' as const : 'new-task' as const;
-  let row: PluginEngineModelRow | undefined;
-  if (item.modelId === PLUGIN_ENGINE_DEFAULT_MODEL) {
-    if (engine.defaultModelAllowed === false) return null;
-    row = { id: PLUGIN_ENGINE_DEFAULT_MODEL, isDefault: true, efforts: [] };
-  } else {
-    const model = engine.models.find((candidate) => candidate.id === item.modelId);
-    if (!model) return null;
-    row = pluginEngineModelRows({ models: [model], defaultModelAllowed: false }, null, purpose)[0];
+  const alias = options?.resolveAlias?.(target.providerId, item.modelId, target.deviceId);
+  const candidates: Array<{ providerId: string; modelId: string; deviceId?: string }> = alias
+    ? [{ providerId: alias.providerId, modelId: alias.modelId }, { ...target, modelId: item.modelId }]
+    : [{ ...target, modelId: item.modelId }];
+  for (const candidate of candidates) {
+    const engine = engines.find((entry) => isSamePluginEngineChoice(entry, candidate));
+    if (!engine || !isPluginEngineSelectable(engine)) continue;
+    const purpose = isSamePluginEngineChoice(options?.running, engine) ? 'session' as const : 'new-task' as const;
+    let row: PluginEngineModelRow | undefined;
+    if (candidate.modelId === PLUGIN_ENGINE_DEFAULT_MODEL) {
+      if (engine.defaultModelAllowed === false) continue;
+      row = { id: PLUGIN_ENGINE_DEFAULT_MODEL, isDefault: true, efforts: [] };
+    } else {
+      const model = engine.models.find((entry) => entry.id === candidate.modelId);
+      if (!model) continue;
+      row = pluginEngineModelRows({ models: [model], defaultModelAllowed: false }, null, purpose)[0];
+    }
+    if (!row) continue;
+    const effort = resolvePluginEngineEffort(engine, row.id, item.effort, purpose);
+    return { favorite: item, engine, row, effort };
   }
-  if (!row) return null;
-  const effort = resolvePluginEngineEffort(engine, row.id, item.effort, purpose);
-  return { favorite: item, engine, row, effort };
+  return null;
 }
 
 /** Whether a resolved plugin engine favorite matches the picker search box. */
