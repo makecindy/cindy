@@ -75,12 +75,14 @@ export function readForwardedRequestSource(value: unknown): ForwardedRequestSour
 }
 
 /** JSON string quoting keeps an agent-written label inside the supplement. No trimming or summarizing. */
+/** Languages added after the wire format shipped: legacy receivers reject anything but the original set. */
+const WIRE_ENGLISH_LOCALES = new Set<SupportedLocale>(['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'it']);
+
 export function formatForwardedRequest(source: ForwardedRequestSource, supplement: string, locale: SupportedLocale = DEFAULT_LOCALE): string {
   if (source.plainBody) return supplement;
   // New UI languages must also reach receivers released before those catalogs.
   // Until the wire negotiates dialect support, emit an existing English envelope.
-  const wireLocale = locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR'
-    ? 'en' : locale;
+  const wireLocale = WIRE_ENGLISH_LOCALES.has(locale) ? 'en' : locale;
   return formatReceiptDialect(source, supplement, wireLocale);
 }
 
