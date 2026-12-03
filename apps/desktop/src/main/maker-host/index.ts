@@ -168,7 +168,17 @@ import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js'
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
-import { captureRemoteControlTargetAccess, isSharedTaskAvailable, isSharedTaskRelayOnline, openRemoteLink, remoteBackgroundInvoke, remoteInvoke, setProviderShareDirectTargetActiveCheck, waitForSharedTaskRelay } from '../device-link/index.js';
+import {
+  captureRemoteControlTargetAccess,
+  getSelfDeviceId,
+  isSharedTaskAvailable,
+  isSharedTaskRelayOnline,
+  openRemoteLink,
+  remoteBackgroundInvoke,
+  remoteInvoke,
+  setProviderShareDirectTargetActiveCheck,
+  waitForSharedTaskRelay,
+} from '../device-link/index.js';
 import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
 import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
@@ -439,7 +449,11 @@ import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
 } from './mcp-tool-approval-policy.js';
-import { mapCodexAppServerModelsToCatalog } from './codex-model-discovery.js';
+import {
+  isDesktopCodexModelsCacheStale,
+  mapCodexAppServerModelsToCatalog,
+} from './codex-model-discovery.js';
+import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
 import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
@@ -1135,6 +1149,7 @@ export function getMaker(): Maker {
       // read so long-lived providers never retain the no-owner/previous owner registry.
       get pluginRegistry() { return createPluginRegistry(); },
       invokeRemote: remoteInvoke,
+      getLocalDeviceId: getSelfDeviceId,
       captureRemoteControlTargetAccess,
       captureSharedTaskCommand: (sessionId: string, assertCurrent: () => void) => captureSharedTaskAgentCommand(sessionId, assertCurrent, {
         ready: waitForSharedTaskRelay, online: isSharedTaskRelayOnline, available: isSharedTaskAvailable,
@@ -3052,6 +3067,8 @@ export function getMaker(): Maker {
       hasCodexModels: () =>
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
+      // 超过一天或由更旧 Codex 写的 cache 可能缺少上游新型号，即使非空也重新读一次账号清单。
+      isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
       refreshLive: () =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
@@ -3099,11 +3116,11 @@ export function getMaker(): Maker {
  * 按 auth 事件请求一次 Codex 模型补拉(幂等 + 并发去重 + 失败封顶,见 coordinator 注释)。
  * maker 未构造时是 no-op —— 它的补拉会在构造时自己跑第一轮。
  */
-export async function requestCodexModelBackfill(): Promise<void> {
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return;
   try {
-    const outcome = await coordinator.request();
+    const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
   } catch (err) {
     // coordinator 内部已吞异常并转成 outcome;这里只兜住理论上的意外,绝不让 auth 收口抛穿。

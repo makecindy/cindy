@@ -27,6 +27,7 @@ import {
   type ProviderView,
   type Provider,
   isCustomRoutedProvider,
+  isOpenAiSubscriptionProvider,
   isProviderDisabled,
   isCindyDistributedProvider,
   isCindyAutoModelId,
@@ -333,17 +334,20 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
         connected[p.id] = deps.builtinApiKeyConnected?.(p.id) ?? false;
       }
     }
-    const unavailableSubscriptions = new Map<string, number | undefined>();
+    const unavailableSubscriptions = new Set<string>();
+    const confirmedTimes = new Map<string, number>();
+    const includeDisplay = !routingCatalog && !picker && opts?.includeSubscriptionDisplayModels;
     for (const provider of catalog.providers) {
-      if (deps.subscriptionReadUnavailable?.(provider.id)) {
-        unavailableSubscriptions.set(provider.id, deps.subscriptionModelsConfirmedAt?.(provider.id));
+      const unavailable = deps.subscriptionReadUnavailable?.(provider.id);
+      if (unavailable) unavailableSubscriptions.add(provider.id);
+      if (unavailable || (includeDisplay && isOpenAiSubscriptionProvider(provider))) {
+        const confirmedAt = deps.subscriptionModelsConfirmedAt?.(provider.id);
+        if (confirmedAt !== undefined) confirmedTimes.set(provider.id, confirmedAt);
       }
     }
-    // Both projections read the same cached account state, without starting another refresh.
-    const displayCatalog = !routingCatalog && !picker && opts?.includeSubscriptionDisplayModels &&
-      [...unavailableSubscriptions.values()].some(confirmedAt => confirmedAt !== undefined)
-      ? deps.projectCatalog?.(sourceCatalog, false,
-          provider => unavailableSubscriptions.get(provider.id) !== undefined, true)
+    // Successful reads can retain historical display entries without requesting recovery polling.
+    const displayCatalog = includeDisplay && confirmedTimes.size
+      ? deps.projectCatalog?.(sourceCatalog, false, provider => confirmedTimes.has(provider.id), true)
       : undefined;
     const discoveryFailures: ModelDiscoveryFailureState = {};
     if (deps.modelDiscoveryFailure) {
@@ -405,7 +409,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       ? buildRegistry({
           ...displayCatalog,
           providers: displayCatalog.providers.filter(provider =>
-            unavailableSubscriptions.get(provider.id) !== undefined),
+            confirmedTimes.has(provider.id)),
         }, connected, {}, modelAccess).map(provider => [provider.id, formatModels(provider).models] as const)
       : []);
     const icons = deps.getProviderConnectionIcons?.() ?? {};
@@ -423,8 +427,9 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       // Deletion disconnects first. A live binding wins over a stale removed flag if
       // restoring display preferences failed after authentication was committed.
       ...(provider.connected ? { removed: false } : {}),
+      ...(confirmedTimes.has(provider.id) ? { subscriptionModelsConfirmedAt: confirmedTimes.get(provider.id) } : {}),
       ...(unavailableSubscriptions.has(provider.id)
-        ? { subscriptionReadUnavailable: true as const, subscriptionModelsConfirmedAt: unavailableSubscriptions.get(provider.id),
+        ? { subscriptionReadUnavailable: true as const,
           ...(deps.subscriptionReadUnreachable?.(provider.id) ? { subscriptionReadUnreachable: true as const } : {}) } : {}),
       ...(displayModels.has(provider.id) ? { subscriptionDisplayModels: displayModels.get(provider.id) } : {}),
     };

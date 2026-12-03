@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { normalizeAndStampAskUserDecision } from '@cindy/maker-shared/interaction';
 import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
@@ -62,7 +61,6 @@ function harness() {
   const entries = new Map();
   const dismiss = vi.fn();
   const deps = {
-    normalizeAndStampAskUserDecision, isSessionSharedTaskActive: () => Boolean(sharedTask),
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
@@ -82,6 +80,9 @@ function harness() {
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
     redactToolInputForUntrustedBoundary: (_tool: string, input: unknown) => input,
     broadcastToAllWindows: vi.fn(),
+    log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
+    normalizeAndStampAskUserDecision: (decision: InteractionDecision) => decision,
+    isSessionSharedTaskActive: () => false,
     MAKER_PUSH: { INTERACTION_REQUEST: 'request', INTERACTION_DISMISSED: 'dismissed' },
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),
@@ -113,18 +114,6 @@ function harness() {
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
-
-// #14791 (unit): a second producer supplying an already-live id must leave the first card answerable.
-it('preserves the original permission when another task supplies a duplicate id', async () => {
-  const h = harness();
-  const first = h.request('same', 'first');
-  const second = h.request('same', 'second');
-  await expect(second.promise).resolves.toMatchObject({ kind: 'permission', behavior: 'deny' });
-  expect(first.settled).not.toHaveBeenCalled();
-  const decision = { kind: 'permission', behavior: 'allow' } as const;
-  await expect(h.resolveFromIpc({}, 'same', decision)).resolves.toEqual({ accepted: true });
-  await expect(first.promise).resolves.toEqual(decision);
-});
 
 // #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
 it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
@@ -254,4 +243,34 @@ it('times out an untouched optional question but keeps an active editor pending'
   h.answer('active', { kind: 'ask_user_question', answers: { choice: 'User answer' } });
   await expect(active.promise).resolves.toMatchObject({ answers: { choice: 'User answer' } });
   h.cleanup('blocking-task', 'session_closed');
+});
+
+// Bug #14791: Defense-in-depth parity with Host's createInteractionBroker: a duplicate requestId
+// from another session must not overwrite or cancel an existing session's pending interaction.
+it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s requestId without clobbering or cancelling the earlier session', async (kind) => {
+  const h = harness();
+  const first = h.request('shared-id', 'session-a', kind);
+  const second = h.request('shared-id', 'session-b', kind);
+
+  const expectedReject: InteractionDecision = kind === 'ask_user_question'
+    ? { kind: 'ask_user_question', answers: {}, dismissed: true }
+    : { kind: 'permission', behavior: 'deny', reason: 'duplicate_request_id' };
+  await expect(second.promise).resolves.toEqual(expectedReject);
+  expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
+  expect(first.settled).not.toHaveBeenCalled();
+
+  // Trigger abort synchronously before dispatch settles so interactionRouter invokes onCancel
+  // for session-c; the session ownership check must prevent it from cancelling session-a.
+  const abortThird = new AbortController();
+  const third = h.request('shared-id', 'session-c', kind, undefined, abortThird.signal);
+  abortThird.abort();
+  await third.promise;
+  expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
+  expect(first.settled).not.toHaveBeenCalled();
+
+  const answer: InteractionDecision = kind === 'ask_user_question'
+    ? { kind: 'ask_user_question', answers: { q1: 'A' } }
+    : { kind: 'permission', behavior: 'allow' };
+  await expect(h.resolveFromIpc({}, 'shared-id', answer)).resolves.toEqual({ accepted: true });
+  await expect(first.promise).resolves.toEqual(answer);
 });

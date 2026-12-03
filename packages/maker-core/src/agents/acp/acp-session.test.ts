@@ -33,6 +33,7 @@ import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
 import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
+  ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpAuthRequiredError,
   AcpResumeUnavailableError,
@@ -646,6 +647,57 @@ describe('AcpSession turns', () => {
     await vi.waitFor(() => expect(events.some(e => e.type === 'done')).toBe(true));
     expect(recoverVerification).not.toHaveBeenCalled();
     await session.close();
+  });
+
+  // Tier 1, unit. 2026-12-01 Slack report: agy answered an unlicensed Google account (#3501) with a
+  // lone warning reply, so Cindy settled it as a normal answer with no account guidance and no pool
+  // cooling. The bare warning now fails the turn as an account error; a reply that only quotes the
+  // warning (an agent explaining the error) still settles as an answer.
+  const LICENSE_WARNING = '⚠ You do not have a valid license of this product. Please contact your administrator '
+    + 'to request a license. If you are not an enterprise user and believe you are receiving this message as an '
+    + 'error, please try using the latest version and logging in again. (#3501)';
+  it.each([
+    ['the warning alone', [LICENSE_WARNING], 'error'],
+    ['a reply quoting it', [`Google returned:\n${LICENSE_WARNING}`], 'done'],
+    ['a reply quoting it in a separate message', ['Google returned:', LICENSE_WARNING], 'done'],
+  ] as const)('treats an Antigravity license warning as an account failure (%s)', async (_label, segments, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, text] of segments.entries()) {
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: `message-${index}`, content: { type: 'text', text } });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    if (terminal === 'error') {
+      expect(events.at(-1)?.data).toMatchObject({
+        isTerminal: true, reason: 'acp-auth-required', message: 'The Google account has no valid license for this product.',
+      });
+    }
+    await session.close();
+  });
+
+  // Unit: #14814 covers uninterrupted license warnings; a 15-second pause inside one
+  // warning must not turn the same AcpSession account error into a successful answer.
+  it('recognizes a lone license warning split by an idle text flush', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: LICENSE_WARNING.slice(0, 40) } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: LICENSE_WARNING.slice(40) } });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error', data: { isTerminal: true, reason: 'acp-auth-required' },
+      }));
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -4137,35 +4189,6 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
-  // #14791 (unit): single-session fixtures cannot detect the same first card id in two sessions.
-  it('assigns distinct card ids to parallel sessions for both interaction kinds', async () => {
-    const ids = await Promise.all([0, 1].map(async () => {
-      const agent = createFakeAgent();
-      const { session } = await open(agent);
-      const requests: string[] = [];
-      session.setInteractionResolver(async request => {
-        requests.push(request.requestId);
-        return request.kind === 'permission'
-          ? { kind: 'permission', behavior: 'deny' }
-          : { kind: 'ask_user_question', answers: {} };
-      });
-      try {
-        await session.send({ type: 'user', content: 'test' });
-        await agent.requestElicitation({
-          mode: 'form', message: 'Choose', requestedSchema: { type: 'object', properties: { q: { type: 'string' } } },
-        });
-        await agent.requestPermission({
-          toolCall: { toolCallId: 'edit', title: 'Edit file', kind: 'edit' }, options: PERMISSION_OPTIONS,
-        });
-        return requests;
-      } finally {
-        await session.close();
-      }
-    }));
-    expect(ids.map(group => group.length)).toEqual([2, 2]);
-    expect(new Set(ids.flat()).size).toBe(4);
-  });
-
   // Rule: ACP `elicitation/create` (form mode) maps into Cindy's `ask_user_question` interaction card,
   // collapsing companion `*_other` write-in fields into the single question's custom-answer slot.
   // Minimal failing input: Antigravity-shaped `q1` (oneOf) + `q1_other` and `q2` (array/anyOf) + `q2_other`.
@@ -4229,7 +4252,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(seen).toEqual([
       {
         kind: 'ask_user_question',
-        requestId: expect.stringMatching(/^acp-elicitation-[\da-f-]+-1$/),
+        requestId: expect.stringMatching(/^acp-elicitation-[0-9a-f-]+$/i),
         toolUseId: 'call_ask_1',
         questions: [
           {
@@ -4328,6 +4351,76 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(aborted).toBe(true);
     agent.prompts[0]!.settle.resolve({ stopReason: 'cancelled' });
     await session.close();
+  });
+
+  // Bug #14791: Desktop indexes pending interactions globally by requestId across sessions.
+  // Minimal failing input: two concurrent AcpSession instances each open their first elicitation
+  // and permission request; per-session sequential IDs collided on `acp-elicitation-1` / `acp-permission-1`,
+  // clobbering the first session's resolver and routing its answer to the second session.
+  // Tier: unit.
+  it('assigns globally unique interaction requestIds across concurrent ACP sessions for elicitation and permission', async () => {
+    const agentA = createFakeAgent();
+    const agentB = createFakeAgent();
+    const { session: sessionA } = await open(agentA, { permissionMode: 'ask' });
+    const { session: sessionB } = await open(agentB, { permissionMode: 'ask' });
+
+    const pendingByRequestId = new Map<string, { session: 'A' | 'B'; resolve: (d: InteractionDecision) => void }>();
+    const idsA: string[] = [];
+    const idsB: string[] = [];
+    const attach = (session: typeof sessionA, tag: 'A' | 'B', ids: string[]) => {
+      session.setInteractionResolver((request) => {
+        ids.push(request.requestId);
+        return new Promise<InteractionDecision>((resolve) => {
+          pendingByRequestId.set(request.requestId, { session: tag, resolve });
+        });
+      });
+    };
+    attach(sessionA, 'A', idsA);
+    attach(sessionB, 'B', idsB);
+
+    const schema = {
+      type: 'object',
+      properties: { choice: { type: 'string', title: 'Pick one' } },
+      required: ['choice'],
+    };
+    const elicitA = agentA.requestElicitation({ mode: 'form', requestedSchema: schema });
+    const elicitB = agentB.requestElicitation({ mode: 'form', requestedSchema: schema });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(1);
+      expect(idsB).toHaveLength(1);
+    });
+    expect(idsA[0]).toMatch(/^acp-elicitation-/);
+    expect(idsB[0]).toMatch(/^acp-elicitation-/);
+    expect(idsA[0]).not.toBe(idsB[0]);
+    expect(pendingByRequestId.size).toBe(2);
+
+    pendingByRequestId.get(idsA[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-A' } });
+    pendingByRequestId.get(idsB[0]!)!.resolve({ kind: 'ask_user_question', answers: { choice: 'from-B' } });
+    expect(await elicitA).toMatchObject({ result: { action: 'accept', content: { choice: 'from-A' } } });
+    expect(await elicitB).toMatchObject({ result: { action: 'accept', content: { choice: 'from-B' } } });
+
+    const permA = agentA.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write A', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    const permB = agentB.requestPermission({
+      toolCall: { toolCallId: 'call-1', title: 'Write B', kind: 'edit' },
+      options: PERMISSION_OPTIONS,
+    });
+    await vi.waitFor(() => {
+      expect(idsA).toHaveLength(2);
+      expect(idsB).toHaveLength(2);
+    });
+    expect(idsA[1]).toMatch(/^acp-permission-/);
+    expect(idsB[1]).toMatch(/^acp-permission-/);
+    expect(idsA[1]).not.toBe(idsB[1]);
+
+    pendingByRequestId.get(idsA[1]!)!.resolve({ kind: 'permission', behavior: 'allow' });
+    pendingByRequestId.get(idsB[1]!)!.resolve({ kind: 'permission', behavior: 'deny', reason: 'no' });
+    expect(await permA).toMatchObject({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(await permB).toMatchObject({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    await Promise.all([sessionA.close(), sessionB.close()]);
   });
 
   // Rule: ACP `plan` and `plan_update` notifications emit Cindy's standard `update_plan` snapshot tool_use
@@ -5672,5 +5765,62 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(reviewRefresh).not.toHaveBeenCalled();
     reviewAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
     await reviewSession.close();
+  });
+
+  // Unit: in-turn text emitted before a long silent pause (e.g. engine-internal timer) must flush
+  // so persistence sees it before `done`, without duplicating the segment or closing the turn.
+  // Existing tests only exercised background (between-turn) idle flushing.
+  it.each([
+    { continuation: null, result: 'Progress update before sleep.' },
+    { continuation: 'reply', result: 'Progress update before sleep. Work complete.' },
+    { continuation: 'next-reply', result: ' Work complete.' },
+  ])('flushes idle text without losing the final reply (continuation: $continuation)', async ({ continuation, result }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      await session.send({ type: 'user', content: 'monitor tasks' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const finalTexts = () => events.filter(
+        (e) => e.type === 'text' && (e.data as { isFinal?: unknown } | null)?.isFinal === true,
+      );
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'Progress update before sleep.' } });
+      await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS - 1);
+      expect(finalTexts()).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const flushed = finalTexts();
+      expect(flushed).toHaveLength(1);
+      expect(flushed[0]).toMatchObject({
+        type: 'text',
+        data: { text: 'Progress update before sleep.', isFinal: true, isFullText: true },
+      });
+      expect(events.some((e) => e.type === 'done')).toBe(false);
+      expect(session.isTurnRunning()).toBe(true);
+
+      if (continuation) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: continuation, content: { type: 'text', text: ' Work complete.' } });
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'done')).toBe(true));
+      expect(finalTexts()).toHaveLength(continuation ? 2 : 1);
+      expect(events.find((e) => e.type === 'done')).toMatchObject({
+        type: 'done',
+        data: { result },
+      });
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: capability briefing warns ACP engines with `cindy_scheduler` not to keep turns open via built-in timers.
+  it('includes cindy_scheduler turn-lifecycle guidance only when cindy_scheduler is accepted', () => {
+    const withScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy_scheduler']);
+    expect(withScheduler).toContain('finish your turn');
+    expect(withScheduler).toContain('cindy_scheduler');
+    const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
+    expect(withoutScheduler).not.toContain('cindy_scheduler');
   });
 });
