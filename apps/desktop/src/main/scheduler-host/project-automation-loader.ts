@@ -12,6 +12,7 @@ import type {
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
+import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
@@ -618,9 +619,9 @@ export class ProjectAutomationLoader {
       // SSH session paths belong to the remote host; this loader reads only local files.
       if (row.remoteHostId) continue;
       await add(row.workingDir);
-      // Tasks may execute in managed worktrees while their base project remains
-      // the ordinary project directory. Keep that project discoverable for import.
-      await add(row.projectDir);
+      // Migrated sessions may lack projectDir. Resolve their base project with
+      // the same membership fallback used by other project consumers.
+      await add(sessionProjectDirectory(row));
     }
 
     return [...found.values()];

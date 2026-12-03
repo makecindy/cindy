@@ -353,6 +353,25 @@ it('discovers base project automations when a session runs in a managed worktree
   });
 });
 
+// Test value: #11839 / unit. A migrated session can have a managed execution
+// directory but no project_dir (the nullable column was added without backfill).
+// The explicit-project test above cannot catch a missing base-project preview.
+it('discovers the base project for a managed worktree session without projectDir', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    const worktreeDir = path.join(projectDir, '.cindy-worktrees', 'old-task');
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(worktreeDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
 // Test value: repeated local sessions must not delay the import preview with one
 // filesystem resolution per historical row. The existing base-project case uses
 // only one session, so it cannot detect redundant serial realpath calls.
