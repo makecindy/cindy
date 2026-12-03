@@ -1627,9 +1627,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "Fournisseurs regroupés",
-      "scopeRoutes": "Routes personnalisées",
-      "scopeAccounts": "Comptes",
+      "scopeMerged": "Fournisseurs",
+      "scopeRoutes": "Routage intelligent",
       "left": "Il reste {{n}} % sur {{name}}.",
       "unread": "{{name}} n'a pas encore été lu.",
       "expiring_one": "{{count}} quota bientôt réinitialisé sans être utilisé",

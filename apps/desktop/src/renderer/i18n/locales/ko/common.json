@@ -1581,9 +1581,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "묶은 제공자",
-      "scopeRoutes": "사용자 지정 라우트",
-      "scopeAccounts": "계정",
+      "scopeMerged": "제공자",
+      "scopeRoutes": "스마트 라우팅",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
       "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",

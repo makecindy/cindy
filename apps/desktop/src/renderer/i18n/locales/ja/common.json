@@ -1581,9 +1581,8 @@
       "joiner": "、"
     },
     "routing": {
-      "scopeMerged": "まとめたプロバイダー",
-      "scopeRoutes": "カスタムルート",
-      "scopeAccounts": "アカウント",
+      "scopeMerged": "プロバイダー",
+      "scopeRoutes": "スマートルーティング",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
       "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",

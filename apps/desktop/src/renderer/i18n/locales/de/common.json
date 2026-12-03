@@ -1600,9 +1600,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "Zusammengefasste Anbieter",
-      "scopeRoutes": "Eigene Routen",
-      "scopeAccounts": "Konten",
+      "scopeMerged": "Anbieter",
+      "scopeRoutes": "Smartes Routing",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
       "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",

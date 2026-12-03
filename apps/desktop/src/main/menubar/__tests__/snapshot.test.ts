@@ -837,10 +837,13 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
-  it('opens on merged providers: one tube averaging its accounts, each account a tube and a detail one layer down', () => {
+  it('opens on Providers: one tube averaging merged accounts beside standalone providers, with each account one layer down', () => {
     const view = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]);
     const routing = view.routing!;
-    expect(routing).toMatchObject({ defaultScope: 'merged', scopes: [{ id: 'merged', nodeIds: ['m:auto:anthropic', 'a:solo'], headlinePrimary: 'solo has the most left.' }] });
+    expect(routing).toMatchObject({
+      defaultScope: 'merged',
+      scopes: [{ id: 'merged', label: 'Providers', nodeIds: ['m:auto:anthropic', 'a:solo'], headlinePrimary: 'Codex has the most left.' }],
+    });
     const merged = routing.nodes['m:auto:anthropic'];
     expect(merged).toMatchObject({
       cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, level: 'normal', when: '3d', whenLevel: 'normal', emphasized: false, accountCount: 2 },
@@ -849,7 +852,12 @@ describe('buildMenubarView routing tree', () => {
       headlineSecondary: 'sub2 has the most left.',
     });
     expect(merged.cell.expiringPercent).toBeUndefined();
+    // Standalone provider keeps a single tube with its provider name when unique on the row.
+    expect(routing.nodes['a:solo']).toMatchObject({ title: 'Codex', cell: { name: 'Codex' }, detailId: 'solo' });
     expect(routing.nodes['a:solo'].cell.accountCount).toBeUndefined();
+    // Colliding standalone accounts of the same brand keep their account handles so they stay distinguishable.
+    const colliding = routed([...anthropicPool, codex('alpha', 40), codex('beta', 20)], [anthropicRoute]).routing!;
+    expect([colliding.nodes['a:alpha'].cell.name, colliding.nodes['a:beta'].cell.name]).toEqual(['alpha', 'beta']);
     // One layer down each account has its own tube, and opens the same detail as its flat tube.
     const accounts = merged.childIds.map((id) => routing.nodes[id]);
     expect(accounts.map((node) => [node.cell.value, node.cell.level, node.cell.emphasized, node.detailId])).toEqual([
@@ -860,8 +868,8 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
   });
 
-  it('keeps the account view first without a merged provider, and reads each row of a custom route for its model', () => {
-    const claude = codex('anthropic', 8, { providerId: 'anthropic', family: 'claude', windows: [
+  it('keeps Providers first without a merged provider, and reads each row of a Smart routing entry for its model', () => {
+    const claude = codex('anthropic', 8, { providerId: 'anthropic', family: 'claude', brand: 'Claude', windows: [
       { kind: 'week', usedPercent: 8, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
       { kind: 'scoped', label: 'Fable', usedPercent: 31, resetsAtMs: NOW + 2 * DAY, windowMinutes: 10_080 },
     ] });
@@ -873,10 +881,11 @@ describe('buildMenubarView routing tree', () => {
     const view = routed([claude, codex('solo', 1)], routes);
     const routing = view.routing!;
     expect(routing.defaultScope).toBe('accounts');
-    expect(routing.scopes.map((scope) => [scope.id, scope.label])).toEqual([['accounts', 'Accounts'], ['routes', 'Custom routes']]);
-    expect(routing.scopes[0]).toMatchObject({ headlinePrimary: view.headlinePrimary, nodeIds: ['a:anthropic', 'a:solo'] });
+    expect(routing.scopes.map((scope) => [scope.id, scope.label])).toEqual([['accounts', 'Providers'], ['routes', 'Smart routing']]);
+    expect(routing.scopes[0]).toMatchObject({ headlinePrimary: 'Codex has the most left.', nodeIds: ['a:anthropic', 'a:solo'] });
     // The account's own tube is its weekly window (92, 3d); the Fable row reads Fable's weekly limit (69, 2d).
-    expect(routing.nodes['a:anthropic'].cell).toMatchObject({ value: '92', when: '3d' });
+    expect(routing.nodes['a:anthropic'].cell).toMatchObject({ name: 'Claude', value: '92', when: '3d' });
+    expect(routing.nodes['a:solo'].cell).toMatchObject({ name: 'Codex', value: '99' });
     const rows = routing.nodes['r:daily'].childIds.map((id) => routing.nodes[id]);
     expect(rows.map((node) => [node.title, node.cell.name, node.cell.value, node.cell.when])).toEqual([
       ['Fable 5.2 · Anthropic', 'Fable 5.2', '69', '2d'],

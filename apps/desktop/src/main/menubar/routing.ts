@@ -173,7 +173,9 @@ export interface MenubarRoutingHost {
   remaining(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): number | null;
   /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
-  /** Headline of the flat view; the account scope keeps it and the others borrow its second line. */
+  /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
+  providerName?(source: MenubarSourceInput): string | null;
+  /** Headline of the flat view; scopes fall back to it when no subscription has headroom left. */
   flat: { primary: string; secondary: string | null; alert: boolean };
   /** Mark for a custom route, which belongs to no single provider. */
   routeLogo: string;
@@ -496,19 +498,26 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   // Accounts no merged provider took whole keep their own tube; a pool of them reads as one.
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
+  const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
+  const pushLooseLeaf = (source: MenubarSourceInput): void => {
+    const built = leaf(`a:${source.id}`, source);
+    loose.push(built);
+    const providerLabel = host.providerName?.(source)?.trim();
+    if (providerLabel) standaloneLeaves.push({ built, providerLabel });
+  };
   for (const source of host.visible) {
     if (covered.has(source.id)) continue;
     if (source.kind === 'subscription' && source.pooled && !source.shared) {
       const key = `${source.device?.id ?? ''}\u0000${source.providerId}`;
       pools.set(key, [...(pools.get(key) ?? []), source]);
     } else {
-      loose.push(leaf(`a:${source.id}`, source));
+      pushLooseLeaf(source);
     }
   }
   let poolIndex = 0;
   for (const members of pools.values()) {
     if (members.length === 1) {
-      loose.push(leaf(`a:${members[0]!.id}`, members[0]!));
+      pushLooseLeaf(members[0]!);
       continue;
     }
     const first = members[0]!;
@@ -517,6 +526,26 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ? [first.providerName?.trim() || first.brand, first.device?.name].filter(Boolean).join(' · ')
       : '';
     loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source)), 'routing.accounts'));
+  }
+
+  // On the top row of Providers, a standalone single-account subscription reads by its provider
+  // name ("Grok", "Codex") whenever that name is unique on the row, rather than an email handle;
+  // colliding siblings keep their account handle so the user can tell them apart.
+  const topNameCounts = new Map<string, number>();
+  const countTopName = (name: string) => {
+    const key = name.trim().toLowerCase();
+    if (key) topNameCounts.set(key, (topNameCounts.get(key) ?? 0) + 1);
+  };
+  for (const item of mergedBuilt) countTopName(item.node.title);
+  for (const item of loose) {
+    const leafEntry = standaloneLeaves.find((entry) => entry.built === item);
+    countTopName(leafEntry ? leafEntry.providerLabel : item.node.title);
+  }
+  for (const { built, providerLabel } of standaloneLeaves) {
+    if (topNameCounts.get(providerLabel.toLowerCase()) !== 1) continue;
+    if (built.node.cell.name === providerLabel && built.node.title === providerLabel) continue;
+    built.node = { ...built.node, title: providerLabel, cell: { ...built.node.cell, name: providerLabel } };
+    keep(built);
   }
 
   const scope = (id: MenubarRoutingScopeId, label: string, built: Built[]): MenubarRoutingScope => {
@@ -549,10 +578,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   }
   if (routeBuilt.length > 0) {
     if (scopes.length === 0) {
-      // No merged provider: the flat account view stays first, and the routes sit beside it.
-      const accounts = host.visible.map((source) => leaf(`a:${source.id}`, source));
-      const { headlineExpiringPercent: _dropExpiring, ...flatScope } = scope('accounts', t('routing.scopeAccounts'), accounts);
-      scopes.push({ ...flatScope, headlinePrimary: host.flat.primary, headlineSecondary: host.flat.secondary, headlineAlert: host.flat.alert });
+      // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
+      const top = [...loose].sort((a, b) => a.order - b.order);
+      scopes.push(scope('accounts', t('routing.scopeMerged'), top));
     }
     scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
   }

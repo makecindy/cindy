@@ -1600,9 +1600,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "Combined providers",
-      "scopeRoutes": "Custom routes",
-      "scopeAccounts": "Accounts",
+      "scopeMerged": "Providers",
+      "scopeRoutes": "Smart routing",
       "left": "{{name}} has {{n}}% left.",
       "unread": "{{name}} has no reading yet.",
       "expiring_one": "{{count}} quota expiring unused",

@@ -877,6 +877,15 @@ class Builder {
     };
   }
 
+  /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
+  private providerLabel(source: MenubarSourceInput): string | null {
+    if (source.kind !== 'subscription' || source.shared) return null;
+    const base = this.customProviderName(source) ?? this.customLabel(source) ?? source.brand;
+    if (!source.device) return base;
+    const suffix = ` · ${source.device.name}`;
+    return base.endsWith(suffix) ? base : `${base}${suffix}`;
+  }
+
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
     if (this.input.gate || routes.length === 0) return undefined;
@@ -890,6 +899,7 @@ class Builder {
       cell: (source, models) => this.routedCell(source, models, roomy),
       remaining: (source, models) => this.routedRemaining(source, models),
       shortDuration: (ms) => this.shortDuration(ms),
+      providerName: (source) => this.providerLabel(source),
       flat,
       routeLogo: MENUBAR_ROUTE_LOGO,
     });

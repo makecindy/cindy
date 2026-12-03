@@ -1627,9 +1627,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "Proveedores combinados",
-      "scopeRoutes": "Rutas personalizadas",
-      "scopeAccounts": "Cuentas",
+      "scopeMerged": "Proveedores",
+      "scopeRoutes": "Enrutamiento inteligente",
       "left": "A {{name}} le queda un {{n}}%.",
       "unread": "Aún no hay datos de {{name}}.",
       "expiring_one": "{{count}} cuota a punto de reiniciarse sin usar",

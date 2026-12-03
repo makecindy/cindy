@@ -1600,9 +1600,8 @@
       "joiner": ", "
     },
     "routing": {
-      "scopeMerged": "Rute penyedia",
-      "scopeRoutes": "Rute model",
-      "scopeAccounts": "Akun",
+      "scopeMerged": "Penyedia",
+      "scopeRoutes": "Perutean pintar",
       "left": "{{name}} tersisa {{n}}%.",
       "unread": "Sisa {{name}} belum terbaca.",
       "expiring_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",

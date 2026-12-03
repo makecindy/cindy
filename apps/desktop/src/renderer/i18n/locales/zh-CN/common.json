@@ -1581,9 +1581,8 @@
       "joiner": "，"
     },
     "routing": {
-      "scopeMerged": "合并的供应商",
-      "scopeRoutes": "自定义路由",
-      "scopeAccounts": "账号",
+      "scopeMerged": "供应商",
+      "scopeRoutes": "智能路由",
       "left": "{{name}} 还剩 {{n}}%。",
       "unread": "{{name}} 还没读到余量。",
       "expiring_other": "{{count}} 份配额快过期，还没用完",

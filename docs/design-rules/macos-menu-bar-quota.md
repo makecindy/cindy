@@ -71,16 +71,20 @@ only keeps which scope and layer the user is looking at.
   flat headline are always sent as before: older helpers and the phone widgets keep reading them, and so does the Windows tray
   card, which still shows the flat row, without the glass highlight below, until it is brought to parity with this section
   (new controls must reach both renderers; owed before this ships on Windows).
-- **Two scopes, merged providers first.** “Merged providers” opens by default whenever there is one; “Custom routes” sits
-  beside it. Without a merged provider the first scope is “Accounts” (the flat row, with the flat headline) and custom routes
-  are second. The switch is a two-segment control with a sliding thumb that hugs its labels, so it fits every language; with a
-  single scope there is no switch, only its name as a quiet caption. The scope picked in the panel is remembered
-  (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
-- **What each scope lists.** Merged providers: one tube per merged provider, then every account no merged provider took
-  whole, in the user's source order. A pool of several such accounts reads as one tube that opens to its accounts. An engine
-  that only lends its same-named models (Antigravity's Claude models inside “Anthropic”) counts inside the provider for those
-  models and keeps its own tube beside it. Custom routes: one tube per visible route. Hidden routes and members switched off
-  in a route are never drawn: the panel shows what a new task can draw on.
+- **Two scopes, Providers first.** “Providers” (`供应商`) opens by default and includes every provider — merged providers as
+  single drillable tubes alongside every unmerged standalone provider; “Smart routing” (`智能路由`) sits beside it (owner
+  decision, 2026-12-04). The switch is a two-segment control with a sliding thumb that hugs its labels, so it fits every
+  language; with a single scope there is no switch, only its name as a quiet caption. The scope picked in the panel is
+  remembered (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
+- **What each scope lists.** Providers: one tube per merged provider, plus every standalone provider/account no merged
+  provider took whole (single-account subscriptions, unmerged pools, Cindy balance, received shares, and any pay-as-you-go
+  source turned on in Manage), in the user's source order. On the top row of Providers, a standalone single-account
+  subscription reads by its provider name (“Grok”, “Codex”) whenever that name is unique on the row, falling back to its
+  account handle when siblings share the same brand; clicking into it opens its full account detail. A pool of several
+  unmerged accounts reads as one tube that opens to its accounts. An engine that only lends its same-named models
+  (Antigravity's Claude models inside “Anthropic”) counts inside the provider for those models and keeps its own tube beside
+  it. Smart routing: one tube per visible custom route. Hidden routes and members switched off in a route are never drawn:
+  the panel shows what a new task can draw on.
 - **Layers.** Merged provider → its connections (a provider on one computer, an engine, a share) → that connection's accounts;
   with a single connection the accounts come directly. Custom route → its rows, named by model (“Fable 5.2”, path title
   “Fable 5.2 · Anthropic”) → the accounts serving that row. A member with one account is that account: no layer of one. An
