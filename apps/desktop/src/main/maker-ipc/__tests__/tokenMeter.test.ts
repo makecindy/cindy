@@ -355,6 +355,39 @@ describe('token meter features', () => {
     expect(asyncCounts).toEqual(syncCounts);
     expect(syncCounts.han + syncCounts.latin).toBeGreaterThan(400_000);
   });
+
+  it('serializes large unknown blocks chunk by chunk with identical output', async () => {
+    // 大型 Gemini functionResponse 这类未知块：序列化本身也要分块让步，
+    // 且输出必须与同步 JSON.stringify(…, replacer) 逐字节一致（特征相等）。
+    const nestedList: unknown[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      nestedList.push({
+        id: i,
+        tag: `行${i}，标点。，`,
+        payload: 'x'.repeat(900 + i),
+        dataUri: i % 50 === 0 ? 'data:image/png;base64,AAAA' : undefined,
+        signature: i % 7 === 0 ? 'should-be-skipped' : undefined,
+      });
+    }
+    const bigResult = {
+      ok: true,
+      count: 0,
+      empty: '',
+      ratio: null,
+      note: '负数与转义 \"引号\" 和换行\n和制表\t与中文',
+      dataUri: 'data:image/png;base64,AAAA'.repeat(40),
+      signature: 'should-be-skipped',
+      nestedList,
+      deep: { deeper: { deepest: [{ leaf: 1 }, null, { leaf: '终' }] } },
+    };
+    const value = { functionResponse: { name: 'terminal', response: { output: bigResult } } };
+    const body = { messages: [{ role: 'tool', content: [value] }] };
+
+    const syncCounts = featureCountsOfRequestBody(body);
+    const asyncCounts = await featureCountsOfRequestBodyAsync(body);
+    expect(asyncCounts).toEqual(syncCounts);
+    expect(syncCounts.digits).toBeGreaterThan(1_000);
+  });
 });
 
 describe('token meter estimator', () => {
@@ -759,6 +792,45 @@ describe('token meter usage collection', () => {
     });
 
     expect(usage?.inputTokens).toEqual([{ key: null, input: 21_007 }]);
+  });
+
+  it('marks requestBoundaryUnknown rows as not calibratable', () => {
+    // Codex 拆分累计增量失败时会只输出一条 requestBoundaryUnknown 的行：
+    // 无法归属到具体请求 → 照常配对发布估计，但绝不进训练。
+    const single = tokenMeterTurnUsageOf({
+      type: 'done',
+      data: {
+        usage: { segments: [{ inputTokens: 5_000, requestBoundaryUnknown: true }] },
+      },
+    });
+    expect(single?.calibratable).toBe(false);
+    expect(single?.inputTokens).toEqual([{ key: null, input: 5_000 }]);
+
+    const acp = tokenMeterTurnUsageOf({
+      type: 'done',
+      data: {
+        usageParts: [{ usage: { inputTokens: 800, requestBoundaryUnknown: true } }],
+      },
+    });
+    expect(acp?.calibratable).toBe(false);
+  });
+
+  it('keeps boundary-unknown rows out of route calibration but still publishes estimates', () => {
+    const ledger = new TokenMeterLedger();
+    ledger.record(
+      'session-1',
+      ROUTE,
+      { orig: latinCounts(100), unchanged: true, bodyOnly: false },
+      3_000,
+    );
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: usageRows(4_000),
+      calibratable: false,
+    });
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]?.actualInputTokens).toBeUndefined();
+    expect(ledger.inspectRoute(ROUTE)?.samples).toBe(0);
   });
 
   it('returns nothing when a turn reports no per-request usage', () => {

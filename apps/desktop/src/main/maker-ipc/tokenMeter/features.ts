@@ -154,14 +154,93 @@ function countText(
 }
 
 /** countUnknown / countUnknownAsync 共用的序列化口径：跳过键名与 data: URI。 */
+const SKIP_REPLACER = (key: string, item: unknown): unknown => {
+  if (SKIP_KEYS.has(key)) return undefined;
+  if (typeof item === 'string' && item.startsWith('data:')) return undefined;
+  return item;
+};
+
 function serializeUnknownValue(value: unknown): string {
-  return (
-    JSON.stringify(value, (key, item) => {
-      if (SKIP_KEYS.has(key)) return undefined;
-      if (typeof item === 'string' && item.startsWith('data:')) return undefined;
-      return item;
-    }) ?? ''
-  );
+  return JSON.stringify(value, SKIP_REPLACER) ?? '';
+}
+
+/**
+ * 大对象的分块序列化：输出与 JSON.stringify(value, SKIP_REPLACER) 逐字节一致，
+ * 每累积约一个分片长度的输出就向事件循环让步一次，避免多 MB 的未知块整块阻塞主循环。
+ * 只有普通对象/数组走装配路径；叶子（标量、带 toJSON 的对象、非普通对象）
+ * 交给原生 stringify，replacer 照常递归生效。BigInt 等不可序列化值照原生一样抛错。
+ */
+async function serializeUnknownValueAsync(
+  value: unknown,
+  maybeYield: () => Promise<void>,
+): Promise<string> {
+  let out = '';
+  let sinceYield = 0;
+  const push = (chunk: string): void => {
+    out += chunk;
+    sinceYield += chunk.length;
+  };
+  const breathe = async (): Promise<void> => {
+    if (sinceYield >= TOKEN_METER_SLICE_CHARS) {
+      sinceYield = 0;
+      await maybeYield();
+    }
+  };
+  const serializeChild = async (replaced: unknown): Promise<void> => {
+    if (replaced === null) {
+      push('null');
+      return;
+    }
+    const rawType = typeof replaced;
+    if (rawType === 'string' || rawType === 'number' || rawType === 'boolean') {
+      const leaf = JSON.stringify(replaced, SKIP_REPLACER);
+      if (leaf !== undefined) push(leaf);
+      return;
+    }
+    if (Array.isArray(replaced)) {
+      push('[');
+      for (let i = 0; i < replaced.length; i++) {
+        if (i > 0) push(',');
+        const item = SKIP_REPLACER(String(i), replaced[i]);
+        if (item === undefined || typeof item === 'function') push('null');
+        else await serializeChild(item);
+        await breathe();
+      }
+      push(']');
+      return;
+    }
+    const proto = Object.getPrototypeOf(replaced);
+    const hasToJSON =
+      typeof replaced === 'object' &&
+      typeof (replaced as { toJSON?: unknown }).toJSON === 'function';
+    if (
+      typeof replaced === 'object' &&
+      replaced !== null &&
+      !hasToJSON &&
+      (proto === Object.prototype || proto === null)
+    ) {
+      push('{');
+      let first = true;
+      const record = replaced as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        const item = SKIP_REPLACER(key, record[key]);
+        if (item === undefined || typeof item === 'function') continue;
+        if (!first) push(',');
+        first = false;
+        push(`${JSON.stringify(key)}:`);
+        await serializeChild(item);
+        await breathe();
+      }
+      push('}');
+      return;
+    }
+    const leaf = JSON.stringify(replaced, SKIP_REPLACER);
+    if (leaf !== undefined) push(leaf);
+  };
+  const root = SKIP_REPLACER('', value);
+  if (root === undefined || typeof root === 'function') return '';
+  await serializeChild(root);
+  return out;
 }
 
 function countUnknown(
@@ -441,10 +520,10 @@ async function countUnknownAsync(
       const prepared = prepareUnknownValue(counts, value, resolve);
       // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
       if (prepared.unresolved) return;
-      await countTextAsync(counts, serializeUnknownValue(prepared.value), resolve, maybeYield);
+      await countTextAsync(counts, await serializeUnknownValueAsync(prepared.value, maybeYield), resolve, maybeYield);
       return;
     }
-    await countTextAsync(counts, serializeUnknownValue(value), resolve, maybeYield);
+    await countTextAsync(counts, await serializeUnknownValueAsync(value, maybeYield), resolve, maybeYield);
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }

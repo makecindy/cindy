@@ -31,9 +31,9 @@ export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsag
   const fromPi = perRequestInputs(usage?.segments, piPrefix);
   if (fromPi) {
     return {
-      inputTokens: fromPi,
+      inputTokens: fromPi.rows,
       mode: piPrefix ? 'snapshot' : 'window',
-      calibratable: usage?.segmentsComplete !== false,
+      calibratable: usage?.segmentsComplete !== false && !fromPi.boundaryUnknown,
     };
   }
 
@@ -44,14 +44,15 @@ export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsag
   const fromClaudeCode = perRequestInputs(data.usageSegments);
   if (fromClaudeCode) {
     return {
-      inputTokens: fromClaudeCode,
+      inputTokens: fromClaudeCode.rows,
       mode: 'window',
       calibratable: false,
     };
   }
 
   const fromAcp = perRequestInputs(data.usageParts);
-  if (fromAcp) return { inputTokens: fromAcp, mode: 'window' };
+  if (fromAcp)
+    return { inputTokens: fromAcp.rows, mode: 'window', calibratable: !fromAcp.boundaryUnknown };
 
   // Older or partial payloads: the turn total is the only figure available, and
   // a single row keeps a one-request turn usable without inventing a split.
@@ -79,9 +80,13 @@ function settlementPrefix(kind: string, settlementId: unknown): string | null {
   return `${kind}/${String(settlementId)}`;
 }
 
-function perRequestInputs(rows: unknown, prefix?: string | null): TokenMeterUsageRow[] | null {
+function perRequestInputs(
+  rows: unknown,
+  prefix?: string | null,
+): { rows: TokenMeterUsageRow[]; boundaryUnknown: boolean } | null {
   if (!Array.isArray(rows) || rows.length === 0) return null;
   const out: TokenMeterUsageRow[] = [];
+  let boundaryUnknown = false;
   for (const [index, row] of rows.entries()) {
     if (!row || typeof row !== 'object') return null;
     const record = row as { usage?: unknown; id?: unknown };
@@ -93,12 +98,15 @@ function perRequestInputs(rows: unknown, prefix?: string | null): TokenMeterUsag
       nonNegative(u.cacheReadTokens) +
       nonNegative(u.cacheCreateTokens ?? u.cacheCreationTokens ?? u.cache_creation_input_tokens);
     if (total <= 0) return null;
+    // requestBoundaryUnknown=true 的行无法归属到具体请求（如 Codex 拆分累计增量
+    // 失败时的单行累计），照常配对发布估计，但不进训练。
+    if (u.requestBoundaryUnknown === true) boundaryUnknown = true;
     const key = prefix
       ? `${prefix}/${record.id !== undefined && record.id !== null ? String(record.id) : `#${index}`}`
       : null;
     out.push({ key, input: total });
   }
-  return out;
+  return { rows: out, boundaryUnknown };
 }
 
 function nonNegative(value: unknown): number {
