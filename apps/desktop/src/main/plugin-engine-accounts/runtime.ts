@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -97,6 +98,9 @@ const USAGE_FRESH_MS = 60_000;
 /** New assignment waits this long for every candidate's sign-in read, like the built-in pool. */
 const SELECTION_READ_BUDGET_MS = 2_000;
 
+/** Minimum remaining quota across all live matching windows before clearing a stale model limit cooldown. */
+const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
+
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
@@ -128,6 +132,9 @@ interface RuntimeState {
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
   weightCounters: Map<string, Map<string, number>>;
   cooling: Map<string, Record<string, number>>;
+  coolingLoadedAt: number;
+  /** When each in-session cooling scope was recorded, so stale cached usage cannot clear a newer limit. */
+  coolingRecordedAt: Map<string, Record<string, number>>;
   logins: Map<string, LoginState>;
 }
 
@@ -148,6 +155,8 @@ function currentRuntime(): RuntimeState {
       lastPicked: new Map(),
       weightCounters: new Map(),
       cooling: new Map(),
+      coolingLoadedAt: Date.now(),
+      coolingRecordedAt: new Map(),
       logins: new Map(),
     };
     try {
@@ -353,13 +362,22 @@ async function readStatus(
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
+    const hadUsage = !!state.usage.get(key)?.usage;
+    if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
+      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      if (hadUsage) {
+        state.usage.set(key, { usage: null, at: Date.now() });
+        changed(ref.engineKey, 'usage');
+      }
+    }
     // Verified in the browser: the quota the plugin could not read before is readable now.
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
       void (async () => {
         // A quota read may still be finishing when status changes. Let it finish before invalidating
         // both caches, so its stale null cannot win and the registry's manual cooldown is cleared.
         await state.usageFlights.get(key)?.catch(() => {});
-        if (runtime !== state) return;
+        const current = state.status.get(key);
+        if (runtime !== state || current?.status?.state !== 'signed-in' || blocksUsage(current)) return;
         invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
         await readUsage(state, ref, accountId, true);
       })().catch(() => {});
@@ -410,32 +428,31 @@ async function readUsage(
   if (flight) return flight;
   const read = (async () => {
     let usage: GhostHarnessUsage | null = null;
+    let probeResult: GhostHarnessUsage | null | undefined;
     try {
-      const dir = dirOf(ref, accountId);
-      usage = await (force
-        ? readPluginHarnessUsage(ref.engineKey, dir, { force: true })
-        : dir === undefined
-          ? readPluginHarnessUsage(ref.engineKey)
-          : readPluginHarnessUsage(ref.engineKey, dir));
+      usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
+        force,
+        onProbeResult: result => { probeResult = result; },
+      });
     } catch {
       usage = cached?.usage ?? null;
     }
-    if (runtime === state) {
-      const readAt = Date.now();
-      state.usage.set(key, { usage, at: readAt });
-      if (JSON.stringify(cached?.usage ?? null) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
-      // The plugin learns that an account needs verification (or no longer does) from reading its
-      // quota. A status asked before this read ended cannot know: when the quota first appears or
-      // goes away and the status disagrees, ask again, so a new account shows its verification step
-      // right after sign-in instead of an empty quota. A quota that stays empty asks nothing more.
-      if (!cached || (cached.usage === null) !== (usage === null)) void (async () => {
-        await state.statusFlights.get(key)?.catch(() => {});
-        const snapshot = state.status.get(key);
-        if (runtime === state && snapshot && !snapshot.failed && snapshot.requestedAt <= readAt
-          && snapshot.status?.state === 'signed-in' && (usage === null) !== needsVerification(snapshot))
-          await readStatus(state, ref, accountId, true);
-      })().catch(() => {});
+    const probedAt = Date.now();
+    if (probeResult !== undefined && runtime === state) {
+      await state.statusFlights.get(key);
+      const snapshot = state.status.get(key);
+      if (runtime === state && snapshot?.status?.state === 'signed-in' && snapshot.requestedAt <= probedAt
+        && (probeResult === null) !== needsVerification(snapshot)) {
+        await readStatus(state, ref, accountId, true);
+      }
     }
+    if (runtime !== state) return null;
+    if (blocksUsage(state.status.get(key))) usage = null;
+    const readAt = Date.now();
+    const previousUsage = state.usage.get(key)?.usage ?? null;
+    state.usage.set(key, { usage, at: readAt });
+    if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
+    if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
   })();
   state.usageFlights.set(key, read);
@@ -479,9 +496,63 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
 }
 
+/**
+ * Clears obsolete model-level usage-limit cooldowns once a fresh quota snapshot shows clear
+ * headroom across every live window governing that scope (e.g. provider reset quota early).
+ * Account-wide (`''`) cooldowns are left untouched because they also cover auth/overload errors.
+ */
+function reconcileCoolingWithUsage(
+  state: RuntimeState,
+  engineKey: string,
+  accountId: string,
+  usage: GhostHarnessUsage,
+  now: number,
+): void {
+  const key = accountKey(engineKey, accountId);
+  const scopes = currentCooling(state.cooling.get(key), now);
+  const entries = Object.entries(scopes);
+  if (!entries.length) return;
+  const liveWindows = (usage.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  if (!liveWindows.length) return;
+  const recorded = state.coolingRecordedAt.get(key);
+  const cleared: string[] = [];
+  for (const [scope] of entries) {
+    if (!scope) continue;
+    const recordedAt = recorded?.[scope] ?? state.coolingLoadedAt;
+    if (usage.updatedAt <= recordedAt) continue;
+    let matching: typeof liveWindows;
+    if (scope.startsWith('model:')) {
+      const modelId = scope.slice('model:'.length);
+      matching = liveWindows.filter(window => !window.models || window.models.includes(modelId));
+    } else if (scope.startsWith('claude:')) {
+      const family = scope.slice('claude:'.length);
+      matching = liveWindows.filter(window => !window.models || window.models.some(m => claudeModelFamily(m) === family));
+    } else {
+      continue;
+    }
+    if (matching.length > 0 && matching.every(window => window.remainingPercent >= USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT)) {
+      cleared.push(scope);
+    }
+  }
+  if (!cleared.length) return;
+  for (const scope of cleared) {
+    delete scopes[scope];
+    if (recorded) delete recorded[scope];
+  }
+  if (Object.keys(scopes).length > 0) state.cooling.set(key, scopes);
+  else state.cooling.delete(key);
+  if (recorded && Object.keys(recorded).length === 0) state.coolingRecordedAt.delete(key);
+  void clearPluginEngineAccountCooling(engineKey, accountId, cleared);
+  changed(engineKey);
+}
+
 /** Signed in, but the provider wants the account verified in a browser before it can be used. */
 function needsVerification(snapshot: StatusSnapshot | undefined): boolean {
   return snapshot?.status?.state === 'signed-in' && !!snapshot.status.verification;
+}
+
+function blocksUsage(snapshot: StatusSnapshot | undefined): boolean {
+  return snapshot?.status?.state === 'signed-out' || needsVerification(snapshot);
 }
 
 function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
@@ -526,7 +597,8 @@ function accountBlocked(state: RuntimeState, engineKey: string, account: PluginE
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
-  if (snapshot && !snapshot.failed && (!signedInFor(snapshot, account) || needsVerification(snapshot))) return true;
+  if (snapshot && !snapshot.failed
+    && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
@@ -583,6 +655,8 @@ function expirePendingStarts(state: RuntimeState): void {
 interface AcquireOptions {
   /** Resuming a native session: only its own account. */
   resuming?: boolean;
+  /** Keep a shared guest task within the share's published provider (never move into private split providers). */
+  stayOnProvider?: boolean;
   /** The local account chosen by Smart Routing; no account-pool fallback is allowed. */
   routedAccountId?: string;
   /** Accounts already tried in this start (each at most once). */
@@ -625,6 +699,12 @@ export async function acquirePluginEngineAccount(
   if (binding && (binding.via ?? pluginEngineProviderId(engineKey)) !== providerId
     && pluginEngineProviderId(engineKey, accountSuffix(pool, binding.accountId)) !== providerId) {
     if (options.resuming !== false) throw new Error('The task subscription account changed');
+    binding = undefined;
+  }
+  // A shared guest task stays on the share's published provider: a fresh start after its
+  // bound account moved into a private taken-out provider re-selects within ref.suffix.
+  if (options.stayOnProvider && options.resuming === false && binding
+    && accountSuffix(pool, binding.accountId) !== ref.suffix) {
     binding = undefined;
   }
   // A taken-out provider merged away keeps no accounts: only bound tasks still reach it.
@@ -737,13 +817,22 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
-      if (!account || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
-        || readPluginEngineAccountBlocked(engineKey, choice, model))))
+      if (!account
+        || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
+        || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
+          || readPluginEngineAccountBlocked(engineKey, choice, model))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       if (member.snapshot && !member.snapshot.failed && !signedInFor(member.snapshot, account))
         throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (options.stayOnProvider && member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (options.stayOnProvider && member.limited) {
+        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now);
+        throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+          + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
+      }
     } else if (!member.usable || member.paused) {
       throw new Error('No subscription account is available');
     }
@@ -782,14 +871,21 @@ export async function acquirePluginEngineAccount(
     accountDir,
     pinned,
     assertDispatchable() {
-      assertCurrent();
-      const account = effectivePluginEnginePool(engineKey).accounts.find(entry => entry.id === selected);
-      if (account?.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
+      assertOwner(state);
+      const latestPool = effectivePluginEnginePool(engineKey);
+      const account = latestPool.accounts.find(entry => entry.id === selected);
+      if (options.stayOnProvider && (!account || account.paused || accountSuffix(latestPool, selected) !== ref.suffix))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (!account) throw new Error('Subscription account was disconnected');
+      if (account.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
-      if (account?.reloginIdentity && !signedInFor(snapshot, account))
+      if (account.reloginIdentity && !signedInFor(snapshot, account))
         throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      if (options.stayOnProvider && snapshot && !snapshot.failed
+        && (!offersModel(snapshot, model) || needsVerification(snapshot)))
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
     observeFailure(error, failedModel, phase) {
       try { assertCurrent(); } catch { return false; }
@@ -808,7 +904,15 @@ export async function acquirePluginEngineAccount(
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
-      state.cooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+      const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
+      state.cooling.set(key, trimmed);
+      const prevRecorded = state.coolingRecordedAt.get(key) ?? {};
+      const nextRecorded: Record<string, number> = {};
+      for (const keptScope of Object.keys(trimmed)) {
+        if (keptScope === scope) nextRecorded[keptScope] = now;
+        else if (prevRecorded[keptScope] !== undefined) nextRecorded[keptScope] = prevRecorded[keptScope];
+      }
+      state.coolingRecordedAt.set(key, nextRecorded);
       persistCooling(state, engineKey, selected);
       // A sign-in failure means the plugin's last status is stale.
       if (decision.cause === 'auth') state.status.delete(key);
@@ -889,6 +993,38 @@ export async function canSwitchPluginEngineAccount(
   try {
     await acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, targetSuffix),
       model, [], { resuming: false, dryRun: true, exclude: new Set([binding.accountId]) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a shared guest plugin engine task whose bound account cannot resume can move to another
+ * healthy account within the share's published provider (never into private taken-out providers).
+ */
+export async function canSwitchHostedPluginEngineAccount(
+  providerId: string,
+  sessionId: string,
+  model: string | undefined,
+  nativeSessionId?: string,
+): Promise<boolean> {
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref || ref.suffix !== null || !pluginEngineHasAccountPool(ref.engineKey)) return false;
+  const binding = readPluginEngineTaskAccount(ref.engineKey, sessionId, nativeSessionId)
+    ?? (nativeSessionId ? { accountId: 'default' } : undefined);
+  if (!binding) return false;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const published = providerAccounts(pool, ref.suffix);
+  const inPublished = published.some(account => account.id === binding.accountId);
+  const minimum = inPublished ? 2 : 1;
+  if (published.length < minimum) return false;
+  try {
+    await acquirePluginEngineAccount(ref.providerId, model, [], {
+      resuming: false,
+      dryRun: true,
+      exclude: new Set([binding.accountId]),
+    });
     return true;
   } catch {
     return false;
@@ -1412,6 +1548,7 @@ export async function runPluginEngineAccountCommand(
           : { ...entry, reloginIdentity: undefined, ...(identity ? { lastConfirmedIdentity: identity } : {}) }),
       }));
       state.cooling.delete(accountKey(ref.engineKey, account.id));
+      state.coolingRecordedAt.delete(accountKey(ref.engineKey, account.id));
       void clearPluginEngineAccountCooling(ref.engineKey, account.id);
       return readPluginEnginePoolView(command.providerId);
     }
@@ -1434,6 +1571,7 @@ export async function runPluginEngineAccountCommand(
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
       state.cooling.delete(accountKey(ref.engineKey, command.accountId));
+      state.coolingRecordedAt.delete(accountKey(ref.engineKey, command.accountId));
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }

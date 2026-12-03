@@ -62,7 +62,7 @@ export interface ModelGroupsPickerProps {
    * 新任务草稿才传：选了供应商路由下的一个模型后，只记下「这次由这条路由决定用哪个成员」，不动刚选好的模型、
    * 思考深度与 Fast。传了它，面板就把供应商路由当成普通供应商列出来(sourceRouteProviders.ts)。
    */
-  onAttach?(selection: ModelGroupSelection): void;
+  onAttach?(selection: ModelGroupSelection, taskEffort?: string): void;
   /**
    * 进行中的任务才传(与 onAttach 二选一)：面板同样把供应商路由当成普通供应商列出来，但选中其中一个模型时不先换到某个成员，
    * 而是交给这里——按路由在任务所在的位置挑成员再换，带上用户在那一行选的思考深度与 Fast。
@@ -70,7 +70,7 @@ export interface ModelGroupsPickerProps {
    */
   onPickMerged?(
     selection: ModelGroupSelection,
-    context: { effort?: string; fastMode?: true | 'ultrafast' },
+    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
   ): void | boolean | Promise<void | boolean>;
   /**
    * 合并的供应商和它的成员都列出来(与 onPickMerged 一起用)：路由编辑器里选来源时，既能选整个合并的供应商的模型，
@@ -149,9 +149,19 @@ export function matchModelGroupRows(rows: readonly PickerRow[], query: string): 
   return matches(rows, query).length;
 }
 
+/** 临时偏好覆写（如插件表单 / 选模弹窗内点星标只留在当前草稿，不写全局 localStorage）。 */
+export interface ModelGroupFavoritesOverride {
+  items: readonly string[];
+  toggle(id: string): void;
+}
+
 /** 「收藏」里有几个收藏的模式(已删除的模式不算)。 */
-export function useFavoriteModelGroupCount(config: ModelGroupsConfig): number {
-  const favorites = useModelGroupFavorites();
+export function useFavoriteModelGroupCount(
+  config: ModelGroupsConfig,
+  favoriteIds?: readonly string[],
+): number {
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoriteIds ?? storedFavorites;
   return config.routes.filter((route) => favorites.includes(route.id)).length;
 }
 
@@ -174,6 +184,7 @@ export function ModelGroupsPickerSection({
   hideSectionTitle = false,
   activeEffort = null,
   overlayClassName,
+  favoritesOverride,
 }: {
   picker: ModelGroupsPickerProps;
   query: string;
@@ -186,6 +197,8 @@ export function ModelGroupsPickerSection({
   /** 当前选中自定义路由的行尾实时思考强度快捷菜单（草稿或进行中托管任务，交互与普通模型行一致）。 */
   activeEffort?: ModelGroupQuickEffortConfig | null;
   overlayClassName?: string;
+  /** 可选临时收藏存储；传入时星标只改当前草稿，不写全局 localStorage。 */
+  favoritesOverride?: ModelGroupFavoritesOverride;
 }) {
   const { t } = useTranslation();
   const selectionInFlight = useRef(false);
@@ -200,7 +213,8 @@ export function ModelGroupsPickerSection({
   const device = deviceId ? picker.devices?.find((item) => item.deviceId === deviceId) : undefined;
   const rows = useModelGroupPickerRows(device?.config ?? picker.config, device?.deviceId);
   const starEnabled = !device;
-  const favorites = useModelGroupFavorites();
+  const storedFavorites = useModelGroupFavorites();
+  const favorites = favoritesOverride?.items ?? storedFavorites;
   const shown = variant === 'favorites'
     ? favorites.flatMap((id) => rows.filter((row) => row.selection.id === id))
     : matches(rows, query);
@@ -335,7 +349,8 @@ export function ModelGroupsPickerSection({
                       aria-label={starLabel}
                       onClick={(event) => {
                         event.stopPropagation();
-                        toggleModelGroupFavorite(row.selection.id);
+                        if (favoritesOverride) favoritesOverride.toggle(row.selection.id);
+                        else toggleModelGroupFavorite(row.selection.id);
                       }}
                       onKeyDown={(event) => event.stopPropagation()}
                       className={cn(

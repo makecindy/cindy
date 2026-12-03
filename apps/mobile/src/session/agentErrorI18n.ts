@@ -1,5 +1,6 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import {
+  isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -157,6 +158,7 @@ export function localizeAgentError(
       : i18n.t('session.tail.usageLimitReached');
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
+  if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {
