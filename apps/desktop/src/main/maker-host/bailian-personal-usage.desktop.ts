@@ -91,7 +91,11 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string) {
       try { process.kill(Number(pid), 0); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-          await rm(join(tmpdir(), entry.name), { recursive: true, force: true });
+          // A locked abandoned profile must not prevent other profiles from
+          // being removed or block a new, separately isolated session.
+          try {
+            await rm(join(tmpdir(), entry.name), { recursive: true, force: true });
+          } catch { /* leave this directory for a later startup or connect sweep */ }
         }
       }
     }

@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     return { stdout: args[0] === 'usage' ? JSON.stringify({ per1MonthPercentage: 0.2 }) : '' };
   }),
   dir: vi.fn(async () => '/temporary/isolated-bailian'),
-  remove: vi.fn(async () => {}),
+  remove: vi.fn(async (_path: string) => {}),
   onQuit: vi.fn((fn: () => unknown) => { void fn; }),
   readdir: vi.fn(async () => [] as Array<{ isDirectory: () => boolean; name: string }>),
 }));
@@ -41,6 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   mocks.readdir.mockResolvedValue([]);
+  mocks.remove.mockReset();
 });
 
 describe('Desktop Bailian CLI authorization', () => {
@@ -119,5 +120,32 @@ describe('Desktop Bailian CLI authorization', () => {
     createBailianPersonalUsageAdapter(() => 'a');
     await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(expect.stringContaining(abandoned), expect.anything()));
     killSpy.mockRestore();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：启动和连接时继续清扫剩余旧授权目录，且可启动新授权。
+  // - Bug 依据：PR #14976 复审发现一个锁定目录中断整轮清扫并阻止连接。
+  // - 现有覆盖缺口：只有单个可正常删除的旧目录。
+  // - 最小失败输入与 tier：两个已退出进程的目录，第一个持续删除失败；unit。
+  it('continues cleanup and can connect when one abandoned profile is locked', async () => {
+    const tag = createHash('sha256').update('/test/user-data').digest('hex').slice(0, 16);
+    const locked = `cindy-bailian-${tag}-999998-abcdef`;
+    const removable = `cindy-bailian-${tag}-999999-abcdef`;
+    const entries = [locked, removable].map(name => ({ isDirectory: () => true, name }));
+    mocks.readdir.mockResolvedValueOnce(entries).mockResolvedValueOnce([entries[0]!]);
+    const error = Object.assign(new Error('profile still locked'), { code: 'EBUSY' });
+    mocks.remove.mockImplementation(async path => { if (path.endsWith(locked)) throw error; });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
+    });
+    try {
+      const adapter = createBailianPersonalUsageAdapter(() => 'a');
+      await expect(adapter.connect('a')).resolves.toMatchObject({ status: 'ready' });
+      expect(mocks.remove).toHaveBeenNthCalledWith(1, expect.stringContaining(locked), expect.anything());
+      expect(mocks.remove).toHaveBeenNthCalledWith(2, expect.stringContaining(removable), expect.anything());
+      expect(mocks.remove).toHaveBeenNthCalledWith(3, expect.stringContaining(locked), expect.anything());
+    } finally {
+      killSpy.mockRestore();
+    }
   });
 });
