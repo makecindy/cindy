@@ -30,11 +30,47 @@ const mocks = vi.hoisted(() => ({
   reduceMotion: false as boolean | null,
   windowWidth: 402,
   fullWindowOverlayProps: [] as Array<Record<string, unknown>>,
-  timingCallback: null as ((finished?: boolean) => void) | null,
-  cancelAnimation: vi.fn(),
+  timingCallback: null as ((result: { finished: boolean }) => void) | null,
+  timingConfig: null as Record<string, unknown> | null,
+  timingStop: vi.fn(),
+  nativeConfetti: null as null | {
+    burst: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+  },
+}));
+
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) =>
+    name === 'CindyConfetti' ? mocks.nativeConfetti : null,
 }));
 
 vi.mock('react-native', () => ({
+  Animated: {
+    Value: class MockAnimatedValue {
+      private value: number;
+      constructor(initial: number) {
+        this.value = initial;
+      }
+      setValue(next: number) {
+        this.value = next;
+      }
+      interpolate(config: unknown) {
+        return { __interpolated: config, value: this.value };
+      }
+    },
+    View: ({ children, testID }: { children?: ReactNode; testID?: string; [key: string]: unknown }) =>
+      createElement('div', testID ? { 'data-testid': testID } : undefined, children),
+    timing: (_value: unknown, config: Record<string, unknown>) => {
+      mocks.timingConfig = config;
+      return {
+        start: (cb?: (result: { finished: boolean }) => void) => {
+          mocks.timingCallback = cb ?? null;
+        },
+        stop: () => mocks.timingStop(),
+      };
+    },
+  },
+  Easing: { linear: (v: number) => v },
   Platform: { OS: 'ios' },
   StyleSheet: {
     absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
@@ -43,33 +79,6 @@ vi.mock('react-native', () => ({
   View: ({ children, testID }: { children?: ReactNode; testID?: string; [key: string]: unknown }) =>
     createElement('div', testID ? { 'data-testid': testID } : undefined, children),
   useWindowDimensions: () => ({ width: mocks.windowWidth, height: 874 }),
-}));
-
-vi.mock('react-native-reanimated', () => ({
-  default: {
-    View: ({ children, testID }: { children?: ReactNode; testID?: string; [key: string]: unknown }) =>
-      createElement('div', testID ? { 'data-testid': testID } : undefined, children),
-  },
-  Easing: { linear: (v: number) => v },
-  cancelAnimation: (...args: unknown[]) => mocks.cancelAnimation(...args),
-  useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
-  useSharedValue: (initial: number) => {
-    let current = initial;
-    return {
-      get: () => current,
-      set: (next: number) => {
-        current = next;
-      },
-    };
-  },
-  withTiming: (toValue: number, _config: unknown, callback?: (finished?: boolean) => void) => {
-    mocks.timingCallback = callback ?? null;
-    return toValue;
-  },
-}));
-
-vi.mock('react-native-worklets', () => ({
-  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
 }));
 
 vi.mock('react-native-screens', () => ({
@@ -330,46 +339,100 @@ describe('ConfettiBurst and TaskInboxClearedState', () => {
     mocks.windowWidth = 402;
     mocks.fullWindowOverlayProps = [];
     mocks.timingCallback = null;
-    mocks.cancelAnimation.mockClear();
+    mocks.timingConfig = null;
+    mocks.timingStop.mockClear();
+    mocks.nativeConfetti = null;
     host = document.createElement('div');
     root = createRoot(host);
   });
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
   });
 
-  it('mounts a non-modal FullWindowOverlay on iOS and completes via onDone', () => {
+  it('delegates to native CindyConfetti with zero React views and cancels on unmount', async () => {
+    vi.useFakeTimers();
+    const burst = vi.fn(
+      async (_id: string, _x: number, _y: number, _durationMs: number, _colors: string[]) => true,
+    );
+    const cancel = vi.fn(async (_id: string) => {});
+    mocks.nativeConfetti = { burst, cancel };
+
+    const onDone = vi.fn();
+    await act(async () => {
+      root.render(createElement(ConfettiBurst, { origin: { x: 180, y: 220 }, onDone }));
+    });
+    expect(burst).toHaveBeenCalledOnce();
+    expect(burst).toHaveBeenCalledWith(expect.any(String), 180, 220, 2300, expect.any(Array));
+    expect(mocks.fullWindowOverlayProps).toEqual([]);
+    expect(host.childElementCount).toBe(0);
+    expect(onDone).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(2300);
+    });
+    expect(onDone).toHaveBeenCalledOnce();
+
+    const burstId = burst.mock.calls[0]![0];
+    act(() => {
+      root.unmount();
+    });
+    expect(cancel).toHaveBeenCalledWith(burstId);
+  });
+
+  it('falls back to zero-worklet useNativeDriver overlay when native module is absent or throws', async () => {
     const onDone = vi.fn();
     act(() => {
       root.render(createElement(ConfettiBurst, { origin: { x: 180, y: 220 }, onDone }));
     });
     expect(mocks.fullWindowOverlayProps).toEqual([{ unstable_accessibilityContainerViewIsModal: false }]);
     expect(host.querySelector('[data-testid="inbox.confettiBurst"]')).not.toBeNull();
+    expect(mocks.timingConfig).toEqual(expect.objectContaining({ useNativeDriver: true, duration: 2300 }));
     expect(onDone).not.toHaveBeenCalled();
 
     act(() => {
-      mocks.timingCallback?.(true);
+      mocks.timingCallback?.({ finished: true });
     });
     expect(onDone).toHaveBeenCalledOnce();
+
+    // Native bridge error degrades smoothly to the fallback overlay instead of dropping the celebration.
+    mocks.fullWindowOverlayProps = [];
+    mocks.timingCallback = null;
+    mocks.nativeConfetti = {
+      burst: vi.fn(async () => { throw new Error('native unavailable'); }),
+      cancel: vi.fn(async () => {}),
+    };
+    const onFallbackDone = vi.fn();
+    await act(async () => {
+      root.render(createElement(ConfettiBurst, { key: 'err', origin: { x: 120, y: 180 }, onDone: onFallbackDone }));
+    });
+    expect(host.querySelector('[data-testid="inbox.confettiBurst"]')).not.toBeNull();
+    act(() => {
+      mocks.timingCallback?.({ finished: true });
+    });
+    expect(onFallbackDone).toHaveBeenCalledOnce();
   });
 
   it.each([true, null])('skips confetti and calls onDone when reduceMotion is %s', (reduceMotion) => {
     mocks.reduceMotion = reduceMotion;
+    const burst = vi.fn(async () => true);
+    mocks.nativeConfetti = { burst, cancel: vi.fn(async () => {}) };
     const onDone = vi.fn();
     act(() => {
       root.render(createElement(ConfettiBurst, { origin: { x: 180, y: 220 }, onDone }));
     });
+    expect(burst).not.toHaveBeenCalled();
     expect(mocks.fullWindowOverlayProps).toEqual([]);
     expect(host.querySelector('[data-testid="inbox.confettiBurst"]')).toBeNull();
     expect(onDone).toHaveBeenCalledOnce();
   });
 
-  it('adapts particle count to screen width and applies inward edge drift near bezels', () => {
+  it('adapts fallback particle count to screen width and applies inward edge drift near bezels', () => {
     const phone = createConfettiParticles(380, 402, () => 0.5);
     const wide = createConfettiParticles(500, 1024, () => 0.5);
-    expect(phone).toHaveLength(72);
-    expect(wide).toHaveLength(108);
+    expect(phone).toHaveLength(48);
+    expect(wide).toHaveLength(72);
     expect(phone[0].driftX).toBeLessThan(0);
     expect(createConfettiParticles(20, 402, () => 0.5)[0].driftX).toBeGreaterThan(0);
   });

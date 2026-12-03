@@ -100,7 +100,7 @@
 ## 清空待处理（2026-11-29 用户要求；2026-12-01 扩展至手机端）
 
 桌面与手机收件箱里，用户亲手点「完成」（含归档、手机左滑／全滑完成）、「稍后处理」，或回复任务（发送消息、回答提问、确认权限／计划评审等，2026-12-03 用户决定），让「待处理」最后一个任务离开的那一刻，放一次礼花：
-桌面沿用 GitHub Star 感谢的 `canvas-confetti` 效果与参数；手机复用同一套物理参数与色板，以 Reanimated UI 线程粒子在全屏无拦截浮层（iOS 为 `FullWindowOverlay`，Android 为根浮层）播放并配合一次轻量触感反馈（见[动效例外](../design-rules/exceptions/motion.md#other-sanctioned-motion-classes)）。
+桌面沿用 GitHub Star 感谢的离主线程 `OffscreenCanvas` Worker 礼花效果与参数；手机复用同一套物理参数与共享色板（`@cindy/maker-shared/confetti-palette`），优先经本地原生模块 `CindyConfetti` 直接在 GPU / 原生浮层绘制（iOS 为 `UIWindow` Core Animation `CALayer`，Android 为单层硬件加速 `Choreographer` 画布，零 React 视图与零 JS worklet；旧原生包热更平滑降级为 `useNativeDriver: true` 原生驱动插值浮层）并配合一次轻量触感反馈（见[动效例外](../design-rules/exceptions/motion.md#other-sanctioned-motion-classes)）。
 桌面起点：完成／稍后处理／交互确认取最后一次按下鼠标的位置（按钮、菜单项或确认弹窗按钮），键盘操作时从「待处理」分区标题发出；在输入框回复发送时（不论点发送按钮还是按回车发送）固定从发送按钮中心发出。
 手机起点：左滑点「完成」取触点位置、全滑完成取该行中心，经「稍后处理」或长按菜单底部面板关闭后确认的从「待处理」分区标题发出；在任务详情页回复发送时从发送按钮中心发出（单屏手机端直接在任务详情页播放，分栏 iPad 端由常驻收件箱侧栏在全屏浮层播放，不重复触发），在交互确认卡上点击提交／允许／批准时从对应按钮触点发出。
 
