@@ -548,6 +548,40 @@ describe('CreateWorkerPopover', () => {
     expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
     degradedAsync.unmount();
 
+    // 已选中与 Lead 同机的远端 ACP 引擎后，若宿主能力刷新降级为 supportsOrcaWorkerAgentDevice=false：
+    // 必须保留已选远端锚点并禁提，不得静默退回内置模型放行提交。
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: true,
+    };
+    const remoteDegradeProps = {
+      open: true,
+      pluginEnginesEnabled: true,
+      deviceId: 'host-b',
+      catalogHostDeviceId: 'host-b',
+      leadAgentDeviceId: 'agent-pc',
+      actualLeadAgentDeviceId: 'agent-pc',
+      remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Mac Mini' }],
+      onClose: vi.fn(),
+      onCreate,
+    };
+    const remoteDegrade = render(<CreateWorkerPopover {...remoteDegradeProps} />);
+    await user.click(screen.getByTestId('pick-remote-plugin-engine'));
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engine-active')).toBe('acp-plugin:agy:agy');
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: false,
+    };
+    remoteDegrade.rerender(<CreateWorkerPopover {...remoteDegradeProps} />);
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engine-active')).toBe('acp-plugin:agy:agy');
+    const remoteDegradeSubmit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(remoteDegradeSubmit.disabled).toBe(true);
+    await user.click(remoteDegradeSubmit);
+    expect(onCreate).toHaveBeenCalledOnce();
+    remoteDegrade.unmount();
+
     // 共享任务访客：即使调用方传入 pluginEnginesEnabled，仍不得订阅或暴露宿主插件目录。
     mocks.pluginEngineCalls.length = 0;
     const sharedPeer = sharedTaskHostPeer('st-1', 'host-b');

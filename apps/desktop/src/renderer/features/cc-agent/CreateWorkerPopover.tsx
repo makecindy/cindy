@@ -415,11 +415,13 @@ export function CreateWorkerPopover({
   const visiblePluginEngines = useMemo(
     () => (agentLocationSelectable
       ? pickerPluginEngines.engines
-      : pickerPluginEngines.engines.filter((engine) =>
-          !engine.deviceId && (
-            hostPluginEnginesAllowed
-            || (pluginEngine !== null && !pluginEngine.deviceId && engine.providerId === pluginEngine.providerId)
-          ))),
+      : pickerPluginEngines.engines.filter((engine) => {
+          // 能力降级时保留已选中的插件引擎锚点（含远端项），交由位置校验阻断提交，避免静默回退到内置 Agent。
+          const matchesSelected = pluginEngine !== null
+            && (engine.deviceId ?? null) === (pluginEngine.deviceId ?? null)
+            && engine.providerId === pluginEngine.providerId;
+          return matchesSelected || (!engine.deviceId && hostPluginEnginesAllowed);
+        })),
     [agentLocationSelectable, hostPluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
   );
   const activePluginEngine = useMemo(
@@ -1198,7 +1200,7 @@ export function CreateWorkerPopover({
     [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
   );
   // 选了 Lead 之外的位置、但任务所在电脑现在不能带这个字段(能力还在读 / 已降级)：不能悄悄按 Lead 的位置建。
-  // 插件引擎省略 agentDeviceId 时主进程继承真实 Lead 位置，须与 inheritedLeadAgentDeviceId（而非目录降级值）比对。
+  // 插件引擎无法显式发送 agentDeviceId 时，只允许「宿主引擎且主进程继承位置为宿主」通过；已选远端项也须阻断。
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)
     : agentDeviceId;
@@ -1207,8 +1209,11 @@ export function CreateWorkerPopover({
     : activePluginEngine
       ? inheritedLeadAgentDeviceId
       : (leadAgentDeviceId ?? null);
-  const agentLocationUnsendable =
-    !agentLocationSelectable && selectedAgentDeviceId !== inheritedAgentDeviceId;
+  const agentLocationUnsendable = !agentLocationSelectable && (
+    activePluginEngine
+      ? selectedAgentDeviceId !== null || inheritedAgentDeviceId !== null
+      : selectedAgentDeviceId !== inheritedAgentDeviceId
+  );
   // Keep the remembered route intact; explain the blocked form only after its catalog settles.
   const savedModelUnavailable = !modelGroup && prefsRestored && !modelCatalogLoading
     && (activeCaps !== null || activeCapabilitiesState.error !== null)

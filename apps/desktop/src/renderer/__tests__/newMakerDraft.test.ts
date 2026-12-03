@@ -822,6 +822,23 @@ describe('newMakerDraft store', () => {
     store.patchDraft({ deviceLinkDeviceId: 'dev-a', deviceLinkDeviceName: 'Studio Mac', workingDir: '/host-a/other' });
     expect(store.getDraft().collab.enabled).toBe(true);
     expect(store.getDraft().collab.worker).toBe('acp');
+    // 显式带 agentDeviceId 的 ACP 草稿不受 Lead 换位置影响；省略 agentDeviceId 的旧宿主 ACP 在 Lead 切到他机/分享后须重置。
+    store.patchDraft({ agentDeviceId: 'other-pc', agentDeviceName: 'Other PC' });
+    expect(store.getDraft().collab.enabled).toBe(true);
+    expect(store.getDraft().collab.workerConfig?.agentDeviceId).toBe('model-pc');
+    store.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:dsh:dsh', model: 'dsh-pro' },
+    });
+    expect(store.getDraft().collab.enabled).toBe(true);
+    store.patchDraft({ agentDeviceId: 'other-pc', agentDeviceName: 'Other PC' });
+    expect(store.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+    store.patchDraft({ agentDeviceId: null, agentDeviceName: null });
+    store.patchCollab({
+      enabled: true, worker: 'acp',
+      workerConfig: { role: 'advisor', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon', agentDeviceId: 'model-pc' },
+    });
     store.patchDraft({ deviceLinkDeviceId: 'dev-b', deviceLinkDeviceName: 'Laptop', workingDir: '/host-b/proj' });
     expect(store.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
 

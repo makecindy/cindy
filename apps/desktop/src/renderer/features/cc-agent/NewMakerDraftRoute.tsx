@@ -6195,6 +6195,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           }
           const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+          // 省略 agentDeviceId 的旧宿主 ACP 依赖主进程继承宿主位置；若最终 Lead 路由到他机/分享，不再携带该协同配置。
+          const enableCollabForRoute =
+            shouldEnableCollab
+            && !(effectiveCollab.worker === 'acp'
+              && effectiveCollab.workerConfig?.agentDeviceId === undefined
+              && routeAgentDeviceId != null);
           const persistedAgentKind = routedTo?.agentKind ?? sendBaseRoute.persistedAgentKind;
           const isRoutedPluginEngine = persistedAgentKind === 'acp';
           const capabilityAgentKind = dbToMakerAgentKind(
@@ -6536,7 +6542,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             const remoteSlashFirst =
               /^\/(\S+)(?:\s+(.*))?$/s.test(message) || !!leadingSlashInvocation(message);
             const remoteDirectSend =
-              !shouldEnableCollab && !remoteSlashFirst && !!remoteSendWorkingDir;
+              !enableCollabForRoute && !remoteSlashFirst && !!remoteSendWorkingDir;
             commitRemoteSessionHandoff({
               deviceId,
               deviceName,
@@ -6648,7 +6654,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               builtInSkillIntent: currentBuiltInSkillIntent(),
               files: rehydratedFiles,
               mentions,
-              ...(shouldEnableCollab
+              ...(enableCollabForRoute
                 ? {
                     remoteCollab: {
                       deviceId,
@@ -6928,7 +6934,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 // streaming 的 ChatView", 不暴露中间空窗。clear 时机见本 async 块末尾。
 
                 let deferredUiAssignment: DeferredUiAssignment | undefined;
-                if (shouldEnableCollab) {
+                if (enableCollabForRoute) {
                   try {
                     const orcaOptions = draftEnableOrcaOptions(
                       effectiveCollab,
@@ -7114,7 +7120,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           let orcaNavTarget: string | null = null;
           let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
           let deferredUiAssignment: DeferredUiAssignment | undefined;
-          if (shouldEnableCollab) {
+          if (enableCollabForRoute) {
             try {
               const orcaOptions = draftEnableOrcaOptions(
                 effectiveCollab,
@@ -7603,6 +7609,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!keptHasSource) throw new Error(t('newChat.noProvider.description'));
         }
         const routeAgentDeviceId = routedTo ? routedTo.agentDeviceId : effectiveAgentDeviceId;
+        // 同 handleSend：省略 agentDeviceId 的旧宿主 ACP 仅在 Lead 位于宿主时成立。
+        const enableCollabForRoute =
+          shouldEnableCollab
+          && !(effectiveCollab.worker === 'acp'
+            && effectiveCollab.workerConfig?.agentDeviceId === undefined
+            && routeAgentDeviceId != null);
         const persistedAgentKind = routedTo?.agentKind ?? goalBaseRoute.persistedAgentKind;
         const isRoutedPluginEngine = persistedAgentKind === 'acp';
         const capabilityAgentKind = dbToMakerAgentKind(
@@ -7906,7 +7918,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setPendingGoal(remoteSessionId, {
             objective,
             limits,
-            ...(shouldEnableCollab
+            ...(enableCollabForRoute
               ? {
                   remoteCollab: {
                     deviceId,
@@ -8124,7 +8136,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         // 塞进 navigate state,由 CCAgentSessionView mount 后消费。
         let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
         let deferredUiAssignment: DeferredUiAssignment | undefined;
-        if (shouldEnableCollab) {
+        if (enableCollabForRoute) {
           try {
             const orcaOptions = draftEnableOrcaOptions(
               effectiveCollab,

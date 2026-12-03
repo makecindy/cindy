@@ -1244,7 +1244,9 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
     next.collab.worker === 'acp'
     && (next.remoteHostId
       || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
-      || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId)
+      || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
+      // 旧宿主确认的宿主 ACP 省略了 agentDeviceId，主进程会继承 Lead 位置；Lead 切到他机/分享后须清掉。
+      || (next.collab.workerConfig?.agentDeviceId === undefined && next.agentDeviceId != null))
   ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
