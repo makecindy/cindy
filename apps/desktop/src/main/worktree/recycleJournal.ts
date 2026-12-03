@@ -110,6 +110,21 @@ export function worktreeGeneration(meta: WorktreeMeta): string {
   return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
 }
 
+function isGitObjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
+  const { discardedSnapshot, snapshot } = record;
+  if (!discardedSnapshot || !snapshot || !isGitObjectId(snapshot.head)
+    || !isGitObjectId(discardedSnapshot.commit) || discardedSnapshot.commit.length !== snapshot.head.length
+    || typeof discardedSnapshot.ref !== 'string') return false;
+  const prefix = `refs/cindy/worktree-recovery/${record.id}/`;
+  return discardedSnapshot.ref.startsWith(prefix)
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
+    && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
+}
+
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
   const record = JSON.parse(raw) as WorktreeRecycleRecord;
   if (!record || record.version !== 1 || record.id !== id || !record.meta
@@ -132,9 +147,13 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
     || (record.snapshot?.conflictTree !== undefined
-      && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))
+      && !isGitObjectId(record.snapshot.conflictTree))
     || (record.discardedSnapshot !== undefined && (
-      !record.discardedSnapshot || record.phase !== 'removed'
+      // Restore carries the old ref forward for deferred cleanup alongside the recoverable HEAD pin.
+      !record.discardedSnapshot || (record.phase !== 'removed' && !(
+        (record.phase === 'restoring' || record.phase === 'restored')
+        && typeof record.restoredGeneration === 'string' && record.restoredGeneration.length > 0
+        && hasRestoredHeadPin(record)))
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
