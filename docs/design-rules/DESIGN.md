@@ -219,6 +219,8 @@ _Dark Mode text uses softened neutrals to reduce eye strain. In Classic, `--text
 - **Computer Use cursor bloom** — the out-of-process agent cursor's brand-red bloom and its driver-required gradient (§15.7). It is not drawn by the renderer.
 - **Session-loading wordmark sheen — narrow functional exception.** `BrandLoadingMark` may use one neutral `transparent → --text-primary → transparent` gradient solely as a mask-clipped highlight inside the official Light/Dark wordmark while a session's message tree is deferred. It is a loading-progress signal, not a background, separator, fill, or reusable surface treatment. When it may appear, its motion and the surfaces it must never reach are registered once in [exceptions/motion.md](./exceptions/motion.md#other-sanctioned-motion-classes) (Session-loading wordmark sheen); the brand-surface approval is in [exceptions/brand-surfaces.md](./exceptions/brand-surfaces.md).
 
+- **Tool activity title sheen.** On Desktop, one alpha gradient masks the neutral `--text-primary` highlight within the running work-group title. The mask uses only transparent stops and the alpha of `currentColor`. The loop and its static behavior are specified in [exceptions/motion.md](./exceptions/motion.md#registered-looping-indicators).
+
 ### Filter reminder inside display settings
 
 正文已移至 [task-sidebar.md](./task-sidebar.md)，规范效力不变。
