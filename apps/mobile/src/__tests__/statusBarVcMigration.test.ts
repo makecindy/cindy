@@ -3,35 +3,33 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * iOS 状态栏 VC-based 迁移的源码合同测试(PR #1129)。
+ * 移动端状态栏平台通道源码合同测试（PR #1129 + Android 浅色状态栏修复）。
  *
- * 背景:Info.plist 的 UIViewControllerBasedStatusBarAppearance=YES 后
- * (见 nativeAppConfig.test.ts 的对应断言),RN StatusBar 的样式/隐藏调用在
- * iOS 上失效并触发 RCTLogError;iOS 改经 react-native-screens 的
- * statusBarStyle / statusBarHidden screen options,Android 保持组件式
- * StatusBar 老链路。这些平台守卫分支散在 4 个文件里,merge conflict 误删
- * 任何一个守卫都不会有类型错误——用源码合同把它们钉住。
+ * 背景：
+ * 1. Info.plist 的 UIViewControllerBasedStatusBarAppearance=YES 后
+ *    （见 nativeAppConfig.test.ts 的对应断言），RN StatusBar 的样式/隐藏调用在
+ *    iOS 上失效并触发 RCTLogError；因此组件式 <StatusBar> 必须严格锁在 Android 分支内。
+ * 2. react-native-screens 的 ScreenWindowTraits 在 Android 上只要有任一屏设置过
+ *    statusBarHidden（如远程桌面/复古皮肤预览），就会全局置位 didSetStatusBarAppearance，
+ *    之后每次切页都会调用 setStyle 并对未传 statusBarStyle 的屏回退成默认 "light"（白字）。
+ *    因此 _layout.tsx 与 login.tsx 必须同时为 iOS 与 Android 传入 statusBarStyle，
+ *    Android 并辅以 useAndroidStatusBarSync 覆盖回前台/主题切换后的窗口外观重置。
  */
 const read = (relativePath: string) =>
   readFileSync(resolve(process.cwd(), relativePath), 'utf8');
 
 describe('status bar VC-based migration source contracts', () => {
-  it('_layout.tsx: Android 用组件式 StatusBar,iOS 用 Stack screenOptions statusBarStyle', () => {
+  it('_layout.tsx: iOS 与 Android 共享 Stack screenOptions statusBarStyle，组件式 StatusBar 与重同步仅锁在 Android', () => {
     const source = read('app/_layout.tsx');
-    // Android-only 组件式 StatusBar(覆盖 Stack 未挂载的启动闸门期)
+    // Android-only 组件式 StatusBar（覆盖启动闸门与 Modal extraWindows，iOS 禁止挂载）
     expect(source).toContain("{Platform.OS === 'android' ? (");
-    expect(source).toContain(
-      "style={splashActive || mode === 'dark' ? 'light' : 'dark'}",
-    );
-    // iOS-only 的 RNS 通道:statusBarStyle 只在 iOS 进 screenOptions
-    expect(source).toContain("...(Platform.OS === 'ios'");
-    expect(source).toContain(
-      "{ statusBarStyle: statusBarTheme === 'dark' ? 'light' : 'dark' }",
-    );
-    // splash 覆盖期跟舞台有效主题(首启亮色门),释放后跟系统主题
-    expect(source).toContain(
-      'const statusBarTheme = splashActive ? stageTheme : mode;',
-    );
+    expect(source).toContain('<StatusBar style={statusBarStyle} />');
+    // iOS 与 Android 共用 RNS statusBarStyle 通道（防止 ScreenWindowTraits 回退成默认 light 白字）
+    expect(source).toContain("...(Platform.OS === 'ios' || Platform.OS === 'android'");
+    expect(source).toContain('? { statusBarStyle }');
+    // 统一经 resolveStatusBarStyle 计算，并通过 useAndroidStatusBarSync 处理回前台/主题重置
+    expect(source).toContain('const statusBarStyle = resolveStatusBarStyle({');
+    expect(source).toContain('useAndroidStatusBarSync(statusBarStyle);');
   });
 
   it('MobileLoginHandoffStage.tsx: 组件式 StatusBar 必须锁在 Android 分支内', () => {
@@ -65,13 +63,13 @@ describe('status bar VC-based migration source contracts', () => {
     );
   });
 
-  it('login.tsx: 登录屏按舞台有效主题在 iOS 设置 statusBarStyle screen option', () => {
+  it('login.tsx: 登录屏按舞台有效主题为 iOS 与 Android 设置 statusBarStyle screen option', () => {
     const source = read('app/(auth)/login.tsx');
     // 首启亮色门可强制舞台为 light(系统可能是 dark):样式必须跟舞台而非系统
     expect(source).toContain(
       'resolveStartupSplashHandoff(firstLaunchGate, systemTheme).targetTheme',
     );
-    expect(source).toContain("{Platform.OS === 'ios' ? (");
+    expect(source).toContain("{Platform.OS === 'ios' || Platform.OS === 'android' ? (");
     expect(source).toContain(
       "statusBarStyle: stageTheme === 'dark' ? 'light' : 'dark',",
     );

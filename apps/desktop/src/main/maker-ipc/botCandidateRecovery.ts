@@ -5,7 +5,12 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
-import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
+import {
+  isAcceptedTurnContinuationOnlyReason,
+  isAcpTransientEntityNotFoundError,
+  isRemoteAgentRouteLostReason,
+  type InterruptedTurnErrorSignals,
+} from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
@@ -64,18 +69,18 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if (['authentication_failed', 'authentication_error', 'rate_limit', 'server_error', 'billing_error',
     'model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag)) return true;
   if (/user (?:denied|rejected)|approval (?:denied|required)|context.{0,20}(?:overflow|too long)|prompt too long/i.test(message)) return false;
-  if ([401, 402, 403, 404, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
+  if ([401, 402, 403, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
   if (/permission denied/i.test(message)) return false;
   // Older/statusless provider envelopes still need the candidate chain. Keep
   // local control/permission denials above this narrow provider-text fallback.
-  const extractedStatus = extractNonSecretErrorSignals(message).errorStatus;
-  if (extractedStatus === 403 || extractedStatus === 404
+  if (extractNonSecretErrorSignals(message).errorStatus === 403
     || /\bthe caller does not have permission\b/i.test(message)) return true;
   // Some Claude session-limit envelopes omit both HTTP status and SDK classification.
   // A known input/control error must not be reclassified from this text alone.
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
-    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|requested entity was not found|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
+    || isAcpTransientEntityNotFoundError(signals)
+    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i.test(message);
 }
 
 /**
@@ -167,7 +172,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
     isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
   if (reason === 'acp-usage-limit') return 'connection';
-  if (isRemoteAgentRouteLostReason(reason)) return 'model';
+  if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   // Only provider/agent failure envelopes can use the unknown-error default.
   // A distinct host/control reason (Stop, tool loop, preparation, etc.) keeps its existing owner.
@@ -261,7 +266,8 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
-  if (isRemoteAgentRouteLostReason(signals.reason) || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
+  if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
+    || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found') return 'unavailable';
   return 'failed';
 }

@@ -67,6 +67,12 @@ import { LocaleProvider } from '@/i18n/useLocale';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import { supportsAppWallpaper } from '@/theme/wallpaper';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
+import {
+  isLoginStageSegment,
+  resolveStatusBarStyle,
+  useAndroidStatusBarSync,
+  type ResolvedStatusBarStyle,
+} from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
 import {
@@ -118,8 +124,8 @@ const holdSplash = () => undefined;
 
 /** Geometry changes only the navigation chrome; account/link/history providers
  * above this leaf must not rebuild their children on every rotation update. */
-function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
-  accountGeneration: number; statusBarTheme: 'light' | 'dark';
+function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
+  accountGeneration: number; statusBarStyle: ResolvedStatusBarStyle;
 }) {
   const { colors } = useTheme();
   const windowGeometry = useAdaptiveWindow();
@@ -137,8 +143,8 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         // Custom titles register after mount and clear on unmount. Never expose route names in between.
         title: '',
         contentStyle: { backgroundColor: colors.surface },
-        ...(Platform.OS === 'ios'
-          ? { statusBarStyle: statusBarTheme === 'dark' ? 'light' : 'dark' }
+        ...(Platform.OS === 'ios' || Platform.OS === 'android'
+          ? { statusBarStyle }
           : null),
         // iOS 26 起返回手势与系统一致,内容区任意位置右滑即可返回;不要设 gestureResponseDistance,
         // 否则会退回只认屏幕前缘起手。内容宽于视口的横向 ScrollView(表格/代码块)由
@@ -162,7 +168,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         options={{ animation: 'fade', gestureEnabled: false }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarTheme, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
@@ -175,17 +181,24 @@ function NavigationGate() {
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
   const { releaseSplash, splashActive } = useStartupSplash();
-  // iOS 状态栏样式走 react-native-screens 的 VC-based 通道(Info.plist 已翻
-  // UIViewControllerBasedStatusBarAppearance=YES):iOS 27 起 UIKit 不再接受
-  // RN StatusBar 依赖的废弃全局 API(setStatusBarStyle),expo-status-bar 组件
-  // 在 iOS 上已失效且会触发 RCTLogError,iOS 侧不得再挂载。Android 老链路正常,
-  // 继续用组件式 StatusBar(含 Stack 未挂载的启动闸门期),不走 RNS 双轨。
-  // splash 覆盖层是登录品牌舞台(首启亮色门可能强制 light):覆盖期间随舞台
-  // 有效主题,释放后随系统主题;首启门 pending 时舞台不渲染品牌,跟系统即可。
+  // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
+  // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
+  // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
+  // 其余页面回退成默认 light 白字）。iOS 27 起 UIKit 不再接受 RN StatusBar 全局 API，
+  // 因此组件式 <StatusBar> 与 useAndroidStatusBarSync 仅在 Android 生效：覆盖启动闸门、
+  // Modal extraWindows，以及澎湃 OS / Android 15+ 回前台与主题切换后的窗口外观重置。
   const firstLaunchGate = useLoginFirstLaunchLight();
-  const stageTheme =
-    resolveStartupSplashHandoff(firstLaunchGate, mode).targetTheme ?? mode;
-  const statusBarTheme = splashActive ? stageTheme : mode;
+  const splashHandoff = resolveStartupSplashHandoff(firstLaunchGate, mode);
+  const stageTheme = splashHandoff.targetTheme ?? mode;
+  const statusBarStyle = resolveStatusBarStyle({
+    platform: Platform.OS,
+    mode,
+    splashActive,
+    showNativeBridge: splashHandoff.showNativeBridge,
+    stageTheme,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+  });
+  useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
     () =>
       createNavigationTheme(
@@ -254,11 +267,9 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
-      {/* Android 专用:splash 覆盖层仍在时状态栏保持浅色;淡出开始后切回主题样式 */}
+      {/* Android 专用:同步 RN StatusBar 栈与 Modal extraWindows;iOS 不得挂载 */}
       {Platform.OS === 'android' ? (
-        <StatusBar
-          style={splashActive || mode === 'dark' ? 'light' : 'dark'}
-        />
+        <StatusBar style={statusBarStyle} />
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
@@ -266,7 +277,7 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarTheme={statusBarTheme} />
+        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>

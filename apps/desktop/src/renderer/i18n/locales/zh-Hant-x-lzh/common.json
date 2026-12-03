@@ -1216,6 +1216,7 @@
     "directConnection": "直連此機",
     "videoRelay": "經伺服器轉影",
     "screenshotRelay": "經伺服器轉圖",
+    "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "啟遠端桌面",
       "checking": "方察遠端桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操控",
       "settings": "操持",
       "sound": "聲",
+      "showConnectionInfo": "於畫面顯連線之訊",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
@@ -1347,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請察網路而後再試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援易 Harness。請擇今 Harness 下之模型，或以所需 Harness 新立 SSH 差事。",
@@ -1824,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用前選",
       "title": "新差事預設權柄"
     },
     "imConnection": {
@@ -2854,7 +2858,39 @@
         "errorFailed": "日誌上呈未成，請察網路後再試",
         "unavailableNotConfigured": "此版未設日誌上呈。",
         "unavailableNoConsent": "須先允《隱私政策》。",
-        "consentPrompt": "上呈之前，請閱<policy>《隱私政策》</policy>而<accept>允之</accept>。"
+        "consentPrompt": "上呈之前，請閱<policy>《隱私政策》</policy>而<accept>允之</accept>。",
+        "previewButton": "先覽",
+        "previewTooltip": "上呈之前，先觀實際將遣之脫敏執行記錄與裝置環境資訊",
+        "errorPreviewExpired": "先覽之卷已過期或名籍已易，已為君重載，請察明再上呈",
+        "preview": {
+          "title": "先覽將上呈之診斷資料",
+          "description": "以下皆經白名單篩濾與脫敏後實際將上呈之內容；本機先覽不發任何網路請求。",
+          "loading": "方採集並脫敏執行記錄…",
+          "loadFailed": "載入診斷資料先覽未成",
+          "refresh": "重載",
+          "confirmUpload": "確認上呈",
+          "summaryKept": "凡 {{count}} 條記錄",
+          "summaryLookback": "近 {{days}} 日",
+          "summaryFiltered": "已濾 {{count}} 條名單外記錄",
+          "summaryTrimmed": "逾限裁去 {{count}} 條",
+          "metaAppVersion": "應用版本",
+          "metaPlatform": "平臺架構",
+          "metaOsVersion": "系統版本",
+          "metaRegion": "服務區域",
+          "metaLanguage": "介面語言",
+          "metaDeviceId": "裝置 ID",
+          "metaUserId": "名籍 ID",
+          "metaSignedOut": "未登門（留空）",
+          "readOnlyNotice": "今僅可本機先覽，暫不可上呈。",
+          "empty": "近日之內，無可上呈之白名單執行記錄。",
+          "searchPlaceholder": "尋來源、等級或內容…",
+          "levelFilterAria": "按日誌等級篩選",
+          "filterAll": "全 ({{count}})",
+          "filterWarn": "警 ({{count}})",
+          "filterError": "誤 ({{count}})",
+          "noMatches": "無所合之記錄。",
+          "showMore": "再覽餘者（尚餘 {{count}} 條）"
+        }
       },
       "openLogsDirError": "日誌目錄未能啟",
       "autoUpdateLabel": "閒時自裝更新",
@@ -3979,6 +4015,12 @@
           "createTitle": "增自定供方",
           "editTitle": "修連線之設",
           "desc": "設與 OpenAI / Anthropic 相容之供方。"
+        },
+        "keySync": {
+          "title": "併更此連線餘引擎",
+          "sameKey": "原用同鑰",
+          "differentKey": "今用異鑰",
+          "help": "存時僅更 API 金鑰，位址及模型設定仍舊。"
         },
         "imageGenerationReload": {
           "title": "重載 Codex",
@@ -9484,8 +9526,8 @@
         "subscribeAssistantReply": "可讀並改寫 AI 之答",
         "subscribeAssistantReplyDetail": "AI 每輪答畢，先經其處置：可潤色改寫正文(直接替換，不留原文)，或以自繪卡片替換答之氣泡(卡片替換時原文保留，一鍵可觀)。",
         "card": "繪製訊之卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經君確認後啟瀏覽器",
-        "cardExternalLinkDetail": "點卡片中之連結即彈確認框，君允之方於系統瀏覽器中開啟；僅限 http/https 位址。",
+        "cardExternalLink": "點卡中外鏈，即逕啟瀏覽器",
+        "cardExternalLinkDetail": "點卡片中之連結即逕於系統瀏覽器中開啟；僅限 http/https 位址。",
         "notify": "可彈系統提示(螢幕頂部之輕提示)",
         "notifyDetail": "提示之文由此法器所供，其上標其名；自行消散，不擾君之操作。",
         "badge": "可於法器入口亮未讀之記",
@@ -18739,6 +18781,8 @@
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
+        "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
+        "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",
         "confirm": "善",
         "cancel": "罷"
       },
@@ -18747,6 +18791,9 @@
         "description": "確欲封存此差事乎？封存後將自錄中除去。",
         "dirtyWorktreeWarning": "此差事有檔案改動尚未提交。封存時照例存之，日後可於差事中復原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合併衝突。封存時將留存該 worktree 目錄以待處治，亦可勾選下項棄去未提交之改動。",
+        "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之衝突。封存時照例存其狀態，日後可於差事中復原。",
+        "timedOutWorktreeWarning": "未能及時核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
+        "unknownWorktreeWarning": "無由核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "discardChanges": "棄未提交之改動",
         "discardWarning": "未提交之改動及新檔，將不可復原。",
         "discardAndArchive": "棄而歸檔",
@@ -18842,6 +18889,8 @@
           "title": "刪除所擇差事",
           "description": "將刪所擇 {{count}} 個差事。刪之則不可復原。",
           "dirtyWorktreeWarning": "其中 {{count}} 個差事之 worktree 有未提交之改動，刪除前將自存為 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個差事之 worktree 有行中之 Git 事或未解之衝突，刪除前將自存為 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個差事未能核定 worktree 狀態，刪除前將自護其中之內容。",
           "confirm": "刪之",
           "cancel": "罷"
         },
@@ -18850,6 +18899,8 @@
           "description": "將封存所擇 {{count}} 個差事。封存後將自錄中除去。",
           "descriptionWithSkip": "將封存所擇 {{count}} 個差事，{{skip}}之差事將略過。封存後將自錄中除去。",
           "dirtyWorktreeWarning": "其中 {{count}} 個差事之 worktree 有未提交之改動，封存前將自存為 git 快照，日後可於差事內一鍵復原。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個差事之 worktree 有行中之 Git 事或未解之衝突，封存前將自存為 git 快照，日後可於差事內一鍵復原。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個差事未能核定 worktree 狀態，封存時照例保全其內容。",
           "confirm": "封存",
           "cancel": "罷"
         }

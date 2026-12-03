@@ -1491,11 +1491,12 @@ export function LoginScreen({
       keyboardShiftPx={keyboardShift}
       testID="login.screen"
     >
-      {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 专用:
-          Android 由舞台内组件式 StatusBar 控制,不走 RNS 双轨 */}
+      {/* 渲染为 null,仅把状态栏样式写进本屏 screen options。iOS 走 VC-based 通道；
+          Android 同步写入 RNS ScreenWindowTraits，避免浅色首启门或从全屏页返回时被
+          ScreenWindowTraits 回退成默认 light 白字。 */}
       {!additionalAccount ? <SystemNavigationBack available={!!backAction} disabled={auth.isBusy}
         label={loginText('back')} onPress={() => backAction?.()} /> : null}
-      {Platform.OS === 'ios' ? (
+      {Platform.OS === 'ios' || Platform.OS === 'android' ? (
         <Stack.Screen options={loginStatusBarOptions} />
       ) : null}
 
