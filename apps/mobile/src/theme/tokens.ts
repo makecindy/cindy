@@ -979,8 +979,7 @@ export const loginSizes = {
 /**
  * Motion token(全局动效档位,ms)——与桌面端 DESIGN.md §14.4 的 --motion-* 同名
  * 同值,双端同构。新增动效一律引用这些档位,不要在组件里硬编码时长。
- * spinnerCycle 与 sidebarTitleMarqueePerViewport 是 §14.4 登记的语义例外,
- * 不是额外交互时长档位。
+ * 功能性循环的独立周期登记在设计规范「动效例外」，仅供对应组件使用。
  */
 export const motionDuration = {
   /** hover / 即时反馈、轻浮层退场 */
@@ -995,6 +994,10 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
+  /** 工具活动组细环、标题微光、当前步骤光晕的完整周期（含静止段）。 */
+  workGroupOrbit: 1100,
+  workGroupTitleSweep: 2600,
+  workStepHalo: 2400,
   /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
   streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
