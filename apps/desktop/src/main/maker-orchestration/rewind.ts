@@ -56,6 +56,7 @@ import { createLogger } from '../logger';
 import { setLastAssistantTranscriptUuid } from '../messagePersistBroadcaster.desktop.js';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
 import { isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor } from './fork';
+import { NOT_POSITION_HINT_SQL } from '../localDb/agentSwitchBoundary.js';
 import {
   buildCodexFileRewindPlan,
   CodexFileRewindPlanError,
@@ -406,9 +407,9 @@ async function loadRewindContext(
   // 边界查询一样对它豁免可见性过滤,否则守卫永远不命中(review P2)。
   const boundaryRole =
     agentKind === 'claude-code' || agentKind === 'acp'
-      ? and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt))
+      ? and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt), sql.raw(NOT_POSITION_HINT_SQL))
       : or(
-          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
+          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt), sql.raw(NOT_POSITION_HINT_SQL)),
           eq(messages.role, 'context_rebuild'),
         );
   const [boundaryAfterTarget] = await db

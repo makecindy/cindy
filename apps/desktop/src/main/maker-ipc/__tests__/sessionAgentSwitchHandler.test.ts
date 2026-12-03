@@ -10,6 +10,7 @@ import {
   applySetModelThenCancelAgentSwitchIntent,
   createPendingAgentSwitchRegistry,
   insertStartFailureHint,
+  pickStartFailureSource,
   performSessionAgentSwitch,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -3432,5 +3433,41 @@ describe('insertStartFailureHint (startup failure moved the round to another com
       to: { agentDeviceId: 'mini', providerId: 'anthropic-2' },
     })).resolves.toBeUndefined();
     expect(deps.log.warn).toHaveBeenCalled();
+  });
+});
+
+/**
+ * pickStartFailureSource —— 组里连着几台都没启动成功时,挑要写进位置提示的那台。
+ * - 生产入口与可观察结果：组内同一台电脑上的多个账号会连着失败，后一次失败不能把
+ *   「跨电脑移动的来源」覆盖掉，否则来源和目标同一台，位置提示写不出来(issue #12182)。
+ * - Bug／规则依据：issue #12182 的同机重试变体(B 起不来 → C 的账号一也起不来 →
+ *   C 的账号二跑起来了)。
+ * - 现有覆盖缺口：之前每失败一次就覆盖一次来源变量，同机重试会把来源压成目标那台。
+ * - 最小失败输入：failedRoutes=[B(dev B), C1(dev C)]、to=C2(dev C)。
+ * - tier：unit（纯函数，不碰数据库与进程）。
+ */
+describe('pickStartFailureSource (provider group start failures)', () => {
+  it('keeps the cross-computer source when a later account on another computer also failed', () => {
+    expect(pickStartFailureSource(
+      [
+        { agentDeviceId: 'studio', providerId: 'anthropic-1' },
+        { agentDeviceId: 'mini', providerId: 'anthropic-2' },
+      ],
+      { agentDeviceId: 'mini', providerId: 'anthropic-3' },
+    )).toEqual({ agentDeviceId: 'studio', providerId: 'anthropic-1' });
+  });
+
+  it('reports the only failed computer when the round moved to another one', () => {
+    expect(pickStartFailureSource(
+      [{ agentDeviceId: 'studio', providerId: 'anthropic-1' }],
+      { agentDeviceId: 'mini', providerId: 'anthropic-2' },
+    )).toEqual({ agentDeviceId: 'studio', providerId: 'anthropic-1' });
+  });
+
+  it('reports nothing when every failure happened on the computer that ran', () => {
+    expect(pickStartFailureSource(
+      [{ agentDeviceId: 'mini', providerId: 'anthropic-2' }],
+      { agentDeviceId: 'mini', providerId: 'anthropic-3' },
+    )).toBeNull();
   });
 });

@@ -1016,6 +1016,62 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
+  // Unit, PR #14925 review P1: 位置提示行(供应商组换机后那一台没启动成功时补的
+  // 「这一轮实际跑在哪」)不是引擎切换边界,不能拦住「在新任务中继续」的剥离分叉;
+  // 真正的切换边界照旧拦住。真实 SQLite 才能验证边界查询里的 JSON 过滤。
+  it.each([
+    ['start-failed', null],
+    ['quota-rebalance', 'UNSUPPORTED_HISTORY'],
+  ] as const)(
+    'keeps the encrypted-content fork usable when the only boundary is a %s row',
+    async (switchReason, expectedCode) => {
+      const sqlite = new Database(':memory:');
+      try {
+        for (const table of [sessions, messages]) {
+          const config = getTableConfig(table);
+          sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+            `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+          ).join(', ')})`);
+        }
+        const db = drizzle(sqlite, { schema });
+        db.insert(sessions).values({ id: 'src-session', title: 'Strip fork', agentKind: 'codex',
+          agentDeviceId: null, remoteHostId: null, sdkSessionId: 'codex-thread-source',
+          model: 'gpt-5.5', providerId: 'xd', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+        db.insert(messages).values([
+          { id: 'q', clientId: 'q', sessionId: 'src-session', role: 'user', content: '"question"', createdAt: 1000 },
+          { id: 'boundary', clientId: 'boundary', sessionId: 'src-session', role: 'agent_switch',
+            content: JSON.stringify({
+              fromAgentKind: 'codex', toAgentKind: 'codex', fromModel: 'gpt-5.5', toModel: 'gpt-5.5',
+              fromProviderId: 'xd', toProviderId: 'xd', fromSdkSessionId: null,
+              handoff: switchReason === 'start-failed' ? '' : '上一段交接',
+              resumed: false, consumed: false, fromAgentDeviceId: 'device-b', toAgentDeviceId: null,
+              switchReason,
+            }), createdAt: 1200 },
+        ]).run();
+        snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+        forkSdkSessionMock.mockResolvedValue({
+          newSdkSessionId: 'codex-thread-new',
+          uuidMap: new Map<string, string>(),
+        });
+
+        if (expectedCode) {
+          await expect(forkSessionStripEncrypted('src-session')).rejects.toMatchObject({
+            code: expectedCode,
+          });
+          expect(forkSdkSessionMock).not.toHaveBeenCalled();
+          return;
+        }
+        const child = await forkSessionStripEncrypted('src-session');
+        expect(child).toMatchObject({ parentSessionId: 'src-session', sdkSessionId: 'codex-thread-new' });
+        expect(forkSdkSessionMock).toHaveBeenCalledTimes(1);
+      } finally {
+        await snapshotClient?.dispose();
+        snapshotClient = null;
+        sqlite.close();
+      }
+    },
+  );
+
   // Unit, PR #6529 archived-discovery regression: evaluate the real list WHERE
   // against SQLite. The old queue fake cannot detect status filtering. Minimal
   // input: active/archived/deleted children plus a different parent and source.
