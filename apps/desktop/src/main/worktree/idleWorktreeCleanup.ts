@@ -428,7 +428,18 @@ async function computeIdleDays(
   } catch {
     // Ignore.
   }
-  if (latestMs <= 0) return 0;
+  try {
+    const { stdout } = await exec(
+      ['reflog', 'show', '-1', '--date=unix', '--format=%gd', 'HEAD'],
+      wtPath,
+      GIT_READ_OPTS,
+    );
+    const seconds = Number(/^HEAD@\{([0-9]+)\}$/.exec(stdout.trim())?.[1]);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) return 0;
+    latestMs = Math.max(latestMs, seconds * 1000);
+  } catch {
+    return 0;
+  }
   return Math.max(0, Math.floor((nowMs - latestMs) / MS_PER_DAY));
 }
 
@@ -601,7 +612,9 @@ async function inspectCleanupCandidates(
       targetKey !== undefined
         ? Promise.resolve(null)
         : dirExists ? estimateDisk(entry.physical) : Promise.resolve({ bytes: 0, approximate: false }),
-      dirExists ? computeIdleDays(entry.physical, exec, nowMs) : Promise.resolve(0),
+      dirExists && targetKey === undefined
+        ? computeIdleDays(entry.physical, exec, nowMs)
+        : Promise.resolve(0),
     ]);
 
     let category: WorktreeCleanupCandidate['category'];
@@ -818,6 +831,9 @@ async function cleanupWorktrees(
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'dirty' };
           }
 
+          const idleDays = automatic
+            ? await computeIdleDays(fresh.path, exec, deps?.now?.() ?? Date.now())
+            : 0;
           if (!isLegacyGuardHeld()) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
           }
@@ -825,7 +841,7 @@ async function cleanupWorktrees(
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'keep-sentinel' };
           }
           const policyBeforeRemove = readAutoPolicy?.();
-          if (policyBeforeRemove && (!policyBeforeRemove.enabled || fresh.category !== 'safe' || fresh.idleDays < policyBeforeRemove.idleDays)) {
+          if (policyBeforeRemove && (!policyBeforeRemove.enabled || fresh.category !== 'safe' || idleDays < policyBeforeRemove.idleDays)) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0 };
           }
           try {
@@ -845,7 +861,7 @@ async function cleanupWorktrees(
           let branchDeleted = false;
           const currentPolicy = readAutoPolicy?.();
           const deleteMergedBranches = currentPolicy
-            ? currentPolicy.enabled && currentPolicy.deleteMergedBranches && fresh.idleDays >= currentPolicy.idleDays
+            ? currentPolicy.enabled && currentPolicy.deleteMergedBranches && idleDays >= currentPolicy.idleDays
             : req.deleteMergedBranches !== false;
           if (
             deleteMergedBranches &&

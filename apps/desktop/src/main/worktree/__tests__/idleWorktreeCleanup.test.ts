@@ -325,6 +325,9 @@ describe('auto-cleanup policy & background sweep', () => {
     const oldSafe = path.join(managedRoot, 'old-safe');
     const recentSafe = path.join(managedRoot, 'recent-safe');
     const oldMasked = path.join(managedRoot, 'old-masked');
+    const recentlyReset = path.join(managedRoot, 'recently-reset');
+    const resetDuringCleanup = path.join(managedRoot, 'reset-during-cleanup');
+    const noReflog = path.join(managedRoot, 'no-reflog');
     fs.mkdirSync(oldSafe, { recursive: true });
     fs.mkdirSync(recentSafe, { recursive: true });
     fs.mkdirSync(oldMasked, { recursive: true });
@@ -336,18 +339,39 @@ describe('auto-cleanup policy & background sweep', () => {
     fs.utimesSync(oldSafe, tenDaysAgo, tenDaysAgo);
     fs.utimesSync(recentSafe, twoDaysAgo, twoDaysAgo);
     fs.utimesSync(oldMasked, tenDaysAgo, tenDaysAgo);
+    for (const dir of [recentlyReset, resetDuringCleanup, noReflog]) {
+      fs.mkdirSync(dir);
+      const gitLink = path.join(dir, '.git');
+      fs.writeFileSync(gitLink, 'gitdir: fixture\n');
+      fs.utimesSync(gitLink, tenDaysAgo, tenDaysAgo);
+      fs.utimesSync(dir, tenDaysAgo, tenDaysAgo);
+    }
 
     const porcelain = [
       porcelainEntry(repo, 'main'),
       porcelainEntry(oldSafe, 'cindy/old-safe'),
       porcelainEntry(recentSafe, 'cindy/recent-safe'),
       porcelainEntry(oldMasked, 'cindy/old-masked'),
+      porcelainEntry(recentlyReset, 'cindy/recently-reset'),
+      porcelainEntry(resetDuringCleanup, 'cindy/reset-during-cleanup'),
+      porcelainEntry(noReflog, 'cindy/no-reflog'),
     ].join('');
 
     const removed: string[] = [];
+    let cleanupStatusReads = 0;
+    let cleaningUnderLock = false;
     const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
-      if (args[0] === 'status') return { stdout: '', stderr: '' };
+      if (args[0] === 'status') {
+        if (cwd === resetDuringCleanup && cleaningUnderLock) cleanupStatusReads++;
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'reflog') {
+        if (cwd === noReflog) return { stdout: '', stderr: '' };
+        const recent = cwd === recentlyReset || (cwd === resetDuringCleanup && cleanupStatusReads >= 2);
+        const epoch = (recent ? twoDaysAgo : tenDaysAgo).getTime() / 1000;
+        return { stdout: 'HEAD@{' + epoch + '}', stderr: '' };
+      }
       if (args[0] === 'ls-files' && cwd === oldMasked) return { stdout: 'h notes.txt\0', stderr: '' };
       if (args[0] === 'merge-base' && args[1] === '--is-ancestor') return { stdout: '', stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
@@ -372,7 +396,14 @@ describe('auto-cleanup policy & background sweep', () => {
       hasKeepSentinel: () => false,
       estimateDiskBytes: async () => ({ bytes: 42 * 1024 * 1024, approximate: false }),
       readDefaultRef: async () => 'refs/remotes/origin/main',
-      withLock: async (_wt, fn) => fn(),
+      withLock: async (_worktreePath, fn) => {
+        cleaningUnderLock = true;
+        try {
+          return await fn();
+        } finally {
+          cleaningUnderLock = false;
+        }
+      },
       now: () => nowMs,
       isMacOs: false,
     });
@@ -471,6 +502,7 @@ describe('auto-cleanup policy & background sweep', () => {
     const deletedBranches: string[] = [];
     const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: 'HEAD@{' + lastActivity.getTime() / 1000 + '}', stderr: '' };
       if (args[0] === 'worktree' && args[1] === 'remove') {
         removed.push(args[2]);
         setWorktreeAutoCleanupPolicy(patch);
