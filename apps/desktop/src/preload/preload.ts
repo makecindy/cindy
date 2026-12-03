@@ -1329,6 +1329,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     state: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.STATE),
     dismiss: (request) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.DISMISS, request),
     firstRunGuide: (options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, options),
+    reloadResume: (generation, resume) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.RELOAD_RESUME, generation, resume),
     onProgress: (listener) => {
       const receive = (_event: Electron.IpcRendererEvent, progress: SetupMigrationProgress) =>
         listener(progress);

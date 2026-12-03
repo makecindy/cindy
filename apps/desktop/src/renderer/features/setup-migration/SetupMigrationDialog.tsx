@@ -21,9 +21,8 @@ import { Collapse } from '@/components/ui/collapse';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { GhostInstallConsentContent } from '@/cindy-brain/GhostInstallConsentHost';
-import { useAuth } from '@/contexts/AuthContext';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { createCustomProvider } from '@/lib/customProviders';
 import { cn } from '@/lib/utils';
@@ -33,6 +32,7 @@ import {
   type SetupMigrationChecklistItem,
   type SetupMigrationItemState,
   type SetupMigrationPlan,
+  type SetupMigrationReloadResume,
   type SetupMigrationResult,
   type SetupMigrationSecretRef,
   type SetupMigrationSource,
@@ -48,7 +48,6 @@ import {
 import {
   closeSetupMigration,
   notifySetupMigrationStateChanged,
-  saveSetupMigrationReloadResume,
   useSetupMigrationDialog,
 } from './setupMigrationStore';
 
@@ -157,7 +156,6 @@ function SetupMigrationDialogBody({
   autoPreview: boolean;
 }) {
   const { t } = useTranslation();
-  const { dataOwnerId } = useAuth();
   const dialog = useDialogExit();
   // One bridge object for this dialog's lifetime; effects must not re-run when the
   // host hands back a fresh wrapper on each property read.
@@ -534,37 +532,35 @@ function SetupMigrationDialogBody({
     void runApply(approvedList, { keysOverride });
   };
 
-  const currentOwnerId = dataOwnerId ?? getDataOwnerGeneration().dataOwnerId;
+  const reloadWithResume = (resume?: SetupMigrationReloadResume) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const owner = getDataOwnerGeneration();
+    const reload = () => {
+      if (isDataOwnerGenerationCurrent(owner)) window.location.reload();
+      else busyRef.current = false;
+    };
+    if (resume && owner.dataOwnerId && api.reloadResume) {
+      void api.reloadResume(owner.generation, resume).then(reload, reload);
+    } else {
+      reload();
+    }
+  };
 
   const finish = () => {
     if (prefsChanged) {
-      if (currentOwnerId) {
-        const guide = getFirstRunGuideState();
-        if (guide.open) {
-          saveSetupMigrationReloadResume({
-            ownerId: currentOwnerId,
-            savedAt: Date.now(),
-            action: 'guide',
-            guideContext: {
-              manual: guide.manual,
-              migration: guide.migration,
-              legacyMigrated: guide.legacyMigrated,
-              hasOtherDesktops: guide.hasOtherDesktops,
-              recommendedSource: guide.recommendedSource,
-              otherDesktops: guide.otherDesktops,
-            },
-          });
-        } else if (checklist.some((item) => !item.done)) {
-          saveSetupMigrationReloadResume({
-            ownerId: currentOwnerId,
-            savedAt: Date.now(),
-            action: 'checklist-banner',
-            sourceName,
-          });
-        }
+      const guide = getFirstRunGuideState();
+      if (guide.open) {
+        reloadWithResume({
+          action: 'guide',
+          manual: guide.manual,
+          migration: guide.migration,
+          legacyMigrated: guide.legacyMigrated,
+          hasOtherDesktops: guide.hasOtherDesktops === true,
+        });
+      } else {
+        reloadWithResume(checklist.some((item) => !item.done) ? { action: 'checklist-banner' } : undefined);
       }
-      // Interface preferences are read when the window starts.
-      window.location.reload();
       return;
     }
     close();
@@ -573,15 +569,7 @@ function SetupMigrationDialogBody({
   const openChecklistItem = (item: SetupMigrationChecklistItem) => {
     closeFirstRunGuide();
     if (prefsChanged) {
-      if (currentOwnerId) {
-        saveSetupMigrationReloadResume({
-          ownerId: currentOwnerId,
-          savedAt: Date.now(),
-          action: 'open-item',
-          item,
-        });
-      }
-      window.location.reload();
+      reloadWithResume({ action: 'open-item', itemId: item.id });
       return;
     }
     dialog.close(() => {
@@ -594,15 +582,7 @@ function SetupMigrationDialogBody({
     closeFirstRunGuide();
     const pending = checklist.filter((item) => !item.done);
     if (prefsChanged) {
-      if (currentOwnerId && pending.length > 0) {
-        saveSetupMigrationReloadResume({
-          ownerId: currentOwnerId,
-          savedAt: Date.now(),
-          action: 'walkthrough',
-          walkthroughIds: pending.map((item) => item.id),
-        });
-      }
-      window.location.reload();
+      reloadWithResume({ action: 'walkthrough', itemIds: pending.map((item) => item.id) });
       return;
     }
     dialog.close(() => {

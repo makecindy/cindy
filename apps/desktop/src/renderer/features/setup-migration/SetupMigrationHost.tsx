@@ -18,6 +18,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getFirstRunGuideState, openFirstRunGuide, useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { createLogger } from '@/lib/logger';
+import type { SetupMigrationReloadResume } from '../../../shared/setupMigration';
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
 import { startChecklistWalkthrough } from './SetupMigrationChecklist';
@@ -25,7 +26,6 @@ import { SetupMigrationDialog } from './SetupMigrationDialog';
 import { SetupMigrationWalkthroughBar } from './SetupMigrationWalkthroughBar';
 import {
   clearSetupMigrationOfferBanner,
-  consumeSetupMigrationReloadResume,
   getSetupMigrationState,
   openSetupMigration,
   showSetupMigrationOfferBanner,
@@ -178,7 +178,7 @@ function SetupMigrationOfferBanner() {
 }
 
 export function SetupMigrationHost() {
-  const { mode, dataOwnerId, isAuthenticated, isInitializing } = useAuth();
+  const { mode, dataOwnerId, dataOwnerGeneration, isAuthenticated, isInitializing } = useAuth();
   // An account, or local mode: both are a person starting to use this computer.
   const signedInOwner =
     !isInitializing && ((mode === 'cloud' && isAuthenticated) || mode === 'local') ? dataOwnerId : null;
@@ -190,6 +190,7 @@ export function SetupMigrationHost() {
   const startupSeen = useRef(false);
   const askedOwners = useRef(new Set<string>());
   const checkedPendingOwners = useRef(new Set<string>());
+  const resumeRead = useRef<{ generation: number; result: Promise<SetupMigrationReloadResume | null> } | null>(null);
 
   useEffect(() => {
     const api = window.electronAPI?.setupMigration;
@@ -211,51 +212,45 @@ export function SetupMigrationHost() {
 
   // Restore guide / checklist walkthrough continuity after a preference-apply page reload.
   useEffect(() => {
-    if (!signedInOwner) return;
-    const resume = consumeSetupMigrationReloadResume(signedInOwner);
-    if (!resume) return;
-    askedOwners.current.add(signedInOwner);
-    if (resume.action === 'guide') {
-      openFirstRunGuide({ ...resume.guideContext, initialStep: 'migration' });
-      return;
+    const api = window.electronAPI?.setupMigration;
+    if (!signedInOwner || !api?.reloadResume) return;
+    if (!resumeRead.current || resumeRead.current.generation !== dataOwnerGeneration) {
+      resumeRead.current = { generation: dataOwnerGeneration, result: api.reloadResume(dataOwnerGeneration) };
     }
-    if (resume.action === 'open-item') {
-      void openChecklistRoute(resume.item);
-      return;
-    }
-    if (resume.action === 'walkthrough') {
-      void window.electronAPI?.setupMigration
-        ?.state()
-        .then((state) => {
-          if (signedInOwnerRef.current !== signedInOwner) return;
-          const items = state.lastRun?.checklist ?? [];
-          const pending = items.filter((item) => !item.done && resume.walkthroughIds.includes(item.id));
-          if (pending.length === 0) return;
-          startSetupMigrationWalkthrough(pending.map((item) => item.id));
-          void openChecklistRoute(pending[0]);
-        })
-        .catch(() => {});
-      return;
-    }
-    if (resume.action === 'checklist-banner') {
-      void window.electronAPI?.setupMigration
-        ?.state()
-        .then((state) => {
-          if (signedInOwnerRef.current !== signedInOwner) return;
-          const checklist = state.lastRun?.checklist ?? [];
-          const pendingCount = checklist.filter((item) => !item.done).length;
-          if (pendingCount > 0) {
-            showSetupMigrationOfferBanner({
-              kind: 'post-reload-checklist',
-              sourceName: state.lastRun?.sourceName ?? resume.sourceName,
-              pendingCount,
-              checklist,
-            });
-          }
-        })
-        .catch(() => {});
-    }
-  }, [signedInOwner]);
+    let cancelled = false;
+    void resumeRead.current.result.then(async (resume) => {
+      if (cancelled || signedInOwnerRef.current !== signedInOwner || !resume) return;
+      askedOwners.current.add(signedInOwner);
+      if (resume.action === 'guide') {
+        openFirstRunGuide({
+          manual: resume.manual,
+          migration: resume.migration,
+          legacyMigrated: resume.legacyMigrated,
+          hasOtherDesktops: resume.hasOtherDesktops,
+          initialStep: 'migration',
+        });
+        return;
+      }
+      const { lastRun } = await api.state();
+      if (cancelled || signedInOwnerRef.current !== signedInOwner || !lastRun) return;
+      const { checklist, sourceName } = lastRun;
+      if (resume.action === 'open-item') {
+        const item = checklist.find((candidate) => candidate.id === resume.itemId);
+        if (item) void openChecklistRoute(item);
+      } else if (resume.action === 'walkthrough') {
+        const pending = checklist.filter((item) => !item.done && resume.itemIds.includes(item.id));
+        if (pending.length === 0) return;
+        startSetupMigrationWalkthrough(pending.map((item) => item.id));
+        void openChecklistRoute(pending[0]);
+      } else {
+        const pendingCount = checklist.filter((item) => !item.done).length;
+        if (pendingCount > 0) {
+          showSetupMigrationOfferBanner({ kind: 'post-reload-checklist', sourceName, pendingCount, checklist });
+        }
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [signedInOwner, dataOwnerGeneration]);
 
   useEffect(() => {
     if (isInitializing) return;

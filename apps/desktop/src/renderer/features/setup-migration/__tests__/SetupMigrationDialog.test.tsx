@@ -18,6 +18,7 @@ import type {
   SetupMigrationApplyResponse,
   SetupMigrationFirstRunGuide,
   SetupMigrationPlan,
+  SetupMigrationReloadResume,
   SetupMigrationProgress,
 } from '../../../../shared/setupMigration';
 import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
@@ -26,16 +27,14 @@ import { SetupMigrationSection } from '@/components/settings/SetupMigrationSecti
 import {
   clearSetupMigrationOfferBanner,
   closeSetupMigration,
-  consumeSetupMigrationReloadResume,
   openSetupMigration,
-  saveSetupMigrationReloadResume,
   showSetupMigrationOfferBanner,
   startSetupMigrationWalkthrough,
   stopSetupMigrationWalkthrough,
 } from '../setupMigrationStore';
 import { closeFirstRunGuide, getFirstRunGuideState, openFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 
-const signedIn = { mode: 'cloud', dataOwnerId: 'owner', isAuthenticated: true, isInitializing: false };
+const signedIn = { mode: 'cloud', dataOwnerId: 'owner', dataOwnerGeneration: 3, isAuthenticated: true, isInitializing: false };
 const signedOut = { mode: 'signed-out', dataOwnerId: null, isAuthenticated: false, isInitializing: false };
 const auth = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth.current ?? signedIn }));
@@ -58,7 +57,6 @@ afterEach(() => {
   act(() => clearSetupMigrationOfferBanner());
   act(() => stopSetupMigrationWalkthrough());
   closeFirstRunGuide();
-  window.sessionStorage.clear();
   cleanup();
   translation.t = (key) => key;
   auth.current = null;
@@ -127,6 +125,7 @@ function installApi() {
       handledKeys: [],
     })),
     state: vi.fn(),
+    reloadResume: vi.fn<(generation: number) => Promise<SetupMigrationReloadResume | null>>(async () => null),
     dismiss: vi.fn(),
     firstRunGuide: vi.fn(async (): Promise<SetupMigrationFirstRunGuide> => ({
       show: true,
@@ -717,15 +716,13 @@ it('shows progress bar and countdown during transfer confirmation and clears cod
 
 it('resumes the first-run guide after a preference-apply page reload and surfaces deferred pendingMigrationOffer banner', async () => {
   const { setupMigration } = installApi();
-  saveSetupMigrationReloadResume({
-    ownerId: 'owner',
-    savedAt: Date.now(),
+  setupMigration.reloadResume.mockResolvedValueOnce({
     action: 'guide',
-    guideContext: { manual: false, migration: true, legacyMigrated: false },
+    manual: false, migration: true, legacyMigrated: false, hasOtherDesktops: true,
   });
   render(<SetupMigrationHost />);
   await waitFor(() => expect(getFirstRunGuideState()).toMatchObject({ open: true, initialStep: 'migration' }));
-  expect(consumeSetupMigrationReloadResume('owner')).toBeNull();
+  expect(setupMigration.reloadResume).toHaveBeenCalledExactlyOnceWith(3);
 
   // Restored startup with pendingMigrationOffer surfaces non-intrusive offer banner once desktop comes online.
   cleanup();

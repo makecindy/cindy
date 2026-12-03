@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os, { hostname as osHostname } from 'node:os';
 import path from 'node:path';
 
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import type { Maker } from '@cindy/maker-core';
 import {
   SETUP_SNAPSHOT_CHANNEL,
@@ -33,6 +33,7 @@ import {
   type SetupMigrationApplyRequest,
   type SetupMigrationChecklistItem,
   type SetupMigrationDismissRequest,
+  type SetupMigrationReloadResume,
 } from '../../shared/setupMigration.js';
 import {
   activeOwnerScopeKey,
@@ -404,8 +405,39 @@ async function describeSetupSecrets(request: SetupTransferSecretsRequest): Promi
   return names;
 }
 
+function readReloadResume(raw: unknown): SetupMigrationReloadResume | null {
+  if (!raw || typeof raw !== 'object' || !('action' in raw)) return null;
+  const isItemId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024;
+  const record = raw as Record<string, unknown>;
+  switch (raw.action) {
+    case 'guide':
+      return {
+        action: 'guide',
+        manual: record.manual === true,
+        migration: record.migration === true,
+        legacyMigrated: record.legacyMigrated === true,
+        hasOtherDesktops: record.hasOtherDesktops === true,
+      };
+    case 'open-item':
+      return isItemId(record.itemId) ? { action: 'open-item', itemId: record.itemId } : null;
+    case 'walkthrough':
+      return Array.isArray(record.itemIds) && record.itemIds.length <= 200 && record.itemIds.every(isItemId)
+        ? { action: 'walkthrough', itemIds: record.itemIds }
+        : null;
+    case 'checklist-banner':
+      return { action: 'checklist-banner' };
+    default:
+      return null;
+  }
+}
+
 export function registerSetupMigration(options: RegisterSetupMigrationOptions): void {
   const rendererHost = registerSetupMigrationRendererHost();
+  const resumeByWindow = new WeakMap<WebContents, {
+    generation: number;
+    expiresAt: number;
+    resume: SetupMigrationReloadResume;
+  }>();
   const market = () => getPluginMarketService();
 
   const globalSkills = async (): Promise<Skill[]> => {
@@ -925,6 +957,20 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   ipcMain.handle(SETUP_MIGRATION_IPC.STATE, (event) => {
     assertTrustedAppRendererEvent(event);
     return service.state();
+  });
+  ipcMain.handle(SETUP_MIGRATION_IPC.RELOAD_RESUME, (event, generation: unknown, raw?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const active = getActiveAppSession();
+    if (event.sender !== options.getMainWindow()?.webContents || !active.dataOwnerId ||
+        isAppSessionBoundaryPending() || generation !== active.generation) return null;
+    if (raw !== undefined) {
+      const resume = readReloadResume(raw);
+      if (resume) resumeByWindow.set(event.sender, { generation: active.generation, expiresAt: Date.now() + 30_000, resume });
+      return null;
+    }
+    const entry = resumeByWindow.get(event.sender);
+    resumeByWindow.delete(event.sender);
+    return entry && entry.generation === active.generation && entry.expiresAt > Date.now() ? entry.resume : null;
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.DISMISS, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

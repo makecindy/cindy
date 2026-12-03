@@ -23,6 +23,7 @@ export const SETUP_MIGRATION_IPC = {
   STATE: 'setup-migration:state',
   DISMISS: 'setup-migration:dismiss',
   FIRST_RUN_GUIDE: 'setup-migration:first-run-guide',
+  RELOAD_RESUME: 'setup-migration:reload-resume',
   PROGRESS: 'setup-migration:progress',
   /** Renderer → Main: this window can answer interface-preference reads for another computer. */
   HOST_READY: 'setup-migration:host-ready',
@@ -366,6 +367,12 @@ export type SetupMigrationDismissRequest =
   | { kind: 'checklist' }
   | { kind: 'pending-offer' };
 
+export type SetupMigrationReloadResume =
+  | { action: 'guide'; manual: boolean; migration: boolean; legacyMigrated: boolean; hasOtherDesktops: boolean }
+  | { action: 'open-item'; itemId: string }
+  | { action: 'walkthrough'; itemIds: string[] }
+  | { action: 'checklist-banner' };
+
 export interface SetupMigrationApi {
   sources(): Promise<SetupMigrationSource[]>;
   preview(deviceId: string, options?: { forceRefresh?: boolean }): Promise<SetupMigrationPlan>;
@@ -378,6 +385,7 @@ export interface SetupMigrationApi {
    * `recheck` or `pendingOnly` is requested.
    */
   firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide>;
+  reloadResume(generation: number, resume?: SetupMigrationReloadResume): Promise<SetupMigrationReloadResume | null>;
   onProgress(listener: (progress: SetupMigrationProgress) => void): () => void;
   host: {
     ready(): void;

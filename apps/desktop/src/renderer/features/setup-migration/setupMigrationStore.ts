@@ -1,16 +1,12 @@
 /**
  * Window-local open state of the new-computer setup dialog. Settings, the first sign-in check
- * and the checklist open the same dialog; nothing here is persisted (except a short-lived
- * sessionStorage resume token when a preference-apply page reload hands back to the guide or
- * checklist walkthrough).
+ * and the checklist open the same dialog; nothing here is persisted.
  */
 import { useSyncExternalStore } from 'react';
 
 import type {
   SetupMigrationChecklistItem,
   SetupMigrationFirstRunGuide,
-  SetupMigrationPreviewSummary,
-  SetupMigrationSource,
 } from '../../../shared/setupMigration';
 
 export interface SetupMigrationOpenOptions {
@@ -183,77 +179,4 @@ export function useSetupMigrationOfferBanner(): SetupMigrationOfferBannerState |
     },
     getSetupMigrationOfferBanner,
   );
-}
-
-const RELOAD_RESUME_STORAGE_KEY = 'cindy.setupMigration.reloadResume.v1';
-const RELOAD_RESUME_TTL_MS = 30_000;
-
-export type SetupMigrationReloadResume =
-  | {
-      ownerId: string;
-      savedAt: number;
-      action: 'walkthrough';
-      walkthroughIds: string[];
-    }
-  | {
-      ownerId: string;
-      savedAt: number;
-      action: 'open-item';
-      item: SetupMigrationChecklistItem;
-    }
-  | {
-      ownerId: string;
-      savedAt: number;
-      action: 'guide';
-      guideContext: {
-        manual: boolean;
-        migration: boolean;
-        legacyMigrated: boolean;
-        hasOtherDesktops?: boolean;
-        recommendedSource?: SetupMigrationPreviewSummary | null;
-        otherDesktops?: SetupMigrationSource[];
-      };
-    }
-  | {
-      ownerId: string;
-      savedAt: number;
-      action: 'checklist-banner';
-      sourceName: string;
-    };
-
-export function saveSetupMigrationReloadResume(payload: SetupMigrationReloadResume): void {
-  try {
-    window.sessionStorage.setItem(RELOAD_RESUME_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Storage may be unavailable in restricted contexts.
-  }
-}
-
-export function consumeSetupMigrationReloadResume(ownerId: string): SetupMigrationReloadResume | null {
-  try {
-    const raw = window.sessionStorage.getItem(RELOAD_RESUME_STORAGE_KEY);
-    if (!raw) return null;
-    window.sessionStorage.removeItem(RELOAD_RESUME_STORAGE_KEY);
-    const parsed = JSON.parse(raw) as Partial<SetupMigrationReloadResume> | null;
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      parsed.ownerId !== ownerId ||
-      typeof parsed.savedAt !== 'number' ||
-      Date.now() - parsed.savedAt > RELOAD_RESUME_TTL_MS
-    ) {
-      return null;
-    }
-    if (
-      parsed.action === 'walkthrough' ||
-      parsed.action === 'open-item' ||
-      parsed.action === 'guide' ||
-      parsed.action === 'checklist-banner'
-    ) {
-      return parsed as SetupMigrationReloadResume;
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }

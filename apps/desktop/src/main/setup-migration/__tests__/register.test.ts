@@ -4,8 +4,9 @@
  * The normalize callback and checklist predicate are supplied by register.ts itself.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
-import type { SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
+import { SETUP_MIGRATION_IPC, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
 
 const h = vi.hoisted(() => {
   const blocked = vi.fn((): never => { throw new Error('unexpected host boundary in register test'); });
@@ -37,6 +38,9 @@ const h = vi.hoisted(() => {
     normalize: undefined as ((raw: unknown) => PersistedSetupMigrationState) | undefined,
     disk: '',
     instance: null as object | null,
+    mainContents: {},
+    appSession: { dataOwnerId: 'owner-a', generation: 12 },
+    assertTrustedRenderer: vi.fn(),
   };
 });
 
@@ -83,7 +87,7 @@ vi.mock('../transfer.js', () => ({
 // None of these operations is part of the predicate/normalizer contract under test.
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: h.blocked,
-  getActiveAppSession: h.blocked,
+  getActiveAppSession: () => h.appSession,
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: h.blocked,
 }));
@@ -122,7 +126,7 @@ vi.mock('../../plugin-market/service.js', () => ({
 vi.mock('../../remote-ssh/index.js', () => ({ getRemoteSshPool: () => ({ get: h.sshHost }), getRemoteSshPoolHydrated: async () => ({ list: () => [] }) }));
 vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
-vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.blocked }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.assertTrustedRenderer }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
 vi.mock('../../skillhub/importLocalSkill.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
 vi.mock('../../skillhub/installService.js', () => ({ install: h.blocked }));
@@ -151,12 +155,18 @@ const stateWith = (checklist: unknown[]) => ({
 
 beforeAll(async () => {
   const { registerSetupMigration } = await import('../register.js');
-  registerSetupMigration({ getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+  registerSetupMigration({
+    getMaker: h.blocked,
+    getManagedSkillRoots: h.blocked,
+    getBuiltInSkills: h.blocked,
+    getMainWindow: () => ({ webContents: h.mainContents } as BrowserWindow),
+    getLegacyMigrated: h.blocked,
+  });
   expect(h.normalize).toBeTypeOf('function');
   expect(h.deps).toBeDefined();
   expect(h.snapshotHandler).toHaveBeenCalledTimes(1);
   expect(h.transferHandler).toHaveBeenCalledTimes(1);
-  expect(h.ipcHandle).toHaveBeenCalledTimes(6);
+  expect(h.ipcHandle).toHaveBeenCalledTimes(7);
   expect(h.blocked).not.toHaveBeenCalled();
 });
 beforeEach(() => {
@@ -166,6 +176,32 @@ beforeEach(() => {
 });
 
 describe('real setup-migration registration callbacks', () => {
+  it('returns reload navigation once, only to the same trusted window and auth generation', () => {
+    const handle = h.ipcHandle.mock.calls.find(([channel]) => channel === SETUP_MIGRATION_IPC.RELOAD_RESUME)?.[1];
+    const event = { sender: h.mainContents };
+    const intent = { action: 'open-item', itemId: 'mcp-token:docs' };
+    expect(handle(event, 12, { ...intent, ownerId: 'must-not-be-forwarded', url: 'discard-me' })).toBeNull();
+    expect(h.assertTrustedRenderer).toHaveBeenCalledWith(event);
+    expect(handle({ sender: {} }, 12)).toBeNull();
+    expect(handle(event, 12)).toEqual(intent);
+    expect(handle(event, 12)).toBeNull();
+    handle(event, 12, intent);
+    h.appSession = { dataOwnerId: 'owner-b', generation: 13 };
+    try {
+      expect(handle(event, 12, intent)).toBeNull();
+      expect(handle(event, 13)).toBeNull();
+    } finally {
+      h.appSession = { dataOwnerId: 'owner-a', generation: 12 };
+    }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      handle(event, 12, intent);
+      clock.mockReturnValue(31_000);
+      expect(handle(event, 12)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('retains the copied flag through actual normalization and fake disk round trips', async () => {
     const normalized = normalize(stateWith([item({ mcpCredentialsCopied: true })]));
     await deps().writeState(normalized);
