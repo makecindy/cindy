@@ -952,14 +952,18 @@ it('injects liveSessionState at start, continuously syncs non-voice chat message
   expect(reconnect.mainChat?.some((m) => m.content.includes('处理完了，测试全绿。'))).toBe(true);
 });
 
-it('correlates steered voice handoffs to activeTurnClientId without duplicating results and settles cancelled queued handoffs', async () => {
+it('settles a chain of voice steers once and removes a cancelled queued handoff', async () => {
   const results: Array<{ taskId: string; text: string }> = [];
+  const syncedTexts: string[] = [];
   const call = new CompanionCallDialogue({
     callId: 'call-steer',
     botId: 'bot',
     sessionId: 'main',
     emit: h.emit,
     nativeResult: (taskId, text) => results.push({ taskId, text }),
+    nativeChatSync: (payload) => {
+      for (const m of payload.messages) syncedTexts.push(m.text);
+    },
   });
   calls.push(call);
   await call.start();
@@ -1002,23 +1006,6 @@ it('correlates steered voice handoffs to activeTurnClientId without duplicating 
     content: '顺便把移动端也改了',
   });
 
-  // Single combined assistant reply lands attributed to Turn 1's clientId.
-  await messageStore.createMessage('main', {
-    clientId: 'a-combined',
-    role: 'assistant',
-    content: '桌面端和移动端都已经一并改完。',
-    agentMeta: { replyToClientId: 'voice-task:call-steer:u1', turnCompleted: true },
-  });
-  await vi.advanceTimersByTimeAsync(100);
-
-  // Delivered ONCE (for the latest steered handoff) while both handoffs settle to completed.
-  expect(results).toEqual([
-    { taskId: 'voice-task:call-steer:u2', text: '桌面端和移动端都已经一并改完。' },
-  ]);
-  const latestRecord = h.emit.mock.calls.at(-1)?.[0];
-  expect(latestRecord.handoffs.every((item: { state: string }) => item.state === 'completed')).toBe(true);
-
-  // Turn 3 queues, then user cancels it via manageQueue -> removed from record.handoffs.
   h.dispatchWithReceipt = async (input) => ({
     ok: true,
     delivery: 'queued',
@@ -1027,18 +1014,98 @@ it('correlates steered voice handoffs to activeTurnClientId without duplicating 
     activeTurnRunning: true,
     canSteer: true,
   });
-  call.nativeTurn('u3', 'user', '等下再查 PR', true);
-  const r3 = await call.nativeHandoffWithReceipt('u3', '', '等下再查 PR');
-  expect(r3.delivery).toBe('queued');
+  call.nativeTurn('u3', 'user', '也检查一下测试结果', true);
+  expect((await call.nativeHandoffWithReceipt('u3', '', '也检查一下测试结果')).delivery).toBe('queued');
+  const thirdId = 'voice-task:call-steer:u3';
+  h.manageQueue.mockResolvedValueOnce({
+    ok: true,
+    action: 'steer',
+    queuedMessageId: thirdId,
+    delivery: 'steered',
+    activeTurnClientId: 'voice-task:call-steer:u2',
+  });
+  expect(await call.manageQueue({ action: 'steer', queuedMessageId: thirdId })).toMatchObject({
+    ok: true,
+    delivery: 'steered',
+  });
+  await messageStore.createMessage('main', {
+    clientId: thirdId,
+    role: 'user',
+    content: '也检查一下测试结果',
+  });
+
+  // The original receipt chain has two edges, and the final reply is attributed to the last input.
+  await messageStore.createMessage('main', {
+    clientId: 'a-combined',
+    role: 'assistant',
+    content: '桌面端和移动端都已改完，测试已通过。',
+    agentMeta: { replyToClientId: thirdId, turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+
+  expect(results).toEqual([{ taskId: thirdId, text: '桌面端和移动端都已改完，测试已通过。' }]);
+  expect(syncedTexts).not.toContain('桌面端和移动端都已改完，测试已通过。');
+  const latestRecord = h.emit.mock.calls.at(-1)?.[0];
+  expect(latestRecord.handoffs.map((item: { state: string }) => item.state)).toEqual([
+    'completed', 'completed', 'completed',
+  ]);
+
+  call.nativeTurn('u4', 'user', '等下再查 PR', true);
+  expect((await call.nativeHandoffWithReceipt('u4', '', '等下再查 PR')).delivery).toBe('queued');
   const cancelRes = await call.manageQueue({
     action: 'cancel',
-    queuedMessageId: 'voice-task:call-steer:u3',
+    queuedMessageId: 'voice-task:call-steer:u4',
   });
   expect(cancelRes.ok).toBe(true);
   const afterCancel = h.emit.mock.calls.at(-1)?.[0];
   expect(
-    afterCancel.handoffs.some((item: { id: string }) => item.id === 'voice-task:call-steer:u3'),
+    afterCancel.handoffs.some((item: { id: string }) => item.id === 'voice-task:call-steer:u4'),
   ).toBe(false);
+
+  // Chained steers onto a non-voice turn settle together even when the reply attributes the root turn.
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'typed-root-1',
+  });
+  call.nativeTurn('u5', 'user', '顺手看一下日志', true);
+  expect((await call.nativeHandoffWithReceipt('u5', '', '顺手看一下日志', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u5',
+    role: 'user',
+    content: '顺手看一下日志',
+  });
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'voice-task:call-steer:u5',
+  });
+  call.nativeTurn('u6', 'user', '把错误原因也总结出来', true);
+  expect((await call.nativeHandoffWithReceipt('u6', '', '把错误原因也总结出来', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u6',
+    role: 'user',
+    content: '把错误原因也总结出来',
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'a-typed-root',
+    role: 'assistant',
+    content: '日志已查完，原因是端口冲突。',
+    agentMeta: { replyToClientId: 'typed-root-1', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(results.at(-1)).toEqual({
+    taskId: 'voice-task:call-steer:u6',
+    text: '日志已查完，原因是端口冲突。',
+  });
+  expect(results).toHaveLength(2);
+  expect(syncedTexts).not.toContain('日志已查完，原因是端口冲突。');
+  const afterRootReply = h.emit.mock.calls.at(-1)?.[0];
+  expect(afterRootReply.handoffs.every((item: { state: string }) => item.state === 'completed')).toBe(true);
 
   // stopCurrentTurn forwards authorizationGuard cleanly.
   const stopRes = await call.stopCurrentTurn();

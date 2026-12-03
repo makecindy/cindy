@@ -660,7 +660,7 @@ export class CompanionCallDialogue {
         const accepted = receipt.ok;
         this.handoffReceipts.set(id, receipt);
         if (accepted && receipt.delivery === 'steered' && receipt.activeTurnClientId) {
-          this.steeredHandoffTargetTurnIds.set(id, receipt.activeTurnClientId);
+          this.recordSteeredHandoffTarget(id, receipt.activeTurnClientId);
         }
         log.info('call task handoff', {
           callId: this.input.callId,
@@ -1058,7 +1058,7 @@ export class CompanionCallDialogue {
           (item) => item.id === input.queuedMessageId && item.state === 'accepted',
         )
       ) {
-        this.steeredHandoffTargetTurnIds.set(input.queuedMessageId, result.activeTurnClientId);
+        this.recordSteeredHandoffTarget(input.queuedMessageId, result.activeTurnClientId);
       }
       log.info('call manage_queue settled', {
         callId: this.input.callId,
@@ -1133,9 +1133,9 @@ export class CompanionCallDialogue {
       const acceptedHandoffIds = new Set<string>();
       for (const task of this.context?.record.handoffs ?? []) {
         if (task.state !== 'accepted') continue;
-        acceptedHandoffIds.add(task.id);
-        const steeredTarget = this.steeredHandoffTargetTurnIds.get(task.id);
-        if (steeredTarget) acceptedHandoffIds.add(steeredTarget);
+        for (const id of this.handoffTurnClientIds(task.id)) {
+          acceptedHandoffIds.add(id);
+        }
       }
 
       const newMessages: VoiceChatMessageSnapshot[] = [];
@@ -1335,6 +1335,38 @@ export class CompanionCallDialogue {
     }, delayMs);
   }
 
+  private handoffTurnRoot(taskId: string): string {
+    let current = taskId;
+    for (let remaining = this.steeredHandoffTargetTurnIds.size; remaining > 0; remaining--) {
+      const target = this.steeredHandoffTargetTurnIds.get(current);
+      if (!target) return current;
+      current = target;
+    }
+    return this.steeredHandoffTargetTurnIds.has(current) ? taskId : current;
+  }
+
+  private recordSteeredHandoffTarget(taskId: string, targetTurnClientId: string): void {
+    const rootTurnId = this.handoffTurnRoot(targetTurnClientId);
+    if (rootTurnId !== taskId) {
+      this.steeredHandoffTargetTurnIds.set(taskId, rootTurnId);
+    }
+  }
+
+  private acceptedTurnSiblings(rootTurnId: string) {
+    return (this.context?.record.handoffs ?? []).filter(
+      (item) => item.state === 'accepted' && this.handoffTurnRoot(item.id) === rootTurnId,
+    );
+  }
+
+  private handoffTurnClientIds(taskId: string): Set<string> {
+    const rootTurnId = this.handoffTurnRoot(taskId);
+    const ids = new Set<string>([taskId, rootTurnId]);
+    for (const sibling of this.acceptedTurnSiblings(rootTurnId)) {
+      ids.add(sibling.id);
+    }
+    return ids;
+  }
+
   private tryDeliverCandidateRow(
     taskId: string,
     row: { rowid?: number; role: string; content: string; meta: string | null },
@@ -1353,20 +1385,10 @@ export class CompanionCallDialogue {
           this.observedMainChat.splice(0, this.observedMainChat.length - 16);
         }
       }
-      // If multiple voice handoffs were steered into the same running turn,
-      // settle earlier siblings silently and emit one spoken taskResult for the latest.
-      const replyTo = typeof parsedMeta?.replyToClientId === 'string' ? parsedMeta.replyToClientId : undefined;
-      const rootTurnId = this.steeredHandoffTargetTurnIds.get(taskId) ?? replyTo ?? taskId;
-      const accepted = this.context!.record.handoffs.filter((item) => item.state === 'accepted');
-      const siblings = accepted.filter((item) => {
-        if (item.id === taskId) return true;
-        const target = this.steeredHandoffTargetTurnIds.get(item.id);
-        return (
-          item.id === rootTurnId ||
-          target === rootTurnId ||
-          target === taskId
-        );
-      });
+      // The active client ID advances on each steer. Follow the receipt chain
+      // before settling earlier handoffs silently and announcing the latest one.
+      const rootTurnId = this.handoffTurnRoot(taskId);
+      const siblings = this.acceptedTurnSiblings(rootTurnId);
       const primary = siblings.at(-1) ?? { id: taskId };
       for (const sibling of siblings) {
         if (sibling.id !== primary.id) {
@@ -1440,9 +1462,7 @@ export class CompanionCallDialogue {
 
         // Follow synthetic autoResume user rows belonging to this handoff so
         // mid-turn failover/recovery does not break result delivery.
-        const linkedClientIds = new Set<string>([task.id]);
-        const steeredTarget = this.steeredHandoffTargetTurnIds.get(task.id);
-        if (steeredTarget) linkedClientIds.add(steeredTarget);
+        const linkedClientIds = this.handoffTurnClientIds(task.id);
         let latestLinkedResumeIndex = -1;
         let seenUnrelatedUser = false;
         for (let i = 0; i < parsed.length; i += 1) {
@@ -1473,6 +1493,7 @@ export class CompanionCallDialogue {
               continue;
             }
           }
+          if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
           seenUnrelatedUser = true;
         }
 
@@ -1524,10 +1545,13 @@ export class CompanionCallDialogue {
           continue;
         }
 
-        this.maybeEmitTaskProgress(
-          task.id,
-          matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
-        );
+        const siblings = this.acceptedTurnSiblings(this.handoffTurnRoot(task.id));
+        if (siblings.at(-1)?.id === task.id) {
+          this.maybeEmitTaskProgress(
+            task.id,
+            matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
+          );
+        }
       }
     } catch {
       log.warn('call result observation failed', { callId: this.input.callId });

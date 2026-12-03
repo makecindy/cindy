@@ -20110,7 +20110,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
     getPendingQueue: (sessionId) => inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue,
     getQueueInspection: (sessionId) => inputCoordinator.getQueueInspection(sessionId),
-    getActiveTurnClientId: (sessionId) => inputCoordinator.getAcceptedInputProvenance(sessionId)?.clientId,
+    getActiveTurnClientId: (sessionId) => {
+      const provenance = inputCoordinator.getAcceptedInputProvenance(sessionId);
+      if (!provenance) return undefined;
+      return inputCoordinator.getActiveInputClientIds(sessionId)[0] ?? provenance.clientId;
+    },
     withSendToSessionLock,
     assertExternalInputAllowed: assertReviewExternalInputAllowed,
     buildControlInputItem: async (params) => {
