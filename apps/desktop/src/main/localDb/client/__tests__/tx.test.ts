@@ -1148,6 +1148,66 @@ describe('db worker tx handlers', () => {
     },
   );
 
+  // 测试价值：验证 rewind.commit 事务临界区内 requireLatestUser 守卫在 worker 与 inline 双实现上
+  // 都跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）与子代理内部 user 行，一并软删它们；
+  // 存在更新的真实可见 user 行时仍以 REWIND_TARGET_NOT_LATEST 拒绝且不改库；
+  // 此前 tx.ts 与 WorkerThreadTransport.ts 仅检查 role==='user'；生产入口 client.tx('rewind.commit')；
+  // 最小失败输入为目标 user 之后存在 [UI_ACTION_TRIGGER] 续跑行；tier: db。
+  it.each([false, true])(
+    'rewind.commit requireLatestUser skips hidden synthetic/autoResume/subagent user rows but blocks newer visible user rows (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        await seedSession(client, 's-edit');
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES
+            ('m1', 'u1', 's-edit', 'user', 'first visible prompt', NULL, 100),
+            ('m2', 'e1', 's-edit', 'error', '{"message":"at capacity"}', NULL, 150),
+            ('m3', 'cont1', 's-edit', 'user', '{"text":"[UI_ACTION_TRIGGER] The previous turn errored."}', NULL, 200),
+            ('m4', 'auto1', 's-edit', 'user', '继续', '{"autoResume":true}', 250),
+            ('m5', 'sub1', 's-edit', 'user', 'subagent prompt', '{"parentUuid":"toolu_01ABCDEF"}', 260)`,
+        );
+
+        await expect(
+          client.tx('rewind.commit', {
+            sessionId: 's-edit',
+            targetCreatedAt: 100,
+            targetMessageId: 'm1',
+            targetClientId: 'u1',
+            requireLatestUser: true,
+            now: 999,
+          }),
+        ).resolves.toEqual(['auto1', 'cont1', 'e1', 'sub1', 'u1']);
+
+        // Now verify a newer real visible user row still blocks rewind atomically
+        await seedSession(client, 's-blocked');
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES
+            ('b1', 'u1', 's-blocked', 'user', 'first visible prompt', NULL, 100),
+            ('b2', 'cont1', 's-blocked', 'user', '[UI_ACTION_TRIGGER] Continue.', NULL, 150),
+            ('b3', 'u2', 's-blocked', 'user', 'second visible prompt', NULL, 200)`,
+        );
+        await expect(
+          client.tx('rewind.commit', {
+            sessionId: 's-blocked',
+            targetCreatedAt: 100,
+            targetMessageId: 'b1',
+            targetClientId: 'u1',
+            requireLatestUser: true,
+            now: 999,
+          }),
+        ).rejects.toThrow('REWIND_TARGET_NOT_LATEST');
+        const surviving = await client.query(
+          "SELECT id, rewind_at FROM messages WHERE session_id = 's-blocked' ORDER BY id",
+        );
+        expect(surviving).toEqual([
+          { id: 'b1', rewind_at: null },
+          { id: 'b2', rewind_at: null },
+          { id: 'b3', rewind_at: null },
+        ]);
+      }, { useInlineWorker });
+    },
+  );
+
   // Claude 首条消息 / 前面轮次都被停掉时没有续接点：软删、清原生会话 id 与交接标记
   // 必须同一事务落地，否则下次发送会续接仍含被撤回消息的旧原生会话。
   it.each([false, true])(

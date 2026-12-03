@@ -216,11 +216,12 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       if (decision.action !== 'switch') return false;
       if (inGroup && decision.cool) {
         const now = deps.now();
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(
           providerId,
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
-          decision.cause === 'usage-limit' ? model : undefined,
+          scopedModel,
         );
       }
       // 账号问题仍冷却(仅当前组成员)，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
@@ -249,7 +250,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
               ? Math.min(resetAt, now + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS)
               : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
-        const scopedModel = decision.cause === 'usage-limit' ? model : undefined;
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
           scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
       }

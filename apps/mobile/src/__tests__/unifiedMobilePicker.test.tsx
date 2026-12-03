@@ -1808,3 +1808,136 @@ it('clears plugin engine row highlight when a saved model group is selected', as
   const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
   expect(geminiRow?.selected).toBe(false);
 });
+
+// 回归：统一选择器接入合并插件引擎路由（sroute:）、收藏不泄漏 sroute:，且智能路由激活时不误报隐藏模型。tier: unit。
+it('routes merged plugin engine picks, stores concrete favorite identities for sroute entries, and suppresses hidden-model error under smart routing', async () => {
+  const onSelect = vi.fn(async () => true);
+  const onPluginSelect = vi.fn(async () => true);
+  const onAttach = vi.fn();
+  const agyLocal = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const agyShared = { ...agyLocal, deviceId: 'share:s1', deviceName: 'Alice' };
+  const payload = {
+    groups: [],
+    sourceRoutes: [
+      { id: 'auto:account', name: 'Account', sources: [{ providerId: 'account' }] },
+      {
+        id: 'auto:agy',
+        name: 'Antigravity',
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy' },
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+    expandedRoutes: [
+      {
+        id: 'auto:account:codex/model',
+        name: 'Model',
+        parent: { id: 'auto:account', name: 'Account' },
+        candidates: [{ agentKind: 'codex' as const, providerId: 'account', model: 'codex/model' }],
+      },
+      {
+        id: 'auto:agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+  };
+
+  const entry = (providerId: string) => ({
+    providerId,
+    modelId: 'codex/model',
+    displayName: 'Model',
+    candidates: ['codex'],
+    recommended: 'codex',
+    nativeAgent: 'codex',
+    capabilities: {
+      codex: { wireModelId: 'codex/model', efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true, contextWindow: 200000 },
+    },
+  });
+  test.entriesFor = (providers) => providers.map((provider: any) => entry(provider.id));
+
+  await mount(undefined, {
+    existingSessionRoute: false,
+    providersReady: true,
+    providers: [{
+      id: 'account',
+      name: 'Provider',
+      agents: ['codex'],
+      routing: { codex: {} },
+      connected: true,
+      models: { codex: [{ id: 'codex/model', name: 'Model', efforts: ['medium', 'high'] }] },
+    }],
+    modelVisibilityOverrides: { 'codex:account:codex/model': false },
+    activeModelId: 'codex/model',
+    selectedProviderId: 'account',
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [],
+        sourceRoutesPayload: payload,
+        activeRouteId: 'auto:account:codex/model',
+        onSelect: vi.fn(async () => true),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyShared],
+        active: null,
+        onSelect: onPluginSelect,
+      },
+    },
+  });
+
+  // 合并供应商路由已激活时，不因底层具体模型被隐藏而误报 modelHiddenReselect。
+  expect(test.view.error).toBeNull();
+
+  // 合并插件引擎条目收在智能路由区块（routeBlock: true）。
+  const mergedPluginFilter = test.view.filters.find((item: any) => item.routeBlock && String(item.id).includes('sroute:auto:agy'));
+  expect(mergedPluginFilter).toBeTruthy();
+
+  // 收藏合并内置供应商行时，写入具体成员 providerId，绝不写入 sroute:。
+  const mergedGroup = test.view.groups.find((group: any) => group.key === 'sroute:auto:account');
+  expect(mergedGroup?.rows.length).toBeGreaterThan(0);
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalled();
+  const savedBuiltInFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedBuiltInFavs.some((fav: any) => fav.providerId === 'account' && fav.modelId === 'codex/model')).toBe(true);
+  expect(savedBuiltInFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  // 点击合并插件引擎行：派发真实插件引擎成员并附加展开路由 id；收藏该行同样不泄漏 sroute:。
+  const mergedPluginGroup = test.view.pluginEngines.groups.find((group: any) => group.providerId === 'sroute:auto:agy');
+  expect(mergedPluginGroup?.rows[0]).toBeTruthy();
+  await act(async () => test.view.pluginEngines.onOptions(mergedPluginGroup.rows[0]));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  const savedPluginFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedPluginFavs.some((fav: any) => fav.providerId === 'acp-plugin:antigravity:agy' && fav.modelId === 'gemini-4-neon')).toBe(true);
+  expect(savedPluginFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  await act(async () => test.view.pluginEngines.onSelect(mergedPluginGroup.rows[0]));
+  expect(onPluginSelect).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'acp-plugin:antigravity:agy',
+    modelId: 'gemini-4-neon',
+  }));
+  expect(onAttach).toHaveBeenCalledWith('auto:agy:gemini-4-neon');
+
+  // 合并内置供应商行显式保存与推荐值相同的引擎偏好时，恢复推荐按钮仍可见（按真实成员键检查而非 sroute:）。
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config }));
+  expect(test.view.options.canReset).toBe(true);
+});

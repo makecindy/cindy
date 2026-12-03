@@ -169,7 +169,7 @@ export async function applySetupPlan(
       const detail = await deps.pluginDetail(item.pluginId);
       const expected = approved.get(item.key);
       const prompt: GhostInstallConsentPrompt = async (request) => {
-        if (expected && request.purpose === undefined && consentFingerprint(request.facts) === expected) {
+        if (expected && request.purpose === undefined && !request.runningEngineTurnCount && consentFingerprint(request.facts) === expected) {
           return true;
         }
         return deps.windowPrompt(request);

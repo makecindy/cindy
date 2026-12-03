@@ -564,6 +564,37 @@ describe('commitRewindAtMessage', () => {
     expect(remotePush).not.toHaveBeenCalled();
   });
 
+  // 测试价值：验证 requireLatestUser 前置守卫跳过隐藏续跑（[UI_ACTION_TRIGGER]、autoResume）、
+  // 已答异步提问与子代理内部 user 行，允许编辑第一条可见消息重发；同时出现更新的真实可见 user 行仍拒绝；
+  // 此前 targetHasNewerVisibleUserMessage 未过滤 content/agentMeta 且 .limit(1) 截断；
+  // 生产入口 commitRewindAtMessage(..., { requireLatestUser: true })；最小失败输入为目标后存在隐藏续跑 user 行；tier: unit。
+  it('requireLatestUser: 目标之后仅有隐藏续跑/自动续跑/子代理 user 行时放行，有真实可见 user 行才拒', async () => {
+    selectQueue.push([makeUserMessageRow()]);
+    selectQueue.push([
+      { rowid: 11, clientId: 'cont-1', content: JSON.stringify({ text: '[UI_ACTION_TRIGGER] Continue.' }), agentMeta: null },
+      { rowid: 12, clientId: 'auto-1', content: '继续', agentMeta: JSON.stringify({ autoResume: true }) },
+      { rowid: 13, clientId: 'question-reply:answered:q1', content: 'yes', agentMeta: null },
+      { rowid: 14, clientId: 'sub-1', content: 'sub task', agentMeta: JSON.stringify({ parentUuid: 'toolu_01ABCDEF' }) },
+    ]);
+    selectQueue.push([]); // agent_switch 边界守卫
+    selectQueue.push([makeAssistantMessageRow()]);
+    selectQueue.push([makeSessionRow()]);
+
+    await commitRewindAtMessage('sess-1', 'client-id', { requireLatestUser: true });
+    expect(txCalls.some((c) => c.name === 'rewind.commit')).toBe(true);
+
+    txCalls.length = 0;
+    selectQueue.push([makeUserMessageRow()]);
+    selectQueue.push([
+      { rowid: 11, clientId: 'cont-1', content: '[UI_ACTION_TRIGGER] Continue.', agentMeta: null },
+      { rowid: 12, clientId: 'real-2', content: 'follow up', agentMeta: null },
+    ]);
+    await expect(
+      commitRewindAtMessage('sess-1', 'client-id', { requireLatestUser: true }),
+    ).rejects.toMatchObject({ code: 'REWIND_TARGET_NOT_LATEST' });
+    expect(txCalls.length).toBe(0);
+  });
+
   it('requireLatestUser: 事务临界区内断言失败不被 warn 吞掉,以 REWIND_TARGET_NOT_LATEST 上抛', async () => {
     selectQueue.push([makeUserMessageRow()]);
     selectQueue.push([]);                                  // 前置校验通过

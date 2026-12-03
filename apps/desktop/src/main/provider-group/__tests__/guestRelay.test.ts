@@ -8,7 +8,7 @@ import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/p
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { createProviderGroupGuestRelay, PROVIDER_GROUP_GUEST_INCAPABLE_MS, type ProviderGroupGuestRelayDeps } from '../guestRelay';
 import { PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS } from '../remoteHandler';
-import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPickInput, type ProviderGroupRouter } from '../router';
+import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS, type ProviderGroupPickInput, type ProviderGroupRouter } from '../router';
 import { createProviderGroupRouter } from '../router';
 import { createProviderGroupDirectory } from '../directory';
 import type { ProviderView } from '@cindy/model-providers';
@@ -173,7 +173,7 @@ describe('provider group guest relay planner', () => {
       readGroup: () => config, connect: () => ({ invoke: async () => ({}), poller: {} as never }), now: () => 1_000, log: { warn() {} } });
     const plans = await Promise.all(Array.from({ length: 5 }, () => relay.plan({ ...PLAN, reserve: true })));
     try {
-      expect(plans.map(plan => plan?.kind === 'member' ? plan.memberKey : null)).toEqual([MINI.key, MINI.key, MINI.key, MINI.key, second.key]);
+      expect(plans.map(plan => plan?.kind === 'member' ? plan.memberKey : null)).toEqual([MINI.key, MINI.key, MINI.key, second.key, MINI.key]);
       expect(externalLoad.pending('anthropic', MINI.key)).toBe(4);
       if (plans[0]?.kind === 'member') plans[0].load?.setRunning(true);
       expect(externalLoad.pending('anthropic', MINI.key)).toBe(3);
@@ -309,6 +309,11 @@ describe('provider group guest relay planner', () => {
     expect(env.router.markCooling).not.toHaveBeenCalled();
     expect(env.relay.noteRunFailure('anthropic', mini, { usageLimit: true, message: 'usage limit' }, 'claude-fable-5')).toBe(true);
     expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-fable-5');
+    // 过载按模型短冷却，不封锁同机其他模型；启动阶段同样按模型短冷却。
+    expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 'gpt-6.2-astra')).toBe(true);
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    expect(env.relay.noteStartFailure('anthropic', mini, new Error('Selected model is at capacity.'), 'gpt-6.2-astra')).toBe(true);
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
     // 连不上：照常换一台，但不记进组的状态。
     const cooled = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'remote_agent_closed' })).toBe(true);
@@ -384,11 +389,15 @@ describe('provider group guest relay planner', () => {
     const env = setup([MINI]);
     const load = env.relay.trackRun('anthropic', MINI.key);
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(1);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     load.setRunning(false);
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(0);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(1);
     load.setRunning(true);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     load.release();
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(0);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     await env.relay.forget('mini', 'a'.repeat(32));
     expect(env.invoke).toHaveBeenCalledWith([{ op: 'forget', relay: 'a'.repeat(32) }]);
   });

@@ -1,3 +1,4 @@
+import { isHourInAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 import type { UpdateSystemIdleState } from './updateRelaunchSafety';
 
 export const AUTO_UPDATE_IDLE_THRESHOLD_SECONDS = 10 * 60;
@@ -9,6 +10,7 @@ export type AutoRelaunchBlockReason =
   | 'dev'
   | 'not-ready'
   | 'relaunching'
+  | 'outside-update-window'
   | 'busy'
   | 'recent-busy'
   | 'recent-resume'
@@ -32,6 +34,10 @@ export interface AutoRelaunchReadinessInput {
   resumeCooldownMs?: number;
   /** Linux pkexec 需要用户在场输入密码，禁止无人值守 / 启动自动安装。 */
   requiresInteractiveAuth?: boolean;
+  /** 可选本地更新时段；null/undefined 表示空闲时随时允许。 */
+  autoUpdateWindow?: AutoUpdateWindow | null;
+  /** 仅测试注入用，默认按 `new Date(nowMs).getHours()` 取本机小时。 */
+  localHour?: number;
 }
 
 export function getAutoRelaunchBlockReason(
@@ -46,6 +52,12 @@ export function getAutoRelaunchBlockReason(
   if (input.isDev) return 'dev';
   if (input.status !== 'ready') return 'not-ready';
   if (input.isRelaunching) return 'relaunching';
+  if (input.autoUpdateWindow) {
+    const localHour = input.localHour ?? new Date(input.nowMs).getHours();
+    if (!isHourInAutoUpdateWindow(localHour, input.autoUpdateWindow)) {
+      return 'outside-update-window';
+    }
+  }
   if (input.hasBusyTasks) return 'busy';
   if (input.lastBusyAtMs !== null && input.nowMs - input.lastBusyAtMs < busyQuietPeriodMs) {
     return 'recent-busy';

@@ -137,24 +137,33 @@ export async function preprocessMobileImageForUpload(
   };
   const plan = planMobileImageUploadPreprocess(input);
   if (!plan) return original;
+  let generatedUri: string | undefined;
   try {
     const run = deps.run ?? runManipulateNative;
     const result = await run(input.uri, plan);
+    generatedUri = result.uri;
     const statSize = deps.statSize ?? statSizeNative;
     const size = await statSize(result.uri);
-    if (!Number.isFinite(size) || size <= 0) return original;
-    // 原 size 已知且产物没变小(小图重编码可能反增)→ 白做,回退原图。
-    if (input.size > 0 && size >= input.size) return original;
-    return {
-      uri: result.uri,
-      name: renameForMobileImagePreprocess(input.name, plan.format),
-      mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
-      size,
-    };
+    if (Number.isFinite(size) && size > 0 && (input.size <= 0 || size < input.size)) {
+      return {
+        uri: result.uri,
+        name: renameForMobileImagePreprocess(input.name, plan.format),
+        mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
+        size,
+      };
+    }
   } catch {
-    // 压缩失败不能挡发图,静默回退原图(上传路径自身仍有大小校验兜底)。
-    return original;
+    // 压缩或读取产物失败时继续发送原图。
   }
+  if (generatedUri?.startsWith('file://') && generatedUri !== input.uri) {
+    try {
+      const { deleteAsync } = await import('expo-file-system/legacy');
+      await deleteAsync(generatedUri, { idempotent: true });
+    } catch {
+      // 清理缓存失败不影响原图上传。
+    }
+  }
+  return original;
 }
 
 function normalizeDim(value: number | null | undefined): number {

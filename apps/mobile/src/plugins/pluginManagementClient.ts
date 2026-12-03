@@ -179,9 +179,9 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
       return action('begin', input, (v) => parsePluginManagementReceipt(v, request.operationId), installed?.instanceKey, true, guard);
     },
     operation: (id: string) => receiptAction('operation', id),
-    answer(id: string, requestId: string, confirmed: boolean, guard?: () => boolean) {
+    answer(id: string, requestId: string, confirmed: boolean, guard?: () => boolean, interruptEngineTurns?: boolean) {
       if (!validId(requestId) || typeof confirmed !== 'boolean') return localError('INVALID_INPUT');
-      return receiptAction('answer', id, { requestId, confirmed }, true, guard, false);
+      return receiptAction('answer', id, { requestId, confirmed, ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}) }, true, guard, false);
     },
     cancel: (id: string, guard?: () => boolean) => receiptAction('cancel', id, {}, true, guard),
     /** Controller teardown only: cancel the original Host operation after its view is gone. Owner fencing remains mandatory. */
