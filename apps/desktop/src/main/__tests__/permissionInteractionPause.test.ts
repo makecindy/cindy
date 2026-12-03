@@ -144,6 +144,20 @@ function harness() {
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
 
+// #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
+it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
+  const h = harness();
+  const first = h.request('a', 'first', kind);
+  const second = h.request('b', 'second', kind);
+  h.cleanup('first', 'session_aborted');
+  await expect(first.promise).resolves.toMatchObject(kind === 'permission' ? { behavior: 'deny' } : { dismissed: true });
+  expect(second.settled).not.toHaveBeenCalled();
+  const decision: InteractionDecision = kind === 'permission'
+    ? { kind, behavior: 'allow' } : { kind, answers: { choice: 'yes' } };
+  await expect(h.resolveFromIpc({}, 'b', decision)).resolves.toEqual({ accepted: true });
+  await expect(second.promise).resolves.toEqual(decision);
+});
+
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
   const h = harness();
   const a = h.request('a', 'worker', 'ask_user_question');

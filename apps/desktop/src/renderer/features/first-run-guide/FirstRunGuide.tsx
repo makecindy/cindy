@@ -96,6 +96,7 @@ const FINISH_READY_LIMIT = 3;
 const COMPANION_SOURCE_NAMES: Record<CompanionImportSource['kind'], string> = {
   openclaw: 'OpenClaw',
   hermes: 'Hermes',
+  'grok-bot': 'Grok Bot',
 };
 
 interface SourceTasks {

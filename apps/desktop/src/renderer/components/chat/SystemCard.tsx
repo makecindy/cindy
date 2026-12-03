@@ -1054,11 +1054,22 @@ function AutoResumeActionRow({
     ? t('chat.systemCard.autoResume.labelNetworkRecovered')
     : live
     ? hasProgress
-      ? t(info.reconnectStalled ? 'chat.systemCard.autoResumePending.continuingWithProgress' : 'chat.systemCard.autoResumePending.labelWithProgress', {
-          attempt: info.attempt,
-          total: info.maxAttempts,
-        })
-      : t('chat.systemCard.autoResumePending.label')
+      ? t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestartingWithProgress'
+            : info.reconnectStalled
+            ? 'chat.systemCard.autoResumePending.continuingWithProgress'
+            : 'chat.systemCard.autoResumePending.labelWithProgress',
+          {
+            attempt: info.attempt,
+            total: info.maxAttempts,
+          },
+        )
+      : t(
+          info.providerRestarting
+            ? 'chat.systemCard.autoResumePending.providerRestarting'
+            : 'chat.systemCard.autoResumePending.label',
+        )
     : outcome === 'succeeded'
       ? t('chat.systemCard.autoResume.label')
       : outcome === 'failed'

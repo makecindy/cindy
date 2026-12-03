@@ -217,8 +217,12 @@ import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteCont
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
   isProviderShareRefusal,
+  findReceivedShare,
   findReceivedShareForExecution,
+  getConfirmedReceivedShareIds,
   getReceivedShares,
+  onProviderSharePeerRestart,
+  onProviderShareReceivedChanged,
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
@@ -226,6 +230,12 @@ import {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
+import {
+  applyPeerRestartObservation,
+  createPeerRestartClientObserver,
+  createPeerRestartNoticeTracker,
+  reconcileReceivedShareRestartState,
+} from './peerRestartNotice.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
@@ -825,6 +835,36 @@ const CONTROLLER_CAPABILITIES = [
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
+const peerRestartTracker = createPeerRestartNoticeTracker({
+  getScope: () => {
+    let endpointScope = '';
+    try {
+      endpointScope = agentNetSelectionKey();
+    } catch {
+      endpointScope = '';
+    }
+    return `${activeOwnerScopeKey()}\0${endpointScope}`;
+  },
+});
+const primaryPeerRestartObserver = createPeerRestartClientObserver(
+  (event) => applyPeerRestartObservation(peerRestartTracker, event),
+  () => !linkTornDown,
+);
+const lastObservedShareOnline = new Map<string, boolean>();
+
+onProviderShareReceivedChanged(() => {
+  reconcileReceivedShareRestartState(
+    peerRestartTracker,
+    lastObservedShareOnline,
+    getReceivedShares(),
+    getReceivedShares({ retainUnavailable: true }),
+    getConfirmedReceivedShareIds(),
+  );
+});
+
+onProviderSharePeerRestart((event) => {
+  applyPeerRestartObservation(peerRestartTracker, event);
+});
 
 /**
  * 发送门禁判据:**当代 presence 已明确宣告**该设备离线(供 dispatch 的
@@ -1717,6 +1757,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (snap.online === true && snap.remoteControlEnabled === false) {
       presenceControlDisabledByDevice.add(snap.deviceId);
       retireControlOffRetention(snap.deviceId);
+      peerRestartTracker.noteTerminallyClosed(snap.deviceId);
     } else if (snap.online === true && snap.remoteControlEnabled === true) {
       presenceControlDisabledByDevice.delete(snap.deviceId);
     }
@@ -1752,6 +1793,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 在线时 ws-online 重放已先行,这里多发的一次 subscribe 幂等(重放代次翻代
     // 收敛)。
     if (available && wasAvailable !== true) {
+      peerRestartTracker.noteRecovered(snap.deviceId);
       replayActiveSubscriptions(`presence-online:${shortDeviceRef(snap.deviceId)}`, snap.deviceId);
       emitConnectivitySignal({ kind: 'peer-online', deviceId: snap.deviceId });
     }
@@ -1821,6 +1863,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   startBusyReporting();
 
   client.onPeerStreamAccepted((peer, streamId) => {
+    primaryPeerRestartObserver.onPeerStreamAccepted(peer);
     // A fresh authorized provider-share handshake supersedes this route's old
     // offline verdict. Do not close the breaker: only its bounded live caps
     // probe can establish application health. Other peers and grants stay intact.
@@ -1863,6 +1906,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // shutdown/revoked/未知新值)都是永久关闭——必须终止已在进行的重开
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
+      primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
@@ -2353,6 +2397,8 @@ function teardownActiveLink(): void {
   // 同步在降级过一次之后永久失效。清空 presence 就够了 —— 没有对端就不会发送,
   // client 为 null 时 sendPush 也是 no-op。
   presenceOnlineByDevice.clear();
+  peerRestartTracker.reset();
+  lastObservedShareOnline.clear();
   resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
   resetControllerPresenceFreshness(controllerPresenceFreshness);
   clearControllerPlatforms();
@@ -2917,6 +2963,39 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
     listeners.delete(listener);
     if (!listeners.size && remoteLinkCloseListeners.get(deviceId) === listeners) remoteLinkCloseListeners.delete(deviceId);
   };
+}
+
+/** True while `deviceId` (or any host peer under `share:<shareId>`) is still down after `link-close('shutdown')`. */
+export function isPeerRestarting(deviceId: string): boolean {
+  return peerRestartTracker.isRestarting(deviceId);
+}
+
+/**
+ * True while an unexpired restart notice exists for `deviceId`, including just
+ * after link reconnect before a valid authorized poll/caps confirms grants are back.
+ */
+export function wasPeerRecentlyRestarted(deviceId: string): boolean {
+  return peerRestartTracker.wasRecentlyRestarted(deviceId);
+}
+
+/** Clear remaining post-restart grant-recovery grace once an authorized poll/caps succeeds. */
+export function notePeerRestartAuthorized(deviceId: string): void {
+  peerRestartTracker.noteAuthorized(deviceId);
+}
+
+/** Subscribe to an immediate wakeup when a restarting peer comes back online or re-accepts a link. */
+export function onPeerRestartRecovered(deviceId: string, listener: () => void): () => void {
+  return peerRestartTracker.onRecovered(deviceId, listener);
+}
+
+/** Pure in-memory check: whether `deviceId` is currently known offline locally (zero network/RPC cost). */
+export function isPeerLocallyOffline(deviceId: string): boolean {
+  const shareId = parseProviderShareAgentDeviceId(deviceId);
+  if (shareId) {
+    const share = findReceivedShare(shareId);
+    return Boolean(share && share.status === 'active' && (share.hostDeviceOnline ?? share.hostOnline) === false);
+  }
+  return isPresenceExplicitlyOffline(deviceId);
 }
 
 /**
