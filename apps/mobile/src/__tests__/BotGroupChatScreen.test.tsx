@@ -4675,6 +4675,9 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 });
 
 describe('main group timeline unread divider', () => {
+  const inReadingTimeline = (testId: string) =>
+    [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
+
   // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
   it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
@@ -4689,7 +4692,7 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledWith('200');
     expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
     expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
-    expect(byId('botGroup.row.msg1200')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1200')).toBeNull();
     await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1800 },
       contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } }));
     expect(loadForward).toHaveBeenLastCalledWith('250');
@@ -4747,14 +4750,14 @@ describe('main group timeline unread divider', () => {
     Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
     const tail = rows(1101, 100);
     await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
-    expect(byId('botGroup.row.msg201')).not.toBeNull();
-    expect(byId('botGroup.row.msg1101')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
 
     // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
     const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
     await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
-    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100).
-    expect(byId('botGroup.row.msg1101')).toBeNull();
+    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100), even if the hidden pre-warmed latest pane has mounted.
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
     expect(byId('botGroup.jumpToLatest')).not.toBeNull();
 
     // Reaching the bottom of 201..250 continues forward paging from cursor 250.
@@ -4766,8 +4769,8 @@ describe('main group timeline unread divider', () => {
       },
     }));
     expect(loadForward).toHaveBeenLastCalledWith('250');
-    expect(byId('botGroup.row.msg251')).not.toBeNull();
-    expect(byId('botGroup.row.msg1101')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg251')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
   });
 
   // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
@@ -4786,8 +4789,8 @@ describe('main group timeline unread divider', () => {
     Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
     const tail = rows(1101, 100);
     await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
-    expect(byId('botGroup.row.msg201')?.textContent).toContain('Seq 201');
-    expect(byId('botGroup.row.msg202')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Seq 201');
+    expect(inReadingTimeline('botGroup.row.msg202')).not.toBeNull();
 
     const edited201 = message('msg201', 201, {
       content: 'Edited 201 live',
@@ -4807,11 +4810,11 @@ describe('main group timeline unread divider', () => {
       pageOldestSequence: 1101,
     }), 'ready', undefined, '');
 
-    expect(byId('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
-    expect(byId('botGroup.row.msg201')?.textContent).toContain('👍');
-    expect(byId('botGroup.row.msg202')).toBeNull();
-    expect(byId('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
-    expect(byId('botGroup.row.msg1101')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg202')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
     expect(byId('botGroup.jumpToLatest')).not.toBeNull();
   });
 
