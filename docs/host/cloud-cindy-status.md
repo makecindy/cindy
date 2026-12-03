@@ -89,12 +89,15 @@ Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。
 - P2-9 已完成 CLI 的本地参数与类型化错误分类，平台原文仍使用固定安全文字；官方 hook 端点缺失返回 `HOOK_ENDPOINT_UNAVAILABLE`。
 - P2-10、P2-11 已同步到六份验收文档和实测指南，包含前置配置、自动取消替换、区域端点和安全录入步骤。
 
+- P3 个人飞书／Lark 的应用令牌提前失效时，已确认支持应用身份的历史列表接口收到 HTTP 200 或 HTTP 401 中的 `99991663` 后，丢弃本次用到的缓存令牌并最多补读一次。发送消息或回复收到同类拒绝只使后续独立请求换取新令牌。这一改动不重发写操作。SDK HTTP 替身已覆盖两品牌、普通和 Host 脱敏装配，厂商实网仍待验。飞书的 [公共错误码](https://open.feishu.cn/document/server-docs/api-call-guide/generic-error-code.md) 也将 `99991663` 用于接口不支持应用身份，`99991668` 则属于用户令牌异常。
+- P3 个人 Discord Gateway 的短时代理故障、停用和首次登录已在 [#15031](https://github.com/makecindy/cindy/pull/15031) 验证。约 2.2 秒的故障窗内，Host 和 Desktop 各有 4 次代理 CONNECT 拒绝，Gateway 收到 0 次 IDENTIFY 和 0 次 RESUME。恢复后两端各 RESUME 一次，Host 的测试任务和回复各执行一次，Desktop 验至传输分发和回复。显式停用停止安排新的恢复，并取消尚未结算的首次登录。Host 收到 Gateway READY 后，可在仍等群资料时保存绑定并提示只在一处启用，此时列表仍显示 `connecting`。
+- P3 Host 个人 Discord 的正式 REST 发送已用合成机器人、本地 HTTP CONNECT 代理和 TLS 平台替身验证。代理正常及短暂拒绝后的下一次发送各产生一次平台写入。已选代理拒绝 CONNECT 时，发送失败并记录脱敏告警，无平台写入或直连尝试，仍在线的 Gateway 保持 `connected`。代理解析失败和无法使用的代理配置均保留共享出站模块的直连和告警语义。
+
 以下 P3 保留在后续工作中：
 
-- 飞书 tenant access token 遇 `99991663`／`99991668` 时清理缓存并重取；事件去重从当前进程内 10 分钟窗口扩展为可评估的持久边界。
+- 飞书事件去重从当前进程内 10 分钟窗口扩展为可评估的持久边界。
 - Telegram 评估长轮询客户端超时和更细的出站网络预算。
-- Discord 评估代理故障时固定 500ms 重连造成的日志和 IDENTIFY 频率压力，以及等待 READY 后再返回 connect 结果。
-- Host Discord 的代理失败路径与 REST 告警的直连回落口径继续统一。
+- 个人 Discord 本轮按代码与隔离回环验收。真实 Discord 和公网代理未测，本轮免验。持续故障下的长期重连、日志与 Gateway 登录帧频率，以及多分片同时恢复尚未验证。
 - 飞书个人应用和 Discord 个人机器人增加跨桌面／云端单实例租约，避免同一应用或机器人同时启用时平台随机分发消息。
 
 测试时直接 @ Discord 机器人的用户消息才会触发；托管角色的 @ 不触发，详见[实测指南](im-cloud-acceptance-guide.md#个人-discord)。
@@ -276,9 +279,15 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
    终态均为 `idle`。在产品权限入口实际拒绝建任务请求时，父任务记录拒绝回执，未创建对应子任务，
    两端读到同一拒绝轮终态。切换前后及实测后，原停止回报的摘要、队列位置和停止标记均一致。
 
-   首条输入落库后供应商明确拒收、落库前停止和回执重放由隔离回归覆盖。明确拒收时，调用方收到
-   `CREATED_NOT_DELIVERED` 和原任务 ID，模型接收为 0。上述隔离场景与新 pin 的长稳尚未在实网验证。
-   iPhone 同群终态仍待同账号登录后核对。
+   2026-12-03 UTC，新 pin `3acc91458fe65` 在同一 US Host 通过长稳复验。进程从 12 月 2 日
+   19:18:28 UTC 连续运行到 12 月 3 日 01:13:07 UTC，共 5 小时 54 分 39 秒，重启 0 次。
+   专用伙伴迁回 Host 并落库后，首次刷新在 491 ms 返回 `HOME_CONFLICT`，读回主力归属后复刷成功，
+   用时 1,297 ms。按 botId @ 一次，Host 只新增一条执行输入。Host 与隔离桌面读到同一执行、
+   同一条引用回复和 `idle` 终态。原停止回报的队列位置、快照摘要、更新时间和停止标记一致，
+   专用伙伴已交回隔离桌面，桌面接收恢复关闭。
+
+   首条输入落库后供应商明确拒收、落库前停止和回执重放仅由隔离回归覆盖。明确拒收时，调用方收到
+   `CREATED_NOT_DELIVERED` 和原任务 ID，模型接收为 0。iPhone 同群终态仍待同账号完成企业 SSO 后核对。
    见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
    见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和

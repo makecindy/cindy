@@ -43,6 +43,7 @@ import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./ag
 import { revalidateNewSessionDraftAfterAuth } from "./newSessionRuntimeReconciliation";
 import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from "./inputProjection";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { settleMobileOutboxReplyDisposition } from "./inboxClearCelebration";
 import { outboxItemAttachments } from "./sessionOutbox";
 import {
   dismissRecoveredPrecreatedSession,
@@ -352,7 +353,10 @@ export function MobileOutboxBridge() {
         guard();
       },
       // A later projection can confirm delivery even if the enqueue reply was lost.
-      accepted: async (record) => { endOutboxBackgroundSend(record); },
+      accepted: async (record) => {
+        endOutboxBackgroundSend(record);
+        settleMobileOutboxReplyDisposition(record.item.clientId, true);
+      },
       enqueue: async (r, preSend) => {
         const projection = await maker(r, preSend ? { preSend } : undefined).input.enqueue(
           r.item.sessionId,
@@ -365,6 +369,7 @@ export function MobileOutboxBridge() {
           },
         );
         endOutboxBackgroundSend(r);
+        settleMobileOutboxReplyDisposition(r.item.clientId, true);
         // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
         // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
         void unarchiveSessionAfterSend(
@@ -431,13 +436,15 @@ export function MobileOutboxBridge() {
       },
       cacheHistory: (r) => cacheOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId,
         () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
-      cleanup: (record, cancelled) =>
-        cleanupOutboxResources(
+      cleanup: (record, cancelled) => {
+        if (cancelled) settleMobileOutboxReplyDisposition(record.item.clientId, false);
+        return cleanupOutboxResources(
           record,
           owner,
           () => latest.current.auth.getAccessToken(),
           cancelled,
-        ),
+        );
+      },
       discardUploads: (record, attachments) =>
         discardOutboxUploads(
           record,
@@ -465,11 +472,14 @@ export function MobileOutboxBridge() {
         scheduled = false;
         if (!isCurrent()) return;
         messageLeases.refresh();
-        // User cancellation can settle a record outside the delivery runner.
+        // User cancellation or permanent failure can settle a record outside the delivery runner.
         for (const record of mobileDurableOutbox.getSnapshot()) {
           if (record.cleanupOutcome === "cancelled") {
             endNewSessionBackgroundDelivery(record);
             endOutboxBackgroundSend(record);
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
+          } else if (record.state === "failed") {
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
           }
         }
         void delivery.run().catch(() => undefined);

@@ -1245,6 +1245,7 @@
     "directConnection": "Direto para o computador",
     "videoRelay": "Relay de vídeo do servidor",
     "screenshotRelay": "Relay de capturas de ecrã do servidor",
+    "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir ambiente de trabalho remoto",
       "checking": "A verificar o ambiente de trabalho remoto…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Controlo",
       "settings": "Controlos",
       "sound": "Som",
+      "showConnectionInfo": "Mostrar informações da ligação sobre a imagem",
       "fullscreen": "Ecrã completo",
       "exitFullscreen": "Sair do ecrã completo",
       "fps": "Taxa de fotogramas",
@@ -1748,7 +1750,10 @@
       "resetAtLimit": "Pode ser utilizado ao atingir um limite de utilização",
       "device": "Computador",
       "deviceSub": "Um dos seus outros computadores",
-      "resetCount_many": "{{n}} reposições"
+      "resetCount_many": "{{n}} reposições",
+      "full": "Cheio",
+      "notStarted": "Começa ao usar",
+      "fromDevice": "De {{name}}"
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -1889,6 +1894,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar a última seleção",
       "title": "Permissão predefinida para novas tarefas"
     },
     "imConnection": {
@@ -2919,7 +2925,39 @@
         "errorFailed": "O envio dos registos falhou. Verifique a sua rede e tente novamente.",
         "unavailableNotConfigured": "O envio de registos não está configurado nesta compilação.",
         "unavailableNoConsent": "Tem de aceitar primeiro a Política de Privacidade.",
-        "consentPrompt": "Antes de enviar, lê a <policy>Política de Privacidade</policy> e seleciona <accept>Aceitar</accept>."
+        "consentPrompt": "Antes de enviar, lê a <policy>Política de Privacidade</policy> e seleciona <accept>Aceitar</accept>.",
+        "previewButton": "Pré-visualizar",
+        "previewTooltip": "Inspecione os registos anonimizados e metadados do dispositivo antes de enviar",
+        "errorPreviewExpired": "A pré-visualização expirou ou a conta mudou. Atualizámos a pré-visualização — reveja antes de enviar.",
+        "preview": {
+          "title": "Pré-visualização dos dados de diagnóstico",
+          "description": "Estes são exatamente os registos permitidos e anonimizados e os metadados que seriam enviados. A pré-visualização é local e não envia nada.",
+          "loading": "A recolher e anonimizar registos…",
+          "loadFailed": "Falha ao carregar a pré-visualização de diagnóstico",
+          "refresh": "Atualizar",
+          "confirmUpload": "Enviar estes registos",
+          "summaryKept": "{{count}} registos",
+          "summaryLookback": "Últimos {{days}} dias",
+          "summaryFiltered": "{{count}} filtrados fora da lista",
+          "summaryTrimmed": "{{count}} cortados pelo limite",
+          "metaAppVersion": "Versão da app",
+          "metaPlatform": "Plataforma",
+          "metaOsVersion": "Versão do SO",
+          "metaRegion": "Região",
+          "metaLanguage": "Idioma",
+          "metaDeviceId": "ID do dispositivo",
+          "metaUserId": "ID da conta",
+          "metaSignedOut": "Sem sessão (vazio)",
+          "readOnlyNotice": "Apenas pré-visualização local — o envio está indisponível de momento.",
+          "empty": "Não foram encontrados registos permitidos no período recente.",
+          "searchPlaceholder": "Filtrar por origem, nível ou texto…",
+          "levelFilterAria": "Filtrar por nível de registo",
+          "filterAll": "Todos ({{count}})",
+          "filterWarn": "Avisos ({{count}})",
+          "filterError": "Erros ({{count}})",
+          "noMatches": "Sem registos correspondentes.",
+          "showMore": "Mostrar mais ({{count}} restantes)"
+        }
       },
       "openLogsDirError": "Não foi possível abrir o diretório de registos",
       "autoUpdateLabel": "Instalar atualizações durante a inatividade",
@@ -4068,6 +4106,12 @@
           "createTitle": "Adicionar um fornecedor personalizado",
           "editTitle": "Editar definições da ligação",
           "desc": "Configure um fornecedor compatível com OpenAI / Anthropic."
+        },
+        "keySync": {
+          "title": "Atualizar também os outros motores desta ligação",
+          "sameKey": "Usava a mesma chave",
+          "differentKey": "Atualmente usa outra chave",
+          "help": "Ao guardar, apenas a chave de API é substituída. Os endereços e as definições dos modelos são mantidos."
         },
         "imageGenerationReload": {
           "title": "Recarregar Codex",
@@ -9635,8 +9679,8 @@
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo fornecido por ele, lê a primeira mensagem e escolhe um dos seus modelos ligados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Apresenta cartões de mensagens",
-        "cardExternalLink": "Os cartões podem declarar ligações externas que abrem o navegador após confirmação",
-        "cardExternalLinkDetail": "Clicar numa ligação de um cartão apresenta uma caixa de diálogo de confirmação; o URL só abre no navegador do sistema após a sua aprovação. Apenas são permitidos endereços http/https.",
+        "cardExternalLink": "Ao selecionar uma ligação externa num cartão, esta abre diretamente no navegador",
+        "cardExternalLinkDetail": "Clicar numa ligação de um cartão abre o URL diretamente no navegador do sistema. Apenas são permitidos endereços http/https.",
         "notify": "Pode mostrar dicas do sistema (faixa discreta no topo do ecrã)",
         "notifyDetail": "O texto das dicas é fornecido por este plugin e identificado com o seu nome; as dicas desaparecem automaticamente e nunca bloqueiam o seu trabalho.",
         "badge": "Pode acender um indicador de não lido na entrada Plugins",
@@ -18994,6 +19038,8 @@
         "title": "Eliminar sessão",
         "description": "Eliminar esta sessão? Esta ação não pode ser anulada.",
         "dirtyWorktreeWarning": "O worktree desta sessão tem alterações sem commit; serão guardadas como um snapshot git antes da eliminação (a branch é mantida e pode ser recuperada através do git).",
+        "gitOperationWorktreeWarning": "O Worktree desta sessão tem uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação (o branch é mantido e recuperável via git).",
+        "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta sessão; quaisquer alterações sem commit serão protegidas antes da eliminação.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19002,6 +19048,9 @@
         "description": "Arquivar esta sessão? Será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em ficheiros que ainda não foram incluídas num commit. Por predefinição, são guardadas ao arquivar a tarefa e podem ser restauradas mais tarde na própria tarefa.",
         "unmergedWorktreeWarning": "Esta tarefa tem conflitos de fusão do Git por resolver. O arquivamento preserva o diretório do worktree para os poder resolver, ou selecione abaixo para descartar as alterações por confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarefa tem uma operação Git em curso ou conflitos por resolver. O arquivamento guarda este estado por predefinição para que o possa restaurar mais tarde a partir da tarefa.",
+        "timedOutWorktreeWarning": "Não foi possível verificar a tempo o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
+        "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os ficheiros novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -19104,6 +19153,8 @@
           "title": "Eliminar sessões selecionadas",
           "description": "Eliminar {{count}} sessões selecionadas? Esta ação não pode ser anulada.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão guardadas como snapshots git antes da eliminação.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação.",
+          "unverifiedWorktreeWarning": "Não foi possível verificar o estado do Worktree de {{count}} delas; quaisquer alterações serão protegidas antes da eliminação.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19112,6 +19163,8 @@
           "description": "Arquivar {{count}} sessões selecionadas? Serão removidas da lista.",
           "descriptionWithSkip": "Arquivar {{count}} sessões selecionadas; serão ignoradas {{skip}}. As sessões arquivadas serão removidas da lista.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão guardadas como snapshots git antes de arquivar e poderão ser restauradas a partir das respetivas sessões mais tarde.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes de arquivar e poderá ser restaurado a partir das respetivas sessões mais tarde.",
+          "unverifiedWorktreeWarning": "Não foi possível verificar o estado do Worktree de {{count}} delas; o arquivamento mantém estes Worktrees protegidos por predefinição.",
           "confirm": "Arquivar",
           "cancel": "Cancelar"
         },

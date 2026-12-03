@@ -1216,6 +1216,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
       "checking": "リモートデスクトップを確認中…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操作",
       "settings": "操作",
       "sound": "音声",
+      "showConnectionInfo": "画面に接続情報を表示",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -1696,7 +1698,10 @@
       "resetExpires": "{{date}}まで有効",
       "resetAtLimit": "上限に達すると使用可能",
       "device": "コンピュータ",
-      "deviceSub": "自分の別のコンピュータ"
+      "deviceSub": "自分の別のコンピュータ",
+      "full": "満タン",
+      "notStarted": "使用開始後に計測",
+      "fromDevice": "{{name}} より"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -1821,6 +1826,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "前回の選択を使う",
       "title": "新しいタスクのデフォルト権限"
     },
     "imConnection": {
@@ -2851,7 +2857,39 @@
         "errorFailed": "ログのアップロードに失敗しました。ネットワークを確認して再試行してください",
         "unavailableNotConfigured": "このビルドではログアップロードが設定されていません。",
         "unavailableNoConsent": "先に「プライバシーポリシー」への同意が必要です。",
-        "consentPrompt": "アップロードする前に<policy>プライバシーポリシー</policy>を読み、<accept>同意する</accept>を選択してください。"
+        "consentPrompt": "アップロードする前に<policy>プライバシーポリシー</policy>を読み、<accept>同意する</accept>を選択してください。",
+        "previewButton": "プレビュー",
+        "previewTooltip": "アップロード前に送信されるマスク済み実行記録とデバイス環境情報を確認します",
+        "errorPreviewExpired": "プレビューの有効期限が切れたかアカウントが変更されました。最新の状態に更新しましたので確認後にアップロードしてください",
+        "preview": {
+          "title": "アップロードする診断データのプレビュー",
+          "description": "許可リストとマスク処理を適用した実際の送信内容です。ローカルでのプレビューはネットワーク送信を行いません。",
+          "loading": "実行記録を収集・マスクしています…",
+          "loadFailed": "診断データのプレビュー読み込みに失敗しました",
+          "refresh": "更新",
+          "confirmUpload": "この内容をアップロード",
+          "summaryKept": "{{count}} 件の記録",
+          "summaryLookback": "直近 {{days}} 日間",
+          "summaryFiltered": "対象外 {{count}} 件を除外",
+          "summaryTrimmed": "上限超過 {{count}} 件を削減",
+          "metaAppVersion": "アプリバージョン",
+          "metaPlatform": "プラットフォーム",
+          "metaOsVersion": "OS バージョン",
+          "metaRegion": "リージョン",
+          "metaLanguage": "表示言語",
+          "metaDeviceId": "デバイス ID",
+          "metaUserId": "アカウント ID",
+          "metaSignedOut": "未サインイン（空）",
+          "readOnlyNotice": "現在はローカルプレビューのみ利用できます。アップロードはできません。",
+          "empty": "直近の期間内にアップロード対象の実行記録はありません。",
+          "searchPlaceholder": "スコープ、レベル、内容で検索…",
+          "levelFilterAria": "ログレベルで絞り込む",
+          "filterAll": "すべて ({{count}})",
+          "filterWarn": "警告 ({{count}})",
+          "filterError": "エラー ({{count}})",
+          "noMatches": "一致する記録はありません。",
+          "showMore": "さらに表示（残り {{count}} 件）"
+        }
       },
       "openLogsDirError": "ログディレクトリを開けませんでした",
       "autoUpdateLabel": "アイドル時に更新をインストール",
@@ -3978,6 +4016,12 @@
           "createTitle": "カスタムプロバイダーを追加",
           "editTitle": "接続設定を編集",
           "desc": "OpenAI / Anthropic 互換のプロバイダーを設定します。"
+        },
+        "keySync": {
+          "title": "この接続の他のエンジンも更新",
+          "sameKey": "以前は同じキーを使用",
+          "differentKey": "現在は別のキーを使用",
+          "help": "保存時に API キーのみを置き換えます。アドレスとモデル設定は変更されません。"
         },
         "imageGenerationReload": {
           "title": "Codex を再読み込み",
@@ -9515,8 +9559,8 @@
         "subscribeStartTask": "新しいタスクのモデルを選べます",
         "subscribeStartTaskDetail": "新しいタスクでこのプラグインのモデルを選ぶと、最初のメッセージを読んで、接続済みのモデルから 1 つ選びます。この処理は最初のメッセージを送る前に一度だけ実行されます。",
         "card": "メッセージカードを描画",
-        "cardExternalLink": "カード内で外部リンクを宣言でき、確認後にブラウザで開きます",
-        "cardExternalLinkDetail": "カード内のリンクをクリックすると確認ダイアログが表示され、承認後にシステムブラウザで開きます。http/https アドレスのみ許可されます。",
+        "cardExternalLink": "カード内の外部リンクを選ぶと、ブラウザで直接開きます",
+        "cardExternalLinkDetail": "カード内のリンクをクリックすると、URL をシステムブラウザで直接開きます。http/https アドレスのみ許可されます。",
         "notify": "システム通知を表示可能(画面上部に出る控えめな通知)",
         "notifyDetail": "通知の内容はこのプラグインが提供し、通知にはその名前が表示されます。自動的に消え、操作を妨げることはありません。",
         "badge": "プラグイン入口に未読マークを点灯できます",
@@ -18736,6 +18780,8 @@
         "title": "セッションを削除",
         "description": "このセッションを削除しますか？削除後は復元できません。",
         "dirtyWorktreeWarning": "このセッションの worktree には未コミットの変更があります。削除前に git スナップショットとして自動保存されます（ブランチは保持され、git で復元できます）。",
+        "gitOperationWorktreeWarning": "このセッションの worktree には進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして保存されます（ブランチは残るため git で復元できます）。",
+        "unknownWorktreeWarning": "このセッションの worktree 状態を確認できませんでした。未コミットの変更がある場合は削除前に保護されます。",
         "confirm": "確認",
         "cancel": "キャンセル"
       },
@@ -18744,6 +18790,9 @@
         "description": "このセッションをアーカイブしますか？アーカイブ後はリストから消えます。",
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
         "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
+        "gitOperationWorktreeWarning": "このタスクには進行中の Git 操作または未解決の競合があります。アーカイブ時は既定でこの状態を保存し、後からタスク内で復元できます。",
+        "timedOutWorktreeWarning": "このタスクの worktree 状態を時間内に確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
+        "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
         "discardAndArchive": "破棄してアーカイブ",
@@ -18839,6 +18888,8 @@
           "title": "選択したセッションを削除",
           "description": "選択した {{count}} 件のセッションを削除します。削除後は復元できません。",
           "dirtyWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に未コミットの変更があります。削除前に git スナップショットとして自動保存されます。",
+          "gitOperationWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に進行中の Git 操作または未解決の競合があります。削除前に git スナップショットとして自動保存されます。",
+          "unverifiedWorktreeWarning": "そのうち {{count}} 件は worktree 状態を確認できませんでした。変更がある場合は削除前に保護されます。",
           "confirm": "削除",
           "cancel": "キャンセル"
         },
@@ -18847,6 +18898,8 @@
           "description": "選択した {{count}} 件のセッションをアーカイブします。アーカイブ後はリストから消えます。",
           "descriptionWithSkip": "選択した {{count}} 件のセッションをアーカイブします（{{skip}} はスキップされます）。アーカイブ後はリストから消えます。",
           "dirtyWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に未コミットの変更があります。アーカイブ前に git スナップショットとして自動保存され、後で各セッションから復元できます。",
+          "gitOperationWorktreeWarning": "そのうち {{count}} 件のセッションの worktree に進行中の Git 操作または未解決の競合があります。アーカイブ前に git スナップショットとして自動保存され、後で各セッションから復元できます。",
+          "unverifiedWorktreeWarning": "そのうち {{count}} 件は worktree 状態を確認できませんでした。アーカイブ時は既定で各 worktree を安全に保持します。",
           "confirm": "アーカイブ",
           "cancel": "キャンセル"
         }

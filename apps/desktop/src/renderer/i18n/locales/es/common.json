@@ -1245,6 +1245,7 @@
     "directConnection": "Directo a la computadora",
     "videoRelay": "Retransmisión de vídeo del servidor",
     "screenshotRelay": "Retransmisión de captura de pantalla del servidor",
+    "packetLoss": "Pérdida {{value}}",
     "shortcut": {
       "open": "Abrir escritorio remoto",
       "checking": "Comprobando el escritorio remoto…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Control",
       "settings": "Controles",
       "sound": "Sonido",
+      "showConnectionInfo": "Mostrar información de conexión sobre la imagen",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",
@@ -1748,7 +1750,10 @@
       "resetAtLimit": "Se puede usar al alcanzar un límite de uso",
       "device": "Computadora",
       "deviceSub": "Una de tus otras computadoras",
-      "resetCount_many": "{{n}} restablecimientos"
+      "resetCount_many": "{{n}} restablecimientos",
+      "full": "Completo",
+      "notStarted": "Comienza al usar",
+      "fromDevice": "Desde {{name}}"
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",
@@ -1889,6 +1894,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar la última selección",
       "title": "Permiso predeterminado para nuevas tareas"
     },
     "imConnection": {
@@ -2919,7 +2925,39 @@
         "errorFailed": "Error al cargar el registro. Comprueba tu red y vuelve a intentarlo.",
         "unavailableNotConfigured": "La carga de registros no está configurada en esta compilación.",
         "unavailableNoConsent": "Primero debes aceptar la Política de privacidad.",
-        "consentPrompt": "Antes de subir los registros, lee la <policy>Política de privacidad</policy> y selecciona <accept>Aceptar</accept>."
+        "consentPrompt": "Antes de subir los registros, lee la <policy>Política de privacidad</policy> y selecciona <accept>Aceptar</accept>.",
+        "previewButton": "Vista previa",
+        "previewTooltip": "Revisa los registros anonimizados y metadatos del dispositivo antes de subirlos",
+        "errorPreviewExpired": "La vista previa caducó o cambió la cuenta. Se actualizó la vista previa; revísala antes de subir.",
+        "preview": {
+          "title": "Vista previa de datos de diagnóstico",
+          "description": "Estos son exactamente los registros permitidos y anonimizados y los metadatos que se subirían. La vista previa es local y no envía nada.",
+          "loading": "Recopilando y anonimizando registros…",
+          "loadFailed": "No se pudo cargar la vista previa de diagnóstico",
+          "refresh": "Actualizar",
+          "confirmUpload": "Subir estos registros",
+          "summaryKept": "{{count}} registros",
+          "summaryLookback": "Últimos {{days}} días",
+          "summaryFiltered": "{{count}} filtrados fuera de lista",
+          "summaryTrimmed": "{{count}} recortados por límite",
+          "metaAppVersion": "Versión de la app",
+          "metaPlatform": "Plataforma",
+          "metaOsVersion": "Versión del SO",
+          "metaRegion": "Región",
+          "metaLanguage": "Idioma",
+          "metaDeviceId": "ID del dispositivo",
+          "metaUserId": "ID de la cuenta",
+          "metaSignedOut": "Sin sesión (vacío)",
+          "readOnlyNotice": "Solo vista previa local: la subida no está disponible por ahora.",
+          "empty": "No se encontraron registros permitidos en el período reciente.",
+          "searchPlaceholder": "Filtrar por origen, nivel o texto…",
+          "levelFilterAria": "Filtrar por nivel de registro",
+          "filterAll": "Todos ({{count}})",
+          "filterWarn": "Avisos ({{count}})",
+          "filterError": "Errores ({{count}})",
+          "noMatches": "No hay registros coincidentes.",
+          "showMore": "Mostrar más ({{count}} restantes)"
+        }
       },
       "openLogsDirError": "No se pudo abrir el directorio de registros",
       "autoUpdateLabel": "Instalar actualizaciones mientras está inactivo",
@@ -4068,6 +4106,12 @@
           "createTitle": "Agregar un proveedor personalizado",
           "editTitle": "Editar configuración de conexión",
           "desc": "Configura un proveedor compatible con OpenAI / Anthropic."
+        },
+        "keySync": {
+          "title": "Actualizar también los otros motores de esta conexión",
+          "sameKey": "Antes usaba la misma clave",
+          "differentKey": "Ahora usa una clave diferente",
+          "help": "Al guardar solo se reemplaza la clave API. Se conservan las direcciones y los ajustes de los modelos."
         },
         "imageGenerationReload": {
           "title": "Recargar Codex",
@@ -9635,8 +9679,8 @@
         "subscribeStartTask": "Puede elegir el modelo de las tareas nuevas",
         "subscribeStartTaskDetail": "Cuando una tarea nueva usa un modelo que ofrece, lee el primer mensaje y elige uno de tus modelos conectados. Este punto solo se ejecuta antes del primer mensaje.",
         "card": "Representa tarjetas de mensajes",
-        "cardExternalLink": "Las tarjetas pueden declarar enlaces externos que abren tu navegador tras tu confirmación",
-        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta se muestra un cuadro de diálogo de confirmación; la URL se abre en el navegador de tu sistema solo después de que lo apruebes. Solo se permiten direcciones http/https.",
+        "cardExternalLink": "Al pulsar un enlace externo de una tarjeta, se abre directamente en el navegador",
+        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta, la URL se abre directamente en el navegador de tu sistema. Solo se permiten direcciones http/https.",
         "notify": "Puede mostrar avisos del sistema (un banner discreto en la parte superior de la pantalla)",
         "notifyDetail": "El texto del aviso lo proporciona este complemento y lleva su nombre; los avisos desaparecen automáticamente y nunca bloquean tu trabajo.",
         "badge": "Puede iluminar una marca de no leído en la entrada de Complementos",
@@ -18994,6 +19038,8 @@
         "title": "Eliminar sesión",
         "description": "¿Eliminar esta sesión? Esta acción no se puede deshacer.",
         "dirtyWorktreeWarning": "El worktree de esta sesión tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
+        "gitOperationWorktreeWarning": "El worktree de esta sesión tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminar (la rama se conserva y se puede recuperar mediante git).",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta sesión; cualquier cambio sin confirmar quedará protegido antes de eliminar.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19002,6 +19048,9 @@
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
         "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarea tiene una operación de Git en curso o conflictos sin resolver. Al archivar se guarda este estado de forma predeterminada para que puedas restaurarlo más tarde desde la tarea.",
+        "timedOutWorktreeWarning": "No se pudo comprobar a tiempo el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -19104,6 +19153,8 @@
           "title": "Eliminar sesiones seleccionadas",
           "description": "¿Eliminar {{count}} sesiones seleccionadas? Esta acción no se puede deshacer.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de eliminarlas.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de eliminarlas.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; cualquier cambio quedará protegido antes de eliminar.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19112,6 +19163,8 @@
           "description": "¿Archivar {{count}} sesiones seleccionadas? Se quitarán de la lista.",
           "descriptionWithSkip": "Archivar {{count}} sesiones seleccionadas; se omitirán {{skip}}. Las sesiones archivadas se quitarán de la lista.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de archivarlas y se podrán restaurar desde sus sesiones más adelante.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de archivarlas y se podrá restaurar desde sus sesiones más adelante.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; al archivar se mantienen protegidos de forma predeterminada.",
           "confirm": "Archivar",
           "cancel": "Cancelar"
         },
