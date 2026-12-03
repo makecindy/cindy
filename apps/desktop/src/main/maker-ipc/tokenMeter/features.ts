@@ -378,6 +378,13 @@ function walkContent(
       const text = typeof content.text === 'string' ? content.text : content[kind];
       if (typeof text === 'string') countText(counts, text, resolve);
       else countUnknown(counts, content, resolve);
+      // 文本块可能还携带 pid/element_token 等周边字段：逐字段补计，不再漏掉。
+      for (const fieldKey of Object.keys(content)) {
+        if (fieldKey === 'text' || fieldKey === 'type' || fieldKey === kind) continue;
+        // undefined 字段不进 JSON（与 unknown 口径一致），跳过不计。
+        if (content[fieldKey] === undefined) continue;
+        countUnknown(counts, content[fieldKey], resolve);
+      }
       return;
     }
     if (kind && CALL_BLOCK_TYPES.has(kind)) {
@@ -590,6 +597,12 @@ async function walkContentAsync(
       const text = typeof content.text === 'string' ? content.text : content[kind];
       if (typeof text === 'string') await countTextAsync(counts, text, resolve, maybeYield);
       else await countUnknownAsync(counts, content, resolve, maybeYield);
+      for (const fieldKey of Object.keys(content)) {
+        if (fieldKey === 'text' || fieldKey === 'type' || fieldKey === kind) continue;
+        // undefined 字段不进 JSON（与 unknown 口径一致），跳过不计。
+        if (content[fieldKey] === undefined) continue;
+        await countUnknownAsync(counts, content[fieldKey], resolve, maybeYield);
+      }
       return;
     }
     if (kind && CALL_BLOCK_TYPES.has(kind)) {

@@ -390,6 +390,22 @@ describe('token meter features', () => {
     expect(asyncCounts).toEqual(syncCounts);
     expect(syncCounts.digits).toBeGreaterThan(1_000);
   });
+
+  it('counts the extra fields a text block carries alongside its text', () => {
+    // 文本块常带 pid/element_token 等周边字段：只计 text 会漏计（Greptile 第 10 轮）。
+    const body = {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'hello world', pid: 12345, element_token: 'abc-def' }],
+        },
+      ],
+    };
+    const counts = featureCountsOfRequestBody(body);
+    // 文本本尊 11 个字母 + pid 的 5 位数字都要计入。
+    expect(counts.latin).toBeGreaterThanOrEqual(11);
+    expect(counts.digits).toBeGreaterThanOrEqual(5);
+  });
 });
 
 describe('token meter estimator', () => {
