@@ -27,11 +27,13 @@ Nara 2026-12-02 iOS 回前台日志（Nara #100、#88）：同账号电脑的 Ag
 故障半径三问：① 证据是本机 Agent-Net 目录对这一台电脑仍在线、只是本机这条连接断了，不涉及其它对端；目录报它离线、对方
 关闭远控、撤权、换连接、退后台或换账号都立刻结束等待，各自按原路快速失败或硬清理（关闭远控仍立即清镜像，撤权照旧清）；
 ② 只延后这台电脑的请求失败与镜像清理，上限 5 秒／30 秒；不发请求、不加轮询、不唤醒后台，重拨仍由 socket 自己的退避负责；
-等待中的请求只能发到它开始时的那条连接与那个账号，换了就以 `NOT_CONNECTED` 结束、不发出；重发的 link-open 同一请求号、
+等待中的请求只能发到它开始时的那条连接与那个账号，换了就以 `NOT_CONNECTED` 结束、不发出；用户主动关闭只唤醒该设备的旧请求，
+以 `LINK_NOT_OPEN` 结束；即使等完才关闭，尚未发出的握手也不会重新建链。重发的 link-open 同一请求号、
 只此一次，被控端对重复请求号原样应答（#14692）；③ `packages/agent-net/src/__tests__/portableSocket.test.ts`「resends a
 waiting link-open after its connection closes and the peer dials again」经真实 `DeviceLinkClient` 与 socket 复现生产顺序
 （修复前新连接上没有 link-open）；`historyViewProvider.test.tsx`「Provider Agent-Net peer redial window」经真实 Provider
-验证等到重拨后发出、目录离线／关闭远控／撤权立即结束、5 秒上限、换账号不串号（修复前等重拨的一格立即 `DEVICE_OFFLINE`）；
+验证等到重拨后发出、目录离线／关闭远控／撤权立即结束、5 秒上限、换账号不串号（修复前等重拨的一格立即 `DEVICE_OFFLINE`），
+以及主动关闭在等待中或首次发送前都不会让旧请求重新建链；
 `presenceRecovery.test.ts`「defers cleanup while the connection is being redialed …」验证镜像清理推迟与 30 秒上限。
 只改客户端本地行为，不改 wire 格式，中继与自建中转无需改动。
 

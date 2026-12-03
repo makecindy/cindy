@@ -895,14 +895,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const userCloseEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
     let ownRequest: object | undefined;
     const checkAvailability = () => {
+      if ((userCloseEpochsRef.current.get(deviceId) ?? 0) !== userCloseEpoch) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed before the handshake was sent');
+      }
       // A pre-send recovery may wait for the relay first. openLink clears a user
       // close, so recheck right before the handshake.
       if (presendRecovery) {
         if (clientRef.current !== client) {
           throw new DeviceLinkError('NOT_CONNECTED', 'pre-send recovery is no longer current');
         }
-        if ((userCloseEpochsRef.current.get(deviceId) ?? 0) !== userCloseEpoch
-          || client.isOutboundExplicitlyClosed(deviceId)) {
+        if (client.isOutboundExplicitlyClosed(deviceId)) {
           throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed during pre-send recovery');
         }
         const waiters = presendRecoveryWaitersRef.current.get(deviceId);
@@ -2454,13 +2456,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   // A request for a computer whose Agent-Net connection just dropped waits (bounded) for the socket's redial instead of
   // failing at once with DEVICE_OFFLINE; afterwards the caller's usual availability check decides. It must still go to the
   // connection and account it started on: a request of the previous account never moves to the next one's link.
-  const waitForReconnectingPeer = useCallback(async (deviceId: string) => {
+  const waitForReconnectingPeer = useCallback((deviceId: string) => {
     const client = clientRef.current;
     if (!client || !isPeerReconnecting(deviceId)) return;
     const owner = getMobileAuthOwner();
-    const current = () => clientRef.current === client && isMobileAuthOwnerCurrent(owner) && !backgroundReleaseInFlightRef.current;
-    await peerReconnectWaits.wait(deviceId, () => current() && isPeerReconnecting(deviceId));
-    if (!current()) throw new DeviceLinkError('NOT_CONNECTED', 'link changed while the computer was reconnecting');
+    const releaseGeneration = backgroundReleaseGenerationRef.current;
+    const closeEpoch = userCloseEpochsRef.current.get(deviceId) ?? 0;
+    const current = () => clientRef.current === client && isMobileAuthOwnerCurrent(owner)
+      && backgroundReleaseGenerationRef.current === releaseGeneration && !backgroundReleaseInFlightRef.current;
+    const wasClosed = () => (userCloseEpochsRef.current.get(deviceId) ?? 0) !== closeEpoch;
+    const ready = peerReconnectWaits.wait(deviceId, () => current() && !wasClosed() && isPeerReconnecting(deviceId));
+    const assertCurrent = () => {
+      if (!current()) throw new DeviceLinkError('NOT_CONNECTED', 'link changed while the computer was reconnecting');
+      if (wasClosed()) throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while the computer was reconnecting');
+    };
+    return { ready, assertCurrent };
   }, [isPeerReconnecting, peerReconnectWaits]);
   // Signing out or switching accounts ends every wait at once; the waiter then finds its owner gone and fails NOT_CONNECTED.
   useEffect(() => subscribeMobileAuthOwner(() => peerReconnectWaits.notify()), [peerReconnectWaits]);
@@ -2468,7 +2478,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const openLink = useCallback(
     async (deviceId: string) => {
       registryRef.current.trackOpenLink(deviceId);
-      await waitForReconnectingPeer(deviceId);
+      const reconnect = waitForReconnectingPeer(deviceId);
+      if (reconnect) {
+        await reconnect.ready;
+        reconnect.assertCurrent();
+      }
       return sendOpenLinkOnce(requireClient(clientRef.current), deviceId).request;
     },
     [sendOpenLinkOnce, waitForReconnectingPeer],
@@ -2477,7 +2491,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const reopenLink = useCallback(
     async (deviceId: string) => {
       registryRef.current.trackOpenLink(deviceId);
-      await waitForReconnectingPeer(deviceId);
+      const reconnect = waitForReconnectingPeer(deviceId);
+      if (reconnect) {
+        await reconnect.ready;
+        reconnect.assertCurrent();
+      }
       return sendOpenLinkOnce(
         requireClient(clientRef.current),
         deviceId,
@@ -2523,7 +2541,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     forcedPeerRecoveryIntentRef.current.cancel(deviceId);
     openLinkInFlightRef.current.delete(deviceId);
     clientRef.current?.closeLink(deviceId, 'user');
-  }, []);
+    peerReconnectWaits.notify(deviceId);
+  }, [peerReconnectWaits]);
 
   const invoke = useCallback(async <T,>(
     deviceId: string,
@@ -2536,7 +2555,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // never after it settles, so a transport that settled without one never wrote it (see `invokeSendEvidence`).
     const evidence = invokeSendEvidence(opts);
     const { onRequestWritten, viaTransport } = evidence;
+    const reconnect = waitForReconnectingPeer(deviceId);
     const preSend = () => {
+      reconnect?.assertCurrent();
       if (presenceAvailableByDeviceRef.current.get(deviceId) === false) {
         const disabled = presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
@@ -2544,12 +2565,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       opts?.preSend?.();
     };
     try {
-      await waitForReconnectingPeer(deviceId);
+      if (reconnect) await reconnect.ready;
       preSend();
       const client = requireClient(clientRef.current);
       const send = (requestChannel = channel, requestArgs = args, check = preSend) => invokeWithHistoryViewCapability(
         requestChannel,
         async () => {
+          reconnect?.assertCurrent();
           // Reuse the existing peer-scoped handshake cache and its invalidation.
           // A late accept from an obsolete link must not declare a downgrade.
           const tracked = sendOpenLinkOnce(client, deviceId);
@@ -2561,6 +2583,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           return accepted;
         },
         async () => {
+          reconnect?.assertCurrent();
           if (!isSharedTaskPeer(deviceId)) {
             const result = await viaTransport(async () => {
               try {

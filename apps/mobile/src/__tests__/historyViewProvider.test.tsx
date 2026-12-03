@@ -2612,7 +2612,7 @@ describe('Provider Agent-Net peer redial window', () => {
   } as const;
   // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
   const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
-  async function startDropped() {
+  async function startDropped(request: () => Promise<unknown> = () => context.invoke('host', 'maker:send', [])) {
     vi.useFakeTimers();
     const client = transport.clients[0];
     await act(async () => { client.presenceChanged(hostOnline); });
@@ -2621,7 +2621,7 @@ describe('Provider Agent-Net peer redial window', () => {
     let settled: unknown;
     let done = false;
     await act(async () => {
-      void context.invoke('host', 'maker:send', []).then(
+      void request().then(
         value => { settled = value; done = true; }, error => { settled = error; done = true; });
     });
     return { client, result: () => ({ done, settled }) };
@@ -2642,6 +2642,46 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
     expect(result()).toEqual({ done: true, settled: 'history page' });
     expect(sends(client)).toHaveLength(1);
+  });
+
+  it.each([
+    ['openLink', () => context.openLink('host')],
+    ['reopenLink', () => context.reopenLink('host')],
+    ['invoke', () => context.invoke('host', 'maker:send', [])],
+  ] as const)('cancels a waiting %s when the user closes the link', async (_name, request) => {
+    const { client, result } = await startDropped(request);
+    expect(result().done).toBe(false);
+    client.openLink.mockClear();
+
+    await act(async () => { context.closeLink('host'); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.openLink).not.toHaveBeenCalled();
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not send a link-open if the user closes during connection readiness after redial', async () => {
+    const { client, result } = await startDropped(() => context.openLink('host'));
+    client.openLink.mockClear();
+    let online!: () => void;
+    client.waitUntilOnline.mockImplementation(() => new Promise<never>(resolve => {
+      online = () => resolve(undefined as never);
+    }));
+    client.status = 'connecting';
+
+    await act(async () => { client.presenceChanged(hostOnline); });
+    expect(client.waitUntilOnline).toHaveBeenCalled();
+    expect(result().done).toBe(false);
+    await act(async () => {
+      context.closeLink('host');
+      client.status = 'online';
+      online();
+    });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
+    expect(client.openLink).not.toHaveBeenCalled();
+
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
   });
 
   it.each([
