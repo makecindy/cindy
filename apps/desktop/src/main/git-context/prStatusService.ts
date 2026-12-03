@@ -383,7 +383,9 @@ export class PrStatusService {
     const expiresAt = cached ? this.computeExpiresAt(q, cached) : undefined;
     if (!refresh && cached && expiresAt! > now) return cached.result;
     if (!refresh && this.isForbiddenBackoffActive(key, now)) {
-      if (cached && cached.staleUntil > now) return cached.result;
+      // 侧栏可以先用过期缓存。要求新鲜结果的读取不能把限流前的「通过」固定下来，
+      // 也不为了绕过退避再打一次 GitHub。
+      if (!waitForFresh && cached && cached.staleUntil > now) return cached.result;
       return { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' };
     }
     if (!refresh && !waitForFresh && cached && cached.staleUntil > now) {

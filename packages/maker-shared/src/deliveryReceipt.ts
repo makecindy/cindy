@@ -12,7 +12,13 @@ export const DELIVERY_RECEIPT_COMMAND_CAP = 3;
 const COMMAND_LINE_CAP = 120;
 
 /** 与 agentHandoff 的命令工具名同一份，不另放宽。 */
-export const DELIVERY_COMMAND_TOOL_NAMES = new Set(['Bash', 'shell', 'exec_command', 'local_shell']);
+export const DELIVERY_COMMAND_TOOL_NAMES = new Set([
+  'Bash',
+  'shell',
+  'exec_command',
+  'local_shell',
+  'powershell',
+]);
 
 const NEW_FILE_STATUSES = new Set(['added', 'untracked', 'copied']);
 

@@ -148,6 +148,23 @@ describe('buildDeliveryReceipt', () => {
     expect(judgeCommandOutcome({ text: 'Process exited with code 0' })).toBe('exit 0');
   });
 
+  it('keeps a failed Pi PowerShell command', () => {
+    const receipt = buildDeliveryReceipt({
+      title: 'Windows checks',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'ps',
+          content: { toolName: 'powershell', toolUseId: 'ps', input: { command: 'pnpm test' } },
+        },
+        { role: 'tool_result', toolUseId: 'ps', content: 'Process exited with code 1' },
+      ],
+    });
+    expect(receipt.verification.items).toEqual([
+      { command: 'pnpm test', outcome: 'exit 1', failed: true },
+    ]);
+  });
+
   it('keeps a created file in outputs after a later edit, and drops it after deletion', () => {
     const kept = buildDeliveryReceipt({
       title: 'Report',
