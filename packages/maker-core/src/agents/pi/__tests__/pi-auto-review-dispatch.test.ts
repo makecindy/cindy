@@ -1975,7 +1975,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     let terminalBeforeSendResolved = false;
     void (async () => {
       for await (const event of handle.events()) {
-        if ((event.type === 'done' || event.type === 'status') && !sendResolved) {
+        // 只锁终态: send 入口可以推 isRunning 的 turn-start 文案(与 claude-code 同),
+        // 但不许在派发返回前就冒出 done / 停表状态。
+        const terminal = event.type === 'done'
+          || (event.type === 'status' && (event.data as { isRunning?: boolean }).isRunning === false);
+        if (terminal && !sendResolved) {
           terminalBeforeSendResolved = true;
         }
         events.push(event as unknown as Record<string, unknown>);

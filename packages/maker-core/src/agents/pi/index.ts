@@ -212,6 +212,7 @@ import {
 } from './context-mode-doctor-path.js';
 import { isDeterministicHostCompactFailure } from '../shared/auto-compact-controller.js';
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
+import { pickTurnStartStatus, type OneShotState } from '../shared/turn-start-phrases.js';
 import { formatManagedImageReferences } from '../shared/managed-image-reference.js';
 import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
@@ -274,6 +275,8 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTurnStartReset,
+  pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
   rollbackPiHostTurnStart,
   setPiTranslateModel,
@@ -4366,6 +4369,9 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    // turn-start 文案的 one-shot 展示计数 / 阶梯保底,与 Claude Code、Codex 用同一套抽样规则。
+    // 和 claude 一样放在 handle 级: 同一任务的多个 send 共享展示与保底进度。
+    const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
@@ -8445,6 +8451,7 @@ export class PiAgent extends BaseAgent {
         activeTurnPermissionPolicyOwner = Symbol('pi-turn-permission-policy');
         activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
         let providerAccepted = false;
+        let turnStartStatusPushed = false;
         let promptRequestStarted = false;
         let reviewIntentUpdated = false;
         try {
@@ -8587,6 +8594,22 @@ export class PiAgent extends BaseAgent {
             ? await readPiUserEntryIds()
             : null;
           if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'send');
+          // 与 Claude Code / Codex 对齐: send 入口先推一条带昵称的 turn-start 文案。
+          // 否则从 send 到 pi 第一个事件(message_start/thinking)之间状态条全黑,
+          // 回来时又只给一句泛化的 Working…,三套 harness 的用户体感不一致。
+          // pi 自己的事件一到就会覆盖它; 抽中 one-shot 引导也在这里推进展示次数,
+          // 与 claude-code 的记账时机(所有取消守卫之后、派发之前)一致。
+          const turnStartPick = pickTurnStartStatus(sendOpts?.userName, oneShotTipState);
+          if (turnStartPick.oneShotId) {
+            const pickedOneShotId = turnStartPick.oneShotId;
+            oneShotTipState.displayed.set(
+              pickedOneShotId,
+              (oneShotTipState.displayed.get(pickedOneShotId) ?? 0) + 1,
+            );
+            oneShotTipState.pity.delete(pickedOneShotId);
+          }
+          pushPiTurnStartStatus(queue, ctx, turnStartPick.text);
+          turnStartStatusPushed = true;
           try {
             doctorCommandActivity.enter(isDoctorCommand);
             const { resp, pendingTurnStartToken } = await runExclusivePiRpc(async () => {
@@ -8783,15 +8806,18 @@ export class PiAgent extends BaseAgent {
               autoReviewDecisionCache.clear();
             }
           }
+          // 只有明确拒收才算「这一轮没投出去」: 请求已开始且结果未知时不收状态条,
+          // 那一路下面会改判成 unconfirmed, 留给 pi 事件自己收尾。
+          const dispatchRejected = err instanceof TurnDispatchRejectedError;
+          const dispatchAbortedEarly = !promptRequestStarted;
+          if (turnStartStatusPushed && !providerAccepted && (dispatchRejected || dispatchAbortedEarly)) {
+            pushPiTurnStartReset(queue, ctx);
+          }
           // Before proc.request the turn is known not to have reached Pi. Once
           // request starts, a transport/write/envelope failure cannot prove
           // whether Pi accepted the prompt; only success:false is an explicit
           // rejection. Fence every other unknown result before Goal may resume.
-          if (
-            promptRequestStarted
-            && !providerAccepted
-            && !(err instanceof TurnDispatchRejectedError)
-          ) {
+          if (promptRequestStarted && !providerAccepted && !dispatchRejected) {
             const detail = err instanceof Error ? err.message : String(err);
             throw new TurnDispatchUnconfirmedError(
               `Pi did not confirm prompt acceptance: ${detail}`,
