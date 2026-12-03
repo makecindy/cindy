@@ -2033,6 +2033,47 @@ describe('cindy-bridge extension source', () => {
     expect(JSON.stringify(google)).toContain('call_bad');
   });
 
+  it('keeps a reused-id success result that merely quotes the validation text (greptile P1)', () => {
+    const filter = loadRejectedToolCallFilter();
+    const quoted = {
+      contents: [
+        { role: 'model', parts: [{ functionCall: { id: 'call_bad', name: 'codemode', args: {} } }] },
+        {
+          role: 'user',
+          parts: [{
+            functionResponse: {
+              id: 'call_bad',
+              name: 'codemode',
+              // 成功结果的 response.output 逐字引用校验文案：字段本身不是 error，
+              // 绝不构成证据，调用与结果都必须原样保留。
+              response: { output: '源码包含 Validation failed for tool "codemode"' },
+            },
+          }],
+        },
+      ],
+    };
+    const out = filter(quoted, new Set(['call_bad']));
+    expect(out).toBe(quoted);
+  });
+
+  it('still drops pairs whose google response object has no recognizable text field', () => {
+    const filter = loadRejectedToolCallFilter();
+    const unknown = {
+      contents: [
+        { role: 'model', parts: [{ functionCall: { id: 'call_bad', name: 'codemode', args: {} } }] },
+        {
+          role: 'user',
+          parts: [{
+            functionResponse: { id: 'call_bad', name: 'codemode', response: { weird: 1 } },
+          }],
+        },
+      ],
+    };
+    const out = filter(unknown, new Set(['call_bad']));
+    // 未识别形态沿用旧行为按拒收删（锁死安全侧），整轮剔除后按交替规则合并。
+    expect(out.contents).toEqual([]);
+  });
+
   it('keeps legitimate turns that reuse a rejected tool call id (greptile P1)', () => {
     // 测试价值：纯过滤函数的可观察结果——同 ID 跨轮复用时，只有携带校验失败证据
     // 的那一对被删，之前/之后的合法调用与结果保留。Bug 依据：拒收记录按 ID 记账，

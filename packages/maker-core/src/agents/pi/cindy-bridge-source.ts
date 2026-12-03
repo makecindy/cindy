@@ -5170,13 +5170,20 @@ export default async function cindyBridge(piApi: any) {
     // 拒收集 + 结果带校验失败证据」的那一对才删；调用块按出现次序 FIFO 与
     // 结果配对(pi 按调用次序记录结果)，保证删的是被拒的那一次。
     const isEvidence = (text: string): boolean => text.trim().startsWith(validationPrefix);
-    const resultText = (entry: any): { text: string; wrapped?: boolean } | undefined => {
+    const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
       if (typeof entry?.content === 'string') return { text: entry.content };
       if (typeof entry?.output === 'string') return { text: entry.output };
       const response = entry?.functionResponse?.response;
       if (typeof response === 'string') return { text: response };
-      // Google 的 response 可能包一层对象，字段位置不固定：退化为子串匹配。
-      if (response && typeof response === 'object') return { text: JSON.stringify(response), wrapped: true };
+      if (response && typeof response === 'object') {
+        // google-shared 转换器只产两种形态：成功放 output、错误放 error("Use
+        // \"output\" key for success, \"error\" key for errors")。证据只在 error
+        // 字段里找——成功结果即使逐字引用校验文案也不构成证据，整段 JSON 子串
+        // 搜索会把这类合法结果连同调用一起误删(greptile P1)。
+        if (typeof response.error === 'string') return { text: response.error, evidenceField: true };
+        if (typeof response.output === 'string') return { text: response.output, evidenceField: false };
+        return undefined;
+      }
       return Array.isArray(entry?.content) ? { text: joinTextBlocks(entry.content) } : undefined;
     };
     // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
@@ -5200,11 +5207,9 @@ export default async function cindyBridge(piApi: any) {
       const front = queue && queue.length ? queue.shift() : undefined;
       if (!front) return true; // 孤立结果：沿用旧行为按拒收 ID 删除。
       const info = resultText(entry);
-      // 文本形态未知(未知编码)时沿用旧行为；wrapped 是 JSON 包装，引号已被
-      // 转义成 \"，用去引号前缀做子串匹配，否则证据永远对不上。
-      front.drop = info === undefined || (info.wrapped
-        ? info.text.includes(validationPrefix.replace(/"/g, ''))
-        : isEvidence(info.text));
+      // 文本形态未知(未知编码)时沿用旧行为按拒收删(锁死安全侧)；明确标记为
+      // 成功字段(output)的结果永不构成证据，直接保留。
+      front.drop = info === undefined || (info.evidenceField === false ? false : isEvidence(info.text));
       if (front.drop) markRemoval(front.array, front.index);
       return front.drop;
     };
