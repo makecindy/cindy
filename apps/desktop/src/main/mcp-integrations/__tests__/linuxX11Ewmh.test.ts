@@ -1,3 +1,4 @@
+import { isAscii } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -216,9 +217,7 @@ ns["main"]([])
       timeout: 5_000,
     });
     // Every byte must be pure 7-bit ASCII so arbitrary chunk splits cannot bisect multi-byte UTF-8.
-    for (const byte of rawBuf) {
-      expect(byte).toBeLessThan(0x80);
-    }
+    expect(isAscii(rawBuf)).toBe(true);
 
     // Reproduce computer.ts runProcess per-chunk toString('utf8') across odd 17-byte boundaries.
     let reassembled = '';
