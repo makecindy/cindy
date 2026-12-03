@@ -7,6 +7,10 @@ export default {
   notCovered:
     'Full Worker creation popover, model/device selection, native folder dialog, filesystem discovery, IPC and actual worktree creation',
   cases: {
+    'worker-palette': { about: 'Selected Worker spectrum and uploaded SVG follow the actual pill surface; idle and plain artwork remain unchanged' },
+    'worker-model-identity': { about: '360px: source logo, managed route star, remote signal, legacy fallback, plugin identity, status' },
+    'worker-model-identity-narrow': { about: '203px: source logo, identity, clipped model without hyphen splitting and four states' },
+
     'worker-information': {
       about: 'Worker identity, activity, unread, copy, and both list layouts at standard width',
     },
@@ -51,6 +55,14 @@ export default {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worker-palette') {
+      await checkWorkerPalette(page, ui);
+      return;
+    }
+    if (ui.case.startsWith('worker-model-identity')) {
+      await checkModelIdentity(page, ui);
+      return;
+    }
     if (ui.case === 'worker-information-offline') {
       await checkUnavailableWorker(page, ui);
       return;
@@ -199,6 +211,113 @@ export default {
     await ui.capture('remembered-source-branch');
   },
 };
+
+// Real Worker toolbar/list/detail: source logo from the catalog must take precedence
+// over the provider's (different) brand, route and remote marks never stack, and a
+// missing source must keep the engine identity. Both menu entries use the same rows.
+async function checkModelIdentity(page, ui) {
+  const panel = page.getByTestId('identity-panel');
+  const t = key => ui.t(`orca.rolePill.${key}`);
+  const scroller = panel.getByTestId('worker-tabs-scroller');
+  const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
+  await managed.locator('[data-route-source-mark]').waitFor();
+  assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
+  // DESIGN §15.14 (2026-12-03): the short pills, not the menus or detail,
+  // use the dense artwork, proportional badges and marked-only extra gap.
+  // Measure actual browser geometry because jsdom cannot expose CSS gaps.
+  const pillChecks = [];
+  const measurePill = async (pill, badge) => {
+    const dimensions = await pill.locator('[data-worker-source-mark]').evaluate(el => {
+      const logo = el.querySelector('svg').getBoundingClientRect();
+      const avatar = el.getBoundingClientRect();
+      const text = el.nextElementSibling.getBoundingClientRect();
+      const star = el.querySelector('[data-route-source-mark] > svg:last-child')?.getBoundingClientRect();
+      const remote = el.querySelector('[data-remote-source-mark] > svg:last-child')?.getBoundingClientRect();
+      return { width: logo.width, height: el.parentElement.getBoundingClientRect().height,
+        gap: text.left - avatar.right, star: star?.width, remote: remote?.width,
+        starTop: star && star.top - el.parentElement.getBoundingClientRect().top };
+    });
+    // Defer assertions until after capture so --compare retains the matching
+    // before screenshots even when the baseline fails the new contract.
+    pillChecks.push(() => {
+      assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
+      assert.equal(dimensions.gap, badge ? 8 : 6);
+      if (badge === 'route') {
+        assert.equal(dimensions.star, 7);
+        assert.ok(closeTo(dimensions.starTop, 3.5), JSON.stringify(dimensions));
+      } else if (badge === 'remote') {
+        assert.ok(Math.abs(dimensions.remote - 15.744) < 0.05);
+      }
+    });
+  };
+  await measurePill(managed, 'route');
+  await measurePill(scroller.getByRole('button', { name: /^researcher/ }).nth(1), 'remote');
+  await measurePill(scroller.getByRole('button', { name: /^普通来源/ }), null);
+  await measurePill(scroller.getByRole('button', { name: /^Unknown source/ }), null);
+  await ui.capture('source-pills');
+  await managed.hover();
+  const card = page.getByRole('dialog', { name: 'researcher', exact: true });
+  await card.getByText(await t('status.running')).waitFor();
+  await card.getByText('Codex', { exact: true }).waitFor();
+  assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').first().boundingBox()).width, 13);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
+  await ui.capture('source-detail');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  const layout = panel.getByRole('button', { name: await t('layoutMenuLabel') });
+  await layout.click();
+  const menuHeader = panel.getByText(await t('workersHeader'), { exact: true });
+  const menu = menuHeader.locator('../..');
+  const check = async () => {
+    const route = menu.getByRole('button', { name: /^researcher #researcher / });
+    const remote = menu.getByRole('button', { name: /^researcher #researcher-2 / });
+    const legacy = menu.getByRole('button', { name: /^Unknown source/ });
+    const normal = menu.getByRole('button', { name: /^普通来源/ });
+    const plugin = menu.getByRole('button', { name: /^Plugin worker/ });
+    await route.locator('[data-route-source-mark]').waitFor();
+    await remote.locator('[data-remote-source-mark]').waitFor();
+    assert.equal(await route.locator('[data-remote-source-mark]').count(), 0);
+    assert.equal(await remote.locator('[data-route-source-mark]').count(), 0);
+    const geometry = el => {
+      const logo = el.children[0].getBoundingClientRect();
+      const signal = el.children[1].getBoundingClientRect();
+      return { logo: [logo.width, logo.height], signal: [signal.width, signal.height],
+        right: signal.right - logo.right, top: signal.top - logo.top };
+    };
+    const reference = page.getByTestId('identity-remote-composer').locator('[data-remote-source-mark]');
+    await reference.waitFor();
+    const remoteGeometry = await remote.locator('[data-remote-source-mark]').evaluate(geometry);
+    const composerGeometry = await reference.evaluate(geometry);
+    for (const key of ['right', 'top']) assert.ok(closeTo(remoteGeometry[key], composerGeometry[key]));
+    assert.deepEqual(remoteGeometry.logo, composerGeometry.logo);
+    assert.deepEqual(remoteGeometry.signal, composerGeometry.signal);
+    assert.equal(await normal.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    assert.equal(await legacy.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    await plugin.getByRole('img', { name: 'Antigravity' }).waitFor();
+    await route.getByRole('img', { name: 'Codex' }).waitFor();
+    await normal.getByRole('img', { name: await t('errorBadgeAria') }).waitFor();
+    await legacy.getByRole('img', { name: await t('awaitingBadgeAria') }).waitFor();
+    await remote.getByRole('img', { name: await t('unread') }).waitFor();
+    const mark = route.locator('[data-route-source-mark] > svg').first();
+    const bounds = await mark.boundingBox();
+    assert.equal(bounds.width, 13);
+    assert.equal(bounds.height, 13);
+    assert.equal((await route.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 8);
+    assert.equal(await legacy.locator('[data-worker-model-name]').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
+  };
+  await check();
+  await ui.capture('source-tabs-menu');
+  await menu.getByRole('button', { name: await t('layoutDropdown') }).click();
+  const trigger = panel.getByRole('button', { name: /^researcher/ }).first();
+  await trigger.locator('[data-route-source-mark]').waitFor();
+  await measurePill(trigger, 'route');
+  await ui.capture('source-collapsed-trigger');
+  await trigger.click();
+  await check();
+  await ui.capture('source-dropdown-menu');
+  pillChecks.forEach(checkPill => checkPill());
+}
 
 // UI regression. The previous error badge and blue dot occupied a different vertical slot
 // from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
@@ -410,7 +529,7 @@ async function checkWorkerInformation(page, ui) {
     await card.getByText('#researcher-2').waitFor();
     await card.getByText('xd-litellm', { exact: true }).waitFor();
     const done = await t('status.done');
-    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), `Codex · ${done}`);
+    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), done);
     assert.equal(await card.getByRole('img', { name: unread }).textContent(), '');
     await assertDetailAlignment(card);
     await card.hover();
@@ -521,7 +640,7 @@ async function checkWorkerInformation(page, ui) {
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
     const runningLine = running.getByText('Mac mini', { exact: true }).locator('..');
-    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s·\s/);
+    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s/);
     if (!narrow) assert.ok((await runningLine.boundingBox()).height < 20);
     const unreadRow = menu.getByRole('button', { name: /^researcher #researcher-2 / });
     await assertUnreadCentered(unreadRow, unread);
@@ -683,7 +802,7 @@ async function checkUnavailableWorker(page, ui) {
   const details = page.getByRole('dialog', { name: role, exact: true });
   const status = details.getByText(unavailable, { exact: true });
   await status.waitFor();
-  assert.equal((await status.locator('..').textContent()).trim(), `Codex · ${unavailable}`);
+  assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
@@ -761,4 +880,54 @@ async function assertUnreadCentered(row, unread) {
   ]);
   assert.ok(cell && signal && content && signal.x > content.x + content.width
     && closeTo(signal.y + signal.height / 2 - cell.y - cell.height / 2, 0));
+}
+
+// Browser tier: CSS color-scheme affects the pixels of an embedded SVG, and
+// a selected translucent surface can have the same palette as the root.
+async function checkWorkerPalette(page, ui) {
+  const { default: sharp } = await import('sharp');
+  const panel = page.getByTestId('palette-panel');
+  const pill = (name) => panel.getByRole('button', { name, exact: true });
+  const mark = (name) => pill(name).locator('[data-worker-source-mark]');
+  const opposite = ui.theme === 'dark' ? 'light' : 'dark';
+  const checks = [];
+  async function spectrum(name, scheme) {
+    const painted = await mark(name).evaluate(el => {
+      const svg = el.querySelector('svg:has(linearGradient)');
+      return [getComputedStyle(svg.querySelector('stop')).stopColor,
+        ...[...svg.querySelectorAll(':scope > path')].map(path => getComputedStyle(path).opacity)];
+    });
+    checks.push(() => assert.deepEqual(painted, scheme === 'dark' ? ['rgb(251, 113, 133)', '0.3', '0.78'] : ['rgb(225, 29, 72)', '0.35', '0.72']));
+  }
+  async function upload(scheme) {
+    const image = sharp(await mark('upload').locator('img').screenshot()).removeAlpha();
+    const { width, height } = await image.metadata();
+    const pixel = await image.extract({ left: Math.floor(width / 2), top: Math.floor(height / 2), width: 1, height: 1 }).raw().toBuffer();
+    const expected = Buffer.from(scheme === 'dark' ? 'ffcc44' : 'a02040', 'hex');
+    checks.push(() => assert.ok(pixel.every((channel, i) => Math.abs(channel - expected[i]) <= 1),
+      `Expected ${scheme} SVG pixel #${expected.toString('hex')}, got #${pixel.toString('hex')}`));
+  }
+  await pill('tester').waitFor();
+  await spectrum('tester', opposite);
+  await spectrum('developer', ui.theme);
+  await upload(ui.theme);
+  await ui.capture('selected-spectrum');
+  await pill('upload').click();
+  await page.mouse.move(0, 0);
+  await upload(opposite);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-upload');
+  await pill('plain').click();
+  await page.mouse.move(0, 0);
+  await upload(ui.theme);
+  const fill = await mark('plain').locator('svg > path').first().getAttribute('fill');
+  checks.push(() => assert.equal(fill, 'currentColor'));
+  await ui.capture('selected-plain');
+  await pill('tester').click();
+  await page.getByRole('button', { name: 'Translucent selection' }).click();
+  await page.mouse.move(0, 0);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-translucent');
+  // Defer failures so --compare also captures the old broken palette.
+  checks.forEach(check => check());
 }

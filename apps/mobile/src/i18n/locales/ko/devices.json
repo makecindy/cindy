@@ -54,6 +54,36 @@
       "lastSeen": "최근 접속",
       "deviceId": "기기 ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "클라우드 컴퓨터",
+      "unknown": "컴퓨터"
+    },
+    "connection": {
+      "direct": "E2EE 직접 연결",
+      "relay": "E2EE 릴레이",
+      "deviceLink": "Device Link",
+      "offline": "오프라인",
+      "pending": "경로 미확인"
+    },
+    "signal": {
+      "excellent": "매우 좋음",
+      "good": "좋음",
+      "fair": "보통",
+      "slow": "느림",
+      "unavailable": "지연 시간 미측정",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "상대 측 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "빠른 작업",
     "infoSection": "기기 정보",
     "manageSection": "관리",
@@ -1061,7 +1091,8 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",

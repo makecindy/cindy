@@ -632,9 +632,23 @@ describe('plugin engine menubar and widget projection', () => {
     expect(isLowOnEverything(input([source]))).toBe(true);
   });
 
-  // review:多组周窗口的详情图例保留插件原始标签;仅靠标签分类的 5h 窗口不显示成 0 小时。
+  // review:单池（未触发多池分组）的已分类插件保留原始标签且 5h 窗口不显示成 0 小时；跨多池 3+ 窗口进入模型池分组，同样不显示成 0 小时。
   it('#14509: detail legend keeps original plugin labels for classified windows', () => {
-    const source = pluginEngineSource(
+    const singlePool = pluginEngineSource(
+      { key: 'agy:single', providerId: 'acp-plugin:agy:single', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const singleView = buildMenubarView(input([singlePool]));
+    expect(singleView.details[singlePool.id].groups).toBeUndefined();
+    expect(singleView.details[singlePool.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%',
+    ]);
+
+    const multiPool = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
       { updatedAt: NOW, windows: [
         { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
@@ -643,9 +657,13 @@ describe('plugin engine menubar and widget projection', () => {
       ] },
       NOW,
     );
-    const view = buildMenubarView(input([source]));
-    expect(view.details[source.id].legend.map((item) => item.label)).toEqual([
-      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%', 'Claude and GPT models · weekly 60%',
+    const multiView = buildMenubarView(input([multiPool]));
+    expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '40%'],
+      ['Claude & GPT', '60%'],
+    ]);
+    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+      'Weekly 80%', '5-hour 40%',
     ]);
   });
 
@@ -713,5 +731,86 @@ describe('plugin engine menubar and widget projection', () => {
     expect(JSON.stringify(privateView)).not.toContain('pricky@gmail.com');
     expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
     expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
+  });
+
+  // Unit: multi-pool plugin engines (e.g. Antigravity Gemini + Claude & GPT × weekly/5h) previously
+  // stacked 4 identical gray rings that collided with the center caption and truncated all legend items;
+  // pluginEngineSource also classifies weekly/5h labels into week/session while keeping displayLabel.
+  // Minimal failing input: 4 `<pool> · <period>` windows constructed via pluginEngineSource across 2 pools.
+  it('groups multi-pool plugin windows into two-ring tabs and preserves widget color compatibility', () => {
+    const antigravity: MenubarSubscriptionInput = {
+      ...pluginEngineSource(
+        { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },
+        {
+          updatedAt: NOW - 3 * 60_000,
+          windows: [
+            { label: 'Gemini Models · 5h', remainingPercent: 96, resetsAt: NOW + 4 * HOUR },
+            { label: 'Gemini Models · weekly', remainingPercent: 94, resetsAt: NOW + 6 * DAY },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 92, resetsAt: NOW + 5 * DAY },
+            { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
+          ],
+        },
+        NOW,
+        'grok-bot',
+      ),
+      id: 'remote:grok-bot:antigravity',
+      device: { id: 'grok-bot', name: 'grok-bot' },
+    };
+    // Verify the test exercises the real classified week/session windows emitted by pluginEngineSource.
+    expect(antigravity.windows.map((window) => window.kind)).toEqual(['session', 'week', 'week', 'session']);
+    const view = buildMenubarView(input([antigravity]));
+    const detail = view.details[antigravity.id];
+    expect(detail.defaultGroupId).toBe('claude and gpt models');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '94%'],
+      ['Claude & GPT', '92%'],
+    ]);
+    // Top-level mirrors the tightest pool so older consumers also get a clean 2-ring view.
+    expect(detail.rings).toEqual([
+      { fraction: 0.92, color: 'fill' },
+      { fraction: 1, color: 'fill2' },
+    ]);
+    expect(detail.bigValue).toBe('92');
+    expect(detail.bigCaption).toBe('Weekly left');
+    expect(detail.legend.map((item) => item.label)).toEqual(['Weekly 92%', '5-hour 100%']);
+    // Unstarted 100% 5h window still gets a paired reset fact instead of disappearing.
+    expect(detail.facts).toHaveLength(2);
+    expect(detail.facts[1]).toMatchObject({ value: 'Full', sub: 'Starts on use' });
+    expect(detail.footnote).toContain('grok-bot');
+    // Older mobile widgets map fill2 down to ink3 and retain the active pool name in plan.
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0].detail).toMatchObject({
+      title: 'Antigravity · grok-bot',
+      plan: 'Claude & GPT',
+      rings: [
+        { fraction: 0.92, color: 'fill' },
+        { fraction: 1, color: 'ink3' },
+      ],
+    });
+
+    // Standard multi-ring accounts (e.g. Claude 5h + weekly + scoped model) stay ungrouped with original shades.
+    const claudeThreeRing: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'claude-max',
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: familyLogo('claude'),
+      brand: 'Claude',
+      account: 'kiro@example.com',
+      plan: 'Max',
+      windows: [
+        { kind: 'session', usedPercent: 78, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+        { kind: 'scoped', label: 'Sonnet', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const claudeDetail = buildMenubarView(input([claudeThreeRing])).details[claudeThreeRing.id];
+    expect(claudeDetail.groups).toBeUndefined();
+    expect(claudeDetail.footnote).toBeUndefined();
+    expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
 });

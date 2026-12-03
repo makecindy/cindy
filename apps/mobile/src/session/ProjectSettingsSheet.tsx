@@ -33,6 +33,7 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
@@ -314,9 +315,15 @@ export function ProjectSettingsSheet({
       icon?: string | null;
       directories?: readonly ProjectDirectory[];
     } = {};
-    if (name.trim() !== initial!.name)
-      value.name = name.trim() === defaultName ? "" : name.trim();
-    if (create && !directory && name.trim()) value.name = name.trim();
+    const nextName = resolveProjectSettingsNamePatch({
+      create,
+      directory,
+      name,
+      initialName: initial!.name,
+      defaultName,
+      nameEdited: nameEdited.current,
+    });
+    if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
     if (
       (create &&

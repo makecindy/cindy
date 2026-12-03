@@ -1228,6 +1228,7 @@
     "directConnection": "Direct to computer",
     "videoRelay": "Server video relay",
     "screenshotRelay": "Server screenshot relay",
+    "packetLoss": "Loss {{value}}",
     "shortcut": {
       "open": "Open remote desktop",
       "checking": "Checking remote desktop…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Control",
       "settings": "Controls",
       "sound": "Sound",
+      "showConnectionInfo": "Show connection info on the picture",
       "fullscreen": "Full screen",
       "exitFullscreen": "Exit full screen",
       "fps": "Frame rate",
@@ -1360,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
+    "DEVICE_LINK_NOT_CONNECTED": "Remote connection is not ready. Check your network and try again.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "This SSH task cannot switch Harness. Choose a model in its current Harness, or create a new SSH task with the Harness you need.",
@@ -1718,7 +1721,10 @@
       "resetExpires": "Valid until {{date}}",
       "resetAtLimit": "Usable at a usage limit",
       "device": "Computer",
-      "deviceSub": "One of your other computers"
+      "deviceSub": "One of your other computers",
+      "full": "Full",
+      "notStarted": "Starts on use",
+      "fromDevice": "From {{name}}"
     },
     "action": {
       "newTask": "Start a task with {{name}}",
@@ -1851,6 +1857,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Use last selection",
       "title": "Default permission for new tasks"
     },
     "imConnection": {
@@ -2881,7 +2888,39 @@
         "errorFailed": "Log upload failed. Check your network and try again",
         "unavailableNotConfigured": "Log upload is not configured in this build.",
         "unavailableNoConsent": "You need to accept the Privacy Policy first.",
-        "consentPrompt": "Before uploading, read the <policy>Privacy Policy</policy> and select <accept>Agree</accept>."
+        "consentPrompt": "Before uploading, read the <policy>Privacy Policy</policy> and select <accept>Agree</accept>.",
+        "previewButton": "Preview",
+        "previewTooltip": "Inspect the redacted run records and device metadata before uploading",
+        "errorPreviewExpired": "The preview expired or your account changed. Refreshed the preview — review it before uploading.",
+        "preview": {
+          "title": "Preview diagnostic data",
+          "description": "These are the exact allowlisted, redacted records and metadata that would be uploaded. Previewing stays local and sends nothing.",
+          "loading": "Collecting and redacting run records…",
+          "loadFailed": "Failed to load diagnostic preview",
+          "refresh": "Refresh",
+          "confirmUpload": "Upload these logs",
+          "summaryKept": "{{count}} records",
+          "summaryLookback": "Last {{days}} days",
+          "summaryFiltered": "{{count}} non-allowlisted filtered",
+          "summaryTrimmed": "{{count}} trimmed by cap",
+          "metaAppVersion": "App version",
+          "metaPlatform": "Platform",
+          "metaOsVersion": "OS version",
+          "metaRegion": "Region",
+          "metaLanguage": "Language",
+          "metaDeviceId": "Device ID",
+          "metaUserId": "Account ID",
+          "metaSignedOut": "Signed out (empty)",
+          "readOnlyNotice": "Local preview only — upload is currently unavailable.",
+          "empty": "No allowlisted run records were found in the recent window.",
+          "searchPlaceholder": "Filter by scope, level, or text…",
+          "levelFilterAria": "Filter by log level",
+          "filterAll": "All ({{count}})",
+          "filterWarn": "Warn ({{count}})",
+          "filterError": "Error ({{count}})",
+          "noMatches": "No matching records.",
+          "showMore": "Show more ({{count}} remaining)"
+        }
       },
       "openLogsDirError": "Failed to open logs directory",
       "autoUpdateLabel": "Install updates while idle",
@@ -3099,7 +3138,13 @@
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
         "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Auto-update window",
+      "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
+      "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
+      "autoUpdateWindowAnytime": "Anytime when idle",
+      "autoUpdateWindowDailyRange": "Daily {{range}}",
+      "autoUpdateWindowSavedToast": "Auto-update window saved"
     },
     "apiKey": {
       "showKey": "Show key",
@@ -3630,7 +3675,13 @@
         "end": "Everything above was imported from {{source}}",
         "endHandoff": "Everything above was imported from {{source}}. {{harness}} continues from here."
       },
-      "projectMenu": "Import tasks…"
+      "projectMenu": "Import tasks…",
+      "timeRangeAria": "Time range",
+      "timeRangeAll": "All time",
+      "timeRange7d": "Last 7 days",
+      "timeRange30d": "Last 30 days",
+      "quickSelect7d": "Select last 7 days ({{count}})",
+      "quickSelectExistingDir": "Only existing folders"
     },
     "connections": {
       "codex": {
@@ -4013,6 +4064,12 @@
           "createTitle": "Add a custom provider",
           "editTitle": "Edit connection settings",
           "desc": "Configure an OpenAI / Anthropic-compatible provider."
+        },
+        "keySync": {
+          "title": "Also update other engines in this connection",
+          "sameKey": "Previously used the same key",
+          "differentKey": "Currently uses a different key",
+          "help": "Only the API key is replaced when you save. Addresses and model settings stay unchanged."
         },
         "imageGenerationReload": {
           "title": "Reload Codex",
@@ -4436,7 +4493,8 @@
           },
           "codexContextUnknown": "CLI configuration unavailable",
           "codexContextValues": "Total {{total}} · Usable {{usable}} · Auto-compact {{compact}} tokens",
-          "contextLimitGptHint": "GPT defaults to at most 272K; you can set it to 1M here. Codex applies the window and automatic compaction threshold together, retaining 5% headroom. Actual capacity depends on the model service."
+          "contextLimitGptHint": "GPT defaults to at most 272K; you can set it to 1M here. Codex applies the window and automatic compaction threshold together, retaining 5% headroom. Actual capacity depends on the model service.",
+          "contextLimitClaudeHint": "Claude 1M models default to at most 400K context to save usage; you can customize it up to 1M here. Applies to all available engines for this model on subsequent runs. Actual capacity still depends on the model service."
         },
         "kindFilter": {
           "all": "All",
@@ -5825,7 +5883,45 @@
       "title": "Reply Animation",
       "label": "Fade In Text",
       "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when your system reduces motion.",
-      "toggleAria": "Toggle fading in reply text"
+      "toggleAria": "Toggle fading in reply text",
+      "runningIndicator": {
+        "label": "Status Animation",
+        "hint": "The animation beside the status above the composer while Cindy replies. It changes with each step. A still image appears when your system reduces motion.",
+        "aria": "Choose status animation",
+        "options": {
+          "sparkle": "Sparkle",
+          "orb": "Orb",
+          "cat": "Pixel Cat"
+        }
+      },
+      "sparkleColor": {
+        "label": "Sparkle color",
+        "presets": {
+          "orange": "Warm orange",
+          "crimson": "Crimson",
+          "ocean": "Ocean",
+          "aurora": "Aurora",
+          "violet": "Violet",
+          "silver": "Silver"
+        }
+      },
+      "orbColor": {
+        "label": "Orb color",
+        "presets": {
+          "crimson": "Crimson",
+          "aurora": "Aurora",
+          "ocean": "Ocean",
+          "sunset": "Sunset",
+          "mint": "Mint",
+          "silver": "Silver"
+        }
+      },
+      "colorPicker": {
+        "hue": "Hue",
+        "hex": "Hex color",
+        "custom": "Custom color",
+        "customSelected": "Custom color: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -6476,7 +6572,7 @@
           "generating": "Creating link…",
           "scanHint": "If they scan it on a phone, they’ll be asked to open it on their computer first. Once their computer joins, their phones see this relay automatically.",
           "scanHintOwn": "Your phone can join by scanning the code with its camera.",
-          "ownAccountOnly": "Right now this relay works only for your own devices. To share it with other accounts, turn on Agent-Net (Beta) under Remote Connection first; a relay on your server also needs the latest version.",
+          "ownAccountOnly": "Right now this relay works only for your own devices. To share it with other accounts, turn on Agent-Net under Remote Connection first; a relay on your server also needs the latest version.",
           "qrAlt": "QR code to share the relay",
           "calloutIsolation": "They can only reach their own devices and can’t see yours. To let them use your agents or models, share those separately.",
           "calloutPrivacy": "Connections are end-to-end encrypted, so you can’t see the content. As the relay owner, you can see when their devices communicate and how much data they use.",
@@ -6592,7 +6688,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” didn’t respond. Make sure Cindy is open and online there, or ask for a share link.",
           "RELAY_UNAVAILABLE": "“{{device}}” is no longer using this relay.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Can’t reach the Cindy account service right now, so your account’s relays can’t be loaded. You can ask for a share link instead.",
-          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (Beta) (a relay on their server also needs the latest version) and share it again."
+          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (a relay on their server also needs the latest version) and share it again."
         },
         "deploy": {
           "title": "Deploy to my server",
@@ -7116,10 +7212,10 @@
         "confirm": "Revoke access"
       },
       "v2": {
-        "sectionTitle": "Experimental Agent network",
+        "sectionTitle": "Agent network",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Experimental feature. Not recommended for use at this time. Shows the connection topology and recent activity. Connections are encrypted when both devices enable Agent-Net and have paired through Agent-Net. Other devices use the existing connection. Applies only to this computer."
+          "title": "Connection protocol",
+          "hint": "Uses Agent-Net by default. Applies only to this computer; devices using different protocols remain compatible."
         },
         "empty": "No other devices yet. Sign in to the same account on another computer or phone and it will appear here.",
         "stats": {
@@ -7199,7 +7295,9 @@
             "title": "Auto-routing rules",
             "faster": "Picks the lower-latency path, preferring direct when both are nearly as fast.",
             "thresholds": "Switches to relay when relay is faster by 25–50 ms+; returns to direct once direct is within 15 ms of relay.",
-            "cooldown": "Uses a 30s cooldown to prevent flapping; bypasses cooldown immediately on severe degradation (≥ 2× slower and ≥ 100 ms worse).",
+            "idle": "Compares both paths by their round trip when idle; does not switch on latency while busy, such as during a large file transfer.",
+            "cooldown": "Switches only when two checks in a row agree; normal switches are at least 30s apart, sooner on severe degradation (≥ 2× slower and ≥ 100 ms worse).",
+            "returnToRelay": "If relay is the chosen path but a brief relay outage moved the connection to direct, it returns to relay after about 30s; repeated outages lengthen the wait, up to 10 minutes.",
             "peerOverride": "If the peer manually pinned direct/relay or runs an older version, the peer’s setting or capability takes precedence."
           }
         },
@@ -7442,6 +7540,13 @@
             "busy": "Orange dot: task running / machine busy",
             "error": "Red dotted: unresponsive or paused"
           }
+        },
+        "protocolInfo": {
+          "title": "Network protocol differences",
+          "defaultTag": "Default",
+          "agentNet": "Provides end-to-end encryption (E2EE) and LAN/P2P direct connections for lower latency, plus live connection topology, latency, and recent activity.",
+          "deviceLink": "Routes all traffic through the relay server without end-to-end encryption. Useful for network troubleshooting or older devices; topology view is unavailable.",
+          "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         }
       },
       "sshAccess": {
@@ -7664,6 +7769,47 @@
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
         "promptedHint": "Click Allow in the macOS prompt. If no prompt appeared, open System Settings to turn it on manually.",
         "settingsHint": "In Privacy & Security, open Local Network and turn on Cindy. If it isn't listed, click + to add this app—it takes effect as soon as you come back."
+      },
+      "actions": {
+        "settings": "Remote settings",
+        "settingsAria": "Open remote settings for {{name}}",
+        "update": "Updates",
+        "updateAria": "Check and manage updates for {{name}}",
+        "offlineReason": "Device is offline",
+        "controlOffReason": "Remote control for this device is turned off",
+        "notReadyReason": "Unavailable in current state"
+      },
+      "updateDialog": {
+        "title": "Updates · {{name}}",
+        "currentVersionSubtitle": "Current version {{version}}",
+        "subtitleFallback": "Remote device updates",
+        "versionSectionTitle": "Version & updates",
+        "statusChecking": "Checking",
+        "statusHostManaged": "Cindy background service",
+        "statusAvailable": "Update {{version}}",
+        "statusDownloading": "Downloading",
+        "statusRelaunching": "Restarting",
+        "statusUpToDate": "Up to date",
+        "statusUnsupported": "Unsupported",
+        "statusUnavailable": "Unavailable",
+        "recheck": "Check again",
+        "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
+        "openRemoteSettings": "Open remote settings",
+        "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
+        "busyHint": "This device currently has running tasks or background work. Updating now will interrupt them.",
+        "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
+        "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
+        "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
+        "unsupportedNote": "This device is running a development or older build that does not support remote updates.",
+        "unavailableNote": "Could not check update status for this device. Make sure it is online and try again.",
+        "policySectionTitle": "Auto-update policy",
+        "loadingPolicy": "Loading auto-update policy…",
+        "windowTimezoneHint": "Uses the device's local time ({{timeZone}}). Applies only when idle with no running tasks.",
+        "windowLocalHint": "Uses the device's local time. Applies only when idle with no running tasks.",
+        "legacyPolicyNote": "Update Cindy on this device to a newer release to manage idle auto-updates and update windows remotely.",
+        "policySaveFailed": "Failed to save auto-update settings for this device",
+        "installNow": "Update now to {{version}}",
+        "done": "Done"
       }
     },
     "imBot": {
@@ -9283,7 +9429,9 @@
         "originLocalFolder": "Local folder",
         "originSourceChanged": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating. Continue only if you trust the repository shown above.",
         "sourceChangedIsolated": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating.",
-        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating."
+        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating.",
+        "runningEngineTasksWarning": "Active tasks using this plugin’s engine: {{count}}. Updating restarts the engine and interrupts those tasks.",
+        "confirmUpdateRunningEngine": "Interrupt and update"
       },
       "trust": {
         "official": "Official Cindy plugin",
@@ -9397,6 +9545,8 @@
         "agentModelPreferencesDetail": "Can read the model favorites and recently used models on this computer, including effort and Fast settings, and add, change or remove favorites. Changes also appear in Cindy’s model picker. Models chosen in the plugin are not added to recently used. Models on your other computers or shared with you are not included, and no credentials are shared.",
         "harnesses": "Provides task engines: {{names}}",
         "harnessesDetail": "In your tasks, it can read and write the working directory, run commands and use the same Cindy tools as the built-in Pi.",
+        "runtimeDefaultOn": "On by default for every task on this computer",
+        "runtimeDefaultOnDetail": "In every task on this computer it can read and adjust what is sent to the model, including the system prompt and the conversation history. If it fails or times out, the request is sent unchanged. It stops applying when you disable or uninstall the plugin.",
         "agentErrand": "Create tasks, perform work, and read results",
         "agentErrandDetail": "Created tasks appear in Cindy’s task list, where you can view progress and continue the conversation.",
         "agentSchedule": "Can ask you to create an automation",
@@ -9460,8 +9610,8 @@
         "subscribeStartTask": "Can choose the model for new tasks",
         "subscribeStartTaskDetail": "When a new task uses a model it provides, it reads the first message and picks one of your connected models. This entry point runs only before the first message.",
         "card": "Renders message cards",
-        "cardExternalLink": "Cards may declare external links that open your browser after confirmation",
-        "cardExternalLinkDetail": "Clicking a card link shows a confirmation dialog; the URL opens in your system browser only after you approve. Only http/https addresses are allowed.",
+        "cardExternalLink": "Clicking external links in cards opens your browser directly",
+        "cardExternalLinkDetail": "Clicking a card link opens the URL directly in your system browser. Only http/https addresses are allowed.",
         "notify": "Can show system tips (light banner at the top of the screen)",
         "notifyDetail": "Tip text is provided by this plugin and labeled with its name; tips fade automatically and never block your work.",
         "badge": "Can light an unread mark on the Plugins entry",
@@ -9848,12 +9998,12 @@
         "cancel": "Cancel"
       },
       "library": {
-        "title": "Durable library",
+        "title": "Plugin storage",
         "loading": "Loading library info…",
         "loadFailed": "Failed to load library info",
         "refresh": "Refresh",
         "locationLabel": "Storage location",
-        "locationDefault": "Cindy-managed location (system data folder)",
+        "locationDefault": "Cindy default location",
         "locationCustomPrefix": "Custom:",
         "usageLabel": "Usage",
         "filesUnit": "files",
@@ -9880,7 +10030,7 @@
         "cloudWarningTitle": "Cloud-synced folder reminder",
         "cloudWarningProceed": "Use this location anyway",
         "cloudWarningToast": "A cloud-synced folder is in use; database files may be corrupted by sync. Consider changing the location soon.",
-        "deleteData": "Delete work data…",
+        "deleteData": "Delete stored data…",
         "deleteBusy": "Deleting…",
         "deleteConfirmTitle": "Delete all work data of this plugin?",
         "deleteConfirmDescription": "This is separate from uninstalling the plugin. Deleted data is moved to a trash folder and kept for 30 days, then permanently removed. Uninstalling or reinstalling the plugin does not affect this data.",
@@ -10237,7 +10387,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "The package does not match the submission target. Check the plugin ID and version.",
           "PUBLISH_STORAGE_UNAVAILABLE": "File storage is temporarily unavailable. Try again later.",
           "PUBLISH_INTERNAL_ERROR": "The server could not process the request. Try again later.",
-          "RELEASE_NOTES_REQUIRED": "Not submitted for review: Complete ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review.",
+          "RELEASE_NOTES_REQUIRED": "Not submitted for review: Write one set of release notes in a single language in ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review. Enter translations separately in the marketplace platform.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
           "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
@@ -10655,6 +10805,30 @@
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
+    },
+    "worktreeStorage": {
+      "title": "Worktree storage",
+      "description": "Manage idle worktrees across local projects and optional auto-cleanup.",
+      "autoCleanTitle": "Auto-clean idle worktrees",
+      "autoCleanDesc": "Only removes idle worktrees that are clean, pushed or merged, and not used by any task.",
+      "idleDaysTitle": "Idle longer than",
+      "idleDaysDesc": "Only worktrees untouched for longer than this period are cleaned.",
+      "daysOption": "{{days}} days",
+      "daysRecommended": "{{days}} days (recommended)",
+      "deleteBranchesTitle": "Delete merged branches",
+      "deleteBranchesDesc": "Also remove cindy/* branches that are already merged.",
+      "overviewTitle": "Local project usage",
+      "overviewNotScanned": "Scans local projects for idle worktrees.",
+      "overviewEmpty": "No idle worktrees found.",
+      "overviewSummary": "{{count}} idle worktrees (~{{size}}), including {{safeCount}} safe to clean (~{{safeSize}}).",
+      "rescan": "Rescan",
+      "cleanAllSafe": "Clean all safe",
+      "repoSummary": "{{idle}} idle (~{{size}}) · {{safe}} safe (~{{safeSize}})",
+      "cleanRepoSafe": "Clean safe",
+      "cleanedToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
+      "nothingCleanedToast": "No safe worktrees to clean",
+      "cleanFailed": "Could not clean worktrees",
+      "policySaveFailed": "Could not save auto-cleanup policy"
     }
   },
   "remoteDevice": {
@@ -10688,7 +10862,88 @@
     "viewControllers": "View",
     "collapseControlledNotice": "Collapse remote control notice",
     "expandControlledNotice": "Expand remote control notice: {{label}}",
-    "versionMismatch": "Version mismatch with the other device; some features may be limited"
+    "versionMismatch": "Version mismatch with the other device; some features may be limited",
+    "schedules": {
+      "title": "Scheduled tasks",
+      "description": "View and manage scheduled tasks on this device, pause or resume them, or run once now.",
+      "empty": "No scheduled tasks on this device yet.",
+      "loadFailedTitle": "Could not load scheduled tasks",
+      "loadFailed": "Make sure this device is online with remote control enabled, then try again.",
+      "actionFailed": "Action failed. Try again.",
+      "triggered": "Triggered “{{name}}” on this device",
+      "runNow": "Run now",
+      "runNowAria": "Run “{{name}}” now",
+      "toggleAria": "Enable or pause “{{name}}”",
+      "everyMinutes": "Every {{minutes}} min",
+      "manualOnly": "Manual only",
+      "nextRun": "Next run {{time}}",
+      "lastRun": "Last run {{time}}",
+      "expired": "Expired",
+      "resumed": "Resumed “{{name}}”",
+      "paused": "Paused “{{name}}”"
+    },
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "This device",
+        "thisDeviceOn": "On",
+        "thisDeviceOff": "Off"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "This device",
+      "thisDeviceDisabledHint": "Turn on remote control for this computer above to configure Remote Desktop and SSH access.",
+      "selfStrip": {
+        "allowControlShort": "Allow control",
+        "configure": "Settings",
+        "openAria": "Open detailed settings for this device (Remote Desktop, SSH, and relay route)",
+        "controlOff": "Control off"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Delete account",
@@ -11373,7 +11628,9 @@
     "historyBackUnavailable": "No previous task",
     "historyForwardUnavailable": "No next task",
     "minimize": "Minimize",
-    "maximizeOrRestore": "Maximize or Restore Window",
+    "maximize": "Maximize",
+
+    "restore": "Restore",
     "close": "Close",
     "menuItems": {
       "settings": "Settings",
@@ -12880,6 +13137,7 @@
         "allHint": "People only",
         "label": "Mention a buddy",
         "allBots": "All buddies",
+        "groupBuddyTag": "Group buddy",
         "allBotsHint": "Buddies only"
       },
       "composer": {
@@ -13311,6 +13569,7 @@
         "settings": {
           "assistantComputer": "Execution computer",
           "chooseComputer": "Choose a computer",
+          "thisComputer": "This computer",
           "notifications": {
             "title": "Message notifications",
             "all": "All messages",
@@ -13692,7 +13951,8 @@
       "bots": "Messaging bots",
       "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
       "sourceDisabled": "Already off",
-      "botOwner": "Owner ID {{id}}"
+      "botOwner": "Owner ID {{id}}",
+      "loading": "Checking installed Agents…"
     },
     "learning": {
       "memory": "Remembered: {{title}}",
@@ -15258,6 +15518,7 @@
         "stepHint": "Only the requester can answer. Tap an option to answer, or reply with {{code}} followed by your answer.",
         "stepSubmitHint": "Only the requester can answer. Choose, then tap “{{action}}”; or reply with {{code}} followed by your answer, then {{code}} OK.",
         "stepTextHint": "Only the requester can answer. Reply with {{code}} followed by your answer.",
+        "fallbackTitle": "Needs your answer",
         "unanswered": "⚠️ Not answered yet: question {{numbers}}. Answer every question, then submit.",
         "unansweredSingle": "⚠️ No answer yet. Choose an option or type an answer first.",
         "numberSeparator": ", "
@@ -15878,7 +16139,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Creating worktree · input disabled",
       "subtitle": "Target branch {{branch}} · will unlock automatically",
-      "elapsed": "Waiting for {{duration}}"
+      "elapsed": "Waiting for {{duration}}",
+      "progressCloningFiles": "Cloning {{count}} files",
+      "progressCloning": "Cloning files",
+      "progressCheckout": "Checking out",
+      "progressRefreshingIndex": "Refreshing index"
     },
     "worktree": {
       "detecting": "Detecting environment…",
@@ -15973,7 +16238,11 @@
       "editSaveAria": "Save edit (Enter)",
       "editCancelAria": "Cancel edit (Esc)",
       "syntheticContinueLabel": "Continue the unfinished task (system instruction)",
-      "syntheticTriggerLabel": "System instruction"
+      "syntheticTriggerLabel": "System instruction",
+      "holdAction": "Pause sending",
+      "releaseHoldAction": "Resume sending",
+      "heldRowLabel": "Paused from this message on",
+      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes."
     },
     "newChatView": {
       "missing": {
@@ -16339,12 +16608,12 @@
       "moreFiles_many": "{{count}} more files",
       "question": "How should we handle them?",
       "noLoss": "Nothing is lost",
-      "worktree": "Keep this copy, use worktree",
-      "worktreeDescription": "Start a copy from {{branch}}; keep this one unchanged",
+      "worktree": "Keep main folder, use worktree once",
+      "worktreeDescription": "Create a one-off copy from {{branch}}; main folder and default stay unchanged",
       "carryConfirm": "Switch with changes",
       "stashConfirm": "Save and switch",
       "startWorktree": "Start with worktree",
-      "remoteAutoWorktreeSub": "Starts a new worktree from the latest merged code",
+      "remoteAutoWorktreeSub": "Starts a one-off worktree from the latest merged code; default unchanged",
       "autoWorktreeEnabled": "Worktree enabled — starting from {{branch}}",
       "autoWorktreeSaveFailed": "Could not save worktree settings",
       "showFiles": "View",
@@ -16364,7 +16633,8 @@
       "runningWithWorktree": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
       "runningWithWorktree_one": "Wait for it to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
       "runningWithWorktree_other": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
-      "runningWithWorktree_many": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other."
+      "runningWithWorktree_many": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
+      "oneOffWorktreeEnabled": "Using worktree for this task only (from {{branch}}); default unchanged"
     },
     "sendDelivery": {
       "menuAria": "How to send this message",
@@ -16392,18 +16662,18 @@
       "checkUpdatesAria": "Check latest remote branch status",
       "openGuideAria": "New to branches & worktree? Quick visual guide",
       "back": "Back",
-      "worktreeTitle": "Run in isolated copy",
-      "worktreeOnDesc": "Creates a separate working copy so your current folder stays untouched",
-      "worktreeOffDesc": "Edits your current folder directly; switching branches affects local files",
-      "worktreeCompareToggle": "What is the difference?",
-      "compareDirectTitle": "Off · Direct edit",
-      "compareIsolatedTitle": "On · Isolated copy",
+      "worktreeTitle": "New separate copy",
+      "worktreeOnDesc": "Start in a fresh copy; leave the main folder untouched",
+      "worktreeOffDesc": "Edit the main folder directly, or enter an existing worktree",
+      "worktreeCompareToggle": "How do these 3 modes differ?",
+      "compareDirectTitle": "Main folder",
+      "compareIsolatedTitle": "New worktree",
       "badgeCurrent": "Active",
       "badgeOff": "Off",
       "badgeRecommended": "Recommended",
       "compareMainDir": "Main folder",
       "compareDirectWrite": "Direct edits",
-      "compareDirectNote": "Fast for one task, but parallel tasks can overwrite each other",
+      "compareDirectNote": "Edits the main folder directly; best for one task",
       "compareUntouched": "Untouched",
       "compareTaskCopy": "Task copy",
       "compareIsolatedRun": "Isolated",
@@ -16433,7 +16703,7 @@
       "branchSwitchReadOnly": "Currently on {{branch}}; turn on isolated copy above to choose a different source branch",
       "remoteGroupHint": "Latest merged team code",
       "localGroupHint": "Branches on this computer",
-      "remoteOptionSub": "Start fresh from the latest merged remote code",
+      "remoteOptionSub": "Start from the latest merged code",
       "footerGuideCta": "New to branches & worktree? 30s guide",
       "guideTitle": "Branches & worktree guide",
       "guideBranchTitle": "1. What is a branch?",
@@ -16447,11 +16717,45 @@
       "guideRemoteDesc": "Best when starting a brand-new task from the latest merged team code.",
       "guideLocalLabel": "Local branch:",
       "guideLocalDesc": "Best when continuing work that is still only on your computer.",
-      "guideProHint": "Familiar with Git? Expand “Technical details” in the status strip anytime to inspect refs and commands."
+      "guideProHint": "Familiar with Git? Expand “Technical details” in the status strip anytime to inspect refs and commands.",
+      "worktreeOneOffDesc": "Creates a separate copy for this task only without changing the project default",
+      "worktreeExistingDesc": "Runs directly inside the selected worktree without creating a new copy",
+      "oneOffBadge": "This task only",
+      "oneOffDefaultUnchanged": "Default unchanged",
+      "setAsDefault": "Set as default",
+      "perProjectScopeHint": "Saved per project",
+      "compareExistingTitle": "Existing worktree",
+      "compareExistingNote": "Continue in an existing copy and keep uncommitted changes",
+      "compareIsolatedNote": "Creates a separate copy for parallel tasks",
+      "pillExisting": "Existing worktree",
+      "pillNew": "New worktree",
+      "pillOneOff": "One-off worktree",
+      "exitExistingAria": "Leave worktree and return to main folder",
+      "exitNewAria": "Turn off new worktree and return to main folder",
+      "exitOneOffAria": "Cancel one-off worktree and return to main folder",
+      "tooltipExisting": "Runs directly in existing worktree ({{path}})",
+      "tooltipOneOff": "Creates a worktree for this task only; project default stays off",
+      "dirtySourceTitle": "{{count}} uncommitted changes in this branch’s existing worktree",
+      "dirtySourceDesc": "A new copy only includes committed code. Enter the existing worktree to continue those edits.",
+      "dirtySourceEnterAction": "Enter existing worktree",
+      "existingWorktreeGroup": "Existing worktrees",
+      "existingGroupHintEnter": "Click to enter",
+      "existingGroupHintCopy": "Click as base",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "Main folder",
+      "uncommittedCount": "{{count}} uncommitted",
+      "workingTreeClean": "Clean",
+      "notCarriedOverShort": "Not copied",
+      "existingBusyHint": "A task is running in this worktree. What would you like to do?",
+      "useOnceNewCopy": "New copy (this task)",
+      "enterAnyway": "Enter anyway",
+      "enteredExistingToast": "Selected existing worktree for {{branch}}",
+      "enteredExistingDirtyToast": "Selected existing worktree for {{branch}} ({{count}} uncommitted)",
+      "returnedToMainToast": "Returned to main folder ({{branch}})"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "Ask AI to tidy local branches & worktrees",
-      "entryUrgentTitle": "Cleanup recommended for branches & worktrees",
+      "entrySuggestTitle": "Clean up idle worktrees & branches",
+      "entryUrgentTitle": "Clean up idle worktrees",
       "entrySub": "{{cindyBranches}} historical branches & {{idleWorktrees}} idle copies accumulated",
       "entrySubWithFailed": "{{cindyBranches}} historical branches, {{idleWorktrees}} idle copies & {{failed}} leftover(s)",
       "entryCountBadge": "{{branches}} branches · {{worktrees}} idle",
@@ -16482,7 +16786,38 @@
       "promptStepFocus": "1. Audit scope: {{focus}}.",
       "promptStepProtect": "2. Protect and exclude via triple verification: (a) unarchived Cindy tasks (including freshly created clean ahead=0 tasks, distinguishing ended legacy Workers); (b) directories held by live OS processes (lsof/handle check) or .worktree-keep; (c) branches/worktrees linked to OPEN/DRAFT PRs or containing uncommitted/unmerged changes.",
       "promptStepOutput": "3. Report clearly in three buckets (“Safe to clean”, “Needs my confirmation”, “Protected / active”); aggregate by prefix/directory and highlight top space consumers when counts are large, then end with numbered cleanup options and wait for my confirmation.",
-      "promptProtectedList": "4. Cindy detected {{count}} unarchived active task worktree(s) that MUST stay in “Protected / active”: {{paths}}."
+      "promptProtectedList": "4. Cindy detected {{count}} unarchived active task worktree(s) that MUST stay in “Protected / active”: {{paths}}.",
+      "entrySubWithSize": "{{idleWorktrees}} idle worktrees · ~{{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} · {{size}}",
+      "tabDirect": "Direct clean",
+      "tabAi": "AI audit",
+      "scanning": "Scanning idle worktrees…",
+      "reclaimableLabel": "Safe to reclaim",
+      "safeCountLabel": "{{count}} safe",
+      "apfsEstimateNote": "Disk sizes on macOS are estimates; cloned blocks count per file.",
+      "selectSafeOnly": "Select safe only",
+      "clearSelection": "Clear selection",
+      "groupSafe": "Safe to clean ({{count}})",
+      "groupCaution": "Review first ({{count}})",
+      "noSafeItems": "No idle worktrees are safe to clean right now.",
+      "badgeMerged": "Merged",
+      "badgeClean": "Clean",
+      "badgeDirty": "{{count}} uncommitted (handle first)",
+      "badgeUnpushed": "{{count}} unpushed",
+      "badgeUnmanaged": "External",
+      "badgeResidual": "Leftover",
+      "idleDaysLabel": "Idle {{days}}d",
+      "protectedSummary": "{{count}} active or kept worktrees protected",
+      "autoPolicyOffSummary": "Auto-clean: Off",
+      "autoPolicyOnSummary": "Auto-clean: Idle > {{days}}d",
+      "autoPolicyConfigure": "Configure",
+      "confirmUnpushedDesc": "Includes {{count}} worktree(s) with unpushed commits. A local Git recovery snapshot will be saved first. Continue?",
+      "confirmCleanAction": "Snapshot & clean",
+      "directCleanAction": "Clean {{count}} selected (~{{size}})",
+      "selectFirstHint": "Select worktrees to clean",
+      "directDoneToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
+      "directNothingRemoved": "Selected worktrees could not be cleaned safely",
+      "directFailed": "Could not clean worktrees"
     }
   },
   "onboarding": {
@@ -16517,6 +16852,17 @@
       },
       "detectedLabel": "Detected",
       "oauthSub": "Opens a verification page in your browser — connects automatically"
+    },
+    "homeEmptyImport": {
+      "title": "Continue recent sessions from other tools",
+      "desc": "Cindy found recent work on this computer. Originals stay untouched.",
+      "dismiss": "Dismiss",
+      "pick": "Choose in Settings",
+      "importRecent_one": "Import this recent session",
+      "importRecent_other": "Import these {{count}} recent sessions",
+      "started_one": "Importing 1 session in the background.",
+      "started_other": "Importing {{count}} sessions in the background.",
+      "startFailed": "Could not start the import. Try again in Settings → Session Import."
     }
   },
   "voiceInputOverlay": {
@@ -17633,6 +17979,7 @@
       "editStopTimeout": "Timed out waiting for the task to stop. Try again.",
       "editQueueNotEmpty": "This session has queued messages — send or remove them before editing",
       "editNotLast": "A newer message exists in this session — this one is no longer the latest and cannot be edited",
+      "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
       "editCancel": "Cancel",
       "editSend": "Send",
@@ -18021,6 +18368,7 @@
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
       "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
+      "licenseRequired": "The Google account used by this task has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
@@ -18617,6 +18965,17 @@
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
+      "offlineArchive": {
+        "queued": "Archived on this computer. It will sync when its computer is back online.",
+        "queuedMany": "{{count}} of them are on an offline computer and will sync when it is back online.",
+        "automationNeedsOnline": "This task is linked to an active automation. Archive it after its computer is back online.",
+        "rejectedDirty": "“{{title}}” was not archived: uncommitted changes in its worktree need confirmation first.",
+        "rejectedNewActivity": "“{{title}}” was not archived: new activity arrived on its computer while offline.",
+        "rejectedRunning": "“{{title}}” was not archived: the task is currently running.",
+        "rejectedAttached": "“{{title}}” was not archived: the task is currently attached or shared.",
+        "rejectedPreflight": "“{{title}}” was not archived: could not verify its worktree. Archive it again to confirm.",
+        "rejectedAutomation": "“{{title}}” was not archived: it is linked to an active automation. Archive it again to confirm."
+      },
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {
         "running": "This session is running. Stop it before archiving.",
@@ -18626,6 +18985,8 @@
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",
         "confirm": "Delete session",
         "cancel": "Cancel"
       },
@@ -18634,6 +18995,9 @@
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
         "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
+        "gitOperationWorktreeWarning": "This task has an in-progress Git operation or unresolved conflicts. Archiving saves this state by default so you can restore it from the task later.",
+        "timedOutWorktreeWarning": "Could not check this task’s worktree status in time. Archiving keeps the worktree safe by default so you can restore it later.",
+        "unknownWorktreeWarning": "Could not verify this task’s worktree status. Archiving keeps the worktree safe by default so you can restore it later.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18729,6 +19093,8 @@
           "title": "Delete selected sessions",
           "description": "Delete {{count}} selected sessions? This cannot be undone.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before deletion.",
+          "gitOperationWorktreeWarning": "{{count}} of them have worktrees with an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; any changes will be protected before deletion.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -18737,6 +19103,8 @@
           "description": "Archive {{count}} selected sessions? They'll be removed from the list.",
           "descriptionWithSkip": "Archive {{count}} selected sessions; {{skip}} will be skipped. Archived sessions are removed from the list.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before archiving and can be restored from their sessions later.",
+          "gitOperationWorktreeWarning": "{{count}} of them have worktrees with an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before archiving and can be restored from their sessions later.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; archiving keeps their worktrees safe by default.",
           "confirm": "Archive",
           "cancel": "Cancel"
         }
@@ -24387,13 +24755,22 @@
       "body": "This is what Cindy found in other AI tools on this computer. Cindy only reads the originals and never changes them.",
       "empty": "Nothing to import was found on this computer.",
       "tasksHeading": "Sessions",
-      "tasksHint": "Select tools to bring their sessions into Cindy and keep working.",
+      "tasksHint": "Select recent sessions or tools to bring into Cindy and keep working.",
       "pick": "Choose one by one",
       "started": "Import started in the background. Check progress in Settings → Session Import.",
       "startFailed": "The import did not start. Import again from Settings → Session Import.",
       "teammatesHeading": "Buddies",
       "teammatesHint": "Import an Agent from another tool as a buddy, with its memory, skills and automations.",
-      "importTeammate": "Import as a buddy"
+      "importTeammate": "Import as a buddy",
+      "viewModeAria": "Session view mode",
+      "recentTab": "Recent active ({{count}})",
+      "byToolTab": "By tool ({{count}})",
+      "clearSelection": "Clear selection",
+      "runningProgress": "Importing in the background…",
+      "readySummary_one": "1 session ready to continue",
+      "readySummary_other": "{{count}} sessions ready to continue",
+      "buddyImported_one": "1 buddy imported",
+      "buddyImported_other": "{{count}} buddies imported"
     },
     "finish": {
       "title": "You are all set",
@@ -24401,8 +24778,15 @@
       "modelReady": "A model is connected",
       "modelMissing": "No model is connected yet. You can connect one whenever you start a session.",
       "importStarted": "Sessions from other tools are importing in the background",
-      "native": "Your skills and MCP servers in Claude Code and Codex work here directly; there is nothing to import.",
-      "start": "Start your first session"
+      "native": "Your skills and MCP servers in Claude Code, Codex, and Pi work here directly; there is nothing to import.",
+      "start": "Start your first session",
+      "importReady_one": "1 imported session is ready to continue",
+      "importReady_other": "{{count}} imported sessions are ready to continue",
+      "importRunning": "Importing sessions in the background ({{done}} / {{total}})",
+      "buddyImported_one": "1 buddy imported from another tool",
+      "buddyImported_other": "{{count}} buddies imported from another tool",
+      "openImported": "Open latest imported session",
+      "newBlank": "Start a blank session"
     },
     "resume": {
       "label": "Guide in progress · {{step}}",
@@ -24813,7 +25197,11 @@
       "lessBusy": "Other sources are running tasks, so this idle one goes first",
       "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go",
       "paygReserve": "Pay-as-you-go reserve; used only when other sources are unavailable",
-      "standbyQuotaNeutral": "{{left}}% of its quota is left and resets {{reset}}; not picked this time"
+      "standbyQuotaNeutral": "{{left}}% of its quota is left and resets {{reset}}; not picked this time",
+      "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
+      "secondaryReserve": "Backup tier; kept in reserve while primary sources are available",
+      "tierFallback": "Primary and backup sources are unavailable, using fallback source",
+      "tierReserve": "Fallback tier; used only when higher tiers are unavailable"
     },
     "settings": {
       "autoSwitch": {
@@ -24898,7 +25286,17 @@
         "needOtherRoute": "Create another route to switch to it by time of day."
       },
       "sourceEffortFollow": "Follow route",
-      "sourceEffort": "Reasoning effort for this source"
+      "sourceEffort": "Reasoning effort for this source",
+      "tier": "Priority tier",
+      "tierAria": "Priority tier for “{{name}}”",
+      "tierHint": "Uses Primary, then Backup, then Fallback. Within a tier, picks by quota and load.",
+      "tierDefault": "Default",
+      "tierFollowSource": "Follow source",
+      "tierOptions": {
+        "primary": "Primary",
+        "secondary": "Backup",
+        "fallback": "Fallback"
+      }
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
@@ -25193,6 +25591,114 @@
       "noAttentionTasks": "No tasks currently waiting for your attention",
       "notificationsMuted": "Muted notifications for this task",
       "notificationsUnmuted": "Unmuted notifications for this task"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Cloud computer",
+    "defaultNameWithPlace": "Cloud computer · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disk",
+      "bandwidth": "{{mbps}} Mbps bandwidth",
+      "transfer": "{{gb}} GB/mo transfer"
+    },
+    "status": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "starting": "Starting…",
+      "stopping": "Stopping…",
+      "rebooting": "Rebooting…",
+      "preparing": "Preparing…",
+      "reinstalling": "Reinstalling…",
+      "deleting": "Deleting…",
+      "blocked": "Action needed",
+      "reconnecting": "Waiting to reconnect…",
+      "offline": "Offline",
+      "unknown": "Unknown"
+    },
+    "menu": {
+      "aria": "Cloud computer actions",
+      "start": "Start",
+      "stop": "Shut down",
+      "reboot": "Reboot",
+      "reconnect": "Reconnect",
+      "billing": "Billing & renewal",
+      "resize": "Change specs",
+      "reinstall": "Reinstall OS…",
+      "delete": "Delete cloud computer"
+    },
+    "banner": {
+      "stopped": "This cloud computer is powered off. Start it to bring remote control and scheduled tasks back online.",
+      "reconnecting": "A 15-minute reconnect window is open. Waiting for the cloud computer to check in (usually 1–5 minutes)…",
+      "viewProgress": "View progress",
+      "likelyLostAuth": "This cloud computer is powered on but offline (sign-in may have expired). Your tasks and files are intact.",
+      "powerFailed": "The last power operation did not complete. Refresh status and try again."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mo",
+      "companyFunded": "Company-funded",
+      "autoRenewWithDate": "Auto-renew · renews {{date}}",
+      "autoRenewOn": "Auto-renew enabled",
+      "manualRenewWithDate": "Auto-renew off · expires {{date}}",
+      "autoRenewOff": "Does not auto-renew",
+      "monthly": "Monthly billing"
+    },
+    "details": {
+      "expand": "Details",
+      "collapse": "Collapse",
+      "systemLabel": "System",
+      "specsLabel": "Specs",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (no desktop)",
+      "sshReady": "Ready",
+      "sshPending": "Configuring",
+      "sshUnavailable": "Unavailable",
+      "sshNotConfigured": "Not configured"
+    },
+    "power": {
+      "requested": {
+        "start": "Power-on requested; usually online in 1–2 minutes",
+        "stop": "Shutdown requested",
+        "reboot": "Reboot requested"
+      },
+      "stateChanged": "Cloud computer state changed. Status refreshed — try again.",
+      "permissionDenied": "Your account does not have permission to manage this cloud computer.",
+      "failed": "Power operation failed. Try again."
+    },
+    "confirm": {
+      "stopTitle": "Shut down “{{name}}”?",
+      "stopDescription": "Remote desktop, remote control, scheduled tasks, and IM bots will pause while powered off. Disk files are preserved.",
+      "rebootTitle": "Reboot “{{name}}”?",
+      "rebootDescription": "Rebooting briefly interrupts running tasks and remote connections. The cloud computer will reconnect automatically once started.",
+      "reinstallTitle": "Reinstall OS on “{{name}}”?",
+      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallAction": "Open console to reinstall"
+    },
+    "reconnect": {
+      "title": "Reconnect · {{name}}",
+      "readyIntro": "No reinstall needed—your files, environment, and scheduled tasks stay intact. Starting opens a single-use 15-minute window so the cloud computer can sign in again on its next check-in.",
+      "waitingIntro": "Reconnect window is open. The cloud computer usually checks in and comes back online within 1–5 minutes. You can run this in the background.",
+      "doneIntro": "The cloud computer has reconnected and is back online. Remote desktop, IM bots, and scheduled tasks are ready.",
+      "startAction": "Start reconnect",
+      "runInBackground": "Run in background",
+      "doneAction": "Done",
+      "errorUnavailable": "This cloud computer cannot reconnect right now (it may be powered off or expired). Refresh and try again.",
+      "errorPermission": "Your account does not have permission to reconnect this cloud computer.",
+      "errorFailed": "Failed to start reconnect. Try again.",
+      "steps": {
+        "windowTitle": "Open 15-minute reconnect window",
+        "windowDetail": "Single-use and expires automatically; valid only for this cloud computer.",
+        "checkinTitle": "Wait for cloud computer check-in",
+        "checkinDetail": "The cloud computer polls every few minutes (typically 1–5 minutes).",
+        "checkinRemaining": "Waiting for check-in (~{{minutes}} min left in window)…",
+        "verifyTitle": "Verify instance identity & issue new credentials",
+        "verifyDetail": "Validates the boot key and refreshes device credentials without touching your files or tasks.",
+        "restoreTitle": "Restore remote desktop, IM bots & scheduled tasks",
+        "restoreDetail": "Services resume automatically as soon as the device comes online."
+      }
     }
   }
 }

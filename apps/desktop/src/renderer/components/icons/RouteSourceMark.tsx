@@ -7,15 +7,18 @@ import { Sparkle } from 'lucide-react';
  * 合并后的条目列在任务所在电脑的目录里，它的成员在哪里由路由决定。
  * 父级不能裁剪溢出；颜色跟随 currentColor。
  */
-export function RouteSourceMark({ markSize = 16, children }: {
+export function RouteSourceMark({ markSize = 16, compact = false, className, children }: {
   /** children 的原生边长，px；决定角标大小。 */
   markSize?: number;
+  /** 24px Worker pills may use a 7px star; all other surfaces keep the 8px floor. */
+  compact?: boolean;
+  className?: string;
   /** 品牌图形(ProviderMark 等，不要带外边距)。 */
   children: ReactNode;
 }) {
-  const size = Math.max(8, Math.round(markSize * 0.56));
+  const size = Math.max(compact ? 7 : 8, Math.round(markSize * 0.56));
   return (
-    <span aria-hidden data-route-source-mark className="relative inline-flex shrink-0">
+    <span aria-hidden data-route-source-mark className={className ? `relative inline-flex shrink-0 ${className}` : 'relative inline-flex shrink-0'}>
       {children}
       <Sparkle
         size={size}

@@ -7,6 +7,36 @@
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
 > `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
+## Agent-Net 对端瞬断：丢在断掉连接上的 link-open 重发，手机等对端重拨（2026-12-03）
+
+Nara 2026-12-02 iOS 回前台日志（Nara #100、#88）：同账号电脑的 Agent-Net 连接断了、电脑在目录里仍在线，socket 先报它
+离线（`presence(false)`），再报路径为空，随后重拨。手机端两处跟着出错：
+
+- 写在断掉连接上的 link-open 随它丢了。#14692 只在「旧连接还在、被对端重拨换掉」时报 `LINK_OPEN_LOST`；「先断后连」时
+  旧连接已从 peers 删掉，新连接接上时不报，调用方等满请求超时（手机 15 秒，`SYNC_TIMEOUT`）。现在
+  `packages/agent-net/src/portableSocket.ts` 接上新连接、此前没有连接可换时，若这个对端最新一条未回答的 link-open 写在别的
+  （已断）连接上，同样以本地通知报给 `DeviceLinkClient`，由它按原规则只在调用方仍在等时以原请求号重发一次；断线期间排队、
+  在新连接上首次写出的不报。
+- 断线那一两秒里的请求在 Provider 入口就以 `DEVICE_OFFLINE` 失败（之后靠重试与上线补齐），会话层本来会等的重拨
+  （`sessionWait`）根本走不到；电脑重拨超过 5 秒宽限时，它的任务与目录镜像被清掉。现在
+  `apps/mobile/src/device-link/agentNetPeerReconnect.ts` 判定「只因本机连接断了才离线」：可用性为 false、判定来自 presence
+  （不是关闭远控）、未撤权、不是跨账号对端、本机 Agent-Net 目录仍有它在线（`mobileAgentNetPeerState === 'online'`）。
+  这时 `invoke`／`openLink`／`reopenLink` 先等它回来，最多 `AGENT_NET_PEER_RECONNECT_WAIT_MS`（5 秒），之后照旧检查；
+  离线镜像清理同样推迟，但不超过首次离线起的 `PRESENCE_WIPE_MAX_LIFETIME_MS`（30 秒）。
+
+故障半径三问：① 证据是本机 Agent-Net 目录对这一台电脑仍在线、只是本机这条连接断了，不涉及其它对端；目录报它离线、对方
+关闭远控、撤权、换连接、退后台或换账号都立刻结束等待，各自按原路快速失败或硬清理（关闭远控仍立即清镜像，撤权照旧清）；
+② 只延后这台电脑的请求失败与镜像清理，上限 5 秒／30 秒；不发请求、不加轮询、不唤醒后台，重拨仍由 socket 自己的退避负责；
+等待中的请求只能发到它开始时的那条连接与那个账号，换了就以 `NOT_CONNECTED` 结束、不发出；用户主动关闭只唤醒该设备的旧请求，
+以 `LINK_NOT_OPEN` 结束；即使等完才关闭，尚未发出的握手也不会重新建链。重发的 link-open 同一请求号、
+只此一次，被控端对重复请求号原样应答（#14692）；③ `packages/agent-net/src/__tests__/portableSocket.test.ts`「resends a
+waiting link-open after its connection closes and the peer dials again」经真实 `DeviceLinkClient` 与 socket 复现生产顺序
+（修复前新连接上没有 link-open）；`historyViewProvider.test.tsx`「Provider Agent-Net peer redial window」经真实 Provider
+验证等到重拨后发出、目录离线／关闭远控／撤权立即结束、5 秒上限、换账号不串号（修复前等重拨的一格立即 `DEVICE_OFFLINE`），
+以及主动关闭在等待中或首次发送前都不会让旧请求重新建链；
+`presenceRecovery.test.ts`「defers cleanup while the connection is being redialed …」验证镜像清理推迟与 30 秒上限。
+只改客户端本地行为，不改 wire 格式，中继与自建中转无需改动。
+
 ## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
 
 被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑

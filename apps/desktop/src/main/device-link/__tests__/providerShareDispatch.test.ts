@@ -233,6 +233,26 @@ describe('provider share invoke', () => {
     }
   });
 
+  // Production 2026-12-03, unit: explicit bracketed [REMOTE_AGENT_*] wire errors must not be
+  // clobbered by providerShareDelegationErrorKind, and delegate failures must emit a sanitized
+  // executor warning instead of disappearing silently.
+  it.each([
+    { thrown: '[REMOTE_AGENT_INVALID] delegation is not active', expectedCode: 'REMOTE_AGENT_INVALID' },
+    { thrown: '[REMOTE_AGENT_ACCOUNT_CHANGED] owner account changed', expectedCode: 'REMOTE_AGENT_ACCOUNT_CHANGED' },
+  ])('preserves explicit bracketed error $expectedCode and logs sanitized delegate refusal', async ({ thrown, expectedCode }) => {
+    state.access = ACCESS;
+    warn.mockClear();
+    const handle = vi.fn(async () => { throw new Error(thrown); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toEqual({ ok: false, error: { code: 'IPC_ERROR', message: thrown } });
+    expect(warn).toHaveBeenCalledWith('remote agent handler failed', expect.objectContaining({
+      op: 'delegate',
+      action: 'grant',
+      wireCode: expectedCode,
+    }));
+  });
+
   // #10848 unit: real dispatch admission, post-handler and send/outbox gates
   // must retain bounded pending diagnostics without admitting or leaking data.
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {

@@ -16,6 +16,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { GhostSessionContextSnapshotInput } from '@cindy/plugin-protocol';
 import { extractPrRefs, type PrRef } from '../git-context/prRefExtractor.js';
 import type { MinimalAgentEvent } from './subscriptionGateway.js';
 
@@ -1234,12 +1235,7 @@ export interface PrPublishFallbackTarget {
   wantsSessionContext: boolean;
 }
 
-export interface PrPublishFallbackSessionSnapshot {
-  workingDir: string | null;
-  remoteHostId: string | null;
-  workdirIsReadOnly: boolean;
-  goalActive?: boolean;
-}
+export type PrPublishFallbackSessionSnapshot = GhostSessionContextSnapshotInput;
 
 export interface PrPublishFallbackDeps {
   isCurrent(): boolean;
