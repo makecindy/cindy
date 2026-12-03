@@ -153,11 +153,15 @@ export async function prepareCodexGlobalSkillsLinks(
   await cleanupLegacyAggregate(paths.codexHome);
 
   const realPathCache: RealPathCache = new Map();
-  const [skillsDirReal, resolvedOwnedRoots, existingEntries] = await Promise.all([
+  const [skillsDirReal, existingEntries] = await Promise.all([
     cachedRealPathOrNull(paths.skillsDir, realPathCache),
-    Promise.all((opts.managedRoots ?? []).map((root) => cachedRealPathOrNull(root, realPathCache))),
     fsp.readdir(paths.skillsDir),
   ]);
+  const resolvedOwnedRoots = await mapWithConcurrency(
+    opts.managedRoots ?? [],
+    CODEX_SKILL_LINK_CONCURRENCY,
+    (root) => cachedRealPathOrNull(root, realPathCache),
+  );
   const sourceDefs: Array<{ name: SourceName; source: string; link: string }> = [
     { name: 'codex', source: paths.legacyCodexSkillsDir, link: paths.legacyCodexSkillsLink },
     { name: 'agents', source: paths.sharedAgentsSkillsDir, link: paths.sharedAgentsSkillsLink },

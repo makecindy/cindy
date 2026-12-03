@@ -935,16 +935,43 @@ export function markCindyBuiltInAgentSkills(
   });
 }
 
+const BUILT_IN_IO_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 /** Async built-in attestation for IPC paths to avoid synchronous realpath calls on the main loop. */
 export async function markCindyBuiltInAgentSkillsAsync(
   skills: readonly AgentSkillCommand[],
   descriptors: readonly BuiltInSkillDescriptor[],
 ): Promise<AgentSkillCommand[]> {
   if (skills.length === 0) return [];
-  const trustedEntries = await Promise.all(descriptors.map(async (descriptor) => [
-    descriptor.name,
-    await realPathOrNormalizedAsync(path.join(descriptor.absolutePath, 'SKILL.md')),
-  ] as const));
+  const trustedEntries = await mapWithConcurrency(
+    descriptors,
+    BUILT_IN_IO_CONCURRENCY,
+    async (descriptor) => [
+      descriptor.name,
+      await realPathOrNormalizedAsync(path.join(descriptor.absolutePath, 'SKILL.md')),
+    ] as const,
+  );
   const trustedSkillFiles = new Map<string, string>(trustedEntries);
   const candidatePaths = new Set<string>();
   for (const skill of skills) {
@@ -954,10 +981,14 @@ export async function markCindyBuiltInAgentSkillsAsync(
   }
   const resolvedByPath = new Map<string, string>();
   if (candidatePaths.size > 0) {
-    const entries = await Promise.all([...candidatePaths].map(async (skillPath) => [
-      skillPath,
-      await realPathOrNormalizedAsync(skillPath),
-    ] as const));
+    const entries = await mapWithConcurrency(
+      [...candidatePaths],
+      BUILT_IN_IO_CONCURRENCY,
+      async (skillPath) => [
+        skillPath,
+        await realPathOrNormalizedAsync(skillPath),
+      ] as const,
+    );
     for (const [skillPath, resolved] of entries) resolvedByPath.set(skillPath, resolved);
   }
   return skills.map((skill) => {

@@ -114,6 +114,29 @@ export function buildPiSources(workingDirs: string[]): SourceDef[] {
   return sources;
 }
 
+const PI_SCAN_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 async function canonicalDirectoryAsync(
   dir: string,
   realPathCache: CustomizationRealPathCache,
@@ -191,8 +214,11 @@ async function buildPiSourcesAsync(
         path.join(ancestor, '.agents', 'skills'),
       ),
     ];
-    const canonicalDirs = await Promise.all(
-      candidateDirs.map((dir) => canonicalDirectoryAsync(dir, realPathCache)),
+    // Bound ancestor candidate canonicalization to 4 concurrent realpath lanes (§8.7).
+    const canonicalDirs = await mapWithConcurrency(
+      candidateDirs,
+      PI_SCAN_CONCURRENCY,
+      (dir) => canonicalDirectoryAsync(dir, realPathCache),
     );
     for (let i = 0; i < candidateDirs.length; i += 1) {
       const dir = candidateDirs[i]!;
@@ -218,18 +244,11 @@ async function dedupePiItemsAsync(
   realPathCache: CustomizationRealPathCache,
 ): Promise<AgentCustomization[]> {
   // Bound realpath lookups for symlinked user skills to 4 concurrent lanes (§8.4 / §8.7).
-  const canonicals = new Array<string>(items.length);
-  const workerCount = Math.min(4, items.length);
-  let nextIndex = 0;
-  const worker = async (): Promise<void> => {
-    while (true) {
-      const index = nextIndex;
-      nextIndex += 1;
-      if (index >= items.length) return;
-      canonicals[index] = await canonicalDirectoryAsync(items[index]!.absolutePath, realPathCache);
-    }
-  };
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const canonicals = await mapWithConcurrency(
+    items,
+    PI_SCAN_CONCURRENCY,
+    (item) => canonicalDirectoryAsync(item.absolutePath, realPathCache),
+  );
   const seen = new Set<string>();
   return items.filter((item, index) => {
     const key = [item.scope, item.workingDir ?? '', canonicals[index]!].join('\0');
