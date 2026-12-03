@@ -1356,6 +1356,92 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     }
     expect(fake.notifiedArgs).toEqual([]);
   });
+
+  it('真实 Scheduler 对照: A 已结束、B 静默运行中 → expectedRunId: A 报错且 B 仍静默无事件；不传参数回退 B；同轮重复调用不重发事件', async () => {
+    const events: Array<{ type: string; runId?: string }> = [];
+    let releaseB: (() => void) | undefined;
+    let runBId = '';
+    const storage = new InMemoryStorage();
+    const scheduler = new Scheduler({
+      storage,
+      clock: new FakeClock(),
+      tickIntervalMs: 60_000_000,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          ctx.onTurnActive?.('sess-real');
+          runBId = ctx.runId;
+          await new Promise<void>((resolve) => { releaseB = resolve; });
+          return { status: 'success', sessionId: 'sess-real' };
+        },
+      },
+    });
+    scheduler.on('notified', (ev) => {
+      events.push({ type: ev.type, runId: ev.runId });
+    });
+    try {
+      const sched = await scheduler.create({
+        name: 'silent-real-test',
+        prompt: 'check',
+        cronExpr: '*/5 * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        agentKind: 'claude-code',
+        targetSessionId: 'sess-real',
+        silentWhenIdle: true,
+        notify: { desktop: true, feishu: false },
+      });
+      const firePromise = scheduler.runNow(sched.id);
+      await vi.waitFor(() => { expect(runBId).toBeTruthy(); });
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+
+      const registry = new SchedulerToolRegistry();
+      let vendorRunId = 'run-A-expired';
+      registerScheduleNotifyCurrentRunTool(
+        registry,
+        { getScheduler: () => scheduler },
+        () => ({
+          agentKind: 'claude-code',
+          workingDir: '/x',
+          sessionId: 'sess-real',
+          vendorOptions: { [SCHEDULER_RUN_ID_VENDOR_OPTION]: vendorRunId },
+        }),
+      );
+
+      // 1. 传 expectedRunId: A(已过期) → NOT_FOUND，B 保持静默，无 notified 事件
+      const strictExpired = await callNotify(registry, { expectedRunId: 'run-A-expired' });
+      expect(strictExpired.ok).toBe(false);
+      expect(strictExpired.code).toBe('NOT_FOUND');
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+      expect(events).toEqual([]);
+
+      // 2. 严格模式匹配活跃轮次 B → 首次解除 B 静默并发出 1 次 notified 事件
+      vendorRunId = runBId;
+      const strictOk = await callNotify(registry, { expectedRunId: runBId });
+      expect(strictOk.ok).toBe(true);
+      expect(strictOk.data).toMatchObject({ notified: true, runId: runBId });
+      expect(scheduler.isRunSilenced(runBId)).toBe(false);
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 3. 同一活跃轮次 B 重复调用 expectedRunId: B → 返回同一成功回执，不重复发 notified 事件
+      const repeat = await callNotify(registry, { expectedRunId: runBId });
+      expect(repeat.ok).toBe(true);
+      expect(repeat.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 4. 不传 expectedRunId 时，即使宿主仍指向过期 A 也能保持原有回退到 B
+      vendorRunId = 'run-A-expired';
+      const fallback = await callNotify(registry, {});
+      expect(fallback.ok).toBe(true);
+      expect(fallback.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      releaseB?.();
+      await firePromise;
+    } finally {
+      releaseB?.();
+      scheduler.stop();
+    }
+  });
 });
 
 // ── schedule_create / schedule_update: Webhook 触发需要 Cindy 账号 ───────────────
