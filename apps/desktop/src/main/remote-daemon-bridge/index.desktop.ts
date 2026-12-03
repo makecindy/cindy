@@ -46,7 +46,6 @@ export interface ActiveViewerTargetSnapshot {
 export type BundledRemoteDaemonRelease = DaemonRelease;
 
 let activeClient: RemoteDaemonBridgeClient | null = null;
-let delegatedToDaemon = false;
 let activeViewerTargetProvider: (() => ActiveViewerTargetSnapshot | null) | null = null;
 
 export function isIndependentRemoteDaemonOptIn(): boolean {
@@ -57,7 +56,7 @@ export function isIndependentRemoteDaemonOptIn(): boolean {
 }
 
 export function isRemoteDesktopDelegatedToDaemon(): boolean {
-  return delegatedToDaemon && activeClient?.isConnected === true;
+  return activeClient?.isConnected === true;
 }
 
 export function getActiveRemoteDaemonBridge(): RemoteDaemonBridgeClient | null {
@@ -206,20 +205,30 @@ export async function resolveBundledRemoteDaemonRelease(options: {
 }
 
 async function waitForBridgeConnect(
-  client: RemoteDaemonBridgeClient,
+  connect: () => Promise<RemoteDaemonBridgeClient | null>,
   attempts = 15,
   delayMs = 150,
-): Promise<Awaited<ReturnType<RemoteDaemonBridgeClient['connect']>> | null> {
-  for (let i = 0; i < attempts; i++) {
+): Promise<RemoteDaemonBridgeClient | null> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      return await client.connect();
+      return await connect();
     } catch {
-      if (i + 1 < attempts) {
-        await new Promise((r) => setTimeout(r, delayMs));
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
   }
   return null;
+}
+
+interface DesktopBridgeOptions {
+  rootDir?: string;
+  onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
+  onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
+  getSettings?: () => Partial<RemoteDaemonSettings>;
+  /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
+  bundledRelease?: BundledRemoteDaemonRelease | null;
 }
 
 /**
@@ -228,21 +237,29 @@ async function waitForBridgeConnect(
  * Returns false (keeping embedded Desktop remote-desktop untouched) when not enabled
  * or no independent daemon is running.
  */
-export async function attachToIndependentRemoteDaemon(options: {
-  rootDir?: string;
-  onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-  onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
-  onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
-  initialSettings?: Partial<RemoteDaemonSettings>;
-  /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
-  bundledRelease?: BundledRemoteDaemonRelease | null;
-}): Promise<boolean> {
+export async function attachToIndependentRemoteDaemon(options: DesktopBridgeOptions): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
     return false;
   }
 
   const rootDir = options.rootDir ?? resolveDesktopRemoteDaemonRoot();
   if (!isIndependentDaemonRoot(rootDir)) return false;
+  try {
+    return (await connectDesktopBridge(options, rootDir)) !== null;
+  } catch (err) {
+    log.warn('independent remote daemon unavailable; falling back to embedded mode', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+async function connectDesktopBridge(
+  options: DesktopBridgeOptions,
+  rootDir: string,
+  restartingClient?: RemoteDaemonBridgeClient,
+): Promise<RemoteDaemonBridgeClient | null> {
+  if (restartingClient && activeClient !== restartingClient) return null;
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
@@ -251,59 +268,59 @@ export async function attachToIndependentRemoteDaemon(options: {
     onRemoteDesktopChanged: options.onRemoteDesktopChanged,
     onUpgradeStateChanged: options.onUpgradeStateChanged,
     onDisconnected: (reason) => {
+      if (activeClient !== client) return;
       log.info('detached from independent remote daemon', { reason });
-      if (activeClient === client) {
+      if (reason === 'daemon-shutdown') {
+        void waitForBridgeConnect(() => connectDesktopBridge(options, rootDir, client)).then((next) => {
+          if (!next && activeClient === client) activeClient = null;
+        });
+      } else {
         activeClient = null;
-        delegatedToDaemon = false;
       }
     },
   });
 
-  try {
-    const info = await client.connect();
-    if (activeClient && activeClient !== client) {
-      activeClient.disconnect();
-    }
-    activeClient = client;
-    delegatedToDaemon = true;
-    if (options.initialSettings) {
-      client.syncSettings(options.initialSettings);
-    }
-    log.info('attached to independent remote daemon', {
-      daemonVersion: info.daemonVersion,
-      hasActiveRemoteDesktop: Boolean(info.activeRemoteDesktop),
-    });
-
-    const bundled = options.bundledRelease;
-    if (bundled && compareSemver(bundled.version, info.daemonVersion) > 0) {
-      void client
-        .stageDaemonUpgrade({
-          version: bundled.version,
-          sourceDir: bundled.sourceDir,
-          sha256: bundled.sha256,
-        })
-        .then((snap) => {
-          log.info('staged newer independent remote daemon release for idle-only upgrade', {
-            runningVersion: snap.runningVersion,
-            stagedVersion: snap.stagedVersion,
-            status: snap.status,
-            blockReasons: snap.blockReasons,
-          });
-        })
-        .catch((err) => {
-          log.warn('failed to stage independent remote daemon upgrade', {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
-    }
-    return true;
-  } catch (err) {
-    log.warn('independent remote daemon unavailable; falling back to embedded mode', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    delegatedToDaemon = false;
-    return false;
+  const info = await client.connect();
+  if (restartingClient && activeClient !== restartingClient) {
+    client.disconnect();
+    return null;
   }
+  try {
+    if (options.getSettings) client.syncSettings(options.getSettings());
+  } catch (error) {
+    client.disconnect();
+    throw error;
+  }
+  activeClient?.disconnect();
+  activeClient = client;
+  log.info('attached to independent remote daemon', {
+    daemonVersion: info.daemonVersion,
+    hasActiveRemoteDesktop: Boolean(info.activeRemoteDesktop),
+  });
+
+  const bundled = options.bundledRelease;
+  if (!restartingClient && bundled && compareSemver(bundled.version, info.daemonVersion) > 0) {
+    void client
+      .stageDaemonUpgrade({
+        version: bundled.version,
+        sourceDir: bundled.sourceDir,
+        sha256: bundled.sha256,
+      })
+      .then((snap) => {
+        log.info('staged newer independent remote daemon release for idle-only upgrade', {
+          runningVersion: snap.runningVersion,
+          stagedVersion: snap.stagedVersion,
+          status: snap.status,
+          blockReasons: snap.blockReasons,
+        });
+      })
+      .catch((err) => {
+        log.warn('failed to stage independent remote daemon upgrade', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+  }
+  return client;
 }
 
 /**
@@ -316,13 +333,7 @@ export async function attachToIndependentRemoteDaemon(options: {
  *   3. Syncs initial remote-control / remote-desktop / revoked-controllers
  *      settings and stages any newer bundled daemon release for idle-only upgrade.
  */
-export async function ensureAndAttachIndependentRemoteDaemon(options: {
-  rootDir?: string;
-  onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-  onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
-  onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
-  initialSettings?: Partial<RemoteDaemonSettings>;
-  bundledRelease?: BundledRemoteDaemonRelease | null;
+export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
   nodeExecutable?: string;
@@ -337,16 +348,8 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: {
       ? options.bundledRelease
       : await resolveBundledRemoteDaemonRelease();
 
-  if (
-    await attachToIndependentRemoteDaemon({
-      rootDir,
-      onInvoke: options.onInvoke,
-      onRemoteDesktopChanged: options.onRemoteDesktopChanged,
-      onUpgradeStateChanged: options.onUpgradeStateChanged,
-      initialSettings: options.initialSettings,
-      bundledRelease: bundled,
-    })
-  ) {
+  const bridgeOptions = { ...options, rootDir, bundledRelease: bundled };
+  if (await attachToIndependentRemoteDaemon(bridgeOptions)) {
     return true;
   }
 
@@ -393,33 +396,7 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: {
       });
     }
 
-    const client = new RemoteDaemonBridgeClient({
-      rootDir,
-      kind: 'desktop',
-      appVersion: app.getVersion(),
-      onInvoke: options.onInvoke,
-      onRemoteDesktopChanged: options.onRemoteDesktopChanged,
-      onUpgradeStateChanged: options.onUpgradeStateChanged,
-      onDisconnected: (reason) => {
-        log.info('detached from independent remote daemon', { reason });
-        if (activeClient === client) {
-          activeClient = null;
-          delegatedToDaemon = false;
-        }
-      },
-    });
-    const info = await waitForBridgeConnect(client);
-    if (!info) return false;
-
-    if (activeClient && activeClient !== client) {
-      activeClient.disconnect();
-    }
-    activeClient = client;
-    delegatedToDaemon = true;
-    if (options.initialSettings) {
-      client.syncSettings(options.initialSettings);
-    }
-    return true;
+    return (await waitForBridgeConnect(() => connectDesktopBridge(bridgeOptions, rootDir))) !== null;
   } catch (err) {
     log.warn('failed to bootstrap independent remote daemon; keeping embedded mode', {
       error: err instanceof Error ? err.message : String(err),

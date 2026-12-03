@@ -11751,7 +11751,6 @@ app.on('ready', async () => {
     },
   });
   if (isIndependentRemoteDaemonOptIn()) {
-    const initialDeviceLinkSettings = readDeviceLinkSettings();
     void ensureAndAttachIndependentRemoteDaemon({
       onInvoke: async (_src, channel, args) => {
         if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
@@ -11759,10 +11758,9 @@ app.on('ready', async () => {
         }
         return dispatchLocalInvoke(channel, args);
       },
-      initialSettings: {
-        remoteControlEnabled: initialDeviceLinkSettings.remoteControlEnabled,
-        remoteDesktopEnabled: initialDeviceLinkSettings.remoteDesktopEnabled,
-        revokedControllers: initialDeviceLinkSettings.revokedControllers,
+      getSettings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
       },
     });
   }

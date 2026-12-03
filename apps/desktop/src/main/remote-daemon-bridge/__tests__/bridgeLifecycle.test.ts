@@ -5,8 +5,8 @@
  *   (2) `prepareRemoteDaemonForDesktopUpgrade` 同时通知守护进程进入上游升级态并落盘控制端 5 分钟续连提示，
  *       重启后 `restoreViewerResumeAfterUpgrade` 按同账号一次性消费恢复。
  * - Bug／规则依据：docs/remote-daemon-architecture.md（Desktop 桥接 + Viewer 升级续连 + 守护进程无人连才升级）。
- * - 现有覆盖缺口：index.desktop.ts 的自动暂存升级与 Viewer 升级前自动落盘钩子此前缺少单测覆盖。
- * - 最小失败输入：Desktop 升级退出时若未通知守护进程或未落盘 viewer hint，将丢失升级后自动续连与状态同步。
+ * - 现有覆盖缺口：自动暂存升级、Viewer 升级提示落盘，以及 daemon 正常重启后重连并同步当前设置（#15119）。
+ * - 最小失败输入：Desktop 不退出，旧 daemon 正常关闭，设置变化后以同一目录启动新版 daemon。
  * - tier：unit（本地 loopback 0 端口 + 临时目录，无真实等待，运行 < 1s）。
  */
 import fs from 'node:fs/promises';
@@ -110,11 +110,11 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const attached = await mod.attachToIndependentRemoteDaemon({
       rootDir: daemonRoot,
       onInvoke: async (_src, channel) => ({ ok: true, channel }),
-      initialSettings: {
+      getSettings: () => ({
         remoteControlEnabled: true,
         remoteDesktopEnabled: true,
         revokedControllers: ['revoked-peer'],
-      },
+      }),
       bundledRelease: bundled,
     });
     expect(attached).toBe(true);
@@ -158,6 +158,50 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(await mod.restoreViewerResumeAfterUpgrade('other-owner')).toBeNull();
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+  });
+
+  it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'daemon');
+    const adapter = {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    };
+    const settings = {
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      revokedControllers: ['old-peer'],
+    };
+    daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.1.0' });
+    await daemon.start();
+    expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir,
+      autoStart: false,
+      bundledRelease: null,
+      onInvoke: async () => null,
+      getSettings: () => settings,
+    })).toBe(true);
+    await vi.waitFor(() => expect(daemon?.getSettings()).toEqual(settings));
+    const oldBridge = mod.getActiveRemoteDaemonBridge();
+
+    await daemon.close();
+    expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(false);
+    settings.remoteControlEnabled = false;
+    settings.remoteDesktopEnabled = false;
+    settings.revokedControllers = ['newly-revoked-peer'];
+    mod.syncSettingsToRemoteDaemon(settings);
+
+    daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.2.0' });
+    await daemon.start();
+    await vi.waitFor(() => {
+      expect(mod.getActiveRemoteDaemonBridge()).not.toBe(oldBridge);
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toBe('0.2.0');
+      expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
+      expect(daemon?.getSettings()).toEqual(settings);
+    });
+    mod.syncSettingsToRemoteDaemon({ revokedControllers: ['changed-again'] });
+    await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['changed-again']));
   });
 
   it('does not use a runtime or attach to a daemon located in the packaged app install', async () => {
