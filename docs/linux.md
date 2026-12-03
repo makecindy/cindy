@@ -31,7 +31,7 @@ Install the runtime libraries and integration tools if absent:
 ```sh
 sudo pacman -Syu --needed curl jq libarchive coreutils util-linux findutils procps-ng \
   gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa \
-  gnome-keyring libsecret desktop-file-utils xdg-utils
+  gnome-keyring libsecret desktop-file-utils xdg-utils shared-mime-info
 ```
 
 Cindy bundles its own Electron; installing Arch's `electron` package is not
@@ -188,10 +188,12 @@ profile cindy-user "/home/<user>/.local/opt/cindy/releases/*/Cindy" flags=(uncon
 
 2. **Install required packaging tools.** `install-user.sh` requires `bsdtar`
    from `libarchive-tools` (optional on Ubuntu and not preinstalled), and
-   `register-desktop.sh` requires `desktop-file-utils` and `xdg-utils`:
+   `register-desktop.sh` requires `desktop-file-utils`, `xdg-utils` and
+   `shared-mime-info` (registration stops before changing anything if
+   `update-mime-database` is missing):
 
 ```sh
-sudo apt install libarchive-tools desktop-file-utils xdg-utils
+sudo apt install libarchive-tools desktop-file-utils xdg-utils shared-mime-info
 ```
 
 3. **Uninstall any existing system `.deb` before migrating.** Quit Cindy fully
@@ -278,7 +280,9 @@ To uninstall, quit Cindy and run
 accepts only a managed prefix inside your home directory, takes the install
 lock, removes this installation's desktop entry, `.cindy` / `.cshare` MIME
 registration and default-application entries (other applications' entries in
-`mimeapps.list` are kept), then deletes the prefix. Remove any CLI symlink you
+`mimeapps.list` are kept), moves the prefix aside while still holding the lock,
+then deletes it. Any prefix that `--install` accepted can be uninstalled, even
+one desktop integration would reject. Remove any CLI symlink you
 added and re-register another installation if required. User data and the
 keyring live outside the prefix and are retained. Old release directories are not automatically pruned; review
 their disk usage and retain a suitable backup before cleaning them.

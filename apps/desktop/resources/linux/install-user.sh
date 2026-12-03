@@ -10,7 +10,7 @@ fail() { printf 'Cindy: %s\n' "$*" >&2; exit 1; }
 mode=${1:-}
 if [[ $mode == --uninstall ]]; then
   [[ $# -ge 1 && $# -le 2 ]] || fail 'Usage: install-user.sh --uninstall [PREFIX]'
-  for tool in realpath flock rm dirname; do
+  for tool in realpath flock rm rmdir dirname mktemp mv grep; do
     command -v "$tool" >/dev/null || fail "Missing dependency: $tool (see docs/linux.md)."
   done
   prefix=${2:-"$HOME/.local/opt/cindy"}
@@ -27,16 +27,28 @@ if [[ $mode == --uninstall ]]; then
   esac
   exec 9> "$prefix/.install.lock"
   flock -n 9 || fail 'Another installation is in progress.'
-  # Unregister desktop entry, shared-mime-info XML and defaults before deleting the prefix.
-  register_helper="$prefix/current/resources/linux/register-desktop.sh"
+  # Unregister desktop entry, shared-mime-info XML and defaults before deleting
+  # the prefix. Prefer the helper shipped beside this uninstaller; an installed
+  # helper from an older release may predate --unregister.
+  register_helper=''
   script_helper="$(dirname -- "$0")/register-desktop.sh"
-  if [[ -f $register_helper && ! -L $register_helper && -O $register_helper ]]; then
-    bash "$register_helper" --unregister "$prefix"
-  elif [[ -f $script_helper && ! -L $script_helper ]]; then
-    bash "$script_helper" --unregister "$prefix"
+  installed_helper="$prefix/current/resources/linux/register-desktop.sh"
+  if [[ -f $script_helper && ! -L $script_helper ]] && grep -q -- '--unregister' "$script_helper"; then
+    register_helper=$script_helper
+  elif [[ -f $installed_helper && ! -L $installed_helper && -O $installed_helper ]] && grep -q -- '--unregister' "$installed_helper"; then
+    register_helper=$installed_helper
   fi
+  if [[ -n $register_helper ]]; then
+    bash "$register_helper" --unregister "$prefix"
+  else
+    printf 'Cindy: desktop integration helper with --unregister not found; remove any "Cindy (User)" menu entry manually.\n' >&2
+  fi
+  # Move the prefix aside while still holding the install lock, so a concurrent
+  # --install/--apply can never write into a directory that is being deleted.
+  trash=$(mktemp -d "$(dirname -- "$prefix")/.cindy-uninstall.XXXXXXXX")
+  mv -T -- "$prefix" "$trash/prefix" || { rmdir -- "$trash"; fail 'Could not remove PREFIX.'; }
   exec 9>&-
-  rm -rf -- "$prefix"
+  rm -rf -- "$trash"
   printf 'Uninstalled Cindy from %s (user data and keyring preserved).\n' "$prefix"
   exit 0
 fi

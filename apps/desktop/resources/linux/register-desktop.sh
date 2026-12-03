@@ -101,7 +101,9 @@ if [[ $mode == unregister ]]; then
     command -v "$tool" >/dev/null || fail "Missing dependency: $tool"
   done
   prefix=$(realpath -m -- "$prefix_arg")
-  [[ $prefix == "$user_home/"* && $prefix != "$user_home" && $prefix != *[$'\n\r\t=%']* ]] || fail 'PREFIX must be inside HOME with no control characters, = or %.'
+  # Unregistering only derives file names from the PREFIX hash and never writes
+  # an Exec line, so any PREFIX that install-user.sh accepts is valid here.
+  [[ $prefix == "$user_home/"* && $prefix != "$user_home" && $prefix != *[$'\n\r']* ]] || fail 'PREFIX must be inside HOME without line breaks.'
   id=$(printf '%s' "$prefix" | sha256sum)
   app_id="com.xd.cindy.user.h${id:0:16}"
   desktop_id="$app_id.desktop"
@@ -139,6 +141,9 @@ fi
 for tool in realpath sha256sum desktop-file-validate update-desktop-database xdg-mime flock; do
   command -v "$tool" >/dev/null || fail "Missing dependency: $tool"
 done
+# Without the MIME database the .cindy / .cshare globs are never seen by file
+# managers, so fail before changing anything instead of reporting success.
+command -v update-mime-database >/dev/null || fail 'Missing dependency: update-mime-database (install shared-mime-info).'
 prefix=$(realpath -e -- "$prefix_arg")
 [[ $prefix == "$user_home/"* && $prefix != *[$'\n\r\t=%']* ]] || fail 'PREFIX must be inside HOME with no control characters, = or %.'
 marker="$prefix/.cindy-user-install"
@@ -186,9 +191,7 @@ cleanup_files+=("$mime_temp")
 write_cindy_mime_xml "$prefix/current/resources/linux/cindy-mime.xml" "$mime_temp"
 mv -T -- "$mime_temp" "$mime_dest"
 
-if command -v update-mime-database >/dev/null; then
-  update-mime-database "$mime_dir"
-fi
+update-mime-database "$mime_dir"
 update-desktop-database "$apps_dir"
 xdg-mime default "$desktop_id" x-scheme-handler/cindy x-scheme-handler/xdt-maker application/x-xd-cindy application/x-xd-cshare
 printf 'Menu entry, login links and file associations registered: %s (%s)\n' "$dest" "$mime_dest"
