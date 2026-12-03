@@ -837,21 +837,20 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
-  it('opens on merged providers: one tube averaging its accounts, a lane and a detail for each', () => {
+  it('opens on merged providers: one tube averaging its accounts, each account a tube and a detail one layer down', () => {
     const view = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]);
     const routing = view.routing!;
     expect(routing).toMatchObject({ defaultScope: 'merged', scopes: [{ id: 'merged', nodeIds: ['m:auto:anthropic', 'a:solo'], headlinePrimary: 'solo has the most left.' }] });
     const merged = routing.nodes['m:auto:anthropic'];
     expect(merged).toMatchObject({
-      cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, when: '2 accounts', emphasized: false },
-      lanes: [{ fill: 0, level: 'error' }, { fill: 0.92, level: 'normal' }],
+      cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, level: 'normal', when: '2 accounts', emphasized: false },
       headlinePrimary: 'Anthropic has 46% left.',
       headlineSecondary: 'sub2 has the most left.',
     });
-    // Each lane is the account one layer down, and that account opens the same detail as its flat tube.
+    // One layer down each account has its own tube, and opens the same detail as its flat tube.
     const accounts = merged.childIds.map((id) => routing.nodes[id]);
-    expect(accounts.map((node) => [node.cell.value, node.cell.emphasized, node.detailId])).toEqual([
-      ['0', false, 'anthropic'], ['92', true, 'anthropic:account:sub2'],
+    expect(accounts.map((node) => [node.cell.value, node.cell.level, node.cell.emphasized, node.detailId])).toEqual([
+      ['0', 'error', false, 'anthropic'], ['92', 'normal', true, 'anthropic:account:sub2'],
     ]);
     for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
     // Older helpers, the Windows card and the widgets keep reading the flat list.
@@ -904,7 +903,9 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
     // Inside the provider it reads the Claude pool (44 left); on its own it reads its tightest pool (8 left).
-    expect(routing.nodes['m:auto:anthropic']).toMatchObject({ cell: { value: '47', when: '2 sources' }, lanes: [{ fill: 0.5 }, { fill: 0.44 }] });
+    const provider = routing.nodes['m:auto:anthropic'];
+    expect(provider.cell).toMatchObject({ value: '47', when: '2 sources' });
+    expect(provider.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['50', '44']);
     expect(routing.nodes['a:plugin:antigravity'].cell.value).toBe('8');
   });
 

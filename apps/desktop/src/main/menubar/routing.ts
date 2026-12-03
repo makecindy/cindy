@@ -18,9 +18,7 @@ import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
-  MENUBAR_ROUTE_MAX_LANES,
   type MenubarLevel,
-  type MenubarRouteLane,
   type MenubarRouteNode,
   type MenubarRouting,
   type MenubarRoutingScope,
@@ -273,7 +271,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     return keep({ node, value: null, expiring: 0, order: Number.MAX_SAFE_INTEGER });
   };
 
-  /** Several tubes read as one: the average of `children`, drawn with a lane for each. */
+  /** Several tubes read as one: a single tube at the average of `children`. */
   const group = (
     id: string,
     name: string,
@@ -292,9 +290,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
     const count = children.length;
     const countText = t(countKey, { count, n: count });
-    const lanes: MenubarRouteLane[] | undefined = count > 1 && count <= MENUBAR_ROUTE_MAX_LANES
-      ? children.map((child) => ({ fill: child.node.cell.fill, level: child.node.cell.level, active: child.node.cell.active === true }))
-      : undefined;
     const cell: MenubarSourceCell = value === null
       ? {
           id, kind: 'subscription', logoSvg, name, value: null, valueUnit: null, valueLabel: '—', level: 'normal', fill: null,
@@ -314,7 +309,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const node: MenubarRouteNode = {
       id,
       cell,
-      ...(lanes ? { lanes } : {}),
       title: name,
       subtitle: countText,
       headlinePrimary: value === null ? t('routing.unread', { name }) : t('routing.left', { name, n: value }),

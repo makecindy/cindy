@@ -36,8 +36,6 @@ export const QUOTA_PANEL_DESIGN = {
     wellShade: ['#00000014', '#00000080'],
     /** Light caught by the glass of a tube (rim and a narrow band); never painted on the liquid. */
     sheen: ['#ffffff9e', '#f2efe929'],
-    /** Channel behind one member's liquid inside a merged tube of the routing tree. */
-    lane: ['#26221c0b', '#f2efe90b'],
     brand: ['#f70121', '#f70121'],
     warn: ['#f3a115', '#f3a115'],
     error: ['#ef4444', '#ef4444'],

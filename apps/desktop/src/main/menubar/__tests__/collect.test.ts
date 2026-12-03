@@ -462,9 +462,12 @@ describe('collectMenubarInputs', () => {
     const routing = (await panel(collectDeps)).routing!;
     expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
     // default has 10% left, extra 65%: the provider reads their average, and so does the route's only row.
-    expect(routing.nodes['m:auto:openai']).toMatchObject({ cell: { value: '38' }, lanes: [{ fill: 0.1 }, { fill: 0.65 }] });
+    const openai = routing.nodes['m:auto:openai'];
+    expect(openai.cell.value).toBe('38');
+    expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
-    expect(row).toMatchObject({ cell: { value: '38' }, lanes: [{ fill: 0.1 }, { fill: 0.65 }] });
+    expect(row.cell.value).toBe('38');
+    expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
     // No routes at all: the view carries no routing and the panel stays the flat list.
     expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();

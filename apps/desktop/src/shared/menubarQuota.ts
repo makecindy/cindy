@@ -240,21 +240,10 @@ export interface MenubarManageRow {
 export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
 export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
 
-/** One member's liquid inside a merged tube, in child order. */
-export interface MenubarRouteLane {
-  /** 0...1; null when the member has no readable quota (pay-as-you-go, not read). */
-  fill: number | null;
-  level: MenubarLevel;
-  /** A running task on this computer is drawing on this member. */
-  active: boolean;
-}
-
 export interface MenubarRouteNode {
   id: string;
-  /** How the node draws as a tube; `cell.id` equals `id`. */
+  /** How the node draws: one tube, whatever it stands for; `cell.id` equals `id`. */
   cell: MenubarSourceCell;
-  /** Present when the node stands for several members: one lane per child, at most `MENUBAR_ROUTE_MAX_LANES`. */
-  lanes?: MenubarRouteLane[];
   /** Name in the path above the tubes. */
   title: string;
   /** What the layer below holds ("3 个账号"); empty for a leaf. */
@@ -286,9 +275,6 @@ export interface MenubarRouting {
   scopes: MenubarRoutingScope[];
   nodes: Record<string, MenubarRouteNode>;
 }
-
-/** More members than this share one liquid at the average level instead of a lane each. */
-export const MENUBAR_ROUTE_MAX_LANES = 6;
 
 export interface MenubarStrings {
   [key: string]: string;

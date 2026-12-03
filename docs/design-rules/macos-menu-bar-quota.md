@@ -92,11 +92,10 @@ only keeps which scope and layer the user is looking at.
   limit caps the weekly number, so “Fable 5.2 · Anthropic” never reads fuller than Fable can run. The routing map and the model
   picker use each account's tightest window, the 5-hour one included ([model-groups.md](../product-rules/model-groups.md));
   the panel does not, so the same provider can read higher here while a 5-hour window is the tight one.
-- **A merged tube shows its members.** Inside one glass shell there is a lane per member, in the order of the layer below, up
-  to six (48 / 56 / 64pt wide for two / three / four or more; beyond six it is a plain tube at the average level). Each lane
-  is that member's own level in its own color, so one empty account is visible without opening anything; the number above
-  carries the color of the mixed balance (yellow at 30%, red at 10%). The line under the name says what is inside
-  (“3 accounts”, “2 sources”, “3 models”).
+- **A merged tube is one tube.** A merged provider or a route draws exactly like an account: one glass, one liquid at the
+  average level, and the number above in the color of the mixed balance (yellow at 30%, red at 10%). It is not divided by
+  member: a lane per member inside the glass read as clutter (owner correction, 2026-12-03), and which member is empty is
+  one tap away. The line under the name says what is inside (“3 accounts”, “2 sources”, “3 models”).
 - **Only one reminder reaches the outside.** “Expiring” (yellow, never red) replaces that line when an account below resets
   within a day with quota still unused at the current pace, the shared rule of the routing map. The headline of a scope names
   the tube with the most left and, when it applies, how many quotas are expiring; inside a layer the headline is the opened
@@ -114,8 +113,7 @@ only keeps which scope and layer the user is looking at.
   task list.
 - **Glass.** Tubes gain a highlight on the glass itself: a rim that is brightest at the top-left and, on tubes 24pt or wider, a
   narrow band down the left side (`sheen`: white 62% Light, warm white 16% Dark). It is never drawn on the liquid, which
-  stays one flat tone. A lane's empty channel is warm black / warm white at 4.5% (`lane`), enough to count the members of an
-  empty merged tube. Both tokens live in `quotaPanelDesign.ts`.
+  stays one flat tone. The token lives in `quotaPanelDesign.ts`.
 
 ### Windows tray quota card
 
@@ -131,14 +129,19 @@ Today's task total (19pt) reads larger than each task's amount (14pt). After the
 Two "running" markers in the task lists share that meaning: a running task's icon tile has an outline ring that expands and fades on a 2.2s ease-out loop (scale 0.92 → 1.12, opacity 0.7 → 0; In progress rows and Today's usage task rows), and a breathing dot pulses opacity 1 ↔ 0.2 on a 0.8s ease-in-out reversing loop (before "Running 00:12" in a task row, and as the harness-colored dot of a running task in the usage page list).
 Under Reduce Motion the ring is not drawn and the dot stays still — in the usage page list a static ring around the dot marks it as running instead. When the task stops, the ripple eases to a flat, still surface over 1.4s; every other tube and the warning glow stay still. Feedback: moving the pointer onto a tube gives its liquid a small nudge (about a third of the opening slosh, scaled by its level, random first direction) that dies down within about a second, and sweeping across the row does not restart a nudge that just began; a pressed tube squeezes to 95% and springs back; the "Open Cindy" `>` slides in once as the panel opens, leans 2pt forward on hover and pushes 4pt on press.
 **Routing tree (owner request, 2026-12-03).** Walking the tree is one physical move, a spring (response 0.5s, damping 0.84)
-with no bounce-back. Opening a merged tube: each lane leaves the shell and widens into that member's own tube while the
-shell and the other tubes fade (0.16s ease-out), so the user watches the provider come apart into its accounts; labels ease
-in after the glass (0.42s, 35ms later per column), and the fork above draws from its stem outward over 0.6s. A carried
-tube keeps its level, nothing re-rises, and its liquid sloshes once from the landing. A tube with more members than lanes has
-nothing to carry, so its layer eases in column by column (scale 0.86 → 1 from the base) and its liquids rise. Going back
-reverses it: the tubes narrow into their lanes, and numbers the user was just looking at do not count up again. Switching
-scope slides the thumb, and the new scope's tubes come in 28pt from the side its tab is on, liquids rising as on opening;
-the headline crosses over with an 8pt vertical drift. Under the pointer the lanes of a merged tube ease apart (2pt → 3.5pt):
-the shell is about to open. Reduce Motion replaces all of it with an immediate change.
+with no bounce-back. Opening a tube pours it out into the layer below: every tube of that layer starts in the spot of the
+opened tube, at its level and in its color, and slides to its own column while its liquid finds its own level (spring,
+response 0.55s, damping 0.82) and its number counts on from the opened tube's number. The tube whose column is nearest
+to that spot is there from the first frame, so the liquid never dims while one layer hands over to the next; the others
+come out from behind it (0.16s). The rest of the layer just left fades (0.12s linear), labels ease in after the glass
+(0.42s, 35ms later per column), and the fork above draws from its stem outward over 0.6s. Going back is the reverse and
+quicker: the tubes gather into that spot at the opened tube's level (spring, response 0.3s, damping 0.92) while their
+labels and the fork clear, and 0.2s later the layer above is shown with that tube already standing there; its neighbors
+ease in column by column (scale 0.86 → 1 from the base). A tube that was on screen a moment ago keeps its level and only
+sloshes once from the move, and numbers the user was just looking at do not count up again. Jumping back several levels
+through the path, or opening a quiet row that has no tube, skips the gathering and eases the layer in. Switching scope
+slides the thumb, and the new scope's tubes come in 28pt from the side its tab is on, liquids rising as on opening; the
+headline crosses over with an 8pt vertical drift. Coming back from a detail page is a page load (liquids rise), not
+another pour. Reduce Motion replaces all of it with an immediate change.
 These are SwiftUI motions, not Web duration tiers: the Web tokens do not apply inside the native helper. Reduced motion shows the final values without animation and keeps every surface still. The usage card in Mobile’s drawer repeats the opening only, once each time the drawer opens — the 0.9s rise staggered 60ms per tube, the rock and slosh with their lengths scaled to its narrower well, and the count-up of the tube values and of today’s total (0.2s later, like the month total).
 The drawer card has no in-use ripple, pointer nudge or press squeeze, and its liquid is drawn on the UI thread by Reanimated (`apps/mobile/src/widgets/usageOpeningMotion.tsx`), not with the Mobile duration tiers. Beyond that card, this exception does not apply to any other Mobile or Web surface.
