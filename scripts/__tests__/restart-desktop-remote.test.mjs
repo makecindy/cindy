@@ -93,15 +93,18 @@ import {
 // P2-1: the standard restart tests do not exercise the handoff's pinned
 // --kill-only identity. A replaced PID must receive no signal. Keep this in
 // the unit tier with an in-memory process table, signal recorder and clock.
+// A cold build can outlive a failed readiness verdict without a browser PID;
+// --kill-only must not authorize profile deletion in that state.
 test("handoff final cleanup signals only the pinned browser through TERM and KILL", async (t) => {
-	const checkout = "/fixture/checkout";
-	const profile = "/fixture/private profile";
+	const checkout = path.resolve("fixture", "checkout");
+	const profile = path.resolve("fixture", "private profile");
 	const launchId = "70645baa-639e-4f79-ae31-54222445c53f";
-	const command = checkout + "/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron "
-		+ "--use-mock-keychain --user-data-dir=" + profile + " --host-handoff-instance=" + launchId;
+	const binary = path.join(checkout, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
+	const command = binary + " --use-mock-keychain --user-data-dir=" + profile + " --host-handoff-instance=" + launchId;
 	const original = { pid: 900001, started: "Thu Dec  3 20:12:01 2026", command };
 	const reused = { ...original, started: "Thu Dec  3 20:13:01 2026" };
 	const successor = { ...reused, pid: 900002 };
+	const runner = { pid: 900003, command: "node " + path.join(checkout, "scripts", "desktop-dev-runner.mjs") };
 	for (const scenario of [
 		{ name: "same PID reused before TERM", first: reused, expected: [], error: /identity changed/ },
 		{ name: "direct stop already refused", first: original, refused: true, expected: [], error: /direct stop/ },
@@ -110,14 +113,17 @@ test("handoff final cleanup signals only the pinned browser through TERM and KIL
 		{ name: "original exits after TERM", first: original, afterTerm: null, expected: ["SIGTERM"] },
 		{ name: "original already exited before final cleanup", first: null, expected: [] },
 		{ name: "original survives TERM", first: original, afterTerm: original, expected: ["SIGTERM", "SIGKILL"] },
-		{ name: "startup failed before attach", first: original, unattached: true, afterTerm: null, expected: ["SIGTERM"] },
-		{ name: "startup failed with ambiguous ownership", first: original, extra: successor, unattached: true, expected: [], error: /multiple matching/ },
+		{ name: "ready before attach without a pinned browser", first: original, unattached: true, afterTerm: null, expected: ["SIGTERM"] },
+		{ name: "startup failed with ambiguous ownership", first: original, extra: successor, unattached: true, ready: false, expected: [], error: /multiple matching/ },
+		{ name: "cold build timed out with a live runner and no browser", first: null, extra: runner, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "cold build exit was not confirmed", first: null, unattached: true, ready: false, expected: [], error: /startup chain.*profile was preserved/ },
+		{ name: "startup failed with a uniquely owned browser", first: original, unattached: true, ready: false, afterTerm: null, expected: ["SIGTERM"], error: /startup chain.*profile was preserved/ },
 	]) {
 		await t.test(scenario.name, async () => {
 			let live = scenario.first;
 			const signals = [];
 			const outcome = stopHandoffDesktop(checkout, profile, launchId,
-				{ identity: scenario.unattached ? null : original, refused: scenario.refused ?? false }, {
+				{ identity: scenario.unattached ? null : original, refused: scenario.refused ?? false, ready: scenario.ready ?? true }, {
 					readProcess: pid => live?.pid === pid ? live : null,
 					scanProcesses: () => [live, scenario.extra].filter(Boolean),
 					sendSignal: (pid, signal) => {

@@ -639,12 +639,13 @@ export async function stopHandoffDesktop(checkout, profile, launchId, cleanup, {
     // Startup can fail before CDP is ready. Pin one exact browser once, without
     // adopting anything that appears later in the cleanup.
     const matches = candidates();
-    if (matches.length === 0) return;
-    if (matches.length !== 1) throw new Error('Desktop handoff cleanup found multiple matching processes; all were preserved');
-    const [candidate] = matches;
-    identity = readProcess(candidate.pid);
-    if (identity && identity.command !== candidate.command) {
-      throw new Error('Desktop handoff process changed during startup cleanup; it was preserved');
+    if (matches.length > 1) throw new Error('Desktop handoff cleanup found multiple matching processes; all were preserved');
+    if (matches.length === 1) {
+      const [candidate] = matches;
+      identity = readProcess(candidate.pid);
+      if (identity && identity.command !== candidate.command) {
+        throw new Error('Desktop handoff process changed during startup cleanup; it was preserved');
+      }
     }
   }
   if (identity) {
@@ -676,6 +677,11 @@ export async function stopHandoffDesktop(checkout, profile, launchId, cleanup, {
   }
   if (candidates().length > 0) {
     throw new Error('Desktop handoff cleanup found an unconfirmed process; it and the profile were preserved');
+  }
+  // A failed readiness verdict can exit the coordinator before its borrowed
+  // PTY runner or Forge exits. Scanning for Electron cannot prove they stopped.
+  if (cleanup.ready !== true) {
+    throw new Error('Desktop handoff could not confirm exit of the startup chain after failed readiness; the profile was preserved');
   }
 }
 

@@ -205,10 +205,11 @@ export async function attachDesktop(config) {
   const id = randomUUID();
   launchedProfile = profile;
   launchId = id;
-  const cleanup = packagedInput ? null : { identity: null, refused: false };
+  const cleanup = packagedInput ? null : { identity: null, refused: false, ready: false };
   sourceCleanup = cleanup;
   try {
     await run(config, ["--wait-ready", "--reuse-terminal", "--isolated-auth"]);
+    if (cleanup) cleanup.ready = true;
   } catch (error) {
     // Synthetic profile only. Keep the actual failed surface, without changing
     // the launcher's verdict or reloading it into a falsely passing state.
