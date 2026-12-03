@@ -51,6 +51,8 @@ const log = createLogger('model-groups');
  */
 let cached: { owner: string | null; config: ModelGroupsConfig; visible: ModelGroupsConfig } | null = null;
 let loading: { owner: string | null; promise: Promise<void> } | null = null;
+let loadFailedOwner: string | null = null;
+let stateVersion = 0;
 let saving: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
@@ -59,11 +61,17 @@ const currentConfig = (): ModelGroupsConfig => (cached && cached.owner === owner
 /** 选择器等所有使用方看到的：不含用户隐藏的自动路由。只有设置页读全部(要能把隐藏的找回来)。 */
 const currentVisible = (): ModelGroupsConfig => (cached && cached.owner === ownerNow() ? cached.visible : MODEL_GROUPS_DEFAULTS);
 
+function notifyListeners(): void {
+  stateVersion += 1;
+  for (const listener of listeners) listener();
+}
+
 function publish(owner: string | null, next: ModelGroupsConfig): void {
   if (owner !== ownerNow()) return;
+  loadFailedOwner = null;
   const hidden = next.routes.some((route) => route.hidden);
   cached = { owner, config: next, visible: hidden ? { ...next, routes: next.routes.filter((route) => !route.hidden) } : next };
-  for (const listener of listeners) listener();
+  notifyListeners();
 }
 
 export function refreshModelGroups(): Promise<void> {
@@ -87,7 +95,13 @@ export function refreshModelGroups(): Promise<void> {
     saving = reload.catch(() => undefined);
     await reload;
   })
-    .catch((err: unknown) => log.warn('model groups unavailable', err))
+    .catch((err: unknown) => {
+      log.warn('model groups unavailable', err);
+      if (owner === ownerNow() && cached?.owner !== owner && loadFailedOwner !== owner) {
+        loadFailedOwner = owner;
+        notifyListeners();
+      }
+    })
     .finally(() => { if (loading?.promise === promise) loading = null; });
   loading = { owner, promise };
   return promise;
@@ -125,6 +139,11 @@ export function hasSmartRoutes(config: ModelGroupsConfig): boolean {
   return config.routes.some((route) => !route.parent) || (config.sourceRoutes ?? []).some((route) => !route.hidden);
 }
 
+/** 当前账号的模型组是否已读到缓存且存在智能路由：设置页切换进模型供应商时可直接落到智能路由，免去二次跳转。 */
+export function hasCachedSmartRoutes(): boolean {
+  return cached?.owner === ownerNow() && hasSmartRoutes(cached.visible);
+}
+
 /** 供应商页用：这个供应商的账号现在归哪条路由管(见 accountsRouteOf)；不归路由管时为 null。 */
 export function useAccountsRoute(providerId: string | null | undefined): ModelGroupSourceRoute | null {
   const { config } = useModelGroups(!!providerId);
@@ -132,11 +151,14 @@ export function useAccountsRoute(providerId: string | null | undefined): ModelGr
 }
 
 /** 当前账号的模型组；每次挂载重新读一次，覆盖换账号和别的窗口里的修改。 */
-export function useModelGroups(enabled = true, options: { includeHidden?: boolean } = {}): { config: ModelGroupsConfig; loaded: boolean } {
-  const config = useSyncExternalStore(
+export function useModelGroups(
+  enabled = true,
+  options: { includeHidden?: boolean } = {},
+): { config: ModelGroupsConfig; loaded: boolean; loadFailed: boolean } {
+  useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    options.includeHidden ? currentConfig : currentVisible,
-    () => MODEL_GROUPS_DEFAULTS,
+    () => stateVersion,
+    () => 0,
   );
   useEffect(() => {
     if (!enabled) return undefined;
@@ -163,7 +185,13 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
       if (typeof offShareCatalog === 'function') offShareCatalog();
     };
   }, [enabled]);
-  return { config: enabled ? config : MODEL_GROUPS_DEFAULTS, loaded: cached?.owner === ownerNow() };
+  const owner = ownerNow();
+  const config = options.includeHidden ? currentConfig() : currentVisible();
+  return {
+    config: enabled ? config : MODEL_GROUPS_DEFAULTS,
+    loaded: cached?.owner === owner,
+    loadFailed: cached?.owner !== owner && loadFailedOwner === owner,
+  };
 }
 
 export async function resolveModelGroup(

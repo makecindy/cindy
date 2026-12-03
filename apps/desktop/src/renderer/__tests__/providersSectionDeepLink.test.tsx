@@ -33,7 +33,7 @@ const {
   routingState,
 } = vi.hoisted(() => ({
   // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
-  routingState: { loaded: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
+  routingState: { loaded: false, loadFailed: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
   providersState: { providers: [] as unknown[], order: [] as string[] },
@@ -225,6 +225,7 @@ function renderAt(search: string) {
 
 beforeEach(() => {
   routingState.loaded = false;
+  routingState.loadFailed = false;
   routingState.config = { routes: [] };
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
@@ -1895,11 +1896,51 @@ describe('opening the providers page on Smart routing', () => {
     return { onRoutingChange, view };
   }
 
-  it('opens on Smart routing when it has a route', async () => {
+  it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');
+    const routingEntry = await screen.findByRole('button', { name: 'modelGroups.title' });
+    expect(routingEntry.getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    const list = screen.getByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    await waitFor(() => expect(onRoutingChange).toHaveBeenCalledTimes(1));
+    expect(onRoutingChange).toHaveBeenCalledWith(true);
+
+    // 点击左栏供应商即使在父组件 routing 还没翻成 true 时也能立即退出智能路由。
+    const firstProvider = within(list).getAllByRole('button')[0]!;
+    fireEvent.click(firstProvider);
+    expect(onRoutingChange).toHaveBeenCalledWith(false);
+    expect(routingEntry.getAttribute('aria-current')).toBeNull();
+  });
+
+  it('hides the first provider while waiting for routes, then lands directly on Smart routing or falls back on load failure', async () => {
+    const { onRoutingChange, view } = renderPage('?tab=providers');
+    const list = await screen.findByTestId('provider-list-scroll');
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+    expect(screen.getByTestId('provider-routing-loading')).toBeTruthy();
+
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     await waitFor(() => expect(onRoutingChange).toHaveBeenCalledWith(true));
+    expect(screen.queryByTestId('provider-routing-loading')).toBeNull();
+    expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('provider-routing-pane')).toBeTruthy();
+    expect(list.querySelector('[aria-current="true"]')).toBeNull();
+
+    view.unmount();
+
+    // 读取路由失败时不能卡在加载态，需回退到供应商列表。
+    routingState.loaded = false;
+    routingState.loadFailed = true;
+    routingState.config = { routes: [] };
+    const failed = renderPage('?tab=providers');
+    const failedList = await screen.findByTestId('provider-list-scroll');
+    await waitFor(() => expect(screen.queryByTestId('provider-routing-loading')).toBeNull());
+    expect(failedList.querySelector('[aria-current="true"]')).not.toBeNull();
+    expect(failed.onRoutingChange).not.toHaveBeenCalledWith(true);
   });
 
   it('stays on the providers when Smart routing is empty, only holds hidden routes, or the page was opened for a target', async () => {
