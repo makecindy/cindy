@@ -2195,6 +2195,18 @@
         "trust": "信任新密钥并重连",
         "updateFailed": "无法更新主机信任记录。连接信息或已存密钥可能已变化，也可能无法写入记录文件。请重新连接以刷新指纹，并检查文件权限"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 认证失败：配置的身份{{identitySet}}都没有加载到 ssh-agent，因此没有提供任何密钥。请用 `ssh-add` 加载，或用已加载的身份重新添加这台主机。",
+        "agentSignFailed": "{{target}} 认证失败：ssh-agent 无法用配置的身份{{identitySet}}签名（ssh-agent 已锁定、硬件密钥确认被拒绝，或签名程序出错）。请解锁 ssh-agent 或重新确认密钥后再试。",
+        "agentSignedNotAccepted": "{{target}} 认证失败：远端表示可以接受配置的身份集合{{identitySet}}中的一把密钥，ssh-agent 也已用它签名，但认证仍未完成。服务器可能要求额外的认证方式，或拒绝了该签名；请查看服务器的 sshd 日志。",
+        "agentPinned": "使用配置的身份集合{{identitySet}}连接 {{target}} 时认证失败。请确认该身份的公钥已安装到远端，或用正确的身份重新添加这台主机；如果对应私钥不在 ssh-agent 中，请用 `ssh-add` 加载。",
+        "agentUnpinned": "ssh-agent 中没有远端接受的密钥。请在终端运行 `{{command}}` 安装你的公钥，或改用「私钥文件」认证重新添加这台主机。",
+        "keyRejected": "配置的私钥文件{{identitySet}}被远端拒绝。请确认它是 {{target}} 对应的密钥，或用与它匹配的公钥运行 `{{command}}`。",
+        "generic": "以 {{target}} 连接时认证失败。"
+      },
       "fromMyDevice": "来自我的设备",
       "fromMyDeviceKeyPinned": "来自我的设备 · 主机指纹已核对",
       "deviceUnavailable": "暂不可用"
@@ -2456,6 +2468,10 @@
         "label": "托盘悬浮卡片",
         "hint": "鼠标停在 Cindy 托盘图标上时，显示剩余配额和未读任务。"
       },
+      "linuxTrayCard": {
+        "label": "托盘配额卡片",
+        "hint": "点击 Cindy 托盘图标时，显示剩余配额和未读任务。"
+      },
       "menubar": {
         "label": "在菜单栏显示余量",
         "hint": "在 macOS 菜单栏放一个 Cindy 图标，点开查看订阅余量、Cindy 余额和今天的用量。"
@@ -2486,6 +2502,7 @@
         "linuxDetail": "收起窗口后，任务会继续运行；再次打开 Cindy 即可恢复窗口，也可以稍后在设置中修改。"
       },
       "trayMenu": {
+        "quota": "配额与任务",
         "show": "打开 Cindy",
         "quit": "退出 Cindy"
       },
@@ -3251,7 +3268,7 @@
       "shortcut": {
         "label": "快捷键",
         "hint": "支持组合键、F1-F24 单键，也支持按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Linux 首版暂不支持全局语音输入快捷键。请改用应用内的语音输入按钮。",
+        "linuxUnsupported": "Wayland 会话暂不支持全局语音输入快捷键。可在登录时选择 X11（Xorg）会话，或改用应用内的语音输入按钮。",
         "ariaLabel": "设置快捷键",
         "recording": "按下新的快捷键",
         "none": "未设置",
@@ -6090,6 +6107,8 @@
         "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
+        "snapDetected": "检测到 Snap 版 {{browser}}。Snap 沙箱会限制独立浏览器读写 Cindy 专用配置目录；建议改用「侧边栏浏览器」，或安装原生版本（如 Google Chrome .deb 包）。",
+        "switchToSidebarBrowser": "改用侧边栏浏览器",
         "notDetected": "未检测到本机浏览器。安装 Chrome 后即可使用浏览器自动化。",
         "download": "下载 Chrome",
         "toast": {
@@ -21945,6 +21964,7 @@
       "dingtalkBotDisconnectFailed": "钉钉机器人解绑失败"
     },
     "errors": {
+      "malformedToolMarkup": "模型返回了格式错误的工具调用，本轮工具未执行。请重新发送消息重试",
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」没有可用的引擎。请在那台电脑上安装引擎并重启 {{appName}} 后重试。",

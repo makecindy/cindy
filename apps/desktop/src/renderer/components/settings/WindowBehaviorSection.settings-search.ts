@@ -37,6 +37,17 @@ export const windowBehaviorSettings = defineSettings({
     descriptionKey: 'settings.windowBehavior.trayCard.hint',
     isVisible: ({ platform }) => platform === 'win32',
   },
+  linuxTrayCardLabel: {
+    id: 'settings.windowBehavior.linuxTrayCard.label',
+    fallbackTargetId: 'settings-window-behavior',
+    tab: 'general',
+    targetId: 'settings-search-linux-tray-card',
+    titleKey: 'settings.windowBehavior.linuxTrayCard.label',
+    sectionKey: 'settings.sections.windowBehavior',
+    descriptionKey: 'settings.windowBehavior.linuxTrayCard.hint',
+    isVisible: ({ platform, linuxTrayCardAvailable }) =>
+      platform === 'linux' && linuxTrayCardAvailable === true,
+  },
   closeBehaviorLabel: {
     id: 'settings.windowBehavior.closeBehavior.label',
     fallbackTargetId: 'settings-window-behavior',

@@ -2225,6 +2225,18 @@
         "trust": "Neuem Schlüssel vertrauen und erneut verbinden",
         "updateFailed": "Das Host-Vertrauen konnte nicht aktualisiert werden. Die Verbindungsdaten oder der gespeicherte Schlüssel könnten sich geändert haben, oder die Vertrauensdatei konnte nicht geschrieben werden. Verbinde dich erneut, um die Fingerabdrücke zu aktualisieren, und prüfe die Dateiberechtigungen."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Authentifizierung für {{target}} fehlgeschlagen: Keine der konfigurierten Identitäten{{identitySet}} ist derzeit in ssh-agent geladen, daher wurde kein Schlüssel angeboten. Lade sie mit `ssh-add` oder füge diesen Host mit der geladenen Identität erneut hinzu.",
+        "agentSignFailed": "Authentifizierung für {{target}} fehlgeschlagen: ssh-agent konnte mit der konfigurierten Identität{{identitySet}} nicht signieren (Agent gesperrt, Bestätigung am Hardwareschlüssel abgelehnt oder Fehler beim Signieren). Entsperre den Agenten oder bestätige den Schlüssel erneut und versuche es noch einmal.",
+        "agentSignedNotAccepted": "Authentifizierung für {{target}} fehlgeschlagen: Der Remote-Host war bereit, einen Schlüssel aus der konfigurierten Identitätsmenge{{identitySet}} zu akzeptieren, und ssh-agent hat damit signiert, aber die Authentifizierung wurde trotzdem nicht abgeschlossen. Der Server verlangt möglicherweise eine zusätzliche Authentifizierungsmethode oder hat die Signatur abgelehnt; prüfe das sshd-Protokoll des Servers.",
+        "agentPinned": "Authentifizierung für {{target}} mit der konfigurierten Identitätsmenge{{identitySet}} fehlgeschlagen. Prüfe, ob der öffentliche Schlüssel dieser Identität auf dem Remote-Host installiert ist, füge diesen Host mit der richtigen Identität erneut hinzu oder lade den passenden Schlüssel mit `ssh-add`, falls er nicht im Agenten ist.",
+        "agentUnpinned": "ssh-agent hat keinen Schlüssel, den der Remote-Host akzeptiert. Führe `{{command}}` im Terminal aus, um deinen öffentlichen Schlüssel zu installieren, oder füge diesen Host mit der Authentifizierung „Identitätsdatei“ erneut hinzu.",
+        "keyRejected": "Die konfigurierte Identitätsdatei{{identitySet}} wurde vom Remote-Host abgelehnt. Prüfe, ob es der richtige Schlüssel für {{target}} ist, oder führe `{{command}}` mit dem passenden öffentlichen Schlüssel aus.",
+        "generic": "Authentifizierung beim Verbinden als {{target}} fehlgeschlagen."
+      },
       "fromMyDevice": "Von meinen Geräten",
       "fromMyDeviceKeyPinned": "Von meinen Geräten · Fingerabdruck des Hosts überprüft",
       "deviceUnavailable": "Nicht verfügbar"
@@ -2486,6 +2498,10 @@
         "label": "Infokarte im Infobereich",
         "hint": "Beim Zeigen auf das Cindy-Symbol im Infobereich werden das verbleibende Kontingent und ungelesene Aufgaben angezeigt."
       },
+      "linuxTrayCard": {
+        "label": "Infokarte im Infobereich",
+        "hint": "Beim Klicken auf das Cindy-Symbol im Infobereich werden das verbleibende Kontingent und ungelesene Aufgaben angezeigt."
+      },
       "menubar": {
         "label": "Restkontingent in der Menüleiste anzeigen",
         "hint": "Fügt der macOS-Menüleiste ein Cindy-Symbol hinzu. Klicke darauf, um dein verbleibendes Abokontingent, dein Cindy-Guthaben und die heutige Nutzung zu sehen."
@@ -2516,6 +2532,7 @@
         "linuxDetail": "Aufgaben laufen weiter, während das Fenster ausgeblendet ist. Öffne Cindy erneut, um das Fenster wieder anzuzeigen, oder ändere diese Auswahl später in den Einstellungen."
       },
       "trayMenu": {
+        "quota": "Kontingent & Aufgaben",
         "show": "Cindy öffnen",
         "quit": "Cindy beenden"
       },
@@ -3281,7 +3298,7 @@
       "shortcut": {
         "label": "Tastenkombination",
         "hint": "Verwende eine Tastenkombination, eine einzelne Taste von F1-F24 oder halte die linke/rechte Command-, Option-, Control- oder Fn-Taste gedrückt.",
-        "linuxUnsupported": "Die erste Linux-Version unterstützt das globale Tastenkürzel für die Spracheingabe noch nicht. Verwende stattdessen die Schaltfläche für die Spracheingabe in der App.",
+        "linuxUnsupported": "Globale Tastenkürzel für die Spracheingabe werden in Wayland-Sitzungen noch nicht unterstützt. Wähle bei der Anmeldung eine X11-Sitzung (Xorg) oder verwende stattdessen die Schaltfläche für die Spracheingabe in der App.",
         "ariaLabel": "Tastenkombination festlegen",
         "recording": "Neues Tastenkürzel drücken",
         "none": "Nicht festgelegt",
@@ -6133,6 +6150,8 @@
         "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Sitzungen und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim Start oder Neustart ihrer Sitzungen.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektsitzung, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
+        "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
+        "switchToSidebarBrowser": "Seitenleisten-Browser verwenden",
         "notDetected": "Kein lokaler Browser erkannt. Installiere Chrome, um die Browserautomatisierung zu nutzen.",
         "download": "Chrome herunterladen",
         "toast": {
@@ -22061,6 +22080,7 @@
       "registrationFailed": "Erstellung fehlgeschlagen, bitte versuche es später erneut",
       "silentStopExhausted": "Eine leere Antwort wurde erkannt. Die automatische Fortsetzung ist pausiert.",
       "executionResultUnavailable": "Das Ausführungsergebnis konnte nicht abgerufen werden. Die automatische Fortsetzung wurde gestoppt. Bitte den Assistenten, das vorhandene Ausführungsergebnis zu prüfen.",
+      "malformedToolMarkup": "Das Modell hat einen fehlerhaften Werkzeugaufruf zurückgegeben, daher wurden in diesem Durchgang keine Werkzeuge ausgeführt. Sende deine Nachricht erneut, um es noch einmal zu versuchen.",
       "unexecutedToolMarkup": "Das Modell hat einen Werkzeugaufruf als Text ausgegeben. Die Ausführung konnte nicht bestätigt werden, daher wurde dieser Durchgang nicht abgeschlossen.",
       "outputLimit": "Das Modell hat sein Ausgabelimit erreicht. Diese Antwort ist möglicherweise unvollständig. Sende eine neue Nachricht, um fortzufahren. Wenn dies wiederholt auftritt, reduziere die Denkintensität oder komprimiere zuerst den Gesprächsverlauf.",
       "outputLimitReasoning": "Das Denken hat den Großteil des Ausgabebudgets dieser Anfrage verbraucht. Die Antwort ist möglicherweise unvollständig. Reduziere die Denkintensität oder komprimiere den Gesprächsverlauf, bevor du fortfährst.",
