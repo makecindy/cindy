@@ -9948,6 +9948,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const start = () => {
           // Provider-group fallback may have changed the route since the instructions were prepared.
           o.readPluginEngineRoleBriefing = o.agentDeviceId ? undefined : promotedLeadBriefing;
+          if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
+            getPluginHarnessRegistry().list();
+          }
           return createSessionWithRuntimePlugins(o, creationSignal);
         };
         const open = async () => nativeHistoryResume || nativeRelocation?.nativeId
