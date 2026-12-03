@@ -18441,6 +18441,7 @@
       "reconnecting": "Koneksi ke perangkat jarak jauh terputus, menyambung ulang…",
       "hostOffline": "Perangkat jarak jauh offline, sinkronisasi belum bisa dilakukan",
       "degraded": "Koneksi ke perangkat jarak jauh tidak stabil, mencoba ulang otomatis…",
+      "proxyHint": "Tautan lintas perangkat di komputer ini diteruskan lewat proxy ({{proxy}}), yang mungkin menjadi penyebab kestabilan terganggu — periksa proxy atau pengaturan jaringan komputer ini",
       "actionsUnavailable": "Perangkat jarak jauh tidak tersedia. Sambungkan lagi sebelum mengubah sesi ini.",
       "resync": "Sinkronkan ulang",
       "loading": "Memuat tugas…",
