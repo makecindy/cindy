@@ -803,3 +803,190 @@ it('backs off relay reprobe with bounded jitter and triggers throttled direct re
   router.stop();
   expect(probes).toEqual([]);
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 自动选路判断走中转、核心却把数据退回了直连时，等 30 秒重新验证中转（`probe(relay)`，
+ *   核心验证通过就换回）；本机或对端到中转的走法刚在 UDP / WebSocket 间变过时，先等它稳定 30 秒；回去后不到 2 分钟又掉，
+ *   下一次依次等 60、120、300、600 秒；在中转上撑过 2 分钟，等待从 30 秒重新算。
+ * - Bug 依据：2026-12-03 Lizi 真机日志，对 Magi's Mac Mini 直连 298ms、中转 92ms；10:53 中转短暂不通，核心退回直连，
+ *   自动选路的判断没变，就再没回中转，在慢 3 倍的直连上停了近两个小时。
+ * - 现有覆盖缺口：上面的用例只覆盖走中转时重探直连的退避，没有「要走中转却在直连上」的回切，也没有回切的防抖。
+ * - 最小失败输入：判断已是中转、核心退回直连后时钟前进 2 分钟；修复前不会再出现 `probe(relay)`。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('returns to the preferred relay after the core fell back to direct, waiting longer only when returns keep failing and once the relay leg is steady', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const until = (seconds: number) => vi.advanceTimersByTime(t0 + seconds * 1000 - performance.now());
+  let currentPath: 'direct' | 'relay' = 'direct';
+  let localVia: 'udp' | 'websocket' = 'udp';
+  const relayProbes: number[] = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? { address: '198.51.100.1', port: 41000 } : null),
+    activeRttMs: () => (currentPath === 'relay' ? 92 : 298),
+    relayAddress: () => 'relay-link',
+    probe: (address) => { if (address === 'relay-link') relayProbes.push(sec()); },
+    measure: () => undefined,
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => localVia,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([{ address: '198.51.100.1', port: 41000 }]);
+  // The first relay measurement decides at once (206 ms faster) and moves the data there.
+  router.onProbeRtt('relay-link', true, 92_000);
+  expect(relayProbes).toEqual([0]);
+  currentPath = 'relay';
+
+  // The relay stops answering for a moment and the core falls back to direct; the decision is still relay.
+  until(15);
+  currentPath = 'direct';
+  // The relay leg flips to the WebSocket and back meanwhile (seen at 50 s and 60 s): the return waits until it has been
+  // steady for 30 s, at 90 s instead of 50 s.
+  until(45);
+  localVia = 'websocket';
+  until(55);
+  localVia = 'udp';
+  until(89);
+  expect(relayProbes).toEqual([0]);
+  until(90);
+  expect(relayProbes).toEqual([0, 90]);
+
+  // That return did not take: the next one waits 60 s.
+  until(149);
+  expect(relayProbes).toEqual([0, 90]);
+  until(150);
+  expect(relayProbes).toEqual([0, 90, 150]);
+
+  // It took, but the relay dropped again 10 s later: 120 s.
+  until(155);
+  currentPath = 'relay';
+  until(165);
+  currentPath = 'direct';
+  until(289);
+  expect(relayProbes).toEqual([0, 90, 150]);
+  until(290);
+  expect(relayProbes).toEqual([0, 90, 150, 290]);
+
+  // This one held for more than two minutes, so the next hiccup is waited out for 30 s again.
+  until(295);
+  currentPath = 'relay';
+  until(425);
+  currentPath = 'direct';
+  until(459);
+  expect(relayProbes).toEqual([0, 90, 150, 290]);
+  until(460);
+  expect(relayProbes).toEqual([0, 90, 150, 290, 460]);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 自动选路两条线路都按最近空闲时的最好往返比：在用线路短暂变慢不换线（界面和业务帧
+ *   每半秒读一次路径指标时也一样）；连接收发很忙（含排队）时不按往返换线，空闲时已在等确认的换线遇到繁忙也作废；
+ *   空闲时线路真的变慢，隔一次确认后才换（`setPreferRelay(false)` 的时刻）。
+ * - Bug 依据：2026-12-03 Lizi 真机日志，同一对端 10:08:48 → 10:09:18 → 10:09:48 每 30 秒来回切一次，
+ *   中转在用时量到 711ms，空测只有 85～148ms；原来拿在用线路带流量的一次读数和备用线路的空测直接比。
+ *   PR #15252 审阅补充：每半秒读一次指标时样本一直被覆盖、留不下最近 30 秒；等确认期间开始传大文件仍会用旧空闲读数换线。
+ * - 现有覆盖缺口：`decideAutoPreferRelay` 的表驱动用例只测阈值本身，不覆盖喂给它的往返从哪来、什么时候换线。
+ * - 最小失败输入：中转 90ms、直连 298ms，每半秒读一次指标，中转连续 12 秒读到 700ms；修复前第 140 秒切到直连。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`，收发字节由测试推进）。
+ */
+it('compares both paths by idle round trips: ignores a short spike under frequent reads, holds the route while busy, and switches after a confirmed idle slowdown', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const direct = { address: '198.51.100.1', port: 41000 };
+  let relayRtt = 90;
+  let bytesPerSecond = 1_000;
+  let wire = 0;
+  const preferRelay: Array<[number, boolean]> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => relayRtt,
+    relayAddress: () => 'relay-link',
+    probe: () => undefined,
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelay.push([sec(), prefer]); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+    wireBytes: () => wire,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([direct]);
+  router.onProbeRtt(direct, false, 298_000);
+  expect(preferRelay).toEqual([[0, true]]);
+
+  for (let half = 1; half <= 1_460; half++) {
+    const s = half / 2;
+    if (s === 130) relayRtt = 700; // the relay is slow for 12 s
+    if (s === 142) relayRtt = 90;
+    if (s === 195) bytesPerSecond = 1_000_000; // a large transfer: the data path queues
+    if (s === 200) relayRtt = 400;
+    if (s === 500) { bytesPerSecond = 1_000; relayRtt = 90; }
+    if (s === 600) relayRtt = 400; // idle, and the relay really got slower than direct + 15 ms
+    if (s === 632) bytesPerSecond = 1_000_000; // a transfer starts while that switch waits to be confirmed
+    if (s === 700) bytesPerSecond = 1_000;
+    wire += bytesPerSecond / 2;
+    vi.advanceTimersByTime(500);
+    router.pathMetrics(); // what each business frame and the details view read
+    if (s % 30 === 0) router.onProbeRtt(direct, false, 298_000); // standby measurements of direct
+    if (s === 700) expect(preferRelay).toEqual([[0, true]]);
+  }
+  // 630 s: the last idle 90 ms reading has left the 30 s window and the switch waits; at 640 s the transfer makes it lapse.
+  // Idle again from 705 s: wanted at 710 s, confirmed at 720 s.
+  expect(preferRelay).toEqual([[0, true], [720, false]]);
+  router.stop();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PathRouter` 比较直连往返时只算换线真正会去的那个直连地址的读数：先测到的快地址后来不通了、
+ *   换成慢地址后，不再拿快地址的旧读数去比，不探测慢地址，确认后留在中转（`probe` 与 `setPreferRelay` 的调用）。
+ * - Bug 依据：PR #15252 审阅：直连样本只存往返不存地址，最近 60 秒里快地址 A 的 10ms 会让路由去探测并切到 300ms 的地址 B。
+ * - 现有覆盖缺口：上面的用例只有一个直连地址。
+ * - 最小失败输入：中转 90ms，地址 A 测得 10ms，15 秒后只有地址 B 回应、测得 300ms；修复前第 15 秒探测 B。
+ * - tier：unit（假时钟 + 内存 `PathRoutePort`）。
+ */
+it('compares direct round trips only on the direct address a switch would use', () => {
+  fakeTimers();
+  const t0 = performance.now();
+  const sec = () => Math.round((performance.now() - t0) / 1000);
+  const fast = { address: '192.0.2.10', port: 41000 };
+  const slow = { address: '198.51.100.1', port: 41000 };
+  const directProbes: Array<[number, string]> = [];
+  const preferRelay: Array<[number, boolean]> = [];
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => 'relay',
+    directAddress: () => null,
+    activeRttMs: () => 90,
+    relayAddress: () => 'relay-link',
+    probe: (address) => { if (typeof address !== 'string') directProbes.push([sec(), address.address]); },
+    measure: () => undefined,
+    setPreferRelay: (prefer) => { preferRelay.push([sec(), prefer]); },
+    writeControl: () => undefined,
+    localRelayVia: () => 'udp',
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  router.start();
+  router.setCandidates([fast, slow]);
+  router.onProbeRtt('relay-link', true, 90_000);
+  router.onProbeRtt(fast, false, 10_000);
+  // Direct on A is far faster: the router asks the core to validate A, which never answers again.
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+
+  // Only B answers from now on, at 300 ms: relay is the faster path. The switch waits for the next re-check (backed off to
+  // 20 s after the round at 10 s) to confirm it.
+  vi.advanceTimersByTime(15_000);
+  router.onProbeRtt(slow, false, 300_000);
+  vi.advanceTimersByTime(15_000);
+  expect(directProbes).toEqual([[0, '192.0.2.10']]);
+  expect(preferRelay).toEqual([[30, true]]);
+  router.stop();
+});
