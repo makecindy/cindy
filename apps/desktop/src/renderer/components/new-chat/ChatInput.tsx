@@ -1244,14 +1244,19 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
-const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 8_000_000;
+// A 2M-character pasted-text attribute can expand up to sixfold when serialized
+// (for example, quotes become `&quot;`). Keep enough room for that HTML plus the
+// bounded set of reconstructed reference atoms.
+const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 16_000_000;
 const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
 // The supported session-message reference payload is 12K characters. Its
 // clipboard HTML may expand each character several-fold through entity
 // escaping, so the per-tag cap must cover that payload while remaining bounded.
 const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 96_000;
-const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 128_000;
+// A 12K agent-text reference may take about 72K after HTML escaping. Permit
+// multiple such references while keeping the temporary DOM parse bounded.
+const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 2_000_000;
 
 interface ClipboardHTMLTag {
   end: number;
@@ -1390,7 +1395,7 @@ function parseOversizedStructuredClipboard(
   if (!html || html.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS || !editor) return null;
 
   const atomTags: string[] = [];
-  const atomHtmlOffsets: number[] = [];
+  const atomHtmlTextRanges: Array<{ start: number; end: number }> = [];
   const clipboardTextParts: string[] = [];
   const pendingClipboardText: string[] = [];
   let clipboardTextLength = 0;
@@ -1412,6 +1417,7 @@ function parseOversizedStructuredClipboard(
   };
   let atomBytes = 0;
   let tagCount = 0;
+  let activeAtom: { name: string; depth: number; index: number; textStart: number } | null = null;
   let index = 0;
   while (index < html.length) {
     const start = html.indexOf('<', index);
@@ -1431,6 +1437,22 @@ function parseOversizedStructuredClipboard(
     index = tag.end;
     tagCount += 1;
     if (tagCount > MAX_OVERSIZED_CLIPBOARD_TAGS) return null;
+    if (activeAtom) {
+      if (!tag.closing && tag.name === activeAtom.name) {
+        activeAtom.depth += 1;
+      } else if (tag.closing && tag.name === activeAtom.name) {
+        activeAtom.depth -= 1;
+        if (activeAtom.depth === 0) {
+          if (!flushClipboardText()) return null;
+          atomHtmlTextRanges[activeAtom.index] = {
+            start: activeAtom.textStart,
+            end: clipboardTextLength,
+          };
+          activeAtom = null;
+        }
+      }
+      if (activeAtom) continue;
+    }
     if (!tag.closing && tag.name === 'p') {
       if (paragraphCount > 0) pendingClipboardText.push('\n');
       paragraphCount += 1;
@@ -1459,15 +1481,20 @@ function parseOversizedStructuredClipboard(
     }
     const safeTag = `<span${safeAttributes}></span>`;
     atomBytes += safeTag.length;
-    atomTags.push(`<p>${safeTag}</p>`);
     if (!flushClipboardText()) return null;
-    atomHtmlOffsets.push(clipboardTextLength);
+    const atomIndex = atomTags.length;
+    atomTags.push(`<p>${safeTag}</p>`);
+    atomHtmlTextRanges.push({ start: clipboardTextLength, end: clipboardTextLength });
+    if (!tag.raw.endsWith('/>')) {
+      activeAtom = { name: tag.name, depth: 1, index: atomIndex, textStart: clipboardTextLength };
+    }
     if (atomTags.length > MAX_OVERSIZED_CLIPBOARD_ATOMS || atomBytes > MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) {
       return null;
     }
   }
 
   if (atomTags.length === 0) return null;
+  if (activeAtom) return null;
   if (!flushClipboardText()) return null;
   const htmlClipboardText = clipboardTextParts.join('');
   let atomSlice: Slice;
@@ -1485,6 +1512,41 @@ function parseOversizedStructuredClipboard(
   });
   if (atoms.length !== atomTags.length) return null;
 
+  const atomProjections: string[] = [];
+  for (const atom of atoms) {
+    const paragraph = schema.nodes.paragraph?.create(null, atom);
+    if (!paragraph) return null;
+    try {
+      const projection = serializeEditorSlice(editor, new Slice(Fragment.from(paragraph), 0, 0));
+      if (!projection) return null;
+      atomProjections.push(projection);
+    } catch {
+      return null;
+    }
+  }
+
+  // Replace each atom's visible label in the extracted HTML text with its
+  // plain-text wire projection. Subsequent offsets then remain aligned even
+  // when an atom's display label differs in length from its serialized value.
+  const alignedClipboardParts: string[] = [];
+  const alignedAtomOffsets: number[] = [];
+  let htmlTextCursor = 0;
+  let alignedTextLength = 0;
+  for (let atomIndex = 0; atomIndex < atoms.length; atomIndex += 1) {
+    const range = atomHtmlTextRanges[atomIndex];
+    if (!range || range.start < htmlTextCursor || range.end < range.start) return null;
+    const precedingText = htmlClipboardText.slice(htmlTextCursor, range.start);
+    alignedClipboardParts.push(precedingText);
+    alignedTextLength += precedingText.length;
+    alignedAtomOffsets.push(alignedTextLength);
+    const projection = atomProjections[atomIndex];
+    alignedClipboardParts.push(projection);
+    alignedTextLength += projection.length;
+    htmlTextCursor = range.end;
+  }
+  alignedClipboardParts.push(htmlClipboardText.slice(htmlTextCursor));
+  const alignedClipboardText = alignedClipboardParts.join('');
+
   const output: ProseMirrorNode[] = [];
   const createPastedTextCard = (value: string): ProseMirrorNode | null => {
     if (!value) return null;
@@ -1493,21 +1555,13 @@ function parseOversizedStructuredClipboard(
   };
   let cursor = 0;
   for (const [atomIndex, atom] of atoms.entries()) {
-    const paragraph = schema.nodes.paragraph?.create(null, atom);
-    if (!paragraph) return null;
-    let projection: string;
-    try {
-      projection = serializeEditorSlice(editor, new Slice(Fragment.from(paragraph), 0, 0));
-    } catch {
-      return null;
-    }
-    if (!projection) return null;
+    const projection = atomProjections[atomIndex];
     const atomStart = findPasteAtomOffset(
       text,
       projection,
       cursor,
-      htmlClipboardText,
-      atomHtmlOffsets[atomIndex],
+      alignedClipboardText,
+      alignedAtomOffsets[atomIndex],
     );
     if (atomStart === null) return null;
 

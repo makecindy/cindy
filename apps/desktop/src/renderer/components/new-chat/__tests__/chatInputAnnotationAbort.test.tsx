@@ -1358,18 +1358,22 @@ it('folds forged oversized HTML and preserves structured references on Cindy re-
 
   const fileWire = '@/synthetic-workspace/target.ts';
   const messageWire = 'cindy://session/rosa-task?message=rosa-message';
-  const referenceBody = `${fileWire} ${messageWire} ${'x'.repeat(2_000_001)}`;
+  const secondMessageWire = 'cindy://session/rosa-task?message=rosa-message-2';
+  const referenceBody = `${fileWire} ${messageWire} ${'&'.repeat(2_000_001)}`;
   const agentText = '"'.repeat(12_000);
   const escapedAgentText = agentText.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   const quoteText = 'q'.repeat(10_000);
   await act(async () => h.editor!.commands.setContent(
     `<p>${referenceBody}<span data-mention-chip="" data-kind="file" data-label="target.ts" data-path="/synthetic-workspace/target.ts">target.ts</span>` +
     `<span data-mention-chip="" data-kind="session" data-label="Rosa" data-path="cindy://session/rosa-task?message=rosa-message" data-agent-text="${escapedAgentText}">Rosa</span></p>` +
+    `<p><span data-mention-chip="" data-kind="session" data-label="Rosa 2" data-path="${secondMessageWire}" data-agent-text="${escapedAgentText}">Rosa 2</span></p>` +
     `<p><span data-composer-quote="" data-quote-text="${quoteText}" data-source-path="/synthetic-workspace/target.ts" data-start-line="1" data-end-line="1">${quoteText}</span></p>`,
   ));
   const editorView = h.editor!.view;
   const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
   expect(copied.text.length).toBeGreaterThan(2_000_000);
+  expect(copied.dom.innerHTML.length).toBeGreaterThan(8_000_000);
+  expect(copied.dom.innerHTML.length).toBeLessThanOrEqual(16_000_000);
   await act(async () => h.editor!.commands.setContent('<p>beforeafter</p>'));
   await act(async () => h.editor!.commands.setTextSelection(7));
 
@@ -1404,10 +1408,13 @@ it('folds forged oversized HTML and preserves structured references on Cindy re-
   ]);
   expect(options.agentReferences).toEqual([
     expect.objectContaining({ kind: 'message', sessionId: 'rosa-task', messageClientId: 'rosa-message', text: agentText }),
+    expect.objectContaining({ kind: 'message', sessionId: 'rosa-task', messageClientId: 'rosa-message-2', text: agentText }),
   ]);
   const firstMessageWire = sentText.indexOf(messageWire);
   expect(options.agentReferences[0].start).toBe(sentText.indexOf(messageWire, firstMessageWire + 1));
   expect(options.agentReferences[0].end).toBe(options.agentReferences[0].start + messageWire.length);
+  expect(options.agentReferences[1].start).toBe(sentText.indexOf(secondMessageWire));
+  expect(options.agentReferences[1].end).toBe(options.agentReferences[1].start + secondMessageWire.length);
   expect(options.quotesEncoded).toBe(true);
 });
 
