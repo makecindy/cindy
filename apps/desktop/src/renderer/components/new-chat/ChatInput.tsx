@@ -1243,12 +1243,14 @@ function resolveModelThinkingIntent(input: {
 }
 
 // A pasted-text chip that contains CR or NUL emits both its legacy text
-// attribute and a JSON-preserving attribute. Quotes can expand to 13 HTML
-// characters across those two attributes, so keep a finite budget above the
-// worst-case serialized size of the supported 2M-character payload.
-const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 32_000_000;
+// attribute and a JSON-preserving attribute. Bound the scan proportionally to
+// the plain-text payload: valid quoted content can expand to 13 HTML characters
+// per source character across both attributes.
+const BASE_OVERSIZED_CLIPBOARD_HTML_CHARS = 32_000_000;
+const OVERSIZED_CLIPBOARD_HTML_CHARS_PER_TEXT_CHAR = 13;
 const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
+const MAX_OVERSIZED_CLIPBOARD_LIST_DEPTH = 32;
 // The supported session-message reference payload is 12K characters. Its
 // clipboard HTML may expand each character several-fold through entity
 // escaping, so the per-tag cap must cover that payload while remaining bounded.
@@ -1256,6 +1258,38 @@ const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 96_000;
 // A 12K agent-text reference may take about 72K after HTML escaping. Permit
 // multiple such references while keeping the temporary DOM parse bounded.
 const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 2_000_000;
+
+interface OversizedClipboardListItem {
+  marker: string;
+  continuationIndent: string;
+  firstParagraph: boolean;
+}
+
+interface OversizedClipboardList {
+  name: 'ol' | 'ul';
+  indent: string;
+  start: number;
+  marker: string;
+  separator: string;
+  itemCount: number;
+  currentItem: OversizedClipboardListItem | null;
+}
+
+function getOversizedClipboardHtmlBudget(textLength: number): number {
+  return Math.max(
+    BASE_OVERSIZED_CLIPBOARD_HTML_CHARS,
+    (textLength + MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) *
+      OVERSIZED_CLIPBOARD_HTML_CHARS_PER_TEXT_CHAR,
+  );
+}
+
+function expandedClipboardIndentWidth(text: string): number {
+  let column = 0;
+  for (const character of text) {
+    column += character === '\t' ? 4 - (column % 4) : 1;
+  }
+  return column;
+}
 
 interface ClipboardHTMLTag {
   end: number;
@@ -1396,11 +1430,13 @@ function parseOversizedStructuredClipboard(
   editor: Editor | null,
   displayForText: (text: string) => string,
 ): Slice | null {
-  if (!html || html.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS || !editor) return null;
+  const htmlBudget = getOversizedClipboardHtmlBudget(text.length);
+  if (!html || html.length > htmlBudget || !editor) return null;
 
   const atomTags: string[] = [];
   const atomHtmlTextRanges: Array<{ start: number; end: number }> = [];
   const pastedTextHtmlRanges: Array<{ start: number; end: number; text: string }> = [];
+  const clipboardLists: OversizedClipboardList[] = [];
   const clipboardTextParts: string[] = [];
   const pendingClipboardText: string[] = [];
   let clipboardTextLength = 0;
@@ -1481,11 +1517,77 @@ function parseOversizedStructuredClipboard(
       }
       if (activeAtom) continue;
     }
+    if (tag.closing && tag.name === 'li') {
+      const currentList = clipboardLists.at(-1);
+      if (currentList) currentList.currentItem = null;
+    } else if (tag.closing && (tag.name === 'ol' || tag.name === 'ul')) {
+      const currentList = clipboardLists.at(-1);
+      if (!currentList || currentList.name !== tag.name) return null;
+      clipboardLists.pop();
+    } else if (!tag.closing && (tag.name === 'ol' || tag.name === 'ul')) {
+      if (clipboardLists.length >= MAX_OVERSIZED_CLIPBOARD_LIST_DEPTH) return null;
+      const parentItem = clipboardLists.at(-1)?.currentItem;
+      const listAttrs = readClipboardTagAttributes(
+        tag,
+        new Set(['start', 'data-marker', 'data-separator']),
+      );
+      const isOrdered = tag.name === 'ol';
+      const parsedStart = Number(listAttrs.get('start'));
+      const startNumber =
+        Number.isSafeInteger(parsedStart) && parsedStart > 0 ? parsedStart : 1;
+      const rawMarker = listAttrs.get('data-marker');
+      const marker = isOrdered
+        ? rawMarker === ')' || rawMarker === '、'
+          ? rawMarker
+          : '.'
+        : rawMarker === '+' || rawMarker === '*' || rawMarker === '•'
+          ? rawMarker
+          : '-';
+      const rawSeparator = listAttrs.get('data-separator');
+      const separator =
+        isOrdered && marker === '、'
+          ? ''
+          : rawSeparator && /^[ \t]+$/.test(rawSeparator)
+            ? rawSeparator
+            : ' ';
+      clipboardLists.push({
+        name: tag.name,
+        indent: parentItem?.continuationIndent ?? '',
+        start: startNumber,
+        marker,
+        separator,
+        itemCount: 0,
+        currentItem: null,
+      });
+    } else if (!tag.closing && tag.name === 'li') {
+      const currentList = clipboardLists.at(-1);
+      if (!currentList) return null;
+      const itemNumber = currentList.start + currentList.itemCount;
+      if (!Number.isSafeInteger(itemNumber) || itemNumber < 1) return null;
+      currentList.itemCount += 1;
+      const itemMarker =
+        currentList.name === 'ol' ? `${itemNumber}${currentList.marker}` : currentList.marker;
+      const marker = `${currentList.indent}${itemMarker}${currentList.separator}`;
+      currentList.currentItem = {
+        marker,
+        continuationIndent: ' '.repeat(expandedClipboardIndentWidth(marker)),
+        firstParagraph: true,
+      };
+    }
     if (!tag.closing && tag.name === 'p') {
       if (paragraphCount > 0) pendingClipboardText.push('\n');
       paragraphCount += 1;
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      if (listItem) {
+        pendingClipboardText.push(
+          listItem.firstParagraph ? listItem.marker : listItem.continuationIndent,
+        );
+        listItem.firstParagraph = false;
+      }
     } else if (!tag.closing && tag.name === 'br') {
       pendingClipboardText.push('\n');
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      if (listItem) pendingClipboardText.push(listItem.continuationIndent);
     }
     if (tag.closing || (tag.name !== 'span' && tag.name !== 'div')) continue;
 
@@ -1494,7 +1596,7 @@ function parseOversizedStructuredClipboard(
     const isPastedTextChip = /\bdata-pasted-text-chip(?:\s|=|\/|>)/i.test(tag.raw);
     if (!isMention && !isQuote && !isPastedTextChip) continue;
     if (isPastedTextChip) {
-      if (tag.name !== 'span' || tag.raw.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS) return null;
+      if (tag.name !== 'span' || tag.raw.length > htmlBudget) return null;
       const attributes = readClipboardTagAttributes(tag, new Set(['data-pasted-text-json']));
       let pastedText: string | undefined;
       const jsonText = attributes.get('data-pasted-text-json');
@@ -1511,13 +1613,26 @@ function parseOversizedStructuredClipboard(
           new Set(['data-pasted-text']),
         ).get('data-pasted-text');
       }
-      if (pastedText === undefined || pastedText.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS) return null;
+      if (pastedText === undefined || pastedText.length > text.length) return null;
       if (!flushClipboardText()) return null;
       const textStart = clipboardTextLength;
+      const listItem = clipboardLists.at(-1)?.currentItem;
+      const pastedTextProjection = listItem
+        ? pastedText.replace(/\n/g, `\n${listItem.continuationIndent}`)
+        : pastedText;
       if (!tag.raw.endsWith('/>')) {
-        activePastedText = { name: tag.name, depth: 1, textStart, text: pastedText };
+        activePastedText = {
+          name: tag.name,
+          depth: 1,
+          textStart,
+          text: pastedTextProjection,
+        };
       } else {
-        pastedTextHtmlRanges.push({ start: textStart, end: textStart, text: pastedText });
+        pastedTextHtmlRanges.push({
+          start: textStart,
+          end: textStart,
+          text: pastedTextProjection,
+        });
       }
       continue;
     }
@@ -1553,6 +1668,7 @@ function parseOversizedStructuredClipboard(
   if (atomTags.length === 0) return null;
   if (activeAtom) return null;
   if (activePastedText) return null;
+  if (clipboardLists.length > 0) return null;
   if (!flushClipboardText()) return null;
   const htmlClipboardText = clipboardTextParts.join('');
   let atomSlice: Slice;

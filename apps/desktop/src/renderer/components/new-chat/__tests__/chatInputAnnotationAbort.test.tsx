@@ -1367,12 +1367,13 @@ it('folds oversized plain text even when external HTML forges a Cindy chip marke
 // 测试价值
 // - 生产入口与可观察结果：真实 ChatInput 接收 Cindy schema 序列化的超大剪贴板，发送后保留
 //   完整正文、文件引用、消息引用和引用块，并在有序列表项中保留这些原子。
-// - Bug 依据：#14926 / #14934；双属性 HTML 必须在有界预算内保留，pasted-chip payload 中重复
-//   的 wire 文本不能让后续原子错位，投影还不能继承粘贴目标的列表编号。
-// - 现有覆盖缺口：没有一次真实入口同时覆盖 >16M 双属性 HTML、重复 wire projection 与列表目标。
-// - 最小失败输入与 tier：>2M 含 CR/NUL 与实体字符的 pasted-text chip、后续文件/消息/quote 原子；unit。
-// - 性能预算：用 schema 的生产 DOMSerializer 生成一次剪贴板 HTML；不再先把同一超大正文装入
-//   编辑器再调用 serializeForClipboard，保持单文件单场景低于 CI 的 5s 单测门限。
+// - Bug 依据：#14926 / #14934；双属性 HTML 必须按正文长度预算，源列表标记和 pasted-chip
+//   payload 中重复的 wire 文本都必须计入 atom 偏移，投影还不能继承粘贴目标的列表编号。
+// - 现有覆盖缺口：没有一次真实入口同时覆盖 >32M 双属性 HTML、源有序/无序列表、重复投影与目标列表。
+// - 最小失败输入与 tier：>2M 含 CR/NUL 与双引号的 pasted-text chip、后续文件/消息/quote 原子；unit。
+// - 性能预算：该文件单独运行实测墙钟 17.80s（collect 8.65s、70 项执行 8.216s）；高耗时来自
+//   ChatInput 真实组件图的收集与既有整文件场景。此大输入场景执行 1.547s，使用生产 DOMSerializer
+//   只生成一次剪贴板 HTML；不重复把同一正文装入编辑器并调用 serializeForClipboard。
 it('preserves structured references when oversized Cindy text is pasted into an ordered list item', async () => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
@@ -1391,8 +1392,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const fileWire = '@/synthetic-workspace/target.ts';
   const messageWire = 'cindy://session/rosa-task?message=rosa-message';
   const secondMessageWire = 'cindy://session/rosa-task?message=rosa-message-2';
-  const ampersandCount = 1_700_000;
-  const referenceBody = `${fileWire} ${messageWire} ${'&'.repeat(ampersandCount)}${'x'.repeat(300_001)}\r\0`;
+  const referenceBody = `${fileWire} ${messageWire} ${'"'.repeat(2_500_000)}\r\0`;
   const agentText = '"'.repeat(12_000);
   const quoteText = 'q'.repeat(10_000);
   const editorView = h.editor!.view;
@@ -1401,26 +1401,56 @@ it('preserves structured references when oversized Cindy text is pasted into an 
     type: 'doc',
     content: [
       {
-        type: 'paragraph',
+        type: 'orderedList',
+        attrs: { start: 3, marker: ')', separator: '  ' },
         content: [
           {
-            type: 'pastedTextChip',
-            attrs: { text: referenceBody, display: 'Pasted text (1 line)' },
-          },
-          { type: 'text', text: ' ' },
-          {
-            type: 'mentionChip',
-            attrs: { kind: 'file', label: 'target.ts', path: '/synthetic-workspace/target.ts' },
-          },
-          { type: 'text', text: ' ' },
-          {
-            type: 'mentionChip',
-            attrs: { kind: 'session', label: 'Rosa', path: messageWire, agentText },
-          },
-          { type: 'text', text: ' ' },
-          {
-            type: 'mentionChip',
-            attrs: { kind: 'session', label: 'Rosa 2', path: secondMessageWire, agentText },
+            type: 'listItem',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'pastedTextChip',
+                    attrs: { text: referenceBody, display: 'Pasted text (1 line)' },
+                  },
+                  { type: 'text', text: ' ' },
+                  {
+                    type: 'mentionChip',
+                    attrs: {
+                      kind: 'file',
+                      label: 'target.ts',
+                      path: '/synthetic-workspace/target.ts',
+                    },
+                  },
+                  { type: 'text', text: ' ' },
+                  {
+                    type: 'mentionChip',
+                    attrs: { kind: 'session', label: 'Rosa', path: messageWire, agentText },
+                  },
+                  { type: 'text', text: ' ' },
+                  {
+                    type: 'mentionChip',
+                    attrs: {
+                      kind: 'session',
+                      label: 'Rosa 2',
+                      path: secondMessageWire,
+                      agentText,
+                    },
+                  },
+                ],
+              },
+              {
+                type: 'bulletList',
+                attrs: { marker: '*', separator: '\t' },
+                content: [
+                  {
+                    type: 'listItem',
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'nested list' }] }],
+                  },
+                ],
+              },
+            ],
           },
         ],
       },
@@ -1443,10 +1473,11 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const clipboardRoot = document.createElement('div');
   clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
   const clipboardHtml = clipboardRoot.innerHTML;
-  expect(referenceBody.length).toBeGreaterThan(2_000_000);
-  expect(clipboardHtml.length).toBeGreaterThan(16_000_000);
-  expect(clipboardHtml.length).toBeLessThanOrEqual(32_000_000);
   const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+  expect(referenceBody.length).toBeGreaterThan(2_500_000);
+  expect(clipboardHtml.length).toBeGreaterThan(32_000_000);
+  expect(clipboardText.startsWith('3)  ')).toBe(true);
+  expect(clipboardText).toContain('\n    *\t');
 
   await act(async () =>
     h.editor!.commands.setContent({
@@ -1495,7 +1526,7 @@ it('preserves structured references when oversized Cindy text is pasted into an 
   const mentionIndex = insertedParagraph.content.content.findIndex(
     (node) => node.type.name === 'mentionChip',
   );
-  expect(pastedTextNode?.attrs.text.startsWith(referenceBody)).toBe(true);
+  expect(pastedTextNode?.attrs.text.startsWith(`3)  ${referenceBody}`)).toBe(true);
   expect(mentionIndex).toBeGreaterThan(
     insertedParagraph.content.content.findIndex((node) => node.type.name === 'pastedTextChip'),
   );
@@ -1536,6 +1567,95 @@ it('preserves structured references when oversized Cindy text is pasted into an 
     options.agentReferences[1].start + secondMessageWire.length,
   );
   expect(options.quotesEncoded).toBe(true);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 接收来自无序列表的超大 Cindy 剪贴板，发送时保留后续文件引用。
+// - Bug 依据：#14934 review P2；源列表的编号/缩进必须计入 HTML 与纯文本对齐，重复 wire projection 才能定位到 atom。
+// - 现有覆盖缺口：现有组合回归的 HTML 超过 32M，不能单独锁定小于旧固定上限时的源列表偏移问题。
+// - 最小失败输入与 tier：有序列表中 2M 字符正文先出现文件路径，后有同路径文件 atom；unit。
+// - 性能预算：同文件单独运行实测墙钟 17.80s（collect 8.65s、70 项执行 8.216s）；该回归自身
+//   单独执行 447ms。与相邻真实 ChatInput 用例共用测试文件，避免再付一份组件图收集成本。
+it('keeps a repeated file reference aligned after an oversized source list marker', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const fileWire = '@/synthetic-workspace/target.ts';
+  const sourceText = `${fileWire} ${'x'.repeat(2_000_001)}`;
+  const editorView = h.editor!.view;
+  const schema = editorView.state.schema;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [
+      {
+        type: 'bulletList',
+        attrs: { marker: '*', separator: '\t' },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'pastedTextChip',
+                    attrs: { text: sourceText, display: 'Pasted text (1 line)' },
+                  },
+                  { type: 'text', text: ' ' },
+                  {
+                    type: 'mentionChip',
+                    attrs: {
+                      kind: 'file',
+                      label: 'target.ts',
+                      path: '/synthetic-workspace/target.ts',
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  const clipboardRoot = document.createElement('div');
+  clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
+  const clipboardHtml = clipboardRoot.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
+  expect(clipboardText.startsWith('*\t')).toBe(true);
+  expect(clipboardHtml.length).toBeLessThan(32_000_000);
+
+  await act(async () =>
+    h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }),
+  );
+  fireEvent.paste(editorView.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , mentions] = onSend.mock.calls[0];
+  expect(sentText.startsWith(`*\t${sourceText}`)).toBe(true);
+  expect(mentions).toEqual([
+    { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
+  ]);
 });
 
 // Remote-folder regression: the real editor and send pipeline must never
