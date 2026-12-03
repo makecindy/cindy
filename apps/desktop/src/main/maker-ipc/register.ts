@@ -22716,7 +22716,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         hooks = {
           ...hooks,
           notHandled: transferRecovery,
-          accountsExhausted: token => modelGroupInputs.get(item.createOpts) === 'enabled' && transferRecovery(token),
+          ...(modelGroupInputs.get(item.createOpts) === 'enabled' ? { accountsExhausted: transferRecovery } : {}),
           beforeFallback: () => releaseProviderGroupHeld(sessionId, holdId),
           resumed: () => discardProviderGroupHeld(sessionId, holdId),
           // 先等原电脑恢复时进行中行显示「重新连接中 n/5」，开始换电脑时改回「正在换一台电脑继续」。

@@ -371,6 +371,7 @@ export interface ProviderGroupBeforeSendOptions {
 export interface ProviderGroupTurnErrorHooks {
   /** Async checks declined ownership before switching; true transfers back to interrupted-turn recovery. */
   notHandled?(token: number): boolean;
+  /** Same-model accounts are exhausted; true transfers to configured model recovery (set only when that recovery is enabled). */
   accountsExhausted?(token: number): boolean;
   /** 不换了，马上交回原有处理(报错与额度重置后自动继续)：先把错误放出来。 */
   beforeFallback?(): void;
@@ -2268,17 +2269,29 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async onTurnError(sessionId, signals, token, hooks) {
+      // 交回中断恢复(组不接管，或组内账号耗尽后移交模型恢复)时，先归还这次预占的组恢复预算，
+      // 之后也不再按已完成的组恢复提交：否则续跑会被这份预占挡住，或同一次恢复被计两次。
+      let budgetReturned = false;
+      const returnBudget = () => {
+        if (budgetReturned) return;
+        budgetReturned = true;
+        deps.releaseExternalAutomaticRecovery?.(sessionId);
+      };
+      const accountsExhausted = hooks?.accountsExhausted;
+      const turnHooks = accountsExhausted
+        ? { ...hooks, accountsExhausted: (fallbackToken: number) => { returnBudget(); return accountsExhausted(fallbackToken); } }
+        : hooks;
       let handled = false;
       try {
-        handled = await failover(sessionId, signals, token, hooks);
+        handled = await failover(sessionId, signals, token, turnHooks);
       } catch (error) {
         deps.log.warn('provider group: automatic switch failed', { sessionId, error: errorText(error) });
       }
       if (handled) {
-        deps.commitExternalAutomaticRecovery?.(sessionId);
+        if (!budgetReturned) deps.commitExternalAutomaticRecovery?.(sessionId);
         return;
       }
-      deps.releaseExternalAutomaticRecovery?.(sessionId);
+      returnBudget();
       if (hooks?.notHandled?.(token)) return;
       hooks?.beforeFallback?.();
       if (hooks?.fallback) hooks.fallback(token);

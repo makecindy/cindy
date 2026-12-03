@@ -827,10 +827,18 @@ describe('onTurnError (automatic switch)', () => {
     const h = harness({ members: [LOCAL, MINI] });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
     h.deps.switchAgentLocation.mockRejectedValue(new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]'));
-    const accountsExhausted = vi.fn(() => true);
-    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    // PR #11873 review: the transfer must find the group's reserved recovery budget returned, and the
+    // same recovery must not be committed as a finished group recovery afterwards.
+    const order: string[] = [];
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const service = createProviderGroupService({ ...h.deps, releaseExternalAutomaticRecovery, commitExternalAutomaticRecovery });
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    await service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
     expect(accountsExhausted).toHaveBeenCalledWith(1);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
