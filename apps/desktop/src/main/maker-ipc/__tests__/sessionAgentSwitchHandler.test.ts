@@ -3171,6 +3171,66 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：relocateForFreshStart 处理分享插件引擎(acp + sharedRelocation: true)时保留
+  //   agentKind='acp'、清空 sdkSessionId、写入含插件引擎名的交接边界并跳过本地窗口查询；非分享跨机仍 fail-closed。
+  // - 规则依据：docs/dev-rules/acp-plugin-harness.md §5.4 与分享插件引擎账号失效自动交接重开。
+  // - 现有覆盖缺口：relocateForFreshStart 原先对所有 acp 一律抛 PRECONDITION_FAILED，无分享重开用例。
+  // - 最小失败输入与 tier：unit（实测耗时：< 50ms），agentKind='acp' 分别以 sharedRelocation=true 和 sharedRelocation=false 调用。
+  it('allows shared fresh-start handoff for a shared plugin engine while keeping non-shared acp relocation rejected', async () => {
+    const shared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'share:s-agy',
+        sdkSessionId: 'old-agy-native',
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+      describePluginEngine: vi.fn(() => 'Antigravity'),
+    });
+    const res = await relocateForFreshStart(shared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'share:s-agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      sharedRelocation: true,
+    });
+    expect(res.nativeId).toBeNull();
+    expect(shared.deps.resolveHandoffWindow).not.toHaveBeenCalled();
+    expect(shared.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      sdkSessionId: null,
+      agentDeviceId: 'share:s-agy',
+    });
+    const boundary = vi.mocked(shared.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromSdkSessionId: 'old-agy-native',
+      fromEngineName: 'Antigravity',
+      toEngineName: 'Antigravity',
+      fromAgentDeviceName: null,
+      toAgentDeviceName: null,
+    });
+    expect(shared.deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+
+    const nonShared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'studio-mac',
+      })),
+    });
+    await expect(relocateForFreshStart(nonShared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'other-mac',
+      providerId: 'acp-plugin:antigravity:agy',
+    })).rejects.toThrow('plugin engine');
+  });
+
   it('still leaves the handoff when the boundary row cannot be written', async () => {
     const { deps, calls } = makeDeps({
       insertBoundaryMessage: vi.fn(async () => {

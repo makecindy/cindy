@@ -66,6 +66,73 @@ describe('task runtime plugin control', () => {
     expect(Object.getPrototypeOf(answer)).toBe(Object.prototype);
     expect(Object.hasOwn(answer, '__proto__')).toBe(true);
   });
+  // A plugin that only runs because it defaults on never got this task's consent,
+  // so its blocking verdict must degrade to a transparent pass instead of stopping work.
+  // Production returns `undefined` until the task writes its own settings; that is not
+  // consent for everything in the merged view, so it must behave like an empty record.
+  it.each([
+    { label: 'no task record', settings: undefined },
+    { label: 'an empty task record', settings: {} },
+  ])('does not let a default-on plugin block a task that never picked it ($label)', async ({ settings: taskSettings }) => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => taskSettings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'block', ghostId: 'opt', ghostName: 'opt', reason: 'busy', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip-optimization', pluginId: 'opt' });
+  });
+  // A tool verdict from a default-on plugin is not downgraded to allow (the protocol has no
+  // allow), it is never applied: such a plugin only optimises, it cannot stop a tool call.
+  it.each([
+    { label: 'no task record', settings: undefined },
+    { label: 'an empty task record', settings: {} },
+  ])('drops a tool verdict from a default-on plugin the task never picked ($label)', async ({ settings: taskSettings }) => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const seen: Array<{ action: string; tool?: unknown }> = [];
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => taskSettings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'opt', ghostName: 'opt', tool: { decision: 'deny', reason: 'busy', result: 'rewritten' } }),
+    });
+    const out = await control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async result => {
+      seen.push(result);
+    });
+    // The blocking half is gone; the rewrite the plugin asked for survives.
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as { tool?: unknown }).tool).toEqual({ result: 'rewritten' });
+    expect(out).toEqual({});
+  });
+  // `skip` stops just as hard as `block` here: the payload phase would abort the model
+  // request and the tool lifecycle would fail the call. A default-on plugin may do neither.
+  it('degrades a default-on skip verdict to skip-optimization', async () => {
+    const merged: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => merged, readTaskSettings: () => undefined, captureOwner: () => () => true,
+      screen: async () => ({ action: 'skip', ghostId: 'opt', ghostName: 'opt', reason: 'nothing to add', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip-optimization', pluginId: 'opt' });
+  });
+  // Only the plugins this task never picked lose it; the task's own choice keeps `skip`.
+  it('keeps a skip verdict for a plugin the task selected itself', async () => {
+    const picked: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => picked, readTaskSettings: () => picked, captureOwner: () => () => true,
+      screen: async () => ({ action: 'skip', ghostId: 'opt', ghostName: 'opt', reason: 'nothing to add', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'skip', pluginId: 'opt' });
+  });
+  // The task's own pick keeps its blocking right.
+  it('keeps a block verdict for a plugin the task selected itself', async () => {
+    const picked: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'opt', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({
+      readSettings: () => picked, readTaskSettings: () => picked, captureOwner: () => () => true,
+      screen: async () => ({ action: 'block', ghostId: 'opt', ghostName: 'opt', reason: 'no', failure: false }),
+    });
+    const run = control.run('did-tool-result', 'task', async () => ({} as GhostControlPointData), async () => undefined);
+    await expect(run).rejects.toMatchObject({ action: 'block', pluginId: 'opt' });
+  });
   // Tool deadlines preserve the native default even when another selected
   // plugin uses block-on-failure; the generic turn budget has other semantics.
   it.each(['call', 'result'] as const)('does not deny %s after an earlier plugin exhausts the tool budget', async phase => {
@@ -561,6 +628,23 @@ describe('task runtime plugin control', () => {
     expect(timeouts).toEqual([1000, 400, 1000]);
   });
 
+  // A default-on plugin runs the payload phase only. Pi's select phase must then be a
+  // no-op, not a selection race: throwing there made send fail with "Runtime selection
+  // changed" before the payload phase could ever fold anything.
+  it('skips the select phase when only a default-on plugin is in play', async () => {
+    const merged: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'opt', onFailure: 'skip-optimization' }] };
+    const calls: string[] = [];
+    const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => ({}),
+      captureOwner: () => () => true,
+      screen: async point => { calls.push(point); return { action: 'allow' as const }; } });
+    const service = createTaskRuntimePlugins({ control, readSettings: () => merged, readRoute: async () => input.route,
+      routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
+    const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
+    await expect(callback({ phase: 'select', providerId: 'p', model: 'm1' })).resolves.toEqual({});
+    await callback({ phase: 'payload', providerId: 'p', model: 'm1', request: { model: 'm1' } });
+    expect(calls).toEqual(['will-model-request']);
+  });
+
   it('caps the aggregate memory count at fifty in selected order', async () => {
     const settings = { 'will-search-memory': ['first', 'second'].map(pluginId => ({ pluginId, onFailure: 'allow' as const })) };
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
@@ -900,6 +984,8 @@ describe('task runtime plugin control', () => {
     return pending;
   });
 
+
+
   // Unit, production `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
   // Each session retains only its latest model request's externalized set (exceeding `maxEntries`
   // without FIFO self-eviction, pruning tokens that left the request, isolating concurrent sessions),
@@ -987,4 +1073,22 @@ describe('task runtime plugin control', () => {
       rmSync(rootDir, { recursive: true, force: true });
     }
   });
+
+
+  // Default-on optimizing plugins join only the payload phase: with no task selection the
+  // select phase must stay synchronous and ask nobody. Minimum failure: a default plugin
+  // listed for will-model-request is asked in the select phase and eats the request budget.
+  it('asks no default-on plugin in the select phase', () => {
+    const merged: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    const screen = vi.fn(() => new Promise<never>(() => {}));
+    const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => undefined,
+      captureOwner: () => () => true, screen });
+    const readData = vi.fn(async (): Promise<GhostControlPointData> => ({} as GhostControlPointData));
+    // Production passes this scope only for the Pi model-select call (runtimePlugins.ts:120).
+    expect(control.run('will-model-request', 'task-model', readData, async () => {},
+      undefined, undefined, undefined, { taskSelectionOnly: true })).toBeUndefined();
+    expect(readData).not.toHaveBeenCalled();
+    expect(screen).not.toHaveBeenCalled();
+  });
+
 });
