@@ -195,6 +195,8 @@ export interface HostedStartInput {
   /** Host-derived path, scoped to controller/relay/application; never from wire. */
   localApplicationStorage?: string;
   groupProviderId?: string;
+  /** True when this guest run is routed by this computer's provider group (subject to live member pause/remove checks). */
+  groupRouted?: boolean;
   /** Missing/expired group speed policy selects ordinary speed, not an unusable task. */
   requireGroupFastPolicy?: boolean;
   kind: RemoteAgentKind;
@@ -490,6 +492,8 @@ export interface RemoteAgentGroupRelayDeps {
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   /** 经设备互联连某台组内电脑的远程 Agent 通道(与本机作为控制端共用拉取器)。 */
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
+  /** 核对受邀者任务当前绑定的组成员是否仍在组内且未暂停(暂停/移出后下一轮必须立即拦截或切走)。 */
+  isMemberAllowed?(providerId: string, memberKey: string): boolean;
   /**
    * 那台在启动阶段没能接下任务：按组的口径判定(provider-group/failurePolicy)，那台账号的问题冷却它。返回 true =
    * 可以换下一台；false = 换到哪台都一样(模型停用、请求无效等)，照原来的错误报给受邀者。
@@ -544,6 +548,8 @@ interface Run {
   authorizedUsage?: CaptureCompanyUsage;
   turnUsage?: CaptureCompanyUsage;
   groupProviderId?: string;
+  /** True when this guest run is routed by this computer's provider group (subject to live member pause/remove checks). */
+  groupRouted?: boolean;
   id: string;
   sessionId?: string;
   /** 恢复已有原生会话时记录的原始会话 id（启动完成前即保护对应历史文件不被淘汰）。 */
@@ -742,8 +748,11 @@ function isAccountFailure(failure: RelayRunFailure): boolean {
 /** This stable allocator rejection happens before native send. A generic 401 or
  * auth-looking exception after invocation is not proof that work was rejected. */
 function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
-  return isAccountUsageLimitError(failure) || failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
-    || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]');
+  return isAccountUsageLimitError(failure)
+    || failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+    || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]')
+    || failure.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
 }
 
 function isPluginAccountFailure(failure: RelayRunFailure): boolean {
@@ -2923,7 +2932,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       && (decision.cause === 'usage-limit'
         || decision.cause === 'auth'
         || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
-    if (localAccountRecovery && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
+    const localMemberActive = relayDeps?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) !== false;
+    if (localAccountRecovery && localMemberActive && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
       && deps.canSwitchLocalAccount && localAccountFailureCause
       && (!round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
       const sendCallId = run.lastSendCallId;
@@ -3444,6 +3454,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
       }
+      if (run.groupRouted && (method === 'send' || method === 'steer') && run.providerId
+        && deps.groupRelay?.isMemberAllowed?.(run.providerId, relay.member.memberKey) === false) {
+        fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
+      }
       if (method === 'setModel') {
         // 来源钉在分享的供应商上(本机按分享的那个供应商核对模型)，转给那台时换成那台上的这个供应商。
         const opts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
@@ -3741,6 +3755,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
       }
+      if (run.groupRouted && method === 'steer' && run.providerId
+        && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
+        fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
+      }
       if (access && (method === 'setModel' || (run.trust === 'owner' && method === 'requiresModelSwitchRebuild'))) {
         const opts = args[1];
         const optsObject = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
@@ -3816,6 +3834,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             throw new TurnDispatchRejectedError(error instanceof Error ? error.message : String(error), { cause: error });
           }
           takeGroupNewRound(run, callId, method, rawArgs);
+          if (run.groupRouted && run.providerId
+            && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
+            fail('SUBSCRIPTION_ACCOUNT_UNAVAILABLE', 'the assigned provider group member is paused or no longer available');
+          }
           sendInvoked = true;
         }
         const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
@@ -4805,6 +4827,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         // 供应商组(本机是组所在电脑)：受邀者的任务按组分给组内电脑，本机中转。被中转过来的任务(带 relay)
         // 与已由供应商组分配的任务(防转圈)直接在本机运行。续接只能回到当初运行它的那台。
         let relayTo: GroupRelayMember | null = null;
+        /** 恢复已有受邀者会话时，目标组成员已被暂停或移出组：立即拦截并尝试自动签发换机凭证。 */
+        let blockedResumeMember: GroupRelayMember | null = null;
         /** 受邀者因「需要换一台」交接后重新打开：这一轮已经换下来的组内电脑(凭证只认这个受邀者的这个任务)。 */
         let avoid: string[] = [];
         /** 选电脑的同一步已计入那台(或本机这一台)的负载，交给任务；任务没建起来时放掉。 */
@@ -4813,8 +4837,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const resumeId = payload.options.resumeSessionId;
           if (resumeId) {
             relayTo = await relayMemberOf(controller, resumeId);
-            // 在本机运行过的会话接着在本机运行：计入本机这一台的负载。
-            if (!relayTo) reserved = deps.groupRelay.trackRun(providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY);
+            const targetMember = relayTo ?? localGroupMember(providerId);
+            if (deps.groupRelay.isMemberAllowed?.(providerId, targetMember.memberKey) === false) {
+              blockedResumeMember = targetMember;
+              relayTo = null;
+            } else if (!relayTo) {
+              // 在本机运行过的会话接着在本机运行：计入本机这一台的负载。
+              reserved = deps.groupRelay.trackRun(providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY);
+            }
           } else {
             const switchExclusion = takeGroupSwitchToken(
               controller,
@@ -4861,7 +4891,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             groupSwitchTokens.delete(payload.groupSwitchToken);
           }
         }
-        if (!relayTo && !pluginEngine && !deps.isAgentAvailable(builtinKindOf(request.agentKind))) {
+        if (!relayTo && !blockedResumeMember && !pluginEngine && !deps.isAgentAvailable(builtinKindOf(request.agentKind))) {
           reserved?.release();
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available on this computer`);
         }
@@ -4932,6 +4962,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           // this executor's policy. Direct and relayed guests inherit its local
           // group restriction even when the caller says it was already assigned.
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
+          ...(groupRouted ? { groupRouted: true } : {}),
           id: request.runId,
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
@@ -4965,7 +4996,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         ensureSweep();
         deps.log?.info('remote agent run opened', { runId: run.id, agent: run.kind, ...(relayTo ? { relayed: true } : {}) });
         if (groupRouted && payload.options.resumeSessionId) run.groupResumed = true;
-        if (relayTo) {
+        if (blockedResumeMember) {
+          const member = blockedResumeMember;
+          run.hostSessionId = hostSessionIdFor(controller, payload.sessionId);
+          const blockedError = new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available');
+          const starting = (async () => {
+            await offerSwitchAfterResumeFailure(run, member, blockedError, payload.options.model);
+            if (run.closing) return;
+            append(run, { t: 'start-failed', error: relayErrorInfoFrom(blockedError) });
+            await finishRun(run, 'start-failed', 'navigation', false);
+          })().finally(() => { startingRuns.delete(run); });
+          runStarts.set(run, starting);
+          void starting;
+        } else if (relayTo) {
           const member = relayTo;
           // 先登记再中转：中转中途失败时，分享删除也能找到并清理(含通知那台组内电脑)。
           run.hostSessionId = hostSessionIdFor(controller, payload.sessionId);

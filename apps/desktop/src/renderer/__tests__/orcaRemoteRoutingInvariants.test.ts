@@ -89,7 +89,9 @@ describe('orca 远程路由接线不变式', () => {
     const branch = goalConsumer.slice(0, goalConsumer.indexOf('const learnCardsRestoredRef'));
     expect(branch).toContain('const deviceId = getStickySessionDeviceId(sessionId);');
     expect(branch).not.toContain('const deviceId = getSessionDeviceId(sessionId);');
-    expect(branch).toContain('deviceLink.subscribe(deviceId,');
+    expect(branch).toContain('createRemoteSessionSubscription(deviceId, sessionId)');
+    expect(branch).toContain('await goalSubscription.subscribe(');
+    expect(branch).toContain('goalSubscription?.release()');
     expect(branch).toContain('goalApiFor(sessionId).setGoal(');
   });
 

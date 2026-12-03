@@ -438,6 +438,8 @@ const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentId
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
+// Reject delayed callbacks after another request, unregister or proxy teardown.
+const capacityRequestByThread = new Map<string, WeakRef<object>>();
 const upstreamCapacityByThread = new Map<string, CodexUpstreamCapacitySignal>();
 const MAX_WS_FALLBACK_SESSIONS = 512;
 const wsAccessFallbackBySession = new Set<string>();
@@ -537,8 +539,11 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
     if (!reqPath.endsWith('/responses') && reqPath !== '/responses') return null;
     const threadId = selectedThreadIdFromObserver(ctx);
     if (!threadId) return null;
-    // Any fresh HTTP /responses attempt supersedes a prior turn's capacity signal.
-    upstreamCapacityByThread.delete(threadId);
+    const request = ctx.requestHeaders;
+    if (capacityRequestByThread.get(threadId)?.deref() !== request) return null;
+    const record = (signal: CodexUpstreamCapacitySignal) => {
+      if (capacityRequestByThread.get(threadId)?.deref() === request) recordObservedUpstreamCapacity(threadId, signal);
+    };
 
     const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
     if (encoding === 'unsupported') return null;
@@ -582,7 +587,7 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
                 observedAt: Date.now(),
               }
               : null;
-          if (signal) recordObservedUpstreamCapacity(threadId, signal);
+          if (signal) record(signal);
         },
       };
     }
@@ -609,7 +614,7 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
       });
       if (signal) {
         done = true;
-        recordObservedUpstreamCapacity(threadId, signal);
+        record(signal);
       }
     };
     const drain = (flush: boolean) => {
@@ -4356,6 +4361,13 @@ async function createCodexProxyHandle(
   // can race a session provider change or follow a namespaced child route.
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
+    if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
+      const threadId = selectedThreadIdFromHeaders(ctx.headers);
+      if (threadId && threadToSession.has(threadId)) {
+        capacityRequestByThread.set(threadId, new WeakRef(ctx.headers));
+        upstreamCapacityByThread.delete(threadId);
+      }
+    }
     observeDownshiftRequest(body, ctx);
     const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null => {
       const model = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
@@ -4691,6 +4703,7 @@ async function createCodexProxyHandle(
         // A subsequent WebSocket sample also supersedes any HTTP compaction denial
         // and any earlier upstream capacity observation for this thread.
         downshiftByThread.delete(wsThreadId);
+        capacityRequestByThread.delete(wsThreadId);
         upstreamCapacityByThread.delete(wsThreadId);
         const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
         const fastSessionId = context.sessionId ?? guestSessionId;
@@ -5437,6 +5450,7 @@ function clearSessionThreads(sessionId: string): string[] {
       }
       threadToSession.delete(threadId);
       downshiftByThread.delete(threadId);
+      capacityRequestByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
       registry.delete(threadId);
       subagentRouteByParentThread.delete(threadId);
@@ -5476,6 +5490,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.clear();
   threadToSession.clear();
   downshiftByThread.clear();
+  capacityRequestByThread.clear();
   upstreamCapacityByThread.clear();
   wsAccessFallbackBySession.clear();
   hostedWebSocketSessionIds.clear();
