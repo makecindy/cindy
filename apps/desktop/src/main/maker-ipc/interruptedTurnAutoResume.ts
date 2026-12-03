@@ -273,6 +273,32 @@ export function shouldPreservePreSendAutoResumeRebuild(input: {
   );
 }
 
+const DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS = new Set([
+  'authentication_failed',
+  'authentication_error',
+  'billing_error',
+  'rate_limit',
+  'invalid_request',
+  'invalid_request_error',
+  'permission_error',
+  'insufficient_quota',
+  'context_length_exceeded',
+  'model_not_found',
+  'user_model_access_denied',
+  'account_on_hold',
+  'max_output_tokens',
+  'agent_start_failed',
+]);
+
+const DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS = new Set([
+  'contextWindowExceeded',
+  'sessionBudgetExceeded',
+  'unauthorized',
+  'badRequest',
+  'sandboxError',
+  'threadRollbackFailed',
+]);
+
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   // This is a deliberate exception to the broad 503/network allowlist. Check it
   // first so a future stable reason cannot accidentally re-enable auto-resume.
@@ -325,18 +351,18 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   const status = signals.errorStatus;
-  if ([
-    'authentication_failed', 'authentication_error', 'billing_error', 'rate_limit',
-    'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded',
-  ].includes(signals.sdkError ?? '')) return false;
+  if (DETERMINISTIC_NON_RETRYABLE_SDK_ERRORS.has(signals.sdkError ?? '')) return false;
+  if (DETERMINISTIC_NON_RETRYABLE_CODEX_ERRORS.has(signals.codexErrorInfo ?? '')) return false;
   // Antigravity / Gemini upstream occasionally fails mid-turn with
   // `NOT_FOUND (code 404): Requested entity was not found.` while resuming the
   // same session/model succeeds (#14975). Keep deterministic 404s (such as
-  // `model_not_found`) and non-404 4xx statuses blocked below.
+  // `model_not_found`) and non-404 4xx statuses blocked below; avoid matching
+  // `/models/...:streamGenerateContent` URLs with a broad regex.
   if (
     (status === undefined || status === 404) &&
     typeof signals.message === 'string' &&
-    /\brequested entity was not found\b/i.test(signals.message)
+    /\brequested entity was not found\b/i.test(signals.message) &&
+    !/\bmodel_not_found\b/i.test(signals.message)
   ) {
     return true;
   }
