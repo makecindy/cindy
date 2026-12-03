@@ -632,6 +632,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const skipMetadata = !needsNotificationRefresh && run.reasons.every(reason => reason === 'push-message') && page.current?.identity === identity;
     freshRead.current = false;
     const started = Date.now();
+    let stopTrackingPosts: (() => void) | undefined;
     try {
       await api.client.syncListState(run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)));
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
@@ -644,7 +645,15 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       // A list that failed to load is asked for again; only a successful read is reused.
       const knownActors = (verified || skipMetadata) && actorsRead.current.identity === identity && actorsRead.current.ok
         ? (verified?.actors ?? previousEntry?.actors ?? null) : null;
-      const preserveNewerPush = (candidate: ChatPage): ChatPage => {
+      // A POST receipt confirms a message, not a complete change cursor. Protect
+      // only messages projected during this read without skipping any WS changes.
+      const postedDuringRead = new Map<string, string | undefined>();
+      stopTrackingPosts = api.subscribePosted((roomId, message) => {
+        if (roomId === groupId && !run.isStale() && valid() && generation === accessGeneration.current) {
+          postedDuringRead.set(message.id, page.current?.page.historyRevision);
+        }
+      });
+      const preserveNewerMessages = (candidate: ChatPage): ChatPage => {
         const liveSnap = api.client.peekSnapshot(groupId);
         const current = page.current?.identity === identity ? page.current.page : null;
         const sameRevision = (rev: string | undefined) => !candidate.historyRevision || !rev || rev === candidate.historyRevision;
@@ -652,15 +661,22 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           && BigInt(current.snapshot.cursor) > BigInt(candidate.snapshot.cursor) ? current : null;
         const liveNewer = liveSnap && sameRevision(liveSnap.cacheGeneration)
           && BigInt(liveSnap.cursor) > BigInt(candidate.snapshot.cursor) ? liveSnap : null;
-        if (!currentNewer && !liveNewer) return candidate;
+        const currentPosts = current && postedDuringRead.size
+          ? current.messages.filter(message => postedDuringRead.has(message.id)
+            && postedDuringRead.get(message.id) === candidate.historyRevision)
+          : [];
+        const received = currentPosts.length ? new Set(candidate.messages.map(message => message.id)) : null;
+        // Keep a server copy (including an edit or deletion) over a compact receipt.
+        const missingPosts = currentPosts.filter(message => !received?.has(message.id));
+        if (!currentNewer && !liveNewer && !missingPosts.length) return candidate;
         const newestSnapshot = liveNewer && (!currentNewer || BigInt(liveNewer.cursor) >= BigInt(currentNewer.snapshot.cursor))
-          ? liveNewer : currentNewer!.snapshot;
+          ? liveNewer : currentNewer?.snapshot ?? candidate.snapshot;
         return {
           ...candidate,
           snapshot: newestSnapshot,
           messages: mergeTimelineMessages(
             candidate.messages,
-            [...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
+            [...missingPosts, ...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
             threadRootId,
           ),
         };
@@ -670,7 +686,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         const selfId = previousEntry?.self ?? api.knownSelfId();
         if (!selfId) return;
         const actorsList = previousEntry?.actors ?? [];
-        const mergedPartial = preserveNewerPush(partial);
+        const mergedPartial = preserveNewerMessages(partial);
         page.current = { identity, page: mergedPartial, self: selfId, actors: actorsList };
         setState(old => ({ identity, value: { kind: 'ready', group: view(mergedPartial, selfId, actorsList) }, online: true, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
       };
@@ -686,7 +702,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       // A push deferred during this read still needs a metadata fetch after cooldown.
       const deferredDuringLoad = deferredMetadataVersion.current !== metadataVersionAtLoad;
-      const next = preserveNewerPush(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
+      const next = preserveNewerMessages(deferredDuringLoad ? { ...loadedNext, metadataIncomplete: true } : loadedNext);
       const complete = !next.metadataIncomplete;
       freshRead.current = complete;
       const reused = !!verified && next.messages === verified.page.messages;
@@ -726,7 +742,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
           recoveryControl.current.schedule(api.noteRateLimit(error));
         }
       }
-    }
+    } finally { stopTrackingPosts?.(); }
   }, identity);
   const reload = useCallback(() => { api.client.invalidateHistory(groupId, true); void request({ reason: 'changed' }); }, [api, groupId, request]);
   useFocusEffect(useCallback(() => {

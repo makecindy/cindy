@@ -2380,6 +2380,54 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     }
   });
 
+  // Integration: the production group refresh already has its old page, but
+  // its actors lookup has not finished when a successful POST is projected.
+  it('does not lose a confirmed POST to a late refresh at the same change cursor', async () => {
+    const account = getMobileAuthOwner().accountKey;
+    const sentId = '00000000-0000-4000-8000-000000000410';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let readPage = false;
+    let holdActors = false;
+    let releaseActors = () => {};
+    const actorWait = new Promise<void>(resolve => { releaseActors = resolve; });
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/actors') {
+        if (holdActors) await actorWait;
+        return [];
+      }
+      if (path.endsWith('/snapshot') && holdActors) readPage = true;
+      if (path.endsWith('/messages') && options?.method === 'POST') return { id: sentId, seq: '9007199254740994', revision: 1 };
+      return original(path, options);
+    });
+    function Mounted() {
+      useChatOutboxDelivery(account);
+      chat = useBotGroupChat(host, id);
+      return null;
+    }
+    try {
+      await render(Mounted);
+      holdActors = true;
+      await act(async () => { chat.reload(); });
+      expect(readPage).toBe(true);
+      await act(async () => {
+        await chat.act('send', { clientId: 'post-during-refresh', text: 'Keep this message', mentions: { all: false, botIds: [] } });
+      });
+      const expected = { kind: 'ready', group: { messages: [{ id: self }, { id: sentId }] } };
+      expect(chat.state).toMatchObject(expected);
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      holdActors = false;
+      await act(async () => { releaseActors(); });
+      expect(chat.state).toMatchObject(expected);
+      expect(peekChatMessages(id)?.page.snapshot.cursor).toBe('1');
+      expect(peekChatMessages(id)?.page.messages.map(message => message.id)).toContain(sentId);
+      await act(async () => { flushChatMessageCache(); });
+      const historyPages = [...h.history.entries()].filter(([name]) => name.startsWith('view-'))
+        .map(([, value]) => JSON.parse(value)).filter(value => value.page?.snapshot.room.id === id);
+      expect(historyPages).toHaveLength(1);
+      expect(historyPages[0].page.messages.map((message: { id: string }) => message.id)).toContain(sentId);
+    } finally { releaseActors(); }
+  });
+
   it('fetches /members only once for a combined mention+quote send and aborts pre-POST reads on background', async () => {
     const botId = '00000000-0000-4000-8000-000000000402';
     const quotedId = '00000000-0000-4000-8000-000000000403';
@@ -2464,7 +2512,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     }
   });
 
-  it('sends different rooms concurrently, preserves same-room FIFO, and backs off transient 503 vs 429 Retry-After per room', async () => {
+  it.each([429, 503])('preserves FIFO and honors Retry-After on %s without delaying an unrelated transient retry', async statusWithRetryAfter => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-26T04:00:00Z'));
     const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
@@ -2506,7 +2554,9 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
           return { id: '00000000-0000-4000-8000-000000000604' };
         }
         if (targetRoom === roomD) {
-          if (++roomDAttempts === 1) throw Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 4_000 });
+          if (++roomDAttempts === 1) throw Object.assign(new Error(statusWithRetryAfter === 429 ? 'RATE_LIMITED' : 'UPSTREAM_BUSY'), {
+            status: statusWithRetryAfter, retryAt: Date.now() + 4_000,
+          });
           return { id: '00000000-0000-4000-8000-000000000605' };
         }
         throw new Error('unexpected room');
@@ -2549,14 +2599,14 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       // Failure logs must be redacted (no message text or room IDs).
       const failLogs = logs.filter(line => line.includes('chat-outbox-send-failed')).join('\n');
       expect(failLogs).toContain('"status":503');
-      expect(failLogs).toContain('"status":429');
+      expect(failLogs).toContain('"status":' + statusWithRetryAfter);
       expect(failLogs).not.toContain('secret-503-body');
       expect(failLogs).not.toContain('secret-429-body');
       expect(failLogs).not.toContain(roomC);
       expect(failLogs).not.toContain(roomD);
 
       // Keep Room A blocked across both deadlines: a due room must not wait for its batch.
-      // Room C (503) retries at 500ms (fast backoff, not 5s), while Room D (429 Retry-After 4s) stays parked.
+      // Room C (503) retries at 500ms (fast backoff, not 5s), while Room D (Retry-After 4s) stays parked.
       await vi.advanceTimersByTimeAsync(499);
       expect(roomCAttempts).toBe(1);
       expect(roomDAttempts).toBe(1);

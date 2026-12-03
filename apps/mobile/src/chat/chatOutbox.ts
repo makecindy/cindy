@@ -2,7 +2,7 @@ import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared
 import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { chatAccessLost, chatRateLimitDeadline, chatRejection, chatThreadMetadata, isCompleteChatMessage, type ChatMember, type ChatMessage, type ChatSendInput, type createChatServerClient } from './chatServerClient';
+import { chatAccessLost, chatRateLimitDeadline, chatRejection, chatRetryWaitMs, chatThreadMetadata, isCompleteChatMessage, type ChatMember, type ChatMessage, type ChatSendInput, type createChatServerClient } from './chatServerClient';
 import { cacheChatMessages, chatMessageCacheAuthority, peekChatMessages, type CachedChatPage } from './chatMessageCache';
 
 const MAX_CONCURRENT_SEND_ROOMS = 4;
@@ -187,11 +187,10 @@ export function createChatOutboxDelivery(deps: {
       roomRetry.delete(room);
     } else if (!refused && stage !== 'confirm') {
       const now = Date.now();
-      const rateLimitDeadline = chatRateLimitDeadline(error);
-      const accountWait = accountWaitMs();
-      retryWaitMs = (rateLimitDeadline !== undefined || accountWait > 0)
-        ? Math.max(rateLimitDeadline !== undefined ? rateLimitDeadline - now : 5_000, accountWait, RETRY_BACKOFF_MS[0]!)
-        : RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!;
+      const retryAt = (error as { retryAt?: number })?.retryAt;
+      const serverDeadline = chatRateLimitDeadline(error) ?? (status === 503 ? retryAt : undefined);
+      retryWaitMs = Math.max(RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]!,
+        chatRetryWaitMs(serverDeadline, now), accountWaitMs());
       roomRetry.set(room, { attempts: attempt, nextRetryAt: now + retryWaitMs });
       deps.onRetryScheduled?.(retryWaitMs);
     }
