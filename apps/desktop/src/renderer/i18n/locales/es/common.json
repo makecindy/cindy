@@ -19037,6 +19037,8 @@
         "title": "Eliminar sesión",
         "description": "¿Eliminar esta sesión? Esta acción no se puede deshacer.",
         "dirtyWorktreeWarning": "El worktree de esta sesión tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
+        "gitOperationWorktreeWarning": "El worktree de esta sesión tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminar (la rama se conserva y se puede recuperar mediante git).",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta sesión; cualquier cambio sin confirmar quedará protegido antes de eliminar.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19045,6 +19047,9 @@
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
         "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarea tiene una operación de Git en curso o conflictos sin resolver. Al archivar se guarda este estado de forma predeterminada para que puedas restaurarlo más tarde desde la tarea.",
+        "timedOutWorktreeWarning": "No se pudo comprobar a tiempo el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -19147,6 +19152,8 @@
           "title": "Eliminar sesiones seleccionadas",
           "description": "¿Eliminar {{count}} sesiones seleccionadas? Esta acción no se puede deshacer.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de eliminarlas.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de eliminarlas.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; cualquier cambio quedará protegido antes de eliminar.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19155,6 +19162,8 @@
           "description": "¿Archivar {{count}} sesiones seleccionadas? Se quitarán de la lista.",
           "descriptionWithSkip": "Archivar {{count}} sesiones seleccionadas; se omitirán {{skip}}. Las sesiones archivadas se quitarán de la lista.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de archivarlas y se podrán restaurar desde sus sesiones más adelante.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de archivarlas y se podrá restaurar desde sus sesiones más adelante.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; al archivar se mantienen protegidos de forma predeterminada.",
           "confirm": "Archivar",
           "cancel": "Cancelar"
         },
