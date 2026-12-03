@@ -1,3 +1,4 @@
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Button } from '@/components/ui/button';
 /**
@@ -27,7 +28,7 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useState } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
-import { FileText, TriangleAlert, Undo2 } from 'lucide-react';
+import { FileText, Undo2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
@@ -190,13 +191,13 @@ export function RewindPreviewDialog({
       <AlertDialog.Portal>
         <AlertDialog.Overlay
           className={cn(
-            'modal-scrim fixed inset-0 z-[10000]',
+            'modal-scrim fixed inset-0 z-modal',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         />
         <AlertDialog.Content
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-[10000] -translate-x-1/2 -translate-y-1/2',
+            'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
             'w-[640px] p-5',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -392,25 +393,7 @@ function BodyDefault({ files }: { files: string[] }) {
 }
 
 function BodyError({ errorText }: { errorText: string }) {
-  return (
-    <div
-      className={cn(
-        'rounded-lg p-3',
-        'bg-[var(--error-bg)]',
-        'border border-[var(--error-border)]',
-        'flex items-start gap-2.5',
-      )}
-    >
-      <TriangleAlert
-        size={16}
-        strokeWidth={2}
-        className="mt-0.5 shrink-0 text-[var(--error-fg)]"
-      />
-      <div className="font-mono text-13 leading-[1.5] text-[var(--error-fg-strong)]">
-        {errorText}
-      </div>
-    </div>
-  );
+  return <ErrorNotice message={errorText} />;
 }
 
 // ─── helpers ───────────────────────────────────────────────────────────────

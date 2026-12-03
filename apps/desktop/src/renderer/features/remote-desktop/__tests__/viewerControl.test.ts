@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RemoteDesktopRequest } from '@cindy/device-link';
 import type {
   RememberedViewerResolution,
   RemoteDesktopViewerApi,
   RemoteViewerChannelRequest,
+  RemoteViewerSafety,
 } from '../../../../shared/remoteDesktopViewer';
 import {
   clipboardFailureKey,
@@ -75,7 +77,7 @@ async function fixture(
     onActive: () => () => {},
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
     clipboard,
     close: async () => {},
     fullscreen: async () => {},
@@ -235,6 +237,196 @@ it('ignores clipboard messages from the picture; shortcuts reach the host as key
   const init = runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0];
   expect(init).not.toHaveProperty('clipboardShortcuts');
   expect(init).toMatchObject({ macKeyboard: false });
+});
+
+const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) => {
+  const current = await fixture(undefined, false, {
+    api: {
+      clipboardSync,
+      preferences: async () => ({
+        audio: true,
+        idleTimeoutMinutes: 5,
+        privacyScreen: false,
+        hostMute: false,
+        clipboardSync: true,
+        lockOnExit: false,
+      }),
+    },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  return current;
+};
+const gateReleases = () =>
+  runtime.receive.mock.calls.filter(([message]) => message.type === 'inputGate').length;
+const idle: RemoteViewerSafety = { privacyActive: false, notice: null, clipboardProgress: null };
+
+it('a paste shortcut holds the keys until the local clipboard has been pushed', async () => {
+  const sync = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn(() => sync.promise);
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  expect(gateReleases()).toBe(0);
+  sync.resolve({ ...idle, notice: 'clipboardSyncSkipped' });
+  await vi.advanceTimersByTimeAsync(0);
+  // One gate holds both shortcuts; the latest paste's wait opens it once.
+  expect(gateReleases()).toBe(1);
+  expect(snapshot.safety.notice).toBe('clipboardSyncSkipped');
+});
+
+it('an earlier paste reaching its deadline never opens the gate a later paste re-armed', async () => {
+  const sync = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn(() => sync.promise);
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(900);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  // The first paste's second passes while the shared push is still in flight.
+  await vi.advanceTimersByTimeAsync(500);
+  expect(clipboardSync).toHaveBeenCalledOnce();
+  expect(gateReleases()).toBe(0);
+  sync.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(1);
+  // A stalled push: the latest paste's own deadline opens the gate, once.
+  clipboardSync.mockImplementationOnce(() => new Promise<RemoteViewerSafety>(() => {}));
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(600);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(999);
+  expect(gateReleases()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(gateReleases()).toBe(2);
+});
+
+it('a paste shortcut is released after one second when the sync pass stalls; later pastes keep waiting on that pass', async () => {
+  const sync = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn(() => sync.promise);
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(999);
+  expect(gateReleases()).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(gateReleases()).toBe(1);
+  // The pass is still in flight: a second paste neither starts another one nor
+  // opens early; it is released by the real push within its own second.
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(clipboardSync).toHaveBeenCalledOnce();
+  expect(gateReleases()).toBe(1);
+  sync.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(2);
+  // Once that pass has settled, the next paste starts a fresh one.
+  clipboardSync.mockImplementationOnce(async () => idle);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(gateReleases()).toBe(3);
+});
+
+it('tells the picture which modifier is copy/paste on the controlled computer', async () => {
+  await fixture(undefined, false, { caps: { platform: 'darwin' } });
+  expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+    clipboardModifier: 'meta',
+  });
+  controller.dispose();
+  await fixture(undefined, false, { caps: { platform: 'win32' } });
+  expect(runtime.receive.mock.calls.findLast(([m]) => m.type === 'init')?.[0]).toMatchObject({
+    clipboardModifier: 'control',
+  });
+});
+
+it('a display switch that drops and regains control without a reconnect drops the old paste sync', async () => {
+  const first = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn(() => first.promise);
+  await fixture(undefined, true, {
+    api: {
+      clipboardSync,
+      preferences: async () => ({
+        audio: true,
+        idleTimeoutMinutes: 5,
+        privacyScreen: false,
+        hostMute: false,
+        clipboardSync: true,
+        lockOnExit: false,
+      }),
+    },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(clipboardSync).toHaveBeenCalledOnce();
+  // Changing the resolution suspends control and re-acquires it; no cancel() runs.
+  await controller.resolution(mode4k);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    runtime.receive.mock.calls.filter(([m]) => m.type === 'control').map(([m]) => m.enabled),
+  ).toContain(false);
+  expect(inputEnabled()).toBe(true);
+  const second = deferred<RemoteViewerSafety>();
+  clipboardSync.mockImplementationOnce(() => second.promise);
+  const before = gateReleases();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  // The retired pass is not reused, and its late settlement opens nothing.
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  first.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(before);
+  second.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(before + 1);
+});
+
+it('a paste waiting on the old session never opens the gate of the next one', async () => {
+  const sync = deferred<RemoteViewerSafety>();
+  const clipboardSync = vi.fn(() => sync.promise);
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(clipboardSync).toHaveBeenCalledOnce();
+  // Reconnecting retires the old session; its sync may still settle later.
+  controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  sync.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(0);
+  // The next session's paste starts its own pass and is released by it.
+  const again = deferred<RemoteViewerSafety>();
+  clipboardSync.mockImplementationOnce(() => again.promise);
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(clipboardSync).toHaveBeenCalledTimes(2);
+  expect(gateReleases()).toBe(0);
+  again.resolve(idle);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gateReleases()).toBe(1);
+});
+
+it('a copy shortcut pulls the computer clipboard shortly after; paste never waits with sync off', async () => {
+  const clipboardSync = vi.fn(async () => idle);
+  await syncOn(clipboardSync);
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(199);
+  expect(clipboardSync).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  controller.dispose();
+  const off = vi.fn(async () => idle);
+  await fixture(undefined, false, { api: { clipboardSync: off } });
+  present();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(off).not.toHaveBeenCalled();
+  expect(gateReleases()).toBe(1);
 });
 
 it('tells the picture when the controller keyboard follows macOS Command rules', async () => {
@@ -443,7 +635,8 @@ it('coalesces rapid quality changes and waits for the current negotiation to pre
   expect(snapshot.settings.quality).toBe('auto');
 });
 
-it('expires stale bitrate and latency samples', async () => {
+// Unit, controller snapshot (§3.2): an FPS-only report must expire even without RTT or bytes.
+it('expires stale reception samples and clears video quality when the window is hidden', async () => {
   await fixture();
   present();
   runtime.post?.({
@@ -452,11 +645,23 @@ it('expires stale bitrate and latency samples', async () => {
     transport: 'direct',
     bytesPerSecond: 2048,
     latencyMs: 12,
+    decodedFps: 1.4,
+    packetLossPercent: 0,
   });
   expect(snapshot.receiveRate).toBe(2048);
+  expect(snapshot.videoQuality).toEqual({ decodedFps: 1.4, packetLossPercent: 0 });
+  controller.setHidden(true);
+  expect(snapshot.videoQuality).toBeNull();
+  const sample = { type: 'network', epoch: 'lease', transport: 'direct', decodedFps: 0 };
+  runtime.post?.(sample);
+  expect(snapshot.videoQuality).toBeNull();
+  controller.setHidden(false);
+  runtime.post?.(sample);
+  expect(snapshot.videoQuality?.decodedFps).toBe(0);
   await vi.advanceTimersByTimeAsync(6000);
   expect(snapshot.receiveRate).toBeNull();
   expect(snapshot.latency).toBeNull();
+  expect(snapshot.videoQuality).toBeNull();
 });
 
 it('does not let a fallback screenshot interrupt a pending video-settings negotiation', async () => {
@@ -506,6 +711,21 @@ it('requests window content sized for the actual desktop plus toolbar', async ()
   const resize = vi.spyOn(api, 'resize');
   controller.actualSize();
   expect(runtime.receive).toHaveBeenCalledWith({ type: 'actualSize' });
+  expect(resize).toHaveBeenCalledWith(1, 1280, 780);
+});
+
+it('sizes the actual-size window without the fullscreen system inset on the toolbar', async () => {
+  // A revealed fullscreen toolbar is 60px of controls plus a 42px menu bar/titlebar inset.
+  const toolbar = {
+    style: { getPropertyValue: () => '42px' },
+    getBoundingClientRect: () => ({ height: 102 }),
+  };
+  const { api } = await fixture(undefined, false, {
+    root: { parentElement: { querySelector: () => toolbar } } as never,
+  });
+  present();
+  const resize = vi.spyOn(api, 'resize');
+  controller.actualSize();
   expect(resize).toHaveBeenCalledWith(1, 1280, 780);
 });
 
@@ -825,12 +1045,18 @@ it('waits for auto-unlock to finish before reapplying a remembered resolution', 
     biometricAvailable: boolean;
     biometricVerification: boolean;
   }>();
-  const credential = vi.fn(() => unlock.promise);
+  const settings = {
+    available: true, autoUnlock: true, biometricAvailable: false, biometricVerification: false,
+  };
+  const credential = vi.fn(async (_generation: number, action: string) =>
+    action === 'settings' ? settings : unlock.promise);
   const f = await fixture(undefined, true, {
     caps: { platform: 'darwin', autoControl: true },
     remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
     api: { credential },
   });
+  expect(snapshot.credential).toEqual(settings);
+  expect(credential).toHaveBeenCalledExactlyOnceWith(1, 'settings', undefined);
   present();
   await vi.advanceTimersByTimeAsync(0);
   expect(credential).toHaveBeenCalledWith(1, 'unlock', undefined);
@@ -843,4 +1069,141 @@ it('waits for auto-unlock to finish before reapplying a remembered resolution', 
   });
   await vi.advanceTimersByTimeAsync(0);
   expect(f.resolution).toHaveBeenCalledExactlyOnceWith('4k');
+});
+
+it('keeps the enabled local setting when remote authentication fails after the first frame', async () => {
+  const settings = { available: true, autoUnlock: true, biometricAvailable: true, biometricVerification: true };
+  const credential = vi.fn().mockResolvedValueOnce(settings).mockRejectedValueOnce(new Error('CREDENTIAL_UNLOCK_UNAVAILABLE'));
+  await fixture(undefined, false, { caps: { platform: 'darwin' }, api: { credential } });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ credential: settings, credentialBusy: false, credentialNotice: 'credentialUnlockUnavailable' });
+});
+
+it.each(['before', 'after'])(
+  'unlocks after automatic reconnect when local settings settle %s the new first frame',
+  async (settles) => {
+    const settings = { available: true, autoUnlock: true, biometricAvailable: true, biometricVerification: true };
+    const read = deferred<typeof settings>();
+    const credential = vi.fn().mockReturnValueOnce(read.promise).mockResolvedValue(settings);
+    const f = await fixture(undefined, false, { caps: { platform: 'darwin' }, api: { credential } });
+    present();
+    f.heartbeat.mockRejectedValueOnce(new Error('CONNECTION_LOST'));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(snapshot).toMatchObject({ ready: false, status: 'reconnecting', error: null });
+
+    if (settles === 'before') read.resolve(settings);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(credential).toHaveBeenCalledExactlyOnceWith(1, 'settings', undefined);
+    present();
+    present();
+    if (settles === 'after') read.resolve(settings);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot).toMatchObject({ ready: true, credential: settings });
+    expect(credential.mock.calls).toEqual([[1, 'settings', undefined], [1, 'unlock', undefined]]);
+
+    f.heartbeat.mockRejectedValueOnce(new Error('CONNECTION_LOST'));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(snapshot.ready).toBe(false);
+    await vi.advanceTimersByTimeAsync(3000);
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot.ready).toBe(true);
+    expect(credential).toHaveBeenCalledTimes(2);
+  },
+);
+
+// GX102/X11: an unsupported backend must not ask users to re-enable permissions.
+it('distinguishes unsupported host input from missing permission', async () => {
+  await fixture(undefined, false, { caps: { canControl: false } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ ready: false, controlling: false, error: 'inputUnsupported' });
+});
+
+// 测试价值：查看窗口以「设备画面」为目标时，必须按该设备建立连接、把鼠标交给设备触摸、
+// 只发设备列出的按键，并随设备转向调整画面形状；既有用例都只覆盖整屏远程桌面。
+// 被控端对设备画面不提供截图帧，继续轮询只会白占通道。最小输入：一个带 screen 的目标；unit tier。
+it('shows a device screen as that device: touches, its own buttons and its turns', async () => {
+  const requests: RemoteDesktopRequest[] = [];
+  const screen = {
+    plugin: 'cindy-simulator',
+    pluginIdentity: '_ns__acme__cindy-simulator',
+    id: 'sim',
+    name: 'iPhone',
+    platform: 'ios',
+    cornerRadius: 0.1,
+    maxTouches: 5,
+    keyboard: true,
+    buttons: [{ id: 'home', icon: 'home', label: 'Home' }],
+  };
+  await fixture(undefined, false, {
+    api: {
+      state: async () => ({
+        generation: 1,
+        active: true,
+        target: {
+          deviceId: 'host',
+          name: 'Computer',
+          screen: { plugin: screen.plugin, id: 'sim', pluginIdentity: '_ns__acme__cindy-simulator' },
+        },
+      }),
+      request: async (_generation, request) => {
+        requests.push(request);
+        switch (request.op) {
+          case 'capabilities':
+            return {
+              version: 1,
+              enabled: true,
+              canControl: false,
+              platform: 'darwin',
+              displays: [],
+              liveScreens: true,
+              autoControl: true,
+            };
+          case 'start':
+            return {
+              lease: 'lease',
+              controlling: request.control === true,
+              display: { id: 'live-screen:sim', name: 'iPhone', width: 390, height: 844 },
+              screen,
+            };
+          case 'heartbeat':
+            return { controlling: true };
+          case 'screenShape':
+            // The device was turned to landscape; afterwards nothing changes.
+            return request.known ? new Promise(() => {}) : { shape: { width: 844, height: 390 } };
+          default:
+            return {};
+        }
+      },
+    },
+  });
+  expect(requests.find((request) => request.op === 'start')).toMatchObject({
+    displayId: 'live-screen',
+    screen: { plugin: 'cindy-simulator', id: 'sim', pluginIdentity: '_ns__acme__cindy-simulator' },
+    control: true,
+  });
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'deviceTouch',
+    enabled: true,
+    maxTouches: 5,
+    keyboard: true,
+  });
+  present();
+  expect(snapshot.screen?.name).toBe('iPhone');
+  expect(snapshot.controlling).toBe(true);
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(runtime.receive).toHaveBeenCalledWith({
+    type: 'displayGeometry',
+    width: 844,
+    height: 390,
+    restore: true,
+  });
+  // The page that draws the device (the plugin's own) sends its input through here.
+  expect(controller.deviceInput([{ kind: 'press', button: 'home' }])).toBe(true);
+  expect(runtime.receive.mock.calls.filter(([message]) => message.type === 'events')).toEqual([
+    [{ type: 'events', events: [{ kind: 'press', button: 'home' }] }],
+  ]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(requests.some((request) => request.op === 'frame')).toBe(false);
 });

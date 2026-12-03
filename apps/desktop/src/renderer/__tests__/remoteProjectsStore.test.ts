@@ -18,7 +18,11 @@ import {
   requestRemoteSessionStatus,
   setRemoteReseedImpl,
   setRemoteSessionBootstrapRetryImpl,
+  subscribeRemoteSessionRemoval,
 } from '@/features/device-link/remoteProjectsStore';
+import { commitRemoteSessionHandoff, previewRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
+import * as remoteRefresh from '@/features/device-link/refreshRemoteSessions';
+import { clearSessionStarting } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 
 /** 造一个最小可用 Session(store 只存/透传,不校验字段)。 */
@@ -26,6 +30,7 @@ function mk(id: string, partial: Partial<Session> = {}): Session {
   return {
     id,
     userId: 'u',
+    source: partial.source,
     title: partial.title ?? id,
     workingDir: partial.workingDir ?? `/proj/${id}`,
     workspaceKind: 'project',
@@ -52,6 +57,166 @@ function mk(id: string, partial: Partial<Session> = {}): Session {
 }
 
 describe('remoteProjectsStore', () => {
+  // Unit: a delayed create can overlap both a stale listing and its first real row.
+  it('keeps a single visible task across snapshots without putting the pending task in the host mirror', () => {
+    const id = 'creating';
+    const createdAt = '2026-11-18T00:00:00.000Z';
+    const message = { clientId: 'first', role: 'user' as const, content: 'First message', createdAt };
+    const creation = {
+      deviceId: 'host', deviceName: 'Host', remoteSessionId: id, nowIso: createdAt, logTag: 'test',
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', model: 'fixture',
+        effort: 'medium', permissionMode: 'default', fastMode: false, workingDir: '/repo' },
+    } as const;
+    const refresh = vi.spyOn(remoteRefresh, 'refreshRemoteDeviceSessions').mockResolvedValue('ok');
+    try {
+      previewRemoteCreation(creation, message.content, message);
+      remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+      expect(remoteProjectsStore.getDeviceSessions('host')).toEqual([]);
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions())
+        .toMatchObject([{ id, title: message.content, userSendAt: createdAt, projectDir: '/repo' }]);
+      remoteProjectsStore.setDeviceSessions('host', 'Host', [mk(id, { title: 'Host title' })]);
+      commitRemoteSessionHandoff({ ...creation, workDir: '/repo' });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(remoteProjectsStore.getCreationPreview(id)?.message.clientId).toBe(message.clientId);
+      remoteProjectsStore.clearCreationPreview(id);
+      expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(s => [s.id, s.title])).toEqual([[id, 'Host title']]);
+    } finally {
+      refresh.mockRestore();
+      clearSessionStarting(id);
+    }
+  });
+
+  // Unit, #7469: a two-row snapshot changing one task must not invalidate the
+  // other sidebar row's memo. Existing tests cover whole-snapshot no-ops, not
+  // per-row UI identity or its separation from in-flight detail-read fences.
+  it('reuses unchanged visible rows without reusing authoritative snapshot identities', () => {
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [mk('same'), mk('changed')]);
+    remoteProjectsStore.setDeviceSessions('other', 'Other', [mk('same')]);
+    const before = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    const rawBefore = remoteProjectsStore.getDeviceSessions('host');
+    const read = remoteProjectsStore.captureSessionRead('host', 'same');
+
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [
+      mk('changed', { title: 'Updated title' }), mk('same'),
+    ]);
+
+    const visible = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    expect(visible.map(row => [row.deviceLinkDeviceId, row.id, row.title])).toEqual([
+      ['host', 'changed', 'Updated title'], ['host', 'same', 'same'], ['other', 'same', 'same'],
+    ]);
+    expect(visible[0]).not.toBe(before[1]);
+    expect(visible[1]).toBe(before[0]);
+    expect(visible[2]).toBe(before[2]);
+    expect(remoteProjectsStore.getDeviceSessions('host')[1]).not.toBe(rawBefore[0]);
+    expect(read()).toBe(false);
+    const freshRead = remoteProjectsStore.captureSessionRead('host', 'same');
+    expect(freshRead()).toBe(true);
+    remoteProjectsStore.applyPatch('host', 'same', { lastActivityAt: '2026-01-02T00:00:00.000Z' });
+    expect(freshRead()).toBe(true);
+    expect(freshRead.mergeActivity(mk('same')).lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
+  });
+
+  // Unit, #10710: replace one row to separate the visible and authoritative
+  // references of an unchanged row. A subsequent patch can reuse that projection
+  // without serializing it again, including when a hidden row shifts its index.
+  it('reuses a previously compared visible row without encoding it on the next patch', () => {
+    const hidden = mk('hidden', { source: 'cindy-make' });
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [hidden, mk('stable'), mk('changing')]);
+    const stableVisible = remoteProjectsStore.getVisibleMergedRemoteSessions().find(row => row.id === 'stable');
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [
+      hidden, mk('stable'), mk('changing', { title: 'From snapshot' }),
+    ]);
+    const stableMirror = remoteProjectsStore.getDeviceSessions('host').find(row => row.id === 'stable');
+    expect(stableVisible).toBeDefined();
+    expect(stableMirror).toBeDefined();
+    expect(stableMirror).not.toBe(stableVisible);
+
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let encodedStableRow: boolean;
+    try {
+      remoteProjectsStore.applyPatch('host', 'changing', { extraDirs: ['/from-patch'] });
+      encodedStableRow = stringify.mock.calls.some(([value]) => value === stableVisible || value === stableMirror);
+    } finally {
+      stringify.mockRestore();
+    }
+
+    const visible = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    expect(visible.find(row => row.id === 'stable')).toBe(stableVisible);
+    expect(visible.find(row => row.id === 'changing')).toMatchObject({
+      title: 'From snapshot', extraDirs: ['/from-patch'],
+    });
+    expect(encodedStableRow).toBe(false);
+  });
+
+  // Unit, #7469: structural sharing must compare nested payloads too, and must
+  // not resurrect removed rows or hide connection changes behind a UI cache.
+  it('updates nested visible data and retires rows on disconnect, deletion and clear', () => {
+    const row = { ...mk('a'), extraDirs: ['/first'] };
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [row, mk('b')]);
+    const before = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [
+      { ...row, extraDirs: ['/second'] }, mk('b'),
+    ]);
+    const changed = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    expect(changed[0]?.extraDirs).toEqual(['/second']);
+    expect(changed[0]).not.toBe(before[0]);
+    expect(changed[1]).toBe(before[1]);
+    remoteProjectsStore.markDeviceDisconnected('host');
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions().map(s => s.deviceLinkConnectionStatus))
+      .toEqual(['disconnected', 'disconnected']);
+    remoteProjectsStore.setDeviceSessions('host', 'Renamed host', [row]);
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toMatchObject([
+      { id: 'a', deviceLinkDeviceName: 'Renamed host', deviceLinkConnectionStatus: 'connected' },
+    ]);
+    remoteProjectsStore.applyPatch('host', 'a', { status: 'deleted' });
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [row]);
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()[0]).not.toBe(before[0]);
+    remoteProjectsStore.clear();
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+  });
+
+  it('preserves an activity push while accepting an in-flight detail read', () => {
+    const session = mk('handoff');
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [session]);
+    const read = remoteProjectsStore.captureSessionRead('host', session.id);
+    const lastActivityAt = '2026-01-02T00:00:00.000Z';
+    remoteProjectsStore.applyPatch('host', session.id, { lastActivityAt });
+    expect(read()).toBe(true);
+    expect(read.mergeActivity(session)).toMatchObject({
+      lastActivityAt,
+      userSendAt: session.userSendAt,
+    });
+  });
+  // Unit, #6529: ordinary lists deliberately omit side chats; a list refresh
+  // must not erase detail loaded for an opened full-page follow-up.
+  it('retains a hidden side chat across ordinary snapshots until an explicit deletion', () => {
+    remoteProjectsStore.mergeDeviceSessions('host', 'Host', [mk('parent'), mk('child', { source: 'side-chat', parentSessionId: 'parent' })]);
+    remoteProjectsStore.setDeviceSessions('host', 'Host', [mk('parent')]);
+    expect(remoteProjectsStore.getDeviceSessions('host').map(row => row.id)).toEqual(['parent', 'child']);
+    remoteProjectsStore.applyPatch('host', 'child', { model: 'new-model' });
+    expect(remoteProjectsStore.getDeviceSessions('host').find(row => row.id === 'child')?.model).toBe('new-model');
+    remoteProjectsStore.applyPatch('host', 'child', { status: 'deleted' });
+    expect(remoteProjectsStore.getDeviceSessions('host').map(row => row.id)).toEqual(['parent']);
+  });
+  it('hides Make tasks from visible snapshots while preserving raw mirrors and origins', () => {
+    remoteProjectsStore.clear();
+    remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
+      mk('make', { source: 'cindy-make' }),
+      mk('merge', { source: 'cindy-make-merge' }),
+      mk('ordinary', { source: 'desktop' }),
+    ]);
+    expect(remoteProjectsStore.getMergedRemoteSessions()).toHaveLength(3);
+    expect(getSessionDeviceId('make')).toBe('dev-B');
+    const visible = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    expect(visible.map(session => session.id)).toEqual(['ordinary']);
+    remoteProjectsStore.applyPatch('dev-B', 'make', { title: 'Hidden update' });
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toBe(visible);
+    remoteProjectsStore.applyPatch('dev-B', 'ordinary', { source: 'cindy-make' });
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+    remoteProjectsStore.clear();
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toEqual([]);
+  });
   beforeEach(() => {
     setRemoteReseedImpl(null);
     setRemoteSessionBootstrapRetryImpl(null);
@@ -88,6 +253,22 @@ describe('remoteProjectsStore', () => {
     expect(reseed.mock.calls).toEqual([['dev-A', 'active'], ['dev-A', 'archived']]);
   });
 
+  // Unit: the controller may never have opened the hidden follow-up. Its
+  // first-worker patch must make the existing task visible on the right device.
+  it('loads a newly linked side chat missing from the controller task list', () => {
+    remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('parent')]);
+    remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('unrelated')]);
+    const reseed = vi.fn((deviceId: string) => {
+      remoteProjectsStore.setDeviceSessions(deviceId, 'A', [mk('parent'), mk('child', { source: 'desktop', parentSessionId: 'parent' })]);
+    });
+    setRemoteReseedImpl(reseed);
+    remoteProjectsStore.applyPatch('dev-A', 'child', { source: 'desktop', sideChatPromoted: true });
+    expect(reseed).toHaveBeenCalledExactlyOnceWith('dev-A', 'active');
+    expect(remoteProjectsStore.getVisibleMergedRemoteSessions()).toContainEqual(expect.objectContaining({
+      id: 'child', parentSessionId: 'parent', deviceLinkDeviceId: 'dev-A',
+    }));
+  });
+
   it('requeues both loaded buckets after invalidating a refresh that may contain new tasks', () => {
     const reseed = vi.fn();
     setRemoteReseedImpl(reseed);
@@ -112,6 +293,29 @@ describe('remoteProjectsStore', () => {
   });
 
   describe('origin 钉子(pinSessionOrigin)', () => {
+    // #7115: a copied task can exist on multiple computers with the same id.
+    // A link's explicit origin must survive both existing and later snapshots.
+    it('keeps an explicit origin ahead of same-id snapshots from another computer', () => {
+      remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('same', { title: 'B task' })]);
+      remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('same', { title: 'C task' })]);
+      remoteProjectsStore.pinSessionOrigin('dev-B', 'same');
+      expect(getSessionDeviceId('same')).toBe('dev-B');
+      expect(remoteProjectsStore.getSessionTitle('same')).toBe('B task');
+      remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('same', { title: 'C changed' })]);
+      expect(getSessionDeviceId('same')).toBe('dev-B');
+      expect(remoteProjectsStore.getSessionTitle('same')).toBe('B task');
+      remoteProjectsStore.pinSessionOrigin('dev-C', 'same');
+      expect(getSessionDeviceId('same')).toBe('dev-C');
+      expect(remoteProjectsStore.getSessionTitle('same')).toBe('C changed');
+    });
+
+    it('does not borrow another computer\'s title while the pinned snapshot is unavailable', () => {
+      remoteProjectsStore.setDeviceSessions('dev-C', 'C', [mk('same', { title: 'C task' })]);
+      remoteProjectsStore.pinSessionOrigin('dev-B', 'same');
+      expect(getSessionDeviceId('same')).toBe('dev-B');
+      expect(remoteProjectsStore.getSessionTitle('same')).toBeNull();
+    });
+
     it('远程新建会话后 origin 立刻可判定,即使权威快照还没到', () => {
       remoteProjectsStore.pinSessionOrigin('dev-B', 'new-1');
       // 传输层据此走隧道 —— 没有钉子时它返回 undefined,首条消息就发给本机 maker。
@@ -338,6 +542,22 @@ describe('remoteProjectsStore', () => {
       expect(getSessionDeviceId('s2')).toBe('dev-B');
     });
 
+    it('通知只在意 sessionId 的旁路状态，包含不在任何分片里的会话', () => {
+      const removed: string[] = [];
+      const off = subscribeRemoteSessionRemoval((id) => removed.push(id));
+      remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1')]);
+
+      remoteProjectsStore.applyPatch('dev-B', 's1', { status: 'deleted' });
+      // 不在任何分片里的会话(分片有界/设备早已移除)也得报:窗口里可能还挂着它的路由。
+      remoteProjectsStore.applyPatch('dev-gone', 's9', { status: 'deleted' });
+      // 非删除的 patch 不是消失。
+      remoteProjectsStore.applyPatch('dev-B', 's2', { status: 'archived' });
+
+      off();
+      remoteProjectsStore.applyPatch('dev-B', 's3', { status: 'deleted' });
+      expect(removed).toEqual(['s1', 's9']);
+    });
+
     it('unpin 后触发 reseed,让仅因 includePinned 补入的旧会话被后续 snapshot 剔除', () => {
       const reseed = vi.fn();
       setRemoteReseedImpl(reseed);
@@ -458,6 +678,22 @@ describe('remoteProjectsStore', () => {
     remoteProjectsStore.markAllDisconnected();
 
     expect(remoteProjectsStore.getArchivedLoadedDeviceIds().size).toBe(0);
+  });
+
+  // PR #8182 / unit: scope invalidation must also fence reads/loading before
+  // their first shard exists, while an independent connection retains authority.
+  it.each(['disconnect', 'clear'] as const)('scopes %s to matching in-flight devices without shards', (operation) => {
+    const primaryEpoch = remoteProjectsStore.nextSnapshotEpoch('primary-pending');
+    const otherEpoch = remoteProjectsStore.nextSnapshotEpoch('other-pending');
+    remoteProjectsStore.markSessionStatusLoading('primary-pending', 'active');
+    remoteProjectsStore.markSessionStatusLoading('other-pending', 'active');
+    const matches = (id: string) => id === 'primary-pending';
+    if (operation === 'disconnect') remoteProjectsStore.markAllDisconnected(matches);
+    else remoteProjectsStore.clear(matches);
+    expect(remoteProjectsStore.isLatestSnapshotEpoch('primary-pending', primaryEpoch)).toBe(false);
+    expect(remoteProjectsStore.isLatestSnapshotEpoch('other-pending', otherEpoch)).toBe(true);
+    expect(remoteProjectsStore.isSessionStatusLoading('primary-pending', 'active')).toBe(false);
+    expect(remoteProjectsStore.isSessionStatusLoading('other-pending', 'active')).toBe(true);
   });
 
   it('setDeviceSessions reconnects a disconnected cached shard', () => {
@@ -919,9 +1155,10 @@ describe('remoteProjectsStore pending first send', () => {
     remoteProjectsStore.applyPatch('dev-B', 's1', { userSendAt: hostSentAt });
     expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(hostSentAt);
 
-    // 已回收:之后即使有一份陈旧快照把它报回空,也不会再被叠加层补上。
+    // 首条受理前就发出的列表读取晚于 patch 落地:叠加层已回收,但 userSendAt 只会前进,
+    // 陈旧快照不能把它退回空(否则任务掉出项目、等下一次回流才回来)。
     remoteProjectsStore.setDeviceSessions('dev-B', 'B', [unsent('s1')]);
-    expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBeNull();
+    expect(remoteProjectsStore.getMergedRemoteSessions()[0]?.userSendAt).toBe(hostSentAt);
   });
 
   it('lets an undelivered first message fall back to the honest empty state', () => {
@@ -1152,5 +1389,27 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
     remoteProjectsStore.clear();
     remoteProjectsStore.setDeviceSessions('dev-A', 'A', [mk('b')]);
     expect(projected('b')?.status).toBe('active');
+  });
+
+  it('computes latest visible session activity per device and ignores deleted sessions', () => {
+    remoteProjectsStore.setDeviceSessions('dev-A', 'A', [
+      { ...mk('a1'), userSendAt: null, updatedAt: '2026-11-25T10:00:00.000Z' },
+      { ...mk('a2'), updatedAt: '2026-11-26T08:00:00.000Z', userSendAt: '2026-11-26T09:30:00.000Z' },
+      { ...mk('a3'), userSendAt: '2026-11-26T12:00:00.000Z', updatedAt: '2026-11-26T12:00:00.000Z' },
+    ]);
+    remoteProjectsStore.applyPatch('dev-A', 'a3', { status: 'deleted' });
+    remoteProjectsStore.setDeviceSessions('dev-B', 'B', [
+      { ...mk('b1'), userSendAt: null, updatedAt: '2026-11-24T05:00:00.000Z' },
+    ]);
+
+    expect(remoteProjectsStore.getDeviceLatestActivityAt()).toEqual({
+      'dev-A': Date.parse('2026-11-26T09:30:00.000Z'),
+      'dev-B': Date.parse('2026-11-24T05:00:00.000Z'),
+    });
+
+    remoteProjectsStore.removeDevice('dev-A');
+    expect(remoteProjectsStore.getDeviceLatestActivityAt()).toEqual({
+      'dev-B': Date.parse('2026-11-24T05:00:00.000Z'),
+    });
   });
 });

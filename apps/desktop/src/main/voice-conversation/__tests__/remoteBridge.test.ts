@@ -1,0 +1,408 @@
+import { WebSocketServer } from 'ws';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DL_VOICE_CALL_EVENT_CHANNEL,
+  type RemoteVoiceCallPushPayload,
+} from '@cindy/device-link';
+import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
+  type RealtimeVoiceModel,
+  type RealtimeVoiceSelection,
+} from '../../../shared/realtimeVoice.js';
+import type { VoiceConversationEvent } from '../../../shared/voiceConversation.js';
+import type { CompanionCallDialogue } from '../dialogue.js';
+import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
+import { VoiceConversationService } from '../service.js';
+
+function gatewayModel(): RealtimeVoiceModel {
+  return {
+    id: CINDY_REALTIME_MODEL_ID,
+    name: 'Cindy Realtime',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    pickerVisible: true,
+  };
+}
+
+function fakeDialogue(): CompanionCallDialogue {
+  return {
+    start: vi.fn(async () => undefined),
+    end: vi.fn(async () => undefined),
+    nativeContext: () => ({ companionName: 'Cindy', identity: 'Companion' }),
+    nativeReconnectContext: () => ({ companionName: 'Cindy', identity: 'Companion' }),
+    nativeTranscriptionPrompt: () => '',
+    nativeTranscriptionLanguage: () => 'zh',
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(),
+    sidecarUserTurn: vi.fn(),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+    promote: vi.fn(async () => true),
+    submit: vi.fn(async () => true),
+  } as unknown as CompanionCallDialogue;
+}
+
+describe('RemoteVoiceCallBridge', () => {
+  const servers: WebSocketServer[] = [];
+  const bridges: RemoteVoiceCallBridge[] = [];
+
+  afterEach(async () => {
+    for (const bridge of bridges.splice(0)) {
+      bridge.endAll();
+    }
+    for (const server of servers.splice(0)) {
+      for (const client of server.clients) client.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  async function startMockRealtimeServer() {
+    const server = new WebSocketServer({ port: 0 });
+    servers.push(server);
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('expected port');
+    const received: Array<Record<string, unknown>> = [];
+    let peer: import('ws').WebSocket | null = null;
+    server.on('connection', (ws) => {
+      peer = ws;
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as Record<string, unknown>;
+        received.push(msg);
+        if (msg.type === 'session.update') {
+          ws.send(JSON.stringify({ type: 'session.updated' }));
+        }
+      });
+    });
+    return {
+      url: `ws://127.0.0.1:${addr.port}/v1/realtime?model=${CINDY_REALTIME_MODEL_ID}`,
+      received,
+      sendToClient: (event: Record<string, unknown>) => peer?.send(JSON.stringify(event)),
+    };
+  }
+
+  it('auto-resolves saved realtime selection first, then falls back to cindy/realtime', () => {
+    const models = [gatewayModel()];
+    const fallback = resolveRemoteRealtimeSelection({ selection: null, sentencePlayback: true, customized: false }, models);
+    expect(fallback).toEqual({
+      selection: {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: CINDY_REALTIME_MODEL_ID,
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      },
+      modelName: 'Cindy Realtime',
+    });
+
+    const saved = resolveRemoteRealtimeSelection(
+      {
+        selection: null,
+        customized: true,
+        realtimeSelection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: CINDY_REALTIME_MODEL_ID,
+          protocol: 'openai-realtime',
+          voice: 'coral',
+        },
+        sentencePlayback: true,
+      },
+      models,
+    );
+    expect(saved?.selection.voice).toBe('coral');
+    expect(resolveRemoteRealtimeSelection({
+      selection: null,
+      customized: true,
+      realtimeSelection: {
+        mode: 'realtime', providerId: 'removed-byok', modelId: 'realtime',
+        protocol: 'openai-realtime', voice: 'alloy',
+      },
+      sentencePlayback: true,
+    }, models)).toBeNull();
+    expect(resolveRemoteRealtimeSelection({ selection: null, sentencePlayback: true, customized: false }, [])).toBeNull();
+  });
+
+  it('probes, starts a remote realtime call, streams uplink/downlink PCM, handles interrupt, and cleans up on controllerGone', async () => {
+    const mockServer = await startMockRealtimeServer();
+    const createAudioGate = vi.fn(() => undefined);
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    let bridge!: RemoteVoiceCallBridge;
+
+    const service = new VoiceConversationService({
+      owner: () => 'owner-1',
+      hasDictation: () => false,
+      assertCompanion: vi.fn(async () => undefined),
+      models: () => [],
+      createDialogue: () => fakeDialogue(),
+      realtimeConnection: () => ({
+        url: mockServer.url,
+        headers: { authorization: 'Bearer test' },
+        protocol: 'openai-realtime',
+      }),
+      createProvider: async () => {
+        throw new Error('sidecar unavailable in unit test');
+      },
+      createAudioGate,
+      connection: () => {
+        throw new Error('unused');
+      },
+      fetch: globalThis.fetch,
+      emit: (sender, event: VoiceConversationEvent) => {
+        bridge.handleServiceEvent(sender, event);
+      },
+    });
+
+    bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => undefined,
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, sentencePlayback: true, customized: false }),
+      realtimeModels: () => [gatewayModel()],
+      idleTimeoutMs: 60_000,
+    });
+    bridges.push(bridge);
+
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    const probe = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'probe', botId: 'bot-1', sessionId: 'sess-1' },
+      sendPush,
+    );
+    expect(probe).toMatchObject({ available: true, modelName: 'Cindy Realtime', voice: 'marin' });
+
+    const started = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-1', botId: 'bot-1', sessionId: 'sess-1', locale: 'zh-CN' },
+      sendPush,
+    );
+    expect(started).toMatchObject({
+      callId: 'call-1',
+      inputGeneration: 0,
+      protocol: 'openai-realtime',
+      modelName: 'Cindy Realtime',
+      voice: 'marin',
+    });
+    // Remote calls must skip Desktop's local speaker gate (Mobile filters locally).
+    expect(createAudioGate).not.toHaveBeenCalled();
+
+    // Uplink 16 kHz PCM from mobile reaches the realtime socket.
+    const pcm16 = Buffer.alloc(640, 1);
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'audio', callId: 'call-1', inputGeneration: 0, pcmBase64: pcm16.toString('base64') },
+      sendPush,
+    );
+    await vi.waitFor(() =>
+      expect(mockServer.received.some((m) => m.type === 'input_audio_buffer.append')).toBe(true),
+    );
+
+    // Downlink 24 kHz audio from realtime server is pushed to mobile as realtime-audio-chunk.
+    const audioOut = Buffer.alloc(24_000, 2); // 500ms at 24 kHz PCM16
+    mockServer.sendToClient({
+      type: 'response.created',
+      response: { id: 'resp-1' },
+    });
+    mockServer.sendToClient({
+      type: 'response.audio.delta',
+      response_id: 'resp-1',
+      item_id: 'item-1',
+      delta: audioOut.toString('base64'),
+    });
+    mockServer.sendToClient({
+      type: 'response.done',
+      response: { id: 'resp-1' },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        pushed.some(
+          (entry) =>
+            entry.channel === DL_VOICE_CALL_EVENT_CHANNEL &&
+            entry.payload.event.type === 'realtime-audio-chunk' &&
+            entry.payload.event.itemId === 'item-1' &&
+            entry.payload.event.done === true,
+        ),
+      ).toBe(true),
+    );
+
+    // Second controller gets busy while call-1 is active.
+    const probeBusy = await bridge.handleInvoke(
+      'mobile-2',
+      { op: 'probe', botId: 'bot-1', sessionId: 'sess-1' },
+      sendPush,
+    );
+    expect(probeBusy).toEqual({ available: false, reason: 'busy' });
+
+    // Interrupt forwards playedMs to OpenAI Realtime truncation.
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'interrupt', callId: 'call-1', position: { itemId: 'item-1', playedMs: 320 } },
+      sendPush,
+    );
+    await vi.waitFor(() =>
+      expect(
+        mockServer.received.some(
+          (m) => m.type === 'conversation.item.truncate' && m.item_id === 'item-1' && m.audio_end_ms === 320,
+        ),
+      ).toBe(true),
+    );
+
+    // Disconnecting the owning controller ends the call and releases the lease.
+    bridge.controllerGone('mobile-1');
+    await vi.waitFor(() => expect(service.isBusy()).toBe(false));
+  });
+
+  it('auto-ends an abandoned remote call when idle watchdog expires', async () => {
+    const mockServer = await startMockRealtimeServer();
+    let bridge!: RemoteVoiceCallBridge;
+    const service = new VoiceConversationService({
+      owner: () => 'owner-1',
+      hasDictation: () => false,
+      assertCompanion: async () => undefined,
+      models: () => [],
+      createDialogue: () => fakeDialogue(),
+      realtimeConnection: () => ({
+        url: mockServer.url,
+        headers: { authorization: 'Bearer test' },
+        protocol: 'openai-realtime',
+      }),
+      createProvider: async () => {
+        throw new Error('no sidecar');
+      },
+      connection: () => {
+        throw new Error('unused');
+      },
+      fetch: globalThis.fetch,
+      emit: (sender, event) => bridge.handleServiceEvent(sender, event),
+    });
+    bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => undefined,
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, sentencePlayback: true, customized: false }),
+      realtimeModels: () => [gatewayModel()],
+      idleTimeoutMs: 80,
+    });
+    bridges.push(bridge);
+
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-timeout', botId: 'bot-1', sessionId: 'sess-1' },
+      () => undefined,
+    );
+    expect(service.isBusy()).toBe(true);
+    await vi.waitFor(() => expect(service.isBusy()).toBe(false), { timeout: 2_000 });
+  });
+
+  it('reads and updates remote realtime voice settings across Cindy AI tiers and BYOK models', async () => {
+    const proModel: RealtimeVoiceModel = {
+      id: CINDY_REALTIME_PRO_MODEL_ID,
+      name: 'Cindy Realtime Pro',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+      pickerVisible: true,
+    };
+    const byokModel: RealtimeVoiceModel = {
+      id: 'gpt-realtime-2',
+      name: 'gpt-realtime-2',
+      providerId: 'openai-byok',
+      providerName: 'OpenAI API',
+      agent: 'codex',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+      pickerVisible: true,
+    };
+    let saved: RealtimeVoiceSelection | undefined;
+    let previous: RealtimeVoiceSelection | undefined;
+    const bridge = new RemoteVoiceCallBridge({
+      service: {} as unknown as VoiceConversationService,
+      assertCompanion: async () => undefined,
+      assertCompanionBot: async () => undefined,
+      isChangingAccount: () => false,
+      readPreference: () => ({
+        selection: null,
+        customized: !!saved,
+        sentencePlayback: true,
+        ...(saved ? { realtimeSelection: saved } : {}),
+        ...(previous ? { previousRealtimeSelection: previous } : {}),
+      }),
+      writeRealtimePreference: async (_botId, next) => {
+        if (next) {
+          saved = next;
+          previous = undefined;
+        } else {
+          previous = saved;
+          saved = undefined;
+        }
+        return {
+          selection: null,
+          customized: !!saved,
+          sentencePlayback: true,
+          ...(saved ? { realtimeSelection: saved } : {}),
+          ...(previous ? { previousRealtimeSelection: previous } : {}),
+        };
+      },
+      realtimeModels: () => [gatewayModel(), proModel, byokModel],
+    });
+    bridges.push(bridge);
+
+    const initial = await bridge.handleInvoke('mobile-1', { op: 'get-settings', botId: 'bot-1' }, () => undefined) as {
+      models: Array<{ id: string; systemVoices: Array<{ id: string }> }>;
+      selection: RealtimeVoiceSelection | null;
+      resolvedDefault: RealtimeVoiceSelection | null;
+    };
+    expect(initial.models.map((m) => m.id)).toEqual([
+      CINDY_REALTIME_MODEL_ID,
+      CINDY_REALTIME_PRO_MODEL_ID,
+      'gpt-realtime-2',
+    ]);
+    expect(initial.models[0]!.systemVoices.map((v) => v.id)).toContain('marin');
+    expect(initial.selection).toBeNull();
+    expect(initial.resolvedDefault?.modelId).toBe(CINDY_REALTIME_MODEL_ID);
+
+    const proChoice: RealtimeVoiceSelection = {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_PRO_MODEL_ID,
+      protocol: 'openai-realtime',
+      voice: 'cedar',
+    };
+    const afterPro = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', botId: 'bot-1', selection: proChoice },
+      () => undefined,
+    ) as { selection: RealtimeVoiceSelection | null };
+    expect(afterPro.selection).toEqual(proChoice);
+
+    const byokChoice: RealtimeVoiceSelection = {
+      mode: 'realtime',
+      providerId: 'openai-byok',
+      agent: 'codex',
+      modelId: 'gpt-realtime-2',
+      protocol: 'openai-realtime',
+      voice: 'alloy',
+    };
+    const afterByok = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', botId: 'bot-1', selection: byokChoice },
+      () => undefined,
+    ) as { selection: RealtimeVoiceSelection | null };
+    expect(afterByok.selection).toEqual(byokChoice);
+
+    const afterReset = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', botId: 'bot-1', selection: null },
+      () => undefined,
+    ) as { selection: RealtimeVoiceSelection | null; previousSelection: RealtimeVoiceSelection | null };
+    expect(afterReset.selection).toBeNull();
+    expect(afterReset.previousSelection).toEqual(byokChoice);
+  });
+});

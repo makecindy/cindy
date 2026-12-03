@@ -1,10 +1,11 @@
+import { copilotModelsUrl } from './modelDiscovery.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerWireProtocolForApi, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { nativeModelAgents } from './modelProtocol.js';
 import { isMimoTokenPlanProvider } from './mimoPresentation.js';
 import { resolveCatalogModelNativeApi, resolveModelNativeApi } from './modelRegistry.js';
 import { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from './providerEndpointTemplate.js';
-import { PI_MODEL_APIS } from "./types.js";
+import { PI_MODEL_APIS, isProviderVideoApi } from "./types.js";
 import { providerModelRecord, providerModelGenerationRecord, providerPresetModelRecord, providerModelMetadata } from "./providerModelCatalog.js";
 import { BUNDLED_CATALOG, BUILTIN_PROVIDERS } from './builtin.js';
 import { providerMediaField } from "./providerMediaModels.js";
@@ -14,6 +15,7 @@ import {
   applyModelMetadata,
   mergeModelMetadata,
   pickModelMetadata,
+  catalogModelMetadata,
   runtimeUserModelMetadata,
   findBaseModel,
   type ModelMetadata,
@@ -54,7 +56,7 @@ import {
 } from "./effortResolution.js";
 
 /** 自定义模型缺省上下文窗口（用户不填元数据时的保守默认，仅用于展示）。 */
-export const DEFAULT_CUSTOM_CONTEXT_WINDOW = 200_000;
+export const DEFAULT_CUSTOM_CONTEXT_WINDOW = 500_000;
 
 /**
  * Older releases allowed a user provider to occupy `xai`, which is now the built-in SuperGrok
@@ -286,7 +288,10 @@ function toCatalogModel(
   providerDefaults?: ModelMetadata,
   metadataProviderId = providerId,
   generationDefaults?: ModelMetadata,
+  liveMetadata?: ModelMetadata,
 ): CatalogModel {
+  const discoveredMetadata = liveMetadata
+    ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
   // 显式 runtime 能力优先：reasoning:true 才导出 efforts；false = 明确无思考档。
   // 新代际缺项可沿同系列/变体/协议继承；本型号目录、实报和用户配置优先。
   // 空档位只表示不指定推理强度，不代表要求供应商关闭思考。
@@ -313,7 +318,9 @@ function toCatalogModel(
   const model: CatalogModel = {
     userModelConfig: { ...m },
     id: m.id,
-    discoveredMetadata: m.discoveredMetadata,
+    discoveredMetadata,
+    ...(m.discoveredSource ? { discoveredSource: m.discoveredSource } : {}),
+    ...(m.opaqueModelId ? { opaqueModelId: true as const } : {}),
     ...(m.discoveredCost ? { cost: m.discoveredCost } : {}),
     nameExplicit: m.nameExplicit,
     name: m.name,
@@ -340,18 +347,19 @@ function toCatalogModel(
   const user = runtimeUserModelMetadata(m);
   const resolved =
     (modelRegistry?.schemaVersion ?? 0) >= 4 ||
-    m.discoveredMetadata ||
+    m.discoveredMetadata || liveMetadata || m.selectedInterface ||
     providerDefaults || (generationDefaults && Object.keys(generationDefaults).length > 0)
       ? resolveModelMetadata(
           modelRegistry ?? undefined,
           metadataProviderId,
           m.id,
-          m.discoveredMetadata,
+          discoveredMetadata,
           pickModelMetadata(user),
           agent,
           providerDefaults,
           undefined,
           generationDefaults,
+          m.selectedInterface?.defaults,
         )
       : pickModelMetadata(user);
   // 「未声明」与「明确无档位」要分开（#5535）：用户/运行时 reasoning、目录继承、发现或用户
@@ -369,7 +377,7 @@ function toCatalogModel(
   return effortsDeclared ? projected : { ...projected, effortsUnknown: true };
 }
 
-function defaultWireProtocol(agent: AgentKind): ProviderWireProtocol {
+export function defaultWireProtocol(agent: AgentKind): ProviderWireProtocol {
   // pi 默认 openai-chat:BYOM 本地端点(Ollama/vLLM 的 /v1/chat/completions)最常见。
   // 注:pi 走原生 provider 直连,routing.pi 不被 native 路径消费——此默认仅影响(未用的)
   // 路由描述符里是否显式记 wireProtocol,pi 实际 api 由 pi-host resolvePiNativeProviders 定。
@@ -432,6 +440,12 @@ function toRouting(
 export interface BuildUserProviderOptions {
   modelRegistry?: ModelRegistry | null;
   presets?: readonly import("./types.js").ProviderPreset[];
+  /** Host-owned live reports. Merge as discovery, below force/user overrides; never save as edits. */
+  getDiscoveredModelMetadata?: (
+    agent: AgentKind,
+    model: ProviderRuntimeModelConfig,
+    routing: RoutingDescriptor,
+  ) => (ModelMetadata & Pick<CatalogModel, 'supportsUltrafastMode'>) | undefined;
 }
 
 export function buildUserProvider(
@@ -476,6 +490,9 @@ export function buildUserProvider(
       rt.piCatalogProviderId,
       rt.supportsImageGeneration,
     );
+    if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
+    if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
+    if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
     const followsPreset =
       presetRuntime &&
       withoutTrailingSlashes(resolvedBaseUrl) ===
@@ -483,8 +500,19 @@ export function buildUserProvider(
       (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
         (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
       (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
+    if (followsPreset && preset && rt.models.every(model => !model.route?.baseUrl ||
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl))) {
+      routing[agent]!.usagePresetId = preset.id;
+    } else if (rt.models.length > 0 && rt.models.every((model) =>
+      model.discoveredSource?.kind === 'magpie' &&
+      (!model.route?.baseUrl ||
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)))) {
+      routing[agent]!.usagePresetId = 'magpie';
+    }
     // A bound single-API cloud connection keeps its language for new deployment IDs too.
     // This lends only the endpoint protocol, never another model's window or capabilities.
+    const discoverCopilotRoute = rt.catalogPresetId === 'github-copilot' && !rt.requestPath
+      && !!copilotModelsUrl(resolvedBaseUrl);
     const presetApis = new Set<ProviderRuntimeModelConfig['api']>(followsPreset ? presetRuntime.models.map(model => model.api ?? model.piApi) : []);
     const presetApi = presetApis.size === 1 ? [...presetApis][0] : undefined;
     const registrySources = [BUNDLED_CATALOG.modelRegistry, options.modelRegistry].filter(
@@ -499,7 +527,7 @@ export function buildUserProvider(
     models[agent] = rt.models.map((storedModel) => {
       // Old ID-only imports must pick up newly known per-model interfaces too.
       // An explicit model API/path remains a user choice, not a preset default.
-      const interfaceDefault = followsPreset && !storedModel.api && !storedModel.piApi && !storedModel.route
+      const interfaceDefault = (options.modelRegistry?.schemaVersion ?? 0) < 6 && followsPreset && !storedModel.api && !storedModel.piApi && !storedModel.route
         ? presetRuntime.models.find(model => model.id === storedModel.id) : undefined;
       const configuredModel = interfaceDefault ? { ...storedModel,
         ...(interfaceDefault.api ? { api: interfaceDefault.api } : {}),
@@ -514,7 +542,7 @@ export function buildUserProvider(
         } }
         : configuredModel;
       const m = rt.requestPath ? boundConfiguredModel : alignModelApiRoute(
-        providerInterfaceModelRoute(boundConfiguredModel, agent, rt.catalogPresetId, resolvedBaseUrl),
+        providerInterfaceModelRoute(boundConfiguredModel, agent, rt.catalogPresetId, resolvedBaseUrl, false, options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry),
         resolvedBaseUrl, rt.wireProtocol ?? defaultWireProtocol(agent),
       );
       const presetModel = followsPreset
@@ -553,20 +581,25 @@ export function buildUserProvider(
         ? providerModelRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl,
             m.api ?? (agent === 'pi' ? m.piApi ?? wire : wire),
             !m.api && !m.piApi && !m.route)
-          ?? (hasDeclaredProviderInterface(m, agent, rt.catalogPresetId, resolvedBaseUrl)
-            ? providerPresetModelRecord(rt.catalogPresetId, m.id) : undefined)
+          ?? (hasDeclaredProviderInterface(m, agent, rt.catalogPresetId, resolvedBaseUrl, options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry)
+            ? providerPresetModelRecord(rt.catalogPresetId, m.id, undefined, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
           ?? (followsPreset && sameRoute && m.api && presetModel?.api === m.api
-            ? providerPresetModelRecord(preset?.id, m.id, m.api) : undefined)
+            ? providerPresetModelRecord(preset?.id, m.id, m.api, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
           ?? providerModelGenerationRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? wire, followsPreset ? preset?.id : undefined)
         : undefined;
       // Existing catalog identities keep their established execution path. A
       // predecessor supplies parameters, not permission to switch their adapter.
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
-      const importedApi = imported && !keepExistingApi &&
+      const discoveredApi = m.discoveredMetadata?.nativeApi;
+      const copilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
+        && !presetModel && (!imported || imported.inheritedFrom)
+        && (discoveredApi === 'openai-responses' || discoveredApi === 'openai-completions' || discoveredApi === 'anthropic-messages')
+        ? discoveredApi : undefined;
+      const importedApi = copilotApi ?? (imported && !keepExistingApi &&
         PI_MODEL_APIS.some(api => api === imported.execution.pi.api)
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
-          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined;
+          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
       // Recompute inherited defaults from declarations, never save them as user edits.
       // Same-connection declarations win within a generation; public defaults fill gaps.
       const protocol = m.api ?? m.piApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
@@ -604,26 +637,38 @@ export function buildUserProvider(
         // Reused adapter data is a fallback, not a configured route default.
         defaultEffort: m.discoveredMetadata?.defaultEffort,
       }) : undefined;
+      // Pi's language-model catalog describes text execution. A realtime session
+      // uses the model's published audio capabilities on its separate voice endpoint.
+      const baseDefaults = (imported || catalogDefaults)
+        ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
+        : undefined;
       const defaults = imported || catalogDefaults || presetDefaults
-        ? mergeModelMetadata(imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults, catalogDefaults, presetDefaults)
+        ? mergeModelMetadata(
+            imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
+            catalogDefaults,
+            baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
+            presetDefaults,
+          )
         : undefined;
       // A verified catalog identity can reuse the manufacturer's declaration.
       // Execution protocols and prices still belong to this exact connection.
       const registry = options.modelRegistry ?? undefined;
       const resolveDeclaration = (source: ModelRegistry | undefined) => {
         const baseModel = findBaseModel(source, m.id);
-        const routeNativeApi = resolveModelNativeApi(source, config.id, m.id);
+        const routeNativeApi = resolveModelNativeApi(source, config.id, m.id, projected.mode);
         return routeNativeApi !== undefined ? routeNativeApi
-          : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id);
+          : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
+      const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
       const projected = toCatalogModel(
         m,
-        followsPreset && sameRoute ? preset!.id : config.id,
+        m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
         agent,
-        options.modelRegistry,
+        options.modelRegistry ?? (m.selectedInterface ? BUNDLED_CATALOG.modelRegistry : undefined),
         defaults,
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
+        liveMetadata,
       );
       const currentDeclaration = resolveDeclaration(registry);
       // Apply current Server identity after capability projection, including an
@@ -631,12 +676,29 @@ export function buildUserProvider(
       const declaration = currentDeclaration !== undefined ? currentDeclaration
         : projected.nativeApi !== undefined ? projected.nativeApi
         : resolveDeclaration(BUNDLED_CATALOG.modelRegistry);
-      const nativeApi = declaration === null || declaration === 'anthropic-messages'
-        || declaration === 'openai-responses' || declaration === 'openai-completions'
-        || declaration === 'google-generative-ai' ? declaration : undefined;
+      // Only an explicit user value may override the current media declaration.
+      // projected also contains discovery metadata, including stale protocol claims.
+      const nativeApi = providerMediaField(projected.mode) && storedModel.nativeApi !== undefined
+        ? storedModel.nativeApi : declaration;
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
+        // Only the exact current route lends an on/off switch. Explicit user
+        // choices stay authoritative, and derived defaults are never persisted.
+        ...(agent === 'pi' && m.thinkingToggle === undefined && m.reasoning !== false &&
+          projected.efforts.length === 0 && imported?.thinkingToggle && !imported.inheritedFrom &&
+          imported === providerModelRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? wire)
+          ? { thinkingToggle: true } : {}),
+        ...(m.interfaceUnavailable ? { interfaceUnavailable: true, availableInterfaces: m.availableInterfaces } : {}),
+        ...(m.selectedInterface ? { selectedInterface: { ...m.selectedInterface, defaults: catalogModelMetadata(projected) }, availableInterfaces: m.availableInterfaces,
+          ...(m.selectedInterface.nativeApis !== undefined ? { nativeApis: m.selectedInterface.nativeApis } : {}) } : {}),
+        // Account discovery stays bound to its native Codex account. For API
+        // connections, only the host's exact-route capability can enable the tier.
+        ...(agent === 'codex' && nativeCodex
+          ? { supportsUltrafastMode: storedModel.supportsUltrafastMode === true }
+          : agent === 'codex' && liveMetadata?.supportsUltrafastMode !== undefined
+            ? { supportsUltrafastMode: projected.supportsFastMode === true && liveMetadata.supportsUltrafastMode }
+            : {}),
         ...(nativeApi !== undefined ? { nativeApi } : {}),
         // Projection is not a user edit. Save only the original configuration.
         userModelConfig: structuredClone(storedModel),
@@ -708,19 +770,35 @@ export function buildUserProvider(
       "imageModels" | "videoModels" | "audioModels" | "embeddingModels"
     >
   > = {};
+  const imageAgents = agents.filter((agent) => routing[agent]?.imageApi === "openai-images");
+  const videoAgents = agents.filter((agent) => routing[agent]?.videoApi !== undefined);
   for (const [agent, list] of Object.entries(models)) {
     for (const model of list ?? []) {
       const field = providerMediaField(model.mode);
       if (!field) continue;
+      // Legacy API declarations retain their preferred route; Guide-driven
+      // image/video execution can explicitly select every declared connection.
+      const mediaRoutes = field === 'imageModels' || field === 'videoModels';
+      const owners = field === "imageModels" ? imageAgents : field === "videoModels" ? videoAgents : [];
       const items = (mediaLists[field] ??= []);
-      if (!items.some((item) => item.id === model.id))
+      const existing = items.find((item) => item.id === model.id);
+      if (existing && mediaRoutes) {
+        existing.sourceAgents = [...(existing.sourceAgents ?? []), agent as AgentKind];
+        const preferred = existing.sourceAgents.filter(candidate => owners.includes(candidate));
+        const candidates = preferred.length ? preferred : existing.sourceAgents;
+        if (candidates.length === 1) existing.sourceAgent = candidates[0];
+        else delete existing.sourceAgent;
+      }
+      if (!existing)
         items.push({
           ...pickModelMetadata(model),
           id: model.id,
           name: model.name,
           mode: model.mode,
+          defaultEnabled: model.defaultEnabled,
           discoveredMetadata: model.discoveredMetadata,
           sourceAgent: agent as AgentKind,
+          ...(mediaRoutes ? { sourceAgents: [agent as AgentKind] } : {}),
           ...(model.modalities ? { modalities: model.modalities } : {}),
           ...(model.description ? { description: model.description } : {}),
         });

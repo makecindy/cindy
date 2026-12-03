@@ -23,21 +23,34 @@ function patchShareFeedback(source) {
     "    handleShare()\n    super.viewDidAppear(animated)",
     "    super.viewDidAppear(animated)\n    handleShare()",
   );
+  // Reception has no editable post or send action. A regular UIKit controller
+  // avoids flashing SLComposeServiceViewController's misleading Post editor.
+  replace("import Social\n", "");
+  replace("class ShareIntoViewController: SLComposeServiceViewController {", "class ShareIntoViewController: UIViewController {");
+  replace(`  override func didSelectPost() {
+    // This is called if the standard Apple UI "Post" button is pressed.
+    // Since we are redirecting immediately in viewDidAppear, should never be reached,
+    // but good to have.
+    handleShare()
+  }`, `  override func viewDidLoad() {
+    super.viewDidLoad()
+    showShareProgress()
+  }`);
   replace(
     "      self.extensionContext?.completeRequest(returningItems: nil)",
-    "      showShareFeedback(received: false)",
+    '      NSLog("[CindyShare] invalid extension input")\n      showShareFeedback(received: false)',
   );
   replace(
     "      if !payload.isEmpty {",
-    "      guard !shareClosed else { return }\n      if !payload.isEmpty {",
+    "      guard !shareClosed else {\n        cleanupSharedPayloads(payload)\n        return\n      }\n      if !payload.isEmpty {",
   );
   replace(
     "          self.close()\n          return",
-    "          showShareFeedback(received: false)\n          return",
+    "          cleanupSharedPayloads(payload)\n          showShareFeedback(received: false)\n          return",
   );
   replace(
     "        self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)",
-    "        showShareFeedback(received: false)",
+    '        NSLog("[CindyShare] no shareable payload")\n        showShareFeedback(received: false)',
   );
   replace(
     "    openURL(url)\n    self.close()",
@@ -60,7 +73,7 @@ function patchShareFeedback(source) {
   );
   replace(
     "  private func close() {",
-    `  override func didSelectCancel() {
+    `  func didSelectCancel() {
     close()
   }
 

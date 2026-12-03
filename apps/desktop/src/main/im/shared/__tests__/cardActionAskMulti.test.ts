@@ -7,6 +7,7 @@
  * 这条链路本来就是它和多处注入的唯一粘合点。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 
 import type { AskUserQuestionItem } from '@cindy/maker-core';
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
@@ -17,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   getMaker: vi.fn(),
   getDesktopCcPrefs: vi.fn<() => DesktopCcPrefs | null>(() => null),
   resolveLenientSessionRoute: vi.fn(),
+  // 桌面偏好缺省时 control:new 按新建任务口径解析默认模型;本 harness 不搭目录,固定返回。
+  resolveNewTaskDefaultModelRoute: vi.fn(async () => ({ model: 'claude-sonnet-4-6', providerId: null })),
   // 禁止回落 cwd:TEMP 是 Windows 独有变量,macOS 上回落 cwd 会让传递 import 的
   // 写盘副作用落进仓库工作区(见 authAdaptersImportPurity.test.ts 记录的事故)。
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
@@ -34,6 +37,7 @@ vi.mock('../../../logger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('../../../maker-host', () => ({ getMaker: mocks.getMaker }));
 vi.mock('../../../maker-host/model-route-guard-live', () => ({
   resolveLenientSessionRoute: mocks.resolveLenientSessionRoute,
+  resolveNewTaskDefaultModelRoute: mocks.resolveNewTaskDefaultModelRoute,
 }));
 vi.mock('../../index', () => ({ getDesktopCcPrefs: mocks.getDesktopCcPrefs }));
 vi.mock('../controlProjects', () => ({
@@ -78,10 +82,26 @@ vi.mock('../../../maker-ipc/register', () => ({
 
 import { ui } from '../../feishu/uiText';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { resolveLenientSessionRoute, resolveNewTaskDefaultModelRoute } from '../../../maker-host/model-route-guard-live';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  sessionControl: control,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
+  createSession: options => getMaker().createSession(options),
+});
+
 import { createCardActionHandler } from '../cardActionHandler';
 import { createCardBuilders } from '../cardBuilders';
 import { cancelPending, lookupPending, registerPending } from '../pendingInteractions';
 import { activateImAccountBoundary } from '../../accountBoundary';
+import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../../shared/providerShareCredentialConsent';
+import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
+import { presentSharedPermissionCard } from '../permissionPresentation';
 import type { ImChannelAdapter } from '../types';
 import type { ImTurnRunner } from '../turnRunner';
 
@@ -179,6 +199,61 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const id of liveRequestIds.splice(0)) cancelPending(id, 'test-end');
+});
+
+
+// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
+
+describe('本机凭证确认卡的 IM 按钮', () => {
+  it.each(['direct', 'shared'] as const)('%s 路径保留任务授权，普通卡忽略按钮伪造的标记', async (route) => {
+    const im = makeIm();
+    let handler!: (event: IMCardActionEvent) => Promise<void>;
+    im.onCardAction.mockImplementation((cb) => {
+      handler = cb;
+      return () => {};
+    });
+    createCardActionHandler(adapter, cards, turnRunner)(im)();
+    for (const choice of ['always', 'once', 'deny', 'ordinary']) {
+      const requestId = `credential-${route}-${choice}`;
+      liveRequestIds.push(requestId);
+      const credentialContext = {
+        metadata: { hostOwnedConfirmation: 'shared_provider_credential' },
+        suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+      };
+      const permissionRequest = {
+        toolName: 'Read',
+        ...(choice === 'ordinary' ? {} : credentialContext),
+      };
+      const decision = route === 'direct'
+        ? registerPending(requestId, 'permission', 'card-1', { permissionRequest })
+        : presentSharedPermissionCard({
+            requestId, permissionRequest, owner: Symbol(), permission: createSharedPermission(),
+            send: async () => ({ messageId: 'card-1' }),
+            resolved: () => ({ body: 'resolved', buttons: [] }),
+            update: im.updateInteractiveCard,
+            onError: (error) => { throw error; },
+          });
+      await handler({
+        channelName: 'feishu', chatId: 'ou_owner', messageId: 'card-1', senderId: 'ou_owner',
+        buttonId: choice === 'deny' ? 'permission:deny' : `permission:allow:${choice === 'ordinary' ? 'always' : choice}`,
+        // Payload metadata must never control the permission scope.
+        payload: { requestId, ...credentialContext },
+      });
+      const expected = choice === 'deny'
+        ? { kind: 'permission', behavior: 'deny', reason: 'user_denied' }
+        : {
+            kind: 'permission', behavior: 'allow',
+            ...(choice === 'once' ? {} : {
+              permissionUpdates: choice === 'ordinary'
+                ? [{ type: 'addRules', rules: [{ toolName: 'Read' }], behavior: 'allow', destination: 'session' }]
+                : [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+            }),
+          };
+      await expect(decision).resolves.toEqual(expected);
+    }
+  });
 });
 
 describe('ask 多题/多选打勾卡', () => {
@@ -326,5 +401,41 @@ describe('ask 多题/多选打勾卡', () => {
     expect(last.buttons).toEqual([]);
     expect(last.body).toContain('卡片已过期');
     await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+  });
+
+  // IM 单问卡与多题卡必须保留选项 preview 与首行缩进，并受整卡字节预算约束。
+  it('buildAskUserCard 与 buildAskMultiCard 渲染选项 preview（保留缩进并限制总字节）', () => {
+    const single = cards.buildAskUserCard({
+      kind: 'ask_user_question',
+      requestId: 'req-single-preview',
+      questions: [{
+        header: '群里同步',
+        question: '要发吗？',
+        options: [
+          { label: '发送', preview: '    code()\n第二行' },
+          { label: '先不发' },
+        ],
+      }],
+    });
+    expect(single?.body).toContain('**发送**\n>     code()\n> 第二行');
+
+    const huge = '中'.repeat(12_000);
+    const multi = cards.buildAskMultiCard({
+      requestId: 'req-multi-preview',
+      questions: [{
+        header: '群里同步',
+        question: '勾选要发的内容',
+        multiSelect: true,
+        options: [
+          { label: '摘要', preview: '  进度已完成' },
+          { label: '长文 1', preview: huge },
+          { label: '长文 2', preview: huge },
+          { label: '长文 3', preview: huge },
+        ],
+      }],
+      selections: new Map(),
+    });
+    expect(multi.body).toContain('**1·1. 摘要**\n>   进度已完成');
+    expect(Buffer.byteLength(multi.body, 'utf8')).toBeLessThan(10_000);
   });
 });

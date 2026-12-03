@@ -9,10 +9,12 @@
 import { useState, type ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { MachineSwitcherMenu } from './MachineSwitcherMenu';
-import { SidebarFilterPopover } from './SidebarFilterPopover';
+import { sidebarContentFilterCount } from '../hooks/helpers/sidebarFilterCore';
+import { SidebarFilterPopover, type SidebarPluginHarness } from './SidebarFilterPopover';
 import type { ProjectNode as ProjectNodeData } from '../lib/projectGrouping';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
 
@@ -27,18 +29,18 @@ const HEADER_HOVER_ACTION_CLASS = cn(
   'group-has-[[data-state=open]]/sidebar-header:pointer-events-auto group-has-[[data-state=open]]/sidebar-header:opacity-100',
 );
 
-const HEADER_ACTIONS_CLASS = cn('flex items-center gap-0.5 -mt-px', HEADER_HOVER_ACTION_CLASS);
-
 export function MainListScopeHeader({
   filter,
   allKnownProjects,
   dialogueCount = 0,
+  pluginHarnesses,
   hasRemoteDevices,
   fold = null,
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
   dialogueCount?: number;
+  pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices: boolean;
   fold?: {
     label: string;
@@ -47,40 +49,49 @@ export function MainListScopeHeader({
     disabled: boolean;
   } | null;
 }): ReactNode {
+  const { mode } = useTaskListMode();
+  // 收件箱里有筛选或隐藏生效时按钮常驻，方便恢复列表；显示设置不再带提醒点。
+  const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   return (
     <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
       <div className="flex min-w-0 items-center gap-1">
-        <MachineSwitcherMenu onOpenDisplaySettings={() => setDisplaySettingsOpen(true)} />
+        <MachineSwitcherMenu />
       </div>
       <div className="flex items-center gap-0.5 -mt-px">
-        <div className={HEADER_ACTIONS_CLASS}>
+        <div className="flex items-center gap-0.5 -mt-px">
           {fold ? (
-            <Tip text={fold.label} side="bottom">
-              <button
-                type="button"
-                onClick={fold.onClick}
-                disabled={fold.disabled}
-                aria-label={fold.label}
-                className={cn(
-                  'flex h-7 w-7 items-center justify-center rounded-md',
-                  'text-[var(--sidebar-list-muted)]',
-                  'transition-colors hover:text-[var(--sidebar-nav-text)]',
-                  'disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent',
-                )}
-              >
-                <fold.Icon size={14} strokeWidth={2} />
-              </button>
-            </Tip>
+            <div className={HEADER_HOVER_ACTION_CLASS}>
+              <Tip text={fold.label} side="bottom">
+                <button
+                  type="button"
+                  onClick={fold.onClick}
+                  disabled={fold.disabled}
+                  aria-label={fold.label}
+                  className={cn(
+                    'flex h-7 w-7 items-center justify-center rounded-lg',
+                    'text-[var(--sidebar-list-muted)]',
+                    'transition-colors hover:text-[var(--sidebar-nav-text)]',
+                    'disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent',
+                  )}
+                >
+                  <fold.Icon size={14} strokeWidth={2} />
+                </button>
+              </Tip>
+            </div>
           ) : null}
-          <SidebarFilterPopover
-            filter={filter}
-            allKnownProjects={allKnownProjects}
-            dialogueCount={dialogueCount}
-            hasRemoteDevices={hasRemoteDevices}
-            open={displaySettingsOpen}
-            onOpenChange={setDisplaySettingsOpen}
-          />
+          {/* 收件箱有筛选生效时设置按钮常驻，否则跟随段头 hover 出现。 */}
+          <div className={showReminder ? undefined : HEADER_HOVER_ACTION_CLASS}>
+            <SidebarFilterPopover
+              filter={filter}
+              allKnownProjects={allKnownProjects}
+              dialogueCount={dialogueCount}
+              pluginHarnesses={pluginHarnesses}
+              hasRemoteDevices={hasRemoteDevices}
+              open={displaySettingsOpen}
+              onOpenChange={setDisplaySettingsOpen}
+            />
+          </div>
         </div>
       </div>
     </div>

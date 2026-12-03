@@ -29,9 +29,8 @@ vi.mock('@/lib/sessionService', () => ({
   create: vi.fn(),
 }));
 
-import { useCCSessions } from '@/hooks/useCCSessions';
-import { useWorkbenchSessionPages } from '@/features/bots/useWorkbenchSessionPages';
-import { emitAutoTitlePreview } from '@/lib/sessionsBus';
+import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { emitAutoTitlePreview, emitPatch } from '@/lib/sessionsBus';
 import { sessionsStore } from '@/lib/sessionsStore';
 import type { ListStatusFilter } from '@/lib/sessionService';
 
@@ -73,18 +72,108 @@ describe('sessionsStore status bucket migration', () => {
     sessionsStore.reset();
   });
 
-  it('updates the workbench when the original sidebar archives and restores the same session', async () => {
-    const row = session('sidebar-task');
-    mocks.list.mockImplementation(async (_limit: number, filter: string) => filter === 'active' ? [row] : []);
+  // PR #10685, unit: production all-status hook must preserve an old active task
+  // when the bounded all query is entirely recent archives. Existing migration tests
+  // covered one row per bucket and missed saturation of the actual sidebar source.
+  it('keeps active tasks alongside a saturated archive history and follows status migration', async () => {
+    const old = { ...session('old-active'), pinnedAt: '2026-01-01T00:00:00Z' };
+    const history = Array.from({ length: 1000 }, (_, n) => session(`archive-${n}`, 'archived', '2026-11-18T00:00:00Z'));
+    mocks.list.mockImplementation(async (_limit, filter) => filter === 'active' ? [old] : history);
+    await sessionsStore.ensureByFilter('all'); // Same ceiling as the reported failure.
+    const { result } = renderHook(() => useCCSessionsAllStatuses());
+    await waitFor(() => expect(result.current).toHaveLength(1001));
+    expect(result.current.find(row => row.id === old.id)?.pinnedAt).toBe(old.pinnedAt);
+    expect(requestedFilters().sort()).toEqual(['active', 'all', 'archived']);
+    for (const status of ['archived', 'active'] as const) {
+      act(() => emitPatch(old.id, { status, updatedAt: '2026-11-18T01:00:00Z' }));
+      await waitFor(() => expect(result.current.find(row => row.id === old.id)?.status).toBe(status));
+      expect(result.current.filter(row => row.id === old.id)).toHaveLength(1);
+    }
+  });
+
+  it('retains a successful unpin patch when an older list response returns', async () => {
+    const pinned = {
+      ...session('unpin-me'),
+      pinnedAt: '2026-08-27T01:00:00.000Z',
+      summary: 'old summary',
+    } as Session;
+    mocks.list.mockResolvedValueOnce([pinned]);
     await sessionsStore.ensureByFilter('active');
-    const { result } = renderHook(() => useWorkbenchSessionPages('bot', 'archived', true));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.rows).toEqual([]);
-    let token!: NonNullable<ReturnType<typeof sessionsStore.beginStatusTransition>>;
-    act(() => { token = sessionsStore.beginStatusTransition(row.id, { status: 'archived', updatedAt: '2026-10-09T00:00:00.000Z' })!; });
-    expect(result.current.rows).toEqual([expect.objectContaining({ id: row.id, status: 'archived', title: row.title })]);
-    act(() => { sessionsStore.rollbackStatusTransition(token); });
-    expect(result.current.rows).toEqual([]);
+
+    const staleRequest = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(staleRequest.promise);
+    const staleRefresh = sessionsStore.forceRefresh('active');
+
+    emitPatch('unpin-me', { pinnedAt: null, summary: null });
+    staleRequest.resolve([pinned]);
+    await staleRefresh;
+
+    expect(sessionsStore.findById('unpin-me')).toEqual(
+      expect.objectContaining({ pinnedAt: null, summary: null }),
+    );
+  });
+
+  it('does not let a summary-only update extend stale pin protection to a newer request', async () => {
+    const pinned = {
+      ...session('field-revisions'),
+      pinnedAt: '2026-08-27T01:00:00.000Z',
+      summary: 'old summary',
+    } as Session;
+    mocks.list.mockResolvedValueOnce([pinned]);
+    await sessionsStore.ensureByFilter('active');
+
+    emitPatch('field-revisions', {
+      status: 'active',
+      pinnedAt: pinned.pinnedAt,
+      updatedAt: '2026-08-27T02:00:00.000Z',
+    });
+    emitPatch('field-revisions', { pinnedAt: null, summary: null });
+
+    const listRequest = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(listRequest.promise);
+    const refresh = sessionsStore.forceRefresh('active');
+    emitPatch('field-revisions', { summary: 'new summary' });
+
+    const repinned = { ...pinned, pinnedAt: '2026-08-27T03:00:00.000Z' } as Session;
+    listRequest.resolve([repinned]);
+    await refresh;
+    expect(sessionsStore.findById('field-revisions')).toEqual(
+      expect.objectContaining({
+        pinnedAt: repinned.pinnedAt,
+        summary: 'new summary',
+      }),
+    );
+  });
+
+  it('replays a later repin after a failed pin over a stale list response', async () => {
+    const unpinned = {
+      ...session('repin-me'),
+      pinnedAt: null,
+      summary: null,
+    } as Session;
+    mocks.list.mockResolvedValueOnce([unpinned]);
+    await sessionsStore.ensureByFilter('active');
+
+    const failedPinRequest = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(failedPinRequest.promise);
+    const failedPinRefresh = sessionsStore.forceRefresh('active');
+    sessionsStore.patchLocal('repin-me', { pinnedAt: '2026-08-27T01:00:00.000Z' });
+    sessionsStore.patchLocal('repin-me', { pinnedAt: null });
+    failedPinRequest.resolve([unpinned]);
+    await failedPinRefresh;
+    expect(sessionsStore.findById('repin-me')).toEqual(
+      expect.objectContaining({ pinnedAt: null, summary: null }),
+    );
+
+    const repinRequest = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(repinRequest.promise);
+    const repinRefresh = sessionsStore.forceRefresh('active');
+    sessionsStore.patchLocal('repin-me', { pinnedAt: '2026-08-27T02:00:00.000Z' });
+    repinRequest.resolve([unpinned]);
+    await repinRefresh;
+    expect(sessionsStore.findById('repin-me')).toEqual(
+      expect.objectContaining({ pinnedAt: '2026-08-27T02:00:00.000Z', summary: null }),
+    );
   });
 
   it('publishes original list mutations with the preserved row, including deletion outside cached windows', async () => {
@@ -103,6 +192,58 @@ describe('sessionsStore status bucket migration', () => {
     } finally { off(); }
     sessionsStore.patchLocal('another', { status: 'deleted' });
     expect(patched).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes a task moved to the background from every bucket and refetches the loaded buckets', async () => {
+    const hidden = session('plugin-task');
+    const keep = session('keep');
+    mocks.list.mockImplementation(async () => [hidden, keep]);
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('all');
+    mocks.list.mockReset();
+    mocks.list.mockImplementation(async () => [keep]);
+    const patched = vi.fn();
+    const off = sessionsStore.subscribePatches(patched);
+    const snapshots: string[][] = [];
+    const offStore = sessionsStore.subscribe(() => {
+      const active = sessionsStore.getByFilter('active');
+      if (active) snapshots.push(active.map((row) => row.id));
+    });
+    try {
+      sessionsStore.patchLocal('plugin-task', { hiddenAt: '2026-10-15T00:00:00.000Z' });
+      // The first notification already removed the row in place, before any refetch.
+      expect(snapshots[0]).toEqual(['keep']);
+      expect(sessionsStore.findById('plugin-task')).toBeNull();
+      expect(patched).toHaveBeenCalledWith('plugin-task', { hiddenAt: '2026-10-15T00:00:00.000Z' },
+        expect.objectContaining({ id: 'plugin-task', hiddenAt: '2026-10-15T00:00:00.000Z' }));
+      await waitFor(() => expect(requestedFilters().sort()).toEqual(['active', 'all']));
+      await waitFor(() => expect(sessionsStore.getByFilter('active')?.map((row) => row.id)).toEqual(['keep']));
+      expect(sessionsStore.getByFilter('all')?.map((row) => row.id)).toEqual(['keep']);
+      // A reveal patch alone does not insert a row; the created push refetches instead.
+      sessionsStore.patchLocal('plugin-task', { hiddenAt: null });
+      expect(sessionsStore.findById('plugin-task')).toBeNull();
+    } finally { off(); offStore(); }
+  });
+
+  it('keeps a task hidden when the hide push beats an in-flight list response', async () => {
+    const pending = deferred<Session[]>();
+    mocks.list.mockReturnValueOnce(pending.promise);
+    const loading = sessionsStore.ensureByFilter('active');
+    // Hidden before the first list response lands: nothing is cached yet.
+    sessionsStore.patchLocal('plugin-task', { hiddenAt: '2026-10-15T00:00:00.000Z' });
+    expect(sessionsStore.getByFilter('active')).toBeNull();
+    pending.resolve([session('keep'), session('plugin-task')]);
+    await loading;
+    expect(sessionsStore.getByFilter('active')?.map(({ id }) => id)).toEqual(['keep']);
+    // Local optimistic inserts do not bring it back either.
+    sessionsStore.prependCreated(session('plugin-task'));
+    expect(sessionsStore.findById('plugin-task')).toBeNull();
+
+    // Revealed: later list responses may include it again.
+    sessionsStore.patchLocal('plugin-task', { hiddenAt: null, updatedAt: '2026-10-15T00:01:00.000Z' });
+    mocks.list.mockResolvedValueOnce([session('plugin-task'), session('keep')]);
+    await sessionsStore.forceRefresh('active');
+    expect(sessionsStore.getByFilter('active')?.map(({ id }) => id)).toEqual(['plugin-task', 'keep']);
   });
 
   it('moves a row with an authoritative timestamp into archived and all without querying', async () => {
@@ -186,7 +327,10 @@ describe('sessionsStore status bucket migration', () => {
   });
 
   it('keeps an optimistic archive applied to list requests started before the DB write completes', async () => {
-    const target = session('archive-me', 'active', '2026-08-27T02:00:00.000Z');
+    const target = {
+      ...session('archive-me', 'active', '2026-08-27T02:00:00.000Z'),
+      pinnedAt: '2026-08-27T01:00:00.000Z',
+    } as Session;
     const keep = session('keep', 'active', '2026-08-27T01:00:00.000Z');
     const alreadyArchived = session(
       'already-archived',
@@ -221,11 +365,11 @@ describe('sessionsStore status bucket migration', () => {
 
     expect(sessionsStore.getByFilter('active')?.map(({ id }) => id)).toEqual(['keep']);
     expect(sessionsStore.getByFilter('archived')).toEqual([
-      expect.objectContaining({ id: 'archive-me', status: 'archived' }),
+      expect.objectContaining({ id: 'archive-me', status: 'archived', pinnedAt: null }),
       expect.objectContaining({ id: 'already-archived' }),
     ]);
     expect(sessionsStore.getByFilter('all')?.find(({ id }) => id === 'archive-me')).toEqual(
-      expect.objectContaining({ status: 'archived' }),
+      expect.objectContaining({ status: 'archived', pinnedAt: null }),
     );
   });
 
@@ -375,6 +519,89 @@ describe('sessionsStore status bucket migration', () => {
         status: 'archived',
         title: 'new authoritative title',
         totalCostUsd: 42,
+      }),
+    );
+  });
+
+  it('preserves newer pin metadata over a stale complete status row', async () => {
+    const target = {
+      ...session('archive-me', 'active', '2026-08-27T01:00:00.000Z'),
+      pinnedAt: '2026-08-27T00:00:00.000Z',
+      summary: 'old summary',
+      model: 'old-model',
+    } as Session;
+    mocks.list.mockResolvedValueOnce([target]);
+    await sessionsStore.ensureByFilter('all');
+
+    const transition = sessionsStore.beginStatusTransition('archive-me', {
+      status: 'archived',
+      pinnedAt: null,
+    });
+    const staleRequest = deferred<Session[]>();
+    mocks.list.mockImplementationOnce(() => staleRequest.promise);
+    const staleRefresh = sessionsStore.forceRefresh('all');
+    sessionsStore.patchLocal('archive-me', {
+      pinnedAt: null,
+      summary: 'new summary',
+      model: 'new-model',
+    });
+
+    expect(
+      sessionsStore.completeStatusTransition(transition!, {
+        ...target,
+        status: 'archived',
+        pinnedAt: null,
+        summary: 'persisted summary',
+        model: 'persisted-model',
+        updatedAt: '2026-08-27T03:00:00.000Z',
+      }),
+    ).toBe(true);
+    staleRequest.resolve([target]);
+    await staleRefresh;
+
+    expect(sessionsStore.findById('archive-me')).toEqual(
+      expect.objectContaining({
+        status: 'archived',
+        pinnedAt: null,
+        summary: 'new summary',
+        model: 'new-model',
+      }),
+    );
+  });
+
+  it('keeps the rollback pin while retaining concurrent metadata over a stale response', async () => {
+    const target = {
+      ...session('archive-me', 'active', '2026-08-27T01:00:00.000Z'),
+      pinnedAt: '2026-08-27T00:00:00.000Z',
+      summary: 'old summary',
+      model: 'old-model',
+    } as Session;
+    mocks.list.mockResolvedValueOnce([target]);
+    await sessionsStore.ensureByFilter('all');
+
+    const transition = sessionsStore.beginStatusTransition('archive-me', {
+      status: 'archived',
+      pinnedAt: null,
+    });
+    const staleRequest = deferred<Session[]>();
+    mocks.list.mockImplementationOnce(() => staleRequest.promise);
+    const staleRefresh = sessionsStore.forceRefresh('all');
+    sessionsStore.patchLocal('archive-me', {
+      pinnedAt: '2026-08-27T02:00:00.000Z',
+      summary: 'new summary',
+      model: 'new-model',
+    });
+
+    expect(sessionsStore.rollbackStatusTransition(transition!)).toBe(true);
+    staleRequest.resolve([target]);
+    await staleRefresh;
+
+    expect(sessionsStore.findById('archive-me')).toEqual(
+      expect.objectContaining({
+        status: 'active',
+        pinnedAt: '2026-08-27T00:00:00.000Z',
+        summary: 'new summary',
+        model: 'new-model',
       }),
     );
   });
@@ -1346,5 +1573,40 @@ describe('sessionsStore status bucket migration', () => {
     expect(sessionsStore.getByFilter('active')).toEqual([]);
     expect(sessionsStore.getByFilter('archived')).toEqual([]);
     expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
+  // 2026-11-27 回归：后台归档或旧版对端推送携带数字型 updatedAt 时，useCCSessionsAllStatuses
+  // 此前因 b.updatedAt.localeCompare is not a function 导致整窗崩溃。
+  it('normalizes numeric or malformed updatedAt patches without crashing useCCSessionsAllStatuses', async () => {
+    const activeRow = session('acp-new', 'active', '2026-11-27T11:00:00.000Z');
+    const tidyRow = session('tidy-old', 'active', '2026-11-27T10:00:00.000Z');
+    mocks.list.mockImplementation(async (_limit, filter) =>
+      filter === 'active' ? [activeRow, tidyRow] : [],
+    );
+
+    const { result } = renderHook(() => useCCSessionsAllStatuses());
+    await waitFor(() => expect(result.current).toHaveLength(2));
+
+    const numericUpdatedAt = Date.parse('2026-11-27T12:00:00.000Z');
+    act(() => {
+      emitPatch('tidy-old', {
+        status: 'archived',
+        updatedAt: numericUpdatedAt as unknown as string,
+      });
+    });
+
+    await waitFor(() =>
+      expect(result.current.find((row) => row.id === 'tidy-old')?.status).toBe('archived'),
+    );
+    expect(result.current.map((row) => row.id)).toEqual(['tidy-old', 'acp-new']);
+    expect(result.current[0]?.updatedAt).toBe('2026-11-27T12:00:00.000Z');
+
+    // 非法非字符串 updatedAt 不应覆盖已有字符串，也不应导致排序报错。
+    act(() => {
+      emitPatch('acp-new', { updatedAt: Number.NaN as unknown as string });
+    });
+    expect(result.current.find((row) => row.id === 'acp-new')?.updatedAt).toBe(
+      '2026-11-27T11:00:00.000Z',
+    );
   });
 });

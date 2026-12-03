@@ -1,4 +1,10 @@
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import {
+  getOfflineInboxIntent,
+  subscribeOfflineInboxIntents,
+} from './offlineInboxIntentsStore';
 /**
  * remoteProjectsStore —— 控制端「远程项目」内存层(device-link 跨设备远程控制)。
  * ---------------------------------------------------------------------------
@@ -28,7 +34,8 @@ import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
  *  - **冷启动首屏借冷缓存**(`hydrateFromCache`):列表快照落在 main 的 userData
  *    (`main/device-link/mirrorCacheStore.ts`),冷启动时先画上次看到的行,免得侧边栏
  *    等一次 bootstrap 往返才出现远程项目。这不动摇「零权威状态」:种入的分片一律标
- *    **disconnected**(缓存不是 live 设备)、只在该设备还没有分片时种入；缓存不标记任何
+ *    **connecting**(缓存不是 live 设备:画成「检测中」而不是离线,写操作照样被挡;link 迟迟
+ *    不上线由接入器的宽限期降为 disconnected)、只在该设备还没有分片时种入；缓存不标记任何
  *    状态桶已权威加载，active bootstrap 与 archived 按需请求仍会分别校准。设备已不合格时由既有
  *    `resolveIneligibleRemoteProjectAction`(它的 `hasCachedShard` 判据)收敛为
  *    disconnect / remove。缓存永不参与写路径。
@@ -38,8 +45,11 @@ import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
  */
 
 import { useSyncExternalStore } from 'react';
+import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { areSessionsStructurallyEqual } from '@/lib/reconcileSessionIdentity';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
@@ -61,14 +71,65 @@ interface DeviceShard {
 }
 
 const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
+/** Display-only until the creating host returns. Never feed these rows to the mirror cache. */
+export type CreationPreview = {
+  row: Session;
+  message: import('@/lib/makerChatStore').ChatMessage;
+  handedOff?: boolean;
+  dispatching?: boolean;
+  editAfterFailure?: () => void;
+};
+const creationPreviews = new Map<string, CreationPreview>();
 const shards = new Map<string, DeviceShard>();
+// A read only needs timing pushes that arrive before it settles.
+const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
+let unreadScheduleRows: ReadonlySet<string> = new Set();
+let failedScheduleRows: ReadonlySet<string> = new Set();
 function recomputeScheduleIndex(): void {
-  const next = new Map([...shards.values()].flatMap((shard) => [...(shard.scheduleIndex ?? [])]));
+  const next = new Map<string, AutomationScheduleSessionInfo>();
+  const nextUnreadRows = new Set<string>();
+  const nextFailedRows = new Set<string>();
+  for (const shard of shards.values()) {
+    for (const [id, info] of shard.scheduleIndex ?? []) {
+      next.set(id, info);
+      const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
+      if (info.hasUnreadRun) nextUnreadRows.add(row);
+      if (info.hasUnreadFailedRun) nextFailedRows.add(row);
+    }
+  }
   if (JSON.stringify([...next]) !== JSON.stringify([...mergedScheduleIndex]))
     mergedScheduleIndex = next;
+  if (nextUnreadRows.size !== unreadScheduleRows.size || [...nextUnreadRows].some(key => !unreadScheduleRows.has(key)))
+    unreadScheduleRows = nextUnreadRows;
+  if (nextFailedRows.size !== failedScheduleRows.size || [...nextFailedRows].some(key => !failedScheduleRows.has(key)))
+    failedScheduleRows = nextFailedRows;
+}
+function applyScheduleTimings(
+  index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
+  timings: ReadonlyMap<string, number>,
+): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  if (timings.size === 0) return index;
+  let next: Map<string, AutomationScheduleSessionInfo> | undefined;
+  for (const [sessionId, info] of index) {
+    const nextFireAt = timings.get(info.scheduleId);
+    if (nextFireAt === undefined || nextFireAt === info.nextFireAt) continue;
+    next ??= new Map(index);
+    next.set(sessionId, {
+      ...info,
+      nextFireAt,
+      ...(info.latestFailedRun && info.scheduleStatus === 'active'
+        ? { latestFailedRun: { ...info.latestFailedRun, nextFireAt } }
+        : {}),
+    });
+  }
+  return next ?? index;
 }
 const subs = new Set<() => void>();
+// A cold renderer has not read its cache or discovered devices yet. An empty
+// bootstrap set during this phase must not be mistaken for a completed lookup.
+let initialDiscoverySettled = false;
+let initialDiscoveryGeneration = 0;
 /**
  * 正在读取任务快照的设备。它与 shard 是否存在独立：重连或手动重试时可以
  * 一边保留旧快照、一边明确告知用户「正在重新读取」。
@@ -92,6 +153,31 @@ let archivedFailedDeviceIds: ReadonlySet<string> = new Set();
  * 对齐缓存名,避免下一轮拉取用旧名回填。这与「会话真相」无关,是设备元数据的即时性补丁。
  */
 const renameSubs = new Set<(deviceId: string, name: string) => void>();
+/**
+ * 远端会话「已消失」通知订阅(sessionId)。被控端删除任务、设备被移除这两条路径都不经过本机
+ * `sessionsStore`(它们的生命周期只走 `applyPatch`),而窗口内拿着 sessionId 的旁路状态
+ * (如任务浏览栈)必须能跟着摘掉死目标,否则后退会把用户送到一个已经打不开的任务上。
+ */
+const removedSubs = new Set<(sessionId: string) => void>();
+
+function emitRemoved(sessionId: string): void {
+  for (const fn of removedSubs) fn(sessionId);
+}
+
+type RemoteSessionPatchListener = (
+  deviceId: string,
+  sessionId: string,
+  patch: Partial<Session>,
+) => void;
+/**
+ * 远端会话 patch 订阅（含不在当前有界分片窗口内的任务）。与 `sessionsStore.subscribePatches`
+ * 对称，供搜索结果等旁路视图即时同步窗口外远端任务的归档/恢复/重命名/置顶/删除状态。
+ */
+const patchSubs = new Set<RemoteSessionPatchListener>();
+
+function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session>): void {
+  for (const fn of patchSubs) fn(deviceId, sessionId, patch);
+}
 
 /**
  * snapshot epoch(per-device):防「旧 snapshot 覆盖新 snapshot」。listing tier 发起一次
@@ -113,7 +199,7 @@ const detailPatchEpoch = new Map<string, number>();
 const sessionContentOrigins = new WeakMap<Session, Session>();
 // Activity and list presentation pushes do not establish a newer model route.
 const activityFields = ['totalMoney', 'totalCostUsd', 'totalTokenUsage', 'lastTurnEndedAt',
-  'preview', 'title', 'userSendAt', 'updatedAt'] as const;
+  'preview', 'title', 'userSendAt', 'lastActivityAt', 'updatedAt'] as const;
 const activityFieldNames: ReadonlySet<string> = new Set(activityFields);
 type ActivityField = typeof activityFields[number];
 // Per-field markers distinguish pushes after a GET began, even equal-value pushes.
@@ -135,6 +221,7 @@ function snapshotEpochKey(deviceId: string, status: RemoteSessionStatus): string
 }
 
 function invalidateDeviceSnapshotEpochs(deviceId: string): void {
+  pendingScheduleIndexTimings.delete(deviceId);
   if (detailDeviceEpoch.has(deviceId)) {
     detailDeviceEpoch.set(deviceId, detailDeviceEpoch.get(deviceId)! + 1);
   }
@@ -142,6 +229,17 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
     const key = snapshotEpochKey(deviceId, status);
     snapshotEpoch.set(key, (snapshotEpoch.get(key) ?? 0) + 1);
   }
+}
+
+/** Includes reads/loading that have not produced a shard yet. */
+function knownDeviceIds(): Set<string> {
+  return new Set([
+    ...shards.keys(), ...detailDeviceEpoch.keys(),
+    ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
+    ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds,
+    ...archivedLoadingDeviceIds, ...archivedFailedDeviceIds,
+    ...sessionDeviceIndex.values(), ...[...pendingStatuses.values()].map((entry) => entry.token.deviceId),
+  ]);
 }
 
 /**
@@ -159,6 +257,8 @@ let bootstrapRetryImpl: ((deviceId: string) => void) | null = null;
 
 /** 扁平合并快照(缓存引用,变化时才换新)。 */
 let mergedSnapshot: Session[] = [];
+/** UI 订阅使用的稳定投影；协议与传输层仍可读取 mergedSnapshot 原始镜像。 */
+let visibleMergedSnapshot: Session[] = [];
 /** sessionId → deviceId 注册表(随分片变化重建)。 */
 const sessionDeviceIndex = new Map<string, string>();
 /** sessionId → 投影后标题(含标题预览),随 recompute 重建;供消息来源标签 O(1) 查询。 */
@@ -171,8 +271,8 @@ const sessionTitleIndex = new Map<string, string>();
  * 那个窗口里 sessionDeviceIndex 没有这条,`getSessionDeviceId` 返回 undefined —— 传输层据此把
  * 一个**远程**会话的操作发给本机 maker:首条消息、setGoal、流订阅全落错边(#807 review P1)。
  *
- * 所以创建成功后立刻把这个已确定的事实钉进来,recompute 时先铺钉子、再让分片派生值覆盖
- * (分片更完整,且与钉子不可能冲突)。钉子只影响 origin 判定,不伪造会话行 —— 会话进列表仍等
+ * 创建成功或打开带设备归属的链接后立刻把目标钉进来。recompute 时钉子优先于其它设备
+ * 的同 id 分片(复制的任务可能保留 id)。钉子只选择 origin 与标题,不伪造会话行 —— 会话进列表仍等
  * 权威快照。
  *
  * 不主动清理(含 clear / removeDevice):与 stickySessionOrigin 同一论证 —— 归属是单向的
@@ -376,6 +476,7 @@ export interface RemotePendingStatusToken {
 
 interface PendingStatusEntry {
   token: RemotePendingStatusToken;
+  archivedAt: string | null;
   /**
    * 写库成功那一刻两个状态桶的 snapshot epoch;null = 写库仍在途。
    * 只有 epoch 大于栅栏的列表(写库确认之后才发出的 sessions:list)落地,才算权威确认。
@@ -413,8 +514,12 @@ function withPendingStatus(session: Session, deviceId: string): Session {
   const { status } = entry.token;
   // 归档一并 unpin(与被控端写库、本机 sessionsStore 乐观补丁同口径)。
   const unpin = status === 'archived' && session.pinnedAt != null;
-  if (session.status === status && !unpin) return session;
-  return { ...session, status, ...(unpin ? { pinnedAt: null } : {}) };
+  const nextArchivedAt = status === 'archived'
+    ? (session.status === 'archived' && session.archivedAt ? session.archivedAt : entry.archivedAt)
+    : null;
+  const archiveChanged = (session.archivedAt ?? null) !== nextArchivedAt;
+  if (session.status === status && !unpin && !archiveChanged) return session;
+  return { ...session, status, ...(unpin ? { pinnedAt: null } : {}), archivedAt: nextArchivedAt };
 }
 
 /**
@@ -442,13 +547,18 @@ function settlePendingStatuses(
   return settled;
 }
 
+function isVisibleSession(session: Session): boolean {
+  return !isCindyMakeSource(session.source);
+}
+
 /** 重算扁平快照 + origin 注册表,然后通知订阅者。所有 mutation 走这里。 */
 function recompute(): void {
+  const previousMerged = mergedSnapshot;
   recomputeScheduleIndex();
   sessionDeviceIndex.clear();
   sessionTitleIndex.clear();
   // 先铺 origin 钉子:分片还没到的新建远程会话也必须能被判定为远程(见 pinnedOrigins)。
-  // 分片派生值随后覆盖同 id 的条目。
+  // 其它设备的同 id 分片不能覆盖显式指定的 origin。
   for (const [sessionId, deviceId] of pinnedOrigins) sessionDeviceIndex.set(sessionId, deviceId);
   if (shards.size === 0) {
     mergedSnapshot = EMPTY;
@@ -456,16 +566,63 @@ function recompute(): void {
     const flat: Session[] = [];
     for (const shard of shards.values()) {
       for (const s of shard.sessions) {
-        const projected = withPendingStatus(
-          withPendingFirstSend(withPendingTitle(s)),
-          shard.deviceId,
+        const projected = projectSessionWithOfflineInboxIntent(
+          withPendingStatus(
+            withPendingFirstSend(withPendingTitle(s)),
+            shard.deviceId,
+          ),
+          getOfflineInboxIntent(shard.deviceId, s.id),
         );
         flat.push(projected);
-        sessionDeviceIndex.set(s.id, shard.deviceId);
-        if (projected.title) sessionTitleIndex.set(s.id, projected.title);
+        const pinnedDeviceId = pinnedOrigins.get(s.id);
+        if (!pinnedDeviceId || pinnedDeviceId === shard.deviceId) {
+          sessionDeviceIndex.set(s.id, shard.deviceId);
+          if (projected.title) sessionTitleIndex.set(s.id, projected.title);
+        }
       }
     }
     mergedSnapshot = flat;
+  }
+  const nextVisible = CINDY_MAKE_ENABLED
+    ? [...mergedSnapshot]
+    : mergedSnapshot.filter(isVisibleSession);
+  // Share only the UI projection. Authoritative rows must keep their new content
+  // identities so captureSessionRead still rejects details predating a snapshot.
+  // The previous visible rows align with the previous filtered projection,
+  // followed by any creation previews. A projection reused by reference was
+  // already compared with its visible row. Compare full JSON for new references.
+  for (const preview of creationPreviews.values()) {
+    if (!nextVisible.some(row => row.id === preview.row.id && row.deviceLinkDeviceId === preview.row.deviceLinkDeviceId)) {
+      nextVisible.push(preview.row);
+      sessionTitleIndex.set(preview.row.id, preview.row.title);
+    }
+  }
+  const previousProjection = CINDY_MAKE_ENABLED
+    ? previousMerged
+    : previousMerged.filter(isVisibleSession);
+  const previousVisibleIndexes = new Map<Session['deviceLinkDeviceId'], Map<string, number>>();
+  visibleMergedSnapshot.forEach((visible, index) => {
+    let indexes = previousVisibleIndexes.get(visible.deviceLinkDeviceId);
+    if (!indexes) {
+      indexes = new Map();
+      previousVisibleIndexes.set(visible.deviceLinkDeviceId, indexes);
+    }
+    indexes.set(visible.id, index);
+  });
+  const sharedVisible = nextVisible.map((session) => {
+    const index = previousVisibleIndexes.get(session.deviceLinkDeviceId)?.get(session.id);
+    if (index === undefined) return session;
+    const previous = visibleMergedSnapshot[index];
+    return previous === session || previousProjection[index] === session ||
+      JSON.stringify(previous) === JSON.stringify(session)
+      ? previous
+      : session;
+  });
+  if (
+    visibleMergedSnapshot.length !== sharedVisible.length ||
+    visibleMergedSnapshot.some((session, index) => session !== sharedVisible[index])
+  ) {
+    visibleMergedSnapshot = sharedVisible;
   }
   // 设备列表快照:按 deviceName(再 deviceId 兜底)稳定排序,避免 Map 插入序在设备增删时
   // 抖动导致切换栏 chip 乱跳;内容不变时保持旧引用(防 useRemoteDevices 无谓重渲染)。
@@ -487,6 +644,10 @@ function recompute(): void {
   recomputeArchivedLoadedDeviceIds();
   subs.forEach((fn) => fn());
 }
+
+subscribeOfflineInboxIntents(() => {
+  if (shards.size > 0) recompute();
+});
 
 /** 更新某个状态桶的读取态但不通知；调用方与其它 mutation 合并成一次通知。 */
 function setSessionStatusLoading(
@@ -551,7 +712,122 @@ function stamp(
   return preserveSessionContent(session, stamped);
 }
 
+type UnreachableStatus = Exclude<DeviceLinkConnectionStatus, 'connected'>;
+
+/**
+ * 「失联」只能往更不确定的方向走:connected → connecting → disconnected。
+ * disconnected 是确认过的离线,不因 relay 重连升回 connecting;同态不重打。
+ */
+function skipUnreachableTransition(current: DeviceLinkConnectionStatus, target: UnreachableStatus): boolean {
+  return current === target || (target === 'connecting' && current === 'disconnected');
+}
+
+/**
+ * 标记某台设备暂不可达(target = disconnected / connecting),保留最近一次会话快照。
+ * 两种目标态共享同一套失效:快照代次作废、loading / failed 清零、archived「曾加载过」撤销——
+ * link 断了之后在途读取都不可信,与画成哪种图标无关。
+ */
+function markDeviceUnreachable(deviceId: string, target: UnreachableStatus): void {
+  invalidateDeviceSnapshotEpochs(deviceId);
+  const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
+  const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
+  const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
+  const shard = shards.get(deviceId);
+  // 旧 archived 行可继续作断线缓存，但断线期间的 push 不会补播；重连后必须重新拉取，
+  // 不能让「曾加载过」永久挡住按需校准。
+  const archivedLoadedCleared = shard?.loadedStatuses.delete('archived') ?? false;
+  if (!shard || skipUnreachableTransition(shard.connectionStatus, target)) {
+    if (archivedLoadedCleared) recomputeArchivedLoadedDeviceIds();
+    if (
+      bootstrapStateCleared ||
+      archivedLoadingCleared ||
+      archivedFailureCleared ||
+      archivedLoadedCleared
+    ) {
+      subs.forEach((fn) => fn());
+    }
+    return;
+  }
+  shard.connectionStatus = target;
+  shard.sessions = shard.sessions.map((s) => ({
+    ...s,
+    deviceLinkConnectionStatus: target,
+  }));
+  recompute();
+}
+
+/** 全部已缓存远程设备一起标为 target(见 markDeviceUnreachable),不清空侧边栏会话快照。 */
+function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId: string) => boolean): void {
+  if (matchesDevice) {
+    for (const deviceId of knownDeviceIds()) {
+      if (matchesDevice(deviceId)) markDeviceUnreachable(deviceId, target);
+    }
+    return;
+  }
+  pendingScheduleIndexTimings.clear();
+  for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
+  for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
+  const bootstrapStateChanged =
+    bootstrapLoadingDeviceIds.size > 0 ||
+    archivedLoadingDeviceIds.size > 0 ||
+    bootstrapFailedDeviceIds.size > 0 ||
+    archivedFailedDeviceIds.size > 0;
+  if (bootstrapLoadingDeviceIds.size > 0) bootstrapLoadingDeviceIds = new Set();
+  if (archivedLoadingDeviceIds.size > 0) archivedLoadingDeviceIds = new Set();
+  if (bootstrapFailedDeviceIds.size > 0) bootstrapFailedDeviceIds = new Set();
+  if (archivedFailedDeviceIds.size > 0) archivedFailedDeviceIds = new Set();
+  let shardChanged = false;
+  let archivedLoadedChanged = false;
+  for (const shard of shards.values()) {
+    for (const status of ['active', 'archived'] as const) {
+      const key = snapshotEpochKey(shard.deviceId, status);
+      if (!snapshotEpoch.has(key)) snapshotEpoch.set(key, 1);
+    }
+    if (shard.loadedStatuses.delete('archived')) archivedLoadedChanged = true;
+    if (skipUnreachableTransition(shard.connectionStatus, target)) continue;
+    shardChanged = true;
+    shard.connectionStatus = target;
+    shard.sessions = shard.sessions.map((s) => ({
+      ...s,
+      deviceLinkConnectionStatus: target,
+    }));
+  }
+  if (shardChanged) recompute();
+  else {
+    if (archivedLoadedChanged) recomputeArchivedLoadedDeviceIds();
+    if (bootstrapStateChanged || archivedLoadedChanged) subs.forEach((fn) => fn());
+  }
+}
+
 const actions = {
+  setCreationPreview(preview: CreationPreview): void {
+    const previous = creationPreviews.get(preview.row.id);
+    creationPreviews.set(preview.row.id, preview);
+    // Attachment copies and delivery state only change the open task.
+    if (previous?.row === preview.row) subs.forEach(fn => fn());
+    else recompute();
+  },
+  getCreationPreview(sessionId?: string): CreationPreview | undefined {
+    return sessionId ? creationPreviews.get(sessionId) : undefined;
+  },
+  clearCreationPreview(sessionId: string): void {
+    if (creationPreviews.delete(sessionId)) recompute();
+  },
+  /** The synchronizer owns initialization; late completion cannot settle a newer run. */
+  beginInitialDiscovery(): () => void {
+    const generation = ++initialDiscoveryGeneration;
+    initialDiscoverySettled = false;
+    subs.forEach((fn) => fn());
+    return () => {
+      if (generation !== initialDiscoveryGeneration || initialDiscoverySettled) return;
+      initialDiscoverySettled = true;
+      subs.forEach((fn) => fn());
+    };
+  },
+
+  getInitialDiscoverySettled(): boolean {
+    return initialDiscoverySettled;
+  },
   setDeviceScheduleBindings(deviceId: string, bindings: readonly ScheduleBinding[]): void {
     const shard = shards.get(deviceId);
     if (!shard) return;
@@ -563,25 +839,60 @@ const actions = {
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
     return shards.get(deviceId)?.scheduleBindings?.get(sessionId) ?? EMPTY_SCHEDULE_BINDINGS;
   },
-  setDeviceScheduleIndex(
-    deviceId: string,
-    index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
-  ): void {
-    const shard = shards.get(deviceId);
-    if (!shard || JSON.stringify([...(shard.scheduleIndex ?? [])]) === JSON.stringify([...index]))
-      return;
-    shard.scheduleIndex = index;
-    recomputeScheduleIndex();
-    subs.forEach((fn) => fn());
+  beginDeviceScheduleIndexRead(deviceId: string) {
+    const timings = new Map<string, number>();
+    pendingScheduleIndexTimings.set(deviceId, timings);
+    return {
+      commit(index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
+        if (pendingScheduleIndexTimings.get(deviceId) !== timings) return false;
+        const shard = shards.get(deviceId);
+        const next = applyScheduleTimings(index, timings);
+        if (shard && JSON.stringify([...(shard.scheduleIndex ?? [])]) !== JSON.stringify([...next])) {
+          shard.scheduleIndex = next;
+          recomputeScheduleIndex();
+          subs.forEach((fn) => fn());
+        }
+        return true;
+      },
+      release() {
+        if (pendingScheduleIndexTimings.get(deviceId) === timings)
+          pendingScheduleIndexTimings.delete(deviceId);
+      },
+    };
   },
-  getSessionScheduleInfo(sessionId: string): AutomationScheduleSessionInfo | undefined {
-    const deviceId = sessionDeviceIndex.get(sessionId);
+  clearPendingDeviceScheduleTiming(deviceId: string, scheduleId?: string): void {
+    const timings = pendingScheduleIndexTimings.get(deviceId);
+    if (scheduleId === undefined) timings?.clear();
+    else timings?.delete(scheduleId);
+  },
+  patchDeviceScheduleTiming(
+    deviceId: string,
+    patch: { scheduleId: string; nextFireAt: number; preRunCheckSucceeded?: boolean },
+  ): boolean {
+    const shard = shards.get(deviceId);
+    if (!shard?.scheduleIndex) return false;
+    for (const info of shard.scheduleIndex.values()) {
+      if (info.scheduleId === patch.scheduleId && patch.preRunCheckSucceeded && info.hasFailedRun) {
+        return false;
+      }
+    }
+    pendingScheduleIndexTimings.get(deviceId)?.set(patch.scheduleId, patch.nextFireAt);
+    const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch.nextFireAt]]));
+    if (next !== shard.scheduleIndex) {
+      shard.scheduleIndex = next;
+      recomputeScheduleIndex();
+      subs.forEach((fn) => fn());
+    }
+    return true;
+  },
+  getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
+    const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
     return deviceId ? shards.get(deviceId)?.scheduleIndex?.get(sessionId) : undefined;
   },
   /**
    * 写入 / 覆盖某台设备的整份会话列表(bootstrap 订阅后拉一次 / reconnect 重拉 / reseed)。
    * rawSessions 是被控端 local-db:sessions:list 原样返回的 Session[],本函数负责打标记。
-   * 逐字节不变时跳过(避免无谓重渲染);epoch 乱序保护在调用方(listing tier)用
+   * 顺序及完整内容不变时跳过(避免无谓重渲染);epoch 乱序保护在调用方(listing tier)用
    * nextSnapshotEpoch/isLatestSnapshotEpoch 完成,本函数无条件替换。
    */
   setDeviceSessions(
@@ -591,12 +902,21 @@ const actions = {
     status: RemoteSessionStatus = 'active',
   ): void {
     const connectionStatus: DeviceLinkConnectionStatus = 'connected';
+    const existing = shards.get(deviceId);
+    // userSendAt 在被控端只会从空变成时间、不会清回空。一次早于首条受理就发出的列表读取
+    // 可能晚于 sessions:patched 才落地，整行替换会把已知的发送时间退回空；而首条标记
+    // (pendingFirstSendAt)此时已经让位回收，新任务就会按「未发送 + 0 条消息」掉出项目、
+    // 等下一次回流才回来。所以列表里为空时沿用已知值。
+    const knownUserSendAt = new Map<string, string>();
+    for (const session of existing?.sessions ?? []) {
+      if (session.userSendAt != null) knownUserSendAt.set(session.id, session.userSendAt);
+    }
     // 状态桶本身是权威筛选条件：跨版本兼容行 / 测试夹具可能缺 status，统一按本次
     // 请求桶补齐；refresh 层已在到达这里之前拒绝混入其它状态的协议损坏响应。
-    const stamped = rawSessions.map((session) =>
-      stamp({ ...session, status }, deviceId, deviceName, connectionStatus),
-    );
-    const existing = shards.get(deviceId);
+    const stamped = rawSessions.map((session) => {
+      const userSendAt = session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
+      return stamp({ ...session, status, userSendAt }, deviceId, deviceName, connectionStatus);
+    });
     const loadingStateCleared =
       status === 'active'
         ? setBootstrapState(deviceId, 'idle')
@@ -609,12 +929,12 @@ const actions = {
     const incomingIds = new Set(stamped.map((session) => session.id));
     const preserved =
       existing?.sessions
-        // The ordinary sessions:list excludes companions. Absence from that
-        // snapshot cannot retire a companion loaded through its resource link.
+        // The ordinary sessions:list excludes companions and side chats. Absence
+        // cannot retire a task loaded through its own resource link.
         // Its own authoritative patch/get still controls status and deletion.
         .filter(
           (session) =>
-            (session.status !== status || session.source === 'bot') && !incomingIds.has(session.id),
+            (session.status !== status || session.source === 'bot' || session.source === 'side-chat') && !incomingIds.has(session.id),
         )
         .map((session) =>
           session.deviceLinkDeviceName === deviceName &&
@@ -628,7 +948,12 @@ const actions = {
       existing &&
       existing.connectionStatus === connectionStatus &&
       existing.deviceName === deviceName &&
-      JSON.stringify(existing.sessions) === JSON.stringify(nextSessions)
+      // Membership, order, and structural equality without allocating full JSON strings.
+      existing.sessions.length === nextSessions.length &&
+      existing.sessions.every((session, index) => session.id === nextSessions[index].id) &&
+      existing.sessions.every((session, index) =>
+        areSessionsStructurallyEqual(session, nextSessions[index]),
+      )
     ) {
       if (!statusWasLoaded) {
         existing.loadedStatuses.add(status);
@@ -648,7 +973,7 @@ const actions = {
     if (existing) {
       const kept = new Set(nextSessions.map((session) => session.id));
       for (const session of existing.sessions) {
-        if (!kept.has(session.id)) dropSessionOverlays(session.id);
+        if (!kept.has(session.id) && !creationPreviews.has(session.id)) dropSessionOverlays(session.id);
       }
     }
     const loadedStatuses = new Set(existing?.loadedStatuses ?? []);
@@ -670,8 +995,10 @@ const actions = {
    *
    * 三条硬约束(见文件头「冷启动首屏借冷缓存」):
    *  - 只种**尚无分片**的设备:任何权威数据(snapshot / patch)都优先,缓存绝不覆盖它。
-   *  - 一律标 **disconnected**:缓存不是 live 设备,标 connected 会画出假在线,
-   *    也会让「新建对话」这类以连接态为准的判定误放行。
+   *  - 一律标 **connecting**:缓存不是 live 设备,标 connected 会画出假在线,
+   *    也会让「新建对话」这类以连接态为准的判定误放行;但也不标 disconnected ——
+   *    冷启动的头几秒设备大多其实在线,画成离线再翻回来就是用户看到的「先离线再在线」。
+   *    connecting 对写路径与 disconnected 等价(remoteSessionWriteGuard),只是图标不同。
    *  - 不清 bootstrapFailed、不动 epoch:种入不是一次拉取,不参与乱序保护。
    */
   hydrateFromCache(
@@ -692,8 +1019,8 @@ const actions = {
       shards.set(deviceId, {
         deviceId,
         deviceName,
-        connectionStatus: 'disconnected',
-        sessions: cachedSessions.map((s) => stamp(s, deviceId, deviceName, 'disconnected')),
+        connectionStatus: 'connecting',
+        sessions: cachedSessions.map((s) => stamp(s, deviceId, deviceName, 'connecting')),
         // 冷缓存只用于首屏，不是本轮权威结果；重连后 active / archived 仍要分别校准。
         loadedStatuses: new Set(),
       });
@@ -788,7 +1115,19 @@ const actions = {
     }));
     recompute();
   },
-  applyPatch(deviceId: string, sessionId: string, patch: Record<string, unknown>): void {
+  applyPatch(deviceId: string, sessionId: string, rawPatch: Record<string, unknown>): void {
+    // 兼容旧版被控端可能广播数字型 updatedAt：统一转成 ISO 字符串，非法值不覆盖已有字段。
+    const patch = (() => {
+      if (!Object.prototype.hasOwnProperty.call(rawPatch, 'updatedAt')) return rawPatch;
+      if (typeof rawPatch.updatedAt === 'string') return rawPatch;
+      const next = { ...rawPatch };
+      if (typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)) {
+        next.updatedAt = new Date(rawPatch.updatedAt).toISOString();
+      } else {
+        delete next.updatedAt;
+      }
+      return next;
+    })();
     // Even an unknown row can be deleted/archived while its first GET is in flight.
     // Usage, reply timestamps and list presentation cannot change its route
     // or lifecycle. These activity-only pushes are
@@ -808,6 +1147,16 @@ const actions = {
     // 「别的控制端刚删掉的会话」的正文一直留在盘上,直到 LRU 逐出 / 设备移除 / 登出
     // (review: codex P1)。归档仍可从 Archived / All 打开，必须保留缓存供离线查看。
     if (deleted) clearCachedMessages(deviceId, sessionId);
+    // 浏览栈等旁路状态只看得到 sessionId:删除通知必须发在下面所有早退之前,会话不在
+    // 当前分片时也要能收到(同一行的消息缓存清理已出于同样理由前置)。
+    if (deleted) {
+      if (creationPreviews.get(sessionId)?.row.deviceLinkDeviceId === deviceId) {
+        dropSessionOverlays(sessionId);
+        actions.clearCreationPreview(sessionId);
+      }
+      emitRemoved(sessionId);
+    }
+    emitPatched(deviceId, sessionId, patch as Partial<Session>);
     // 状态迁移叠加层:删除一律让位。active / archived 推送不带 updatedAt,可能是写库前
     // 迟到的旧推送,不动叠加层,交给写库后的列表按内容确认(见 pendingStatuses)。
     if (deleted && pendingStatuses.get(sessionId)?.token.deviceId === deviceId) {
@@ -817,7 +1166,7 @@ const actions = {
     if (!shard) return;
     const idx = shard.sessions.findIndex((s) => s.id === sessionId);
     if (idx === -1) {
-      if (patch.status === 'active') requestRemoteReseed(deviceId, 'active');
+      if (patch.status === 'active' || patch.sideChatPromoted === true) requestRemoteReseed(deviceId, 'active');
       if (patch.status === 'archived' && shard.loadedStatuses.has('archived')) {
         requestRemoteReseed(deviceId, 'archived');
       }
@@ -880,68 +1229,26 @@ const actions = {
    * connecting 等瞬态断线,避免 All Sessions 因网络抖动反复增删远程会话。
    */
   markDeviceDisconnected(deviceId: string): void {
-    invalidateDeviceSnapshotEpochs(deviceId);
-    const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
-    const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
-    const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
-    const shard = shards.get(deviceId);
-    // 旧 archived 行可继续作断线缓存，但断线期间的 push 不会补播；重连后必须重新拉取，
-    // 不能让「曾加载过」永久挡住按需校准。
-    const archivedLoadedCleared = shard?.loadedStatuses.delete('archived') ?? false;
-    if (!shard || shard.connectionStatus === 'disconnected') {
-      if (archivedLoadedCleared) recomputeArchivedLoadedDeviceIds();
-      if (
-        bootstrapStateCleared ||
-        archivedLoadingCleared ||
-        archivedFailureCleared ||
-        archivedLoadedCleared
-      ) {
-        subs.forEach((fn) => fn());
-      }
-      return;
-    }
-    shard.connectionStatus = 'disconnected';
-    shard.sessions = shard.sessions.map((s) => ({
-      ...s,
-      deviceLinkConnectionStatus: 'disconnected',
-    }));
-    recompute();
+    markDeviceUnreachable(deviceId, 'disconnected');
+  },
+
+  /**
+   * 标记某台设备「暂时失联、正在重新确认」:relay 瞬时重连时 connected → connecting,
+   * 侧栏画检测中而不是离线。已是 disconnected 的不升回 connecting ——那是确认过的离线。
+   * 快照代次 / loading 态的失效与 markDeviceDisconnected 完全一样:link 断了,在途读取都作废。
+   */
+  markDeviceConnecting(deviceId: string): void {
+    markDeviceUnreachable(deviceId, 'connecting');
   },
 
   /** 标记全部已缓存远程设备暂不可达,但不清空侧边栏会话快照。 */
-  markAllDisconnected(): void {
-    for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
-    for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
-    const bootstrapStateChanged =
-      bootstrapLoadingDeviceIds.size > 0 ||
-      archivedLoadingDeviceIds.size > 0 ||
-      bootstrapFailedDeviceIds.size > 0 ||
-      archivedFailedDeviceIds.size > 0;
-    if (bootstrapLoadingDeviceIds.size > 0) bootstrapLoadingDeviceIds = new Set();
-    if (archivedLoadingDeviceIds.size > 0) archivedLoadingDeviceIds = new Set();
-    if (bootstrapFailedDeviceIds.size > 0) bootstrapFailedDeviceIds = new Set();
-    if (archivedFailedDeviceIds.size > 0) archivedFailedDeviceIds = new Set();
-    let shardChanged = false;
-    let archivedLoadedChanged = false;
-    for (const shard of shards.values()) {
-      for (const status of ['active', 'archived'] as const) {
-        const key = snapshotEpochKey(shard.deviceId, status);
-        if (!snapshotEpoch.has(key)) snapshotEpoch.set(key, 1);
-      }
-      if (shard.loadedStatuses.delete('archived')) archivedLoadedChanged = true;
-      if (shard.connectionStatus === 'disconnected') continue;
-      shardChanged = true;
-      shard.connectionStatus = 'disconnected';
-      shard.sessions = shard.sessions.map((s) => ({
-        ...s,
-        deviceLinkConnectionStatus: 'disconnected',
-      }));
-    }
-    if (shardChanged) recompute();
-    else {
-      if (archivedLoadedChanged) recomputeArchivedLoadedDeviceIds();
-      if (bootstrapStateChanged || archivedLoadedChanged) subs.forEach((fn) => fn());
-    }
+  markAllDisconnected(matchesDevice?: (deviceId: string) => boolean): void {
+    markAllUnreachable('disconnected', matchesDevice);
+  },
+
+  /** 同 markAllDisconnected,但目标态是 connecting(relay 重连中);已 disconnected 的保持不变。 */
+  markAllConnecting(matchesDevice?: (deviceId: string) => boolean): void {
+    markAllUnreachable('connecting', matchesDevice);
   },
 
   /** 移除某台设备的所有远端会话(访问撤销 / 关被控 / 本机禁用控制 / 删除)。 */
@@ -949,6 +1256,13 @@ const actions = {
     // **自增**该设备 epoch(不 delete,见 snapshotEpoch 注释的 ABA):在途 refreshRemoteDeviceSessions
     // 的 epoch 立即失效,且下次 bootstrap 拿到更高 epoch,不会与断连前在途的 epoch 撞值。即使尚未建
     // shard(首拉未完成就被移除)也要 bump,否则在途首拉 await 回来仍能通过 isLatestSnapshotEpoch 加回。
+    let removedPreview = false;
+    for (const preview of creationPreviews.values()) {
+      if (preview.row.deviceLinkDeviceId !== deviceId) continue;
+      dropSessionOverlays(preview.row.id);
+      creationPreviews.delete(preview.row.id);
+      removedPreview = true;
+    }
     invalidateDeviceSnapshotEpochs(deviceId);
     // 标题叠加层随分片一起丢弃:撤销授权 / 关闭控制后该设备的会话已不在视图里,
     // 留着会在下次重新接入时把边界前的旧预览顶回一个仍是系统占位的会话上。
@@ -963,20 +1277,41 @@ const actions = {
     const bootstrapStateCleared = setBootstrapState(deviceId, 'idle');
     const archivedLoadingCleared = setSessionStatusLoading(deviceId, 'archived', false);
     const archivedFailureCleared = setSessionStatusFailed(deviceId, 'archived', false);
-    if (shardDeleted) recompute();
+    if (shardDeleted || removedPreview) recompute();
     else if (bootstrapStateCleared || archivedLoadingCleared || archivedFailureCleared) {
       subs.forEach((fn) => fn());
     }
   },
 
   /** 清空所有远端项目(登出 / device-link stopped / 卸载)。 */
-  clear(): void {
+  clear(matchesDevice?: (deviceId: string) => boolean): void {
+    // Logout, stopped and unmount cancel initialization as well as snapshots.
+    const initialDiscoveryChanged = !initialDiscoverySettled;
+    initialDiscoveryGeneration += 1;
+    initialDiscoverySettled = true;
+    if (matchesDevice) {
+      for (const sessionId of new Set([
+        ...pendingTitlePreview.keys(), ...landedSystemTitles.keys(),
+        ...synthesizedPreviewSessions, ...pendingFirstSendAt.keys(),
+      ])) {
+        const deviceId = sessionDeviceIndex.get(sessionId);
+        if (deviceId && matchesDevice(deviceId)) dropSessionOverlays(sessionId);
+      }
+      for (const deviceId of knownDeviceIds()) {
+        if (matchesDevice(deviceId)) actions.removeDevice(deviceId);
+      }
+      if (initialDiscoveryChanged) subs.forEach((fn) => fn());
+      return;
+    }
     // 所有设备 epoch 无条件**自增**(不 clear-to-0,见 snapshotEpoch 注释的 ABA):清空时在途
     // 首拉立即失效;下一轮 bootstrap 拿到更高 epoch,不会与清空前的 epoch 撞值把陈旧 snapshot 盖回。
+    pendingScheduleIndexTimings.clear();
     for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
     for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
     // 登出 / device-link stopped 是明确的生命周期边界:叠加层是本次会话期的临时
     // 显示态,跨过边界后不该复活(也避免长期留存用户输入的文本)。
+    const previewsChanged = creationPreviews.size > 0;
+    creationPreviews.clear();
     pendingTitlePreview.clear();
     landedSystemTitles.clear();
     synthesizedPreviewSessions.clear();
@@ -992,7 +1327,8 @@ const actions = {
     if (bootstrapFailedDeviceIds.size > 0) bootstrapFailedDeviceIds = new Set();
     if (archivedFailedDeviceIds.size > 0) archivedFailedDeviceIds = new Set();
     if (shards.size === 0) {
-      if (bootstrapStateChanged) subs.forEach((fn) => fn());
+      if (previewsChanged) recompute();
+      else if (bootstrapStateChanged || initialDiscoveryChanged) subs.forEach(fn => fn());
       return;
     }
     shards.clear();
@@ -1002,6 +1338,29 @@ const actions = {
   /** 侧边栏合并点用:当前所有远端会话的扁平列表(引用稳定)。 */
   getMergedRemoteSessions(): Session[] {
     return mergedSnapshot;
+  },
+
+  /** 用户界面使用的远端会话投影；旧 Cindy Make 行保留在原始镜像中但不可见。 */
+  getVisibleMergedRemoteSessions(): Session[] {
+    return visibleMergedSnapshot;
+  },
+
+  /**
+   * 每台被控设备最近一次可见任务的活跃时间(unix ms)。
+   * 复用 `visibleMergedSnapshot`(已过滤隐藏来源并叠加首条发送与创建预览时间戳),
+   * 供新建页设备切换器在尚未有本地显式选择记录时,也能按真实最近使用顺序排布对端设备。
+   */
+  getDeviceLatestActivityAt(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const session of visibleMergedSnapshot) {
+      const deviceId = session.deviceLinkDeviceId;
+      if (!deviceId || session.status === 'deleted') continue;
+      const ts = Date.parse(getSessionListActivityAt(session));
+      if (Number.isFinite(ts) && ts > (out[deviceId] ?? 0)) {
+        out[deviceId] = ts;
+      }
+    }
+    return out;
   },
 
   /**
@@ -1080,13 +1439,18 @@ const actions = {
     status: RemoteSessionStatus,
   ): RemotePendingStatusToken {
     const token: RemotePendingStatusToken = { deviceId, sessionId, status };
-    pendingStatuses.set(sessionId, { token, fence: null, toleratedMismatch: false });
+    pendingStatuses.set(sessionId, {
+      token,
+      archivedAt: status === 'archived' ? new Date().toISOString() : null,
+      fence: null,
+      toleratedMismatch: false,
+    });
     recompute();
     return token;
   },
 
   /**
-   * 写库成功:用被控端返回的行(status / pinnedAt / updatedAt)就地落进分片,不等
+   * 写库成功:用被控端返回的行(status / pinnedAt / archivedAt / updatedAt)就地落进分片,不等
    * `sessions:patched` 回流;叠加层留到写库后的新列表确认为止。凭据已被取代 / 设备
    * 已移除时 no-op —— 旧写库的结果不能盖过更新的一次迁移,权威值交给 push 回流。
    */
@@ -1105,6 +1469,13 @@ const actions = {
       patch.pinnedAt = persisted.pinnedAt ?? null;
     } else if (token.status === 'archived') {
       patch.pinnedAt = null;
+    }
+    if (persisted && Object.prototype.hasOwnProperty.call(persisted, 'archivedAt')) {
+      entry.archivedAt = persisted.archivedAt ?? null;
+      patch.archivedAt = entry.archivedAt;
+    } else {
+      entry.archivedAt = null;
+      patch.archivedAt = null;
     }
     if (typeof persisted?.updatedAt === 'string') patch.updatedAt = persisted.updatedAt;
     actions.applyPatch(token.deviceId, token.sessionId, patch);
@@ -1136,6 +1507,19 @@ const actions = {
   /** 测试专用:清空 origin 钉子(生产期刻意不清,见 pinnedOrigins)。 */
   __resetPinnedOriginsForTest(): void {
     pinnedOrigins.clear();
+    recompute();
+  },
+
+  /** A verified detail can populate one row while both full lists remain pending. */
+  addSessionDetail(deviceId: string, row: Session): void {
+    const shard = shards.get(deviceId) ?? {
+      deviceId, deviceName: '', connectionStatus: 'connected', sessions: [], loadedStatuses: new Set<RemoteSessionStatus>(),
+    };
+    if (shard.sessions.some(session => session.id === row.id)) return;
+    shards.set(deviceId, {
+      ...shard,
+      sessions: [...shard.sessions, stamp(row, deviceId, shard.deviceName, shard.connectionStatus)],
+    });
     recompute();
   },
 
@@ -1334,6 +1718,24 @@ function subscribeRename(fn: (deviceId: string, name: string) => void): () => vo
   };
 }
 
+/**
+ * 订阅「远端会话已消失」(被控端删除任务 / 设备移除)。与 `subscribe` 不同,它只报消失的
+ * sessionId,不覆盖其它变更 —— 旁路状态拿不到本机 sessions 的 patch 广播,只能靠这条。
+ */
+export function subscribeRemoteSessionRemoval(fn: (sessionId: string) => void): () => void {
+  removedSubs.add(fn);
+  return () => {
+    removedSubs.delete(fn);
+  };
+}
+
+export function subscribeRemoteSessionPatches(fn: RemoteSessionPatchListener): () => void {
+  patchSubs.add(fn);
+  return () => {
+    patchSubs.delete(fn);
+  };
+}
+
 /** listing tier 挂载时注册「重拉某设备」的实现;卸载时传 null 清。 */
 export function setRemoteReseedImpl(
   fn: ((deviceId: string, status: RemoteSessionStatus) => void) | null,
@@ -1390,7 +1792,12 @@ export function useRemoteSessionTitle(sessionId: string | undefined): string | n
 
 /** 组件内订阅:返回扁平远端会话快照(喂给 sidebar 合并点)。 */
 export function useRemoteProjectSessions(): Session[] {
-  return useSyncExternalStore(subscribe, actions.getMergedRemoteSessions);
+  return useSyncExternalStore(subscribe, actions.getVisibleMergedRemoteSessions);
+}
+
+/** Initial discovery settled, was cancelled, or exceeded the startup route's wait budget. */
+export function useRemoteInitialDiscoverySettled(): boolean {
+  return useSyncExternalStore(subscribe, actions.getInitialDiscoverySettled);
 }
 
 /** 组件内订阅:返回当前已连接的被控设备摘要列表(机器切换栏 chips)。 */
@@ -1424,7 +1831,13 @@ export function useRemoteBootstrapLoadingDeviceIds(): ReadonlySet<string> {
 }
 
 /** 非组件上下文(presence 订阅器 / 传输层)读写入口。 */
-export const remoteProjectsStore = { ...actions, subscribe, subscribeRename };
+export const remoteProjectsStore = {
+  ...actions,
+  subscribe,
+  subscribeRename,
+  subscribeRemoved: subscribeRemoteSessionRemoval,
+  subscribePatches: subscribeRemoteSessionPatches,
+};
 
 /** 便捷导出:传输层只关心 origin 判定。 */
 export function getSessionDeviceId(sessionId: string): string | undefined {
@@ -1445,10 +1858,11 @@ export function isRemoteDeviceMarkedDisconnected(deviceId: string): boolean {
 
 export function useRemoteSessionScheduleInfo(
   sessionId: string,
+  deviceId?: string | null,
 ): AutomationScheduleSessionInfo | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => actions.getSessionScheduleInfo(sessionId),
+    () => actions.getSessionScheduleInfo(sessionId, deviceId),
     () => undefined,
   );
 }
@@ -1459,6 +1873,14 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
     () => mergedScheduleIndex,
     () => mergedScheduleIndex,
   );
+}
+
+export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => unreadScheduleRows, () => unreadScheduleRows);
+}
+
+export function useRemoteFailedScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => failedScheduleRows, () => failedScheduleRows);
 }
 
 export function useRemoteSessionScheduleBindings(

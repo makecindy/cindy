@@ -16,9 +16,13 @@ const initial: Input = {
 let root: ReturnType<typeof createRoot>;
 let host: HTMLDivElement;
 let current: Input;
+// What the status pill shows: a reading only while it is live. The card keeps the last one
+// (panelRate), so a finished or paused turn does not turn into a dash.
+let panelRate: number | null = null;
 function Probe(props: Input) {
   const history = useRunningTokenRateHistory(props);
-  return <span>{history.latestRate ?? 'waiting'}</span>;
+  panelRate = history.latestRate;
+  return <span>{history.latestRateFresh ? history.latestRate : 'waiting'}</span>;
 }
 function report(patch: Partial<Input> = {}) {
   current = { ...current, ...patch };
@@ -47,18 +51,19 @@ it('waits for a paired interval and shows its rate instead of the turn average',
   expect(report({ outputTokens: 1100, generationDurationMs: 12_000 })).toBe('50');
   // Clock ticks and time-only reports do not manufacture slower throughput.
   act(() => vi.advanceTimersByTime(5000));
-  expect(host.textContent).toBe('waiting');
-  expect(report({ generationDurationMs: 14_000 })).toBe('waiting');
+  expect(host.textContent).toBe('50');
+  expect(report({ generationDurationMs: 14_000 })).toBe('50');
   expect(report({ outputTokens: 1140 })).toBe('20');
 });
 
-it('expires stale samples after the one-second observation window and resumes on a new paired report', () => {
+it('expires stale samples after 60 seconds and resumes on a new paired report', () => {
   report();
   report({ outputTokens: 1100, generationDurationMs: 12_000 });
-  act(() => vi.advanceTimersByTime(999));
+  act(() => vi.advanceTimersByTime(59_999));
   expect(host.textContent).toBe('50');
   act(() => vi.advanceTimersByTime(1));
   expect(host.textContent).toBe('waiting');
+  expect(panelRate).toBe(50);
   expect(report({ outputTokens: 1140, generationDurationMs: 14_000 })).toBe('20');
 });
 
@@ -146,4 +151,12 @@ it('drops the previous rate when a new local turn starts during the terminal lin
     }),
   ).toBe('waiting');
   expect(report({ outputTokens: 40, generationDurationMs: 1000 })).toBe('40');
+});
+
+it('keeps the recent speed separate from the calibrated final average', () => {
+  expect(report({ tokenSpeed: { rate: 50, average: 40, tokens: 80, elapsedMs: 2000, streaming: true } })).toBe('50');
+  expect(report({ startedAt: null, tokenSpeed: { rate: 100, average: 100, tokens: 300, elapsedMs: 3000, streaming: false } })).toBe('50');
+  // A final report is not new evidence of recent throughput.
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(report()).toBe('waiting');
 });

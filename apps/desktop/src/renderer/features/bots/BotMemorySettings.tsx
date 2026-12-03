@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { Check, PenLine, Search } from 'lucide-react';
+import { Check, PenLine } from 'lucide-react';
 
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Input, Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
@@ -11,30 +12,44 @@ import { toast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
-  BOT_MEMORY_BODY_MAX_BYTES,
   BOT_MEMORY_CHANGED,
   BOT_MEMORY_TITLE_MAX,
   BOT_MEMORY_TYPES,
+  BOT_PROJECT_MEMORY_BODY_MAX_BYTES,
   type BotMemoryDetail,
   type BotMemorySummary,
 } from '../../../shared/botMemory';
 import { useBotTranslation } from './botPronounContext';
+import { useBotSettingsTarget } from './useBotSettingsTarget';
+import { BotProfileSourceField } from './BotProfileSourceField';
 
 const SEARCH_DEBOUNCE_MS = 200;
 const SAVE_DEBOUNCE_MS = 800;
 
 type View =
   { kind: 'list' } | { kind: 'detail'; filename: string } | { kind: 'edit'; filename: string };
+export interface AboutMeField {
+  value: string;
+  readOnly?: boolean;
+  onChange: (next: string) => void;
+  onBlur: () => void;
+  /** IME composition handlers of the settings autosave. */
+  composition?: { onCompositionStart: () => void; onCompositionEnd: () => void };
+}
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-const memoryApi = () => window.electronAPI.localDb.bots.memory;
+/** The teammate's computer serves the memory; the pages never assume it is this one. */
+function useMemoryApi() {
+  const target = useBotSettingsTarget();
+  return useCallback(() => target.memory, [target]);
+}
 const isConflict = (error: unknown) => {
   const ipc = extractIpcError(error);
   return ipc?.code === 'PRECONDITION_FAILED' && ipc.message.includes(BOT_MEMORY_CHANGED);
 };
 const normalizeTitle = (title: string) => title.replace(/\s+/g, ' ').trim();
 const bodyTooLong = (body: string) =>
-  new TextEncoder().encode(body.trim()).length > BOT_MEMORY_BODY_MAX_BYTES;
+  new TextEncoder().encode(body.trim()).length > BOT_PROJECT_MEMORY_BODY_MAX_BYTES;
 
 function useDateLabels() {
   const { t, i18n } = useBotTranslation();
@@ -69,6 +84,7 @@ export function BotMemorySettings({
   botName,
   memoryEnabled,
   onMemoryEnabledChange,
+  aboutMe,
   backRef,
   leaveRef,
 }: {
@@ -76,6 +92,8 @@ export function BotMemorySettings({
   botName: string;
   memoryEnabled: boolean;
   onMemoryEnabledChange: (enabled: boolean) => void;
+  /** What the teammate knows about its owner (`userContextSource`): saved with the rest of the settings. */
+  aboutMe: AboutMeField;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
@@ -114,6 +132,7 @@ export function BotMemorySettings({
         botId={botId}
         memoryEnabled={memoryEnabled}
         onMemoryEnabledChange={onMemoryEnabledChange}
+        aboutMe={aboutMe}
         onOpen={openDetail}
       />
     );
@@ -151,14 +170,17 @@ function MemoryList({
   botId,
   memoryEnabled,
   onMemoryEnabledChange,
+  aboutMe,
   onOpen,
 }: {
   botId: string;
   memoryEnabled: boolean;
   onMemoryEnabledChange: (enabled: boolean) => void;
+  aboutMe: AboutMeField;
   onOpen: (filename: string) => void;
 }) {
   const { t } = useBotTranslation();
+  const memoryApi = useMemoryApi();
   const { day } = useDateLabels();
   const [query, setQuery] = useState('');
   const [entries, setEntries] = useState<BotMemorySummary[] | null>(null);
@@ -212,6 +234,22 @@ function MemoryList({
           aria-label={t('bots.memory.enabled')}
         />
       </div>
+      <section aria-label={t('bots.memory.aboutMe')}>
+        <h3 className="px-1 pb-2 text-12 font-medium text-[var(--text-secondary)]">
+          {t('bots.memory.aboutMe')}
+        </h3>
+        <BotProfileSourceField
+          label={t('bots.memory.aboutMe')}
+          aria-label={t('bots.memory.aboutMe')}
+          readOnly={aboutMe.readOnly}
+          value={aboutMe.value}
+          onChange={aboutMe.onChange}
+          onBlur={aboutMe.onBlur}
+          {...aboutMe.composition}
+          rows={4}
+          className="min-h-24 max-h-96 resize-none overflow-y-auto p-3 leading-6 [field-sizing:content]"
+        />
+      </section>
       {failed ? (
         <div
           className="flex flex-col items-center gap-3 py-10 text-13 text-[var(--text-secondary)]"
@@ -232,21 +270,12 @@ function MemoryList({
         </p>
       ) : (
         <div className={cn('flex flex-col gap-4', !memoryEnabled && 'opacity-60')}>
-          <div className="relative">
-            <Search
-              size={14}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-[var(--text-tertiary)]"
-            />
-            <Input
-              size="md"
-              value={query}
-              onChange={setQuery}
-              ariaLabel={t('bots.memory.search')}
-              placeholder={t('bots.memory.search')}
-              inputClassName="pl-8"
-            />
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            ariaLabel={t('bots.memory.search')}
+            placeholder={t('bots.memory.search')}
+          />
           {groups.length ? (
             groups.map((group) => (
               <section key={group.type} aria-label={t(`bots.memory.types.${group.type}`)}>
@@ -309,6 +338,7 @@ function MemoryDetail({
   onMissing: () => void;
 }) {
   const { t } = useBotTranslation();
+  const memoryApi = useMemoryApi();
   const { stamp } = useDateLabels();
   const { confirm } = useConfirmDialog();
   const [detail, setDetail] = useState<BotMemoryDetail | null>(null);
@@ -340,7 +370,6 @@ function MemoryDetail({
   const remove = async () => {
     if (!detail || busy) return;
     const ok = await confirm({
-      presentation: 'standard',
       title: t('bots.memory.deleteTitle'),
       description: t('bots.memory.deleteDescription', { name: botName, title: detail.title }),
       confirmText: t('bots.memory.delete'),
@@ -414,7 +443,7 @@ function MemoryDetail({
         <span className="flex-1" />
         <Button
           variant="secondary"
-          tone="quiet"
+          tone="danger"
           size="md"
           onClick={() => void remove()}
           loading={busy}
@@ -442,6 +471,7 @@ function MemoryEditor({
   onDone: () => void;
 }) {
   const { t } = useBotTranslation();
+  const memoryApi = useMemoryApi();
   const { confirm } = useConfirmDialog();
   const [title, setTitle] = useState(initial.title);
   const [body, setBody] = useState(initial.body);
@@ -527,7 +557,6 @@ function MemoryEditor({
   const settle = useCallback(async (): Promise<boolean> => {
     if (await save()) return true;
     return confirm({
-      presentation: 'standard',
       title: t('bots.memory.unsavedTitle'),
       description: t('bots.memory.unsavedDescription'),
       confirmText: t('bots.memory.discard'),

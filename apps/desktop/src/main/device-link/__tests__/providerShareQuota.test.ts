@@ -1,0 +1,496 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseProviderShareInsights } from '../../../shared/providerShareInsights';
+const state = vi.hoisted(() => ({
+  owner: 0,
+  group: null as unknown,
+  providers: [] as unknown[],
+  snapshot: null as unknown,
+  personal: false,
+  pool: undefined as unknown,
+  pluginPool: undefined as unknown,
+  pluginPrefs: {} as Record<string, { suspended?: true }>,
+  endpoint: 'region-a',
+}));
+const remote = vi.hoisted(() => vi.fn());
+const readers = vi.hoisted(() => ({ claude: vi.fn(), xai: vi.fn(), codex: vi.fn(), plugin: vi.fn() }));
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => String(state.owner),
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../authManager.js', () => ({
+  getAuthState: () => ({
+    mode: 'cloud',
+    user: { membershipKind: state.personal ? 'personal' : 'organization' },
+  }),
+}));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.endpoint }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopProviderService: () => ({ listProviders: async () => state.providers }),
+}));
+vi.mock('../../maker-host/plugin-engine-prefs-store.js', () => ({
+  readPluginEnginePrefs: (key: string) => state.pluginPrefs[key] ?? {},
+}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  readPluginEnginePoolAccountUsages: (...args: unknown[]) => readers.plugin(...args),
+}));
+vi.mock('../../maker-ipc/usage.js', () => ({
+  readClaudeSubscriptionUsageSnapshotForDeviceLink: readers.claude,
+  readXaiSubscriptionUsageSnapshotForDeviceLink: readers.xai,
+  readCodexRateLimitsForHost: readers.codex,
+}));
+vi.mock('../../provider-group/managementClient.js', () => ({ invokeProviderManagement: remote }));
+vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => state.group }));
+const creditUsage = vi.hoisted(() => vi.fn());
+vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: creditUsage }));
+vi.mock('../../usage/claudeAccountUsage.js', () => ({
+  readClaudeAccountUsageSnapshot: () => state.snapshot,
+  readClaudeAccountQuotaClear: () => null,
+  triggerClaudeAccountUsageRefresh: async () => {},
+}));
+vi.mock('../index.js', () => ({ remoteBackgroundInvoke: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  readSubscriptionPoolAccountUsages: async () => state.pool,
+}));
+import {
+  readProviderShareQuota,
+  readProviderShareQuotaAccount,
+  readProviderShareQuotaAccountResult,
+} from '../providerShareQuota';
+/* 测试价值：通过真实额度读入口验证组来源边界、展示白名单、0/缺失区分与共享缓存。
+ * 旧订阅读取测试未覆盖跨账号投影；最小输入含自有+借来账号、远端多余字段、在途改组。
+ * tier: unit；宿主依赖mock，无外网/Agent。单文件耗时见执行报告。 */
+const ready = {
+  state: 'ready',
+  updatedAt: 1,
+  windows: [],
+  balance: { remaining: 0, total: 100, currency: 'USD', resetsAt: null, pools: [] },
+};
+beforeEach(() => {
+  state.owner++;
+  state.personal = false;
+  state.group = null;
+  state.providers = [{ id: 'xd', connected: true, auth: { method: 'apiKey' } }];
+  state.snapshot = null;
+  state.pool = undefined;
+  state.pluginPool = undefined;
+  state.pluginPrefs = {};
+  state.endpoint = 'region-a';
+  readers.plugin.mockReset().mockImplementation(async () => state.pluginPool);
+  remote.mockReset().mockResolvedValue(ready);
+});
+afterEach(() => vi.useRealTimers());
+describe('share quota projection', () => {
+  // Unit, server-channel-review: a read longer than the 30s cache age used to
+  // start another native quota RPC; the same owner/provider in another region
+  // also reused its result. The production account reader is the tested entry.
+  it('joins a slow quota read beyond cache expiry without extending its freshness', async () => {
+    vi.useFakeTimers();
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    let finish!: (value: unknown) => void;
+    readers.claude.mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ updatedAt: 2, fiveHour: { utilization: 20, resetsAt: null } });
+    const first = readProviderShareQuotaAccount('anthropic');
+    await vi.advanceTimersByTimeAsync(30_001);
+    const second = readProviderShareQuotaAccount('anthropic');
+    await vi.advanceTimersByTimeAsync(0);
+    const callsBeforeReply = readers.claude.mock.calls.length;
+    finish({ updatedAt: 1, fiveHour: { utilization: 10, resetsAt: null } });
+    const results = await Promise.all([first, second]);
+    expect(callsBeforeReply).toBe(1);
+    expect(results.map(row => row.updatedAt)).toEqual([1, 1]);
+    expect((await readProviderShareQuotaAccount('anthropic')).updatedAt).toBe(2);
+    expect(readers.claude).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse a display quota across regions or return a late result after a region change', async () => {
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    readers.claude.mockReset().mockResolvedValue({ updatedAt: 1, fiveHour: { utilization: 10, resetsAt: null } });
+    await readProviderShareQuotaAccount('anthropic');
+    state.endpoint = 'region-b';
+    readers.claude.mockResolvedValue({ updatedAt: 2, fiveHour: { utilization: 20, resetsAt: null } });
+    expect((await readProviderShareQuotaAccount('anthropic')).updatedAt).toBe(2);
+    state.owner++;
+    readers.claude.mockImplementationOnce(async () => { state.endpoint = 'region-c'; return { updatedAt: 3 }; });
+    await expect(readProviderShareQuotaAccount('anthropic')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
+  it('distinguishes real zero from unavailable and unsupported sources', async () => {
+    state.snapshot = { fetchedAt: 1, maxBudget: 100, spend: 100, currency: 'USD' };
+    expect(await readProviderShareQuotaAccount('xd')).toMatchObject({
+      state: 'ready',
+      balance: { remaining: 0 },
+    });
+    state.owner++;
+    state.snapshot = null;
+    expect(await readProviderShareQuotaAccount('xd')).toMatchObject({
+      state: 'unavailable',
+      balance: null,
+    });
+    state.providers = [{ id: 'custom', connected: true, auth: { method: 'apiKey' } }];
+    expect(await readProviderShareQuotaAccount('custom')).toMatchObject({
+      state: 'unsupported',
+      balance: null,
+    });
+  });
+  it('projects personal Cindy credit pools without grants or account details', async () => {
+    state.personal = true;
+    creditUsage.mockResolvedValue({
+      available: '7',
+      scale: 9,
+      observedAt: '2026-10-19T00:00:00Z',
+      ledgerUpdatedAt: null,
+      plan: { remaining: '4', used: '6', total: '10' },
+      purchased: { remaining: '3', used: null, total: null },
+      promotional: { remaining: '0', used: '0', total: '0' },
+      promotionalGrants: [],
+      promotionalGrantsComplete: true,
+      promotionalGrantConsistency: 'OBSERVED',
+      email: 'private@example.test',
+    });
+    const result = await readProviderShareQuotaAccount('xd');
+    expect(result).toMatchObject({
+      state: 'ready',
+      balance: {
+        remaining: 7,
+        total: null,
+        pools: [
+          { kind: 'plan', remaining: 4, total: 10 },
+          { kind: 'purchased', remaining: 3, total: null },
+          { kind: 'promotional', remaining: 0, total: 0 },
+        ],
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/email|promotionalGrants|private/);
+  });
+  it('uses the existing subscription window reader without forwarding account identity', async () => {
+    state.providers = [
+      {
+        id: 'anthropic',
+        connected: true,
+        source: 'builtin',
+        auth: { method: 'oauth', native: 'claude' },
+      },
+    ];
+    readers.claude.mockResolvedValue({
+      fiveHour: { utilization: 100, resetsAt: Date.now() + 60_000 },
+      updatedAt: 123,
+      accountFingerprint: 'secret',
+    });
+    const result = await readProviderShareQuotaAccount('anthropic');
+    expect(result).toMatchObject({
+      state: 'ready',
+      updatedAt: 123,
+      windows: [{ kind: 'session', remainingPercent: 0, windowMinutes: 300 }],
+    });
+    expect(JSON.stringify(result)).not.toContain('secret');
+  });
+  // Regression: a shared multi-account subscription showed only its default account's quota.
+  // Unit tier: merged subscription aliases now resolve their pinned serving account through
+  // readSubscriptionPoolAccountUsages, so an empty pool (paused/signed-out/disconnected) must
+  // return unavailable rather than falling back to the legacy single-account reader.
+  it.each([false, true])('does not borrow old quota from an empty target pool (compatibility alias: %s)', async alias => {
+    state.providers = [{ id: 'legacy', connected: true, auth: { method: 'oauth', native: 'claude' },
+      ...(alias ? { subscriptionPoolAlias: true } : { subscriptionAccountPool: 'anthropic' }) }];
+    state.pool = [];
+    readers.claude.mockClear();
+    readers.claude.mockResolvedValue({ updatedAt: 1, sevenDay: { utilization: 25, resetsAt: Date.now() / 1000 + 3600 } });
+    const result = await readProviderShareQuota('legacy');
+    expect(result.accounts[0]).toMatchObject({ state: 'unavailable', windows: [] });
+    expect(readers.claude).not.toHaveBeenCalled();
+  });
+
+  // Regression (unit): shared created Claude subscriptions (`anthropic-sub-*`) previously
+  // misrouted into codexSource whenever providerWeeklyQuotaSource could not classify the
+  // provider view. Use the authoritative pool `kind` returned with each pooled usage entry,
+  // and classify opencode-go as unsupported instead of falling into Codex.
+  it('uses the authoritative pool kind for created subscriptions and marks opencode-go unsupported', async () => {
+    const resetsAt = Date.now() / 1000 + 3600;
+    state.providers = [{
+      id: 'anthropic-sub-a1b2c3d4',
+      connected: true,
+      auth: { method: 'oauth' },
+      subscriptionAccountPool: 'anthropic',
+    }];
+    state.pool = [{
+      kind: 'anthropic',
+      usage: { claudeUsage: { updatedAt: 10, fiveHour: { utilization: 20, resetsAt }, sevenDay: { utilization: 45, resetsAt } } },
+    }];
+    const claudeResult = await readProviderShareQuota('anthropic-sub-a1b2c3d4');
+    expect(claudeResult.accounts).toHaveLength(1);
+    expect(claudeResult.accounts[0]).toMatchObject({
+      state: 'ready',
+      windows: [
+        { kind: 'session', remainingPercent: 80 },
+        { kind: 'week', remainingPercent: 55 },
+      ],
+    });
+
+    state.owner++;
+    state.pool = undefined;
+    state.providers = [{
+      id: 'opencode-go-1',
+      connected: true,
+      auth: { method: 'apiKey' },
+      access: { kind: 'coding-plan', product: 'OpenCode Go' },
+      agents: ['claude-code'],
+      routing: {
+        'claude-code': { kind: 'anthropic-messages', baseUrl: 'https://opencode.ai/zen/go/v1' },
+      },
+    }];
+    expect(await readProviderShareQuotaAccount('opencode-go-1')).toMatchObject({ state: 'unsupported', windows: [] });
+    expect(readers.codex).not.toHaveBeenCalled();
+  });
+
+  // #10405 unit: a named target must expand its accounts too, selecting the quota family
+  // from its native auth rather than treating every non-builtin id as Codex.
+  it.each(['claude', 'codex'])('expands the accounts of a named %s target without borrowing its old login', async native => {
+    const providerId = `${native}-target`;
+    state.providers = [{ id: providerId, connected: true, auth: { method: 'oauth', native } }];
+    const resetsAt = Date.now() / 1000 + 3600;
+    state.pool = [25, 60].map(percent => ({ usage: native === 'claude'
+      ? { claudeUsage: { updatedAt: 1, sevenDay: { utilization: percent, resetsAt } } }
+      : { codexUsage: { appServerBuckets: { codex: { updatedAt: 1,
+        secondary: { usedPercent: percent, windowMinutes: 10_080, resetsAt } } } } } }));
+    const result = await readProviderShareQuota(providerId);
+    expect(result.accounts.map(account => account.windows.map(window => window.remainingPercent)))
+      .toEqual([[75], [40]]);
+  });
+
+  it('lists every assignable pooled subscription account with all of its windows', async () => {
+    state.providers = [
+      { id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } },
+    ];
+    const resetsAt = Date.now() / 1000 + 3600;
+    readers.claude.mockResolvedValue({
+      sevenDay: { utilization: 86, resetsAt },
+      updatedAt: 1,
+    });
+    state.pool = [
+      { usage: { claudeUsage: { updatedAt: 1, sevenDay: { utilization: 86, resetsAt } } } },
+      {
+        usage: {
+          claudeUsage: {
+            updatedAt: 2,
+            fiveHour: { utilization: 30, resetsAt },
+            sevenDay: { utilization: 40, resetsAt },
+            scoped: [{ modelId: 'claude-fable', modelDisplayName: 'Fable', utilization: 16, resetsAt }],
+            accountFingerprint: 'secret',
+          },
+        },
+      },
+    ];
+    const result = await readProviderShareQuota('anthropic');
+    expect(result).toMatchObject({ group: true, partial: false });
+    expect(result.accounts.map((account) => account.windows.map((w) => [w.kind, w.label, w.remainingPercent]))).toEqual([
+      [['week', null, 14]],
+      [
+        ['session', null, 70],
+        ['week', null, 60],
+        ['scoped', 'Fable', 84],
+      ],
+    ]);
+    expect(JSON.stringify(result)).not.toContain('secret');
+    // Older group owners read the top-level account; newer ones read the full list.
+    const member = await readProviderShareQuotaAccountResult('anthropic');
+    expect(member).toMatchObject({ windows: [{ kind: 'week' }], accounts: result.accounts });
+    state.owner++;
+    state.pool = [(state.pool as unknown[])[0]];
+    readers.claude.mockClear();
+    expect(await readProviderShareQuota('anthropic')).toMatchObject({ group: false, accounts: [{ windows: [{ kind: 'week' }] }] });
+    expect(await readProviderShareQuotaAccountResult('anthropic')).not.toHaveProperty('accounts');
+    expect(readers.claude).not.toHaveBeenCalled();
+  });
+  it('expands pooled accounts reported by a group member computer and keeps older members readable', async () => {
+    state.group = {
+      members: [
+        { kind: 'device', agentDeviceId: 'new-device', providerId: 'anthropic' },
+        { kind: 'device', agentDeviceId: 'old-device', providerId: 'anthropic' },
+      ],
+    };
+    const second = { ...ready, balance: null, windows: [{ kind: 'week', label: null, remainingPercent: 60, resetsAt: null, windowMinutes: 10080 }] };
+    remote.mockImplementation(async (_invoke: unknown, deviceId: string) =>
+      deviceId === 'new-device' ? { ...ready, accounts: [ready, { ...second, email: 'private@example.test' }] } : ready,
+    );
+    const result = await readProviderShareQuota('anthropic');
+    expect(result.accounts).toEqual([ready, second, ready]);
+    expect(JSON.stringify(result)).not.toContain('private');
+    // A member pool may hold 32 accounts; none of them may be dropped.
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'new-device', providerId: 'anthropic' }] };
+    remote.mockResolvedValue({ ...ready, accounts: Array.from({ length: 33 }, () => second) });
+    expect((await readProviderShareQuota('anthropic')).accounts).toHaveLength(32);
+  });
+  // Unit regression: existing tests cover one member's pool, not the v1 wire limit.
+  // Sixteen full pools fit; a seventeenth used to invalidate the entire insights response.
+  it.each([16, 17])('keeps %i full member pools readable within the existing wire contract', async (members) => {
+    state.group = {
+      members: Array.from({ length: members }, (_, index) => ({
+        kind: 'device', agentDeviceId: `device-${index}`, providerId: 'anthropic',
+      })),
+    };
+    remote.mockResolvedValue({ ...ready, accounts: Array.from({ length: 32 }, () => ready) });
+    const quota = await readProviderShareQuota('anthropic');
+    const response = {
+      version: 1,
+      capabilities: { quota: true, usage: true },
+      status: { quota: 'ready', usage: 'ready' },
+      quota,
+      usage: { todayKey: '2026-11-07', coverageStart: null, parties: [] },
+    };
+    expect(parseProviderShareInsights(response)).toEqual(response);
+    expect(quota.accounts).toHaveLength(512);
+    expect(quota.partial).toBe(members > 16);
+  });
+  it('excludes borrowed accounts and strips remote identity fields while coalescing repeated queries', async () => {
+    state.group = {
+      members: [
+        { kind: 'device', agentDeviceId: 'own-device', providerId: 'xd' },
+        { kind: 'share', agentDeviceId: 'share:borrowed', providerId: 'xd' },
+      ],
+    };
+    remote.mockResolvedValue({
+      ...ready,
+      deviceId: 'secret',
+      email: 'private@example.test',
+      balance: { ...ready.balance, credential: 'secret' },
+    });
+    const [first, second] = await Promise.all([
+      readProviderShareQuota('xd'),
+      readProviderShareQuota('xd'),
+    ]);
+    expect(first).toEqual({ group: true, partial: true, accounts: [ready] });
+    expect(second).toEqual(first);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(remote.mock.calls[0][1]).toBe('own-device');
+    expect(JSON.stringify(first)).not.toMatch(/secret|email|deviceId|credential/);
+  });
+  it.each([
+    ['[UNSUPPORTED_CAPABILITY]', 'needs-update'],
+    ['[DEVICE_LINK_DEVICE_OFFLINE]', 'offline'],
+  ])('keeps a distinct state for %s', async (message, expected) => {
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'd', providerId: 'xd' }] };
+    remote.mockRejectedValue(new Error(message));
+    expect((await readProviderShareQuota('xd')).accounts[0].state).toBe(expected);
+  });
+  it('discards group results when membership changes in flight', async () => {
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'd', providerId: 'xd' }] };
+    remote.mockImplementation(async () => {
+      state.group = { members: [] };
+      return ready;
+    });
+    await expect(readProviderShareQuota('xd')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+});
+
+// Unit: adding a Kimi family must not fall through to the Codex account reader.
+it('keeps Kimi account quota outside the provider-sharing projection', async () => {
+  state.providers = [{ id: 'kimi-coding', connected: true, auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://api.kimi.com/coding/v1' } } }];
+  readers.codex.mockClear();
+  expect(await readProviderShareQuotaAccount('kimi-coding')).toMatchObject({ state: 'unsupported', windows: [], balance: null });
+  expect(readers.codex).not.toHaveBeenCalled();
+});
+
+// Regression (unit): shared plugin engines (e.g. Antigravity) previously returned hardcoded
+// `unsupported` even when the plugin reported usage; non-pooled Claude also returned cached
+// null/expired snapshots without awaiting a fresh read and cached `unavailable` for 15-30s.
+describe('shared plugin engine quota & Claude cold/unavailable recovery', () => {
+  it('projects Antigravity multi-window and pooled plugin engine quotas within the v1 insights contract', async () => {
+    const now = Date.now();
+    state.pluginPool = [
+      {
+        usage: {
+          updatedAt: now,
+          windows: [
+            { label: 'Gemini Models · weekly', remainingPercent: 89.2, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+            { label: 'Gemini Models · 5h', remainingPercent: 56.5, resetsAt: now + 3_600_000, windowMinutes: 300 },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+            { label: 'Expired · 5h', remainingPercent: 0, resetsAt: now - 1_000, windowMinutes: 300 },
+          ],
+        },
+      },
+      {
+        usage: {
+          updatedAt: now,
+          balances: [{ currency: 'CNY', amount: '12.50' }],
+        },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota).toMatchObject({
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 89.2, windowMinutes: 10_080 },
+            { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 56.5, windowMinutes: 300 },
+            { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 84, windowMinutes: 10_080 },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now,
+          windows: [],
+          balance: { remaining: 12.5, total: null, currency: 'CNY', resetsAt: null, pools: [] },
+        },
+      ],
+    });
+    const envelope = {
+      version: 1 as const,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const },
+      quota,
+      usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+  });
+
+  it('marks non-usage plugin engines unsupported and suspended engines unavailable without reading plugin usage', async () => {
+    state.pluginPool = 'unsupported';
+    expect(await readProviderShareQuota('acp-plugin:plain:agent')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'unsupported', windows: [], balance: null }],
+    });
+
+    state.owner++;
+    readers.plugin.mockClear();
+    state.pluginPrefs['antigravity:agy'] = { suspended: true };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'unavailable', windows: [], balance: null }],
+    });
+    expect(readers.plugin).not.toHaveBeenCalled();
+  });
+
+  it('awaits a fresh Claude read when the cached snapshot is empty/expired and does not stall unavailable for 15-30s', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    readers.claude.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ updatedAt: now, fiveHour: { utilization: 25, resetsAt: now / 1000 + 3_600 } });
+    const first = await readProviderShareQuotaAccount('anthropic');
+    expect(first).toMatchObject({
+      state: 'ready',
+      updatedAt: now,
+      windows: [{ kind: 'session', remainingPercent: 75 }],
+    });
+    expect(readers.claude).toHaveBeenNthCalledWith(1, 'anthropic');
+    expect(readers.claude).toHaveBeenNthCalledWith(2, 'anthropic', { fresh: true });
+
+    state.owner++;
+    readers.claude.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ updatedAt: now + 4_000, sevenDay: { utilization: 40, resetsAt: (now + 4_000) / 1000 + 86_400 } });
+    expect((await readProviderShareQuota('anthropic')).accounts[0].state).toBe('unavailable');
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect((await readProviderShareQuota('anthropic')).accounts[0]).toMatchObject({
+      state: 'ready',
+      windows: [{ kind: 'week', remainingPercent: 60 }],
+    });
+  });
+});

@@ -77,6 +77,20 @@ function provider(
 }
 
 describe('checkImRouteAuth', () => {
+  it('checks the shared provider without requiring this computer to have its credentials', async () => {
+    const remote = provider({ id: 'openai', strategy: 'oauth-passthrough' });
+    const d = deps({ checkRemoteRoute: vi.fn(async () => ({ provider: remote })) });
+    await expect(checkImRouteAuthDetailed(row({ providerId: 'openai', agentDeviceId: 'share:a' }), undefined, d))
+      .resolves.toMatchObject({ ok: true, providerId: 'openai', providerLabel: 'openai' });
+    expect(d.listProviders).not.toHaveBeenCalled();
+    expect(d.getAgentAuthState).not.toHaveBeenCalled();
+  });
+  it('does not use a local credential when the sharing is unavailable', async () => {
+    const d = deps({ readXdGatewayApiKey: () => 'local-key', checkRemoteRoute: vi.fn(async () => { throw new Error('paused'); }) });
+    await expect(checkImRouteAuth(row({ providerId: 'xd', agentDeviceId: 'share:a' }), undefined, d))
+      .resolves.toMatchObject({ ok: false, missing: 'provider-disconnected' });
+    expect(d.listProviders).not.toHaveBeenCalled();
+  });
   it.each([
     ['Discord', discordUi],
     ['Feishu', feishuUi],
@@ -277,6 +291,45 @@ describe('checkImRouteAuth', () => {
       missing: null,
     });
     await expect(hasAuthForImRoute(row(), providerSnapshot, authDeps)).resolves.toBe(true);
+  });
+
+  // 回归：IM 插件引擎(acp)任务自有凭据由插件负责，authCheck 只需校验合法 acp-plugin: providerId，
+  // 不应走内置供应商列表导致「API Key 缺失」。最小失败输入与 tier：unit，agentKind='acp'。
+  it('passes valid plugin engine (acp) routes locally and remotely, and rejects missing engine identity', async () => {
+    const validLocal = row({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      model: 'gemini-4-neon',
+    });
+    const validRemote = { ...validLocal, agentDeviceId: 'mini' };
+    const invalid = row({ agentKind: 'acp', providerId: null, model: 'gemini-4-neon' });
+
+    await expect(checkImRouteAuth(validLocal, [], deps())).resolves.toEqual({ ok: true, missing: null });
+    await expect(checkImRouteAuth(validRemote, [], deps())).resolves.toEqual({ ok: true, missing: null });
+    await expect(checkImRouteAuth(invalid, [], deps())).resolves.toEqual({
+      ok: false,
+      missing: 'provider-disconnected',
+    });
+  });
+});
+
+// 2026-11-25: IM channels drive plugin-engine tasks too. Their engine signs in with its own CLI, so the
+// route check must not read Cindy provider credentials (which would report a missing key and block the
+// turn). Minimal input: agentKind 'acp' with no providers and no gateway key.
+describe('plugin-engine routes', () => {
+  it('passes without consulting Cindy providers or agent logins', async () => {
+    const d = deps({
+      readXdGatewayApiKey: () => null,
+      listProviders: vi.fn(async () => []),
+      getAgentAuthState: vi.fn(async () => ({ authenticated: false })),
+    });
+    const acp = { agentKind: 'acp' as const, model: 'gemini-3-pro', providerId: 'acp-plugin:agy:agy' };
+    await expect(checkImRouteAuth(acp, undefined, d)).resolves.toEqual({ ok: true, missing: null });
+    await expect(checkImRouteAuthDetailed(acp, undefined, d)).resolves.toMatchObject({
+      ok: true, providerId: 'acp-plugin:agy:agy',
+    });
+    expect(d.listProviders).not.toHaveBeenCalled();
+    expect(d.getAgentAuthState).not.toHaveBeenCalled();
   });
 });
 

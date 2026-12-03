@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VoiceInputState } from '@cindy/voice-input-core';
 import {
+  COMPOSER_LONG_PRESS_HOLD_WARMUP_MS,
   COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX,
   COMPOSER_LONG_PRESS_VOICE_INPUT_MS,
   createComposerLongPressVoiceGesture,
@@ -29,13 +30,18 @@ function setup(initialState: VoiceInputState = 'idle') {
   const stop = vi.fn(async () => {
     state = 'done';
   });
+  const releasePreparation = vi.fn();
+  const prepare = vi.fn(() => releasePreparation);
   const gesture = createComposerLongPressVoiceGesture({
     getState: () => state,
+    prepare,
     start,
     stop,
   });
   return {
     gesture,
+    prepare,
+    releasePreparation,
     start,
     stop,
     getState: () => state,
@@ -54,17 +60,26 @@ describe('createComposerLongPressVoiceGesture', () => {
     vi.useRealTimers();
   });
 
-  it('按住不动到时长才开始录音，松开结束', async () => {
-    const { gesture, start, stop, getState } = setup();
+  // Regression: a short composer click opened the Bluetooth microphone before
+  // recording, interrupting other apps' audio (user report, 2026-10-26).
+  // Unit: exercise the production gesture at 599/600ms. Previously these cases
+  // only guarded start/stop, allowing prepare to acquire the device too early.
+  it('按住不动到时长才准备麦克风并开始录音，松开结束', async () => {
+    const { gesture, start, stop, getState, prepare, releasePreparation } = setup();
 
     gesture.press(origin);
+    expect(prepare).not.toHaveBeenCalled();
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS - 1);
     await settle();
+    expect(prepare).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+    expect(releasePreparation).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
     await settle();
+    expect(prepare).toHaveBeenCalledOnce();
     expect(start).toHaveBeenCalledOnce();
+    expect(releasePreparation).toHaveBeenCalledOnce();
     expect(getState()).toBe('listening');
     expect(gesture.isHolding()).toBe(true);
 
@@ -75,27 +90,31 @@ describe('createComposerLongPressVoiceGesture', () => {
   });
 
   it('没到时长就松开是普通点击，不录音', async () => {
-    const { gesture, start, stop } = setup();
+    const { gesture, start, stop, prepare, releasePreparation } = setup();
 
     gesture.press(origin);
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS / 2);
     gesture.release();
+    expect(releasePreparation).not.toHaveBeenCalled();
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     await settle();
 
+    expect(prepare).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
   });
 
   it('等待期间拖动超出容差视为选字，放弃长按', async () => {
-    const { gesture, start } = setup();
+    const { gesture, start, prepare, releasePreparation } = setup();
 
     gesture.press(origin);
     gesture.move({ x: origin.x + COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX, y: origin.y });
     gesture.move({ x: origin.x + COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX + 1, y: origin.y });
+    expect(releasePreparation).not.toHaveBeenCalled();
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     await settle();
 
+    expect(prepare).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -290,5 +309,59 @@ describe('createComposerLongPressVoiceGesture', () => {
     vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     await settle();
     expect(start).toHaveBeenCalledOnce();
+  });
+
+  // 测试价值：验证长按 240ms 静默 ASR 预热在早松手/拖动时立即清理且绝不触碰麦克风，按满 600ms 时无感交接不清理。
+  // 依据：语音输入优化 ⑥ 要求按压触发型预热压缩 TTFT，同时严格守住“蓝牙麦克风在 600ms 前不得打开”红线与“取消即拆连”红线。
+  // 缺口：既有长按手势用例未覆盖 240ms onHoldWarmup 触发、早松手清理、拖动清理及 600ms 交接路径。
+  // 最小输入：按压 239ms / 240ms 后松手或拖动 vs 按满 600ms。
+  // tier: unit，假时钟纯内存执行，耗时 <10ms。
+  it('按住 240ms 触发静默预热而不开麦，早松手或拖动立即清理，按满 600ms 交接不清理', async () => {
+    const cleanupWarmup = vi.fn();
+    const onHoldWarmup = vi.fn(() => cleanupWarmup);
+    const prepare = vi.fn();
+    const start = vi.fn(async () => true);
+    const stop = vi.fn(async () => {});
+    const gesture = createComposerLongPressVoiceGesture({
+      getState: () => 'idle',
+      prepare,
+      onHoldWarmup,
+      start,
+      stop,
+    });
+
+    // Short click (<240ms) never warms up.
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS - 1);
+    gesture.release();
+    expect(onHoldWarmup).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+
+    // Hold past 240ms then release before 600ms: warmup runs, cleanup fires on release, mic never opens.
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS);
+    expect(onHoldWarmup).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(cleanupWarmup).not.toHaveBeenCalled();
+    gesture.release();
+    expect(cleanupWarmup).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+
+    // Hold past 240ms then drag outside tolerance: cleanup fires immediately.
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_HOLD_WARMUP_MS);
+    expect(onHoldWarmup).toHaveBeenCalledTimes(2);
+    gesture.move({ x: origin.x + COMPOSER_LONG_PRESS_MOVE_TOLERANCE_PX + 2, y: origin.y });
+    expect(cleanupWarmup).toHaveBeenCalledTimes(2);
+    expect(prepare).not.toHaveBeenCalled();
+
+    // Hold all the way to 600ms: hands off warmup WITHOUT running cleanup, then opens mic & starts.
+    gesture.press(origin);
+    vi.advanceTimersByTime(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
+    await settle();
+    expect(onHoldWarmup).toHaveBeenCalledTimes(3);
+    expect(cleanupWarmup).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
   });
 });

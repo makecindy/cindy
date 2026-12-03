@@ -19,9 +19,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import * as blobStore from './blobStore';
+import * as blobStore from './blobStore.desktop';
 import { ingestMedia } from './ingest';
 import type { LedgerDb } from './ledger';
+import { generatedImageBytes, type GeneratedImageSource } from './generatedImageBytes';
 
 /** 与 @cindy/mcps SavedImage 结构对齐(structural typing,不 import 包内类型)。 */
 export interface SavedBlobImage {
@@ -157,10 +158,12 @@ export function createBlobVideoStorage(db?: LedgerDb): {
 
 // ── codex 生成图物化(register.ts 的 thin adapter 调用,规则 14:逻辑在此可测)──
 
-export interface GeneratedImageSource {
-  url?: string;
-  path?: string;
-}
+export {
+  MAX_GENERATED_IMAGE_BYTES,
+  generatedImageBytes,
+  readGeneratedImageFile,
+  type GeneratedImageSource,
+} from './generatedImageBytes';
 
 /** 从 URL / 路径推导展示文件名;推不出兜底 generated-image.png。 */
 export function safeGeneratedImageFilename(raw: string): string {
@@ -177,12 +180,6 @@ export function safeGeneratedImageFilename(raw: string): string {
   return 'generated-image.png';
 }
 
-function parseDataImageUrl(url: string): { mimeType: string; buffer: Buffer } | null {
-  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(url);
-  if (!match) return null;
-  return { mimeType: match[1], buffer: Buffer.from(match[2], 'base64') };
-}
-
 /**
  * codex 生成图 → 总仓物化:托管地址先核验当前 Host 的文件，再复用;
  * 本地路径 / data: base64 入仓(零引用,合成 tool_result 落库时挂账)。
@@ -197,6 +194,10 @@ export async function materializeGeneratedImage(
     ingestBuffer: (params: { buffer: Uint8Array; mimeType: string }) => Promise<{ url: string; filename: string }>;
   },
 ): Promise<{ url: string; filename: string } | null> {
+  const bytes = generatedImageBytes(data);
+  if (bytes) return deps.ingestBuffer(bytes);
+  // A remote path is recovery metadata, never permission to read this Host's filesystem.
+  if (data.pathOrigin === 'remote-agent') throw new Error('REMOTE_SOURCE_REQUIRED');
   if (data.url?.startsWith('xdt-image://') || data.url?.startsWith('cindy-media://')) {
     try {
       await deps.verifyManagedUrl(data.url);
@@ -212,11 +213,6 @@ export async function materializeGeneratedImage(
       sourcePath: data.path,
       originalName: safeGeneratedImageFilename(data.path),
     });
-  }
-  if (data.url?.startsWith('data:')) {
-    const parsed = parseDataImageUrl(data.url);
-    if (!parsed) return null;
-    return deps.ingestBuffer({ buffer: parsed.buffer, mimeType: parsed.mimeType });
   }
   return null;
 }

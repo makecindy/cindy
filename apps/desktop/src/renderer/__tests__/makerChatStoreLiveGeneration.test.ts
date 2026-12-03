@@ -1,11 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
-
-vi.mock('@/lib/makerTransport', () => ({
-  makerApiFor: () => ({ input: { stop: vi.fn(async () => ({ queue: [], paused: false })) } }),
-}));
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { makerChatStore } from '@/lib/makerChatStore';
-import type { ResponseSpeedSnapshot } from '@cindy/maker-shared/usage-format';
+import { sessionAlertEventId } from '@/hooks/useSessionRunningStatus';
 
 function applyStatus(
   sessionId: string,
@@ -17,7 +13,7 @@ function applyStatus(
     generationDurationMs?: number;
     generationActive?: boolean;
     generationReliable?: boolean;
-    responseSpeed?: ResponseSpeedSnapshot;
+    tokenSpeed?: unknown;
   },
 ): void {
   makerChatStore.__applyStatusUpdateForTest(sessionId, {
@@ -27,7 +23,6 @@ function applyStatus(
     contextTokens: 0,
     contextWindow: 0,
     isRunning: partial.isRunning,
-    ...(partial.responseSpeed ? { responseSpeed: partial.responseSpeed } : {}),
     ...(partial.outputTokens !== undefined ? { outputTokens: partial.outputTokens } : {}),
     ...(partial.generationDurationMs !== undefined
       ? { generationDurationMs: partial.generationDurationMs }
@@ -38,30 +33,38 @@ function applyStatus(
     ...(partial.generationReliable !== undefined
       ? { generationReliable: partial.generationReliable }
       : {}),
+    ...(partial.tokenSpeed !== undefined
+      ? { tokenSpeed: partial.tokenSpeed as never }
+      : {}),
   });
 }
 
 describe('makerChatStore live generation at turn start', () => {
-  it('retains an interrupted measurement across stop and task switching, then resets on the next turn', () => {
-    const sessionId = `live-gen-stop-${Math.random().toString(36).slice(2, 8)}`;
-    const speed: ResponseSpeedSnapshot = { phase: 'generating', waitOrigin: 'turn', firstResponseMs: 1000,
-      waitingMs: 0, outputTokens: 50, durationMs: 2000, estimated: true, recentRate: 30,
-      averageRate: 25, samples: [{ durationMs: 2000, outputTokens: 50, rate: 30 }], sampledAt: Date.now() };
+  // Removal compatibility, unit tier: the real event reducer previously treated
+  // late legacy notices as recoverable errors and could restart an idle turn.
+  // Existing generation tests cover ordinary errors, not this old wire source.
+  it.each([false, true])('ignores a retired host notice while running=%s without swallowing a terminal error', (running) => {
+    const sessionId = `retired-notice-${running}`;
     try {
-      applyStatus(sessionId, { isRunning: true, responseSpeed: speed });
-      makerChatStore.stopSession(sessionId);
-      makerChatStore.getSnapshot('another-task');
-      expect(makerChatStore.getSnapshot(sessionId).agentStatus).toMatchObject({
-        isRunning: false, generationActive: false,
-        responseSpeed: { phase: 'complete', estimated: true, recentRate: null, outcome: 'cancelled', samples: speed.samples },
+      applyStatus(sessionId, { isRunning: running });
+      const before = makerChatStore.getSnapshot(sessionId);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', source: 'vision-bridge' as never,
+        data: { message: 'legacy notice', isTerminal: false },
       });
-      applyStatus(sessionId, { isRunning: true });
-      expect(makerChatStore.getSnapshot(sessionId).agentStatus.responseSpeed).toBeUndefined();
+      expect(makerChatStore.getSnapshot(sessionId)).toBe(before);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', source: 'vision-bridge' as never,
+        data: { message: 'real terminal failure', isTerminal: true },
+      });
+      expect(makerChatStore.getSnapshot(sessionId)).toMatchObject({
+        error: 'real terminal failure', agentStatus: { isRunning: false },
+      });
     } finally {
       makerChatStore.purgeSession(sessionId);
-      makerChatStore.purgeSession('another-task');
     }
   });
+
   it('keeps live fields when the first running status already carries them', () => {
     const sessionId = `live-gen-keep-${Math.random().toString(36).slice(2, 8)}`;
     try {
@@ -107,36 +110,112 @@ describe('makerChatStore live generation at turn start', () => {
       makerChatStore.purgeSession(sessionId);
     }
   });
+
+  it('keeps the host speed across statuses without it and drops it on the next turn', () => {
+    const sessionId = `live-gen-speed-${Math.random().toString(36).slice(2, 8)}`;
+    const tokenSpeed = { rate: 42, average: 40, tokens: 120, elapsedMs: 3_000, streaming: true };
+    try {
+      applyStatus(sessionId, { isRunning: true, status: 'Generating...', tokenSpeed });
+      applyStatus(sessionId, { isRunning: true, status: 'Running tool' });
+      expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
+      applyStatus(sessionId, { isRunning: true, tokenSpeed: { rate: 'fast' } });
+      expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toEqual(tokenSpeed);
+      // The host withdrew the speed (suspended mid-generation): the stale reading goes too.
+      applyStatus(sessionId, { isRunning: true, generationReliable: false });
+      expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toBeUndefined();
+      applyStatus(sessionId, { isRunning: false, status: 'Done' });
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      expect(makerChatStore.getSnapshot(sessionId).agentStatus.tokenSpeed).toBeUndefined();
+    } finally {
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
 });
 
-it('keeps a response speed failure through done/status tails and uses only actual retry events', () => {
-  const id = 'speed-error-retry-lifecycle';
-  const speed: ResponseSpeedSnapshot = { phase: 'generating', waitOrigin: 'turn', firstResponseMs: 1000,
-    waitingMs: 0, outputTokens: 50, durationMs: 2000, estimated: true, recentRate: 30,
-    averageRate: 25, samples: [{ durationMs: 2000, outputTokens: 50, rate: 30 }], sampledAt: Date.now() };
-  const event = (type: 'error' | 'done' | 'text', data: Record<string, unknown>) =>
-    makerChatStore.__applyStreamEventForTest(id, { sessionId: id, type, source: 'pi', data });
-  try {
-    applyStatus(id, { isRunning: true, responseSpeed: speed });
-    event('error', { message: 'API unavailable', reason: 'api-error', isTerminal: false });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed?.retrying).not.toBe(true);
-    event('error', { message: 'API unavailable; retrying', reason: 'api-error', willRetry: true, isTerminal: false });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed).toMatchObject({ retrying: true, recentRate: null });
-    applyStatus(id, { isRunning: true, responseSpeed: speed });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed?.retrying).toBe(true);
-    event('text', { text: 'recovered', isFinal: false });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed?.retrying).toBe(false);
-    event('error', { message: 'API unavailable', reason: 'api-error', isTerminal: true });
-    expect(makerChatStore.getSnapshot(id)).toMatchObject({ error: 'API unavailable', errorReason: 'api-error',
-      agentStatus: { isRunning: false, responseSpeed: { phase: 'complete', outcome: 'failed', recentRate: null, samples: speed.samples } } });
-    event('done', {});
-    applyStatus(id, { isRunning: false, responseSpeed: { ...speed, phase: 'complete', estimated: false } });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed?.outcome).toBe('failed');
-    applyStatus(id, { isRunning: true });
-    expect(makerChatStore.getSnapshot(id).agentStatus.responseSpeed).toBeUndefined();
-    applyStatus(id, { isRunning: true, responseSpeed: speed });
-    event('done', { type: 'pi/agent_settled', status: 'cancelled' });
-    expect(makerChatStore.getSnapshot(id)).toMatchObject({ error: null,
-      agentStatus: { responseSpeed: { outcome: 'cancelled', recentRate: null } } });
-  } finally { makerChatStore.purgeSession(id); }
+describe('makerChatStore turn clock used by alert ids', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // #9317 review / unit: lastStartedAt is the start clock of the turn that is
+  // current. It used to survive the previous turn and get copied into the next
+  // one, so two turns that each failed produced the same alert id and main
+  // dropped the second toast. One turn keeps one clock; the next turn gets
+  // another. The clock stays after the turn stops, which is what a following
+  // error or needs-reply reads.
+  it('gives consecutive turns different clocks and keeps one clock inside a turn', () => {
+    const sessionId = `turn-clock-${Math.random().toString(36).slice(2, 8)}`;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-01T00:00:00.000Z'));
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      applyStatus(sessionId, { isRunning: true, status: 'Still working' });
+      const first = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'first boom', isTerminal: true },
+      });
+      const afterFirstFailure = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+
+      vi.setSystemTime(new Date('2026-11-01T00:05:00.000Z'));
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      const second = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'second boom', isTerminal: true },
+      });
+      const afterSecondFailure = makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt;
+
+      expect(first).toBe(afterFirstFailure);
+      expect(second).toBe(afterSecondFailure);
+      expect(second).not.toBe(first);
+      expect(sessionAlertEventId('error', afterFirstFailure)).not.toBe(
+        sessionAlertEventId('error', afterSecondFailure),
+      );
+    } finally {
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
+
+  // #9575 review: the previous turn already failed and was alerted. The next
+  // attempt never gets a running status frame, and its clock sample lands on
+  // that same millisecond. Reusing the stamp rebuilds the alert id main already
+  // saw, so the new failure must get its own clock.
+  it('alerts a new failure after the previous turn was already alerted, even without a running frame', () => {
+    const sessionId = `turn-clock-retry-${Math.random().toString(36).slice(2, 8)}`;
+    vi.useFakeTimers();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000);
+      applyStatus(sessionId, { isRunning: true, status: 'Working' });
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'first boom', isTerminal: true },
+      });
+      const alreadyAlerted = sessionAlertEventId(
+        'error',
+        makerChatStore.getSnapshot(sessionId).agentStatus.lastStartedAt,
+      );
+      expect(alreadyAlerted).toBe('turn:1000:error');
+
+      // Same millisecond as the turn that was already alerted. Keeping that
+      // stamp would rebuild `turn:1000:error` and main would drop the toast.
+      now.mockReturnValue(1_000);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'still trying', isTerminal: false },
+      });
+      const midAttempt = makerChatStore.getSnapshot(sessionId).agentStatus;
+      expect(midAttempt.isRunning).toBe(true);
+      expect(midAttempt.startedAt).toBe(1_001);
+
+      now.mockReturnValue(1_400);
+      makerChatStore.__applyStreamEventForTest(sessionId, {
+        sessionId, type: 'error', data: { message: 'second boom', isTerminal: true },
+      });
+      const stopped = makerChatStore.getSnapshot(sessionId).agentStatus;
+      expect(stopped.startedAt).toBeNull();
+      expect(stopped.lastStartedAt).toBe(1_001);
+      expect(sessionAlertEventId('error', stopped.lastStartedAt)).not.toBe(alreadyAlerted);
+    } finally {
+      now.mockRestore();
+      makerChatStore.purgeSession(sessionId);
+    }
+  });
 });

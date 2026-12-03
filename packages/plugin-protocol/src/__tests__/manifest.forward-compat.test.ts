@@ -8,9 +8,34 @@ const base = {
 const extension = { mode: 'future', options: [1, null, { enabled: true }] };
 
 describe('declaration forward compatibility is not Host authorization', () => {
+  it('exposes a setting only when its read and update actions reference declared tools', () => {
+    const tools = [
+      { name: 'read_digest', description: 'Read digest' },
+      { name: 'update_digest', description: 'Update digest' },
+    ];
+    const setting = { key: 'digest', scope: 'account', readTool: 'read_digest', updateTool: 'update_digest' };
+    expect(validateGhostManifest({ ...base, tools, agentSettings: [setting] })).toMatchObject({
+      ok: true, manifest: { agentSettings: [setting] },
+    });
+    const malformed = validateGhostManifest({ ...base, tools, agentSettings: [{ ...setting, updateTool: 'other' }] });
+    expect(malformed).toMatchObject({ ok: true, manifest: { agentSettings: undefined } });
+    const existing = validateGhostManifest({ ...base, tools });
+    expect(existing.ok && Object.hasOwn(existing.manifest, 'agentSettings')).toBe(false);
+  });
+
+  // §1.2: group names are forward-compatible data, but the known field must be a string array.
+  it('preserves host tool groups and rejects malformed declarations', () => {
+    const agent = { hostTools: ['history', 'scheduler', 'future-group'] };
+    expect(validateGhostManifest({ ...base, agent })).toMatchObject({ ok: true, manifest: { agent } });
+    for (const hostTools of ['history', [3], [null], {}]) {
+      expect(validateGhostManifest({ ...base, agent: { hostTools } }).ok).toBe(false);
+    }
+  });
+
   it.each([
     ['mobile', { channels: ['practice-ui'], panel: 'mobile/panel.html' }],
     ['mainView', { html: 'view.html' }],
+    ['taskView', { html: 'task.html' }],
     ['panel', { html: 'panel.html' }],
     ['card', {}],
     ['agent', {}],
@@ -67,4 +92,13 @@ describe('declaration forward compatibility is not Host authorization', () => {
   ])('still rejects malformed known fields and unsafe paths: %j', (fields) => {
     expect(validateGhostManifest({ ...base, ...fields }).ok).toBe(false);
   });
+});
+
+it('validates opt-in delegation while preserving unrelated future agent fields', () => {
+  const agent = { tasks: true, targets: true, delegation: true, future: extension };
+  expect(validateGhostManifest({ ...base, agent })).toMatchObject({ ok: true, manifest: { agent } });
+  for (const invalid of [{ delegation: true }, { tasks: true, delegation: true }, { tasks: true, targets: true, delegation: 'yes' }]) {
+    expect(validateGhostManifest({ ...base, agent: invalid }).ok).toBe(false);
+  }
+  expect(validateGhostManifest({ ...base, agent: { tasks: true, targets: true } })).toMatchObject({ ok: true });
 });

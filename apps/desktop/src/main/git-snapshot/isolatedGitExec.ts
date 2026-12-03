@@ -11,6 +11,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { operationCheckpoint, operationWait } from '../utils/operationBudget';
 
 import {
   gitExec,
@@ -103,6 +104,11 @@ async function discoveredDriverIsolationArgs(
       { cause },
     );
   }
+  return gitDriverIsolationArgs(stdout);
+}
+
+/** Convert a NUL-separated list of Git config keys into inert driver overrides. */
+export function gitDriverIsolationArgs(stdout: string): string[] {
   const overrides = new Map<string, string>();
   for (const key of stdout.split('\0')) {
     if (!key || !isExecutableDriverKey(key)) continue;
@@ -120,7 +126,8 @@ export async function isolatedGitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
-  const hooksPath = await getEmptyHooksDir();
+  operationCheckpoint();
+  const hooksPath = await operationWait(getEmptyHooksDir());
   const isolation = snapshotGitIsolationArgs(hooksPath);
   const command = withDisabledExternalDiffHelpers(args);
   if (command[0] === 'config') {

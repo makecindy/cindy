@@ -4,9 +4,11 @@ import { resolve } from 'node:path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ts from 'typescript';
-import { responseSpeedActivity } from '@cindy/maker-shared/usage-format';
+import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { useInViewport } from '@/hooks/useInViewport';
+import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
 import {
   RunningTokenRatePopover,
   useRunningTokenRateHistory,
@@ -18,7 +20,8 @@ import {
 } from '@/features/cc-agent/lib/runningTokenUsage';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
-  t: (key: string, values?: { value?: unknown; rate?: unknown }) => `${key}${values?.value ?? values?.rate ?? ''}`,
+  t: (key: string, values?: { rate?: string; tokens?: string }) =>
+    [key, values?.rate ?? values?.tokens].filter(Boolean).join(' '),
 }) }));
 
 // Execute the actual status bar without loading the entire session view's IPC/store graph.
@@ -36,35 +39,45 @@ const ast = ts.createSourceFile(
 const component = ast.statements.find(
   (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'RunningStatusBar',
 );
-if (!component) throw new Error('RunningStatusBar not found');
-const compiled = ts.transpileModule(component.getText(ast), {
+const centerGroup = ast.statements.find(
+  (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'ComposerCenterGroup',
+);
+if (!component || !centerGroup) throw new Error('RunningStatusBar components not found');
+const compiled = ts.transpileModule([centerGroup, component].map(node => node.getText(ast).replace(/^export\s+/, '')).join('\n'), {
   compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const Icon = () => null;
 const deps = {
   React,
-  responseSpeedActivity,
   useCallback,
   useEffect,
   useRef,
   useState,
-  useTranslation: () => ({
-    t: (key: string, values?: { value?: unknown; rate?: unknown }) => `${key}${values?.value ?? values?.rate ?? ''}`,
-  }),
-  useReducedMotion: () => true,
-  useAnimatedNumber: (value: number) => value,
+  useTranslation: () => ({ t: (key: string) => key }),
+  useReducedMotion: vi.fn(() => true),
+  useInViewport,
+  // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
+  useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
+  RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
+  useSparkleAccent: () => undefined,
+  runningTextClass: () => undefined,
+  RunningText: ({ text }: { text: string }) => text,
+  resolveRunningIndicatorPhase: () => 'thinking',
+  RunningTokenCount,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
   Check: Icon,
   Activity: Icon,
   Layers: Icon,
-  Sparkles: Icon,
+  CircleDashed: () => React.createElement('span', { 'data-testid': 'status-queued-icon' }),
+  Sparkles: () => React.createElement('span', { 'data-testid': 'status-working-icon' }),
   Spinner: Icon,
   Square: Icon,
   ArrowDown: Icon,
   STATUS_BAR_FADE_MS: 400,
   RunningTokenRatePopover,
   useRunningTokenRateHistory,
+  useTurnElapsed: vi.fn<() => number | null>(() => 1000),
   formatRecentOutputTokenRate,
   formatRunningTokenCount,
   resolveRunningUsageMeta,
@@ -75,38 +88,156 @@ const RunningStatusBar = new Function(
   `const {${Object.keys(deps).join(',')}} = deps; ${compiled}; return RunningStatusBar;`,
 )(deps) as React.ComponentType<{
   visible: boolean;
-  responseSpeed?: import('@cindy/maker-shared/usage-format').ResponseSpeedSnapshot;
   suppressContent?: boolean;
+  viewVisible?: boolean;
+  preparing?: boolean;
+  queuedWaiting?: boolean;
+  backgroundTasksRunning?: boolean;
+  onStopBackgroundTasks?: () => void;
   rightLeadingSlot?: React.ReactNode;
+  centeredSlot?: React.ReactNode;
+  composerHeaderRef?: React.Ref<HTMLDivElement>;
   status: string;
   reconnectStatus?: string | null;
-  startedAt: number | null;
+  startedAt: number;
   tokenUsage: number;
   outputTokens: number;
   generationDurationMs: number;
-  generationActive?: boolean;
   generationReliable?: boolean;
+  tokenSpeed?: TokenSpeedSnapshot;
 }>;
 
 afterEach(cleanup);
 
-it('clears an older host recent interval immediately when native generation pauses, keeping history', () => {
-  const props = { visible: true, status: 'Generating...', startedAt: Date.now(), tokenUsage: 0,
-    outputTokens: 0, generationDurationMs: 0, generationReliable: true, generationActive: true };
-  const view = render(<RunningStatusBar {...props} />);
-  const measured = { ...props, outputTokens: 370, generationDurationMs: 1000 };
-  view.rerender(<RunningStatusBar {...measured} />);
-  const trigger = () => view.container.querySelector('[data-running-status-meta] button')!;
-  expect(trigger().textContent).toContain('chat.runningStatus.tokenRate');
-  fireEvent.click(trigger());
-  view.rerender(<RunningStatusBar {...measured} generationActive={false} status="Running bash…" />);
-  expect(trigger().textContent).not.toContain('chat.runningStatus.tokenRate');
-  expect(screen.getByRole('dialog').textContent).toContain('370');
-  expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.observedPeak');
-  view.rerender(<RunningStatusBar {...measured} generationActive />);
-  expect(trigger().textContent).not.toContain('chat.runningStatus.tokenRate');
-  view.rerender(<RunningStatusBar {...measured} generationActive outputTokens={470} generationDurationMs={2000} />);
-  expect(trigger().textContent).toContain('chat.runningStatus.tokenRate');
+// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧、文字动画也要摘掉,不能继续逐帧绘制。
+it('keeps the running icon still while the session view is not visible', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  const props = {
+    visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+    outputTokens: 0, generationDurationMs: 0,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+  const textClass = () => container.querySelector('[data-running-status-text]')!.className;
+  expect(still()).toBe('false');
+  expect(textClass()).toContain('status-bar-shimmer');
+  rerender(<RunningStatusBar {...props} viewVisible={false} />);
+  expect(still()).toBe('true');
+  expect(textClass()).not.toContain('status-bar-shimmer');
+});
+
+// 面板撑满等入口没有上报 viewVisible:状态栏自己落在视口外(IntersectionObserver)时也要停。
+it('keeps the running icon still when the status row leaves the viewport', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  let report: (entries: Array<{ isIntersecting: boolean }>) => void = () => {};
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof report) { report = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const props = {
+      visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+      outputTokens: 0, generationDurationMs: 0,
+    };
+    const { container } = render(<RunningStatusBar {...props} />);
+    const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+    expect(still()).toBe('false');
+    act(() => report([{ isIntersecting: false }]));
+    expect(still()).toBe('true');
+    act(() => report([{ isIntersecting: true }]));
+    expect(still()).toBe('false');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
+// cycle pending. The old source check missed the rendered restart and replay.
+it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
+  'restarts the status shimmer without replaying an old cycle after %s',
+  (interruption) => {
+    deps.useReducedMotion.mockReturnValue(false);
+    try {
+      const props = {
+        visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+        outputTokens: 0, generationDurationMs: 0,
+      };
+      const { container, rerender } = render(<RunningStatusBar {...props} />);
+      // 呼吸的重挂载在状态文字上(图标自己在动,不跟着重挂载),所以看文字元素是否被替换。
+      const statusLabel = () => container.querySelector('[data-running-status-text]')!;
+      const playing = statusLabel();
+      const updated = { ...props, tokenUsage: 2 };
+      rerender(<RunningStatusBar {...updated} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(interruption === 'reduced motion');
+      rerender(<RunningStatusBar {...updated}
+        reconnectStatus={interruption === 'reconnect' ? 'Reconnecting' : null}
+        queuedWaiting={interruption === 'queued input'} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(false);
+      rerender(<RunningStatusBar {...updated} />);
+      const restarted = statusLabel();
+      expect(restarted).not.toBe(playing);
+      fireEvent.animationEnd(restarted);
+      expect(statusLabel()).toBe(restarted);
+    } finally {
+      deps.useReducedMotion.mockReturnValue(true);
+    }
+  },
+);
+
+// #11299:队列里还有没派发的消息时,底部状态栏要说明在等什么,并且不能把上一轮
+// 的计时 / token 当成当前这轮的指标显示出来;图标也要与「正在处理」区分开。
+it('shows the queued reason and hides the previous turn metrics while the queue waits', () => {
+  const props = {
+    visible: true, preparing: true, queuedWaiting: true, status: '排队中',
+    startedAt: 1, tokenUsage: 1234, outputTokens: 1234, generationDurationMs: 1000,
+  };
+  const { container } = render(<RunningStatusBar {...props} />);
+  expect(screen.getByText('排队中')).toBeTruthy();
+  expect(container.querySelector('[data-running-status-meta]')).toBeNull();
+  expect(screen.getByTestId('status-queued-icon')).toBeTruthy();
+  expect(screen.queryByTestId('status-working-icon')).toBeNull();
+});
+
+// Unit: the composer owns its live plugin anchor across runtime suppression.
+// The old null-return/source checks missed idle controls and plan preservation.
+it('keeps the composer anchor and centered controls mounted while runtime content appears and disappears', () => {
+  const anchor = React.createRef<HTMLDivElement>();
+  const props = { visible: false, status: 'Done', startedAt: 1, tokenUsage: 0,
+    outputTokens: 0, generationDurationMs: 0, composerHeaderRef: anchor,
+    centeredSlot: <button>Plan control</button> };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const mounted = anchor.current;
+  expect(mounted?.isConnected).toBe(true);
+  expect(screen.getByRole('button', { name: 'Plan control' })).toBeTruthy();
+  expect(container.querySelector('[data-running-status-label]')).toBeNull();
+  rerender(<RunningStatusBar {...props} visible status="Running" />);
+  expect(anchor.current).toBe(mounted);
+  expect(container.querySelector('[data-running-status-label]')?.textContent).toBe('Running');
+  rerender(<RunningStatusBar {...props} suppressContent />);
+  expect(anchor.current).toBe(mounted);
+  expect(screen.getAllByRole('button', { name: 'Plan control' })).toHaveLength(1);
+  expect(container.querySelector('[data-running-status-label]')).toBeNull();
+  expect(container.querySelector('[data-running-status-meta]')).toBeNull();
+  rerender(<RunningStatusBar {...props} suppressContent centeredSlot={null} composerHeaderRef={undefined} />);
+  expect(container.firstChild).toBeNull();
+});
+
+it('keeps background stop available during remote preparation without displaying old metrics', () => {
+  const stop = vi.fn();
+  const props = { visible: true, preparing: true, status: 'Waiting for remote response',
+    startedAt: 1, tokenUsage: 1234, outputTokens: 1234, generationDurationMs: 1000 };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  expect(container.querySelector('[data-running-status-meta]')).toBeNull();
+  rerender(<RunningStatusBar {...props} backgroundTasksRunning onStopBackgroundTasks={stop} />);
+  fireEvent.click(screen.getByRole('button', { name: 'chat.backgroundActivity.stopAll' }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(container.querySelector('[data-running-status-meta]')?.textContent).not.toContain('1234');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it.each([false, true])('reconnect hides stale speed and pinned history, then waits for fresh samples (pinned=%s)', (pinned) => {
@@ -183,15 +314,54 @@ it('opens measured zero history and restores fallback across reliability and tur
   expect(trigger()).not.toBeNull();
 });
 
-it.each(['running', 'stopped', 'completed'] as const)(
-  'plan review preserves the collapsed indicator and suppresses a pinned panel (%s)',
-  (state) => {
-    const visible = state === 'running';
-    const responseSpeed = state === 'completed' ? {
-      phase: 'complete' as const, waitOrigin: 'turn' as const, firstResponseMs: 1000, waitingMs: 0,
-      durationMs: 1000, outputTokens: 100, estimated: false, averageRate: 100, recentRate: 100,
-      samples: [{ durationMs: 1000, outputTokens: 100, rate: 100 }], sampledAt: Date.now(),
-    } : undefined;
+it('shows the last measurement in the panel during tool execution and request warm-up', () => {
+  const speed = { rate: 85, average: 100, tokens: 500, elapsedMs: 5_000, streaming: true, peak: 1750 };
+  const props = {
+    visible: true,
+    status: 'Running bash…',
+    startedAt: 1,
+    tokenUsage: 500,
+    outputTokens: 500,
+    generationDurationMs: 5_000,
+    generationReliable: true,
+    tokenSpeed: speed,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const trigger = () => container.querySelector('[data-running-status-meta] button');
+  fireEvent.click(trigger()!);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  const currentRate = () => screen.getByText('chat.runningStatus.currentRate').nextElementSibling;
+  const value = (label: string) => screen.getByText(label).nextElementSibling;
+  expect(currentRate()?.textContent).toContain('85');
+  rerender(
+    <RunningStatusBar {...props} tokenSpeed={{ ...speed, streaming: false, rate: speed.average, totalOutputTokens: 5_300 }} />,
+  );
+  expect(trigger()?.textContent).not.toContain('tokenRate');
+  expect(currentRate()?.textContent).toContain('85');
+  expect(value('chat.runningStatus.averageRate')?.textContent).toContain('100');
+  expect(value('chat.runningStatus.outputTotal')?.textContent).toContain('5.3k');
+  expect(value('chat.runningStatus.observedPeak')?.textContent).not.toContain('—');
+
+  rerender(<RunningStatusBar {...props} tokenSpeed={{ ...speed, rate: 0 }} />);
+  expect(trigger()?.textContent).not.toContain('tokenRate');
+  expect(currentRate()?.textContent).toContain('85');
+
+  rerender(<RunningStatusBar {...props} tokenSpeed={{ ...speed, rate: 100 }} />);
+  expect(currentRate()?.textContent).toContain('100');
+  // A new host settles during a tool pause. Both surfaces get the same timestamped reading.
+  const latest = { rate: 41.4, atMs: 5_000, kind: 'request' as const, measuredAt: Date.now() };
+  rerender(<RunningStatusBar {...props} tokenSpeed={{ ...speed, streaming: false,
+    measurement: { average: 37, latest } }} />);
+  // The status bar shows the speed itself, without a "recent" label in front of it.
+  expect(trigger()?.textContent).toContain('chat.runningStatus.tokenRate');
+  expect(trigger()?.textContent).not.toContain('recentTokenRate');
+  expect(screen.getByText('chat.runningStatus.lastRequestRate', { selector: 'div' }).nextElementSibling?.textContent).toContain('41.4');
+  expect(value('chat.runningStatus.averageRate')?.textContent).toContain('37');
+});
+
+it.each([true, false])(
+  'plan review preserves the collapsed indicator and suppresses a pinned panel (running=%s)',
+  (visible) => {
     const props = {
       visible: true,
       status: 'Thinking',
@@ -211,7 +381,6 @@ it.each(['running', 'stopped', 'completed'] as const)(
       <RunningStatusBar
         {...props}
         visible={visible}
-        responseSpeed={responseSpeed}
         suppressContent
         rightLeadingSlot={indicator}
       />,
@@ -221,102 +390,86 @@ it.each(['running', 'stopped', 'completed'] as const)(
     expect(screen.queryByRole('button', { name: 'titleBar.close' })).toBeNull();
 
     // Explicit suppression without an independent indicator leaves no row behind.
-    rerender(<RunningStatusBar {...props} visible={visible} responseSpeed={responseSpeed} suppressContent />);
+    rerender(<RunningStatusBar {...props} visible={visible} suppressContent />);
     expect(container.childElementCount).toBe(0);
   },
 );
 
-it('keeps the control indicator before completed speed metadata but leaves an idle row empty', () => {
-  const props = { visible: false, status: 'Done', startedAt: null,
-    tokenUsage: 0, outputTokens: 0, generationDurationMs: 0 };
-  const view = render(<RunningStatusBar {...props} />);
-  expect(view.container.childElementCount).toBe(0);
-  const indicator = <button aria-label="Controlled session">Device</button>;
-  view.rerender(<RunningStatusBar {...props} rightLeadingSlot={indicator} />);
-  const control = screen.getByRole('button', { name: 'Controlled session' });
-  expect(view.container.querySelector('[data-running-status-meta]')).toBeNull();
-  view.rerender(<RunningStatusBar {...props} rightLeadingSlot={indicator}
-    responseSpeed={{ phase: 'complete', waitOrigin: 'turn', firstResponseMs: 1000, waitingMs: 0,
-      durationMs: 1000, outputTokens: 100, estimated: false, averageRate: 100, recentRate: 100,
-      samples: [{ durationMs: 1000, outputTokens: 100, rate: 100 }], sampledAt: Date.now() }} />);
-  const meta = view.container.querySelector('[data-running-status-meta]')!;
-  expect(meta.textContent).toContain('chat.runningStatus.lastGeneration');
-  expect(control.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  fireEvent.click(meta.querySelector('button')!);
-  expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.finalAverage');
+// 回合已结束、只有后台命令在跑:有命令仍在工作(跑测试、构建)时写「正在后台工作」并保留呼吸;
+// 只剩长驻服务(本地预览服务等)时任务已做完,写「后台服务运行中」且不再呼吸。
+// 插件引擎回答完仍在自己干活(2026-11-20 Antigravity)时写「正在后台继续工作」,不说成后台子任务。
+it.each([
+  ['commands still working', 2, 1, false, 'chat.backgroundActivity.bashWorkStatus', true],
+  ['only long-lived services left', 2, 0, false, 'chat.backgroundActivity.bashServiceStatus', false],
+  ['a plugin engine still working after its answer', 0, 0, true, 'chat.backgroundActivity.pluginEngineStatus', true],
+] as const)('background commands: %s', (_label, total, working, pluginEngine, statusKey, shimmers) => {
+  const Bar = RunningStatusBar as React.ComponentType<Record<string, unknown>>;
+  const { container } = render(<Bar
+    visible status="Done" startedAt={1} tokenUsage={0} outputTokens={0} generationDurationMs={0}
+    backgroundTasksRunning backgroundBashOnlyCount={total} backgroundBashWorkCount={working}
+    backgroundPluginEngine={pluginEngine}
+  />);
+  expect(screen.getByText(statusKey)).toBeTruthy();
+  expect(container.querySelector('.status-bar-shimmer') !== null).toBe(shimmers);
 });
 
-it('retains a completed response after fade, navigation/remount, then replaces it at the next turn', () => {
-  vi.useFakeTimers();
+it('shows streamed token count while tokenSpeed is warming up with rate 0', () => {
+  const { container, rerender } = render(
+    <RunningStatusBar
+      visible
+      status="Generating..."
+      startedAt={1}
+      tokenUsage={0}
+      outputTokens={0}
+      generationDurationMs={0}
+      generationReliable
+      tokenSpeed={{ rate: 0, average: 60, tokens: 120, elapsedMs: 2_000, streaming: true }}
+    />,
+  );
+  const trigger = () => container.querySelector('[data-running-status-meta] button');
+  expect(trigger()?.textContent).toContain('chat.runningStatus.tokenCount');
+  expect(trigger()?.textContent).not.toContain('chat.runningStatus.tokenRate');
+
+  rerender(
+    <RunningStatusBar
+      visible
+      status="Generating..."
+      startedAt={1}
+      tokenUsage={0}
+      outputTokens={0}
+      generationDurationMs={0}
+      generationReliable
+      tokenSpeed={{ rate: 85, average: 70, tokens: 210, elapsedMs: 3_000, streaming: true, peak: 85 }}
+    />,
+  );
+  expect(trigger()?.textContent).toContain('chat.runningStatus.tokenRate');
+
+  // After a tool call starts a new request within the same turn, streaming=true & rate=0 falls back to tokenCount.
+  rerender(
+    <RunningStatusBar
+      visible
+      status="Generating..."
+      startedAt={1}
+      tokenUsage={0}
+      outputTokens={0}
+      generationDurationMs={0}
+      generationReliable
+      tokenSpeed={{ rate: 0, average: 70, tokens: 230, elapsedMs: 3_400, streaming: true, peak: 85 }}
+    />,
+  );
+  expect(trigger()?.textContent).toContain('chat.runningStatus.tokenCount');
+  expect(trigger()?.textContent).not.toContain('chat.runningStatus.tokenRate');
+});
+
+it('shows tokens alone until the executing device supplies elapsed time', () => {
+  deps.useTurnElapsed.mockReturnValue(null);
   try {
-    const speed = { phase: 'complete', waitOrigin: 'turn', firstResponseMs: 2000, waitingMs: 0,
-      durationMs: 4000, outputTokens: 300, estimated: false, averageRate: 75, recentRate: 75,
-      samples: [{ durationMs: 1000, outputTokens: 100, rate: 100 }], sampledAt: Date.now() } as const;
-    const props = { visible: false, status: 'Done', startedAt: null, tokenUsage: 500,
-      outputTokens: 300, generationDurationMs: 4000, responseSpeed: { ...speed, samples: [...speed.samples] } };
-    const view = render(<RunningStatusBar {...props} />);
-    act(() => vi.advanceTimersByTime(60_000));
-    const trigger = () => view.container.querySelector('[data-running-status-meta] button');
-    expect(trigger()?.textContent).toContain('chat.runningStatus.lastGeneration');
-    fireEvent.click(trigger()!);
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.finalAverage');
-    expect(screen.getByRole('dialog').textContent).toContain('75');
-    view.unmount();
-    const restored = render(<RunningStatusBar {...props} />);
-    expect(restored.container.textContent).toContain('chat.runningStatus.lastGeneration');
-    restored.rerender(<RunningStatusBar {...props} visible startedAt={Date.now()}
-      responseSpeed={{ ...props.responseSpeed, phase: 'waiting', firstResponseMs: null, waitingMs: 0,
-        outputTokens: 0, durationMs: 0, recentRate: null, averageRate: null, samples: [] }} />);
-    expect(restored.container.textContent).not.toContain('chat.runningStatus.lastGeneration');
-    expect(restored.container.textContent).toContain('chat.runningStatus.responseWaiting');
-  } finally { vi.useRealTimers(); }
-});
-
-it('expires a stalled live rate while preserving an inspectable curve, and distinguishes tool pause', () => {
-  vi.useFakeTimers();
-  try {
-    const speed = { phase: 'generating', waitOrigin: 'turn', firstResponseMs: 1000, waitingMs: 0,
-      durationMs: 2000, outputTokens: 80, estimated: true, averageRate: 40, recentRate: 370,
-      samples: [{ durationMs: 2000, outputTokens: 80, rate: 370 }], sampledAt: Date.now() } as const;
-    const props = { visible: true, status: 'Generating...', startedAt: Date.now(), tokenUsage: 500,
-      outputTokens: 0, generationDurationMs: 0, responseSpeed: { ...speed, samples: [...speed.samples] } };
-    const view = render(<RunningStatusBar {...props} />);
-    fireEvent.click(view.container.querySelector('[data-running-status-meta] button')!);
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.currentRate');
-    act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.responsePending');
-    expect(view.container.querySelector('[data-running-status-meta] button')?.textContent)
-      .not.toContain('chat.runningStatus.estimatedTokenRate');
-    view.rerender(<RunningStatusBar {...props} status="Tool running"
-      responseSpeed={{ ...props.responseSpeed, phase: 'paused', recentRate: null }} />);
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.generationPaused');
-    view.rerender(<RunningStatusBar {...props} status="Running bash…"
-      responseSpeed={{ ...props.responseSpeed, phase: 'paused', toolActive: true, recentRate: null }} />);
-    expect(view.container.textContent).toContain('chat.runningStatus.toolRunning');
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.toolRunning');
-    view.rerender(<RunningStatusBar {...props}
-      responseSpeed={{ ...props.responseSpeed, phase: 'waiting', waitingMs: 1000, recentRate: null }} />);
-    expect(view.container.textContent).toContain('chat.runningStatus.responsePending');
-    expect(screen.getByRole('dialog').textContent).toContain('chat.runningStatus.responsePending');
-  } finally { vi.useRealTimers(); }
-});
-
-it.each(['failed', 'cancelled', 'retrying'] as const)('shows %s consistently in the retained entry and card', (activity) => {
-  const terminal = activity !== 'retrying';
-  const key = activity === 'failed' ? 'responseFailed' : activity === 'cancelled' ? 'responseCancelled' : 'responseRetrying';
-  const speed: import('@cindy/maker-shared/usage-format').ResponseSpeedSnapshot = {
-    phase: terminal ? 'complete' : 'paused', waitOrigin: 'turn', firstResponseMs: 1000, waitingMs: 0,
-    durationMs: 2000, outputTokens: 80, estimated: true, recentRate: null, averageRate: 40,
-    samples: [{ durationMs: 2000, outputTokens: 80, rate: 40 }], sampledAt: Date.now(),
-    ...(terminal ? { outcome: activity as 'failed' | 'cancelled' } : { retrying: true }),
-  };
-  const view = render(<RunningStatusBar visible={!terminal} status="Done" startedAt={null}
-    tokenUsage={500} outputTokens={80} generationDurationMs={2000} responseSpeed={speed} />);
-  const trigger = view.container.querySelector('[data-running-status-meta] button')!;
-  expect(trigger.textContent).toContain(`chat.runningStatus.${key}`);
-  expect(trigger.textContent).not.toContain('chat.runningStatus.tokenRate');
-  fireEvent.click(trigger);
-  expect(screen.getByRole('dialog').textContent).toContain(`chat.runningStatus.${key}`);
-  expect(screen.getByRole('dialog').textContent).not.toContain('chat.runningStatus.finalAverage');
-  expect(screen.getByRole('dialog').textContent).toContain('40');
+    const { container } = render(<RunningStatusBar visible status="Thinking" startedAt={1}
+      tokenUsage={1000} outputTokens={100} generationDurationMs={5000} />);
+    const meta = container.querySelector('[data-running-status-meta]')!;
+    expect(meta.textContent).toContain('tokenCount');
+    expect(meta.textContent).not.toMatch(/·|0s/);
+  } finally {
+    deps.useTurnElapsed.mockReturnValue(1000);
+  }
 });

@@ -45,11 +45,32 @@ beforeEach(() => {
     return { ...request, model: route.model, providerId: route.providerId, effort: route.effort ?? '' };
   });
 });
+// Unit: the opening boundary must persist membership independently of cwd.
+it('persists the selected project while initializing Git only in the execution directory', async () => {
+  const opened = await openSession({ id: 'task', body: { ...body,
+    workspaceKind: 'project', projectDir: '/product', workingDir: '/temporary/checkout' } });
+  expect(h.values).toHaveBeenCalledWith(expect.objectContaining({ projectDir: '/product', workingDir: '/temporary/checkout' }));
+  expect(opened.row.projectDir).toBe('/product');
+  expect(h.bootstrap).toHaveBeenCalledWith(expect.objectContaining({ workingDir: '/temporary/checkout' }));
+});
 it.each(['desktop', 'plugin'] as const)('opens the same normal Session for %s without inventing model/permission defaults', async source => {
   const opened = await openSession({ id: 'session', body, source });
   expect(opened.row).toMatchObject({ id: 'session', model: 'model', providerId: 'connected', agentKind: 'codex',
     effort: '', permissionMode: 'ask', source, workingDir: '/dialogue/session' });
   expect(h.run).toHaveBeenCalledOnce();
+});
+// User decision (2026-11-27): opening a pure page does not need execution settings.
+// Unit regression: exercise the real Session writer with a model service that rejects all requests.
+it('persists a page Session without an Agent, model or directory', async () => {
+  const admit = vi.fn(async () => { throw new Error('No models'); });
+  setSessionOpeningModelAdmission(admit);
+  await openSession({ id: 'page', source: 'plugin-page', body: { title: 'Page' } });
+  expect(h.values).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: 'page', title: 'Page', source: 'plugin-page', model: '', agentKind: '', workingDir: null,
+    projectDir: null, listMessageCount: 0,
+  }));
+  expect(admit).not.toHaveBeenCalled();
+  expect(h.bootstrap).not.toHaveBeenCalled();
 });
 it('rejects an unavailable route before directory preparation and persistence', async () => {
   await expect(openSession({ body: { ...body, providerId: 'disconnected' } })).rejects.toThrow('供应商');
@@ -90,6 +111,23 @@ it("leaves model admission to the computer running the agent when the task's age
   const opened = await openSession({ id: 'device-task', body: { ...body, model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' } });
   expect(opened.row).toMatchObject({ model: 'spark/qwen', providerId: 'spark', agentDeviceId: 'device-b' });
   expect(h.run).toHaveBeenCalledOnce();
+});
+
+it('passes an explicitly empty SSH effort through persistence and first startup', async () => {
+  const bootstrap = vi.fn(async (row: OpenedSessionRow) => row.effort);
+  const opened = await openSession(
+    {
+      id: 'ssh-no-effort',
+      body: { ...body, remoteHostId: 'remote-mac', effort: '' },
+    },
+    bootstrap,
+  );
+  expect(opened.row).toMatchObject({ remoteHostId: 'remote-mac', effort: '' });
+  expect(bootstrap).toHaveBeenCalledWith(
+    expect.objectContaining({ remoteHostId: 'remote-mac', effort: '' }),
+    expect.any(Function),
+  );
+  expect(opened.value).toBe('');
 });
 
 it('still admits the model here for a blank agent computer', async () => {

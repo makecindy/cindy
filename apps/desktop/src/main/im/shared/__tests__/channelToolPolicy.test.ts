@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../channelToolPolicy';
 
+// Unit: the production channel approval guard accepts complete ACP command metadata, even with a display title.
+it('requires the command input for an ACP command approval', () => {
+  const metadata = { acpToolKind: 'execute', acpPolicyToolName: 'Bash' };
+  expect(checkChannelDestructiveToolCall('Run command', { command: 'pwd' }, metadata)).toEqual({
+    destructive: false,
+  });
+  expect(checkChannelDestructiveToolCall('Run command', {}, metadata)).toEqual({
+    destructive: true, reason: 'ACP command missing',
+  });
+});
+
 describe('production channel policy for Pi management', () => {
   it.each(['cindy_pi_command', 'cindy_pi_extension', 'mcp__cindy__cindy_pi_command'])('requires confirmation for %s mutations', name => {
     for (const args of [['update'], ['update', '--self'], ['update', '--all'], ['update', '--extensions'],
@@ -48,5 +59,14 @@ describe('channel policy for scheduler command execution', () => {
         toolParams: { name: 'call_tool', args: { name, args: {} } },
       })).toBe(false);
     }
+  });
+});
+
+describe('channel policy for Host app update cards', () => {
+  it.each([
+    ['cindy.app.update', { from: '0.1.86', to: '0.1.90' }],
+    ['cindy.app.auto_update', { enabled: true }],
+  ])('lets the owner answer the %s card instead of hard-denying it', (toolName, input) => {
+    expect(checkChannelDestructiveToolCall(toolName, input)).toEqual({ destructive: false });
   });
 });

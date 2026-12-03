@@ -1,12 +1,18 @@
 /**
  * 群聊输入框里的 @ 点名：纯文本解析，不依赖 React 与 IPC。
  *
- * 输入框是普通 textarea，点名以 `@名字 ` 的形式留在正文里。发送时以正文为准重新解析
- * （手打的 `@小满` 与从候选里选的效果一致）。选择候选时记下的 botId 用于消歧，
- * 成员离群后仍保留显式目标，由宿主拒绝失效目标。宿主按解析结果决定谁回答
- * （docs/product-rules/bot-group-chat.md §4.1）。
+ * 输入框是普通 textarea，点名以 `@名字 ` 的形式留在正文里。发送时以正文为准重新解析。
+ * 一个 @ 只指向一个身份：从候选里选的按记下的 botId；手打的名字先按完整名（显示名或旧完整名）找，
+ * 没有人叫这个完整名字时才按短名（昵称／原名）找，仍对应多位成员就谁也不点名，
+ * 由输入框提示从列表选择。成员离群后仍保留显式目标，由宿主拒绝失效目标。
+ * 宿主按解析结果决定谁回答（docs/product-rules/bot-group-chat.md §4.1）。
  */
 import type { BotGroupMention } from './botGroupChat.js';
+
+/** Wire broadcast identity stays distinct from individually named actors. */
+export function botGroupMentionAudience(mentions: BotGroupMention): 'humans' | 'bots' | 'everyone' | undefined {
+  return mentions.allBots ? (mentions.all ? 'everyone' : 'bots') : mentions.all ? 'humans' : undefined;
+}
 
 export interface BotGroupMentionMember {
   botId: string;
@@ -14,12 +20,16 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  aliases?: readonly string[];
 }
 
-/** A mention picked from the candidate list; `label` is the text after `@`. */
+/** An explicitly picked mention; `label` is the text after `@`. */
 export interface BotGroupTrackedMention {
   botId: string;
   label: string;
+  /** Inserted by the reply action; a new reply can replace its intact prefix. */
+  replyAuthor?: true;
   /** UTF-16 index of this picked token's `@` in the untrimmed draft. */
   start: number;
 }
@@ -55,33 +65,49 @@ function endsAtBoundary(label: string, next: string | undefined): boolean {
 interface LabelEntry {
   label: string;
   all: boolean;
+  allBots?: boolean;
+  /** Members whose current or legacy full name is this label. */
   botIds: string[];
+  /** Members this label is only a short name (nickname / undecorated name) of. */
+  aliasIds: string[];
+}
+
+/**
+ * Who an unpicked `@label` names: exactly one identity or nobody. A member whose current or legacy full name
+ * is the label wins over members it is only a short name of (「@Cindy」 is the member named
+ * 「Cindy」, not 「Cindy (Chris)」); a label several members still share names none of them.
+ */
+function typedTargets(entry: LabelEntry): { botIds: string[]; ambiguous: boolean } {
+  const candidates = entry.botIds.length ? entry.botIds : entry.aliasIds;
+  return candidates.length > 1 ? { botIds: [], ambiguous: true } : { botIds: candidates, ambiguous: false };
 }
 
 function buildLabelEntries(
   members: readonly BotGroupMentionMember[],
   allLabels: readonly string[],
-  tracked: readonly BotGroupTrackedMention[],
+  allBotLabels: readonly string[] = [],
 ): LabelEntry[] {
   const byLabel = new Map<string, LabelEntry>();
   for (const raw of allLabels) {
     const label = raw.trim();
-    if (label) byLabel.set(label, { label, all: true, botIds: [] });
+    if (label) byLabel.set(label, { label, all: true, botIds: [], aliasIds: [] });
+  }
+  for (const raw of allBotLabels) {
+    const label = raw.trim();
+    if (label) byLabel.set(label, { label, all: false, allBots: true, botIds: [], aliasIds: [] });
   }
   for (const member of members) {
-    for (const raw of [member.name, member.nickname || member.displayName || '']) {
+    const add = (raw: string, full: boolean) => {
       const label = raw.trim();
-      if (!label || byLabel.get(label)?.all) continue;
-      const entry = byLabel.get(label) ?? { label, all: false, botIds: [] };
-      if (!entry.botIds.includes(member.botId)) entry.botIds.push(member.botId);
+      if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) return;
+      const entry = byLabel.get(label) ?? { label, all: false, botIds: [], aliasIds: [] };
+      const owners = full ? entry.botIds : entry.aliasIds;
+      if (!owners.includes(member.botId)) owners.push(member.botId);
       byLabel.set(label, entry);
-    }
-  }
-  // Keep an explicit pick even after it disappears from the live roster. This
-  // records intent, not membership: the host must reject unavailable targets.
-  for (const mention of tracked) {
-    const label = mention.label.trim();
-    if (label && !byLabel.has(label)) byLabel.set(label, { label, all: false, botIds: [] });
+    };
+    add(member.name, true);
+    for (const alias of member.aliases ?? []) add(alias, true);
+    add(member.nickname || member.displayName || '', false);
   }
   // 最长优先：`@小满满` 不能先被 `@小满` 截走。
   return [...byLabel.values()].sort((a, b) => b.label.length - a.label.length);
@@ -91,16 +117,51 @@ interface MentionToken {
   start: number;
   end: number;
   entry: LabelEntry;
+  picked?: true;
 }
 
-function scanMentionTokens(text: string, entries: readonly LabelEntry[]): MentionToken[] {
+function validPickedLabel(text: string, mention: BotGroupTrackedMention): string | undefined {
+  const { start } = mention;
+  const label = mention.label.trim();
+  return label && start >= 0 && isMentionStart(text, start)
+    && text.startsWith(`@${label}`, start) && endsAtBoundary(label, text[start + 1 + label.length])
+    ? label : undefined;
+}
+
+function scanMentionTokens(text: string, entries: readonly LabelEntry[], tracked: readonly BotGroupTrackedMention[] = []): MentionToken[] {
+  const pickedByStart = new Map<number, MentionToken>();
+  for (const mention of tracked) {
+    const label = validPickedLabel(text, mention);
+    if (!label) continue;
+    const start = mention.start;
+    const end = start + 1 + label.length;
+    const existing = pickedByStart.get(start);
+    if (existing?.end === end) existing.entry.botIds.push(mention.botId);
+    else if (!existing || end > existing.end) pickedByStart.set(start, {
+      start, end, picked: true, entry: { label, all: false, botIds: [mention.botId], aliasIds: [] },
+    });
+  }
+  // Reserve explicit spans before looking up typed names. A longer name may
+  // start before a pick, or at the pick and extend into the surrounding text.
+  return scanMentionRanges(text, entries, [...pickedByStart.values()].sort((a, b) => a.start - b.start));
+}
+
+/** Match within the gaps between already identified, ordered mention ranges. */
+function scanMentionRanges(text: string, entries: readonly LabelEntry[], reserved: readonly MentionToken[] = []): MentionToken[] {
+  let reservedIndex = 0;
   const tokens: MentionToken[] = [];
   let index = text.indexOf('@');
   while (index >= 0) {
     let next = index + 1;
-    if (isMentionStart(text, index)) {
+    while (reserved[reservedIndex] && reserved[reservedIndex]!.start < index) reservedIndex++;
+    const pick = reserved[reservedIndex];
+    if (pick?.start === index) {
+      tokens.push(pick);
+      next = pick.end;
+    } else if (isMentionStart(text, index)) {
       const entry = entries.find(
         (candidate) =>
+          (!pick || index + 1 + candidate.label.length <= pick.start) &&
           text.startsWith(candidate.label, index + 1) &&
           endsAtBoundary(candidate.label, text[index + 1 + candidate.label.length]),
       );
@@ -115,31 +176,90 @@ function scanMentionTokens(text: string, entries: readonly LabelEntry[]): Mentio
   return tokens;
 }
 
+interface MentionInput {
+  members: readonly BotGroupMentionMember[];
+  allLabels: readonly string[];
+  allBotLabels?: readonly string[];
+  tracked?: readonly BotGroupTrackedMention[];
+}
+
+/**
+ * Typed `@name` tokens that several members share and no pick settles, in text order. They
+ * name nobody (see `resolveBotGroupMentions`); the composer asks to pick from the list.
+ */
+export function ambiguousBotGroupMentionLabels(text: string, input: MentionInput): string[] {
+  const entries = buildLabelEntries(input.members, input.allLabels, input.allBotLabels);
+  const labels: string[] = [];
+  for (const token of scanMentionTokens(text, entries, input.tracked)) {
+    if (token.picked || token.entry.all || token.entry.allBots || !typedTargets(token.entry).ambiguous) continue;
+    if (!labels.includes(token.entry.label)) labels.push(token.entry.label);
+  }
+  return labels;
+}
+
 /**
  * Resolve who a group message addresses. Mentions are re-derived from the text
  * at send time; a tracked pick also preserves a stale target for host validation.
+ * One `@` names one identity: a pick names what was picked, a typed name names its only
+ * owner, and a typed name several members share names nobody (never all of them).
  */
 export function resolveBotGroupMentions(
   text: string,
-  input: {
-    members: readonly BotGroupMentionMember[];
-    allLabels: readonly string[];
-    tracked?: readonly BotGroupTrackedMention[];
-  },
+  input: MentionInput,
 ): BotGroupMention {
-  const entries = buildLabelEntries(input.members, input.allLabels, input.tracked ?? []);
+  const entries = buildLabelEntries(input.members, input.allLabels, input.allBotLabels);
   const botIds: string[] = [];
   let all = false;
-  for (const token of scanMentionTokens(text, entries)) {
+  let allBots = false;
+  for (const token of scanMentionTokens(text, entries, input.tracked)) {
     if (token.entry.all) all = true;
-    const picked = (input.tracked ?? []).filter(mention => !token.entry.all &&
-      mention.start === token.start && mention.label.trim() === token.entry.label);
-    for (const botId of picked.length ? picked.map(mention => mention.botId) : token.entry.botIds) {
+    if (token.entry.allBots) allBots = true;
+    for (const botId of token.picked ? token.entry.botIds : typedTargets(token.entry).botIds) {
       if (!botIds.includes(botId)) botIds.push(botId);
     }
   }
   // 按正文里点名的先后输出：宿主直接按这个顺序轮流发言（bot-group-chat.md §4.1）。
-  return { all, botIds };
+  return { all, ...(allBots ? { allBots: true } : {}), botIds };
+}
+
+export interface BotGroupRelayStep {
+  botId: string;
+  task: string;
+}
+
+/** Words that join one step to the next (「，然后 @B」); they belong to neither step's task. */
+const STEP_CONNECTOR = /(?:然后|接着|随后|之后|最后|再由|再|\b(?:and then|then|next))\s*$/i;
+/** A later step starts on a new line or after sentence / list punctuation. */
+const STEP_BOUNDARY = /(?:^|[\n，,。.;；、→>：:])\s*$/;
+const STEP_EDGE = /^[\s，,。.;；、→>：:\-]+|[\s，,。.;；、→>：:\-]+$/g;
+
+/**
+ * Steps written out in a 分工 request: every `@name` names one teammate and the words after it,
+ * up to the next step, are its task (「@A 出方案，@B 按方案实现，然后 @C 测一遍」).
+ * Returns null unless the whole text reads that way, so anything else goes to the organizer:
+ * a mention inside a sentence (「@A 和 @B 一起做」), an empty task, @所有人 or an ambiguous name
+ * (bot-group-chat.md §7.0). Text before the first step is shared context, not a step.
+ */
+export function splitBotGroupRelaySteps(
+  text: string,
+  input: { members: readonly BotGroupMentionMember[]; allLabels: readonly string[]; allBotLabels?: readonly string[] },
+): BotGroupRelayStep[] | null {
+  const tokens = scanMentionTokens(text, buildLabelEntries(input.members, input.allLabels, input.allBotLabels));
+  if (!tokens.length) return null;
+  // An @ that is not a teammate (renamed since it was picked) would drop or garble a step.
+  if (/@\S/.test(text.slice(0, tokens[0]!.start))) return null;
+  const steps: BotGroupRelayStep[] = [];
+  for (const [index, token] of tokens.entries()) {
+    const [botId] = token.entry.all || token.entry.allBots ? [] : typedTargets(token.entry).botIds;
+    if (!botId) return null;
+    if (index > 0 && !STEP_BOUNDARY.test(text.slice(tokens[index - 1]!.end, token.start).replace(STEP_CONNECTOR, ''))) return null;
+    // A connector only leads into the next step; the last step keeps its words.
+    const span = text.slice(token.end, tokens[index + 1]?.start ?? text.length);
+    const task = (index + 1 < tokens.length ? span.replace(STEP_CONNECTOR, '') : span).replace(STEP_EDGE, '');
+    if (!task || /@\S/.test(task)) return null;
+    steps.push({ botId, task });
+  }
+  return steps;
 }
 
 /** Move intact picked tokens with a text edit; forget tokens the edit replaces. */
@@ -149,6 +269,7 @@ export function retainBotGroupTrackedMentions(
   input: {
     members: readonly BotGroupMentionMember[];
     allLabels: readonly string[];
+    allBotLabels?: readonly string[];
     tracked: readonly BotGroupTrackedMention[];
     /** Previous selection start (or new caret after deletion) disambiguates identical tokens. */
     editStart?: number;
@@ -170,19 +291,24 @@ export function retainBotGroupTrackedMentions(
     if (mention.start >= previousEnd) return [{ ...mention, start: mention.start + delta }];
     return []; // This particular token was edited or deleted, even if a namesake remains.
   });
-  const entries = buildLabelEntries(input.members, input.allLabels, tracked);
-  const tokens = scanMentionTokens(text, entries);
-  return tracked.filter(mention => tokens.some(token => !token.entry.all &&
-    token.start === mention.start && token.entry.label === mention.label.trim()));
+  return tracked.filter(mention => validPickedLabel(text, mention));
 }
 
 /** The `@query` being typed right before the caret, if any. */
-export function findBotGroupMentionQuery(text: string, caret: number): BotGroupMentionQuery | null {
+export function findBotGroupMentionQuery(
+  text: string, caret: number,
+  candidates: readonly { name: string }[] = [],
+): BotGroupMentionQuery | null {
   const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
-  const at = before.lastIndexOf('@');
+  const at = Math.max(before.lastIndexOf('@'), before.lastIndexOf('＠'));
   if (at < 0 || !isMentionStart(before, at)) return null;
   const query = before.slice(at + 1);
-  if (query.length > MAX_MENTION_QUERY_CHARS || /\s/.test(query)) return null;
+  if (query.length > MAX_MENTION_QUERY_CHARS || /\s/.test(query)) {
+    const prefix = query.normalize('NFKC').toLowerCase();
+    if (/\s$/.test(query) || !candidates.some(member =>
+      member.name.normalize('NFKC').trim().toLowerCase().startsWith(prefix),
+    )) return null;
+  }
   return { start: at, query };
 }
 
@@ -215,9 +341,40 @@ export function insertBotGroupMention(
   return { text: text.slice(0, range.start) + inserted + after, caret };
 }
 
+/** A quote tap edits only the automatic prefix. Manual picks keep their identity and position in the body. */
+export function botGroupReplyMention(
+  text: string, tracked: readonly BotGroupTrackedMention[], author: BotGroupMentionMember | undefined,
+) {
+  const previous = tracked.find(pick => pick.replyAuthor && pick.start === 0 && validPickedLabel(text, pick));
+  const label = author?.name.trim();
+  if (!previous && !label) return null;
+  let end = previous ? previous.label.length + 1 : 0;
+  if (previous && text[end] === ' ') end++;
+  const next = author && label ? insertBotGroupMention(text, { start: 0, end }, label)
+    : { text: text.slice(end), caret: 0 };
+  const delta = next.text.length - text.length;
+  const picks = tracked.filter(pick => pick !== previous)
+    .map(pick => ({ ...pick, start: pick.start + delta }));
+  if (author && label) picks.unshift({ botId: author.botId, label, start: 0, replyAuthor: true });
+  return { ...next, tracked: picks };
+}
+
 export interface BotGroupTextSegment {
   text: string;
   mention: boolean;
+}
+
+/** Find every possible range for one label, including nested occurrences. */
+export function botGroupMentionRanges(text: string, rawLabel: string): { start: number; end: number }[] {
+  const label = rawLabel.trim();
+  if (!label) return [];
+  const ranges: { start: number; end: number }[] = [];
+  const needle = `@${label}`;
+  for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + 1)) {
+    const end = start + needle.length;
+    if (isMentionStart(text, start) && endsAtBoundary(label, text[end])) ranges.push({ start, end });
+  }
+  return ranges;
 }
 
 /** Split message text so `@name` tokens can be shown as mention chips. */
@@ -227,10 +384,10 @@ export function splitBotGroupMentionSegments(
 ): BotGroupTextSegment[] {
   const entries = [...new Set(labels.map((label) => label.trim()).filter(Boolean))]
     .sort((a, b) => b.length - a.length)
-    .map((label) => ({ label, all: false, botIds: [] }));
+    .map((label) => ({ label, all: false, botIds: [], aliasIds: [] }));
   const segments: BotGroupTextSegment[] = [];
   let cursor = 0;
-  for (const token of scanMentionTokens(text, entries)) {
+  for (const token of scanMentionRanges(text, entries)) {
     if (token.start > cursor) segments.push({ text: text.slice(cursor, token.start), mention: false });
     segments.push({ text: text.slice(token.start, token.end), mention: true });
     cursor = token.end;

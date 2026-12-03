@@ -16,6 +16,8 @@ import type { ScheduleFormState } from './scheduleFormLogic';
 
 export interface PluginScheduleCreateIntent {
   kind: 'plugin-schedule-draft';
+  primaryHostKey?: string;
+  preRunPlugin?: { pluginId: string; onFailure: 'allow' };
   /** main 铸的请求 id;renderer 用它去重(同一次请求重复推送不叠开面板)。 */
   requestId: string;
   /**
@@ -64,6 +66,9 @@ export function readPluginScheduleCreateIntent(
     !value.name ||
     typeof value.prompt !== 'string' ||
     !value.prompt ||
+    (value.primaryHostKey !== undefined && typeof value.primaryHostKey !== 'string') ||
+    (value.preRunPlugin !== undefined && (!value.preRunPlugin || typeof value.preRunPlugin.pluginId !== 'string' ||
+      !value.preRunPlugin.pluginId || value.preRunPlugin.onFailure !== 'allow')) ||
     (value.intervalMs !== undefined &&
       (typeof value.intervalMs !== 'number' ||
         !Number.isFinite(value.intervalMs) ||
@@ -92,7 +97,7 @@ function systemTimeZone(): string {
  *
  *   ⚠️ 留空**不会**让"显示的模型"与"实际执行的模型"漂移(review #1715 曾按此判为
  *   缺陷,实测不成立):ScheduleFormDialog 有一个专门的 effect —— `form.model` 为空
- *   且非 heartbeat 形态时,立即回填 `getScheduleDefaultModel(agentKind)` 的三级回退
+ *   且非 heartbeat 形态时,供应商清单到位即回填 `getScheduleDefaultModel` 的三级回退
  *   显式值(见该文件"form.model 为空时回填默认模型"那段,它正是为 2026-06 那次
  *   "看着选了 Opus 4.8、实际每次跑 4.7"加的)。本 intent 的 `targetSessionId: ''`
  *   满足回填条件,所以表单打开那一刻 model 就已是显式值,保存时不会被省略。
@@ -109,9 +114,12 @@ export function buildPluginScheduleFormOverrides(
   intent: PluginScheduleCreateIntent,
 ): Partial<ScheduleFormState> {
   return {
+    ...(intent.primaryHostKey ? { primaryHostKey: intent.primaryHostKey } : {}),
     name: intent.name,
     prompt: intent.prompt,
     executionMode: 'agent',
+    ...(intent.preRunPlugin ? { preRunHookEnabled: true, preRunSource: 'plugin' as const,
+      preRunPluginId: intent.preRunPlugin.pluginId, preRunPluginOnFailure: intent.preRunPlugin.onFailure } : {}),
     ...(intent.intervalMs !== undefined ? { intervalMs: intent.intervalMs } : {}),
     timezone: systemTimeZone(),
     recurring: true,

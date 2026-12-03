@@ -3,6 +3,7 @@ import { MOBILE_TOOL_RESULT_BYTES, projectMobileMessagePage, projectMobileToolMe
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { fetchMobileToolInputDetail } from '@/session/messageToolPayloadProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import type { RemoteMessage } from '@/session/types';
 
 describe('Desktop tool projection consumed by Mobile', () => {
@@ -25,6 +26,35 @@ describe('Desktop tool projection consumed by Mobile', () => {
       projectMobileToolPush('local-db:messages:created', { sessionId: row.sessionId, message: row }),
     )],
   ] as const;
+
+  // Regression: decoded tool-result rows containing both text and process media
+  // lost their media during Mobile normalization. The string-only fixtures below
+  // did not cover the shape returned by history reads and durable row pushes.
+  // Unit tier: real Desktop projection -> Mobile store -> render model; no I/O.
+  // Single-file Vitest run on Windows: 3.36s (including module collection).
+  it.each(resultUpdates)('preserves saved tool images and videos arriving via %s', (_name, update) => {
+    const input: RemoteMessage = { ...tool, content: {
+      toolName: 'Read', toolUseId: tool.toolUseId, input: { file_path: '/project/capture.png' },
+    } };
+    const text = '[Image: source: /provider/tool-results/capture.png]';
+    const media = [
+      { kind: 'image', url: `cindy-media://blobs/${'c'.repeat(64)}.png` },
+      { kind: 'video', url: `cindy-media://blobs/${'d'.repeat(64)}.mp4` },
+    ];
+    const summary: RemoteMessage = {
+      ...tool, id: 'wire-result', clientId: 'wire-result', role: 'tool_result', content: text,
+    };
+    remoteSessionStore.setMessages(tool.sessionId, [input, summary]);
+
+    update({ ...summary, content: { text, cindy_process_media: media } });
+
+    const [normalized] = normalizeRemoteMessages(remoteSessionStore.getMessages(tool.sessionId));
+    expect(readToolProcessMedia(normalized.secondaryBody)).toEqual(media);
+    expect(readToolProcessText(normalized.secondaryBody)).toBe(text);
+    // Process previews stay inside their tool step, rather than becoming deliveries.
+    expect(normalized.media).toEqual([]);
+    expect(normalized.toolSettled).toBe(true);
+  });
 
   it.each(resultUpdates)('replaces an earlier summary with the newer result preview via %s', (_name, update) => {
     const summary: RemoteMessage = {
@@ -88,5 +118,31 @@ describe('Desktop tool projection consumed by Mobile', () => {
     }));
     expect(remoteSessionStore.getMessages(tool.sessionId).find((m) => m.id === tool.id)?.mobileToolInputProjection)
       .toEqual((projectMobileToolMessage(tool) as RemoteMessage).mobileToolInputProjection);
+  });
+
+  // #6420: image retries replace the failed row in place; the rendered model must lose its retry
+  // state and gain the image without a history reload. Existing coverage only replaced plain text.
+  it('replaces failed image delivery with the stored image through a repeated row push', () => {
+    const imageId = 'a'.repeat(64);
+    const imageUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const input = { ...tool, content: { toolName: 'imagegen', toolUseId: tool.toolUseId, input: {} } };
+    const failed: RemoteMessage = { ...tool, id: 'image-result', clientId: 'image-result',
+      role: 'tool_result', content: JSON.stringify({ kind: 'generation', ok: false,
+        native_image_delivery: { id: imageId, state: 'failed' } }) };
+    remoteSessionStore.setMessages(tool.sessionId, [input, failed]);
+    const before = normalizeRemoteMessages(remoteSessionStore.getMessages(tool.sessionId));
+    expect(readFailedImageDelivery(before[0].secondaryBody)).toBe(imageId);
+    expect(before[0].media ?? []).toHaveLength(0);
+
+    const stored = { ...failed, content: JSON.stringify({ kind: 'generation', ok: true,
+      native_image_delivery: { id: imageId, state: 'stored' }, xdt_image_url: imageUrl }) };
+    remoteSessionStore.applyRemotePush('wire-device', 'local-db:messages:created',
+      projectMobileToolPush('local-db:messages:created', { sessionId: tool.sessionId, message: stored }));
+
+    const rows = remoteSessionStore.getMessages(tool.sessionId);
+    expect(rows).toHaveLength(2);
+    const after = normalizeRemoteMessages(rows);
+    expect(readFailedImageDelivery(after[0].secondaryBody)).toBeNull();
+    expect(after[0].media).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'image', url: imageUrl })]));
   });
 });

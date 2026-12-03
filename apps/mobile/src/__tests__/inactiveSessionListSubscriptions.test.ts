@@ -23,7 +23,7 @@ describe('inactive session list subscriptions', () => {
       'gate ? gate.subscribe(subscribe, notify) : subscribe(notify)',
     );
     expect(store).toContain(
-      "usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getSessions)",
+      "usePausableRemoteSessionStoreSnapshot('sessions', remoteSessionStore.getVisibleSessions)",
     );
     const previewHook = store.slice(
       store.indexOf('export function useRemoteSessionMessagePreview'),
@@ -50,5 +50,16 @@ describe('inactive session list subscriptions', () => {
     expect(runningHook).toContain('usePausableRemoteSessionStoreSnapshot(');
     expect(runningHook).toContain('() => remoteSessionStore.isSessionRunning(sessionId)');
     expect(runningHook).toContain('remoteSessionStore.subscribeHomeStatus');
+  });
+
+  it('reads the same Home projection for the visible list and the detail reply observer', () => {
+    const screen = source('src/session/HomeSurface.tsx');
+    const pendingReader = screen.slice(
+      screen.indexOf('const readLiveInboxPendingKeys ='),
+      screen.indexOf('const inboxCelebrationTokenRef ='),
+    );
+    expect(screen).toContain('useRemoteHomeSessions()');
+    expect(pendingReader).toContain('remoteSessionStore.getHomeSessions()');
+    expect(pendingReader).not.toContain('remoteSessionStore.getSessions()');
   });
 });

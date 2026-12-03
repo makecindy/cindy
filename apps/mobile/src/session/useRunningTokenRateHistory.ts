@@ -3,9 +3,11 @@ import {
   emptyRateHistory,
   loadCachedRateHistory,
   recordRunningTokenRate,
+  recordTokenSpeed,
   saveCachedRateHistory,
   RATE_SAMPLE_FRESH_MS,
   type RateHistory,
+  type TokenSpeedSnapshot,
 } from '@cindy/maker-shared';
 
 export function useRunningTokenRateHistory(input: {
@@ -15,7 +17,8 @@ export function useRunningTokenRateHistory(input: {
   outputTokens: number;
   generationDurationMs: number;
   generationReliable: boolean;
-  generationActive?: boolean;
+  /** 电脑端按 Pi 扩展算法测得的速度；旧版电脑不发，回落到用量计数。 */
+  tokenSpeed?: TokenSpeedSnapshot;
   /** 本地发送或队列已让活动条出现，但远端本轮 startedAt 可能仍是 null。 */
   streaming?: boolean;
 }) {
@@ -25,7 +28,7 @@ export function useRunningTokenRateHistory(input: {
     outputTokens,
     generationDurationMs,
     generationReliable,
-    generationActive,
+    tokenSpeed,
     streaming = false,
   } = input;
   // 挂载时从按会话的进程内缓存播种：ComposerActivityStatus 以账号、设备和任务身份为 key，
@@ -53,12 +56,16 @@ export function useRunningTokenRateHistory(input: {
           : startedAt === null
             ? { ...cached, baseline: null, lastReport: null, latestRate: null }
             : cached;
-      const recorded = recordRunningTokenRate(seeded, {
-        startedAt,
-        outputTokens,
-        generationDurationMs,
-        generationReliable,
-      });
+      // The host's own measurement stands on its own: the usage-paired timing flag only
+      // describes the legacy counters (a Claude turn with subagent output clears it).
+      const recorded = tokenSpeed && generationReliable
+        ? recordTokenSpeed(seeded, { startedAt, speed: tokenSpeed })
+        : recordRunningTokenRate(seeded, {
+            startedAt,
+            outputTokens,
+            generationDurationMs,
+            generationReliable,
+          });
       // 同一挂载在 600ms 收尾粘滞内再次发送时不会重新播种。本地活动已开始而
       // 远端 startedAt 仍为 null 时，上一轮速率不能继续当作当前速度。
       if (
@@ -68,9 +75,9 @@ export function useRunningTokenRateHistory(input: {
       ) {
         return { ...recorded, baseline: null, lastReport: null, latestRate: null };
       }
-      return generationActive === false ? { ...recorded, latestRate: null, latestSampleAt: undefined } : recorded;
+      return recorded;
     });
-  }, [sessionKey, startedAt, outputTokens, generationDurationMs, generationReliable, generationActive, streaming]);
+  }, [sessionKey, startedAt, outputTokens, generationDurationMs, generationReliable, tokenSpeed, streaming]);
   useEffect(() => {
     if (sessionKey) saveCachedRateHistory(sessionKey, history);
   }, [sessionKey, history]);
@@ -85,16 +92,16 @@ export function useRunningTokenRateHistory(input: {
     );
     return () => clearTimeout(timer);
   }, [history.latestSampleAt, history.latestRate]);
-  const visibleHistory =
-    history.latestSampleAt === undefined ||
-    Math.max(now, Date.now()) - history.latestSampleAt >= RATE_SAMPLE_FRESH_MS
-      ? { ...history, latestRate: null }
-      : history;
+  // The panel keeps the turn's last reading as long as the turn is shown; only the
+  // status pill treats it as live, and only for a minute after it was taken.
   const displayed =
     startedAt === null || history.startedAt === startedAt
-      ? visibleHistory
+      ? history
       : { ...history, startedAt, baseline: null, latestRate: null };
-  return streaming && startedAt === null
+  const current = streaming && startedAt === null
     ? { ...displayed, baseline: null, lastReport: null, latestRate: null }
     : displayed;
+  const latestRateFresh = current.latestRate !== null && history.latestSampleAt !== undefined &&
+    Math.max(now, Date.now()) - history.latestSampleAt < RATE_SAMPLE_FRESH_MS;
+  return { ...current, latestRateFresh };
 }

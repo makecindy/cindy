@@ -1,25 +1,32 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * custom-provider-store —— 校验纯函数 + localDb CRUD（per-runtime，in-memory db 注入）+ 账号隔离。
  */
 
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
 import {
+  clearCodexAccountUltrafast,
   createCustomProvider,
   deleteCustomProvider,
   getCustomProvider,
   listCustomProviders,
+  revokeCodexAccountUltrafast,
   updateCustomProvider,
   updateCustomProviderIfUnchanged,
   validateCustomProviderConfig,
 } from '../custom-provider-store.js';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import { buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse,
+  BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { mapCodexAppServerModelsToCatalog } from '../codex-model-discovery.js';
 
 const CREATE_SQL = `
   CREATE TABLE custom_providers (
@@ -48,9 +55,9 @@ const valid: CustomProviderConfig = {
 let raw: Database.Database | null = null;
 let client: DbClient | null = null;
 
-function mountDb(): void {
-  const dbHandle = new Database(':memory:');
-  dbHandle.exec(CREATE_SQL);
+function mountDb(filename = ':memory:', initialize = true): void {
+  const dbHandle = new Database(filename);
+  if (initialize) dbHandle.exec(CREATE_SQL);
   raw = dbHandle;
   client = {
     query: async <T = unknown>(sql: string, params: unknown[] = []) =>
@@ -76,6 +83,133 @@ afterEach(() => {
 });
 
 describe('custom provider updates through the runtime database proxy', () => {
+  it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-tokenrhythm-'));
+    const file = join(directory, 'fixture.db');
+    try {
+      mountDb(file);
+      const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;
+      const config: CustomProviderConfig = { id: 'tokenrhythm-fixture', name: 'Fake Key / Simulated Data', runtimes:
+        Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, {
+          ...runtime, catalogPresetId: preset.id, models: [
+            { id: 'account-model', name: 'User name', contextWindow: 8192, maxOutputTokens: 512, defaultEnabled: false },
+            { id: 'manual-model', name: 'Manual model' },
+          ],
+        }])) };
+      await createCustomProvider(config);
+      clearCurrentDbClient(client!);
+      raw!.close(); raw = null; client = null;
+      mountDb(file, false);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored).toMatchObject(config);
+      const provider = buildUserProvider(restored, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      for (const agent of provider.agents) {
+        expect(provider.models[agent]![0]).toMatchObject({ id: 'account-model', contextWindow: 8192, maxOutput: 512, defaultEnabled: false });
+        expect(provider.models[agent]![1].id).toBe('manual-model');
+      }
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  // Regression: account model/list -> storage normalization -> reload used to drop
+  // Ultrafast. Exercise real CRUD/CAS and catalog projection, including revocation.
+  it('persists native account speed discovery without granting another account or engine access', async () => {
+    mountDb();
+    const native: CustomProviderConfig = { id: 'openai-one', name: 'Account one',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses',
+        models: [{ id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' }],
+      } } };
+    await createCustomProvider(native);
+    await createCustomProvider({ ...native, id: 'openai-two', name: 'Account two' });
+    const before = (await getCustomProvider(native.id))!;
+    const models = mergeDiscoveredRuntimeModels([], mapCodexAppServerModelsToCatalog([{
+      id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol',
+      description: '', hidden: false, supportedReasoningEfforts: [],
+      defaultReasoningEffort: 'medium', isDefault: true, inputModalities: ['text'],
+      additionalSpeedTiers: ['fast', 'ultrafast'], serviceTiers: [],
+    }]));
+    const next = { ...before, runtimes: { codex: { ...before.runtimes.codex!, models } } };
+    expect(validateCustomProviderConfig(next).ok).toBe(true);
+    expect(await updateCustomProviderIfUnchanged(native.id, before, next)).toBe(true);
+    const restored = (await getCustomProvider(native.id))!;
+    expect(restored.runtimes.codex!.models[0].supportsUltrafastMode).toBe(true);
+    // Saving a pre-discovery settings snapshot must not revoke a freshly learned grant.
+    expect((await updateCustomProvider(native.id, before))!.runtimes.codex!.models[0].supportsUltrafastMode).toBe(true);
+    expect(buildUserProvider(restored).models.codex![0].supportsUltrafastMode).toBe(true);
+    expect(buildUserProvider((await getCustomProvider('openai-two'))!).models.codex![0].supportsUltrafastMode).toBe(false);
+    for (const agent of ['codex', 'claude-code', 'pi'] as const) {
+      expect(buildUserProvider({ id: 'api', name: 'API', runtimes: {
+        [agent]: { baseUrl: 'https://example.test/v1', models: restored.runtimes.codex!.models },
+      } }).models[agent]![0].supportsUltrafastMode).not.toBe(true);
+    }
+    // A real refresh without the entitlement must replace the saved true. The
+    // descriptive name/effort metadata may still use the existing sparse merge.
+    for (const fields of [{ service_tiers: [{ id: 'priority' }] }, {}]) {
+      await updateCustomProviderIfUnchanged(native.id, (await getCustomProvider(native.id))!, restored);
+      const current = (await getCustomProvider(native.id))!;
+      const refreshed = mergeDiscoveredRuntimeModels(current.runtimes.codex!.models,
+        parseModelsListResponse({ models: [{ slug: 'gpt-6.1-sol', ...fields }] })!);
+      await updateCustomProviderIfUnchanged(native.id, current,
+        { ...current, runtimes: { codex: { ...current.runtimes.codex!, models: refreshed } } });
+      expect(buildUserProvider((await getCustomProvider(native.id))!).models.codex![0].supportsUltrafastMode).toBe(false);
+    }
+    // Accepted replacement login clears before best-effort discovery. A failed
+    // refresh writes nothing, so a reload must still expose no old entitlement.
+    await updateCustomProviderIfUnchanged(native.id, (await getCustomProvider(native.id))!, restored);
+    expect(await updateCustomProviderIfUnchanged(native.id, restored,
+      clearCodexAccountUltrafast(restored))).toBe(true);
+    const replaced = (await getCustomProvider(native.id))!;
+    expect(buildUserProvider(replaced).models.codex![0].supportsUltrafastMode).toBe(false);
+    expect(replaced.runtimes.codex!.models[0].discoveredMetadata).toEqual(models[0].discoveredMetadata);
+    expect(validateCustomProviderConfig({ ...next, runtimes: { codex: {
+      ...next.runtimes.codex, models: [{ ...models[0], supportsUltrafastMode: 'true' }],
+    } } }).ok).toBe(false);
+  });
+
+  it('merges a concurrent revocation before saving native account settings', async () => {
+    mountDb();
+    const config: CustomProviderConfig = { ...valid,
+      auth: { method: 'oauth', native: 'codex' },
+      runtimes: { codex: { ...valid.runtimes.codex!,
+        models: [{ id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', supportsUltrafastMode: true }],
+      } },
+    };
+    await createCustomProvider(config);
+    let resume!: () => void;
+    let ready!: () => void;
+    const paused = new Promise<void>(resolve => { ready = resolve; });
+    const release = new Promise<void>(resolve => { resume = resolve; });
+    const update = client!.drizzle.update.bind(client!.drizzle);
+    const spy = vi.spyOn(client!.drizzle, 'update').mockImplementationOnce((...args: any[]) => {
+      const builder = (update as any)(...args);
+      const set = builder.set.bind(builder);
+      builder.set = (...values: any[]) => {
+        const query = set(...values);
+        const run = query.run.bind(query);
+        query.run = async () => { ready(); await release; return run(); };
+        return query;
+      };
+      return builder;
+    });
+    try {
+      const saving = updateCustomProvider(config.id, { ...config, name: 'Rename kept' });
+      await paused;
+      expect(await revokeCodexAccountUltrafast(config.id, () => true)).toBe(true);
+      resume();
+      const saved = await saving;
+      expect(saved?.name).toBe('Rename kept');
+      expect(saved?.runtimes.codex!.models[0].supportsUltrafastMode).toBe(false);
+      expect(buildUserProvider((await getCustomProvider(config.id))!).models.codex![0].supportsUltrafastMode).toBe(false);
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+  });
+
   it('reports an applied model update and rejects a stale snapshot', async () => {
     const worker = await createDbClient({ useInlineWorker: true });
     try {
@@ -493,6 +627,51 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
 });
 
 describe('custom-provider-store CRUD (per-runtime)', () => {
+  it('round-trips an explicit standalone Images API independently of chat wire and hosted tools', async () => {
+    mountDb();
+    const config = {
+      id: 'standalone-images', name: 'Standalone images',
+      runtimes: { pi: {
+        baseUrl: 'http://127.0.0.1:8080/v1', wireProtocol: 'openai-chat' as const,
+        imageApi: 'openai-images' as const,
+        models: [{ id: 'gpt-image-2', name: 'Image', mode: 'image_generation' }],
+      } },
+    };
+    expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+    expect(validateCustomProviderConfig({
+      ...config, runtimes: { pi: { ...config.runtimes.pi, imageApi: 'private-cli' } },
+    }).ok).toBe(false);
+    await createCustomProvider(config);
+    const stored = await getCustomProvider(config.id);
+    expect(stored?.runtimes.pi?.imageApi).toBe('openai-images');
+    expect(stored?.runtimes.pi?.supportsImageGeneration).toBeUndefined();
+    const { imageApi: _removed, ...runtime } = config.runtimes.pi;
+    await updateCustomProvider(config.id, { ...config, runtimes: { pi: runtime } });
+    expect((await getCustomProvider(config.id))?.runtimes.pi?.imageApi).toBeUndefined();
+  });
+  it.each(['xai-videos', 'minimax-videos', 'openai-videos'] as const)('round-trips %s independently of chat wire and hosted tools', async videoApi => {
+    mountDb();
+    const config = {
+      id: 'standalone-videos', name: 'Standalone videos',
+      runtimes: { pi: {
+        baseUrl: 'http://127.0.0.1:8080/v1', wireProtocol: 'openai-chat' as const,
+        videoApi,
+        models: [{ id: 'private-video', name: 'Video', mode: 'video_generation' }],
+      } },
+    };
+    expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+    expect(validateCustomProviderConfig({
+      ...config, runtimes: { pi: { ...config.runtimes.pi, videoApi: 'private-cli' } },
+    }).ok).toBe(false);
+    await createCustomProvider(config);
+    const stored = await getCustomProvider(config.id);
+    expect(stored?.runtimes.pi?.videoApi).toBe(videoApi);
+    expect(stored?.runtimes.pi?.supportsImageGeneration).toBeUndefined();
+    const { videoApi: _removed, ...runtime } = config.runtimes.pi;
+    await updateCustomProvider(config.id, { ...config, runtimes: { pi: runtime } });
+    expect((await getCustomProvider(config.id))?.runtimes.pi?.videoApi).toBeUndefined();
+  });
+
   it('accepts image generation only for a Codex runtime with an OpenAI Responses route', () => {
     const model = { id: 'image-chat', name: 'Image Chat' };
     expect(
@@ -718,6 +897,21 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     expect(got?.runtimes.codex?.headers).toBeUndefined();
   });
 
+  it('persists automatic and explicit interface choices without derived API snapshots', async () => {
+    mountDb();
+    await createCustomProvider({ ...valid, runtimes: { codex: { ...valid.runtimes.codex!, models: [
+      { id: 'automatic', name: 'Automatic', interfaceId: 'auto' },
+      { id: 'explicit', name: 'Explicit', interfaceId: 'vendor-responses' },
+    ] } } });
+    const stored = await getCustomProvider(valid.id);
+    expect(stored?.runtimes.codex?.models).toEqual([
+      { id: 'automatic', name: 'Automatic', interfaceId: 'auto' },
+      { id: 'explicit', name: 'Explicit', interfaceId: 'vendor-responses' },
+    ]);
+    await updateCustomProvider(valid.id, { ...stored!, name: 'Renamed' });
+    expect((await getCustomProvider(valid.id))?.runtimes).toEqual(stored?.runtimes);
+  });
+
   it('round-trips explicit true and false Pi image-input capabilities', async () => {
     mountDb();
     await createCustomProvider({
@@ -739,6 +933,22 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
       { id: 'vision', name: 'Vision', supportsImageInput: true },
       { id: 'legacy', name: 'Legacy' },
       { id: 'explicit-text', name: 'Explicit text', supportsImageInput: false },
+    ]);
+  });
+
+  // #11298: only rows a Settings refresh saw upstream carry this marker; losing it on
+  // save would silently disable withdrawal review, a non-true value must not persist.
+  it('round-trips the upstream listing marker and rejects non-true values', async () => {
+    mountDb();
+    const runtime = (listedUpstream?: unknown) => ({ codex: { baseUrl: 'https://gw.example/v1', models: [
+      { id: 'listed', name: 'Listed', discoveredMetadata: {}, listedUpstream },
+      { id: 'manual', name: 'Manual' },
+    ] } });
+    expect(validateCustomProviderConfig({ id: 'gw', name: 'Gateway', runtimes: runtime(false) } as never).ok).toBe(false);
+    await createCustomProvider({ id: 'gw', name: 'Gateway', runtimes: runtime(true) as never });
+    expect((await getCustomProvider('gw'))?.runtimes.codex?.models).toEqual([
+      { id: 'listed', name: 'Listed', discoveredMetadata: {}, listedUpstream: true },
+      { id: 'manual', name: 'Manual' },
     ]);
   });
 
@@ -797,6 +1007,27 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
         },
       }).ok,
     ).toBe(false);
+  });
+
+  // #11298 review P2: confirmed withdrawal removes Pi models; the remaining rows are
+  // unchanged and official metadata is looked up per remaining ID, so the marker stays.
+  it('keeps the Pi catalog marker when models are only removed', async () => {
+    mountDb();
+    const model = (id: string) => ({ id, name: id, contextWindow: 1_000_000 });
+    const original = await createCustomProvider({
+      id: 'official-pi-removed', name: 'Official Pi', runtimes: { pi: {
+        baseUrl: 'https://api.deepseek.com', wireProtocol: 'openai-chat', piCatalogProviderId: 'deepseek',
+        models: [model('deepseek-v4-pro'), model('deepseek-v4-flash')],
+      } },
+    });
+    const removed = await updateCustomProvider('official-pi-removed', { ...original, runtimes: { pi: {
+      ...original.runtimes.pi!, models: [original.runtimes.pi!.models[0]!],
+    } } });
+    expect(removed?.runtimes.pi?.piCatalogProviderId).toBe('deepseek');
+    const edited = await updateCustomProvider('official-pi-removed', { ...original, runtimes: { pi: {
+      ...original.runtimes.pi!, models: [{ ...original.runtimes.pi!.models[0]!, contextWindow: 64_000 }],
+    } } });
+    expect(edited?.runtimes.pi).not.toHaveProperty('piCatalogProviderId');
   });
 
   it('clears the Pi catalog marker when any write path changes saved model metadata', async () => {
@@ -1666,5 +1897,42 @@ describe('imported capability persistence', () => {
     const stored = await getCustomProvider('all-fields');
     for (const agent of ['claude-code', 'codex', 'pi'] as const)
       expect(stored?.runtimes[agent]?.models[0]).toEqual(model);
+  });
+});
+
+describe('Magpie source snapshot persistence and endpoint invalidation', () => {
+  const magpieConfig = (): CustomProviderConfig => ({ id: 'magpie-source', name: 'Magpie', auth: { method: 'none' },
+    runtimes: { pi: { wireProtocol: 'openai-chat', baseUrl: 'http://127.0.0.1:3425/v1', modelsUrl: 'http://127.0.0.1:3425/v1/models',
+      models: [{ id: 'a/gpt-5.5', name: 'GPT', discoveredSource: { kind: 'magpie', providerId: 'A', label: 'GPT · Supplier A', discoveredName: 'GPT' } }] } } });
+  it('retains connection-local sources through real normalization, DB reload and catalog projection', async () => {
+    mountDb();
+    const config = magpieConfig();
+    expect(validateCustomProviderConfig(config).ok).toBe(true);
+    await createCustomProvider(config);
+    const restored = (await getCustomProvider(config.id))!;
+    expect(restored.runtimes.pi!.models[0].discoveredSource).toEqual(config.runtimes.pi!.models[0].discoveredSource);
+    expect(buildUserProvider(restored).models.pi![0].discoveredSource).toEqual(config.runtimes.pi!.models[0].discoveredSource);
+    await updateCustomProvider(config.id, { ...restored, name: 'Renamed connection' });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('A');
+  });
+  it.each(['baseUrl', 'modelsUrl'] as const)('invalidates the source on a %s edit before any new discovery succeeds', async field => {
+    mountDb();
+    const config = magpieConfig();
+    await createCustomProvider(config);
+    const runtime = { ...config.runtimes.pi!, [field]: 'http://127.0.0.1:9999/v1/models' };
+    await updateCustomProvider(config.id, { ...config, runtimes: { pi: runtime } });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource).toBeUndefined();
+  });
+  it('invalidates the source when a single model is routed to another endpoint', async () => {
+    mountDb();
+    const config = magpieConfig();
+    await createCustomProvider(config);
+    const runtime = config.runtimes.pi!;
+    await updateCustomProvider(config.id, { ...config, runtimes: { pi: {
+      ...runtime, models: runtime.models.map(model => ({ ...model, route: {
+        baseUrl: 'http://127.0.0.1:9999/v1', wireProtocol: 'openai-chat' as const,
+      } })),
+    } } });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource).toBeUndefined();
   });
 });

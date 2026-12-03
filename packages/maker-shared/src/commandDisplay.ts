@@ -212,3 +212,16 @@ export function normalizeDisplayCommand(command: string): string | null {
     ?? displayCommandFromPowerShellWrapper(command)
     ?? displayCommandFromCmdWrapper(command);
 }
+
+function shellQuote(arg: string): string {
+  return /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+}
+
+export function formatCommandArguments(command: unknown): string | null {
+  if (typeof command === 'string' && command.trim()) return command;
+  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
+  if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
+    return command.map(shellQuote).join(' ');
+  }
+  return null;
+}

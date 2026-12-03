@@ -1,3 +1,7 @@
+import { withSessionRouteLock } from '../localDb/sessionRouteLock';
+import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { createHookQuestionPublisher } from './questionPublisher';
 /**
  * hook-control/dispatcher.ts
  * ---------------------------------------------------------------------------
@@ -33,6 +37,7 @@
  * 以 Slack 卡片呈现(允许一次/本对话总是允许/拒绝), 超时安全默认拒绝。
  */
 
+import type { HookMediaStore } from '../cindy-media/hookOutbox';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -48,10 +53,15 @@ import {
   makeTurnProgress,
   makeTurnReopen,
   HOOK_FEATURE_TELEGRAM_CARD_OPS,
+  HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
+  HOOK_FEATURE_IM_QUESTIONS,
   HOOK_FEATURE_TELEGRAM_COMMANDS,
+  HOOK_FEATURE_FEISHU_FINAL_OPS,
+  HOOK_FEATURE_FEISHU_PROGRESS_OPS,
   HOOK_FEATURE_TELEGRAM_FINAL_OPS,
   HOOK_FEATURE_TELEGRAM_PROGRESS_OPS,
   HOOK_FEATURE_TURN_DELIVERY,
+  HOOK_FEATURE_X_MEDIA_RELAY,
   HOOK_FEATURE_TURN_REOPEN,
   HOOK_FEATURE_SESSION_RESULT,
   type HookMessage,
@@ -60,6 +70,7 @@ import {
   type InteractionDecisionPayload,
   type TaskAckPayload,
   type TaskAttachment,
+  type XMediaResultPayload,
   type TaskDispatchPayload,
   type TaskRejectReason,
   type TaskSource,
@@ -69,18 +80,32 @@ import {
   type TurnEndPayload,
   type TelegramCommandMenu,
   makeProviderCommandsSet,
+  CHANNEL_HISTORY_MAX_MESSAGES,
+  CHANNEL_HISTORY_ENTRY_MAX_CHARS,
+  CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS,
 } from '@cindy/slack-hook-protocol';
-import { createTelegramMessageLifecycle, type TelegramMessageLifecycle } from '@cindy/im';
+import {
+  createTelegramMessageLifecycle,
+  type StreamingProcessRecord,
+  type TelegramMessageLifecycle,
+} from '@cindy/im';
+import type { SendOrigin } from '@cindy/maker-core';
+import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 import { captureImContext, type ImContextSnapshot } from '../../shared/imMessageSource.js';
 import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js';
+import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
+import { buildHistoryMediaNote } from '../im/shared/replyContext.js';
 import { hookReplyTarget } from '../im/shared/autoReviewReferences.js';
+import { overloadFailureNotice, quotaFailureNoticePrefix } from '../im/shared/turnRetryNotice.js';
+import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
 import { createAckReactions, type AckReactionTask } from './ackReactions.js';
 import { createMsgOpResultRouter, isTelegramTurnOpId } from './telegramMsgOp.js';
+import { createOfficialFeishuTurnCarrier } from './feishuTurnCarrier.js';
 import {
   createOfficialTelegramTurnCarrier,
   isClientFinalEligible,
@@ -92,12 +117,16 @@ import {
   type OfficialTelegramCardPublisher,
   type OfficialTelegramCardPublisherDeps,
 } from './telegramCardOps.js';
+import { createTelegramNoticePublisher } from './telegramNoticeOps';
+import type { QuestionControls } from '../maker-ipc/interactionRouter';
+import type { QuestionRequest } from '../im/shared/questionCard';
 import type { HookConnectionConfig } from './store.js';
 import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
 import { composeXPrompt } from './xPrompt.js';
 import type { HookRequestLedger, HookTerminalRecord } from './requestLedger.js';
 import { createBackgroundResults } from './backgroundResults.js';
+import { createXMediaRelay } from './xMediaRelay.js';
 
 /** 会话执行器抽象 —— 生产实现 session-runner.ts(包 maker), 测试注入假的。 */
 export interface HookSessionRunner {
@@ -109,7 +138,12 @@ export interface HookSessionRunner {
    * workingDir 用于接管/复用时的白名单校验。检查失败会 reject, 上层必须
    * fail closed 并保留既有 binding, 不能把暂时读不到当成失效任务。
    */
-  inspect(sessionId: string): Promise<{ workingDir: string | null; usable: boolean } | null>;
+  inspect(sessionId: string, checkArchivedDir?: (dir: string) => boolean): Promise<{
+    workingDir: string | null;
+    usable: boolean;
+    resumableArchive?: boolean;
+    companionOwned?: boolean;
+  } | null>;
   /** 跑一个完整 turn, 收口(done / terminal error)后返回。 */
   run(req: HookRunRequest): Promise<HookRunOutcome>;
   /**
@@ -163,8 +197,11 @@ export interface HookContinuationWatchRequest {
    * 已不是活跃轮, 于是判定被 Stop 顶掉并就地收口。少了这一步, 附件收集那段时间里它还
    * 挂在表上, 排在后面的桌面消息一 dispatch 就会被误判成顶替
    * (review: "附件收集期间误判顶替")。发帧的闭包不受影响, 迟到的 onEnd 照样如实收口。
+   *
+   * 轮次真正收口时附这一轮的来源(此刻 scheduler run 仍在跑, 可同步读静默态);
+   * 停止观察等其它路径不带。
    */
-  onSettling?: () => void;
+  onSettling?: (origin?: SendOrigin) => void;
   /** 收口(仅 onClaim 之后)。 */
   onEnd: (outcome: HookRunOutcome) => void;
   /** 一个事件都没等到就放弃(onClaim 未发生)。 */
@@ -172,6 +209,18 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  /** Host-resolved companion channel lane; never accepted from the wire. */
+  companionBotId?: string;
+  /** Only the execution host can prove that this input created the title it may replace. */
+  topicNaming?: { initialTitle: string; channel: string; context?: string | null };
+  /**
+   * 取消探针(dispatcher 侧 task.cancel 账本):runner 在回收/重建等长窗口后、
+   * 发送前查询 —— 喊停若落在窗口内, 中止信号对旧实例无目标、对新实例未登记,
+   * 只有这个账本能告诉 runner「用户已喊停」。未注入 = 无取消通道。
+   */
+  isCancelRequested?: () => boolean;
+  /** 用户喊停或账号切换边界触发时立即 abort，供 runner 中断退避等待而不必等完延迟。 */
+  cancelSignal?: AbortSignal;
   /** Untruncated user body for persistence; source.userText is only a bounded display preview. */
   userText?: string;
   /** Local display snapshot; not part of the server wire protocol. */
@@ -215,18 +264,27 @@ export interface HookRunRequest {
    */
   workspaceKind?: 'dialogue';
   /**
-   * 本次派发的目录别名(内置「对话」= chat)—— runner 据此查本地的目录模型
-   * 来源偏好(workspaceProviderSourceStore)。缺省 = 老 server 未带 workspace。
+   * 目录别名(内置「对话」= chat)，用于读取本地模型与来源偏好。
+   * 复用任务时按任务实际目录匹配，不能使用消息里可能过时的目录提示。
    */
   workspaceAlias?: string;
   title: string | null;
   prompt: string;
   /** 本次派发携带的入站附件(base64); 无则省略。runner 解码落盘后喂给 agent。 */
   attachments?: TaskAttachment[];
+  /** 随群上下文窗口补齐的近期历史图片(仅送本轮模型, 不落持久化用户消息附件)。 */
+  contextImages?: Array<{
+    absPath: string;
+    originalName: string;
+    mimeType: string;
+    author: string;
+  }>;
   /** 来源标注(落 user 消息 agentMeta + turnOrigin)。 */
   origin: { connectionId: string; connectionName: string; externalKey: string };
   /** IM 来源元数据(平台 + thread 上下文); 省略 = 旧 server 不发。 */
   source?: TaskSource;
+  /** server 支持分块转传时提供: 把 X 视频传上去并返回 media id, 失败抛错。 */
+  relayXVideo?: (absPath: string, mimeType: string) => Promise<string>;
   /**
    * 本条消息回复的那条消息, 在展示截短前从 server 原始 source 取出(见 hookReplyTarget)。
    * 只作 Auto 审阅的引用证据, 不进 prompt、不落库。
@@ -248,8 +306,13 @@ export interface HookRunRequest {
    * 连接不在线时直接丢弃, 不缓存不重发(与 turn.end 的离线补发相反)。
    */
   onProgress?: (text: string) => void;
-  /** Independent, acknowledged channel notice after runtime retirement fails. */
+  /**
+   * Independent, acknowledged channel notice outside the turn result: runtime
+   * retirement failures and the fixed 代输入 pointer.
+   */
   onRuntimeRecovery?: (text: string) => Promise<boolean>;
+  /** Only supplied when the channel can deliver requester-bound questions to this task's lane. */
+  onQuestion?: (request: QuestionRequest, controls: QuestionControls) => Promise<void>;
   /**
    * 执行中交互卡回调(interaction.request 链路)。runner 把 maker 的
    * InteractionRequest 合成渠道无关卡片后经此发出; 连接不在线时丢弃
@@ -278,9 +341,18 @@ export interface HookRunOutcome {
   status: 'ok' | 'error';
   finalText: string;
   errorMessage: string | null;
+  /** Structured maker-core error reason (internal logging/diagnostics only; never sent over wire). */
+  errorReason?: string | null;
   durationMs: number;
   /** 出站附件(agent 产图/产文件, runner 收集编码; 无则省略), 随 turn.end 回传。 */
   attachments?: TaskAttachment[];
+  /** 已分块转传到 X 的媒体, 随 turn.end 回传。 */
+  xMediaIds?: string[];
+  /**
+   * 这一轮的过程记录(成功轮次才有)。只交给本端排版的终稿载体(官方飞书把它折叠在答案
+   * 上方), 不进 turn.end, 也不落持久出箱。
+   */
+  process?: StreamingProcessRecord;
 }
 
 /** 为新会话预建独立 worktree 的结果(成功时调用方必须用返回的 sessionId 建会话)。 */
@@ -288,11 +360,24 @@ export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
+/** 能交给伙伴的官方渠道与其任务标题前缀。 */
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x']);
+const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord',
+};
+
 export interface HookDispatcherDeps {
+  /** 官方渠道交给伙伴时的落点(provider = 连接 id 末段, 与 source.im 一致)。 */
+  resolveCompanionTarget?: (botId: string, externalKey: string, subject: string | undefined, provider: string) => Promise<{
+    sessionId: string;
+    workingDir: string;
+    initialTopicTitle?: string;
+  }>;
   getConnection: (id: string) => HookConnectionConfig | null;
   bindings: HookBindingStore;
   /** Durable terminal request state, injected by the Electron owner boundary. */
   terminalLedger?: HookRequestLedger;
+  mediaStore?: HookMediaStore;
   runner: HookSessionRunner;
   /**
    * 可选: 为新建 hook 会话预建独立 git worktree(并发隔离 —— 每个
@@ -310,12 +395,27 @@ export interface HookDispatcherDeps {
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
     prefix: string;
     messageCount?: number;
+    imageMessages?: GroupContextAssembly['imageMessages'];
+    triggerAuthor?: string;
+    triggerSentAt?: number;
     commit: (
       guard?: () => boolean | Promise<boolean>,
     ) =>
       | void
       | { rollback(): void | Promise<void> }
       | Promise<void | { rollback(): void | Promise<void> }>;
+  }>;
+  /**
+   * 可选: 为官方 Telegram 群轮次补齐群上下文里近期(≤2 分钟、最多 2 张)图片。
+   * 仅送模型不落库; 失败静默降级, 绝不阻断派发。
+   */
+  collectGroupHistoryImages?: (
+    payload: TaskDispatchPayload,
+    assembly: Pick<GroupContextAssembly, 'imageMessages' | 'triggerAuthor' | 'triggerSentAt'>,
+    isCurrent: () => boolean,
+  ) => Promise<{
+    images: NonNullable<HookRunRequest['contextImages']>;
+    unavailable: string[];
   }>;
   /**
    * 可选: 内置「对话」伪目录(chat 保留别名)的解析面。rootDir 在每次
@@ -341,6 +441,7 @@ export interface HookDispatcherDeps {
    * patchSessionMetaInDb, 自带 sidebar 广播)。未注入时 archive 只清绑定。
    */
   archiveSessionRow?: (sessionId: string) => Promise<void>;
+  restoreArchivedSession?: (sessionId: string, options: { routeLockHeld: true }) => Promise<void>;
   /**
    * 可选: 按钮决策回流的配对出口(interaction.decision 用; 生产为
    * interactions.ts 的 resolveHookInteraction)。未注入时决策帧被忽略,
@@ -353,7 +454,7 @@ export interface HookDispatcherDeps {
    * 返回退订函数, dispose 时调用。
    */
   subscribeUiContinuation?: (listener: (sessionId: string, clientId: string) => void) => () => void;
-  subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched') => void) => () => void;
+  subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched', source?: ChannelTurnSource) => void) => () => void;
   /**
    * 可选: 订阅「桌面端在某会话里做了与续跑无关的事」(生产为 maker-ipc 的
    * onUiSessionIntervention)。命中即作废该会话的待续跑记账 —— 记账只按 sessionId
@@ -459,6 +560,7 @@ export interface HookDispatcher {
   handleInteractionDecision(connectionId: string, payload: InteractionDecisionPayload): void;
   /** X server 对普通 turn.end 的持久接管 / 渠道发布状态回执。 */
   handleTurnDelivery(connectionId: string, payload: TurnDeliveryPayload): void;
+  handleXMediaResult(connectionId: string, payload: XMediaResultPayload): void;
   /** Re-open ingress after the next account DB is ready. */
   activateAccount(): void;
   /** Close ingress, abort old-account turns and await their final async boundary. */
@@ -469,6 +571,64 @@ export interface HookDispatcher {
    * 幂等。
    */
   dispose(): void;
+}
+
+/**
+ * 新任务路由不可用(来源 / 模型 / 停用裁决)的错误前缀。这类错误文本只含供应商与
+ * 模型 id, 可原样进主日志; 其余失败原因可能带路径或用户内容, 日志里只记类别。
+ */
+export const HOOK_ROUTE_UNAVAILABLE_PREFIX = 'hook session route unavailable:';
+
+/**
+ * 白名单化的结构化失败 reason，允许原样进主日志（不含用户内容、路径或上游原文）。
+ * 少量别名在此归一，避免同一故障拆成多个日志标签。
+ */
+const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
+  ['upstream-overload', 'upstream-overload'],
+  ['UPSTREAM_OVERLOADED', 'upstream-overload'],
+  ['codex_reconnect_stalled', 'codex_reconnect_stalled'],
+  ['upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
+  ['bridge_upstream_response_idle_timeout', 'upstream_response_idle_timeout'],
+  ['turn_no_event_timeout', 'turn_no_event_timeout'],
+  ['bridge_turn_no_event_timeout', 'turn_no_event_timeout'],
+  ['provider_quota_limit', 'provider-quota-exhausted'],
+  ['output-limit', 'output-limit'],
+  ['context-overflow', 'context-overflow'],
+  ['codex_history_oversized', 'codex_history_oversized'],
+  ['tool_use_loop_detected', 'tool_use_loop_detected'],
+  ['empty-response', 'empty-response'],
+  ['turn-failed', 'turn-failed'],
+  ['silent-stop-exhausted', 'silent-stop-exhausted'],
+  ['user_model_access_denied', 'user_model_access_denied'],
+  ['provider_safety_refusal', 'provider_safety_refusal'],
+  ['remote_agent_lost', 'remote_agent_lost'],
+  ['remote_agent_closed', 'remote_agent_closed'],
+  ['app-server-force-retired', 'app-server-force-retired'],
+]);
+
+const CODEX_RECONNECT_STALLED_MESSAGE_RE =
+  /\bcodex_reconnect_stalled\b|model connection has been retrying for \d+s without making progress/i;
+const UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE =
+  /upstream response has been silent for \d+s/i;
+
+function hookFailureReasonForLog(
+  errorMessage: string | null | undefined,
+  errorReason?: string | null,
+): string {
+  const mappedReason = typeof errorReason === 'string'
+    ? HOOK_LOGGABLE_ERROR_REASONS.get(errorReason)
+    : undefined;
+  if (mappedReason) return mappedReason;
+  const message = errorMessage ?? '';
+  // 额度说明里带供应商名与上游原文, 日志只记类别。
+  if (message.startsWith(quotaFailureNoticePrefix())) return 'provider-quota-exhausted';
+  if (message === imText('imBot.text.shared.retry.overloadFailed') || overloadFailureNotice(message) !== null) {
+    return 'upstream-overload';
+  }
+  if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
+  if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
+  if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
+  return message.replace(/\s+/g, ' ').slice(0, 300);
 }
 
 /** 单 session 排队上限 —— 超过按 rejected(invalid) 打回, 防失控上游刷爆。 */
@@ -491,17 +651,16 @@ const TURN_DELIVERY_ACK_MAX_DELAY_MS = 60_000;
 const REOPEN_TTL_MS = 24 * 60 * 60_000;
 /** 续跑记账条数上限(FIFO 淘汰最老), 同 ackHistory 语义: 防长驻进程无界增长。 */
 const MAX_PENDING_REOPENS = 200;
-/** 标题里消息摘要的最大长度(字符), 超出截断加省略号。 */
-const TITLE_SNIPPET_MAX = 24;
 /** Server-controlled source metadata is persisted and rendered, so keep it bounded locally too. */
 const SOURCE_USER_TEXT_MAX = 20_000;
 const SOURCE_TRIGGER_MESSAGE_ID_MAX = 64;
 const SOURCE_CHANNEL_NAME_MAX = 160;
 const SOURCE_TEAM_ID_MAX = 128;
 const SOURCE_TEAM_NAME_MAX = 160;
-const SOURCE_THREAD_CONTEXT_MAX = 20;
+const SOURCE_THREAD_CONTEXT_MAX = CHANNEL_HISTORY_MAX_MESSAGES;
 const SOURCE_THREAD_AUTHOR_MAX = 128;
-const SOURCE_THREAD_TEXT_MAX = 4_000;
+// History body plus timestamp and bounded attachment status must remain visible.
+const SOURCE_THREAD_TEXT_MAX = CHANNEL_HISTORY_ENTRY_MAX_CHARS + CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS + 256;
 
 /**
  * Bound IM display metadata before it reaches session persistence. The wire
@@ -526,7 +685,7 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
   const displayContext = source.im === 'x' && source.triggerMessageId && source.userText?.trim()
     ? source.threadContext?.filter((entry) => entry.messageId !== source.triggerMessageId)
     : source.threadContext;
-  const threadContext = displayContext?.slice(0, SOURCE_THREAD_CONTEXT_MAX).map((entry) => ({
+  const threadContext = displayContext?.slice(-SOURCE_THREAD_CONTEXT_MAX).map((entry) => ({
     ...(entry.messageId !== undefined ? { messageId: entry.messageId.slice(0, SOURCE_TRIGGER_MESSAGE_ID_MAX) } : {}),
     ...(entry.authorId !== undefined ? { authorId: entry.authorId.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
     ...(entry.replyToMessageId !== undefined ? { replyToMessageId: entry.replyToMessageId?.slice(0, SOURCE_TRIGGER_MESSAGE_ID_MAX) ?? null } : {}),
@@ -560,42 +719,9 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
   };
 }
 
-/**
- * 新建 hook 会话的标题: `[<Provider>] <首条消息摘要>`(如 `[Slack] 修登录页`)。
- * 前缀保留 provider 名标明"谁驱动的"(首字母大写, 不再带 `Hook·` 实现细节);
- * 后半段用消息内容(压平空白后截断), 比"频道 ID + 时间戳"可读。消息为空
- * (如纯图片派发)时回退渠道内标识 bareKey。
- * 渠道内标识约定 `dm:` 前缀 = 私聊(见 slack-hook-server externalKeyFor),
- * 私聊会话前缀额外标 `·DM`(`[Slack·DM]`), 与频道驱动的会话在列表里一眼区分。
- * contextName: Slack workspace 或 Telegram group/topic 显示名，非空时并入方括号**首段**
- * (`[XD Inc.·Slack·DM] ...`)—— 多绑定设备上区分「哪个 workspace 派来的」,
- * team 名在前便于列表扫读; 放括号内保持标题统一以 `[` 开头对齐
- * (老 server / 单绑定不下发, 无 teamName 分支格式不变)。
- *
- * **摘要取 `source.userText`, 而不是 `prompt`。** 二者通常一致, 但 server 会在
- * prompt 前面挂 thread 上下文块(Slack 的 `injectThreadContext` 一直如此, X 也
- * 刚接上): 那时 `prompt` 开头是 `<thread_context>` 加一串别人的发言, 截前 24
- * 字得到的标题既看不出是什么任务, 同一 thread 里还条条雷同。`userText` 正是
- * server 为 UI 单独下发的干净原文(协议 `TaskSource.userText`)。
- * 老 server 不下发时回退 prompt, 行为与此前一致。
- */
-export function buildHookSessionTitle(
-  providerName: string,
-  prompt: string,
-  bareKey: string,
-  contextName?: string | null,
-): string {
-  const flat = prompt.replace(/\s+/g, ' ').trim();
-  const snippet =
-    flat.length === 0
-      ? bareKey
-      : flat.length > TITLE_SNIPPET_MAX
-        ? `${flat.slice(0, TITLE_SNIPPET_MAX)}…`
-        : flat;
-  const dmTag = bareKey.startsWith('dm:') ? '·DM' : '';
-  const displayProvider = providerName.charAt(0).toUpperCase() + providerName.slice(1);
-  const contextTag = contextName && contextName.trim().length > 0 ? `${contextName.trim()}·` : '';
-  return `[${contextTag}${displayProvider}${dmTag}] ${snippet}`;
+/** Assemble visible channel metadata locally, using the same character budget for the preview and the final title. */
+export function buildHookSessionTitle(channel: string, subject: string, context?: string | null): string {
+  return formatTaskTopicTitle(subject, channel, context ? { context } : undefined);
 }
 
 type ContextCursorReceipt = { rollback(): void | Promise<void> };
@@ -649,14 +775,16 @@ interface PendingTurnEnd {
 /**
  * 渠道形态(dm / group)—— 只看 externalKey 的前缀形状, 不查任何状态。
  *
- * **唯一用途**: 官方 Telegram 群轮次在 send 时取 session turn lease, 把
+ * **唯一用途**: 官方 Telegram / 飞书群轮次在 send 时取 session turn lease, 把
  * 「前台 done → 后台任务续跑」这段空窗也算作本轮独占, 否则 Desktop 轮次会被
  * 放进来与它共享 session 事件流 / origin / 交互路由(codex review #1490)。
  * 与权限档**无关** —— 群轮次不再改用户配的权限模式(见 session-runner)。
  * execute() 与续跑观察共用同一判据, 分叉会让续跑轮丢掉这层独占。
+ * 官方飞书 / Lark 的群消息一律在话题里回复(`feishu:topic:…`), 同样是多人可见的群轮次;
+ * 官方 Discord 的服务器频道 / 子区(`discord:ch:…`)同理。
  */
 function deriveLaneKind(externalKey: string): 'dm' | 'group' {
-  return /^telegram:(group|topic):/.test(externalKey) ? 'group' : 'dm';
+  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch):/.test(externalKey) ? 'group' : 'dm';
 }
 
 interface PendingReopen {
@@ -691,13 +819,19 @@ function telegramLegacyLifecycle(
 }
 
 export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
+  // Only lanes resolved by the host receive companion workspace access. A shared Home
+  // path is not permission to take over the companion's private canonical task.
+  const companionTargets = new Map<string, { connectionId: string; botId: string; workingDir: string }>();
+
   const {
     getConnection,
     bindings,
     terminalLedger,
+    mediaStore,
     runner,
     prepareWorktree,
     buildContextPrefix,
+    collectGroupHistoryImages,
     dialogue,
     abortSession,
     stopSessionExplicitly,
@@ -786,6 +920,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   /** 每连接当前发送函数(transport 重建后由 onConnected / handleDispatch 刷新)。 */
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
+  const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
   const clearRecoveryDeliveries = (): void => {
     for (const settle of recoveryDeliveries.values()) settle(false);
@@ -851,7 +986,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   /** 每 session 的 FIFO 等待队列。 */
   const queues = new Map<string, PendingTask[]>();
   /** connectionId + requestId -> 正在执行它的 session(cancel 定位与归属校验用, 收口即清)。 */
-  const runningByRequest = new Map<string, { sessionId: string; connectionId: string; observing?: boolean }>();
+  const runningByRequest = new Map<string, {
+    sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
+  }>();
   /**
    * 已开始执行但 provider 尚未受理的 Telegram 群任务。账号边界必须把其
    * accepted / queued ACK 收成 cancelled；accepted=true 后消息已交给 agent，
@@ -890,13 +1027,41 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   /** 仍在驱动消息的轮次载体与卡片发布器(账号切换 / dispose 时统一停下)。 */
   const activeTurnCarriers = new Set<OfficialTelegramTurnCarrier>();
   const activeCardPublishers = new Set<OfficialTelegramCardPublisher>();
+  const questionActions = new Map<string, {
+    connectionId: string; requestId: string; generation: number;
+    click(button: string, text?: string): Promise<boolean>;
+  }>();
   const closeTelegramTurnOps = (): void => {
     for (const carrier of [...activeTurnCarriers]) carrier.close();
     activeTurnCarriers.clear();
     for (const publisher of [...activeCardPublishers]) publisher.dispose();
     activeCardPublishers.clear();
+    questionActions.clear();
     telegramOpRouter.failAll();
   };
+  /** 只有声明分块转传的 X server 才走这条路; 否则继续内联 10 MiB 以内的视频。 */
+  const xVideoRelayOption = (
+    task: { connectionId: string; requestId: string; run: { source?: TaskSource } },
+    relayState: { relayAbort: AbortController; relayInFlight: boolean },
+  ) =>
+    task.run.source?.im === 'x' && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_X_MEDIA_RELAY)
+      ? {
+          relayXVideo: async (absPath: string, mimeType: string) => {
+            relayState.relayInFlight = true;
+            try {
+              return await xMediaRelay.upload({
+                connectionId: task.connectionId, requestId: task.requestId, absPath, mimeType,
+                signal: relayState.relayAbort.signal,
+                send: (message) => serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_X_MEDIA_RELAY) === true
+                  ? sendFns.get(task.connectionId)?.(message) ?? false : false,
+              });
+            } finally {
+              relayState.relayInFlight = false;
+            }
+          },
+        }
+      : {};
+
   /** 该连接最近一次 welcome 是否同时宣告了 msg-op-v1 与 feature; 能力快照缺席(离线)= undefined。 */
   const telegramOpsNegotiated = (connectionId: string, feature: string): boolean | undefined => {
     const features = serverFeatures.get(connectionId);
@@ -922,6 +1087,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     requestId: string,
     externalKey: string,
     accountGeneration: number,
+    channel: 'telegram' | 'feishu' = 'telegram',
   ): {
     update(markdown: string): void;
     /** 不由本端发布终稿时的收口: 冲刷最后一帧进度后停下(wire 上先于 turn.end)。 */
@@ -941,17 +1107,29 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     let carrier: OfficialTelegramTurnCarrier | null = null;
     let progressLost = false;
     let stopped = false;
+    // 官方飞书 / Lark 走同一套协商与收口, 只是能力名和排版实现不同(个人飞书 bot 的
+    // 卡片排版, 见 feishuTurnCarrier.ts)。
+    const progressFeature =
+      channel === 'feishu' ? HOOK_FEATURE_FEISHU_PROGRESS_OPS : HOOK_FEATURE_TELEGRAM_PROGRESS_OPS;
+    const finalFeature =
+      channel === 'feishu' ? HOOK_FEATURE_FEISHU_FINAL_OPS : HOOK_FEATURE_TELEGRAM_FINAL_OPS;
     const ensureCarrier = (): OfficialTelegramTurnCarrier => {
       if (!carrier) {
-        carrier = createOfficialTelegramTurnCarrier({
+        const common = {
           connectionId,
           requestId,
           externalKey,
-          directMessage: deriveLaneKind(externalKey) === 'dm',
           getSend: () => sendForGeneration(connectionId, accountGeneration),
           router: telegramOpRouter,
           log,
-        });
+        };
+        carrier =
+          channel === 'feishu'
+            ? createOfficialFeishuTurnCarrier(common)
+            : createOfficialTelegramTurnCarrier({
+                ...common,
+                directMessage: deriveLaneKind(externalKey) === 'dm',
+              });
         activeTurnCarriers.add(carrier);
       }
       return carrier;
@@ -963,7 +1141,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     return {
       update(markdown) {
         if (stopped || progressLost) return;
-        const negotiated = telegramOpsNegotiated(connectionId, HOOK_FEATURE_TELEGRAM_PROGRESS_OPS);
+        const negotiated = telegramOpsNegotiated(connectionId, progressFeature);
         if (negotiated === undefined) return;
         if (!negotiated) {
           // 已经由本端建过进度消息: 新节点不认这份能力, 本轮进度到此为止(旧节点自己渲染)。
@@ -979,7 +1157,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       async publishFinal(input, beforePublish) {
         if (stopped) return null;
         const negotiated =
-          telegramOpsNegotiated(connectionId, HOOK_FEATURE_TELEGRAM_FINAL_OPS) === true;
+          telegramOpsNegotiated(connectionId, finalFeature) === true;
         if (!negotiated || !isClientFinalEligible(input)) {
           carrier?.finish();
           stop();
@@ -1262,12 +1440,43 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
 
-  function durableTurnEnd(turnEnd: TurnEndPayload): TurnEndPayload {
-    // Binary attachment bytes belong to the existing media/transport path,
-    // not a new JSON persistence store. The in-process offline queue keeps the
-    // original frame; cross-restart recovery retains the terminal text only.
+  let mediaDisposed = false;
+  const mediaCleanupTimer = mediaStore ? setInterval(() => {
+    if (!accountActive) return;
+    terminalLedger?.prune?.();
+    void mediaStore.prune().catch(() => log.warn('hook media expiry cleanup deferred'));
+  }, 60_000) : undefined;
+  mediaCleanupTimer?.unref?.();
+
+  function durableTurnEnd(turnEnd: TurnEndPayload, provider?: string): TurnEndPayload {
+    // An X payload must either be staged into managed references below, or fail
+    // persistence and retain the full in-memory fallback. Other channels remain text-only.
+    if (provider === 'x') return turnEnd;
     const { attachments: _attachments, ...withoutAttachments } = turnEnd;
     return withoutAttachments;
+  }
+
+  function replayManagedTerminal(
+    record: HookTerminalRecord,
+    send: (message: HookMessage) => boolean,
+    publish: (turn: TurnEndPayload) => void,
+  ): void {
+    if (!record.turnEnd || record.mediaReleased) return;
+    if (!record.media?.length) { publish(record.turnEnd); return; }
+    if (!mediaStore) return;
+    const generation = accountGeneration;
+    void mediaStore.restore(record.turnEnd, record.media).then((turn) => {
+      if (!isCurrentGeneration(generation) || sendFns.get(record.connectionId) !== send
+        || terminalDeliveryExpired(record.completedAt, Date.now())) return;
+      if (record.delivery === 'pending'
+        && terminalLedger?.get(record.connectionId, record.requestId)?.delivery === 'sent') return;
+      if (!turn) {
+        markTerminalSent(record.connectionId, record.requestId);
+        log.warn('hook media replay cancelled: task or media reference removed');
+        return;
+      }
+      publish(turn);
+    }).catch(() => log.warn('hook media restore failed; pending reply retained'));
   }
 
   function supportsDeliveryAck(connectionId: string): boolean {
@@ -1352,11 +1561,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string,
     message: HookTurnEndMessage,
     terminal: Omit<HookTerminalRecord, 'completedAt' | 'delivery'>,
+    completedAt: number = Date.now(),
   ): void {
     // 一次取时, 账本行与两条内存队列共用同一个 completedAt —— 三个出口据以判定
     // 时效的年龄必须是同一个数, 否则「同一份结果」在不同出口有不同寿命。
-    const completedAt = Date.now();
     const durable = persistTerminal({ ...terminal, delivery: 'pending' }, completedAt);
+    if (!durable && terminal.media && mediaStore) {
+      void mediaStore.release(terminal.media).catch(() => log.warn('hook media cleanup deferred'));
+    }
     if (supportsDeliveryAck(connectionId)) {
       // ACK 模式: 会话内重发由 pendingDeliveryTurnEnds 负责; 账本保持 pending,
       // 收到任一 turn.delivery 回执才收口为 sent(见 handleTurnDelivery), 跨重启
@@ -1401,7 +1613,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       connectionId: task.connectionId,
       requestId: task.requestId,
       externalKey: task.externalKey,
-      triggerMessageId: task.run.source?.triggerMessageId ?? null,
+      // 只有官方 Telegram 服务端执行桌面端的表情操作。飞书服务端也宣告 msg-op-v1, 但只接进度与
+      // 终稿, 表情由它自己打; 发过去只会每轮被拒三次(UNSUPPORTED_PARAMETERS)。
+      triggerMessageId: task.run.source?.im === 'telegram' ? task.run.source.triggerMessageId ?? null : null,
     };
   }
 
@@ -1436,8 +1650,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     sender: (connectionId) => accountActive && serverFeatures.get(connectionId)?.includes(HOOK_FEATURE_SESSION_RESULT)
       ? sendFns.get(connectionId) : undefined,
   });
-  const unsubscribeBackgroundResults = deps.subscribeChannelTurn?.((sessionId, dir, phase) => {
-    if (phase === 'starting') backgroundResults.start(sessionId, dir);
+  const unsubscribeBackgroundResults = deps.subscribeChannelTurn?.((sessionId, dir, phase, source) => {
+    if (phase === 'starting') backgroundResults.start(sessionId, dir, source);
     else backgroundResults.cancel(sessionId);
   });
 
@@ -1539,7 +1753,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (running.has(sessionId) || activeContinuations.has(sessionId)) return;
     if (!supportsReopen(entry.connectionId)) return;
     // 目录授权按现场重算(与 execute 同一道收口): 等待期间映射可能已被改删。
-    if (!dirStillAllowed(entry.connectionId, entry.workingDir)) {
+    if (!dirStillAllowed(entry.connectionId, entry.workingDir, sessionId)) {
       log.info(
         `hook continuation skipped: the session directory is no longer authorized (reopenOf=${entry.requestId})`,
       );
@@ -1611,7 +1825,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       workingDir: entry.workingDir,
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
-      isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir),
+      isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
       onClaim: () => {
         if (revoked || !isCurrentGeneration(entry.accountGeneration)) return;
         const send = sendFns.get(entry.connectionId);
@@ -1773,13 +1987,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     // 这条消息线交给新任务了: 撤掉上一轮失败留下的续跑观察与记账。连接还在, 所以要
     // 发收口帧把那条旧消息定稿; 但不再记待续跑(它已经不是"最新一轮"了)。
     dropContinuation(sessionId, { silent: false, remember: false });
-    const runningEntry = { sessionId, connectionId: task.connectionId, observing: true };
+    const runningEntry = {
+      sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
+    };
     runningByRequest.set(requestKey, runningEntry);
     const messageLifecycle = telegramLegacyLifecycle(
       task.connectionId,
       task.requestId,
       task.run.source,
     );
+    // 官方 Telegram 与官方飞书 / Lark 的进度与成功终稿由本端排版(各自协商后才生效)。
     const turnCarrier = messageLifecycle
       ? telegramTurnCarrier(
           task.connectionId,
@@ -1787,7 +2004,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           task.externalKey,
           task.accountGeneration,
         )
-      : null;
+      : task.run.source?.im === 'feishu'
+        ? telegramTurnCarrier(
+            task.connectionId,
+            task.requestId,
+            task.externalKey,
+            task.accountGeneration,
+            'feishu',
+          )
+        : null;
 
     // 进度快照直发不缓存: 断线期间的中间帧没有补发价值(turn.end 会带最终
     // 结果), 发送失败静默丢弃即可。协商了客户端进度时 turn.progress 仍照发
@@ -1839,7 +2064,44 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (cards ?? legacyCards).close(interactionId, reason);
     };
 
+    const notices = task.run.source?.im === 'telegram'
+      && telegramOpsNegotiated(task.connectionId, HOOK_FEATURE_TELEGRAM_QUESTION_OPS) === true
+      ? createTelegramNoticePublisher({
+          connectionId: task.connectionId, requestId: task.requestId, externalKey: task.externalKey,
+          router: telegramOpRouter,
+          register: (id, click) => {
+            questionActions.set(id, { connectionId: task.connectionId,
+              requestId: task.requestId, generation: task.accountGeneration, click });
+            return () => { questionActions.delete(id); };
+          },
+          getSend: () => {
+            if (!isCurrentGeneration(task.accountGeneration)
+              || !dirStillAllowed(task.connectionId, task.run.workingDir, task.run.sessionId)
+              || telegramOpsNegotiated(task.connectionId, HOOK_FEATURE_TELEGRAM_QUESTION_OPS) !== true) return undefined;
+            return sendForGeneration(task.connectionId, task.accountGeneration);
+          },
+        })
+      : (['slack', 'feishu', 'lark'].includes(task.run.source?.im ?? '')
+        && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS))
+        ? createHookQuestionPublisher({ requestId: task.requestId,
+            // 飞书 / Lark 一题一张卡：答完一题再出下一题（Slack 仍是多题合卡）。
+            sequential: task.run.source?.im === 'feishu' || task.run.source?.im === 'lark',
+            log,
+            register: (id, click) => {
+              questionActions.set(id, { connectionId: task.connectionId, requestId: task.requestId,
+                generation: task.accountGeneration, click });
+              return () => { questionActions.delete(id); };
+            },
+            send: frame => {
+              if (!isCurrentGeneration(task.accountGeneration)
+                || !dirStillAllowed(task.connectionId, task.run.workingDir, task.run.sessionId)
+                || !serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS)) return false;
+              return sendForGeneration(task.connectionId, task.accountGeneration)?.(frame) ?? false;
+            },
+          }) : null;
+
     let outcome: HookRunOutcome;
+    let runnerThrew = false;
     /**
      * 开跑前按当前映射再确认一次(见 dirStillAllowed)。resolveTarget 到这里之间
      * 隔着排队与若干 await(新建路径还要等 worktree 预建 / 对话目录分配), 映射
@@ -1850,7 +2112,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
      * 而空串过 isPathWithin 会 resolve 成 cwd, 那就成了一条假放行。
      */
     const guardDir = task.run.workingDir || null;
-    if (guardDir !== null && !dirStillAllowed(task.connectionId, guardDir)) {
+    if (guardDir !== null && !dirStillAllowed(task.connectionId, guardDir, task.run.sessionId)) {
       // 路径不进日志(规则: 用集中 PII helper, 而 dispatcher 是不碰 Electron 的
       // 纯逻辑模块, 拿不到它)—— requestId 足够定位。
       log.info(
@@ -1861,14 +2123,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       outcome = {
         status: 'error',
         finalText: '',
-        errorMessage:
-          '这个任务所在的目录已不在工作目录映射里，本条消息没有执行。把它所在的目录加进 设置 → 远程连接 → 工作目录映射 后再发一次。',
+        errorMessage: imText('imBot.text.hook.dispatch.dirUnmapped'),
         durationMs: 0,
       };
     } else {
       try {
         outcome = await runner.run({
           ...task.run,
+          ...xVideoRelayOption(task, runningEntry),
+          // 取消探针:runner 在回收/重建窗口后发送前查询,喊停不落进新进程执行。
+          isCancelRequested: () => cancelRequested.has(requestKey),
+          cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },
           onProgress,
           ...(task.run.source?.im === 'telegram' ? {
@@ -1876,7 +2141,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               // This is not another turn.end: the original result remains final.
               // Only the negotiated Telegram executor can send outside that turn.
               if (!isCurrentGeneration(task.accountGeneration)
-                || !dirStillAllowed(task.connectionId, task.run.workingDir)
+                || !dirStillAllowed(task.connectionId, task.run.workingDir, task.run.sessionId)
                 || !serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_MESSAGE_OPS)) {
                 return Promise.resolve(false);
               }
@@ -1901,6 +2166,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               });
             },
           } : {}),
+          ...(notices ? { onQuestion: notices.open } : {}),
           onInteraction,
           onInteractionCancel,
           ...(task.commitContextCursor
@@ -1914,13 +2180,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             : {}),
           // runner 建/取到 session 后, 拿它真正要跑的那个目录回来问一次 ——
           // 那个目录可能与这里校验过的不是同一个(见 isDirAuthorized 的说明)。
-          isDirAuthorized: (dir) => dirStillAllowed(task.connectionId, dir),
+          isDirAuthorized: (dir) => dirStillAllowed(task.connectionId, dir, task.run.sessionId),
         });
       } catch (err) {
+        runnerThrew = true;
         outcome = {
           status: 'error',
           finalText: '',
           errorMessage: err instanceof Error ? err.message : String(err),
+          // 没有真实测量: runner 在建会话前就失败了, 0 只是占位。
           durationMs: 0,
         };
       }
@@ -1939,6 +2207,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
     // 协议约束: error 必须带非空 errorMessage, ok / cancelled 必须为 null
     const isError = status === 'error';
+    if (isError) {
+      // 失败原因原先只进 request ledger, 主日志里只有 dispatch / delivered 两行(issue #5912)。
+      log.warn(
+        `hook task ${task.requestId} failed: im=${task.run.source?.im ?? 'none'} via=${runnerThrew ? 'throw' : 'outcome'} reason=${hookFailureReasonForLog(outcome.errorMessage, outcome.errorReason)}`,
+      );
+    }
     let turnEnd: TurnEndPayload = {
       requestId: task.requestId,
       externalKey: task.externalKey,
@@ -1950,11 +2224,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(outcome.attachments !== undefined && outcome.attachments.length > 0
         ? { attachments: outcome.attachments }
         : {}),
+      ...(outcome.xMediaIds?.length ? { xMediaIds: outcome.xMediaIds } : {}),
     };
     // Open the final fence before the legacy terminal frame enters any async
     // outbox path. A late progress callback from the observer must never write
     // over the answer after this point.
     const finalIntent = messageLifecycle?.beginFinal() ?? null;
+    // Questions must arrive before this turn is terminal on the server.
+    await notices?.drain();
     const terminalRecord = {
       connectionId: task.connectionId,
       requestId: task.requestId,
@@ -1968,11 +2245,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       // 发布前先把不带 clientFinal 的 turn.end 写进持久出箱: 中途崩溃时重启重放的是
       // 「交回服务端」那一版, 服务端删掉已落地的客户端终稿段并自己发布, 终稿必达不降级。
       const clientFinal = await turnCarrier.publishFinal(
-        { status, finalText: turnEnd.finalText, attachments: turnEnd.attachments },
+        {
+          status,
+          finalText: turnEnd.finalText,
+          attachments: turnEnd.attachments,
+          ...(outcome.process ? { process: outcome.process } : {}),
+        },
         () => {
           persistedBeforePublish = persistTerminal({
             ...terminalRecord,
-            turnEnd: durableTurnEnd(turnEnd),
+            turnEnd: durableTurnEnd(turnEnd, task.run.source?.im),
             delivery: 'pending',
           });
           // 兜底写不进出箱就不走本端发布: 发布中途退出时服务端将收不到任何收口。没配
@@ -1995,13 +2277,33 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       running.delete(sessionId);
       return;
     }
+    const terminalCompletedAt = Date.now();
+    let durableTurn = durableTurnEnd(turnEnd, task.run.source?.im);
+    let media: HookTerminalRecord['media'];
+    if (task.run.source?.im === 'x' && turnEnd.attachments?.length && mediaStore) {
+      try {
+        media = await mediaStore.prepare(turnEnd, () => {
+          if (mediaDisposed || !isCurrentGeneration(task.accountGeneration)) throw new Error('hook owner changed');
+        });
+        const { attachments: _attachments, ...textOnly } = turnEnd;
+        durableTurn = textOnly;
+      } catch {
+        log.warn('hook media staging failed; complete reply retained in memory');
+      }
+      if (mediaDisposed || !isCurrentGeneration(task.accountGeneration)) {
+        if (media) void mediaStore.release(media).catch(() => {});
+        running.delete(sessionId);
+        return;
+      }
+    }
     // Protocol idempotency replays only the original ACK. The terminal record
     // is written as a pending outbox entry before sending; an offline frame
     // stays buffered in memory until onConnected flushes the full payload.
     sendOrBuffer(task.connectionId, makeTurnEnd(turnEnd), {
       ...terminalRecord,
-      turnEnd: durableTurnEnd(turnEnd),
-    });
+      turnEnd: durableTurn,
+      ...(media ? { media } : {}),
+    }, terminalCompletedAt);
     // 屏障撤在正式帧进入发送 / 缓冲路径之后: 终稿发完到这里还隔着卡片 drain(最长数秒),
     // 这段时间重连仍不能拿出箱里的兜底帧抢先重放。
     publishingClientFinals.delete(publishingKey);
@@ -2063,11 +2365,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
    * 它", 所以必须在这里重新查一次当前映射, 否则排着的消息会在已撤权的目录里
    * 执行(PR #733 review 指出)。连接本身没了或被停用, 同样按撤权处理。
    */
-  function dirStillAllowed(connectionId: string, dir: string): boolean {
+  function dirStillAllowed(connectionId: string, dir: string, sessionId?: string): boolean {
     const config = getConnection(connectionId);
     // 连接被停用 = 用户已经切断了这条远端通道。handleDispatch 入口就这么判,
     // 排队中的任务同样不能因为"目录还在映射里"就照跑(PR #733 review 指出)。
     if (!config || !config.enabled) return false;
+    const companion = sessionId ? companionTargets.get(sessionId) : undefined;
+    if (config.companionBotId || companion) {
+      return !!companion && companion.connectionId === connectionId
+        && companion.botId === config.companionBotId && path.resolve(companion.workingDir) === path.resolve(dir);
+    }
     if (Object.values(config.workspaces).some((root) => isPathWithin(root, dir))) return true;
     return dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
       .some((root) => isPathWithin(root, dir));
@@ -2154,6 +2461,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       connectionName: config.name,
       externalKey: payload.externalKey,
     };
+    if (config.companionBotId) {
+      // 交给伙伴的只接来源与这条连接同一渠道的派发(官方机器人只派主人本人的消息到这台电脑)。
+      const provider = connectionId.split(':').at(-1) ?? '';
+      if (!COMPANION_PROVIDERS.has(provider) || payload.source?.im !== provider || !deps.resolveCompanionTarget) {
+        return { reject: 'disabled' };
+      }
+      const target = await deps.resolveCompanionTarget(config.companionBotId, payload.externalKey, payload.source.userText, provider);
+      if (!isCurrentGeneration(generation)
+        || getConnection(connectionId)?.companionBotId !== config.companionBotId) {
+        return { reject: 'disabled' };
+      }
+      companionTargets.set(target.sessionId, { connectionId, botId: config.companionBotId, workingDir: target.workingDir });
+      bindings.set(connectionId, payload.externalKey, target.sessionId);
+      return { run: {
+        sessionId: target.sessionId, workingDir: target.workingDir, companionBotId: config.companionBotId, isNew: false,
+        ...(target.initialTopicTitle ? { topicNaming: { initialTitle: target.initialTopicTitle, channel: COMPANION_TOPIC_CHANNEL[provider] ?? provider } } : {}),
+        agentKind: null, model: null, effort: null, permissionMode: null,
+        title: null, prompt: payload.prompt, attachments: payload.attachments, origin,
+      } };
+    }
     /**
      * 同上, 但每次都重读连接配置 —— 撤权判定必须用**此刻**的映射: `config` 是
      * 消息进来那一刻的快照, 而下面要 await `runner.inspect()`。用快照判定的话,
@@ -2169,6 +2496,20 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const inDialogueRoot = (dir: string | null): boolean =>
       dir !== null && dialogue !== undefined && (dialogue.rootDirs?.() ?? [dialogue.rootDir()])
         .some((root) => isPathWithin(root, dir));
+    const workspaceAliasFor = (dir: string): { workspaceAlias?: string } => {
+      if (inDialogueRoot(dir)) return { workspaceAlias: HOOK_CHAT_WORKSPACE_ALIAS };
+      const connection = getConnection(connectionId) ?? config;
+      // 同一个目录可能同时有现用名称和改名前的旧名称: 偏好按现用名称存, 所以现用的优先。
+      const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+      const alias = Object.entries(connection.workspaces)
+        .filter(([, root]) => isPathWithin(root, dir))
+        .sort(
+          ([leftName, left], [rightName, right]) =>
+            path.resolve(right).length - path.resolve(left).length ||
+            Number(retiredNames.has(leftName)) - Number(retiredNames.has(rightName)),
+        )[0]?.[0];
+      return alias !== undefined ? { workspaceAlias: alias } : {};
+    };
     // 显式接管的目标失效时会从旧目录 / 本次别名提示里挑一个安全落点, 然后
     // 复用下方的新建路径。普通派发仍原样使用 payload.workspace。
     let effectiveWorkspace = payload.workspace;
@@ -2180,6 +2521,24 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const laneKind = deriveLaneKind(payload.externalKey);
     const laneKey = bindingKey(connectionId, payload.externalKey);
     const namespacedBound = bindings.get(connectionId, payload.externalKey);
+    // Only the current connection's own conversation can reopen its archived task.
+    // Unbound takeovers and legacy account bindings still require an active target.
+    const inspectForMessage = async (
+      sessionId: string,
+      dirAllowed: (dir: string | null) => boolean,
+    ) => {
+      if (sessionId !== namespacedBound || !deps.restoreArchivedSession) return runner.inspect(sessionId);
+      const canRestoreIn = (dir: string | null) =>
+        isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
+      // Done cleanup holds this same lock until its directory reclamation finishes.
+      // Inspect and restore together so a pre-cleanup stat cannot revive a removed worktree.
+      return withSessionRouteLock(sessionId, async () => {
+        const info = await runner.inspect(sessionId, canRestoreIn);
+        if (info?.companionOwned || !info?.resumableArchive || !canRestoreIn(info.workingDir)) return info;
+        await deps.restoreArchivedSession!(sessionId, { routeLockHeld: true });
+        return isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
+      });
+    };
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
     // v1 stored every mapping under the literal "slack" namespace.  A new
     // account/provider namespace may read it only as a candidate; it is moved
@@ -2188,8 +2547,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
     // 接管路径: server 显式指定已有 session(对话会话同样可接管)
     if (payload.sessionId !== null) {
-      const info = await runner.inspect(payload.sessionId);
+      const info = await inspectForMessage(payload.sessionId, (dir) => inWhitelistNow(dir) || inDialogueRoot(dir));
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
+      if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
       if (info !== null) awaitingPersist.delete(payload.sessionId);
       /**
        * 首次失效接管的 ACK 会把 replacement sessionId 回给 server。若 server 在
@@ -2215,6 +2575,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             isNew: false,
             laneKind,
             workingDir: pendingDir,
+            ...workspaceAliasFor(pendingDir),
             agentKind,
             model,
             effort,
@@ -2240,6 +2601,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             isNew: false,
             laneKind,
             workingDir: info.workingDir as string,
+            ...workspaceAliasFor(info.workingDir as string),
             agentKind,
             model,
             effort,
@@ -2313,6 +2675,33 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         : undefined;
     if (!dir && !isChat) return { reject: 'unknown_workspace' };
 
+    /**
+     * 目录是否就在这次要去的项目里(「对话」按对话根判)。
+     *
+     * 只判「仍在清单内」不够: 清单里有 A、B 两个项目时, 用户在 IM 里把这条会话从 A 切到 B,
+     * 服务端带着同一个 externalKey 派发过来, 绑定着的旧任务还在 A 里、也还在清单内, 于是
+     * 新消息照旧进了 A 的旧任务 —— 而机器人刚回过「已切换到 B, 之后的任务在这里执行」。
+     * 所以复用要求任务所在的项目就是这次点名的项目; 对不上按「移出」处理, 静默换新任务。
+     * 同一个项目里换目录(子目录、任务自己的 worktree)仍然无感跟随。
+     * 每次按当前清单现算(理由同 inWhitelistNow), 改名前的旧名称与现用名称指向同一个目录,
+     * 按目录比较所以不受改名影响。
+     */
+    const sameDirectory = (left: string, right: string): boolean => {
+      const normalize = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      return normalize(left) === normalize(right);
+    };
+    const inRequestedProject = (target: string | null): boolean => {
+      if (target === null) return false;
+      if (isChat) return inDialogueRoot(target);
+      if (dir === undefined) return false;
+      const root = Object.values(getConnection(connectionId)?.workspaces ?? config.workspaces)
+        .filter((candidate) => isPathWithin(candidate, target))
+        .sort((left, right) => path.resolve(right).length - path.resolve(left).length)[0];
+      return root !== undefined && sameDirectory(root, dir);
+    };
     const legacyBound =
       namespacedBound === null && legacyNamespace !== null
         ? bindings.get(legacyNamespace, payload.externalKey)
@@ -2337,9 +2726,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       bindings.remove(legacyNamespace, payload.externalKey);
     };
     if ((!forceNew || reusesTrackedReplacement) && bound) {
-      const info = await runner.inspect(bound);
+      const info = await inspectForMessage(bound, inRequestedProject);
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       // 查得到 = 已落库, 此后一律走映射校验
+      /**
+       * 绑定指向伙伴私有任务(这条连接曾交给伙伴、之后收回时留下的旧绑定): 普通渠道
+       * 不能进那个任务, 但也不能拒单 —— 绑定不会自己消失, 拒单会让这条会话线此后每条
+       * 消息都被拒。按「绑定失效」处理: 断开绑定, 下面在点名的项目里静默新建; 既不
+       * 复用伙伴任务, 也不把它当交接来源去读它的历史。显式接管(payload.sessionId)
+       * 仍在上面拒绝。
+       */
+      const boundToCompanion = info?.companionOwned === true;
       if (info !== null) awaitingPersist.delete(bound);
       /**
        * 免检窗口里那个会话建在哪 —— 必须拿它跟**当前**映射再比一次: 会话还没
@@ -2349,8 +2746,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const pendingDir = awaitingPersist.get(bound) ?? null;
       // 同下方的 inAllowedRoot: 用当前映射而不是入口快照 —— inspect 期间用户可能
       // 刚把这个目录加回来(PR #733 review 指出)。
-      const pendingStillAllowed =
-        pendingDir !== null && (isChat ? inDialogueRoot(pendingDir) : inWhitelistNow(pendingDir));
+      const pendingStillAllowed = inRequestedProject(pendingDir);
       /**
        * 关键竞态防护: 绑定的 session 是本 dispatcher 刚建、**尚未落库**的
        * (inspect 查不到)且正在跑/排队时直接复用 —— 否则同 key 的后续消息会各开
@@ -2380,6 +2776,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             // 尚未落库, 没有 meta 可查 —— 用建它时那个刚重新过完映射校验的目录
             workingDir: pendingDir!,
+            ...workspaceAliasFor(pendingDir!),
             agentKind,
             model,
             effort,
@@ -2395,9 +2792,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       // chat 伪目录的会话住在 dialogues 根下, 按对话根校验
       // 用 inWhitelistNow 而不是入口快照: 见其定义处 —— inspect 期间映射可能刚
       // 被改回来, 拿旧快照判撤权会误杀一条此刻合法的绑定。
-      const inAllowedRoot =
-        info !== null &&
-        (isChat ? inDialogueRoot(info.workingDir) : inWhitelistNow(info.workingDir));
+      const inAllowedRoot = info !== null && inRequestedProject(info.workingDir);
       const usable = info?.usable === true && info.workingDir !== null;
       /**
        * 复用与否只看这一条: 会话当前的工作目录仍落在工作目录映射(或内置对话根)
@@ -2410,7 +2805,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
        * 映射 = 断开绑定, 静默换新对话。
        * 在映射**内**换目录仍然无感跟随, 因为那本就在边界内。
        */
-      if (usable && inAllowedRoot) {
+      if (usable && inAllowedRoot && !boundToCompanion) {
         const workingDir = info!.workingDir!;
         migrateLegacyBinding();
         return {
@@ -2419,6 +2814,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             isNew: false,
             laneKind,
             workingDir,
+            ...workspaceAliasFor(workingDir),
             agentKind,
             model,
             effort,
@@ -2436,14 +2832,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!forceNew) {
         // 当前 lane 自己的失效绑定可以作为交接来源。legacy namespace 可能来自
         // 另一账号，只允许迁移可用且仍在映射内的任务，绝不从失效 legacy 读历史。
-        if (!info?.usable && bound === namespacedBound) {
+        if (!info?.usable && !boundToCompanion && bound === namespacedBound) {
           replacementOfSessionId = bound;
           replacementPrompt = latestPromptBySession.get(bound) ?? null;
         }
       }
       log.info(
         `hook binding for ${payload.externalKey} dropped: session ${bound} ${
-          info?.usable ? 'left the workspace map' : 'is gone or archived'
+          boundToCompanion
+            ? 'belongs to a teammate'
+            : info?.usable
+              ? 'is not in the requested project'
+              : 'is gone or archived'
         }`,
       );
     }
@@ -2515,12 +2915,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const colon = payload.externalKey.indexOf(':');
     const providerName =
       payload.source?.im?.trim() || (colon > 0 ? payload.externalKey.slice(0, colon) : config.name);
-    const bareKey = colon > 0 ? payload.externalKey.slice(colon + 1) : payload.externalKey;
-    // 标题摘要用 server 单独下发的干净原文, 而不是 prompt —— prompt 可能带
-    // thread 上下文块(见 buildHookSessionTitle 注释)。空串按"没有"处理:
-    // 纯 @ 无正文时 server 的 userText 为空, 而 prompt 仍是原文, 回退它更有信息。
-    const sourceUserText = payload.source?.userText ?? '';
-    const titleText = sourceUserText.trim().length > 0 ? sourceUserText : payload.prompt;
+    const channel = imChannelDisplayName(providerName) ?? providerName.charAt(0).toUpperCase() + providerName.slice(1);
+    // Older relays sometimes supplied only a plain prompt. An enriched prompt is never title material.
+    const plainPrompt = payload.prompt.trim();
+    const legacyText = payload.source?.userText == null && !/^[<\[]|[\r\n]/.test(plainPrompt) ? plainPrompt : '';
+    const titleText = payload.source?.userText?.trim() || legacyText;
+    const context = payload.source?.teamName ||
+      (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
+        payload.source?.im === 'discord'
+        ? payload.source.channelName : null);
+    const title = buildHookSessionTitle(channel, titleText, context);
     return {
       run: {
         sessionId,
@@ -2534,16 +2938,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         effort,
         permissionMode,
         ...(isChat ? { workspaceKind: 'dialogue' as const } : {}),
-        ...(effectiveWorkspace ? { workspaceAlias: effectiveWorkspace } : {}),
-        title: buildHookSessionTitle(
-          providerName,
-          titleText,
-          bareKey,
-          payload.source?.teamName ??
-            (payload.source?.im === 'telegram' || payload.source?.im === 'x'
-              ? payload.source.channelName
-              : null),
-        ),
+        // 偏好按项目现在的名称存。服务端可能还带着改名前的旧名称来派发(它按名称记会话
+        // 选的项目), 所以这里按目录找回现用名称, 找不到才用带来的那个。
+        ...(isChat || dir === undefined
+          ? effectiveWorkspace
+            ? { workspaceAlias: effectiveWorkspace }
+            : {}
+          : { workspaceAlias: workspaceAliasFor(dir).workspaceAlias ?? (effectiveWorkspace as string) }),
+        title,
+        topicNaming: { initialTitle: title, channel, context },
         prompt: payload.prompt,
         attachments: payload.attachments,
         origin,
@@ -2606,34 +3009,37 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         );
         return;
       }
-      if (supportsDeliveryAck(connectionId)) {
-        // ACK 模式的重放帧与 sendOrBuffer 同语义: 经 ACK 缓冲重发, 账本保持
-        // pending 直到 turn.delivery 回执收口(handleTurnDelivery)。server 既然
-        // 重投了这个 requestId, 就说明它没有该结果的持久收据。
-        if (terminalReplay.delivery === 'sent') {
-          persistTerminalRecord({ ...terminalReplay, delivery: 'pending' });
+      const replayRecord = terminalReplay;
+      replayManagedTerminal(replayRecord, send, (restoredTurn) => {
+        if (supportsDeliveryAck(connectionId)) {
+          // ACK 模式的重放帧与 sendOrBuffer 同语义: 经 ACK 缓冲重发, 账本保持
+          // pending 直到 turn.delivery 回执收口(handleTurnDelivery)。server 既然
+          // 重投了这个 requestId, 就说明它没有该结果的持久收据。
+          if (replayRecord.delivery === 'sent') {
+            persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+          }
+          trackPendingDelivery(
+            connectionId,
+            makeTurnEnd(restoredTurn),
+            replayRecord.completedAt,
+          );
+          return;
         }
-        trackPendingDelivery(
-          connectionId,
-          makeTurnEnd(terminalReplay.turnEnd),
-          terminalReplay.completedAt,
-        );
-        return;
-      }
-      if (!ackDelivered) {
-        persistTerminalRecord({ ...terminalReplay, delivery: 'pending' });
-        return;
-      }
-      if (!send(makeTurnEnd(terminalReplay.turnEnd))) {
-        persistTerminalRecord({ ...terminalReplay, delivery: 'pending' });
-        return;
-      }
-      if (
-        terminalReplay.delivery === 'pending' &&
-        !markTerminalSent(connectionId, payload.requestId)
-      ) {
-        persistTerminalRecord({ ...terminalReplay, delivery: 'sent' });
-      }
+        if (!ackDelivered) {
+          persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+          return;
+        }
+        if (!send(makeTurnEnd(restoredTurn))) {
+          persistTerminalRecord({ ...replayRecord, delivery: 'pending' });
+          return;
+        }
+        if (
+          replayRecord.delivery === 'pending' &&
+          !markTerminalSent(connectionId, payload.requestId)
+        ) {
+          persistTerminalRecord({ ...replayRecord, delivery: 'sent' });
+        }
+      });
       return;
     }
 
@@ -2658,14 +3064,46 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     serializeByKey(`${connectionId} ${payload.externalKey}`, async () => {
       try {
         let contextPrefix = '';
+        let contextDisplayGroupPrefix = '';
         let groupMessageCount: number | undefined;
         let commitContextCursor: ContextCursorCommit | undefined;
+        let contextImages: HookRunRequest['contextImages'];
         if (buildContextPrefix) {
           try {
             const assembly = await buildContextPrefix(dispatchPayload);
             contextPrefix = assembly.prefix;
+            contextDisplayGroupPrefix = assembly.prefix;
             groupMessageCount = assembly.messageCount;
             commitContextCursor = assembly.commit;
+            if (collectGroupHistoryImages && (assembly.imageMessages?.length ?? 0) > 0) {
+              const collected = await collectGroupHistoryImages(
+                dispatchPayload,
+                assembly,
+                () => isCurrentGeneration(admittedGeneration),
+              ).catch((error) => {
+                log.warn(
+                  `official group history images failed, dispatching without them: ${String(error)}`,
+                );
+                return { images: [], unavailable: [] };
+              });
+              if (!isCurrentGeneration(admittedGeneration)) return;
+              if (collected.images.length > 0) {
+                contextImages = collected.images;
+              }
+              const historyMediaNote = buildHistoryMediaNote({
+                provided: collected.images,
+                unavailable: collected.unavailable,
+              });
+              if (historyMediaNote.modelText) {
+                contextPrefix = `${contextPrefix}${historyMediaNote.modelText}`;
+              }
+              if (historyMediaNote.displayText) {
+                contextDisplayGroupPrefix = contextDisplayGroupPrefix.replace(
+                  '\n</group_chat_context>',
+                  () => `\n${historyMediaNote.displayText}\n</group_chat_context>`,
+                );
+              }
+            }
           } catch (error) {
             log.warn(`group context prefix failed, dispatching without it: ${String(error)}`);
           }
@@ -2694,10 +3132,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           run: {
             ...resolved.run,
             ...(contextPrefix ? { prompt: `${contextPrefix}${resolved.run.prompt}` } : {}),
+            ...(contextImages?.length ? { contextImages } : {}),
             contextSnapshot: captureImContext({
               // Only the host-produced prefix is context; user text may contain
               // identical tags without becoming an attached background group.
-              groupPrefix: contextPrefix,
+              groupPrefix: contextDisplayGroupPrefix,
               groupMessageCount,
             }),
             ...(source ? { source } : {}),
@@ -2853,6 +3292,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       // 能力快照按连接存, 而连接身份含账号指纹 —— 换账号后旧条目永远不会再被
       // 命中, 但留着会让 supportsReopen 对"同名连接"给出上一个账号的答案。
       serverFeatures.clear();
+      xMediaRelay.failAll();
+      for (const entry of runningByRequest.values()) {
+        entry.relayAbort?.abort();
+        entry.cancelAbort?.abort();
+      }
       // ack 的待补发与可回落表随账号走 —— 换账号后它们指向的连接与消息都不再
       // 属于当前主人, 留着既补不出去也是一份只涨不落的内存。
       ackReactions.reset();
@@ -2890,6 +3334,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         // 不在这里清的话, 每次切账号都永久留下一条 sessionId + 完整工作目录路径
         // (PR #733 review 指出)。这些会话属于上一个账号, 新账号下本就不该免检。
         awaitingPersist.clear();
+        companionTargets.clear();
         staleTakeoverReplacements.clear();
         latestPromptBySession.clear();
         keyChains.clear();
@@ -2923,12 +3368,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           // (PR #733 review 指出)。
           if (info === null) {
             const pendingDir = awaitingPersist.get(sessionId);
-            return pendingDir !== undefined && dirStillAllowed(connectionId, pendingDir);
+            return pendingDir !== undefined && dirStillAllowed(connectionId, pendingDir, sessionId);
           }
           return (
             info.usable === true &&
+            (!info.companionOwned || companionTargets.has(sessionId)) &&
             info.workingDir !== null &&
-            dirStillAllowed(connectionId, info.workingDir)
+            dirStillAllowed(connectionId, info.workingDir, sessionId)
           );
         };
         let bindingNamespace = connectionId;
@@ -3036,8 +3482,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             if (
               isCurrentGeneration(admittedGeneration) &&
               info?.usable === true &&
+              (!info.companionOwned || companionTargets.has(previous)) &&
               info.workingDir !== null &&
-              dirStillAllowed(connectionId, info.workingDir)
+              dirStillAllowed(connectionId, info.workingDir, previous)
             ) {
               await archiveSessionRow(previous).catch((err) => {
                 log.warn(
@@ -3054,6 +3501,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     },
     handleInteractionDecision(connectionId, payload) {
       if (!accountActive) return;
+      const question = questionActions.get(payload.interactionId);
+      if (question) {
+        // 问题卡按钮回流: 归属不符或按钮已过时只记原因, 不报错 —— 用户看到「已收到」却没有反应时靠它排查。
+        if (question.connectionId !== connectionId || question.requestId !== payload.requestId) {
+          log.info(`question answer for ${payload.interactionId} ignored: other connection or request`);
+        } else if (!isCurrentGeneration(question.generation)) {
+          log.info(`question answer for ${payload.interactionId} ignored: account changed`);
+        } else {
+          void question.click(payload.buttonId, payload.answerText).then(
+            (accepted) => {
+              if (!accepted) log.info(`question answer for ${payload.interactionId} not applied: stale button or incomplete answers`);
+            },
+            () => log.warn(`question card update failed for ${payload.interactionId}`),
+          );
+        }
+        return;
+      }
       // 归属校验: requestId 必须是本连接正在执行的任务(排队中的任务不可能有
       // 未决交互 —— 交互只在 turn 执行期产生)
       const runningEntry = runningByRequest.get(ackKey(connectionId, payload.requestId));
@@ -3071,6 +3535,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       log.info(
         `interaction.decision ${payload.interactionId} button=${payload.buttonId} resolved=${resolved}`,
       );
+    },
+    handleXMediaResult(connectionId, payload) {
+      if (accountActive) xMediaRelay.handleResult(connectionId, payload);
     },
     handleTurnDelivery(connectionId, payload) {
       if (!accountActive) return;
@@ -3117,6 +3584,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (runningEntry !== undefined && runningEntry.connectionId === connectionId) {
         const sessionId = runningEntry.sessionId;
         cancelRequested.add(requestKey);
+        runningEntry.relayAbort?.abort();
+        runningEntry.cancelAbort?.abort();
         log.info(`hook task ${requestId} cancel requested (stopping session ${sessionId})`);
         // 渠道里的 /stop 是用户明确喊停: 与桌面 Stop 同一套清理, 不只是 abort ——
         // 否则已排期的自动续跑会在喊停后原地复活, 进行中的 Goal 也会接着跑。
@@ -3135,6 +3604,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     },
     onDisconnected(connectionId) {
       sendFns.delete(connectionId);
+      xMediaRelay.failConnection(connectionId);
+      for (const entry of runningByRequest.values()) {
+        // Agent 尚未产出视频时的短暂断连，不应取消重连后的首个上传。
+        if (entry.connectionId === connectionId && entry.relayInFlight) entry.relayAbort?.abort();
+      }
       // 在等的进度回执不会再来: 立刻按"回执未知"收口(send 下一窗口原 opId 重发)。
       telegramOpRouter.failConnection(connectionId);
       for (const pending of pendingDeliveryTurnEnds.values()) {
@@ -3159,6 +3633,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       serverFeatures.delete(connectionId);
     },
     dispose() {
+      mediaDisposed = true;
+      if (mediaCleanupTimer) clearInterval(mediaCleanupTimer);
       backgroundResults.clear();
       unsubscribeBackgroundResults?.();
       clearRecoveryDeliveries();
@@ -3175,6 +3651,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       staleTakeoverReplacements.clear();
       latestPromptBySession.clear();
       serverFeatures.clear();
+      xMediaRelay.failAll();
+      for (const entry of runningByRequest.values()) {
+        entry.relayAbort?.abort();
+        entry.cancelAbort?.abort();
+      }
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3296,16 +3777,20 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (!pending.turnEnd) continue;
         // 本进程正在发布客户端终稿: 兜底帧留给崩溃重启, 发布结束后由正常路径发送。
         if (isPublishingClientFinal(connectionId, pending.requestId)) continue;
-        if (deliveryAck) {
-          // 已在 ACK 缓冲中的条目由本函数开头的循环重放, 不再用文本帧重复补发。
-          if (pendingDeliveryTurnEnds.has(ackKey(connectionId, pending.requestId))) continue;
-          trackPendingDelivery(connectionId, makeTurnEnd(pending.turnEnd), pending.completedAt);
-          continue;
-        }
-        if (!send(makeTurnEnd(pending.turnEnd))) return;
-        if (!markTerminalSent(connectionId, pending.requestId)) {
-          persistTerminalRecord({ ...pending, delivery: 'sent' });
-        }
+        let transportFailed = false;
+        replayManagedTerminal(pending, send, (restoredTurn) => {
+          if (supportsDeliveryAck(connectionId)) {
+            // 已在 ACK 缓冲中的条目由本函数开头的循环重放, 不再用文本帧重复补发。
+            if (pendingDeliveryTurnEnds.has(ackKey(connectionId, pending.requestId))) return;
+            trackPendingDelivery(connectionId, makeTurnEnd(restoredTurn), pending.completedAt);
+            return;
+          }
+          if (!send(makeTurnEnd(restoredTurn))) { transportFailed = true; return; }
+          if (!markTerminalSent(connectionId, pending.requestId)) {
+            persistTerminalRecord({ ...pending, delivery: 'sent' });
+          }
+        });
+        if (transportFailed) return;
       }
     },
   };

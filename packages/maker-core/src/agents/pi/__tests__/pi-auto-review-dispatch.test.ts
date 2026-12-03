@@ -53,6 +53,7 @@ const captured = vi.hoisted(() => ({
   failSetModel: false,
   rejectSetModel: false,
   failPrompt: false,
+  failSwitchSession: false,
   failSteer: false,
   failNextGetState: false,
   commandCatalog: null as null | Array<Record<string, unknown>>,
@@ -60,12 +61,19 @@ const captured = vi.hoisted(() => ({
   onAfterSetModel: null as null | (() => void),
   // 卡住 set_model 的回包,让测试能在"RPC 在飞"的那一刻观察盘上的路由快照。
   holdSetModel: null as null | Promise<void>,
+  holdAbort: null as null | Promise<{ success: boolean }>,
   launchProvider: null as string | null,
   launchModel: null as string | null,
   runtimeProvider: null as string | null,
   runtimeModel: null as string | null,
   closed: false,
 }));
+
+/** 追加提示词走 configHome 内的文件(见 pi/index.ts 的 --append-system-prompt),argv 不再内联长文本。 */
+const readAppendedSystemPrompt = (): string => {
+  const index = captured.args.indexOf('--append-system-prompt');
+  return index >= 0 ? readFileSync(captured.args[index + 1]!, 'utf8') : '';
+};
 
 vi.mock('../transport.js', () => ({
   createPiStdioTransport: (opts: {
@@ -119,6 +127,7 @@ vi.mock('../rpc-client.js', () => ({
       cmd: Record<string, unknown> & { type: string },
     ): Promise<{ success: boolean; command?: string; data?: unknown; error?: string }> {
       captured.requests.push(cmd);
+      if (cmd.type === 'abort' && captured.holdAbort) return captured.holdAbort;
       if (cmd.type === 'refresh_models' || cmd.type === 'set_compaction_reserve_tokens') {
         return { success: false, error: `Unknown command: ${cmd.type}` };
       }
@@ -138,6 +147,7 @@ vi.mock('../rpc-client.js', () => ({
         return { success: true, data: { contextWindow: 200_000 } };
       }
       if (cmd.type === 'switch_session') {
+        if (captured.failSwitchSession) return { success: false, error: 'history unavailable' };
         captured.runtimeProvider = captured.launchProvider;
         captured.runtimeModel = captured.launchModel;
         return { success: true, data: {} };
@@ -157,8 +167,9 @@ vi.mock('../rpc-client.js', () => ({
         const snapshot = JSON.parse(String(response?.value ?? '{}'));
         this.onEvent({ type: 'extension_ui_request', method: 'input',
           title: 'cindy:provider-refresh-ack', id: `${nonce}-ack`, placeholder: JSON.stringify({
-            nonce, ok: snapshot.nonce === nonce && snapshot.operation === 'inspect',
-            runtimeSettings: { version: '1.0.0', compaction: this.nativeSettings.compaction ?? {} },
+            nonce, ok: snapshot.nonce === nonce && ['inspect', 'tool-catalog'].includes(snapshot.operation),
+            runtimeSettings: snapshot.operation === 'tool-catalog' ? snapshot.toolRequest
+              : { version: '1.0.0', compaction: this.nativeSettings.compaction ?? {} },
           }) });
         return { command: 'prompt', success: true };
       }
@@ -205,6 +216,7 @@ import {
   MAIN_OWNED_SEND_CONTEXT,
   PiManagedPackageMutationCancelledError,
   PiManagedPackageMutationFailedError,
+  projectPiManagedCommandFailure,
   type TurnPermissionPolicy,
 } from '../../base-agent.js';
 import {
@@ -267,6 +279,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     captured.onPrompt = null;
     captured.onAfterSetModel = null;
     captured.holdSetModel = null;
+    captured.holdAbort = null;
     captured.launchProvider = null;
     captured.launchModel = null;
     captured.runtimeProvider = null;
@@ -628,9 +641,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     await start();
     expect(captured.args).not.toContain('--system-prompt');
-    const idx = captured.args.indexOf('--append-system-prompt');
-    expect(idx).toBeGreaterThan(-1);
-    expect(captured.args[idx + 1]).toBe('You are Cindy.');
+    expect(captured.args).toContain('--append-system-prompt');
+    expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
     expect(captured.args).not.toContain('--tools');
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
@@ -665,9 +677,13 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       ]),
     );
     const noProxy = (captured.env.NO_PROXY ?? '').split(',');
-    for (const entry of ['corp.internal', '127.0.0.1', 'localhost', '::1', '[::1]']) {
+    for (const entry of ['corp.internal', '127.0.0.1', 'localhost', '::1']) {
       expect(noProxy).toContain(entry);
     }
+    // #7632 unit regression: PiAgent.startSession's spawned env must omit [::1], or default
+    // Python httpx.Client() fails. Existing coverage checked only presence; the smallest
+    // failing input is NO_PROXY=corp.internal, to which Pi previously appended [::1].
+    expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
   });
 
@@ -688,6 +704,23 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(behaviorFlags).toHaveBeenCalledWith(expect.objectContaining({ spawnMode: mode }));
     expect(captured.env[mode === 'remote' ? 'CINDY_TEST_ROUTE' : 'VITEST_MAX_THREADS'])
       .toBe(mode === 'remote' ? 'remote' : '2');
+    await handle.close();
+  });
+
+  it.each(['local', 'remote'] as const)('gives only a local task\'s shell the 代输入 askpass variables (%s)', async (mode) => {
+    const deps = buildDeps();
+    const remoteTransport = deps.getRemotePiTransport!;
+    deps.getRemotePiTransport = async (host, options) => {
+      captured.env = options.env;
+      return remoteTransport(host, options);
+    };
+    deps.runtimeConfig.taskShellEnv = ({ sessionId }) => ({ CINDY_INPUT_HANDOFF_ROUTE: `route-${sessionId}` });
+    const agent = new PiAgent(deps);
+    const handle = await agent.startSession({ sessionId: 'askpass', workingDir: cwd, model: 'm',
+      ...(mode === 'remote' ? { remoteHostId: 'remote-1' } : {}),
+    });
+    // A remote computer's prompts must not reach this computer's owner.
+    expect(captured.env.CINDY_INPUT_HANDOFF_ROUTE).toBe(mode === 'local' ? 'route-askpass' : undefined);
     await handle.close();
   });
 
@@ -787,6 +820,129 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  // #10787: exercise the actual refresh dispatcher, not just the owner helper.
+  // No pending Host approval means no external identity query. Unit tier.
+  it.each([false, true])('skips owner queries without a host approval (extension owned: %s)', async (extensionOwned) => {
+    const scope = vi.spyOn(subagentRuns, 'piSubagentApprovalScope').mockResolvedValue('refused');
+    let scansFinished = 0;
+    const scan = vi.spyOn(subagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* () {
+      yield {
+        version: 1, runId: '123e4567-e89b-42d3-a456-4266141740e2', taskId: 'no-host-approval',
+        parentSessionId: 's1', runtimeOwnerId: '900001.1700000000:foreign',
+        runnerInstanceId: 'test-runner', state: 'running', startedAt: Date.now(), updatedAt: Date.now(),
+        ...(extensionOwned ? { interactiveOwner: 'extension' as const } : {}),
+        tasks: [{ childId: 'child', sessionId: 'child', agent: 'scout', status: 'running',
+          ...(extensionOwned ? { pendingApproval: { id: 'permission', method: 'confirm' as const, title: 'cindy:permission' } } : {}),
+        }],
+      };
+      scansFinished++;
+    });
+    let handle: PiTestSessionHandle | undefined;
+    try {
+      handle = await start('ask');
+      await vi.waitFor(() => expect(scansFinished).toBeGreaterThan(0));
+      expect(handle.listBackgroundTasks?.()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ taskId: 'no-host-approval' }),
+      ]));
+      expect(scope).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore(); scope.mockRestore();
+      await handle?.close();
+    }
+  });
+
+  it('emits idempotent pi/request_usage receipts for detached host-owned subagents without double-billing extension-owned sync runs', async () => {
+    const hostRunId = '123e4567-e89b-42d3-a456-4266141740f1';
+    const syncRunId = '123e4567-e89b-42d3-a456-4266141740f2';
+    let scansFinished = 0;
+    const scan = vi.spyOn(subagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* (_root, options) {
+      const detached = {
+        version: 1 as const,
+        runId: hostRunId,
+        taskId: 'async-task-1',
+        parentSessionId: 's1',
+        runnerInstanceId: 'runner-1',
+        interactiveOwner: 'host' as const,
+        state: 'completed' as const,
+        startedAt: Date.now() - 1_000,
+        updatedAt: Date.now(),
+        endedAt: Date.now(),
+        totalTokens: 950,
+        usage: { input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+        usageSegments: [
+          { id: 'c1:1', model: 'claude-haiku-4-5', input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+        ],
+        tasks: [{
+          childId: 'c1',
+          sessionId: 'c1',
+          agent: 'scout',
+          status: 'completed' as const,
+          model: 'claude-haiku-4-5',
+          usage: { input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+          usageSegments: [
+            { id: 'c1:1', model: 'claude-haiku-4-5', input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+          ],
+        }],
+      };
+      const sync = {
+        ...detached,
+        runId: syncRunId,
+        taskId: 'sync-task-1',
+        interactiveOwner: 'extension' as const,
+      };
+      await options?.onRead?.(detached);
+      await options?.onRead?.(sync);
+      yield detached;
+      yield sync;
+      scansFinished++;
+    });
+    let handle: PiTestSessionHandle | undefined;
+    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    try {
+      handle = await start('ask');
+      void (async () => {
+        for await (const ev of handle!.events()) events.push(ev);
+      })();
+      await vi.waitFor(() => expect(scansFinished).toBeGreaterThan(0));
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === 'account_usage')).toBe(true),
+      );
+      await flush();
+      const usageReceipts = events.filter((e) => e.type === 'account_usage');
+      // Only the detached host-owned run emits a receipt, and only once across onRead + yield.
+      expect(usageReceipts).toHaveLength(1);
+      expect(usageReceipts[0]).toMatchObject({
+        type: 'account_usage',
+        source: 'pi',
+        data: {
+          type: 'pi/request_usage',
+          usage: {
+            settlementId: `pi-subagent:${hostRunId}`,
+            inputTokens: 300,
+            outputTokens: 150,
+            cacheReadTokens: 400,
+            cacheCreationTokens: 100,
+            segmentsComplete: true,
+            receipts: [
+              expect.objectContaining({
+                id: 'pi-child:async-task-1:c1:1',
+                model: 'claude-haiku-4-5',
+                inputTokens: 300,
+                outputTokens: 150,
+                cacheReadTokens: 400,
+                cacheCreateTokens: 100,
+                costUsd: 0.015,
+              }),
+            ],
+          },
+        },
+      });
+    } finally {
+      scan.mockRestore();
+      await handle?.close();
+    }
+  });
+
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
     const realInterval = globalThis.setInterval;
     let tick: (() => void) | undefined;
@@ -813,6 +969,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     });
     const pollCount = () => scan.mock.calls.filter(([root]) => root.startsWith(agentHome + path.sep)).length;
     let handle: PiTestSessionHandle | undefined;
+    let settleMockRun: (() => void) | undefined;
     try {
       handle = await start();
       // Wait for the initial filesystem iterator to finish before sampling cadence.
@@ -838,11 +995,16 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       mkdirSync(runDir, { recursive: true });
       writeFileSync(path.join(runDir, 'runner.cjs'), '');
       writeFileSync(path.join(runDir, 'config.json'), '{}');
-      writeFileSync(path.join(runDir, 'status.json'), JSON.stringify({
+      const status = {
         version: 1, runId, taskId: 'poll-wake', parentSessionId: 's1',
         runtimeOwnerId: captured.env.CINDY_PI_SUBAGENT_OWNER_ID,
         runnerInstanceId: `launch-pending-${runId}`, state: 'queued',
         startedAt: now, updatedAt: now, tasks: [],
+      };
+      const statusFile = path.join(runDir, 'status.json');
+      writeFileSync(statusFile, JSON.stringify(status));
+      settleMockRun = () => writeFileSync(statusFile, JSON.stringify({
+        ...status, state: 'stopped', updatedAt: Date.now(), endedAt: Date.now(),
       }));
       fireSubagentRunnerRequest('poll-launch', 'launch', runId);
       await waitForResponse('poll-launch');
@@ -865,8 +1027,15 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     } finally {
       holdScan = false; releaseScan?.();
       clock.mockRestore();
-      await handle?.close();
-      interval.mockRestore(); scan.mockRestore();
+      try {
+        // No real runner consumes stop in this fixture. Retire its synthetic
+        // run before account-boundary close, rather than spending the 4s grace
+        // inside a 5s test and leaking these mocks into the next parameter case.
+        try { settleMockRun?.(); }
+        finally { await handle?.close(); }
+      } finally {
+        interval.mockRestore(); scan.mockRestore();
+      }
     }
   });
 
@@ -939,7 +1108,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect.objectContaining({ data: expect.objectContaining({ isTerminal: true }) }),
     ]);
     expect(seen.filter((event) => event.type === 'done')).toEqual(stopped ? [
-      expect.objectContaining({ data: { status: 'cancelled' } }),
+      expect.objectContaining({ data: expect.objectContaining({ status: 'cancelled',
+        usage: expect.objectContaining({ receipts: [], settlementId: expect.any(String) }),
+      }) }),
     ] : []);
     expect(captured.requests.filter((request) => request.type === 'prompt')).toHaveLength(1);
     await handle.close();
@@ -1044,6 +1215,39 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(deps.onPiManagedPackageMutationSettled).not.toHaveBeenCalled();
       expect(captured.closed).toBe(false);
     } finally { await handle.close(); }
+  });
+
+  // A host that cannot update the Pi core (the Node Host until it manages engine binaries) reports
+  // hostStage 'unsupported'; the caller reads that the core update is unavailable, without a retry.
+  it.each(['desktop', 'tool'] as const)('tells the %s caller a Pi core update is unavailable, without a retry', async origin => {
+    const deps = buildDeps();
+    const details = { phase: 'host-binary-update', hostStage: 'unsupported', packagesUpdated: false,
+      recovery: 'check-host-update-and-retry-core' } as const;
+    deps.mutatePiManagedPackage = vi.fn(async () => { throw new PiManagedPackageMutationFailedError(false, 'native-command-failed', details); });
+    const handle = await new PiAgent(deps).startSession({ sessionId: 'unsupported-' + origin, workingDir: cwd, model: 'm', permissionMode: 'bypassPermissions' });
+    try {
+      let receipt;
+      if (origin === 'desktop') {
+        await handle.send({ type: 'user', content: 'pi update --self' }, desktopCommandOptions('pi update --self'));
+        const message = String(captured.requests.find(request => request.type === 'prompt')?.message ?? '');
+        receipt = JSON.parse(message.split('\n')[0].replace('[Cindy Pi command receipt] ', ''));
+      } else {
+        captured.onEvent?.({ type: 'extension_ui_request', id: 'unsupported-tool', method: 'input',
+          title: 'cindy:pi-package', placeholder: JSON.stringify({ args: ['update', '--self'], token: captured.env.CINDY_PI_PACKAGE_MANAGEMENT }) });
+        receipt = JSON.parse(String((await waitForResponse('unsupported-tool')).value));
+      }
+      const error = String(receipt.error ?? receipt.result?.error);
+      expect(error).toBe('Updating the Pi core is not available here yet; package install, update and remove still work.');
+      expect(error).not.toMatch(/retry/i);
+      expect(receipt.commandFailure ?? receipt.result?.commandFailure).toMatchObject({ hostStage: 'unsupported' });
+    } finally { await handle.close(); }
+  });
+
+  it('accepts the known host update stages, including unsupported, and drops unknown ones', () => {
+    const base = { phase: 'host-binary-update', packagesUpdated: false, recovery: 'check-host-update-and-retry-core' };
+    expect(projectPiManagedCommandFailure({ ...base, hostStage: 'unsupported' })).toEqual({ ...base, hostStage: 'unsupported' });
+    expect(projectPiManagedCommandFailure({ ...base, hostStage: 'download' })).toEqual({ ...base, hostStage: 'download' });
+    expect(projectPiManagedCommandFailure({ ...base, hostStage: 'not-a-stage' })).toEqual(base);
   });
 
   it.each([['ask', 'send', '--self'], ['auto', 'send', '--all'], ['ask', 'steer', '--self'], ['auto', 'steer', '--all']] as const)('routes exact IM updates through channel confirmation in %s/%s/%s', async (permissionMode, method, target) => {
@@ -1703,6 +1907,33 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  // Native catalog requests reuse the production nonce/ack bridge. No catalog
+  // RPC is sent during startup, and unknown commands must never become prompts.
+  it('queries the native tool catalog only on demand through the existing bridge', async () => {
+    const handle = await start();
+    try {
+      expect(captured.sent.some(message => typeof message.value === 'string' && message.value.includes('tool-catalog'))).toBe(false);
+      captured.requests = [];
+      expect(captured.requests).toHaveLength(0);
+      expect(await handle.callNativeToolCatalog!('setActiveTools', [['read']]))
+        .toEqual({ method: 'setActiveTools', args: [['read']] });
+      expect(captured.requests.map(request => request.type)).toEqual(['get_commands', 'prompt']);
+      const payload = captured.sent.findLast(message => typeof message.value === 'string' && message.value.includes('tool-catalog'));
+      expect(JSON.parse(String(payload?.value))).toMatchObject({ operation: 'tool-catalog',
+        toolRequest: { method: 'setActiveTools', args: [['read']] } });
+    } finally { await handle.close(); }
+  });
+
+  it('rejects a missing native catalog command without sending it to the model', async () => {
+    const handle = await start();
+    try {
+      captured.commandCatalog = [];
+      captured.requests = [];
+      await expect(handle.callNativeToolCatalog!('getAllTools', [])).rejects.toThrow('UNSUPPORTED_CAPABILITY');
+      expect(captured.requests.map(request => request.type)).toEqual(['get_commands']);
+    } finally { await handle.close(); }
   });
 
   it('closes a synchronous managed extension command after its visible notification', async () => {
@@ -3163,8 +3394,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(deps.getGhostRosterPrompt).not.toHaveBeenCalled();
       expect(deps.resolvePiProjectTrustInput).not.toHaveBeenCalled();
 
-      const promptIndex = captured.args.indexOf('--append-system-prompt');
-      const appendedPrompt = promptIndex >= 0 ? captured.args[promptIndex + 1] : '';
+      const appendedPrompt = readAppendedSystemPrompt();
       expect(appendedPrompt).not.toContain('PRIVATE ROSTER');
       expect(appendedPrompt).not.toContain('PRIVATE USER PROMPT');
 
@@ -3222,6 +3452,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
     deps.getGhostRosterPrompt = vi.fn(() => 'BOT ROSTER');
     deps.runtimeConfig.memoryEnabled = false;
+    deps.runtimeConfig.answerDeliveryPrompt = 'DELIVERY PROTOCOL';
     const handle = await new PiAgent(deps).startSession({
       sessionId: 'bot-read-only-session',
       workingDir: cwd,
@@ -3255,15 +3486,19 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       // 不从 cwd 链加载项目/全局 AGENTS.md。
       expect(captured.args).toContain('--no-context-files');
       expect(deps.resolvePiGlobalContextHome).not.toHaveBeenCalled();
-      const promptIndex = captured.args.indexOf('--append-system-prompt');
-      expect(captured.args[promptIndex + 1]).toContain('BOT SOUL');
-      expect(captured.args[promptIndex + 1]).not.toContain('BOT ROSTER');
-      expect(captured.args[promptIndex + 1]).not.toContain('You are Cindy.');
-      expect(captured.args[promptIndex + 1]).not.toContain('GLOBAL USER PROMPT');
-      expect(captured.args[promptIndex + 1]).toContain('frozen memory');
-      expect(captured.args[promptIndex + 1]).toContain('Call the user Chris');
-      expect(captured.args[promptIndex + 1].indexOf('frozen memory')).toBeLessThan(
-        captured.args[promptIndex + 1].indexOf('Call the user Chris'),
+      // 本 PR 把追加提示词写进 configHome 文件而非 spawn argv（argv 有上限，
+      // 顶穿会让 pi 启动失败），所以按 readAppendedSystemPrompt() 读文件断言，
+      // 不能沿用 argv 下标口径 —— 那正是本 PR 移除的写法。
+      const botPrompt = readAppendedSystemPrompt();
+      expect(botPrompt).toContain('BOT SOUL');
+      expect(botPrompt).toContain('DELIVERY PROTOCOL');
+      expect(botPrompt).not.toContain('BOT ROSTER');
+      expect(botPrompt).not.toContain('You are Cindy.');
+      expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
+      expect(botPrompt).toContain('frozen memory');
+      expect(botPrompt).toContain('Call the user Chris');
+      expect(botPrompt.indexOf('frozen memory')).toBeLessThan(
+        botPrompt.indexOf('Call the user Chris'),
       );
 
       const permissionFile = captured.env.CINDY_PI_PERMISSION_FILE;
@@ -3281,6 +3516,41 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  // 真实事故：伙伴的 teammate-guide + 记忆索引让 --append-system-prompt 逼近 3 万字符，
+  // 内联进 argv 就会顶穿 Windows 的 spawn 命令行上限，整个会话起不来。
+  it('把超长的伙伴提示词写进 configHome 文件，argv 只带路径', async () => {
+    const deps = buildDeps();
+    const botProfileContextPrompt = '## teammate-guide\n' + 'Todo discipline. '.repeat(3000);
+    expect(botProfileContextPrompt.length).toBeGreaterThan(30_000);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'bot-long-prompt-session',
+      workingDir: cwd,
+      model: 'm',
+      permissionMode: 'bypassPermissions',
+      botProfileContextPrompt,
+      botRuntimeProfile: {
+        botId: 'bot-long-prompt',
+        profileVersion: 1,
+        skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        mcpPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+      },
+    });
+    try {
+      const promptIndex = captured.args.indexOf('--append-system-prompt');
+      expect(promptIndex).toBeGreaterThan(-1);
+      const promptPath = captured.args[promptIndex + 1]!;
+      expect(promptPath.length).toBeLessThan(200);
+      expect(promptPath).toContain(path.posix.join(captured.env.PI_CODING_AGENT_DIR!, 'append-system-prompt.md'));
+      expect(readFileSync(promptPath, 'utf8')).toContain(botProfileContextPrompt.slice(0, 64));
+      // 整条命令行必须留在平台上限内（30k / 128k）。
+      expect(captured.args.reduce((total, arg) => total + arg.length + 3, 0))
+        .toBeLessThanOrEqual(process.platform === 'win32' ? 30_000 : 128_000);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('把 session 花名册快照追加到 Pi system prompt', async () => {
     const deps = buildDeps();
     deps.getGhostRosterPrompt = vi.fn(() => 'GHOST ROSTER PROMPT');
@@ -3290,8 +3560,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       workingDir: cwd,
       model: 'm',
     });
-    const idx = captured.args.indexOf('--append-system-prompt');
-    expect(captured.args[idx + 1]).toContain('GHOST ROSTER PROMPT');
+    expect(readAppendedSystemPrompt()).toContain('GHOST ROSTER PROMPT');
     expect(deps.getGhostRosterPrompt).toHaveBeenCalledWith({ workingDir: cwd });
     await handle.close();
   });
@@ -3642,6 +3911,25 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.close();
   });
 
+  // Unit regression at the real Pi startup entry. Missing/switch-failed native
+  // history previously cleared the persisted id and silently created an empty task.
+  it.each(['missing', 'switch-failed'])('strict history resume preserves the binding on %s', async (failure) => {
+    const agent = new PiAgent(buildDeps());
+    const resumeFile = path.join(agentHome, 'strict-history.jsonl');
+    if (failure === 'switch-failed') writeFileSync(resumeFile, '{}\n');
+    captured.failSwitchSession = failure === 'switch-failed';
+    const invalidResume = vi.fn(async () => true);
+    try {
+      await expect(agent.startSession({ sessionId: 'strict-history', workingDir: cwd,
+        model: 'm', providerId: 'openai', resumeSessionId: resumeFile,
+        onInvalidResumeSession: invalidResume,
+        vendorOptions: { _cindyRequireNativeResume: true },
+      })).rejects.toThrow('Native Pi history');
+      expect(invalidResume).not.toHaveBeenCalled();
+      expect(captured.closed).toBe(true);
+    } finally { captured.failSwitchSession = false; }
+  });
+
   it('resume 模型同时缺少公开与 retained 描述符时不会在来源初始化前访问 resolver', async () => {
     const deps = buildDeps();
     deps.resolvePiRuntimeModelDescriptor = vi.fn(() => null);
@@ -3766,6 +4054,45 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     rmSync(referenceDir, { recursive: true, force: true });
     rmSync(writableDir, { recursive: true, force: true });
     rmSync(replacementWritableDir, { recursive: true, force: true });
+  });
+
+  it('sends extra dir full paths in the startup append and per-turn prefix, refreshing after mid-session additions (#8812)', async () => {
+    const referenceDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-reference-'));
+    const writableDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-writable-'));
+    const addedDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-added-'));
+    try {
+      const handle = await start('bypassPermissions', undefined, false, undefined, {
+        extraDirs: [referenceDir],
+        writableDirs: [writableDir],
+      });
+      // 会话启动的 --append-system-prompt 段即带完整路径。
+      const appended = readAppendedSystemPrompt();
+      expect(appended).toContain(`- ${referenceDir}`);
+      expect(appended).toContain(`- ${writableDir}`);
+
+      const lastPromptMessage = () =>
+        String(captured.requests.findLast((r) => r.type === 'prompt')?.message ?? '');
+      await handle.send({ type: 'user', content: 'hello' });
+      expect(lastPromptMessage()).toContain(`- ${referenceDir}`);
+      expect(lastPromptMessage()).toContain(`- ${writableDir}`);
+
+      // 运行中追加目录:下一轮用户轮前缀即带新路径,无需重建会话。
+      await handle.setExtraDirs!([referenceDir, addedDir]);
+      await handle.send({ type: 'user', content: 'again' });
+      expect(lastPromptMessage()).toContain(`- ${addedDir}`);
+
+      // steer 前缀与 send 同一 compose 口径。
+      captured.onEvent?.({ type: 'agent_start' });
+      await handle.steer({ type: 'user', content: 'steer' });
+      expect(String(captured.requests.findLast((r) => r.type === 'steer')?.message ?? ''))
+        .toContain(`- ${addedDir}`);
+
+      await handle.close();
+    } finally {
+      rmSync(referenceDir, { recursive: true, force: true });
+      rmSync(writableDir, { recursive: true, force: true });
+      rmSync(addedDir, { recursive: true, force: true });
+    }
   });
 
   it('forces an explicit decision for agent-home writes even under Full Access', async () => {
@@ -4064,7 +4391,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-auto', 'subagent', {
+    firePermissionInputRequest('subagent-auto', 'cindy_subagent', {
       agent: 'worker',
       task: 'inspect the repository',
     });
@@ -4082,7 +4409,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-fork', 'subagent', {
+    firePermissionInputRequest('subagent-fork', 'cindy_subagent', {
       agent: 'worker',
       task: 'continue the parent investigation',
       context: 'fork',
@@ -4097,7 +4424,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-model', 'subagent', {
+    firePermissionInputRequest('subagent-model', 'cindy_subagent', {
       tasks: [{ agent: 'worker', task: 'inspect the repository', model: 'm-next' }],
     });
 
@@ -4110,7 +4437,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-current-model', 'subagent', {
+    firePermissionInputRequest('subagent-current-model', 'cindy_subagent', {
       agent: 'worker',
       task: 'inspect the repository',
       model: 'm',
@@ -4125,7 +4452,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-ask', 'subagent', {
+    firePermissionInputRequest('subagent-ask', 'cindy_subagent', {
       agent: 'worker',
       task: 'inspect the repository',
     });
@@ -4143,7 +4470,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' } as const));
     handle.setInteractionResolver?.(resolver as never);
 
-    firePermissionInputRequest('subagent-bypass', 'subagent', {
+    firePermissionInputRequest('subagent-bypass', 'cindy_subagent', {
       agent: 'worker',
       task: 'inspect the repository',
     });
@@ -4413,7 +4740,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.close();
   });
 
-  it.each(['owner', 'desktop'] as const)('does not carry guest authorization into a later %s turn', async (source) => {
+  it.each([
+    ['owner', false], ['desktop', false], ['owner', true], ['desktop', true],
+  ] as const)('does not carry guest authorization into a later %s turn (retry exhausted: %s)', async (source, exhausted) => {
     const review = vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'block' as const }));
     const handle = await start('auto', review);
     const policy = (requesterAuthority: 'owner' | 'guest') => ({
@@ -4424,13 +4753,93 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     firePermissionRequest('guest-send', 'unknown_sender', { action: 'send' });
     await waitForResponse('guest-send');
     expect(review.mock.calls[0]?.[0].authorizationContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
-    captured.onEvent?.({ type: 'agent_settled' });
+    captured.onEvent?.(exhausted
+      ? { type: 'auto_retry_end', success: false, finalError: '429 budget exceeded' }
+      : { type: 'agent_settled' });
+    // #10277: the old optional terminal can arrive after the next send has
+    // installed its policy but before its native agent_start. It must not erase
+    // that policy or retain the previous guest authority (unit, real PiAgent).
+    captured.onPrompt = () => {
+      if (exhausted) captured.onEvent?.({ type: 'agent_settled' });
+      captured.onEvent?.({ type: 'agent_start' });
+    };
     await handle.send({ type: 'user', content: 'Owner: inspect the status.' }, source === 'owner' ? { turnPermissionPolicy: policy('owner') } : undefined);
     firePermissionRequest('owner-inspect', 'unknown_status', { action: 'inspect' });
     await waitForResponse('owner-inspect');
     expect(review.mock.calls[1]?.[0].authorizationContext).toEqual(source === 'owner' ? { requesterAuthority: 'owner', source: 'group' } : undefined);
     expect(review.mock.calls[1]?.[0].userIntent).toBe('Owner: inspect the status.');
     await handle.close();
+  });
+
+  // PR #10326: PiAgent Stop -> retry cancellation -> next send -> old abort ACK.
+  // Existing terminal-frame tests never delayed the Stop RPC response. Unit
+  // coverage uses the real approval entry and asserts denial, not policy state;
+  // the same policy object is deliberately reused before/after agent_start.
+  it.each([
+    ['abort', false], ['abort', true],
+    ['requestGracefulStop', false], ['requestGracefulStop', true],
+  ] as const)('preserves the next policy after late %s ACK (next started: %s)', async (method, nextStarted) => {
+    const review = vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'block' as const }));
+    const handle = await start('auto', review);
+    const forceConfirmToolCall = vi.fn(() => true);
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'wechat' },
+      confirmationSurface: 'channel', forceConfirmToolCall,
+    };
+    let acknowledge!: (response: { success: boolean }) => void;
+    captured.holdAbort = new Promise(resolve => { acknowledge = resolve; });
+    try {
+      await handle.send({ type: 'user', content: 'First channel request.' }, { turnPermissionPolicy: policy });
+      captured.onEvent?.({ type: 'agent_start' });
+      const stopping = handle[method]!();
+      expect(captured.requests.at(-1)?.type).toBe('abort');
+      captured.onEvent?.({ type: 'auto_retry_end', success: false });
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await handle.send({ type: 'user', content: 'Next channel request.' }, { turnPermissionPolicy: policy });
+      if (nextStarted) captured.onEvent?.({ type: 'agent_start' });
+      acknowledge({ success: true });
+      await stopping;
+      if (!nextStarted) captured.onEvent?.({ type: 'agent_start' });
+
+      const input = { path: path.join(cwd, 'after-stop.txt'), content: 'restricted' };
+      firePermissionRequest('after-late-stop', 'write', input);
+      expect(await waitForResponse('after-late-stop')).toMatchObject({ confirmed: false });
+      expect(forceConfirmToolCall).toHaveBeenCalledWith('write', input);
+      expect(review).toHaveBeenCalledOnce();
+    } finally {
+      acknowledge({ success: true });
+      await handle.close();
+    }
+  });
+
+  // The ownership guard must still clear the stopped turn on acceptance and
+  // retain its restriction when Pi rejects Stop without a terminal frame.
+  it.each([
+    ['abort', true], ['abort', false],
+    ['requestGracefulStop', true], ['requestGracefulStop', false],
+  ] as const)('%s clears only an accepted current-turn policy (success: %s)', async (method, success) => {
+    const review = vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'block' as const }));
+    const handle = await start('auto', review);
+    try {
+      await handle.send({ type: 'user', content: 'Channel request.' }, {
+        turnPermissionPolicy: { origin: { kind: 'im', channel: 'wechat' },
+          confirmationSurface: 'channel', forceConfirmToolCall: () => true },
+      });
+      captured.onEvent?.({ type: 'agent_start' });
+      captured.holdAbort = Promise.resolve({ success });
+      const stopping = handle[method]!();
+      if (method === 'requestGracefulStop' && !success) {
+        await expect(stopping).rejects.toThrow('Pi graceful stop rejected');
+      } else {
+        await stopping;
+      }
+      firePermissionRequest('after-current-stop', 'write', { path: path.join(cwd, 'current-stop.txt'), content: 'restricted' });
+      expect(await waitForResponse('after-current-stop')).toMatchObject({ confirmed: success });
+      expect(review).toHaveBeenCalledTimes(success ? 0 : 1);
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(['prompt', 'prompt-each-time'] as const)('MCP %s honors all AI verdicts', async (policy) => {
@@ -4521,6 +4930,17 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(JSON.stringify(review.mock.calls[0]?.[0])).not.toContain('PRIVATE_FILE_BODY');
     expect(JSON.parse((review.mock.calls[0]?.[0].action as { description: string }).description).executionEvidence)
       .toMatchObject({ kind: 'file-write', path: input.path, resolvedPath: input.path, resolvedWritableRoots: [cwd] });
+    // The same active policy must follow the owner's live choice, then resume
+    // normal confirmation when the owner tightens back to Ask.
+    await handle.setPermissionMode!('bypassPermissions');
+    firePermissionRequest('policy-full-access', 'write', input);
+    expect(await waitForResponse('policy-full-access')).toMatchObject({ confirmed: true });
+    expect(review).toHaveBeenCalledOnce();
+    expect(resolver).not.toHaveBeenCalled();
+    await handle.setPermissionMode!('ask');
+    firePermissionRequest('policy-ask-restored', 'write', input);
+    expect(await waitForResponse('policy-ask-restored')).toMatchObject({ confirmed: true });
+    expect(resolver).toHaveBeenCalledOnce();
   });
 
   it('reviews MCP operations when turn policy cannot classify them', async () => {
@@ -4558,6 +4978,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   it('delivers Auto-Review ask to the channel on policy turns', async () => {
     const handle = await start('auto', async () => ({
       verdict: 'ask' as const,
+      reason: 'Writes outside the project.',
     }));
     await handle.send(
       { type: 'user', content: 'Touch an outside file.' },
@@ -4581,6 +5002,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       confirmed: true,
     });
     expect(resolver).toHaveBeenCalledOnce();
+    // The channel card explains why Auto asked.
+    expect((resolver.mock.calls as unknown as Array<[{ metadata?: Record<string, unknown> }]>)[0]?.[0].metadata)
+      .toMatchObject({ autoReviewReason: 'Writes outside the project.' });
   });
 
   it('keeps a policy across internal continuation tools and clears it at agent_settled', async () => {
@@ -4910,6 +5334,19 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   // 审阅器不可用时降级为「问用户」,不再静默拒绝:宿主侧已重试过,走到这里
   // 说明确实没救回来。静默否掉一批正常的灰区操作会让 Auto 档看起来像坏了,
   // 而用户既看不到原因也无法接管。降级后安全边界不变(未点头仍不执行)。
+  // #8706 unit: real extension dispatch must retain quota metadata and await a human decision.
+  it('keeps quota cause on the Pi confirmation request', async () => {
+    const handle = await start('auto', async () => ({ verdict: 'ask', unavailable: true, unavailableReason: 'quota_exhausted' }));
+    const seen: InteractionRequest[] = [];
+    handle.setInteractionResolver?.(async req => { seen.push(req); return { kind: 'permission', behavior: 'deny' } as never; });
+    try {
+      firePermissionRequest('quota-r', 'write', { path: '/tmp/quota-output.txt' });
+      await flush();
+      expect(seen[0]).toMatchObject({ kind: 'permission', metadata: { autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' } });
+      expect(captured.sent).toContainEqual(expect.objectContaining({ type: 'extension_ui_response', id: 'quota-r', confirmed: false }));
+    } finally { await handle.close(); }
+  });
+
   it('auto mode hands gray actions to the user when the current-model reviewer is unavailable', async () => {
     const handle = await start('auto');
     let resolverCalls = 0;
@@ -5106,11 +5543,14 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
    * 已经失效的卡。此前 resolver 只挂在卡上、切档不会唤醒它,工具调用会一直卡住(codex P1)。
    * 与 Claude / Codex 的 dismissAllPending 同口径,并发 interaction_dismissed 让 UI 收卡。
    */
-  it('settles an in-flight permission card when the mode widens to Full access', async () => {
+  it.each([false, true])('settles an in-flight permission card when the mode widens to Full access (IM policy=%s)', async (imPolicy) => {
     const handle = await start('ask', undefined, false, {
       serverNames: ['cindy_browser'],
       // prompt(非 prompt-each-time)→ 放宽档位时接受替用户放行。
       policy: () => 'prompt',
+    });
+    if (imPolicy) await handle.send({ type: 'user', content: 'Open the page.' }, {
+      turnPermissionPolicy: { origin: { kind: 'im', channel: 'feishu' }, confirmationSurface: 'channel', forceConfirmToolCall: () => true },
     });
     const events: Array<Record<string, unknown>> = [];
     void (async () => {
@@ -5144,6 +5584,31 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       requestId: 'r26',
       resolvedAs: 'allow',
     });
+  });
+
+  // #13901 unit: an unanswered card must be denied before the explicit abort
+  // RPC acknowledges. A late allow must not send a second permission response.
+  it('denies pending approval while an explicit abort receipt is outstanding', async () => {
+    const handle = await start('ask', undefined, false, { serverNames: ['cindy_browser'], policy: () => 'prompt' });
+    let approve!: () => void;
+    let acknowledge!: (response: { success: boolean }) => void;
+    handle.setInteractionResolver?.(() => new Promise(resolve => {
+      approve = () => resolve({ kind: 'permission', behavior: 'allow' });
+    }));
+    captured.holdAbort = new Promise(resolve => { acknowledge = resolve; });
+    try {
+      firePermissionRequest('pending-stop', 'mcp__cindy_browser__call_tool', { name: 'browser' });
+      await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+      const stopping = handle.abort();
+      expect(await waitForResponse('pending-stop')).toMatchObject({ confirmed: false });
+      approve();
+      acknowledge({ success: true });
+      await stopping;
+      expect(captured.sent.filter(message => message.id === 'pending-stop')).toHaveLength(1);
+    } finally {
+      acknowledge({ success: true });
+      await handle.close();
+    }
   });
 
   /**
