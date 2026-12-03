@@ -59,7 +59,11 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
-`{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
+`{"id":"quick","title":"快捷面板","position":"composer.toolbar","toolbarAlignment":"left","view":"board","presentation":"popover"}`。
+
+`composer.toolbar` 控件默认在输入框底部左侧，紧跟内置左侧控件，组内沿用贡献顺序。
+可显式声明 `toolbarAlignment:"left"|"center"|"right"` 选择左、中、右侧组。省略或未知值沿用左侧。
+对齐只改变按钮位置，不改变点击行为。要在左侧按钮旁显示可见弹层，声明 `presentation:"popover"` 即可。
 
 #### 输入框内联动作
 
