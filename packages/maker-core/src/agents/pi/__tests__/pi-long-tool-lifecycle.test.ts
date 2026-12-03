@@ -216,10 +216,21 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     fixture.historyFixture = false;
   });
 
+  function nextSessionEvent(source: Session, type: AgentEvent['type']): Promise<void> {
+    return new Promise(resolve => {
+      const unsubscribe = source.onEvent(event => {
+        if (event.type !== type) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
   async function start(
     fakeClock = false,
     overrides: Partial<AgentDeps> = {},
     sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
+    readyEvent: AgentEvent['type'] = 'tool_use',
   ) {
     root = mkdtempSync(path.join(tmpdir(), 'pi-long-tool-'));
     const deps: AgentDeps = {
@@ -251,8 +262,9 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       capabilities: agent.capabilities, logger,
     });
     session.onEvent(event => events.push(event));
+    const ready = nextSessionEvent(session, readyEvent);
     await session.send('Build the fixture');
-    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_use')).toBe(true));
+    await ready;
     return { agent, events, transport, handle, nativeFrames };
   }
 
@@ -261,19 +273,17 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
   it.each(['', 'TypeError: private-stderr /private/path token=private-value'])(
     'preserves the completed tool and diagnoses exit before message_end (%#)', async stderr => {
       fixture.historyFixture = true;
-      const { agent, events, transport, handle } = await start();
-      await vi.waitFor(() => expect(events.some(e => e.type === 'tool_result_full')).toBe(true));
+      const { agent, events, transport, handle } = await start(false, {}, {}, 'tool_result_full');
+      const exited = nextSessionEvent(session!, 'error');
       await transport.writeLine(JSON.stringify({ type: 'fixture_exit', stderr }));
-      await vi.waitFor(() => expect(events.some(e => e.type === 'error')).toBe(true));
+      await exited;
       const terminals = events.filter(e => e.type === 'done' || e.type === 'error');
       expect(terminals).toMatchObject([{ type: 'error', data: {
         isTerminal: true, message: expect.stringContaining('code=23'),
       } }]);
       const message = (terminals[0].data as { message: string }).message;
       expect(message).toContain('A tool result was received. The following assistant reply was interrupted.');
-      expect(message).toContain('message_start=2, message_end=1');
       if (!stderr) expect(message).toContain('Exit cause unknown');
-      expect(message).toContain('tool_execution_start=1, tool_execution_end=1');
       expect(message).toContain(stderr ? 'stderr: TypeError' : 'stderr: none observed');
       expect(message).not.toMatch(/private|fixture build complete/);
 
@@ -284,8 +294,9 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
         capabilities: agent.capabilities, logger });
       const next: AgentEvent[] = [];
       session.onEvent(event => next.push(event));
+      const completed = nextSessionEvent(session, 'done');
       await session.send('Continue');
-      await vi.waitFor(() => expect(next.some(e => e.type === 'done')).toBe(true));
+      await completed;
       expect(next.find(e => e.type === 'text')?.data).toMatchObject({ text: 'fixture build complete' });
       expect(next.some(e => e.type === 'tool_use')).toBe(false);
       expect(readFileSync(handle.id, 'utf8').trim().split('\n')).toEqual(['fixture build complete']);

@@ -455,12 +455,12 @@ export class PiRpcProcess {
 
   private describeUnsettledExit(): string | undefined {
     if (!this.eventFrameCounts.has('agent_start')) return undefined;
-    const frames = ['message_start', 'message_end', 'tool_execution_start', 'tool_execution_end']
-      .map(type => `${type}=${this.eventFrameCounts.get(type) ?? 0}`).join(', ');
+    // Frame counts stay in the local histogram: error classifiers interpret
+    // numbers in the terminal message as potential HTTP statuses.
     const reply = this.assistantReplyAfterToolResultOpen
       ? 'A tool result was received. The following assistant reply was interrupted. '
       : '';
-    return `${reply}Exit cause unknown. ${frames}; stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
+    return `${reply}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {
