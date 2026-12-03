@@ -2345,11 +2345,25 @@ it('routes plugin management with an exact device and namespace through the MCP 
     expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
     }, expect.any(AbortSignal));
-    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
-    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
-    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
-      ghostId: 'weather', namespace: null, device: 'test-device-b',
-    }, settings, expect.any(AbortSignal));
+    // #15034: the production tools/list response accompanies even an ordinary chat turn.
+    const tool = (await client.listTools()).tools.find(entry => entry.name === 'ghost_plugin_settings');
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool!.inputSchema)).not.toContain('"$ref"');
+    const update = { action: 'update', key: 'digest', revision: 'r1' };
+    for (const value of [false, 0, '', null, [{ a: 1 }], { nested: [null, { enabled: false }] }]) {
+      const settings = { ...update, value };
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+      expect(result.isError).toBeFalsy();
+      expect(pluginSettings).toHaveBeenLastCalledWith({
+        ghostId: 'weather', namespace: null, device: 'test-device-b',
+      }, settings, expect.any(AbortSignal));
+    }
+    pluginSettings.mockClear();
+    for (const operation of [update, { ...update, value: true, revision: '' }]) {
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation } });
+      expect(result.isError).toBe(true);
+    }
+    expect(pluginSettings).not.toHaveBeenCalled();
     const choice = { action: 'select', revision: 3 };
     await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
     expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
