@@ -416,6 +416,11 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
   /** 被控端登记项目目录这次读是否已落定;没落定时先别用清单定初始工作区。 */
   registeredProjectsSettled: boolean;
+  /**
+   * 用户正在显式选设备/工作区/目录(或在建项目)。这时兜底先别动:
+   * 到点把用户正在用的面板换成目录浏览器,是打断而不是帮忙。
+   */
+  explicitSelectionOpen?: boolean;
   selectWorkingDir: (path: string) => void;
 }
 
@@ -469,6 +474,11 @@ export interface RegisteredProjectsCatalog {
    * 「这台电脑没有项目」。
    */
   settled: boolean;
+  /**
+   * 作废这份缓存并重读一次:电脑上刚建了项目(登记目录变了),清单要跟上,
+   * 否则新建的项目在清单里看不到,重开页面才会出现。
+   */
+  refresh: () => void;
 }
 
 function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
@@ -522,6 +532,18 @@ export function useRegisteredProjects(
   // 同一台电脑的重跑接上在途读,不向被控端发第二份(那份读要 stat 每条登记路径、
   // 还会扫会话行)。按电脑记:切走再切回同一台电脑时复用原来那次。
   const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
+  // 手动刷新用:作废这台电脑的缓存读,重读一次(电脑上刚建了项目时用)。
+  const [refreshToken, setRefreshToken] = useState(0);
+  const refresh = useCallback(() => {
+    if (!deviceId) return;
+    const stale = readsRef.current.get(deviceId);
+    if (stale) {
+      // 在途的那次也作废:留着的话这次读回来会跟新发的那份打被控端两次。
+      stale.cancelled = true;
+      readsRef.current.delete(deviceId);
+    }
+    setRefreshToken((token) => token + 1);
+  }, [deviceId]);
   // 页面真的卸载了才停读:依赖变化引起的重跑不算(重跑要接上在途读)。
   const unmountedRef = useRef(false);
   useEffect(() => {
@@ -612,15 +634,16 @@ export function useRegisteredProjects(
     return () => {
       disposed = true;
     };
-  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen]);
+  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken]);
   // 换电脑时旧电脑的行不能留在清单里;这台电脑还没读到时也别当成「没有项目」。
   if (!state || state.deviceId !== deviceId) {
     return {
       rows: NO_REGISTERED_PROJECTS,
       settled: !deviceId || availability === false,
+      refresh,
     };
   }
-  return { rows: state.rows, settled: state.settled };
+  return { rows: state.rows, settled: state.settled, refresh };
 }
 
 /**
@@ -641,6 +664,7 @@ export function useNewSessionInitialWorkspace(
     initialWorkspaceKeyRef,
     recentWorkspaces,
     registeredProjectsSettled,
+    explicitSelectionOpen = false,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,
@@ -709,6 +733,14 @@ export function useNewSessionInitialWorkspace(
       return;
     }
 
+    // 用户正在显式选设备/工作区/目录(或在建项目):这次兜底先别动。
+    // 到点把用户正在用的面板换成目录浏览器,是打断而不是帮忙;
+    // 等他选完(这个标记变 false)再由下面的分支接手。
+    if (explicitSelectionOpen) {
+      clearWaitTimer();
+      return;
+    }
+
     // 清单空着:登记目录可能还在路上,等它一小会儿,但有上限——被控端不回时这次读
     // 要等十几秒,不能一直空等(否则既不选目录也不开浏览器,页面什么都不发生)。
     if (!registeredProjectsSettled) {
@@ -736,6 +768,7 @@ export function useNewSessionInitialWorkspace(
     loadBrowsePath,
     recentWorkspaces,
     registeredProjectsSettled,
+    explicitSelectionOpen,
     selectWorkingDir,
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,

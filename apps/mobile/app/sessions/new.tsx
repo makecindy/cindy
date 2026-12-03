@@ -4359,6 +4359,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (fallback && fallback.kind !== draft.agentKind) switchAgent(fallback.kind);
   }, [availableAgentKinds, draft.agentKind, switchAgent]);
 
+  // 用户正在显式选设备/工作区/目录(或在建项目):这时初始工作区的兜底先别动,
+  // 否则清单一空,3s 后就把用户正在用的面板换成目录浏览器。
+  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen || createProjectOpen;
+
   useNewSessionInitialWorkspace({
     selectedDeviceId,
     draft,
@@ -4369,6 +4373,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     initialWorkspaceKeyRef,
     recentWorkspaces,
     registeredProjectsSettled: registeredProjects.settled,
+    explicitSelectionOpen,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,
@@ -7019,7 +7024,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {createProjectOpen && selectedDeviceId && (
         <ProjectSettingsSheet create deviceId={selectedDeviceId} projectKey="local:"
           title="" directory="" visible onClose={() => setCreateProjectOpen(false)}
-          onCreated={selectRecentProject} />
+          onCreated={(path) => {
+            selectRecentProject(path);
+            // 电脑上刚建的项目进了被控端的登记目录:清单重读一次,不然这个项目
+            // 在清单里看不到(要重开页面才出现)。
+            registeredProjects.refresh();
+          }} />
       )}
       {nativeSelectionSheet ? (
         <NewTaskSelectionSheet

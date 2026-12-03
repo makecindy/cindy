@@ -365,11 +365,13 @@ describe('new task page reads the host project catalog', () => {
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
     initial: { availability?: boolean | null; deviceId?: string } = {},
   ) {
-    let catalog = { rows: [] as RegisteredProjectRow[], settled: false };
+    let catalog = { rows: [] as RegisteredProjectRow[], settled: false, refresh: () => {} };
+    let refreshCatalog = () => {};
     let availability = initial.availability ?? null;
     let deviceId = initial.deviceId ?? 'a';
     function Harness() {
       catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
+      refreshCatalog = catalog.refresh;
       return null;
     }
     root = createRoot(document.createElement('div'));
@@ -377,6 +379,9 @@ describe('new task page reads the host project catalog', () => {
     return {
       get rows() { return catalog.rows; },
       get settled() { return catalog.settled; },
+      async refresh() {
+        await act(async () => { refreshCatalog(); });
+      },
       async setAvailability(next: boolean | null) {
         availability = next;
         await act(async () => { root!.render(createElement(Harness)); });
@@ -685,6 +690,79 @@ describe('new task page reads the host project catalog', () => {
       // 空等有上限:到点按老路径回落。
       expect(setBrowseOpen).toHaveBeenCalledWith(true);
       expect(selectWorkingDir).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-reads the catalog after a project is created on the computer', async () => {
+    // 电脑上新建项目后,那个目录进了被控端的登记目录(建项目时 upsertRecentWorkdir)。
+    // 手机这份缓存不会自己变:不重读的话新建的项目在清单里看不到,重开页面才出现。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    invoke.mockResolvedValue([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+    await page.refresh();
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+      { path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' },
+    ]);
+  });
+
+  it('does not replace an open picker with the directory browser', async () => {
+    // 用户正在选设备(面板开着),登记行还没到:3s 到点也不能把面板换成目录浏览器
+    // (原生选择页里 browseOpen 优先,会把用户正在用的那一页顶掉)。
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(() => new Promise<unknown>(() => {}));
+      const selectWorkingDir = vi.fn();
+      const setBrowseOpen = vi.fn();
+      const loadBrowsePath = vi.fn(async () => {});
+      let explicitSelectionOpen = true;
+      function Harness() {
+        const catalog = useRegisteredProjects('a', invoke, true, 0);
+        useNewSessionInitialWorkspace({
+          selectedDeviceId: 'a',
+          draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
+          newSessionPreferencesLoaded: true,
+          userTouchedDeviceRef: { current: false },
+          preferredDefaultDevice: { deviceId: 'a', name: 'A' },
+          initialWorkingDir: null,
+          initialWorkspaceKeyRef: { current: null },
+          recentWorkspaces: buildNewSessionProjectOptions({
+            sessions: [], deviceId: 'a', registered: catalog.rows,
+          }),
+          registeredProjectsSettled: catalog.settled,
+          explicitSelectionOpen,
+          newSessionPreferences: null,
+          selectWorkingDir,
+          setBrowseOpen,
+          loadBrowsePath,
+        });
+        return null;
+      }
+      root = createRoot(document.createElement('div'));
+      await act(async () => { root!.render(createElement(Harness)); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).not.toHaveBeenCalled();
+      expect(loadBrowsePath).not.toHaveBeenCalled();
+
+      // 用户选完了:这时才轮到兜底(清单还是空的 → 到点打开目录浏览器)。
+      explicitSelectionOpen = false;
+      await act(async () => { root!.render(createElement(Harness)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_WORKSPACE_WAIT_MS); });
+      expect(setBrowseOpen).toHaveBeenCalledWith(true);
     } finally {
       vi.useRealTimers();
     }
