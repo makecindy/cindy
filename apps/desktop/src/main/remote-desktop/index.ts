@@ -199,6 +199,12 @@ const permissions = new RemoteDesktopPermissionsService({
       window.focus();
     }
   },
+  // Only the main window shows the guide (RemoteDesktopHost). A window created
+  // later reads the current state on mount, so a missed push needs no replay.
+  guideChanged: () => {
+    const window = getDeepLinkMainWindow();
+    if (window && !window.isDestroyed()) window.webContents.send(DESKTOP_LOCAL.GUIDE_CHANGED);
+  },
 });
 
 let host: WebContents | null = null;
