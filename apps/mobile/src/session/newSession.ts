@@ -4,6 +4,7 @@ import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
+import { workspacePathMatchesQuery } from './workspaceSelection';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -543,11 +544,11 @@ export function filterRecentWorkspaceOptions(
   query: string,
   limit?: number,
 ): RecentWorkspaceOption[] {
-  const normalized = query.trim().toLocaleLowerCase();
+  const normalized = query.trim();
   const matches = normalized
     ? workspaces.filter((workspace) =>
-        workspace.title.toLocaleLowerCase().includes(normalized)
-        || workspace.workingDir.toLocaleLowerCase().includes(normalized))
+        workspace.title.toLocaleLowerCase().includes(normalized.toLocaleLowerCase())
+        || workspacePathMatchesQuery(workspace.workingDir, normalized))
     : workspaces;
   return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));
 }
