@@ -163,7 +163,7 @@ import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLla
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getHostSourceDevice, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -6554,7 +6554,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       shouldPreservePreSendAutoResume(session, closeReason) ||
       (closeReason === 'unexpected' && session.wasClosedByRuntime() &&
         agentInputCoordinatorHolder?.hasUsageLimitRecovery(session.id) === true);
-    // Scheduled turns deliberately skip the ordinary UI switch hold. Preserve
+    // Scheduled quota turns skip the ordinary UI switch hold. Preserve
     // their exact live run/token during our source close as well; otherwise
     // teardown abandons the recovery that is driving this relocation itself.
     const scheduledGroupRecovery = pendingSchedulerAutoResumeRunBySession.get(session.id);
@@ -9948,6 +9948,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const start = () => {
           // Provider-group fallback may have changed the route since the instructions were prepared.
           o.readPluginEngineRoleBriefing = o.agentDeviceId ? undefined : promotedLeadBriefing;
+          if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
+            getPluginHarnessRegistry().list();
+          }
           return createSessionWithRuntimePlugins(o, creationSignal);
         };
         const open = async () => nativeHistoryResume || nativeRelocation?.nativeId
@@ -12302,12 +12305,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const owner = captureSessionRuntimeControlOwnerEpoch();
       await modelChoiceStore.write(sessionId, { kind: 'route', selection, options });
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the route');
+      clearPendingCredentialSwitchForSession(sessionId, { wake: false });
+      recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
       agentSwitchPending.forget(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       providerGroupService?.noteUserAction(sessionId);
       agentInputCoordinatorHolder?.cancelUsageLimitWait(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
-      await broadcastSessionRuntimeProjection(sessionId);
+      try {
+        await broadcastSessionRuntimeProjection(sessionId);
+      } finally {
+        // Clearing a deferred credential switch cancels its retry timer. Wake
+        // the queue once the replacement choice and control state are in place.
+        if (sessionRuntimeControlOwnerEpochMatches(owner)) wakeSessionInputAfterCredentialSwitch(sessionId);
+      }
     },
     cancelDeferredRouteChoice: async (sessionId) => {
       const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -13016,7 +13027,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? isNull(sessions.scheduledModelBaseline) : eq(sessions.scheduledModelBaseline, expectedBaseline)))
         .returning({ id: sessions.id });
       if (!updated.length) return false;
-      await broadcastSessionRuntimeProjection(sessionId);
+      await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return true;
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
@@ -15633,6 +15644,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         log.warn('bot group step push skipped', { error: error instanceof Error ? error.message : String(error) });
       });
     },
+    deviceName: getLocalDeviceDisplayName,
     log,
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
@@ -19575,7 +19587,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
-        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution, modelChoiceCommit }) =>
+        applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -19588,8 +19600,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               configStaged: true,
               persistRoute: true,
               preserveModelGroupBinding: true,
-              effortExplicit: Boolean(effort),
-              fastExplicit: Boolean(fastMode),
+              effortExplicit: effortExplicit ?? Boolean(effort),
+              fastExplicit: fastExplicit ?? Boolean(fastMode),
               routeChangeAttribution,
             },
           ),
@@ -22680,9 +22692,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Provider-group recovery shares the interrupted-turn budget. Once it is
       // exhausted, do not enter the group's failover loop; keep the normal
       // manual/usage-limit recovery path instead.
-      // Ordinary inputs already claim in the coordinator's switch hold. Live
-      // scheduler inputs skip that hold, so claim their shared budget here.
-      const groupBudgetExhausted = schedulerPending
+      // The hold already claims this budget; scheduled quota recovery has no hold.
+      const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
+      const groupBudgetExhausted = schedulerPending && holdId === null
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
       if (groupBudgetExhausted) {
@@ -22690,7 +22702,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return;
       }
       // 先不呈现的那次错误：换成了丢掉，不换了先放出来再交回原有处理；一直没有结局时到点放出来。
-      const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
       let hooks: ProviderGroupTurnErrorHooks = { fallback: (token, recovery) => { void waitForReset(token, recovery); } };
       let holdTimer: ReturnType<typeof setTimeout> | undefined;
       if (holdId !== null) {
@@ -22710,8 +22721,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const recoveryOwner = activeOwnerScopeKey();
         hooks = {
           ...hooks,
-          notHandled: () => recoveryOwner === activeOwnerScopeKey() && inputCoordinator.resumeAfterProviderGroupDeclined(
-            sessionId, candidateToken, signals, (attemptToken) => {
+          notHandled: (token) => recoveryOwner === activeOwnerScopeKey() && inputCoordinator.resumeAfterProviderGroupDeclined(
+            sessionId, token, signals, (attemptToken) => {
               const detail = providerGroupHeldErrors.takeForRecovery(sessionId, holdId);
               if (detail) autoResumeBookkeeping.stashSuppressedError(sessionId, detail, attemptToken);
               const terminal = providerGroupHeldTerminals.takeForRecovery(sessionId, holdId);
@@ -25093,6 +25104,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           withRehydrateCloseSuppressed,
           cleanupPendingInteractions: (sid) =>
             cleanupPendingInteractionsForSession(sid, 'session_closed'),
+          isBusyForIdleClose: (sid) =>
+            isSessionInTurn(sid)
+            || Boolean(maker.getSession(sid)?.isTurnRunning())
+            || (maker.getSession(sid)?.listBackgroundTasks().length ?? 0) > 0
+            || isSessionTurnPendingCompletion(sid)
+            || Boolean(getClaudeSessionBackgroundActivity(sid))
+            || hasPendingAgentInteractionForSession(sid)
+            || inputCoordinator.hasPendingQueuedWork(sid)
+            || inputCoordinator.hasQueuedItemWhere(sid, () => true, { includeRecovery: true }),
         },
         sessionId,
         opts,

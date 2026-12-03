@@ -12,12 +12,13 @@ export interface DesktopVideoProfile {
   minBitrateKbps: number;
   startBitrateKbps: number;
   /** What WebRTC gives up first while the screen is changing. */
-  degradation: 'maintain-framerate' | 'maintain-resolution';
+  degradation: 'maintain-framerate' | 'maintain-resolution' | 'balanced';
   /** While the screen is (nearly) still, keep full resolution regardless of tier:
    * WebRTC otherwise chooses resolution from bitrate alone, even for static frames. */
   sharpWhenStill: boolean;
-  /** Track hint; `text` makes the encoder favour sharp screen content. */
-  contentHint: '' | 'text';
+  /** Track hint; `detail` / `text` make the encoder treat it as screen content
+   * (sharp detail, no quality-driven downscaling); `text` favours it most. */
+  contentHint: '' | 'detail' | 'text';
   /** First JPEG quality tried for native capture frames (0–1). */
   jpegQuality: number;
   /** macOS: capture physical pixels with this long-edge cap; 0 keeps logical points. */
@@ -29,14 +30,16 @@ export interface DesktopVideoProfile {
 }
 
 const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfile> = {
-  // Smooth while moving; as sharp as HD whenever the screen is still.
+  // Smooth while moving; as sharp as HD whenever the screen is still. A short
+  // bandwidth dip (Wi-Fi jitter) trades some frame rate before resolution,
+  // instead of collapsing text into blocks to hold every frame.
   auto: {
     maxBitrate: 20_000_000,
     minBitrateKbps: 1_000,
     startBitrateKbps: 4_000,
-    degradation: 'maintain-framerate',
+    degradation: 'balanced',
     sharpWhenStill: true,
-    contentHint: '',
+    contentHint: 'detail',
     jpegQuality: 0.8,
     physicalMaxEdge: 2560,
     maxFrameBytes: 1_500_000,
