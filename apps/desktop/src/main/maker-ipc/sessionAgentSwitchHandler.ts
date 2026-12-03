@@ -261,6 +261,7 @@ export interface AgentSwitchSessionRow {
   agentDeviceId?: string | null;
   /** 切到插件引擎时按该引擎提供的权限模式收窄；缺省 = 不读。 */
   permissionMode?: string | null;
+  /** 绑定自动化临时覆盖前保存的原路由基线(界面投影优先按此展示)。 */
   scheduledModelBaseline?: string | null;
 }
 
@@ -1205,6 +1206,12 @@ export async function performSessionAgentSwitch(
     throwIpcError('SSH_HARNESS_SWITCH_UNSUPPORTED', 'agent switch is not supported for remote sessions');
   }
   const sourceIsPluginEngine = isPluginEngineKind(row.agentKind);
+  const scheduledBaseline = parseScheduledModelBaseline(row.scheduledModelBaseline);
+  const currentAgentDeviceId = row.agentDeviceId ?? null;
+  const projectedAgentDeviceId =
+    scheduledBaseline?.agentDeviceId !== undefined
+      ? scheduledBaseline.agentDeviceId
+      : currentAgentDeviceId;
   const modelChoiceCommit = params.modelChoiceCommit && {
     ...params.modelChoiceCommit,
     scheduledBaseline: params.modelChoiceCommit.scheduledBaseline !== undefined
@@ -1220,7 +1227,14 @@ export async function performSessionAgentSwitch(
   // 本机可能没装这个插件，装了的话会把 Agent 悄悄从那台挪到本机。
   const stayingOnRemotePluginEngine = !builtinTarget && sourceIsPluginEngine && !!row.agentDeviceId
     && (requestedAgentDeviceId === undefined || requestedAgentDeviceId === row.agentDeviceId)
-    && (row.providerId ?? null) === (normalizedProviderId ?? null);
+    && (row.providerId ?? null) === (normalizedProviderId ?? null)
+    && !(
+      params.scheduledModelSwitch !== true
+      && scheduledBaseline !== null
+      && (scheduledBaseline.agentKind !== 'acp'
+        || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+        || (requestedAgentDeviceId ?? row.agentDeviceId) !== projectedAgentDeviceId)
+    );
   const pluginTargetDeviceId = builtinTarget ? null : requestedAgentDeviceId ?? null;
   if (!builtinTarget || sourceIsPluginEngine) {
     // 从插件引擎换到内置引擎时目标位置照常：可以是另一台电脑或供应商组(下面按内置引擎换电脑裁决)。
@@ -1281,7 +1295,6 @@ export async function performSessionAgentSwitch(
   // 两个不同的插件引擎同为 'acp'，是不是同一个引擎看 providerId。
   const sameEngine = fromDbKind === toDbKind
     && (toDbKind !== 'acp' || (row.providerId ?? null) === (normalizedProviderId ?? null));
-  const currentAgentDeviceId = row.agentDeviceId ?? null;
   let targetAgentDeviceId =
     requestedAgentDeviceId === undefined ? currentAgentDeviceId : requestedAgentDeviceId;
   // 换到供应商组那一项、要换电脑：由组按它此刻的状态选一台能用的电脑，不直接落到组所在电脑本身
@@ -1344,6 +1357,16 @@ export async function performSessionAgentSwitch(
     }
   }
   const agentDeviceChanges = targetAgentDeviceId !== currentAgentDeviceId;
+  const projectedAgentDeviceChanges = targetAgentDeviceId !== projectedAgentDeviceId;
+  // 未恢复的 scheduledModelBaseline 正向界面投影另一套路由时，界面不知道物理行已临时切到目标插件引擎，
+  // 因此发来的是 switchSessionAgent 而不是 SET_MODEL；不能按同引擎 no-op 吃掉用户的显式选择。
+  const scheduledBaselineHidesAcpTarget =
+    toDbKind === 'acp'
+    && params.scheduledModelSwitch !== true
+    && scheduledBaseline !== null
+    && (scheduledBaseline.agentKind !== 'acp'
+      || (scheduledBaseline.providerId ?? null) !== (normalizedProviderId ?? null)
+      || projectedAgentDeviceChanges);
   // 组内同一台电脑可有多个独立连接。换连接必须关闭旧原生会话并全量交接，不能落入同引擎 no-op，
   // 也不能把旧账号的停泊会话或原生历史交给新账号。只认组内立即执行／组选结果，不改变普通换模型语义。
   const providerConnectionChanges =
@@ -1375,7 +1398,7 @@ export async function performSessionAgentSwitch(
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
   }
-  if (sameEngine && !rebuildingRoute && !orcaGroupReturnRebuild) {
+  if (sameEngine && !rebuildingRoute && !orcaGroupReturnRebuild && !scheduledBaselineHidesAcpTarget) {
     // Only picker calls stage a model choice here. Internal cross-engine apply/recovery
     // callers retain the existing same-engine no-op; send consumes staged choices below.
     // 同一个插件引擎内换模型直接走 SET_MODEL(立即生效，见 sessionRuntimeSelectionApply)，
@@ -1493,8 +1516,12 @@ export async function performSessionAgentSwitch(
       ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
       ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
       ...(typeof thinking === 'boolean' ? { thinking } : {}),
-      // 即使仍在同一台远端电脑，回放换引擎时也要知道读取哪台的插件目录。
-      ...((agentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null)) ? { targetAgentDeviceId } : {}),
+      // 即使物理行与目标在同一台电脑，若未恢复的 scheduledModelBaseline 正向界面投影另一台电脑，
+      // 或切到远端插件引擎需要回放目标目录，仍须显式携带 targetAgentDeviceId(含 null = 任务所在电脑)，
+      // 避免界面回落到被投影的旧设备而找不到本机插件引擎或错读远端目录。
+      ...((agentDeviceChanges || projectedAgentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null))
+        ? { targetAgentDeviceId }
+        : {}),
     };
     if (deps.pendingSwitches.canRememberRemoteSelection?.() && targetAgentDeviceId && isUserPendingAgentSwitchIntent(intent) &&
         (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner') && !intent.localAutomationSwitch) {
