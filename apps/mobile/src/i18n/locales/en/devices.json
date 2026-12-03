@@ -151,7 +151,11 @@
         "failed": "Could not update Cindy on “{{name}}”."
       }
     },
-    "systemSection": "System & version"
+    "systemSection": "System & version",
+    "viewMode": {
+      "list": "Devices",
+      "wall": "Monitor Wall"
+    }
   },
   "common": {
     "cancel": "Cancel",

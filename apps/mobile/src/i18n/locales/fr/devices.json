@@ -151,7 +151,11 @@
         "failed": "Impossible de mettre à jour Cindy sur « {{name}} »."
       }
     },
-    "systemSection": "Système et version"
+    "systemSection": "Système et version",
+    "viewMode": {
+      "list": "Appareils",
+      "wall": "Mur d'écrans"
+    }
   },
   "common": {
     "cancel": "Annuler",

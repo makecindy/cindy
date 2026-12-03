@@ -55,15 +55,19 @@ const hasAttachment = (draft: ComposerDraft | undefined, url: string) =>
   !!draft?.attachments.some((file) => file.url === url);
 
 /** 发送完成 (草稿里不再有这张截图) 后放回用户原来的草稿; 一直没发出则合并两份。 */
-function restoreAfterSend(previous: ComposerDraft, url: string): void {
+function restoreAfterSend(
+  previous: ComposerDraft,
+  url: string | null,
+  storageKey = NEW_MAKER_DRAFT_KEY,
+): void {
   const startedAt = Date.now();
   const owner = getDataOwnerGeneration();
-  const scope = captureDraftRecoveryScope(NEW_MAKER_DRAFT_KEY);
+  const scope = captureDraftRecoveryScope(storageKey);
   let timer: ReturnType<typeof setTimeout>;
   const restore = () => {
     clearTimeout(timer);
     if (finishPendingRestore === restore) finishPendingRestore = null;
-    if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+    if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(storageKey);
     const current = scope.get();
     if (!draftHasContent(current)) {
       scope.save(previous);
@@ -93,8 +97,8 @@ function restoreAfterSend(previous: ComposerDraft, url: string): void {
       restore();
       return;
     }
-    const current = getDraft(NEW_MAKER_DRAFT_KEY);
-    if (!hasAttachment(current, url)) {
+    const current = getDraft(storageKey);
+    if (url ? !hasAttachment(current, url) : !draftHasContent(current)) {
       restore();
       return;
     }
@@ -107,13 +111,69 @@ function restoreAfterSend(previous: ComposerDraft, url: string): void {
   timer = setTimeout(check, RESTORE_POLL_MS);
 }
 
+function resolveRemoteTargetDraftKey(
+  request: RegionScreenshotComposeRequest,
+  currentPathname?: string,
+): { storageKey: string; targetPath: string } {
+  if (request.targetSessionId && request.targetSessionId.trim()) {
+    const id = request.targetSessionId.trim();
+    return { storageKey: id, targetPath: `/cc-agent/${encodeURIComponent(id)}` };
+  }
+  const match = currentPathname?.match(/^\/cc-agent\/([^/?#]+)/);
+  const routeSessionId = match?.[1] ? decodeURIComponent(match[1]) : null;
+  if (routeSessionId && routeSessionId !== 'new') {
+    return {
+      storageKey: routeSessionId,
+      targetPath: `/cc-agent/${encodeURIComponent(routeSessionId)}`,
+    };
+  }
+  return { storageKey: NEW_MAKER_DRAFT_KEY, targetPath: '/cc-agent/new' };
+}
+
 export function applyScreenshotComposeRequest(
   request: RegionScreenshotComposeRequest,
   navigate: (path: string) => void,
+  currentPathname?: string,
 ): void {
   if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
   // 先收回上一轮保管的草稿，再开始下一轮；旧 timer 不能把原稿遗失或覆盖新稿。
   finishPendingRestore?.();
+
+  if (request.action === 'remote-frame') {
+    const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, currentPathname);
+    takeComposerSubmitRequest(storageKey);
+    const attachment = screenshotAttachment(request);
+    const existing = getDraft(storageKey);
+    saveDraft(
+      storageKey,
+      {
+        text: existing?.text ?? null,
+        attachments: [...(existing?.attachments ?? []), attachment],
+        quotes: existing?.quotes ?? [],
+        browserComments: existing?.browserComments ?? [],
+        focusAtEnd: true,
+      },
+      { preserveRemoteOptimisticRecovery: true },
+    );
+    navigate(targetPath);
+    return;
+  }
+
+  if (request.action === 'remote-hand-back') {
+    const { storageKey, targetPath } = resolveRemoteTargetDraftKey(request, currentPathname);
+    takeComposerSubmitRequest(storageKey);
+    const existing = getDraft(storageKey);
+    const prompt = i18n.t('remoteDesktop.aiBar.handBackPrompt');
+    saveDraft(storageKey, {
+      text: plainTextToTiptapDoc(prompt),
+      attachments: [],
+    });
+    navigate(targetPath);
+    requestComposerSubmit({ storageKey });
+    if (existing && draftHasContent(existing)) restoreAfterSend(existing, null, storageKey);
+    return;
+  }
+
   takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
   const attachment = screenshotAttachment(request);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);

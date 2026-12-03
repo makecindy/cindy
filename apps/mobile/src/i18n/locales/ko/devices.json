@@ -151,7 +151,11 @@
         "failed": "“{{name}}”의 Cindy를 업데이트하지 못했습니다."
       }
     },
-    "systemSection": "시스템 및 버전"
+    "systemSection": "시스템 및 버전",
+    "viewMode": {
+      "list": "기기 목록",
+      "wall": "모니터 월"
+    }
   },
   "common": {
     "cancel": "취소",

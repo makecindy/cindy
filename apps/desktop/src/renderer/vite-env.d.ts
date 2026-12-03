@@ -4541,7 +4541,13 @@ interface ElectronAPI {
   fetchReleaseNotesIndex: () => Promise<string[] | null>;
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
-  openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
+  openRemoteDesktop: (target: {
+    deviceId: string;
+    name: string;
+    handoff?: string;
+    sessionId?: string;
+    sessionTitle?: string;
+  }) => Promise<void>;
   remoteDesktopViewer: import('../shared/remoteDesktopViewer').RemoteDesktopViewerApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;

@@ -151,7 +151,11 @@
         "failed": "未能更新「{{name}}」上的 Cindy。"
       }
     },
-    "systemSection": "系統與版本"
+    "systemSection": "系統與版本",
+    "viewMode": {
+      "list": "裝置列表",
+      "wall": "監工牆"
+    }
   },
   "common": {
     "cancel": "取消",

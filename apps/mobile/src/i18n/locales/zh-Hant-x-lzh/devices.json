@@ -151,7 +151,11 @@
         "failed": "未能更「{{name}}」上之 Cindy。"
       }
     },
-    "systemSection": "系統與版次"
+    "systemSection": "系統與版次",
+    "viewMode": {
+      "list": "器物錄",
+      "wall": "監工壁"
+    }
   },
   "common": {
     "cancel": "罷",

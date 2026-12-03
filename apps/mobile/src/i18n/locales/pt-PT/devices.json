@@ -151,7 +151,11 @@
         "failed": "Não foi possível atualizar o Cindy em «{{name}}»."
       }
     },
-    "systemSection": "Sistema e versão"
+    "systemSection": "Sistema e versão",
+    "viewMode": {
+      "list": "Dispositivos",
+      "wall": "Mural de ecrãs"
+    }
   },
   "common": {
     "cancel": "Cancelar",

@@ -163,9 +163,9 @@ import {
 } from '@cindy/model-providers/branding';
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
-import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import type { remoteDesktop, requestRemoteDesktop, requestRemoteDesktopThumbnail } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -531,6 +531,7 @@ export interface InboundDispatchPorts {
   app: Pick<typeof app, "getVersion">;
   remoteDesktop?: Pick<typeof remoteDesktop, 'stop' | 'signalingLost'>;
   requestRemoteDesktop?: typeof requestRemoteDesktop;
+  requestRemoteDesktopThumbnail?: typeof requestRemoteDesktopThumbnail;
   remoteCredentialHost?: Pick<typeof remoteCredentialHost, 'close' | 'closeAll' | 'dispose'>;
   readDeviceLinkSettings: typeof readDeviceLinkSettings;
   noteControllerAccessAllowed: typeof noteControllerAccessAllowed;
@@ -628,6 +629,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     app,
     remoteDesktop,
     requestRemoteDesktop = unavailable('requestRemoteDesktop'),
+    requestRemoteDesktopThumbnail = unavailable('requestRemoteDesktopThumbnail'),
     remoteCredentialHost,
     readDeviceLinkSettings,
     noteControllerAccessAllowed,
@@ -6406,6 +6408,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
+    catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
+  }
+  if (payload.channel === REMOTE_DESKTOP_THUMBNAIL_CHANNEL) {
+    // 监工墙缩略图仅限同账号设备：严禁向共享任务访客与供应商分享受邀者开放。
+    if (!isSameAccountController(src)) {
+      return channelNotAllowed(payload.channel);
+    }
+    try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktopThumbnail(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
 

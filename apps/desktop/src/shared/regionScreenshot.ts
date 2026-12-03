@@ -209,12 +209,16 @@ export interface RegionScreenshotComposeRequest {
   translationLanguage?: ScreenshotTranslationLanguage;
   id: string;
   ownerStamp: import('./dataOwnerPush').DataOwnerPushStamp;
-  action: RegionScreenshotAiAction;
+  action: RegionScreenshotAiAction | 'remote-frame' | 'remote-hand-back';
   url: string;
   filename: string;
   bytes: number;
   width: number;
   height: number;
+  /** Optional target task session ID (used by remote desktop AI action bar). */
+  targetSessionId?: string;
+  /** Optional remote computer name for context in task handoff. */
+  targetDeviceName?: string;
 }
 
 export type RegionHandle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';

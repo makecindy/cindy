@@ -16,6 +16,7 @@ import {
   ChevronRight,
   History,
   Laptop,
+  LayoutGrid,
   Link2,
   Monitor,
   Plus,
@@ -43,7 +44,7 @@ import { RelayServicePanel, useSelfHostedRelayState } from '@/components/setting
 import { RemoteDesktopSetting } from '@/components/settings/RemoteDesktopSetting';
 import { SshAccessSetting } from '@/components/settings/SshAccessSetting';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
-import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
+import { canBeControlledPlatform, resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
 import { deviceLabel, selfDeviceName } from '@/components/settings/deviceLabels';
 import { useSshDeviceHosts } from '@/components/settings/SshDeviceHostRow';
 import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
@@ -68,6 +69,7 @@ import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevic
 import type { AgentNetSwitchRejoin } from '../../../shared/selfHostedRelay';
 
 import { DeviceManagementCards } from './DeviceManagementCards';
+import { MonitorWallPanel } from './MonitorWallPanel';
 import { acknowledgeNewDevices, forgetSeenDevice, useNewDeviceArrival } from './deviceSeenRegistry';
 import {
   closeDeviceStatusModal,
@@ -156,6 +158,10 @@ export function DeviceStatusModal() {
   const selfName = self ? selfDeviceName(self) : t('settings.devices.thisDevice');
   const others = useMemo(() => (s.devices ?? []).filter((d) => !d.isSelf), [s.devices]);
   const onlineOtherCount = useMemo(() => others.filter((d) => d.online).length, [others]);
+  const onlineDesktopCount = useMemo(
+    () => others.filter((d) => d.online && canBeControlledPlatform(d.platform)).length,
+    [others],
+  );
 
   const relayName =
     relay.state?.mode === 'self-hosted' && relay.state.relay?.name
@@ -207,6 +213,12 @@ export function DeviceStatusModal() {
       Icon: Monitor,
     },
     {
+      id: 'monitor-wall',
+      label: t('remoteDevice.statusModal.nav.monitorWall'),
+      badge: s.devices ? String(onlineDesktopCount) : '—',
+      Icon: LayoutGrid,
+    },
+    {
       id: 'this-device',
       label: t('remoteDevice.statusModal.nav.thisDevice'),
       badge: s.enabled
@@ -232,7 +244,9 @@ export function DeviceStatusModal() {
   ];
 
   const activeTitle =
-    modal.tab === 'this-device'
+    modal.tab === 'monitor-wall'
+      ? t('remoteDevice.statusModal.nav.monitorWall')
+      : modal.tab === 'this-device'
       ? t('remoteDevice.statusModal.thisDeviceTitle')
       : modal.tab === 'topology'
         ? t('remoteDevice.statusModal.nav.topology')
@@ -577,6 +591,14 @@ export function DeviceStatusModal() {
                     )}
                   </CloudDeviceDirectory>
                 </div>
+              )}
+
+              {modal.tab === 'monitor-wall' && (
+                <MonitorWallPanel
+                  active={active && modal.tab === 'monitor-wall'}
+                  accountKey={accountKey}
+                  devices={s.devices ?? []}
+                />
               )}
 
               {modal.tab === 'this-device' && (

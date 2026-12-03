@@ -1,0 +1,282 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：经真实 createRemoteDesktopThumbnailHandler、encodeThumbnailImage 与
+ *   createInboundDispatch 入口，验证缩略帧分辨率/字节上限、未开启/锁屏/防窥遮罩/缺权限零像素泄露、
+ *   抓帧中途锁屏 TOCTOU 零像素泄露，以及共享任务访客与供应商分享受邀者均被严格拒绝。
+ * - Bug／规则依据：docs/dev-rules/protocol-compatibility/remote-desktop-thumbnail-wall.md 与
+ *   同账号隔离红线（严禁向共享访客与供应商分享受邀者开放）。
+ * - 现有覆盖缺口：新增宿主缩略图通道处理器与 dispatch 同账号门禁，既有 remote-desktop 单测未覆盖。
+ * - 最小失败输入：4K 源图编码超 80 KiB、locked/privacy-covered/disabled 时触发 captureDisplay、
+ *   抓帧完成前切锁屏仍返回 dataBase64、sharedTaskPeer 或 providerShareGuestPeer 调用缩略图通道放行。
+ * - tier：unit（纯进程内依赖注入，无真实 Electron 窗口或网络）。
+ */
+import { describe, expect, it, vi } from 'vitest';
+import {
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES,
+  REMOTE_DESKTOP_THUMBNAIL_MAX_HEIGHT,
+  REMOTE_DESKTOP_THUMBNAIL_MAX_WIDTH,
+  providerShareGuestPeer,
+  sharedTaskGuestPeer,
+} from '@cindy/device-link';
+import { createInboundDispatch, type InboundDispatchPorts } from '../../device-link/dispatch';
+import {
+  createRemoteDesktopThumbnailHandler,
+  encodeThumbnailImage,
+  type ThumbnailImageLike,
+} from '../thumbnail';
+
+function fakeImage(width: number, height: number, bytesPerPixel = 0.2): ThumbnailImageLike {
+  const make = (w: number, h: number): ThumbnailImageLike => ({
+    isEmpty: () => w <= 0 || h <= 0,
+    getSize: () => ({ width: w, height: h }),
+    resize: (opts) => {
+      const nextW = opts.width ?? Math.max(1, Math.round((w * (opts.height ?? h)) / h));
+      const nextH = opts.height ?? Math.max(1, Math.round((h * nextW) / w));
+      return make(nextW, nextH);
+    },
+    toJPEG: (quality) => {
+      const size = Math.max(16, Math.round(w * h * bytesPerPixel * (quality / 60)));
+      return Buffer.alloc(size, 0xaa);
+    },
+  });
+  return make(width, height);
+}
+
+describe('encodeThumbnailImage', () => {
+  it('downscales oversized 4K captures to <=640x480 and <=80 KiB', () => {
+    const encoded = encodeThumbnailImage(fakeImage(3840, 2160, 0.8), 640);
+    expect(encoded).not.toBeNull();
+    expect(encoded!.width).toBeLessThanOrEqual(REMOTE_DESKTOP_THUMBNAIL_MAX_WIDTH);
+    expect(encoded!.height).toBeLessThanOrEqual(REMOTE_DESKTOP_THUMBNAIL_MAX_HEIGHT);
+    expect(encoded!.bytes).toBeLessThanOrEqual(REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES);
+    expect(Buffer.from(encoded!.dataBase64, 'base64').byteLength).toBe(encoded!.bytes);
+  });
+});
+
+describe('createRemoteDesktopThumbnailHandler', () => {
+  it('leaks zero pixels and never calls captureDisplay when disabled, locked, privacy-covered, or missing permission', async () => {
+    const cases: Array<{
+      name: string;
+      remoteDesktopEnabled: boolean;
+      privacyCovered: boolean;
+      lockState: 'locked' | 'unlocked';
+      permission: 'granted' | 'missing';
+      expectedStatus: string;
+    }> = [
+      {
+        name: 'remote desktop disabled',
+        remoteDesktopEnabled: false,
+        privacyCovered: false,
+        lockState: 'unlocked',
+        permission: 'granted',
+        expectedStatus: 'disabled',
+      },
+      {
+        name: 'privacy screen active',
+        remoteDesktopEnabled: true,
+        privacyCovered: true,
+        lockState: 'unlocked',
+        permission: 'granted',
+        expectedStatus: 'privacy-covered',
+      },
+      {
+        name: 'screen locked',
+        remoteDesktopEnabled: true,
+        privacyCovered: false,
+        lockState: 'locked',
+        permission: 'granted',
+        expectedStatus: 'locked',
+      },
+      {
+        name: 'screen recording permission missing',
+        remoteDesktopEnabled: true,
+        privacyCovered: false,
+        lockState: 'unlocked',
+        permission: 'missing',
+        expectedStatus: 'permission-required',
+      },
+    ];
+
+    for (const item of cases) {
+      const captureDisplay = vi.fn(async () => ({
+        image: fakeImage(640, 360, 0.05),
+        displayId: '1',
+        displayCount: 1,
+      }));
+      const handler = createRemoteDesktopThumbnailHandler({
+        readSettings: () => ({
+          remoteControlEnabled: true,
+          remoteDesktopEnabled: item.remoteDesktopEnabled,
+          revokedControllers: [],
+        }),
+        isPrivacyCovered: () => item.privacyCovered,
+        readLockState: async () => item.lockState,
+        readScreenPermission: async () => item.permission,
+        readAttention: () => ({ pendingHandoffCount: 1, activeHandoffPassword: true }),
+        captureDisplay,
+        now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+      });
+
+      const reply = await handler('peer-same-account', { version: 1, maxWidth: 640 });
+      expect(reply.status, item.name).toBe(item.expectedStatus);
+      expect('dataBase64' in reply, item.name).toBe(false);
+      expect(captureDisplay, item.name).not.toHaveBeenCalled();
+      expect(reply.attention).toEqual({ pendingHandoffCount: 1, activeHandoffPassword: true });
+    }
+  });
+
+  it('discards captured pixels if the host locks or raises privacy cover mid-capture (TOCTOU)', async () => {
+    let locked = false;
+    const handler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => (locked ? 'locked' : 'unlocked'),
+      readScreenPermission: async () => 'granted',
+      captureDisplay: async () => {
+        locked = true;
+        return { image: fakeImage(640, 360, 0.05), displayId: '1', displayCount: 1 };
+      },
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+
+    const reply = await handler('peer-same-account', { version: 1 });
+    expect(reply.status).toBe('locked');
+    expect('dataBase64' in reply).toBe(false);
+  });
+
+  it('coalesces concurrent captures and returns bounded ok thumbnails for authorized same-account peers', async () => {
+    let releaseCapture!: () => void;
+    let markStarted!: () => void;
+    const captureStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const captureDisplay = vi.fn(async () => {
+      markStarted();
+      await new Promise<void>((resolve) => {
+        releaseCapture = resolve;
+      });
+      return { image: fakeImage(1920, 1080, 0.05), displayId: 'main', displayCount: 2 };
+    });
+    const handler = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: ['revoked-peer'],
+      }),
+      isPrivacyCovered: () => false,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => 'granted',
+      captureDisplay,
+      now: () => Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+
+    await expect(handler('revoked-peer', { version: 1 })).rejects.toThrow('DESKTOP_UNAVAILABLE');
+
+    const p1 = handler('peer-a', { version: 1, maxWidth: 640 });
+    const p2 = handler('peer-b', { version: 1, maxWidth: 640 });
+    await captureStarted;
+    expect(captureDisplay).toHaveBeenCalledTimes(1);
+    releaseCapture();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(captureDisplay).toHaveBeenCalledTimes(1);
+    expect(r1.status).toBe('ok');
+    expect(r2).toEqual(r1);
+    if (r1.status === 'ok') {
+      expect(r1.width).toBeLessThanOrEqual(640);
+      expect(r1.height).toBeLessThanOrEqual(480);
+      expect(Buffer.from(r1.dataBase64, 'base64').byteLength).toBeLessThanOrEqual(
+        REMOTE_DESKTOP_THUMBNAIL_MAX_BYTES,
+      );
+    }
+  });
+});
+
+describe('dispatch same-account gate for thumbnail channel', () => {
+  it('blocks shared-task guests and provider-share invitees while allowing same-account peers', async () => {
+    const requestRemoteDesktopThumbnail = vi.fn(async () => ({
+      version: 1 as const,
+      status: 'disabled' as const,
+      capturedAt: '2026-12-03T10:00:00.000Z',
+    }));
+
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        keepAwake: false,
+        revokedControllers: [],
+      }),
+      noteControllerAccessAllowed: vi.fn(),
+      noteControllerAccessDenied: vi.fn(),
+      syncRemoteControlAccessGeneration: vi.fn(),
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: (_ch: string, _args: unknown, value: unknown) => value,
+      projectRemoteBotPush: (_ch: string, payload: unknown) => payload,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      MAX_SHARED_TASK_TOPICS: 32,
+      refreshSharedTaskPeer: vi.fn(),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      readTelegramRemoteStatus: vi.fn(async () => ({ online: false })),
+      setTelegramRemoteOnline: vi.fn(async () => ({ online: false })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        setBroadcastTapListener: vi.fn(),
+        tapBroadcast: vi.fn(),
+        isTapActive: () => false,
+      },
+      RECOVERY_CHECKPOINT_MARKER: '__checkpoint__',
+      sanitizeBotAuthorizationMetaForRemote: (m: unknown) => m,
+      projectInteractionDismissedForRemote: (p: unknown) => p,
+      projectInteractionRequestForRemote: (p: unknown) => p,
+      remoteWorkingDirRejectionToIpcError: () => new Error('denied'),
+      executeTaskTags: vi.fn(async () => ({ ok: false })),
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestRemoteDesktopThumbnail,
+    } as unknown as InboundDispatchPorts);
+
+    const sharedGuest = sharedTaskGuestPeer('task-1', 'guest-1', 'guest-dev');
+    const providerGuest = providerShareGuestPeer('share-1', 'member-1', 'guest-dev');
+
+    const sharedResult = await dispatch.runInvoke(sharedGuest, {
+      channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+      args: [{ version: 1 }],
+    });
+    expect(sharedResult.ok).toBe(false);
+
+    const providerResult = await dispatch.runInvoke(providerGuest, {
+      channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+      args: [{ version: 1 }],
+    });
+    expect(providerResult.ok).toBe(false);
+    expect(requestRemoteDesktopThumbnail).not.toHaveBeenCalled();
+
+    const sameAccountResult = await dispatch.runInvoke('own-laptop-1', {
+      channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
+      args: [{ version: 1 }],
+    });
+    expect(sameAccountResult).toEqual({
+      ok: true,
+      result: {
+        version: 1,
+        status: 'disabled',
+        capturedAt: '2026-12-03T10:00:00.000Z',
+      },
+    });
+    expect(requestRemoteDesktopThumbnail).toHaveBeenCalledTimes(1);
+  });
+});

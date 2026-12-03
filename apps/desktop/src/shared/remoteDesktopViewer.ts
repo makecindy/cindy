@@ -24,6 +24,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  SEND_FRAME_TO_TASK: 'remote-desktop-viewer:send-frame-to-task',
+  HAND_BACK_TO_AGENT: 'remote-desktop-viewer:hand-back-to-agent',
 } as const;
 
 /**
@@ -69,6 +71,10 @@ export interface LiveScreenEmbedBridge {
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  /** Optional linked task session ID when opened from an active task. */
+  sessionId?: string;
+  /** Optional linked task title for display in the AI quick-intervene bar. */
+  sessionTitle?: string;
   /** 代输入 live view: only the window this waiting request is about (the host picks it). */
   handoff?: string;
   /**
@@ -224,4 +230,11 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
+  /** Captures the viewer's current frame and hands it off to the linked/active task. Blocked during sensitive input-handoff. */
+  sendFrameToTask?(
+    generation: number,
+    payload: { dataBase64: string; mimeType: 'image/png' | 'image/jpeg' },
+  ): Promise<void>;
+  /** Sends a clear "manual operation finished, hand back to Agent" continuation to the linked/active task. */
+  handBackToAgent?(generation: number): Promise<void>;
 }

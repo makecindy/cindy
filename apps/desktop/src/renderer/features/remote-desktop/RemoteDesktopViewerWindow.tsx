@@ -33,6 +33,8 @@ import {
   DesktopViewerController,
   type ViewerSnapshot,
 } from './viewerController';
+import { RemoteDesktopAiActionBar } from './RemoteDesktopAiActionBar';
+import { extractIpcError } from '@/utils/ipcError';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
@@ -1000,6 +1002,43 @@ export function RemoteDesktopViewerWindow() {
           )}
         {showConnectionInfo && network && (
           <div className="remote-viewer-network-overlay">{network}</div>
+        )}
+        {state?.ready && !state.closing && (
+          <RemoteDesktopAiActionBar
+            ready={state.ready}
+            closing={state.closing}
+            sensitiveHandoffActive={Boolean(state.target?.handoff)}
+            onSendFrameToTask={async () => {
+              if (state.target?.handoff) {
+                toast.info(t('remoteDesktop.aiBar.captureBlockedSensitive'));
+                return;
+              }
+              const frame = controller.current?.captureDisplayedFrame();
+              if (!frame) {
+                toast.error(t('remoteDesktop.aiBar.captureFailed'));
+                return;
+              }
+              try {
+                await api.sendFrameToTask?.(generation.current, frame);
+                toast.success(t('remoteDesktop.aiBar.frameSent'));
+              } catch (error) {
+                const parsed = extractIpcError(error);
+                if (parsed?.message === 'HANDOFF_SENSITIVE_BLOCKED') {
+                  toast.info(t('remoteDesktop.aiBar.captureBlockedSensitive'));
+                } else {
+                  toast.error(t('remoteDesktop.aiBar.captureFailed'));
+                }
+              }
+            }}
+            onHandBackToAgent={async () => {
+              try {
+                await api.handBackToAgent?.(generation.current);
+                toast.success(t('remoteDesktop.aiBar.handBackSent'));
+              } catch {
+                toast.error(t('remoteDesktop.aiBar.handBackFailed'));
+              }
+            }}
+          />
         )}
         {/* Announce the privacy screen to assistive tech without covering the remote picture. */}
         <span className="sr-only" role="status">

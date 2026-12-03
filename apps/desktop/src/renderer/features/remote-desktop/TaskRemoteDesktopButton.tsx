@@ -22,9 +22,11 @@ import { useRemoteDesktopAvailability } from './useRemoteDesktopAvailability';
  */
 export function TaskRemoteDesktopButton({
   deviceId,
+  sessionId,
   className,
 }: {
   deviceId: string;
+  sessionId?: string | null;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -86,7 +88,11 @@ export function TaskRemoteDesktopButton({
           }
           setOpening(true);
           void window.electronAPI
-            .openRemoteDesktop({ deviceId, name })
+            .openRemoteDesktop({
+              deviceId,
+              name,
+              ...(sessionId ? { sessionId } : {}),
+            })
             .catch((error: unknown) => {
               if (!mounted.current) return;
               availability.markUnavailable(error);

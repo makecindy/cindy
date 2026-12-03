@@ -151,7 +151,11 @@
         "failed": "Cindy auf „{{name}}“ konnte nicht aktualisiert werden."
       }
     },
-    "systemSection": "System & Version"
+    "systemSection": "System & Version",
+    "viewMode": {
+      "list": "Geräte",
+      "wall": "Monitorwand"
+    }
   },
   "common": {
     "cancel": "Abbrechen",

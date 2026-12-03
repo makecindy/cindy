@@ -2,6 +2,7 @@ import {
   BrowserWindow,
   clipboard,
   ipcMain,
+  nativeImage,
   powerMonitor,
   screen,
   type IpcMainInvokeEvent,
@@ -9,10 +10,16 @@ import {
 } from 'electron';
 import {
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   DeviceLinkError,
   parseClipboardContent,
   parseRemoteDesktopRequest,
+  parseRemoteDesktopThumbnailResponse,
 } from '@cindy/device-link';
+import {
+  handBackRemoteDesktopToAgent,
+  handOffRemoteDesktopFrameToTask,
+} from '../region-screenshot/compose.js';
 import { createHash } from 'node:crypto';
 import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import {
@@ -162,7 +169,11 @@ export class RemoteDesktopViewerWindows {
       typeof target.name !== 'string' ||
       target.name.length > 256 ||
       (target.handoff !== undefined &&
-        (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff)))
+        (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff))) ||
+      (target.sessionId !== undefined &&
+        (typeof target.sessionId !== 'string' || !target.sessionId.trim() || target.sessionId.length > 256)) ||
+      (target.sessionTitle !== undefined &&
+        (typeof target.sessionTitle !== 'string' || target.sessionTitle.length > 256))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid remote desktop target');
     // A 代输入 window view is its own window, separate from a whole-desktop viewer.
@@ -177,6 +188,8 @@ export class RemoteDesktopViewerWindows {
         deviceId: target.deviceId,
         name: target.name,
         ...(target.handoff ? { handoff: target.handoff } : {}),
+        ...(target.sessionId ? { sessionId: target.sessionId.trim() } : {}),
+        ...(target.sessionTitle ? { sessionTitle: target.sessionTitle } : {}),
       });
     entry.controller.open(sender);
     // The spare shell is created off the next click path, never connects to a peer.
@@ -493,6 +506,64 @@ export class RemoteDesktopViewerWindows {
             : 'CREDENTIAL_UNAVAILABLE',
         );
       }
+    });
+    ipcMain.handle(REMOTE_VIEWER.SEND_FRAME_TO_TASK, async (event, generation, payload) => {
+      const entry = this.entry(event);
+      entry.connection.check(generation);
+      const target = entry.connection.target;
+      if (!target) throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+      // 严禁在敏感 input-handoff 密码输入态下启用抓帧，守住 input-handoff.md 不留痕红线。
+      if (target.handoff) {
+        throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
+      }
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        Array.isArray(payload) ||
+        typeof (payload as { dataBase64?: unknown }).dataBase64 !== 'string' ||
+        !['image/png', 'image/jpeg'].includes(String((payload as { mimeType?: unknown }).mimeType))
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid remote desktop frame payload');
+      }
+      const dataBase64 = (payload as { dataBase64: string }).dataBase64;
+      if (dataBase64.length === 0 || dataBase64.length > 6 * 1024 * 1024) {
+        throwIpcError('INVALID_PARAMS', 'Remote desktop frame exceeds size limit');
+      }
+      // Best-effort check on host for active password input-handoff; older hosts without
+      // the thumbnail channel simply skip this extra probe.
+      try {
+        const probe = await remoteInvoke(target.deviceId, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, [
+          { version: 1, maxWidth: 160, format: 'jpeg' },
+        ]);
+        if (probe.ok) {
+          const parsed = parseRemoteDesktopThumbnailResponse(probe.result);
+          if (parsed?.attention?.activeHandoffPassword) {
+            throwIpcError('PERMISSION_DENIED', 'HANDOFF_SENSITIVE_BLOCKED');
+          }
+        }
+      } catch (error) {
+        if (extractIpcError(error)?.message === 'HANDOFF_SENSITIVE_BLOCKED') throw error;
+      }
+      entry.connection.check(generation);
+      const buffer = Buffer.from(dataBase64, 'base64');
+      const image = nativeImage.createFromBuffer(buffer);
+      if (image.isEmpty()) {
+        throwIpcError('INVALID_PARAMS', 'Remote desktop frame is empty');
+      }
+      await handOffRemoteDesktopFrameToTask(image, {
+        sessionId: target.sessionId,
+        deviceName: target.name,
+      });
+    });
+    ipcMain.handle(REMOTE_VIEWER.HAND_BACK_TO_AGENT, async (event, generation) => {
+      const entry = this.entry(event);
+      entry.connection.check(generation);
+      const target = entry.connection.target;
+      if (!target) throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+      handBackRemoteDesktopToAgent({
+        sessionId: target.sessionId,
+        deviceName: target.name,
+      });
     });
     ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
       const entry = this.entry(event);

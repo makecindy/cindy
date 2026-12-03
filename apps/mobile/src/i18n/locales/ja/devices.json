@@ -151,7 +151,11 @@
         "failed": "「{{name}}」の Cindy を更新できませんでした。"
       }
     },
-    "systemSection": "システムとバージョン"
+    "systemSection": "システムとバージョン",
+    "viewMode": {
+      "list": "デバイス一覧",
+      "wall": "モニターウォール"
+    }
   },
   "common": {
     "cancel": "キャンセル",

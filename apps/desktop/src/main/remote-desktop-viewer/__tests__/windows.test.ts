@@ -601,3 +601,23 @@ it.each(['pending', 'live'] as const)(
     } finally { views.endAll(); }
   },
 );
+
+// 测试价值：经真实 RemoteDesktopViewerWindows.register() 的 SEND_FRAME_TO_TASK IPC 入口，
+// 验证敏感 input-handoff 窗口视图下主进程硬拒绝抓帧（PERMISSION_DENIED: HANDOFF_SENSITIVE_BLOCKED），
+// 守住 docs/product-rules/input-handoff.md 密码输入态不留痕红线。
+it('rejects SEND_FRAME_TO_TASK at main IPC boundary when viewer target is a sensitive input-handoff window', async () => {
+  const opener = { id: 1 } as never;
+  manager = new RemoteDesktopViewerWindows((value) => value === opener);
+  manager.register();
+  manager.open(opener, { deviceId: 'remote-mac', name: 'Studio', handoff: 'req-secret-1', sessionId: 'sess-1' });
+  const win = fixture.windows[0]!;
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await expect(
+    call(REMOTE_VIEWER.SEND_FRAME_TO_TASK, win, generation, {
+      dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+      mimeType: 'image/jpeg',
+    }),
+  ).rejects.toThrow(/HANDOFF_SENSITIVE_BLOCKED/);
+});

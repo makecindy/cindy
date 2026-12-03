@@ -151,7 +151,11 @@
         "failed": "Tidak dapat memperbarui Cindy di “{{name}}”."
       }
     },
-    "systemSection": "Sistem & versi"
+    "systemSection": "Sistem & versi",
+    "viewMode": {
+      "list": "Perangkat",
+      "wall": "Dinding Monitor"
+    }
   },
   "common": {
     "cancel": "Batal",

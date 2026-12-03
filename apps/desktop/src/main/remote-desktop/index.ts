@@ -71,6 +71,7 @@ import {
   xwaylandSessionEvidence,
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
+import { createRemoteDesktopThumbnailHandler } from './thumbnail';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
 import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
@@ -1101,6 +1102,83 @@ export async function requestRemoteDesktop(
     value.op === 'credential'
     ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
     : remoteDesktop.request(peer, value, source);
+}
+
+const thumbnailHandler = createRemoteDesktopThumbnailHandler({
+  readSettings: () => readDeviceLinkSettings(),
+  isPrivacyCovered: () =>
+    privacyScreen.active ||
+    isAwayCoverUp() ||
+    linuxPrivacy.active ||
+    linuxPrivacy.inputShielded ||
+    privacyExcluded.length > 0 ||
+    awayExcluded.length > 0,
+  readLockState: async () => {
+    try {
+      if (powerMonitor.getSystemIdleState(1) === 'locked') return 'locked';
+    } catch {
+      /* fall through to platform probe */
+    }
+    return readDesktopLockState();
+  },
+  readScreenPermission: async () => {
+    const status = await permissions.read();
+    return status.screenRecording;
+  },
+  readAttention: () => {
+    const snapshots = getInputHandoffService()?.pendingSnapshots() ?? [];
+    if (snapshots.length === 0) return { pendingHandoffCount: 0, activeHandoffPassword: false };
+    const activeHandoffPassword = snapshots.some(({ request }) =>
+      request.controls.some(
+        (control) =>
+          control.kind === 'text' &&
+          (control.contentType === 'password' || control.contentType === 'one-time-code'),
+      ),
+    );
+    return {
+      pendingHandoffCount: snapshots.length,
+      activeHandoffPassword,
+    };
+  },
+  captureDisplay: async (requestedDisplayId, maxWidth) => {
+    const displays = screen.getAllDisplays();
+    if (displays.length === 0) return null;
+    const targetDisplay =
+      (requestedDisplayId
+        ? displays.find((display) => String(display.id) === requestedDisplayId)
+        : null) ?? screen.getPrimaryDisplay() ?? displays[0]!;
+    const targetId = String(targetDisplay.id);
+    // Avoid Wayland portal prompt dialogs during passive monitor-wall thumbnail probes.
+    if (portalWayland()) return null;
+    if (nativeWayland()) {
+      const frame = await hyprlandCapture.frame(targetId, false).catch(() => null);
+      const jpeg = typeof frame === 'string' ? frame : frame?.jpeg;
+      if (!jpeg) return null;
+      return {
+        image: nativeImage.createFromBuffer(Buffer.from(jpeg, 'base64')),
+        displayId: targetId,
+        displayCount: displays.length,
+      };
+    }
+    const available = await desktopCapturer
+      .getSources({
+        types: ['screen'],
+        thumbnailSize: { width: maxWidth, height: Math.round((maxWidth * 3) / 4) },
+        fetchWindowIcons: false,
+      })
+      .catch(() => []);
+    const source = desktopCaptureSource(available, targetId, displays);
+    if (!source || source.thumbnail.isEmpty()) return null;
+    return {
+      image: source.thumbnail,
+      displayId: targetId,
+      displayCount: displays.length,
+    };
+  },
+});
+
+export function requestRemoteDesktopThumbnail(peer: string, value: unknown) {
+  return thumbnailHandler(peer, value);
 }
 
 /**

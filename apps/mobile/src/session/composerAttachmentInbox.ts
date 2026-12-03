@@ -69,3 +69,39 @@ export function drainComposerAttachments(sessionId: string): RemoteSerializedAtt
   inbox.delete(key);
   return list;
 }
+
+export interface RemoteDesktopHandBackSignal {
+  accountKey: string;
+  text: string;
+}
+
+const handBackInbox = new Map<string, RemoteDesktopHandBackSignal>();
+
+/**
+ * Queues a one-shot "manual operation complete, hand back to Agent" signal for
+ * a mounted mobile session, scoped to the active signed-in account.
+ */
+export function queueRemoteDesktopHandBack(
+  sessionId: string,
+  signal: RemoteDesktopHandBackSignal,
+): void {
+  const key = sessionId.trim();
+  if (!key || !signal.accountKey || !signal.text.trim()) return;
+  handBackInbox.set(key, signal);
+}
+
+/** Drains the pending hand-back signal only if it matches the active account. */
+export function drainRemoteDesktopHandBack(
+  sessionId: string,
+  accountKey: string,
+): RemoteDesktopHandBackSignal | null {
+  const key = sessionId.trim();
+  const signal = handBackInbox.get(key) ?? null;
+  handBackInbox.delete(key);
+  if (!signal || signal.accountKey !== accountKey) return null;
+  return signal;
+}
+
+export function clearRemoteDesktopHandBackInbox(): void {
+  handBackInbox.clear();
+}

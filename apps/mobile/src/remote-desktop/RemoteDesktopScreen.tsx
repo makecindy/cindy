@@ -176,6 +176,7 @@ import {
   RemoteDesktopPanel,
   RemoteDesktopToolbar,
 } from "./RemoteDesktopChrome";
+import { RemoteDesktopAiActionBar } from "./RemoteDesktopAiActionBar";
 import type { RemoteDesktopDeviceButton } from "./RemoteDesktopChrome";
 import {
   LIVE_SCREEN_ICONS,
@@ -233,11 +234,13 @@ export default function RemoteDesktopScreen() {
   const {
     deviceId: rawId,
     deviceName: rawName,
+    sessionId: rawSessionId,
     handoff: rawHandoff,
     liveScreen: rawScreen,
   } = useLocalSearchParams<{
     deviceId: string;
     deviceName?: string;
+    sessionId?: string;
     handoff?: string;
     liveScreen?: string;
   }>();
@@ -246,6 +249,8 @@ export default function RemoteDesktopScreen() {
     deviceId,
     typeof rawName === "string" ? rawName : undefined,
   );
+  const sessionId =
+    typeof rawSessionId === "string" && rawSessionId ? rawSessionId : undefined;
   const handoff =
     typeof rawHandoff === "string" && rawHandoff ? rawHandoff : undefined;
   const router = useRouter();
@@ -262,6 +267,7 @@ export default function RemoteDesktopScreen() {
       <RemoteDesktopSession
         deviceId={deviceId}
         deviceName={deviceName}
+        sessionId={sessionId}
         handoff={handoff}
         screen={typeof rawScreen === "string" ? rawScreen : undefined}
         focused={focused}
@@ -274,6 +280,7 @@ export default function RemoteDesktopScreen() {
 export function RemoteDesktopSession({
   deviceId,
   deviceName,
+  sessionId,
   handoff,
   screen: screenParam,
   focused,
@@ -284,6 +291,8 @@ export function RemoteDesktopSession({
 }: {
   deviceId: string;
   deviceName: string;
+  /** Optional linked task session ID when opened from an active task. */
+  sessionId?: string;
   /** 代输入 live view: only the window this waiting request is about (the host picks it). */
   handoff?: string;
   /** A plugin live screen (`plugin|id`) from the host's list, such as a simulator. */
@@ -4640,6 +4649,20 @@ export function RemoteDesktopSession({
               },
             ]}
           >
+            {sessionId && frameReady && auth.user?.id ? (
+              <View style={{ marginBottom: spacing.xs, alignItems: "center" }}>
+                <RemoteDesktopAiActionBar
+                  deviceId={deviceId}
+                  sessionId={sessionId}
+                  accountKey={`${auth.user.id}:${auth.accountGeneration}`}
+                  ready={frameReady}
+                  sensitiveHandoffActive={Boolean(handoff)}
+                  invoke={link.invoke}
+                  onReturnToTask={onBack}
+                  onNotice={(message) => Alert.alert(message)}
+                />
+              </View>
+            ) : null}
             <RemoteDesktopToolbar
               landscape={landscape || systemSideRail}
               windowOnly={windowView}

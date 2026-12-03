@@ -678,6 +678,42 @@ export class DesktopViewerController {
     return stream instanceof MediaStream ? (stream.getVideoTracks()[0] ?? null) : null;
   }
   /**
+   * Captures the currently presented remote frame (live <video> or screenshot <img>)
+   * as a bounded JPEG data URL payload for task handoff. Never captures during a
+   * sensitive input-handoff window view.
+   */
+  captureDisplayedFrame(maxWidth = 1280): { dataBase64: string; mimeType: 'image/jpeg' } | null {
+    if (!this.state.ready || this.state.target?.handoff) return null;
+    const video = this.root.querySelector('video');
+    const img = this.root.querySelector<HTMLImageElement>('#image');
+    const hasVideo = Boolean(
+      video &&
+        video.readyState >= 2 &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0 &&
+        this.streaming,
+    );
+    const hasImg = Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+    const source = hasVideo ? video! : hasImg ? img! : null;
+    if (!source) return null;
+    const srcWidth = hasVideo ? (source as HTMLVideoElement).videoWidth : (source as HTMLImageElement).naturalWidth;
+    const srcHeight = hasVideo ? (source as HTMLVideoElement).videoHeight : (source as HTMLImageElement).naturalHeight;
+    if (srcWidth <= 0 || srcHeight <= 0) return null;
+    const scale = Math.min(1, maxWidth / srcWidth);
+    const width = Math.max(1, Math.round(srcWidth * scale));
+    const height = Math.max(1, Math.round(srcHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    const prefix = 'data:image/jpeg;base64,';
+    if (!dataUrl.startsWith(prefix) || dataUrl.length <= prefix.length) return null;
+    return { dataBase64: dataUrl.slice(prefix.length), mimeType: 'image/jpeg' };
+  }
+  /**
    * Lays the picture out at the shape the device shows as it turns. The host
    * answers once the shape differs from the one known here (or after a few
    * seconds), so one request is always waiting. A host that cannot answer

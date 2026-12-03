@@ -529,6 +529,7 @@ import {
 import {
   drainComposerAnnotationSubmissions,
   drainComposerAttachments,
+  drainRemoteDesktopHandBack,
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
 import {
@@ -4928,6 +4929,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })();
         }
       }
+      if (canUseComposer && auth.user?.id) {
+        const handBack = drainRemoteDesktopHandBack(
+          sessionId,
+          `${auth.user.id}:${auth.accountGeneration}`,
+        );
+        if (handBack) {
+          void send({ independentText: handBack.text });
+        }
+      }
       if (
         canUseComposer
         && routeFocusComposerRequestKey
@@ -4939,7 +4949,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return () => {
         if (composerFocusFrame !== null) cancelAnimationFrame(composerFocusFrame);
       };
-    }, [canUseComposer, routeFocusComposerRequestKey, sessionId]),
+    }, [auth.accountGeneration, auth.user?.id, canUseComposer, routeFocusComposerRequestKey, sessionId]),
   );
 
   useFocusEffect(
@@ -11877,7 +11887,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 if (!deviceId) return;
                 guardedPush({
                   pathname: '/devices/desktop/[deviceId]',
-                  params: { deviceId, deviceName },
+                  params: { deviceId, deviceName, sessionId },
                 });
               }}
               liveScreen={taskLiveScreens[0] ? {
@@ -11986,7 +11996,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 icon: Monitor,
                 onPress: () => {
                   setSettingsOpen(false);
-                  guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
+                  guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName, sessionId } });
                 },
               },
               ...taskLiveScreens.map((screen) => ({
