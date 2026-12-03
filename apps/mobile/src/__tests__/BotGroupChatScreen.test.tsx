@@ -4770,6 +4770,51 @@ describe('main group timeline unread divider', () => {
     expect(byId('botGroup.row.msg1101')).toBeNull();
   });
 
+  // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
+  // Minimal input: edit+react msg201 and delete msg202 (quoted by msg203) via latestGroup.messageUpdates while reading 201..250.
+  it('patches edited, reacted, and deleted messages inside the unread reading window from live messageUpdates', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[2] = message('msg203', 203, {
+      content: 'Reply to 202',
+      serverSequence: '203',
+      quote: { messageId: 'msg202', authorName: 'A', authorKind: 'user', excerpt: 'Seq 202', attachmentCount: 0, attachmentName: null, sequence: 202 },
+    });
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg201')?.textContent).toContain('Seq 201');
+    expect(byId('botGroup.row.msg202')).not.toBeNull();
+
+    const edited201 = message('msg201', 201, {
+      content: 'Edited 201 live',
+      serverSequence: '201',
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+    });
+    const deleted202 = message('msg202', 202, {
+      content: '',
+      serverSequence: '202',
+      deleted: true,
+    });
+    await render(group({
+      serverBacked: true,
+      messages: tail,
+      messageUpdates: [edited201, deleted202],
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+    }), 'ready', undefined, '');
+
+    expect(byId('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
+    expect(byId('botGroup.row.msg201')?.textContent).toContain('👍');
+    expect(byId('botGroup.row.msg202')).toBeNull();
+    expect(byId('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
+    expect(byId('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),

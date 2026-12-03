@@ -348,6 +348,57 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   useEffect(() => {
     if (separate && !page.failed && !page.messages.length) loadForward();
   }, [separate, page, loadForward]);
+  useLayoutEffect(() => {
+    if (!latestGroup || start === null) return;
+    const updates = new Map<string, BotGroupMessageView>();
+    for (const message of latestGroup.messages) updates.set(message.id, message);
+    for (const message of latestGroup.messageUpdates ?? []) updates.set(message.id, message);
+    if (!updates.size) return;
+    const deletedIds = new Set<string>();
+    for (const [id, message] of updates) {
+      if (message.deleted) deletedIds.add(id);
+    }
+    reading.patchMessages(messages => {
+      let changed = false;
+      let dropFailureSequence: number | null = null;
+      const next: BotGroupMessageView[] = [];
+      for (const message of messages) {
+        if (dropFailureSequence !== null && message.id.startsWith('execution-failure:') && message.sequence === dropFailureSequence) {
+          changed = true;
+          continue;
+        }
+        dropFailureSequence = null;
+        if (deletedIds.has(message.id)) {
+          dropFailureSequence = message.sequence;
+          changed = true;
+          continue;
+        }
+        let current = message;
+        const replacement = updates.get(message.id);
+        if (replacement && !replacement.deleted) {
+          const candidate: BotGroupMessageView = {
+            ...replacement,
+            sequence: message.sequence,
+            ...(message.serverSequence && !replacement.serverSequence ? { serverSequence: message.serverSequence } : {}),
+            ...(message.threadShare?.status === 'available' && replacement.threadShare?.status === 'loading'
+              ? { threadShare: message.threadShare } : {}),
+            ...(message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
+              ? { threadPreview: message.threadPreview } : {}),
+          };
+          if (JSON.stringify(candidate) !== JSON.stringify(current)) {
+            current = candidate;
+            changed = true;
+          }
+        }
+        if (current.quote && deletedIds.has(current.quote.messageId) && !current.quote.originalDeleted) {
+          current = { ...current, quote: { ...current.quote, originalDeleted: true } };
+          changed = true;
+        }
+        next.push(current);
+      }
+      return changed ? next : messages;
+    });
+  }, [latestGroup, reading, start]);
   const group = useMemo(() => !latestGroup || start === null ? latestGroup : {
     ...latestGroup, hasMoreBefore: reading.before !== null,
     messages: separate ? page.messages : mergeReadingMessages(page.messages, latestGroup.messages),
