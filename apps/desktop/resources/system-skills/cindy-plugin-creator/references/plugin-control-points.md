@@ -1,6 +1,6 @@
 ## 4.6.2 控制节点:在 Cindy 的流程关键点先问你(subscribe.hooks)
 
-### 无模型增量检查（开发中，尚未发布）
+### 无模型增量检查
 
 先检测 `cindy.checks`，再调用 `list()`；缺少 API 或返回 `PERMISSION_DENIED` 时保留原功能。
 调用方须声明 `agent.checks: true`，且用户单独批准该能力。
@@ -81,7 +81,6 @@ const r = await cindy.request({ kind: 'control-points' });
 ### 声明
 
 ```json
-"slots": ["subscribe", "network"],
 "subscribe": { "hooks": ["will-schedule-run"] },
 "network": { "hosts": ["api.openai.com"], "secrets": [ ... ] }
 ```
