@@ -5421,6 +5421,7 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (!state) return;
     const requeued: AgentInputQueuedMessage[] = [];
+    const retractions: Promise<void>[] = [];
     for (const uuid of messageUuids) {
       const entry = state.acceptedSteersByUuid.get(uuid);
       if (!entry) continue;
@@ -5438,7 +5439,7 @@ export class AgentInputCoordinator {
       );
       requeued.push(entry.item);
       if (this.deps.rewindPersistedUserMessageAfterClear) {
-        void this.deps
+        retractions.push(this.deps
           .rewindPersistedUserMessageAfterClear(sessionId, entry.item.clientId, {
             discard: true,
             keepSessionMediaRefs: true,
@@ -5449,7 +5450,7 @@ export class AgentInputCoordinator {
               clientId: entry.item.clientId,
               error: errorMessage(err),
             });
-          });
+          }));
       }
     }
     if (requeued.length === 0) return;
@@ -5473,6 +5474,14 @@ export class AgentInputCoordinator {
       queuePaused: state.queuePaused,
     });
     this.emit(sessionId);
+    if (retractions.length > 0) {
+      // The first projection can be deduplicated against the old user bubble.
+      // Republish once after the batch's deletion broadcasts, using current
+      // state so a concurrent clear/resume cannot restore the old queue.
+      void Promise.all(retractions).then(() => {
+        if (this.states.get(sessionId) === state) this.emit(sessionId);
+      });
+    }
   }
 
   onTurnEvent(
@@ -9847,6 +9856,7 @@ export class AgentInputCoordinator {
             discard: true,
             keepSessionMediaRefs: true,
           });
+          if (this.states.get(sessionId) === current) this.emit(sessionId);
         } catch (err) {
           log.warn('rewind retracted unconsumed steer after persist failed', {
             sessionId,
