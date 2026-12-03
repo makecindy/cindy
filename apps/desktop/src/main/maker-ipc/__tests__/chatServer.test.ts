@@ -3980,7 +3980,7 @@ describe('Chat Server result delivery and refresh', () => {
         await realReplyFs.mkdir(path.join(work, 'folder'));
         await realReplyFs.writeFile(path.join(work, 'empty.md'), '');
       }
-      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'mixed' ? ' [Report](./report.pdf) [folder](./folder) [empty](./empty.md) [gone](./gone.md)' : '');
+      const text = 'Finished the work. See [handoff](../handoff.md).' + (mode === 'plain' ? ' [missing](./missing.txt)' : '') + (mode === 'mixed' ? ' [Report](./report.pdf) [folder](./folder) [empty](./empty.md) [gone](./gone.md)' : '');
       if (mode === 'persisted') vi.mocked((await import('../botGroupChatService.js')).readPersistedReplyText).mockResolvedValueOnce(text);
       replyScope.snapshot = { client: { drizzle: { select: (fields: object) => ({ from: () => ({ where: () => ({ limit: async () => {
         if (mode === 'owner-changed') replyScope.snapshot = null;
@@ -4012,8 +4012,14 @@ describe('Chat Server result delivery and refresh', () => {
         expect((await files[0].readBytes!()).toString()).toBe('%PDF-1.4 report');
         return [{ type: 'media', mediaId: 'report', caption: 'report.pdf' }];
       });
+      const beforeSettlement = fixture.handle.mock.calls.length;
       await service.settleLaneTurn({ ...terminal, resultText: mode === 'persisted' ? '' : text,
         ...(mode === 'persisted' ? { resultMessageClientId: 'persisted-reply' } : {}) });
+      if (mode === 'plain') {
+        const calls = fixture.handle.mock.calls.slice(beforeSettlement);
+        expect(calls.filter(([route]) => route.endsWith('/members'))).toHaveLength(1);
+        expect(calls.filter(([, , body]) => body?.action === 'heartbeat')).toHaveLength(1);
+      }
       if (mode === 'revoked' || mode === 'owner-changed' || mode === 'expired') {
         expect(deliveries()).toHaveLength(0);
         expect(open).not.toHaveBeenCalled();
