@@ -48,11 +48,12 @@ import {
   settleInboxDisposition,
 } from '../inboxClearCelebration';
 import { sessionRowKey } from '../sessionRowKey';
-import { isInboxWorkingRow } from '../inboxWorkingRegistry';
+import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
+import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
@@ -175,6 +176,20 @@ it('moves a remote task to Working immediately after sending, before its first h
   act(() => applyRemoteSessionActivity('studio', { sessionId: task.id, phase: 'completed', attention: true }));
   expect(pending.contains(screen.getByTestId('row'))).toBe(true);
   act(() => clearSessionStarting(task.id));
+});
+
+it('guards actions in a window without a sidebar while a remote task starts', () => {
+  const session = { id: 'remote-header-send', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const header = renderHook(() => useInboxWorkingTask(session, true, false));
+  expect(header.result.current).toBe(false);
+  try {
+    act(() => markSessionStarting(session.id, 'new-input'));
+    expect(header.result.current).toBe(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: true }));
+    expect(header.result.current).toBe(false);
+  } finally {
+    act(() => clearSessionStarting(session.id));
+  }
 });
 
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
@@ -1018,9 +1033,9 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
   const archivedTask = { id: 'a', title: 'Archived', status: 'archived' } as Session;
   following.add(followingTask);
 
-  const view = render(
+  const renderInbox = (sessions: Session[]) => (
     <TaskInbox
-      sessions={[pendingTask, runningTask, followingTask, snoozedTask, archivedTask]}
+      sessions={sessions}
       priorityContext={{ runningSessionIds: new Set(['r']), attentionSessionIds: new Set() }}
       activeSessionId={undefined}
       runningSessionIds={new Set(['r'])}
@@ -1032,8 +1047,10 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
       onRename={() => {}}
       onTogglePin={() => {}}
       onScheduleAction={() => {}}
-    />,
+    />
   );
+  const visibleSessions = [pendingTask, snoozedTask, archivedTask];
+  const view = render(renderInbox([...visibleSessions, runningTask, followingTask]));
 
   const hiddenFlag = (section: string, id: string) => {
     const row = Array.from(
@@ -1048,11 +1065,21 @@ it('hides inbox actions and tracks working row keys only for tasks in the Workin
   expect(hiddenFlag('snoozed', 's')).toBe('false');
   expect(hiddenFlag('archived', 'a')).toBe('false');
 
-  expect(isInboxWorkingRow(sessionRowKey(runningTask))).toBe(true);
-  expect(isInboxWorkingRow(sessionRowKey(followingTask))).toBe(true);
-  expect(isInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
-  expect(isInboxWorkingRow(sessionRowKey(snoozedTask))).toBe(false);
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBe(true);
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(getInboxWorkingRow(sessionRowKey(snoozedTask))).toBe(false);
+
+  const followingHeader = renderHook(() => useInboxWorkingTask(followingTask, true, false));
+  const runningHeader = renderHook(() => useInboxWorkingTask(runningTask, true, true));
+
+  view.rerender(renderInbox(visibleSessions));
+  expect(getInboxWorkingRow(sessionRowKey(runningTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(followingTask))).toBeNull();
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBe(false);
+  expect(followingHeader.result.current).toBe(true);
+  expect(runningHeader.result.current).toBe(true);
 
   view.unmount();
-  expect(isInboxWorkingRow(sessionRowKey(runningTask))).toBe(false);
+  expect(getInboxWorkingRow(sessionRowKey(pendingTask))).toBeNull();
 });

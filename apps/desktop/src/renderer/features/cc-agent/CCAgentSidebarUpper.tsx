@@ -286,7 +286,7 @@ import {
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
-import { isInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
+import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -3605,7 +3605,7 @@ function ExpandedView({
           if (session?.status === 'archived') return false;
           const isInbox = taskListModeRef.current === 'inbox';
           const rowKey = sessionRowKey(session ?? { id: sessionId });
-          if (isInbox && isInboxWorkingRow(rowKey)) return false;
+          if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
           const action = isInbox ? 'complete' : 'archive';
           const attempt = isInbox ? markInboxDisposition(rowKey) : null;
           let succeeded = false;
