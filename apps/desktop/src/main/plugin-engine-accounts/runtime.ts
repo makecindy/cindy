@@ -101,10 +101,22 @@ const SELECTION_READ_BUDGET_MS = 2_000;
 /** Minimum remaining quota across all live matching windows before clearing a stale model limit cooldown. */
 const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
 
+/** A new object marks a newly confirmed login, even if a signed-out account signs back in. */
+interface QuotaLogin {
+  identity: string;
+  recent?: { models: readonly string[]; at: number };
+}
+
+interface QuotaDispatch {
+  login: QuotaLogin | undefined;
+  model: string;
+}
+
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
   failed: boolean;
+  quotaLogin?: QuotaLogin;
   at: number;
   /** When the plugin was asked: a status asked before a quota read ended cannot reflect that read. */
   requestedAt: number;
@@ -120,13 +132,15 @@ interface LoginState {
   started?: boolean;
 }
 
+const QUOTA_FOCUS_MAX_AGE_MS = 7 * 86_400_000;
+
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, { usage: GhostHarnessUsage | null; at: number }>;
   usageFlights: Map<string, Promise<GhostHarnessUsage | null>>;
-  running: Map<string, Set<string>>;
+  running: Map<string, Map<string, QuotaDispatch | undefined>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
   /** 「按权重」的计数，键与 lastPicked 相同。只在内存里，重启后重新开始。 */
@@ -140,6 +154,20 @@ interface RuntimeState {
 
 let runtime: RuntimeState | null = null;
 const listeners = new Set<(providerId: string, change?: 'usage' | 'load') => void>();
+const quotaModelListeners = new Set<() => void>();
+
+/** View-only evidence changes do not invalidate routing catalogs or notify renderer subscribers. */
+export function onLocalPluginAccountQuotaModelsChanged(listener: () => void): () => void {
+  quotaModelListeners.add(listener);
+  return () => { quotaModelListeners.delete(listener); };
+}
+
+function quotaModelsChanged(): void {
+  for (const listener of quotaModelListeners) {
+    try { listener(); } catch { /* A view cannot interrupt a lease or usage receipt. */ }
+  }
+}
+
 
 function currentRuntime(): RuntimeState {
   const owner = activeOwnerScopeKey();
@@ -258,8 +286,12 @@ export interface LocalPluginEngineAccountSource {
   accountKey?: string;
   paused: boolean;
   usable: boolean;
+  /** Structural availability (not paused, signed-in/admissible, model offered), excluding quota/cooling limits. */
+  admissible?: boolean;
   running: number;
   supportedModelIds?: ReadonlySet<string>;
+  coolingScopes?: Record<string, number>;
+  usage?: GhostHarnessUsage | null;
 }
 
 /**
@@ -286,16 +318,22 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       ? new Set(snapshot.status.models)
       : undefined;
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
-    const blocked = model !== undefined && accountBlocked(state, ref.engineKey, account, model);
+    const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
+      && (model === undefined || offersModel(snapshot, model));
+    const scopes = currentCooling(state.cooling.get(key), now);
+    const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
+    const usage = state.usage.get(key)?.usage ?? null;
     return {
       id: account.id,
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: !account.paused && !loggingIn && admissibleFor(snapshot, account)
-        && (model === undefined || (offersModel(snapshot, model) && !blocked)),
+      usable: admissible && (model === undefined || !accountBlocked(state, ref.engineKey, account, model)),
+      admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
+      ...(coolingScopes ? { coolingScopes } : {}),
+      ...(usage ? { usage } : {}),
     };
   });
 }
@@ -593,6 +631,14 @@ async function readStatus(
     const current = state.statusFlights.get(key);
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
+    // Keep the last confirmed login through failed probes, but do not render its evidence
+    // until it is confirmed again. Success after a real sign-out starts a new login.
+    const priorLogin = previous?.quotaLogin;
+    const reportedIdentity = quotaAccountIdentity(snapshot.status);
+    snapshot.quotaLogin = snapshot.failed || (reportedIdentity && priorLogin?.identity === reportedIdentity)
+      ? priorLogin : reportedIdentity ? { identity: reportedIdentity } : undefined;
+    const identityChanged = priorLogin !== snapshot.quotaLogin;
+    if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
     const admissibilityChanged = poolAccount
@@ -605,6 +651,7 @@ async function readStatus(
       || !sameReportedModels(previous?.status, snapshot.status)
     )
       changed(ref.engineKey);
+    else if (previous && identityChanged) quotaModelsChanged();
     const hadUsage = !!state.usage.get(key)?.usage;
     if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
       invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
@@ -753,6 +800,39 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
 }
 
+function quotaAccountIdentity(status: GhostHarnessAccountStatus | null): string | null {
+  if (status?.state !== 'signed-in') return null;
+  const email = status.identity?.email?.trim().toLowerCase();
+  return status.fingerprint ? `fp:${status.fingerprint}` : email ? `email:${email}` : null;
+}
+
+/** Display-only model evidence for the exact local account whose quota was read. No I/O. */
+export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: string, nowMs: number): readonly string[] {
+  return localQuotaModels(currentRuntime(), accountKey(engineKey, accountId), nowMs);
+}
+
+/** Empty means the engine did not identify a concrete quota model. */
+export function concretePluginQuotaModel(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return id === PLUGIN_ENGINE_DEFAULT_MODEL || id === 'unknown' ? '' : id;
+}
+
+function localQuotaModels(state: RuntimeState, key: string, nowMs: number): readonly string[] {
+  const snapshot = state.status.get(key);
+  if (!snapshot?.quotaLogin || snapshot.failed) return [];
+  const login = snapshot.quotaLogin;
+  const running = new Set<string>();
+  for (const dispatch of state.running.get(key)?.values() ?? []) {
+    if (!dispatch) continue; // A reservation has not sent a prompt.
+    if (!dispatch.login) return []; // A dispatched prompt without a confirmed login is ambiguous.
+    if (dispatch.login !== login) continue;
+    if (!dispatch.model) return []; // A still-unresolved automatic model.
+    running.add(dispatch.model);
+  }
+  if (running.size) return [...running];
+  return login.recent && nowMs - login.recent.at < QUOTA_FOCUS_MAX_AGE_MS ? login.recent.models : [];
+}
+
 /**
  * Clears obsolete model-level usage-limit cooldowns once a fresh quota snapshot shows clear
  * headroom across every live window governing that scope (e.g. provider reset quota early).
@@ -895,7 +975,11 @@ export interface PluginEngineAccountLease {
    */
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
-  running(active: boolean): void;
+  prepareQuotaDispatch(): void;
+  running(active: boolean, model?: string): void;
+  updateRunningModel(model: string): void;
+  /** An empty list is a positive receipt whose quota model was not fully identified. */
+  observeQuotaUse(models: readonly string[]): void;
   release(): void;
 }
 
@@ -1104,13 +1188,13 @@ export async function acquirePluginEngineAccount(
   const { selected, pinned, reserved, pendingKey } = selection;
   const token = randomUUID();
   const key = accountKey(engineKey, selected);
-  const active = state.running.get(key) ?? new Set<string>();
+  const active = state.running.get(key) ?? new Map<string, QuotaDispatch | undefined>();
   state.running.set(key, active);
   if (reserved && pendingKey) {
     state.running.get(accountKey(engineKey, reserved.accountId))?.delete(reserved.token);
     state.pendingStarts.delete(pendingKey);
   }
-  active.add(token);
+  active.set(token, undefined);
   state.lastPicked.set(selectionProvider, selected);
   if (weightStep?.pickedKey === selected)
     state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
@@ -1123,6 +1207,22 @@ export async function acquirePluginEngineAccount(
       throw new Error('Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
+  let quotaLogin = state.status.get(key)?.quotaLogin;
+  const setRunning = (value: boolean, currentModel?: string) => {
+    if (released) return;
+    const was = active.has(token);
+    const before = active.get(token);
+    if (!value) active.delete(token);
+    else if (currentModel === undefined) {
+      if (!was) active.set(token, undefined);
+    } else {
+      const model = concretePluginQuotaModel(currentModel);
+      if (!before || before.model !== model) active.set(token, { login: quotaLogin, model });
+    }
+    if (was !== active.has(token)) changed(engineKey, 'load');
+    else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
+      quotaModelsChanged();
+  };
   return {
     accountId: selected,
     accountDir,
@@ -1171,8 +1271,13 @@ export async function acquirePluginEngineAccount(
       }
       state.coolingRecordedAt.set(key, nextRecorded);
       persistCooling(state, engineKey, selected);
-      // A sign-in failure means the plugin's last status is stale.
-      if (decision.cause === 'auth') state.status.delete(key);
+      // Verification can fail without signing out. Force a fresh probe without treating
+      // the failure as a different login, just as with an unsuccessful status read.
+      if (decision.cause === 'auth') {
+        const quotaLogin = state.status.get(key)?.quotaLogin;
+        if (quotaLogin) state.status.set(key, { status: null, failed: true, at: 0, requestedAt: now, quotaLogin });
+        else state.status.delete(key);
+      }
       changed(engineKey);
       return true;
     },
@@ -1188,17 +1293,33 @@ export async function acquirePluginEngineAccount(
       const taskKey = `${engineKey}|task:${taskId}`;
       const previous = state.pendingStarts.get(taskKey);
       if (previous) state.running.get(accountKey(engineKey, previous.accountId))?.delete(previous.token);
-      active.add(token);
+      active.set(token, undefined);
       state.pendingStarts.set(taskKey, { accountId: selected, token, until: Date.now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
       handedOff = true;
     },
-    running(value) {
-      const was = active.has(token);
-      if (!released) {
-        if (value) active.add(token);
-        else active.delete(token);
+    prepareQuotaDispatch() {
+      if (released || active.get(token) !== undefined) return;
+      // Only an explicit new prompt on an idle handle may pick up the same account's new login.
+      // Running/terminal events continue to use the login captured for their dispatch.
+      const snapshot = state.status.get(key);
+      if (snapshot && !snapshot.failed && snapshot.quotaLogin && snapshot.quotaLogin.identity === quotaLogin?.identity) {
+        quotaLogin = snapshot.quotaLogin;
       }
-      if (was !== active.has(token)) changed(engineKey, 'load');
+    },
+    running: setRunning,
+    updateRunningModel(model) {
+      // A capability update cannot turn a reservation or an idle/closed handle into a dispatch.
+      if (active.get(token) !== undefined) setRunning(true, model);
+    },
+    observeQuotaUse(models) {
+      if (released || !quotaLogin || runtime !== state || isAppSessionBoundaryPending()
+        || quotaLogin !== state.status.get(key)?.quotaLogin) return;
+      const at = Date.now();
+      const before = localQuotaModels(state, key, at);
+      quotaLogin.recent = models.length ? { models, at } : undefined;
+      const after = localQuotaModels(state, key, at);
+      if (before.length !== after.length || before.some(model => !after.includes(model)))
+        quotaModelsChanged();
     },
     release() {
       released = true;
@@ -1590,6 +1711,8 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
   const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
   const usage = state.usage.get(key)?.usage;
+  const activeCooling = currentCooling(state.cooling.get(key), Date.now());
+  const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
   let directory = '';
   try { directory = dirOf(ref, account.id) ?? ''; } catch { /* another owner's id: shown without a folder */ }
   return {
@@ -1608,6 +1731,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
         ? { authIssue: 'verification-required' as const, verificationUrl: snapshot.status.verification.url } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
+    ...(coolingScopes ? { coolingScopes } : {}),
   };
 }
 
@@ -1827,8 +1951,11 @@ export async function runPluginEngineAccountCommand(
         delete placement[command.accountId];
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
-      state.cooling.delete(accountKey(ref.engineKey, command.accountId));
-      state.coolingRecordedAt.delete(accountKey(ref.engineKey, command.accountId));
+      const key = accountKey(ref.engineKey, command.accountId);
+      const login = state.status.get(key)?.quotaLogin;
+      if (login) login.recent = undefined;
+      state.cooling.delete(key);
+      state.coolingRecordedAt.delete(key);
       void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }

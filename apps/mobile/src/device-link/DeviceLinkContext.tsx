@@ -315,7 +315,8 @@ export interface DeviceLinkContextValue {
    * Read the account device roster. `fresh` starts a new REST snapshot instead of
    * joining a request that may have started before the caller's reconciliation fence.
    */
-  readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean;
+  readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
+    accountDirectory?: true;
     displayBudget?: { remainingMs: number } }>;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
   /** 丢弃已结算的开链缓存并真正重开；并发重开仍按设备单飞。 */
@@ -667,7 +668,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const explicitOpenLinksRef = useRef(new WeakSet<object>());
   const presenceAvailableByDeviceRef = useRef(new Map<string, boolean>());
   const rosterConsumerRef = useRef<(() => (devices: DeviceView[]) => void) | null>(null);
-  const rosterRequestRef = useRef<{ client: PeerLinks | null; epoch: number; promise: Promise<{ devices: DeviceView[] }> } | null>(null);
+  const rosterRequestRef = useRef<{ client: PeerLinks | null; epoch: number; route: number;
+    promise: ReturnType<DeviceLinkContextValue['readDeviceList']> } | null>(null);
   const rosterRequestGenerationRef = useRef(0);
   const rosterGenerationRef = useRef(0);
   const rosterDeniedRef = useRef(false);
@@ -770,22 +772,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
   // Home and direct task entry share the same in-flight roster read. Evidence
   // belongs to the connection that started it, not whichever one finishes it.
-  const readDeviceList = useCallback((options: { fresh?: boolean } = {}): Promise<{ devices: DeviceView[];
-    stale?: boolean; displayBudget?: { remainingMs: number } }> => {
+  const readDeviceList = useCallback<DeviceLinkContextValue['readDeviceList']>((options = {}) => {
     const client = clientRef.current;
     const epoch = connectionEpochRef.current;
+    const route = getSelfHostedRelayRouteGeneration();
+    const officialRelay = getActiveSelfHostedRelay() === null;
     const pending = rosterRequestRef.current;
-    if (!options.fresh && pending?.client === client && pending.epoch === epoch) return pending.promise;
+    if (!options.fresh && pending?.client === client && pending.epoch === epoch && pending.route === route) return pending.promise;
     const generation = ++rosterRequestGenerationRef.current;
     const presenceEpochAtStart = presenceAvailabilityEpochsRef.current.next;
     const apply = rosterConsumerRef.current?.();
     const owner = auth.accountGeneration;
     const rosterGeneration = rosterGenerationRef.current;
-    const promise = rosterContinuity.read({ key: JSON.stringify([owner, DEVICE_LINK_API_BASE_URL, rosterGeneration]), joinPending: false,
+    const promise = rosterContinuity.read({ key: JSON.stringify([owner, DEVICE_LINK_API_BASE_URL, route, rosterGeneration]), joinPending: false,
       current: () => clientRef.current === client && accountGenerationRef.current === owner
-        && rosterGenerationRef.current === rosterGeneration,
+        && getSelfHostedRelayRouteGeneration() === route && rosterGenerationRef.current === rosterGeneration,
       signalingAvailable: () => true,
-    }, 'device-directory', () => auth.apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', {
+    }, 'device-directory', () => auth.apiFetch<{ devices: DeviceView[]; partial?: boolean; encryptedOnly?: true }>('/api/device-link/devices', {
       baseUrl: DEVICE_LINK_API_BASE_URL, timeoutMs: 12_000,
     })).then((snapshot) => {
       const rawDevices = snapshot.value.devices;
@@ -828,9 +831,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // A zero remainder is an already-expired source, not a legacy row without
       // a stamp. Only a missing field keeps the old-endpoint lifecycle.
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
+        ...(snapshot.value.partial === true ? { partial: true as const } : {}),
+        ...(officialRelay && !snapshot.stale && snapshot.value.partial !== true && snapshot.value.encryptedOnly !== true
+          ? { accountDirectory: true as const } : {}),
         displayBudget: { remainingMs: Math.max(0, snapshot.remainingMs) } };
     });
-    rosterRequestRef.current = { client, epoch, promise };
+    rosterRequestRef.current = { client, epoch, route, promise };
     void promise.finally(() => {
       if (rosterRequestRef.current?.promise === promise) rosterRequestRef.current = null;
     }).catch(() => undefined);

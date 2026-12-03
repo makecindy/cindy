@@ -784,6 +784,8 @@ export interface BotGroupSummary {
   supportsMemberAvatar?: boolean;
   assistantDeviceId?: string | null;
   assistantComputers?: Array<{ id: string; name: string }>;
+  /** This computer's own device ID on Chat Server (`me.deviceId`); absent on older hosts and direct phone reads. */
+  assistantSelfDeviceId?: string | null;
   /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
   assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;

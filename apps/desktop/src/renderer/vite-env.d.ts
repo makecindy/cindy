@@ -114,6 +114,8 @@ type RemoteHostSnapshot = {
   };
   status: import('@cindy/maker-remote-ssh').RemoteStatus;
   lastError?: string;
+  /** Main 投影的结构化认证失败（已脱敏），renderer 按语言渲染。 */
+  authFailure?: import('@cindy/maker-remote-ssh').AuthFailureDetail;
   hostKeyMismatch?: import('@cindy/maker-remote-ssh').HostSnapshot['hostKeyMismatch'];
   lastAuthLabel?: string;
   statusChangedAt: number;
@@ -1112,6 +1114,7 @@ interface BrowserAvailability {
   detected: boolean;
   browserKind: string | null;
   executablePath: string | null;
+  snapPackaged?: boolean;
 }
 
 type AndroidMcpErrorCode =
@@ -1288,6 +1291,8 @@ interface ElectronAPI {
   getDeviceId: () => Promise<string>;
   windowMinimize: () => void;
   windowMaximize: () => void;
+  onWindowMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
+  getWindowMaximizedState?: () => Promise<boolean>;
   windowSidebarExpansion?: (width: number, shrink?: number, adopt?: boolean) => Promise<number | void>;
   onSidebarWindowUserResize?: (callback: () => void) => () => void;
   windowExitFullscreen: () => void;
@@ -1406,6 +1411,7 @@ interface ElectronAPI {
     getState: () => {
       overrides: import('../shared/appShortcuts').AppShortcutOverrides;
       platform: string;
+      linuxX11?: boolean;
       /** 运行态: 注册失败 (多为被其它应用占用) 的全局快捷键 id。 */
       globalFailures?: unknown;
     };
@@ -1645,6 +1651,17 @@ interface ElectronAPI {
           mimeType: string;
         }
     >;
+    /** 同一插件实例单活 webview 许可:创建 `<webview>` 前先申请,卸载时先 remove() 再释放。 */
+    acquirePanelSlot?: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ) => Promise<{ acquired: boolean; token: string | null }>;
+    releasePanelSlot?: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ) => Promise<{ released: boolean }>;
     /** 意识聊天卡片更新推送(卡槽③):card-update 过闸后带净化 html 全量推,
      *  ghostCardStore 消费;toolUseId 仅 claude 路径有(codex 为 null,
      *  renderer 走同 ghost 启发式锚定)。 */
@@ -1961,6 +1978,7 @@ interface ElectronAPI {
   pluginAuthor: import('../shared/pluginAuthor').PluginAuthorRendererApi;
   voiceConversation: import('../shared/voiceConversation').VoiceConversationApi;
   voiceInput: {
+    supportsGlobalShortcut?: boolean;
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
@@ -2379,6 +2397,8 @@ interface ElectronAPI {
       request: import('../shared/sidebarTabWindow').SidebarTabWindowAdoptRequest,
     ) => Promise<void>;
     onCloseRequested?: (cb: () => void) => () => void;
+    onTeardown?: (cb: () => void) => () => void;
+    teardownDone?: () => Promise<void>;
     onVisibilityChanged?: (cb: (payload: { visible: boolean }) => void) => () => void;
     onLocaleChanged?: (
       cb: (locale: import('../shared/locale').SupportedLocale) => void,
@@ -4595,7 +4615,7 @@ interface ElectronAPI {
       connectionIssue: DeviceLinkConnectionIssuePayload | null;
       standby: boolean;
       identityConflict?: import('../shared/deviceLinkIpc').DeviceLinkIdentityConflict | null;
-      controlledBy: Array<{ deviceId: string; name: string }>;
+      controlledBy: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
@@ -4609,6 +4629,7 @@ interface ElectronAPI {
     listDevices: () => Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean;
       /** Only one hybrid discovery leg answered: absence is not an authoritative removal. */
       partial?: boolean;
+      accountDirectory?: true;
       displayBudget?: { remainingMs: number }; retryAtMs?: number }>;
     /** 远程连接拓扑:本机已建链对端的路径 / RTT 快照 */
     getPeerLinks: () => Promise<DeviceLinkPeerLinksSnapshot>;
@@ -4675,7 +4696,9 @@ interface ElectronAPI {
     ) => () => void;
     /** 被控端可见性:本机正在被哪些控制端控制 */
     onControlledState: (
-      cb: (payload: { controllers: Array<{ deviceId: string; name: string }> }) => void,
+      cb: (payload: {
+        controllers: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
+      }) => void,
     ) => () => void;
     /** 控制端:被某被控端撤销了访问权限,payload: { deviceId } */
     onAccessRevoked: (cb: (payload: { deviceId: string }) => void) => () => void;
@@ -4939,6 +4962,11 @@ interface ElectronAPI {
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncStatus>;
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncReply>;
   worktreeWorkspaceClutterSummary?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
+  worktreeCleanupCandidates?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
+  worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
+  worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
+  worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;

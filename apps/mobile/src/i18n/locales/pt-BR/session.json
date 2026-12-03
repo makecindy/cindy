@@ -511,6 +511,12 @@
     "createRejectedResend": "Seu conteúdo foi restaurado. Ajuste se precisar e envie de novo."
   },
   "menu": {
+    "fork": "Criar ramificação da tarefa",
+    "forkDescription": "Inicie uma tarefa com a conversa até a última resposta concluída.",
+    "forkFailed": "Não foi possível criar a ramificação",
+    "forkNoReply": "Nenhuma resposta concluída foi encontrada no histórico recente. Abra a tarefa para escolher uma resposta.",
+    "forkPending": "O computador ainda não confirmou a criação. Você pode consultar esta solicitação novamente.",
+    "forkCheckList": "Confira a lista de tarefas antes de criar outra ramificação. O computador pode já ter criado a tarefa.",
     "moveToProject": "Mover tarefa",
     "moveFailed": "Falha ao mover a tarefa",
     "moveRunning": "Esta tarefa está em execução. Mova-a quando terminar.",
@@ -676,6 +682,7 @@
     "toolUseLoopDetectedPingPongWithCount": "O modelo continuou alternando entre chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
     "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
     "codexThreadLost": "O modo de autenticação do Codex mudou, então esta sessão não pode continuar. Inicie uma nova sessão.",
+    "contextOverflow": "Esta solicitação excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os em partes.",
     "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico criptografado. A continuação automática não foi concluída. Tente novamente para recuperar.",
     "encryptedContentInvalid": "A troca de provedores tornou a criptografia indisponível, então esta sessão só funciona com o provedor original. Resolva isso no computador (use “Iniciar nova sessão a partir daqui” para descartar o conteúdo criptografado do protocolo e continuar em uma nova sessão).",
     "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",

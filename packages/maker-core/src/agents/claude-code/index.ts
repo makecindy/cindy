@@ -1255,8 +1255,11 @@ export class ClaudeCodeAgent extends BaseAgent {
    * Skill 扫描 —— 走 scanClaudeSlashCommands (扫 ~/.claude/{commands,skills}),
    * 包装成新的 AgentSkillCommand 形状(kind='agent-skill')。
    */
-  private async managedSkillCommands(nativeNames: readonly string[] = []) {
-    const managed = await this.deps.getManagedSkills?.() ?? [];
+  private async managedSkillCommands(
+    nativeNames: readonly string[] = [],
+    preloadedManaged?: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>>,
+  ) {
+    const managed = preloadedManaged ?? await this.deps.getManagedSkills?.() ?? [];
     const counts = new Map<string, number>();
     for (const name of [...nativeNames, ...managed.map((skill) => skill.name)]) {
       counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -1275,9 +1278,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (!fileOps) throw new Error('Claude Code remote Skill discovery requires remote file operations');
       return scanRemoteClaudeSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const raw = await scanClaudeSlashCommands(opts.workingDir);
+    const [raw, managed] = await Promise.all([
+      scanClaudeSlashCommands(opts.workingDir),
+      this.deps.getManagedSkills?.(),
+    ]);
     return {
-      skills: [...await this.managedSkillCommands(raw.map((item) => item.name)), ...raw.map((c) => ({
+      skills: [...await this.managedSkillCommands(raw.map((item) => item.name), managed), ...raw.map((c) => ({
         kind: 'agent-skill' as const,
         name: c.name,
         description: c.description,
@@ -3536,6 +3542,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const beginNewTurn = (priceVariant: 'standard' | 'priority' = mutableFastMode ? 'priority' : 'standard'): void => {
       // usageTracker.beginTurn() 只清 usage 桶；translator 的 turnState 也要在新 turn
       // 开始时清掉，避免上一轮 abnormal/abort 没走 result 时污染下一轮状态。
+      turnState.subagentTasks?.clear();
+      turnState.messageIdBySegment?.clear();
       usageTracker.beginTurn();
       resetClaudeGenerationTiming(runtimeState.generation);
       runtimeState.activeUsageSegmentByParent.clear();
@@ -6453,10 +6461,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               onSubagentTaskLaunched: (task) => {
                 registerClaudeSubagentTask?.(task);
               },
-              getSubagentTaskUsage: (taskId) => {
-                const usage = getClaudeSubagentTaskUsage?.(taskId);
-                return usage ? { totalTokens: usage.totalTokens } : undefined;
-              },
+              getSubagentTaskUsage: (taskId, sdkId) => getClaudeSubagentTaskUsage?.(taskId, opts.remoteHostId ? undefined : sdkId),
               onTurnEnd: () => {
                 if (deferResumeFailureBoundary) {
                   deferredResumeTurnEnd = true;
@@ -6833,6 +6838,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       inputQueue = createAsyncQueue<SdkUserInput>();
       abortController = new AbortController();
       runtimeState.lastResultUsageAggregate = null;
+      runtimeState.settledProxyUsage = undefined;
       // 快照 rebuild 起点档位 — 与 rewind rebuild 同款:await buildQuery 期间到达的
       // runtime setter 会被 controlRequestsBlocked() 短路成只改闭包(远端分支的
       // remoteCcQueryFactory RPC 往返是真实窗口),重建后按快照 diff 回放漂移,
@@ -7061,6 +7067,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         inputQueue = createAsyncQueue<SdkUserInput>();
         abortController = new AbortController();
         runtimeState.lastResultUsageAggregate = null;
+        runtimeState.settledProxyUsage = undefined;
         rewindTransitionQueries.add(staleQuery);
         const recordedClose = canceledQueryClosePromises.get(staleQuery);
         if (recordedClose) {
@@ -7411,6 +7418,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           // QueryEngine 的 result.usage 是单个 SDK query 内的累计值。rewind 会重建
           // query 并从 0 重新累计, 因此必须清掉旧 query 的 aggregate 基线。
           runtimeState.lastResultUsageAggregate = null;
+          runtimeState.settledProxyUsage = undefined;
           // 快照 rebuild 起点的运行时档位 — buildQuery 的同步头部读的就是此刻的
           // 闭包值; await 期间若有切换到达(被 controlRequestsBlocked() 短路成"只更新闭包"),
           // 下方 diff 重放据此识别漂移项。
@@ -8190,6 +8198,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       async close() {
         if (closed) return;
+        runtimeState.settledProxyUsage = undefined;
         // Closing/dead sessions settle through Session status (or their queued
         // terminal event), never through the successful task-stop path.
         resetClaudeGenerationTiming(runtimeState.generation);

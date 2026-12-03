@@ -26,6 +26,7 @@ import {
   Ban,
   Check,
   Cloud,
+  Eye,
   Link2,
   Monitor,
   MonitorOff,
@@ -309,9 +310,13 @@ export function DeviceManagementCards({
   );
 
   const revokedControllers = useMemo(() => new Set(s.revokedControllers), [s.revokedControllers]);
-  const controllingIds = useMemo(
-    () => new Set(s.controlledBy.map((c) => c.deviceId)),
+  const controlActivityById = useMemo(
+    () => new Map(s.controlledBy.map((c) => [c.deviceId, c.activity ?? 'viewing'] as const)),
     [s.controlledBy],
+  );
+  const controllingIds = useMemo(
+    () => new Set(controlActivityById.keys()),
+    [controlActivityById],
   );
   const linkById = useMemo(
     () => new Map(peerLinks.links.map((l) => [l.deviceId, l] as const)),
@@ -478,7 +483,9 @@ export function DeviceManagementCards({
   const renderCard = (d: DeviceLinkDeviceView, isOnlineGroup: boolean) => {
     const node = nodeById.get(d.deviceId);
     const title = titleOf(d);
-    const isControlling = controllingIds.has(d.deviceId);
+    const controlActivity = controlActivityById.get(d.deviceId);
+    const isExecuting = controlActivity === 'executing';
+    const isViewing = controlActivity === 'viewing';
     const isRevoked = revokedControllers.has(d.deviceId);
     const isNew = Boolean(newlyArrivedIds?.has(d.deviceId));
     const isSelected = selectedId === d.deviceId;
@@ -504,7 +511,7 @@ export function DeviceManagementCards({
     } else if (effectiveOnline) {
       if (isRevoked || node?.attention === 'unresponsive') {
         borderColor = 'color-mix(in srgb, var(--error-fg) 38%, var(--border-default))';
-      } else if (isControlling || d.busy || cloudStatus?.progress || (!isMobile && !d.remoteControlEnabled)) {
+      } else if (isExecuting || isViewing || d.busy || cloudStatus?.progress || (!isMobile && !d.remoteControlEnabled)) {
         borderColor = 'color-mix(in srgb, var(--warning-accent) 34%, var(--border-default))';
       } else {
         borderColor = 'color-mix(in srgb, var(--status-success) 32%, var(--border-default))';
@@ -539,23 +546,28 @@ export function DeviceManagementCards({
       stateTextClass = 'text-[var(--error-fg)]';
       StateIcon = WifiOff;
       stateLabel = t('settings.remoteControl.v2.attention.unresponsive');
-    } else if (!isMobile && !d.remoteControlEnabled) {
-      stateDotColor = 'var(--warning-accent)';
-      stateTextClass = 'text-[var(--text-tertiary)]';
-      StateIcon = MonitorOff;
-      stateLabel = t('remoteDevice.statusModal.card.remoteControlOff');
-    } else if (isControlling) {
+    } else if (isExecuting) {
       stateDotColor = 'var(--status-bar-accent)';
       stateTextClass = 'text-[var(--warning-accent)]';
       StateIcon = Activity;
       stateLabel = d.busy
         ? t('settings.devices.status.busy')
-        : t('remoteDevice.statusModal.card.controllingThisMac');
+        : t('remoteDevice.statusModal.card.executingThisMac');
+    } else if (!isMobile && !d.remoteControlEnabled) {
+      stateDotColor = 'var(--warning-accent)';
+      stateTextClass = 'text-[var(--text-tertiary)]';
+      StateIcon = MonitorOff;
+      stateLabel = t('remoteDevice.statusModal.card.remoteControlOff');
     } else if (d.busy) {
       stateDotColor = 'var(--status-bar-accent)';
       stateTextClass = 'text-[var(--warning-accent)]';
       StateIcon = Activity;
       stateLabel = t('settings.devices.status.busy');
+    } else if (isViewing) {
+      stateDotColor = 'var(--status-bar-accent)';
+      stateTextClass = 'text-[var(--warning-accent)]';
+      StateIcon = Eye;
+      stateLabel = t('remoteDevice.statusModal.card.viewingThisMac');
     }
 
     const cardStyle: CSSProperties | undefined = borderColor ? { borderColor } : undefined;
@@ -642,9 +654,13 @@ export function DeviceManagementCards({
               >
                 {t('remoteDevice.statusModal.card.newBadge')}
               </span>
-            ) : effectiveOnline && isControlling && d.busy ? (
+            ) : effectiveOnline && isExecuting && d.busy ? (
               <span className="rounded-full bg-[var(--warning-bg-soft)] px-1.5 py-0.5 text-10 font-medium text-[var(--warning-accent)]">
-                {t('remoteDevice.statusModal.card.controllingBadge')}
+                {t('remoteDevice.statusModal.card.executingBadge')}
+              </span>
+            ) : effectiveOnline && isViewing && d.busy ? (
+              <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium text-[var(--text-secondary)]">
+                {t('remoteDevice.statusModal.card.viewingBadge')}
               </span>
             ) : null}
 
@@ -733,7 +749,7 @@ export function DeviceManagementCards({
                   <Spinner size={10} className="shrink-0" />
                 ) : (
                   <span
-                    className={cn('h-1.5 w-1.5 shrink-0 rounded-full', isControlling && 'session-status-breathing')}
+                    className={cn('h-1.5 w-1.5 shrink-0 rounded-full', isExecuting && 'session-status-breathing')}
                     style={{ backgroundColor: stateDotColor }}
                     aria-hidden
                   />
@@ -868,7 +884,9 @@ export function DeviceManagementCards({
     const peerRevoked = revokedByPeer.has(d.deviceId);
     const control = controlToggleState(d);
     const inbound = inboundToggleState(s.enabled, revokedControllers.has(d.deviceId));
-    const isControlling = controllingIds.has(d.deviceId);
+    const controlActivity = controlActivityById.get(d.deviceId);
+    const isExecuting = controlActivity === 'executing';
+    const isViewing = controlActivity === 'viewing';
     const cloudStatus = cloud?.status(d.deviceId) ?? null;
     const sshView = sshHosts?.hosts.get(d.deviceId) ?? null;
     const controlReason =
@@ -922,13 +940,15 @@ export function DeviceManagementCards({
       : cloudStatus?.label ??
         (revokedControllers.has(d.deviceId)
           ? t('remoteDevice.statusModal.card.revoked')
-          : isControlling
-            ? t('remoteDevice.statusModal.card.controllingThisMac')
-            : d.busy
-              ? t('settings.devices.status.busy')
-              : !isMobile && !d.remoteControlEnabled
-                ? t('settings.remoteControl.myDevices.peerControlOff')
-                : t('settings.devices.status.online'));
+          : isExecuting
+            ? t('remoteDevice.statusModal.drawer.executingThisMac')
+            : isViewing
+              ? t('remoteDevice.statusModal.drawer.viewingThisMac')
+              : d.busy
+                ? t('settings.devices.status.busy')
+                : !isMobile && !d.remoteControlEnabled
+                  ? t('settings.remoteControl.myDevices.peerControlOff')
+                  : t('settings.devices.status.online'));
 
     const canRemoteDesktop =
       canBeControlledPlatform(d.platform, d.app) &&
@@ -1299,10 +1319,49 @@ export function DeviceManagementCards({
           {s.listError}
         </div>
       ) : s.devices === null ? (
-        <div className="flex items-center justify-center gap-2 py-8 text-12 text-[var(--text-tertiary)]">
-          <Spinner size={14} />
-          <span>{t('ccAgent.common.loading')}</span>
-        </div>
+        hasAnyItems ? (
+          <div className="flex items-center justify-center gap-2 py-4 text-12 text-[var(--text-tertiary)]">
+            <Spinner size={14} />
+            <span>{t('ccAgent.common.loading')}</span>
+          </div>
+        ) : (
+          <section
+            aria-busy="true"
+            aria-label={t('ccAgent.common.loading')}
+            data-testid="device-cards-skeleton"
+            className="flex flex-col gap-2.5"
+          >
+            <span className="sr-only">{t('ccAgent.common.loading')}</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--surface-chip)]" aria-hidden />
+                <span className="h-3.5 w-12 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" aria-hidden />
+              </div>
+            </div>
+            <div className={gridClass}>
+              {Array.from({ length: 6 }, (_, index) => (
+                <div
+                  key={index}
+                  className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3.5 py-3"
+                  aria-hidden
+                >
+                  <div className="flex min-h-[18px] items-center justify-between gap-2">
+                    <span className="h-3 w-16 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                    <span className="h-3.5 w-3.5 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                  </div>
+                  <div className="flex min-h-[24px] items-center gap-2">
+                    <span className="h-[17px] w-[17px] shrink-0 rounded bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                    <span className="h-4 w-28 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="h-3 w-14 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                    <span className="h-3 w-10 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )
       ) : null}
       {!hasAnyItems && !s.listError && s.devices !== null ? (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[var(--border-default)] px-5 py-8 text-center">

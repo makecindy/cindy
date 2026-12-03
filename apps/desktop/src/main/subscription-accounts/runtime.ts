@@ -584,19 +584,30 @@ function persistCooling(state: OwnerRuntime): void {
   }
   void writeSubscriptionAccountCooling(cooling);
 }
-function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
-  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
-  let until = 0;
-  let modelLimited = false;
+function accountCoolingScopes(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const merged: Record<string, number> = {};
   for (const accountId of accountProfilePeers(state, provider, id)) {
     const key = keyOf(provider, accountId);
-    const scopes = currentCooling(state.quotaCooling.get(key), Date.now());
+    const scopes = currentCooling(state.quotaCooling.get(key), now);
     if (Object.keys(scopes).length) state.quotaCooling.set(key, scopes);
     else state.quotaCooling.delete(key);
-    until = Math.max(until, scopes[''] ?? 0, scopes[scope] ?? 0);
-    if (scope && scopes[scope]) modelLimited = true;
+    for (const [scope, until] of Object.entries(scopes)) {
+      merged[scope] = Math.max(merged[scope] ?? 0, until);
+    }
   }
-  return until ? { until, modelLimited } : undefined;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id: string, model?: string) {
+  const scope = coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
+  const scopes = accountCoolingScopes(state, provider, id);
+  if (!scopes) return undefined;
+  const until = Math.max(scopes[''] ?? 0, scopes[scope] ?? 0);
+  return until ? { until, modelLimited: Boolean(scope && scopes[scope]) } : undefined;
 }
 function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
   return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
@@ -1723,6 +1734,32 @@ export function isSubscriptionPoolAccountCooling(providerId: string, accountId: 
   return accountCooling(currentRuntime(), found.kind, accountId, model) !== undefined;
 }
 
+/** Synchronous read of active cooling scopes for a pooled subscription account (`''` = account-wide, else `claude:*` / `model:*`). */
+export function readSubscriptionPoolAccountCoolingScopes(
+  providerId: string,
+  accountId: string,
+  now = Date.now(),
+): Record<string, number> | undefined {
+  const found = poolFor(providerId);
+  if (!found || found.off) return undefined;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return undefined;
+  return accountCoolingScopes(currentRuntime(), found.kind, accountId, now);
+}
+
+/** Synchronous, side-effect-free read of an account's cached quota snapshot (cold-start fallback for Smart Routing). */
+export function readCachedSubscriptionPoolUsage(
+  providerId: string,
+  accountId: string,
+): SubscriptionAccountUsage | null {
+  const found = poolFor(providerId);
+  if (!found || found.off) return null;
+  if (found.kind === 'openai' && apiKeyPoolMember(accountId)) return null;
+  if (disconnectedFor(found.pool, found.kind, accountId)) return null;
+  const cached = currentRuntime().cache.get(keyOf(found.kind, accountId));
+  if (!cached || !cached.auth.authenticated || cached.unavailable) return null;
+  return accountUsage(cached.usage).usage ?? null;
+}
+
 /** The account this task is bound to in a provider's pool (its saved `task:` binding), if any. */
 export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -2620,9 +2657,14 @@ export async function readSubscriptionSessionAccount(
   if (
     !config || index < 0 ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
-  )
+  ) {
+    const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
+      : options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
+    const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
+      && resolveBinding()?.accountId === binding.accountId;
     return { providerId: provider, state: 'unavailable', ...routeEcho,
-      ...(pinnedLegacyAccountId && await canReplace(binding.accountId) ? { replacementProviderId: accountProviderId(provider, binding.accountId) } : {}) };
+      ...(replacement ? { replacementProviderId: destination } : {}) };
+  }
   const info = await snapshot(state, provider, config.id);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
@@ -2691,8 +2733,12 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  return view.state === 'bound' && view.account.blocked === true && view.account.switchAvailable === true
-    && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  if (view.state === 'bound') {
+    return (view.account.blocked === true || view.account.paused === true)
+      && view.account.switchAvailable === true
+      && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  }
+  return view.state === 'unavailable' && view.replacementProviderId === providerId;
 }
 
 export async function readSubscriptionPoolUsage(
@@ -2975,6 +3021,12 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
+          ? (() => {
+              const coolingScopes = accountCoolingScopes(state, provider, account.id);
+              return coolingScopes ? { coolingScopes } : {};
+            })()
+          : {}),
       };
     }),
   );
@@ -3733,12 +3785,12 @@ export async function acquireSubscriptionAccount(
       return;
     }
     if (!current || disconnectedFor(current, provider, selected) || !current.accounts.some((a) => a.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     if (createdImage && (accountProviderId('openai', selected) !== providerId
       || !resolveSubscriptionPoolProvider(providerId)?.created))
       throw new Error('Subscription image account was moved or disconnected');
     if (selected === 'default' && !defaultAccountBound(provider))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     const imported = provider === 'openai' ? readLegacyCodexProviderId(selected) : undefined;
     if (imported && (options.remote || modelSwitch || createdImage)
       && !legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : targetModel, {
@@ -3758,7 +3810,7 @@ export async function acquireSubscriptionAccount(
       verifyLinkedLogin: async () => {
         assertCurrent();
         const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;
-        if (!linked) throw new Error('Subscription account was disconnected');
+        if (!linked) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
         const current = await readExistingLogin(provider, linked.directory);
         assertCurrent();
         if (!current || current.login.identity.toLowerCase() !== linked.identity.toLowerCase()
@@ -3774,7 +3826,7 @@ export async function acquireSubscriptionAccount(
       assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
       const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
       if (account?.paused)
-        throw new Error('The task subscription account is disabled; retry to switch accounts');
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
       if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
       if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
@@ -3786,6 +3838,25 @@ export async function acquireSubscriptionAccount(
         if (!confirmed?.auth.authenticated
           || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
           throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      // Claude Extra Usage / Usage Credits: never dispatch a new turn on a live handle whose
+      // plan window is already exhausted (100% or active overage). Anthropic does not return 429
+      // when Extra Usage is enabled, so pre-dispatch enforcement is required to avoid silent credit burn.
+      if (!control && !api && provider === 'anthropic') {
+        const cached = state.cache.get(keyOf(provider, selected));
+        if (cached && !cached.unavailable) {
+          const usage = providerGroupMemberUsageState(
+            cached.usage ?? {},
+            requestedModel ?? currentModel,
+            Date.now(),
+            'claude-code',
+          );
+          if (usage.limited) {
+            const reset = usage.resetAtMs;
+            throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+              + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
+          }
+        }
       }
     },
     accountId: selected,

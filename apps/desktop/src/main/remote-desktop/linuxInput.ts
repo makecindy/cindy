@@ -5,6 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isWaylandDesktop } from './waylandCapture';
+import {
+  linuxX11Modes,
+  type X11BoundsSpace,
+  type X11ModeTarget,
+  type X11RandrOutput,
+} from './linuxX11Modes';
 
 const exec = promisify(execFile);
 const binaryName = 'cindy-linux-desktop-input';
@@ -82,26 +88,178 @@ export async function readLinuxDesktopInputSupport(gnome = false): Promise<boole
   }
 }
 
-/** Electron exposes X11 bounds in DIP; XTest needs pixels relative to the root.
- * Reject ambiguous mixed scaling instead of clicking the wrong monitor. */
-/** X11 pixel rectangle of an Electron display, relative to the top-left of
- * the whole X screen (Electron bounds are divided by scaleFactor). */
-export function x11PhysicalBounds(
-  displays: Parameters<typeof x11InputGeometry>[0],
-  displayId: string,
-): { x: number; y: number; width: number; height: number } {
-  const [x, y, width, height] = x11InputGeometry(displays, displayId).map(Number);
-  return { x, y, width, height };
+export interface X11DisplayLike {
+  id: number;
+  scaleFactor: number;
+  bounds: { x: number; y: number; width: number; height: number };
+  label?: string;
 }
 
-export function x11InputGeometry(
-  displays: readonly {
-    id: number;
-    scaleFactor: number;
-    bounds: { x: number; y: number; width: number; height: number };
-  }[],
+export interface X11PhysicalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface X11RandrOutputBounds {
+  name: string;
+  primary?: boolean;
+  bounds: X11PhysicalRect;
+}
+
+const MAX_RANDR_MATCH_DISPLAYS = 8;
+
+function validX11PixelRect(rect: X11PhysicalRect): boolean {
+  return (
+    [rect.x, rect.y, rect.width, rect.height].every(
+      (n) => Number.isSafeInteger(n) && n >= 0 && n <= 32767,
+    ) &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
+
+/** Synchronous fingerprint of Electron's display topology for O(N) layout-change detection. */
+export function x11LayoutSignature(displays: readonly X11DisplayLike[]): string {
+  return displays
+    .map(
+      (d) =>
+        `${d.id}:${d.scaleFactor}:${d.bounds.x},${d.bounds.y},${d.bounds.width},${d.bounds.height}`,
+    )
+    .join('|');
+}
+
+/** Unambiguously map an Electron display to its RandR physical root pixel rectangle.
+ * Handles mixed-DPI multi-monitor setups ONLY via deterministic identity signals:
+ * physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
+ * connector label equality, and primary display flag — never DIP position/center
+ * ordering. Fails closed if zero or multiple distinct RandR rectangles could
+ * correspond to `displayId`. */
+function matchX11RandrBounds(
+  displays: readonly X11DisplayLike[],
   displayId: string,
-): string[] {
+  outputs: readonly X11RandrOutputBounds[],
+  primaryDisplayId?: number,
+): X11PhysicalRect {
+  const targetIndex = displays.findIndex((d) => String(d.id) === displayId);
+  if (targetIndex < 0) throw new Error('DESKTOP_DISPLAY_MISSING');
+  if (
+    displays.length === 0 ||
+    displays.length > MAX_RANDR_MATCH_DISPLAYS ||
+    displays.some(
+      (d) =>
+        !Number.isFinite(d.scaleFactor) ||
+        d.scaleFactor <= 0 ||
+        !Number.isFinite(d.bounds.x) ||
+        !Number.isFinite(d.bounds.y) ||
+        !Number.isFinite(d.bounds.width) ||
+        !Number.isFinite(d.bounds.height) ||
+        d.bounds.width <= 0 ||
+        d.bounds.height <= 0,
+    )
+  )
+    throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+
+  // Group mirrored outputs sharing identical root pixel rectangles.
+  const grouped = new Map<
+    string,
+    { key: string; bounds: X11PhysicalRect; primary: boolean; names: string[] }
+  >();
+  for (const output of outputs) {
+    if (!validX11PixelRect(output.bounds)) continue;
+    const key = `${output.bounds.x},${output.bounds.y},${output.bounds.width},${output.bounds.height}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.primary ||= output.primary === true;
+      existing.names.push(output.name);
+    } else {
+      grouped.set(key, {
+        key,
+        bounds: output.bounds,
+        primary: output.primary === true,
+        names: [output.name],
+      });
+    }
+  }
+  const uniqueOutputs = [...grouped.values()];
+  if (uniqueOutputs.length !== displays.length) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+
+  const hasSinglePrimary =
+    primaryDisplayId !== undefined &&
+    displays.some((d) => d.id === primaryDisplayId) &&
+    uniqueOutputs.filter((o) => o.primary).length === 1;
+
+  const candidates = displays.map((d) => {
+    const labelMatches =
+      d.label && uniqueOutputs.filter((o) => o.names.includes(d.label!)).length === 1
+        ? d.label
+        : null;
+    const list: number[] = [];
+    for (let i = 0; i < uniqueOutputs.length; i++) {
+      const o = uniqueOutputs[i];
+      if (labelMatches && !o.names.includes(labelMatches)) continue;
+      const widthDip = o.bounds.width / d.scaleFactor;
+      const heightDip = o.bounds.height / d.scaleFactor;
+      if (Math.abs(widthDip - d.bounds.width) > 1 || Math.abs(heightDip - d.bounds.height) > 1)
+        continue;
+      list.push(i);
+    }
+    return list;
+  });
+  if (candidates.some((list) => list.length === 0)) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+
+  const used = new Array<boolean>(uniqueOutputs.length).fill(false);
+  const assignment = new Array<number>(displays.length).fill(-1);
+  const allMatches = new Map<string, X11PhysicalRect>();
+  const primaryMatches = new Map<string, X11PhysicalRect>();
+
+  const search = (index: number): void => {
+    if (allMatches.size > 1 && (!hasSinglePrimary || primaryMatches.size > 1)) return;
+    if (index === displays.length) {
+      const chosen = uniqueOutputs[assignment[targetIndex]];
+      allMatches.set(chosen.key, chosen.bounds);
+      if (
+        hasSinglePrimary &&
+        displays.every((d, i) => (d.id === primaryDisplayId) === uniqueOutputs[assignment[i]].primary)
+      ) {
+        primaryMatches.set(chosen.key, chosen.bounds);
+      }
+      return;
+    }
+    for (const outIdx of candidates[index]) {
+      if (used[outIdx]) continue;
+      used[outIdx] = true;
+      assignment[index] = outIdx;
+      search(index + 1);
+      used[outIdx] = false;
+      if (allMatches.size > 1 && (!hasSinglePrimary || primaryMatches.size > 1)) return;
+    }
+  };
+  search(0);
+
+  const chosen =
+    allMatches.size === 1
+      ? [...allMatches.values()][0]
+      : primaryMatches.size === 1
+        ? [...primaryMatches.values()][0]
+        : null;
+  if (!chosen) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+  return chosen;
+}
+
+/** X11 pixel rectangle of an Electron display in the X root window.
+ * When `randrOutputs` is supplied, matches against exact RandR physical CRTC
+ * coordinates (supporting mixed-DPI multi-monitor setups). Without RandR
+ * outputs, uniform scaling uses Electron's DIP bounds directly and mixed
+ * scaling remains fail-closed. */
+export function x11PhysicalBounds(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  randrOutputs?: readonly X11RandrOutputBounds[],
+  primaryDisplayId?: number,
+): X11PhysicalRect {
+  if (randrOutputs) return matchX11RandrBounds(displays, displayId, randrOutputs, primaryDisplayId);
   const display = displays.find((d) => String(d.id) === displayId);
   if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
   const scale = display.scaleFactor;
@@ -109,17 +267,83 @@ export function x11InputGeometry(
     throw new Error('DESKTOP_INPUT_UNSUPPORTED');
   const x = Math.min(...displays.map((d) => d.bounds.x));
   const y = Math.min(...displays.map((d) => d.bounds.y));
-  const values = [
-    display.bounds.x - x,
-    display.bounds.y - y,
-    display.bounds.width,
-    display.bounds.height,
-  ].map((n) => Math.round(n * scale));
-  if (
-    values.some((n) => !Number.isSafeInteger(n) || n < 0 || n > 32767) ||
-    values[2] === 0 ||
-    values[3] === 0
-  )
-    throw new Error('DESKTOP_DISPLAY_MISSING');
-  return values.map(String);
+  const rect = {
+    x: Math.round((display.bounds.x - x) * scale),
+    y: Math.round((display.bounds.y - y) * scale),
+    width: Math.round(display.bounds.width * scale),
+    height: Math.round(display.bounds.height * scale),
+  };
+  if (!validX11PixelRect(rect)) throw new Error('DESKTOP_DISPLAY_MISSING');
+  return rect;
+}
+
+/** Resolve an X11 display's physical root pixel bounds together with its coordinate
+ * space (`normalized` when derived from uniform-scale Electron bounds relative to the
+ * top-left display; `absolute` when resolved from RandR CRTC root coordinates). */
+export async function resolveX11PhysicalTarget(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  options: {
+    primaryDisplayId?: number;
+    readOutputs?: () => Promise<readonly (X11RandrOutput | X11RandrOutputBounds)[]>;
+  } = {},
+): Promise<X11ModeTarget> {
+  const display = displays.find((d) => String(d.id) === displayId);
+  if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+  const scale = display.scaleFactor;
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+  if (!displays.some((d) => d.scaleFactor !== scale)) {
+    return {
+      bounds: x11PhysicalBounds(displays, displayId),
+      space: 'normalized' as X11BoundsSpace,
+    };
+  }
+  let outputs: readonly (X11RandrOutput | X11RandrOutputBounds)[];
+  try {
+    outputs = await (options.readOutputs ?? (() => linuxX11Modes.readOutputs()))();
+  } catch {
+    throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+  }
+  return {
+    bounds: x11PhysicalBounds(displays, displayId, outputs, options.primaryDisplayId),
+    space: 'absolute' as X11BoundsSpace,
+  };
+}
+
+/** Resolve an X11 display's physical root pixel bounds. Uniform-scale layouts
+ * compute directly without spawning a subprocess; mixed-DPI multi-monitor
+ * layouts query RandR physical CRTC bounds instead of rejecting outright. */
+export async function resolveX11PhysicalBounds(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  options: {
+    primaryDisplayId?: number;
+    readOutputs?: () => Promise<readonly (X11RandrOutput | X11RandrOutputBounds)[]>;
+  } = {},
+): Promise<X11PhysicalRect> {
+  return (await resolveX11PhysicalTarget(displays, displayId, options)).bounds;
+}
+
+export function x11InputGeometry(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  randrOutputs?: readonly X11RandrOutputBounds[],
+  primaryDisplayId?: number,
+): string[] {
+  const { x, y, width, height } = x11PhysicalBounds(
+    displays,
+    displayId,
+    randrOutputs,
+    primaryDisplayId,
+  );
+  return [String(x), String(y), String(width), String(height)];
+}
+
+export async function resolveX11InputGeometry(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  options?: Parameters<typeof resolveX11PhysicalBounds>[2],
+): Promise<string[]> {
+  const { x, y, width, height } = await resolveX11PhysicalBounds(displays, displayId, options);
+  return [String(x), String(y), String(width), String(height)];
 }
