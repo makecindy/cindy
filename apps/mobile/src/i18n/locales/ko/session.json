@@ -325,6 +325,7 @@
     "nextAgentSwitch": "다음부터 {{agent}} · {{model}}(으)로 전환",
     "nextModelSelection": "다음 메시지 · {{model}}",
     "createFailedTitle": "세션 생성 실패",
+    "fileUploadFailed": "‘{{name}}’ 파일을 업로드하지 못했습니다. {{reason}}",
     "createFailedDefault": "세션 생성에 실패했습니다.",
     "createFailedNotice": "세션 생성 실패: {{message}}",
     "backToEdit": "편집으로 돌아가기",
@@ -403,7 +404,6 @@
     "forkConfirm": "새 세션 시작",
     "forkCancel": "취소",
     "modelSwitchPreparation": {
-      "pending": "다음 메시지",
       "preparing": "준비 중…",
       "failed": "전환 실패",
       "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."

@@ -46,6 +46,7 @@ import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
@@ -219,7 +220,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // This part exercises the actual scheduled CRUD over the same relay. The separate
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
+  let scheduleAgentDevice;
+  const scheduleAgentLocation = createHostScheduleAgentLocation(() => host);
   const scheduleRuntime = createHostScheduler({
+    get agentLocation() { return scheduleAgentDevice && scheduleAgentLocation; },
     readyWaitMs: 50,
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
@@ -296,6 +300,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       return { deferred: true };
     },
     input: {
+      updateText: async (sessionId, clientId, text, opts) => ({ sessionId, clientId, text, opts }),
+      setEditLock: async (sessionId, clientId, locked, opts) => ({ sessionId, clientId, locked, opts }),
       projection: async sessionId => ({
         sessionId, pendingQueue: sessionId === 'outbox-task' ? outboxPending : [],
         turnInProgress: false, clearBoundaryMs: null,
@@ -587,6 +593,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }),
     invoke: service, subscribe: hub.subscribe,
     schedules: scheduleRuntime.operations,
+    listAccountDeviceViews: async () => ({ devices: scheduleAgentDevice ? [scheduleAgentDevice] : [] }),
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
@@ -727,6 +734,101 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(stored.result?.notify.feishu, false);
     assert.equal(stored.result?.recurring, false);
     assert.equal((await scheduleCall(clients[2], 'delete', created.data.id)).ok, true);
+  });
+  // Production controller MCP, Host scheduler, and outbound model catalog
+  // share one isolated relay; the controller and executor have different IDs.
+  await t.test('cloud schedules save and read back the selected Agent computer over Device Link', async () => {
+    const peerId = 'receipt-desktop';
+    const executor = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-' + peerId,
+      getHello: () => ({ deviceName: peerId, platform: 'darwin', appVersion: 'test', remoteControlEnabled: true }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    const readDeviceLinkSettings = () => ({
+      remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [],
+      disabledControlDeviceIds: [], lastKnownDeviceNames: {}, keepAwake: false,
+    });
+    const registry = createInvokeRegistry();
+    registry.register('maker:provider:list', () => ({
+      providers: handoffProviders.map(provider => ({ ...provider, remoteInvocationEnabled: true })),
+    }));
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => 'test' }, readDeviceLinkSettings,
+      ...createRemoteControlAccess({ readDeviceLinkSettings }),
+      ...botBoundary, ...sharedTaskDispatch, broadcastTap, setBroadcastTapListener: () => {},
+      hasLocalChannel: registry.has, dispatchLocalInvoke: registry.dispatch,
+    });
+    let virtualWorkspace = true;
+    const pollEntered = Promise.withResolvers();
+    const pollReply = Promise.withResolvers();
+    dispatch.setRemoteAgentHandler({
+      handle: async (peer, request) => {
+        assert.equal(peer, 'host');
+        if (request.op === 'poll') {
+          pollEntered.resolve();
+          return pollReply.promise;
+        }
+        assert.equal(request.op, 'caps');
+        return { version: 1, maxRuns: 4, uploadChunkBytes: 64 * 1024, maxPayloadBytes: 4 * 1024 * 1024,
+          virtualWorkspace, agents: [{ kind: 'claude-code', available: true }] };
+      },
+    });
+    const off = dispatch.wireInboundDispatch(executor);
+    executor.start();
+    try {
+      await executor.waitUntilOnline(4000);
+      scheduleAgentDevice = { deviceId: peerId, name: 'Fixture executor', platform: 'darwin',
+        online: true, remoteControlEnabled: true };
+      virtualWorkspace = false;
+      const oldModels = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(oldModels.errorCode, 'UNSUPPORTED_CAPABILITY');
+      virtualWorkspace = true;
+      const models = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(models.ok, true);
+      assert.equal(models.claude_code[0].providers[0].id, 'fixture-provider');
+      const result = await createFromDesktopAgent({
+        name: 'Cloud timer using a third computer', agentKind: 'claude-code',
+        modelAgentKind: 'claude-code', modelAgentDeviceId: peerId,
+        model: 'fixture-model', providerId: 'fixture-provider',
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const id = result.data.id;
+      const get = async () => (await scheduleCall(clients[2], 'get', id)).result;
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'fixture-provider');
+      const edited = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'selected-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(edited.ok, true, JSON.stringify(edited));
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'selected-provider');
+      scheduleAgentDevice.online = false;
+      const denied = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'fixture-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(denied.ok, false);
+      assert.match(denied.error.message, /offline/i);
+      assert.equal((await get()).providerId, 'selected-provider');
+      assert.equal((await scheduleCall(clients[2], 'update', id, { name: 'Still editable offline' })).ok, true);
+      const oldEdit = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', model: 'fixture-model' });
+      assert.equal(oldEdit.ok, false, 'a controller that omits an explicitly chosen location cannot change the route');
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      const local = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', modelAgentDeviceId: '' });
+      assert.equal(local.ok, true, JSON.stringify(local));
+      assert.equal((await get()).modelAgentDeviceId, '');
+      assert.equal((await scheduleCall(clients[2], 'delete', id)).ok, true);
+      const poll = host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [], waitMs: 0 }]);
+      const deniedPoll = assert.rejects(poll, { code: 'PRECONDITION_FAILED' });
+      await pollEntered.promise;
+      held = projectHold;
+      pollReply.resolve({ items: [] });
+      await deniedPoll;
+    } finally {
+      held = null;
+      pollReply.resolve({ items: [] });
+      scheduleAgentDevice = undefined;
+      off();
+      executor.stop();
+    }
   });
   await t.test('Desktop Agent gets a definite refusal for explicit desktop notifications', async () => {
     const name = 'Unsupported desktop notification';
@@ -1300,8 +1402,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
    * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
    */
   await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
-    const target = { deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
-    const detail = { parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
+    const target = { provider: 'pi', deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
+    const detail = { provider: 'pi', parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
     const mobileInvoke = async (deviceId, channel, args, options) => {
       options?.preSend?.();
       const reply = await clients[0].invoke(deviceId, { channel, args });
@@ -1581,6 +1683,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const unsupported = await clients[2].invoke('host', { channel: 'maker:session:prewarm',
     args: ['task', { purpose: 'pi-skill-dispatch', workingDir: '/project', model: 'pi-test', pendingPiRoute: { agentDeviceId: 'other' } }] });
   assert.equal(unsupported.ok, false);
+
+  // PR 13686 / integration: Desktop falls back to update-text after full editing is declined.
+  const editOpts = { expectedClearBoundaryMs: null };
+  const editArgs = ['task', 'queued'];
+  const controller = clients[2];
+  const fullEdit = await controller.invoke('host', { channel: 'maker:input:update-content', args: [...editArgs, { text: 'edited' }] });
+  assert.equal(fullEdit.error?.code, 'CHANNEL_NOT_ALLOWED');
+  const editLock = await controller.invoke('host', { channel: 'maker:input:set-edit-lock', args: [...editArgs, true, editOpts] });
+  assert.deepEqual(editLock.result, { sessionId: 'task', clientId: 'queued', locked: true, opts: editOpts });
+  const edit = await controller.invoke('host', { channel: 'maker:input:update-text', args: [...editArgs, 'edited', null, null, editOpts] });
+  assert.deepEqual(edit.result, { sessionId: 'task', clientId: 'queued', text: 'edited', opts: editOpts });
 
   // A phone asks the v1 channel, as the desktop answers it: flat USD fields, CNY quotes left out.
   const v1 = await clients[0].invoke('host', { channel: 'maker:usage:model-pricing', args: [] });

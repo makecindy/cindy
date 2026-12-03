@@ -495,12 +495,7 @@ export function GhostSettingsWebview({
   const releaseRepository = getGhostGithubReleaseRepository(manifest);
   return (
     <div
-      className={cn(
-        'flex min-w-0 max-w-full flex-col gap-3 rounded-xl border px-5 py-4',
-        appearance === 'plugin'
-          ? 'border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]'
-          : 'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
-      )}
+      className="flex min-w-0 max-w-full flex-col gap-3 rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-5 py-4"
     >
       {!account && (
         <div className="flex items-center gap-2">

@@ -45,6 +45,8 @@ vi.mock('electron', () => ({
         this.webContentsListeners.set(event, list);
       }),
       once: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
       getURL: () => this.currentUrl,
     };
@@ -61,6 +63,7 @@ vi.mock('electron', () => ({
     isDestroyed = () => this.destroyed;
     isFocused = () => this.focused;
     isMinimized = () => this.minimized;
+    isVisible = () => false;
     emit = (event: string, ...args: unknown[]) => {
       if (event === 'closed') this.destroyed = true;
       for (const listener of [...(this.listeners.get(event) ?? [])]) listener(...args);
@@ -113,6 +116,7 @@ import {
   openSessionInNewWindow,
   updateSecondaryWindowVisibleSessions,
 } from '../secondary-windows';
+import { sidebarWindowExpansion } from '../sidebarWindowExpansion';
 import {
   configureGpuRenderingPolicy,
   resetActiveGpuRenderingPolicyForTest,
@@ -235,6 +239,72 @@ describe('session window link targets', () => {
     expect((options.webPreferences as { additionalArguments?: string[] }).additionalArguments).toContain(
       createGpuFallbackArgument(),
     );
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: openSessionInNewWindow 的 BrowserWindow webPreferences；验证会话副窗具备完整
+  //   Electron 安全边界（sandbox/contextIsolation/webSecurity/navigateOnDragDrop:false）且开启 webviewTag，
+  //   使新窗口内嵌右侧栏的内置浏览器/预览/插件 webview 可正常挂载。
+  // - Bug／规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §3；此前副窗遗漏 webviewTag:true
+  //   导致带右侧栏浏览器页签的任务在新窗口打开后无法渲染 webview。
+  // - 现有覆盖缺口: 此前仅测 URL 与 macOS 外观选项，未断言副窗 webPreferences 安全基线与 webviewTag。
+  // - 最小失败输入: openSessionInNewWindow('task-rsb', null) 读取 BrowserWindow 构造选项。
+  // - tier: unit（纯内存 Electron mock）。
+  it('enables webviewTag with explicit Electron security webPreferences on secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    openSessionInNewWindow('task-rsb', null);
+    expect(mocks.browserWindowOptions[0]?.webPreferences).toMatchObject({
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      nodeIntegrationInWorker: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      experimentalFeatures: false,
+      plugins: false,
+      webviewTag: true,
+      navigateOnDragDrop: false,
+    });
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: openSessionInNewWindow + sidebarWindowExpansion；验证当来源窗口因打开右侧栏处于
+  //   扩宽态时，新窗口初始宽度取来源窗口未扩宽的 standalone 尺寸，而非复制已扩宽尺寸导致新窗再扩宽一次。
+  // - Bug／规则依据: 带右侧栏任务在新窗口打开时应避免窗口双重扩宽。
+  // - 现有覆盖缺口: 此前未覆盖 sourceWindow 处于 sidebarWindowExpansion 扩宽态时开副窗的初始 bounds。
+  // - 最小失败输入: sourceWindow 原始宽 1000，因右栏扩宽 400 至 1400 后调 openSessionInNewWindow('task-rsb', sourceWin)。
+  // - tier: unit（纯内存 Electron mock）。
+  it('uses standalone bounds when source window is expanded for its right sidebar', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    let bounds = { x: 100, y: 80, width: 1000, height: 760 };
+    const sourceWin = {
+      isDestroyed: () => false,
+      isMaximized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: (next: typeof bounds) => {
+        bounds = { ...next };
+      },
+      once: vi.fn(),
+    } as unknown as BrowserWindow;
+    const workArea = { x: 0, y: 0, width: 2560, height: 1440 };
+
+    sidebarWindowExpansion.update(sourceWin, 400, workArea);
+    expect(bounds.width).toBe(1400);
+
+    try {
+      openSessionInNewWindow('task-rsb', sourceWin);
+      expect(mocks.browserWindowOptions[0]).toMatchObject({
+        x: 130,
+        y: 110,
+        width: 1000,
+        height: 760,
+      });
+    } finally {
+      sidebarWindowExpansion.update(sourceWin, 0, workArea);
+    }
   });
 });
 

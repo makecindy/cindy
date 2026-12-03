@@ -324,8 +324,9 @@ async function plantOwnerSkillLinks(profile, home, ownerId) {
   const privateDir = path.join(ghostSkillPluginRoot(root), 'skills');
   fs.mkdirSync(path.dirname(shared), { recursive: true });
   fs.mkdirSync(privateDir, { recursive: true });
-  fs.symlinkSync(source, shared, 'dir');
-  fs.symlinkSync(source, path.join(privateDir, 'fixture-ghost--fixture-skill'), 'dir');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(source, shared, linkType);
+  fs.symlinkSync(source, path.join(privateDir, 'fixture-ghost--fixture-skill'), linkType);
   return { shared, privateLink: path.join(privateDir, 'fixture-ghost--fixture-skill') };
 }
 

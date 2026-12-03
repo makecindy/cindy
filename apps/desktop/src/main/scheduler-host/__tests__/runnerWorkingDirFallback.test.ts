@@ -140,6 +140,7 @@ function createRunnerHarness(
   const createSession = vi.fn(async () => session);
   const maker = {
     createSession,
+    getSession: vi.fn(() => undefined),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),

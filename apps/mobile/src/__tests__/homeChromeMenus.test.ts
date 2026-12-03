@@ -112,7 +112,13 @@ describe("home chrome menus", () => {
   // 用 key 本身当文案,断言不依赖具体语言。
   const t = (key: string, options?: Record<string, unknown>) =>
     options?.count === undefined ? key : `${key}:${String(options.count)}`;
-  const build = (state: Partial<HomeDisplayMenuState> = {}) =>
+  const build = (
+    state: Partial<HomeDisplayMenuState> = {},
+    extra: {
+      teammates?: readonly { key: string; title: string; subtitle?: string }[];
+      pluginHarnesses?: readonly { key: string; title: string }[];
+    } = {},
+  ) =>
     buildHomeDisplayPullDownActions({
       dialogueCount: 4,
       projects: [
@@ -121,6 +127,7 @@ describe("home chrome menus", () => {
       ],
       state: { ...displayState, ...state },
       t,
+      ...extra,
     });
   const find = (actions: readonly NativePullDownAction[], id: string): NativePullDownAction | undefined => {
     for (const action of actions) {
@@ -131,76 +138,153 @@ describe("home chrome menus", () => {
     return undefined;
   };
 
-  // Unit: the first row in More switches views directly in either direction (task-inbox.md).
-  // Selecting a nested leaf alone would also pass for the old two-level menu.
+  // Unit: native mobile pull-down menu keeps single-row direct mode switch at the top
+  // (using native UIMenu / Material row idiom rather than a custom segmented palette).
   it.each([
-    ['tasks', 'inbox', 'enterInbox'],
-    ['inbox', 'tasks', 'leaveInbox'],
-  ] as const)('switches directly from %s to %s', (current, target, label) => {
+    ["tasks", "taskListMode.inbox", "devices.list.menu.taskListMode.enterInbox", "inbox"],
+    ["inbox", "taskListMode.tasks", "devices.list.menu.taskListMode.leaveInbox", "tasks"],
+  ] as const)("renders a single-row mode switch at the top in %s mode", (current, expectedId, expectedTitle, targetMode) => {
     const state = { ...displayState, taskListMode: current };
-    const action = build(state)[0]!.subactions![0]!;
-    expect(action.title).toBe(`devices.list.menu.taskListMode.${label}`);
-    expect(action.image).toBe("checklist");
-    expect(action.icon).toBeDefined();
-    expect(action.subactions).toBeUndefined();
-    expect(homeDisplayActionPatch(action.id, state)).toEqual({ taskListMode: target });
+    const modeSection = build(state)[0]!;
+    expect(modeSection).toMatchObject({ id: "mode", displayInline: true });
+    expect(modeSection.subactions).toHaveLength(1);
+    expect(modeSection.subactions?.[0]).toMatchObject({
+      id: expectedId,
+      title: expectedTitle,
+      image: "checklist",
+    });
+    expect(modeSection.subactions?.[0]?.keepPresented).toBeUndefined();
+    expect(homeDisplayActionPatch(expectedId, state)).toEqual({ taskListMode: targetMode });
   });
 
-  it("offers working inbox filters independently of list organization and status", () => {
-    const state = { ...displayState, taskListMode: "inbox", statusFilter: "archived" } as const;
-    const actions = build(state);
-    for (const id of ["group", "sort", "projectOrder", "status"]) expect(find(actions, id)).toBeUndefined();
-    expect(find(actions, "filter.projects")).toBeDefined();
-    expect(find(actions, "filter.hideAutomations")?.state).toBe("off");
-    expect(find(build(), "filter.hideAutomations")?.state).toBe("off");
-    const regular = { ...displayState, ...homeDisplayActionPatch("filter.hideAutomations", displayState) };
-    expect(find(build(regular), "filter.hideAutomations")?.state).toBe("on");
-    expect(find(build(regular), "filter")?.subtitle).toBe("devices.list.menu.filterSummaryActive:1");
-    const checked = { ...state, ...homeDisplayActionPatch("filter.hideAutomations", state) };
-    expect(find(build(checked), "filter.hideAutomations")?.state).toBe("on");
-    expect(find(build(checked), "filter")?.subtitle).toBe("devices.list.menu.filterSummaryActive:1");
-    expect(homeDisplayActionPatch("filter.reset", checked)).toMatchObject({ hideAutomations: false });
+  // Unit: standalone Hide row separates exclusions from Filter in both tasks and inbox modes;
+  // Reset filters clears narrow filters without clearing any Hide toggle (including hidden buddies).
+  it("separates standalone Hide options from Filter and preserves Hide on filter.reset", () => {
+    const inboxState: HomeDisplayMenuState = { ...displayState, taskListMode: "inbox", statusFilter: "archived" };
+    const inboxActions = build(inboxState);
+    for (const id of ["group", "sort", "status"]) expect(find(inboxActions, id)).toBeUndefined();
+    expect(find(inboxActions, "filter.projects")).toBeDefined();
+    expect(find(inboxActions, "hide")?.subactions?.map((item) => [item.id, item.state, item.keepPresented])).toEqual([
+      ["hide.automations", "off", true],
+      ["hide.taskCreated", "off", true],
+      ["hide.teammates", "off", true],
+    ]);
+
+    const hiddenAll: HomeDisplayMenuState = {
+      ...inboxState,
+      ...homeDisplayActionPatch("hide.automations", inboxState),
+      ...homeDisplayActionPatch("hide.taskCreated", inboxState),
+      ...homeDisplayActionPatch("hide.teammates", inboxState),
+    };
+    const hiddenActions = build(hiddenAll);
+    expect(find(hiddenActions, "hide")?.subtitle).toBe(
+      [
+        "devices.list.menu.hideOptions.automations",
+        "devices.list.menu.hideOptions.taskCreated",
+        "devices.list.menu.hideOptions.teammates",
+      ].join("devices.list.menu.summarySeparator"),
+    );
+    expect(find(hiddenActions, "filter")?.subtitle).toBe("devices.list.menu.summaryNone");
+    expect(find(hiddenActions, "filter.reset")?.disabled).toBe(true);
+    expect(find(hiddenActions, "filter.teammates")?.subtitle).toBe("devices.list.menu.filterHideAllTeammates");
+    expect(homeDisplayActionPatch("filter.reset", {
+      ...hiddenAll,
+      projectFilter: ["p1"],
+      vendorFilter: ["cc"],
+      lastActivityFilter: "7d",
+    })).toEqual({
+      projectFilter: "all",
+      vendorFilter: "all",
+      lastActivityFilter: "all",
+    });
   });
 
-  it("mirrors the desktop display menu: setting rows with current values and submenus", () => {
-    const actions = build();
+  it("aligns logic with the 2026-11-28 desktop display menu while staying native UIMenu submenus", () => {
+    const actions = build({ hasDeviceGroups: true, groupDevice: true, statusFilter: "archived" });
     expect(actions.map((item) => item.id)).toEqual(["mode", "organize", "narrow", "appearance"]);
     expect(actions.every((item) => item.displayInline && !item.preferredElementSize)).toBe(true);
     expect(actions.flatMap((item) => item.subactions?.map((row) => row.id) ?? [])).toEqual([
       "taskListMode.inbox",
       "group",
       "sort",
-      "projectOrder",
       "status",
       "filter",
+      "hide",
       "view",
       "taskInfo",
-      "teammates",
     ]);
-    expect(find(actions, "group")?.subtitle).toBe("devices.list.menu.groupProject");
+
+    // Grouping order: device → project → dialogue → automation with hints.
+    expect(find(actions, "group")?.subactions?.map((item) => [item.id, item.subtitle, !!item.keepPresented])).toEqual([
+      ["group.device", "devices.list.menu.groupHint.device", true],
+      ["group.project", undefined, false],
+      ["group.dialogue", "devices.list.menu.groupHint.dialogue", true],
+      ["group.automation", "devices.list.menu.groupHint.automation", true],
+    ]);
+
+    // Merged Sort submenu: two titled inline sections (task sort + project order) with hints.
+    expect(find(actions, "sort")?.title).toBe("devices.list.menu.sortByHeading");
     expect(find(actions, "sort")?.subtitle).toBe("devices.list.menu.sortBy.recency");
-    expect(find(actions, "sort")?.subactions?.map((item) => item.id)).toEqual([
-      "sort.priority",
-      "sort.recency",
-      "sort.created",
+    expect(find(actions, "sort")?.subactions?.map((sec) => [sec.id, sec.title, sec.displayInline])).toEqual([
+      ["sort.task", "devices.list.menu.sortHeading", true],
+      ["sort.project", "devices.list.menu.projectOrderHeading", true],
     ]);
-    expect(find(actions, "sort.priority")?.subtitle).toBe("devices.list.menu.sortByPriorityTip");
-    expect(find(actions, "filter")?.subtitle).toBe("devices.list.menu.summaryNone");
-    expect(find(actions, "filter.reset")?.disabled).toBe(true);
-    expect(find(actions, "view")?.subtitle).toBe("devices.list.menu.view.list");
-    expect(find(actions, "group.device")).toBeUndefined();
-    expect(find(build({ hasDeviceGroups: true, groupDevice: true }), "group.device")?.state).toBe("on");
-    expect(homeDisplayActionPatch("group.device", { ...displayState, groupDevice: true })).toEqual({ groupDevice: false });
-    expect(find(actions, "taskInfo")?.subtitle).toBe("devices.list.menu.taskInfo.time");
-    expect(find(actions, "taskInfo")?.subactions?.map((item) => [item.id, item.state, item.keepPresented])).toEqual([
-      ["taskInfo.harness", "off", true],
-      ["taskInfo.project", "off", true],
-      ["taskInfo.teammate", "off", true],
-      ["taskInfo.time", "on", true],
-      ["taskInfo.pr", "off", true],
-      ["taskInfo.tokens", "off", true],
-      ["taskInfo.cost", "off", true],
+    expect(find(actions, "sort.task")?.subactions?.map((item) => [item.id, item.subtitle])).toEqual([
+      ["sort.priority", "devices.list.menu.sortByHint.priority"],
+      ["sort.recency", "devices.list.menu.sortByHint.recency"],
+      ["sort.created", "devices.list.menu.sortByHint.created"],
     ]);
+    expect(find(actions, "sort.project")?.subactions?.map((item) => [item.id, item.subtitle])).toEqual([
+      ["projectOrder.activity", undefined],
+      ["projectOrder.custom", "devices.list.menu.projectOrderHint.custom"],
+    ]);
+
+    // Status, View & Last activity stay native submenus with current-value subtitles and no reminder dots.
+    const status = find(actions, "status")!;
+    expect(status).toMatchObject({
+      title: "devices.list.menu.statusHeading",
+      subtitle: "devices.list.menu.status.archived",
+      image: "checklist",
+    });
+    expect(status.displayInline).toBeUndefined();
+    expect(status.filterReminder).toBeUndefined();
+    expect(status.subactions?.map((item) => [item.id, item.state, item.filterReminder])).toEqual([
+      ["status.active", "off", undefined],
+      ["status.archived", "on", undefined],
+      ["status.all", "off", undefined],
+    ]);
+    expect(find(actions, "view")).toMatchObject({
+      title: "devices.list.menu.displayHeading",
+      subtitle: "devices.list.menu.view.list",
+      image: "list.bullet.rectangle.portrait",
+    });
+    expect(find(actions, "view")?.displayInline).toBeUndefined();
+    expect(find(actions, "filter.lastActivity")).toMatchObject({
+      title: "devices.list.menu.filterLastActivityHeading",
+      subtitle: "devices.list.menu.filterLastActivity.all",
+      image: "calendar",
+    });
+    expect(find(actions, "filter.lastActivity")?.displayInline).toBeUndefined();
+
+    // Task info splits into identity & meta sections and numbers checked meta items when 2+ selected.
+    const numbered = build({ taskInfoFields: ["harness", "cost", "time"] });
+    expect(find(numbered, "taskInfo")?.subactions?.map((sec) => [sec.id, sec.title, sec.displayInline])).toEqual([
+      ["taskInfo.identity", "devices.list.menu.taskInfoSection.identity", true],
+      ["taskInfo.meta", "devices.list.menu.taskInfoSection.meta", true],
+    ]);
+    expect(find(numbered, "taskInfo.identity")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
+      ["taskInfo.harness", "on", undefined, true],
+      ["taskInfo.project", "off", undefined, true],
+      ["taskInfo.teammate", "off", undefined, true],
+    ]);
+    expect(find(numbered, "taskInfo.meta")?.subactions?.map((item) => [item.id, item.state, item.subtitle, item.keepPresented])).toEqual([
+      ["taskInfo.time", "on", "2", true],
+      ["taskInfo.pr", "off", undefined, true],
+      ["taskInfo.tokens", "off", undefined, true],
+      ["taskInfo.cost", "on", "1", true],
+    ]);
+    // Only 1 meta field selected: no order number hint.
+    expect(find(actions, "taskInfo.time")?.subtitle).toBeUndefined();
   });
 
   it("keeps the menu shape stable for every option that keeps the menu presented", () => {
@@ -213,22 +297,31 @@ describe("home chrome menus", () => {
         ...(action.keepPresented ? [action.id] : []),
         ...(action.subactions ? keepPresentedIds(action.subactions) : []),
       ]);
-    for (const base of [displayState, { ...displayState, groupByProject: false }, { ...displayState, projectFilter: ["p1"] }]) {
-      const before = build(base);
+    const extra = {
+      pluginHarnesses: [{ key: "acp-plugin:demo:e1", title: "Demo Engine" }],
+      teammates: [{ key: "cindy", title: "Cindy" }],
+    };
+    for (const base of [
+      { ...displayState, hasDeviceGroups: true },
+      { ...displayState, groupByProject: false },
+      { ...displayState, projectFilter: ["p1"], vendorFilter: ["cc", "acp-plugin:demo:e1"] },
+      { ...displayState, vendorFilter: ["acp-plugin:orphan:e2"] },
+    ]) {
+      const before = build(base, extra);
       const ids = keepPresentedIds(before);
       expect(ids.length).toBeGreaterThan(0);
       for (const id of ids) {
         const patch = homeDisplayActionPatch(id, { ...displayState, ...base });
         expect(patch, id).not.toBeNull();
-        expect(shape(build({ ...base, ...patch })), id).toEqual(shape(before));
+        expect(shape(build({ ...base, ...patch }, extra)), id).toEqual(shape(before));
       }
     }
-    // 「按项目分组」会增删「项目排序」子菜单,因此选完收起。
+    // 「按项目分组」会增删「排序」里的「项目排序」段,因此选完收起。
     expect(find(build(), "group.project")?.keepPresented).toBeFalsy();
   });
 
-  it("hides project sorting when tasks are not grouped by project", () => {
-    expect(find(build({ groupByProject: false }), "projectOrder")).toBeUndefined();
+  it("hides project sorting section when tasks are not grouped by project", () => {
+    expect(find(build({ groupByProject: false }), "sort.project")).toBeUndefined();
     expect(find(build({ groupByProject: false, groupDialogue: false }), "group")?.subtitle)
       .toBe("devices.list.menu.summaryNone");
   });
@@ -251,37 +344,82 @@ describe("home chrome menus", () => {
       ["filter.project:p1", "off", true],
       ["filter.project:p2", "off", true],
     ]);
-    const active = build({ lastActivityFilter: "7d", projectFilter: ["p2"], vendorFilter: "codex" });
+    const active = build({ lastActivityFilter: "7d", projectFilter: ["p2"], vendorFilter: ["codex"] });
     expect(find(active, "filter")?.subtitle).toBe("devices.list.menu.filterSummaryActive:3");
     expect(find(active, "filter.reset")?.disabled).toBe(false);
   });
 
-  it("summarizes task info in the order the user checked it", () => {
-    expect(find(build({ taskInfoFields: ["cost", "time"] }), "taskInfo")?.subtitle).toBe(
-      "devices.list.menu.taskInfo.cost" + "devices.list.menu.summarySeparator" + "devices.list.menu.taskInfo.time",
-    );
-    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("devices.list.menu.summaryNone");
+  // Unit: multi-select Harness filter lists built-ins + dynamic plugin harnesses under "From plugins",
+  // keeps explicit selection checks for iOS keepPresented, and keeps orphan persisted plugin keys removable.
+  it("supports multi-select Harness filtering with dynamic plugin harnesses", () => {
+    const pluginHarnesses = [
+      { key: "acp-plugin:antigravity:default", title: "Antigravity" },
+      { key: "acp-plugin:demo:runner", title: "Demo Runner" },
+    ];
+    const initial = build({}, { pluginHarnesses });
+    expect(find(initial, "filter.vendor")?.subtitle).toBe("devices.list.menu.filterVendor.all");
+    expect(find(initial, "filter.vendor.all")).toMatchObject({ state: "on" });
+    expect(find(initial, "filter.vendor:cc")).toMatchObject({ state: "off", keepPresented: true });
+    expect(find(initial, "filter.vendor.plugins")).toMatchObject({
+      displayInline: true,
+      title: "devices.list.menu.filterVendorPluginHeading",
+    });
+    expect(find(initial, "filter.vendor:acp-plugin:antigravity:default")).toMatchObject({
+      title: "Antigravity",
+      state: "off",
+      keepPresented: true,
+    });
+
+    let state: HomeDisplayMenuState = { ...displayState };
+    state = { ...state, ...homeDisplayActionPatch("filter.vendor:acp-plugin:antigravity:default", state) };
+    expect(state.vendorFilter).toEqual(["acp-plugin:antigravity:default"]);
+    expect(find(build(state, { pluginHarnesses }), "filter.vendor")?.subtitle).toBe("Antigravity");
+
+    state = { ...state, ...homeDisplayActionPatch("filter.vendor:codex", state) };
+    expect(state.vendorFilter).toEqual(["acp-plugin:antigravity:default", "codex"]);
+    expect(find(build(state, { pluginHarnesses }), "filter.vendor")?.subtitle).toBe("devices.list.menu.filterSelectedHarnesses:2");
+    expect(find(build(state, { pluginHarnesses }), "filter.vendor.all")?.state).toBe("off");
+    expect(find(build(state, { pluginHarnesses }), "filter.vendor:codex")?.state).toBe("on");
+
+    state = { ...state, ...homeDisplayActionPatch("filter.vendor.all", state) };
+    expect(state.vendorFilter).toBe("all");
+
+    // Orphan persisted plugin key stays listed so user can uncheck it (without keepPresented).
+    const orphanActions = build({ vendorFilter: ["acp-plugin:removed:eng"] });
+    expect(find(orphanActions, "filter.vendor:acp-plugin:removed:eng")).toMatchObject({
+      state: "on",
+      title: "devices.list.menu.filterVendor.acp",
+    });
+    expect(find(orphanActions, "filter.vendor:acp-plugin:removed:eng")?.keepPresented).toBeUndefined();
   });
 
-  it("selects multiple teammates and explicitly returns to any source", () => {
+  it("keeps the task info root row compact without listing every field outside", () => {
+    expect(find(build({ taskInfoFields: ["time", "harness", "project", "teammate"] }), "taskInfo")?.subtitle).toBe("");
+    expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("");
+  });
+
+  it("selects multiple teammates in Filter and hides all teammates via Hide", () => {
     const options = [{ key: "cindy", title: "Cindy" }, { key: "filo", title: "Filo" }];
     let state = { ...displayState };
     for (const key of ["cindy", "filo"]) state = { ...state, ...homeDisplayActionPatch(`filter.teammate:${key}`, state) };
-    const actions = buildHomeDisplayPullDownActions({ state, teammates: options, projects: [], dialogueCount: 0, t });
+    const actions = build(state, { teammates: options });
     expect(state.teammateFilter).toEqual(["cindy", "filo"]);
+    expect(find(actions, "filter.teammates.none")).toBeUndefined();
     expect(find(actions, "filter.teammates.all")?.state).toBe("off");
     expect(find(actions, "filter.teammate:cindy")).toMatchObject({ state: "on", keepPresented: true });
     expect(find(actions, "filter.teammate:filo")?.state).toBe("on");
     state = { ...state, ...homeDisplayActionPatch("filter.teammate:cindy", state) };
     state = { ...state, ...homeDisplayActionPatch("filter.teammate:filo", state) };
     expect(state.teammateFilter).toBe("all");
-    state = { ...state, ...homeDisplayActionPatch("filter.teammates.none", state) };
+    state = { ...state, ...homeDisplayActionPatch("hide.teammates", state) };
     expect(state.teammateFilter).toBe("none");
-    const hidden = buildHomeDisplayPullDownActions({ state, teammates: options, projects: [], dialogueCount: 0, t });
-    expect(find(hidden, "filter.teammates.none")?.state).toBe("on");
+    const hidden = build(state, { teammates: options });
+    expect(find(hidden, "hide.teammates")?.state).toBe("on");
+    expect(find(hidden, "filter.teammates")?.subtitle).toBe("devices.list.menu.filterHideAllTeammates");
     expect(find(hidden, "filter.teammate:cindy")?.state).toBe("off");
     expect(homeDisplayActionPatch("filter.teammate:cindy", state)).toEqual({ teammateFilter: ["cindy"] });
-    expect(homeDisplayActionPatch("filter.teammates.all", { ...state, teammateFilter: ["cindy"] })).toEqual({ teammateFilter: "all" });
+    expect(homeDisplayActionPatch("filter.teammates.all", state)).toEqual({ teammateFilter: "all" });
+    expect(homeDisplayActionPatch("hide.teammates", state)).toEqual({ teammateFilter: "all" });
   });
 
   it("maps menu actions to preference patches", () => {
@@ -290,15 +428,19 @@ describe("home chrome menus", () => {
     expect(homeDisplayActionPatch("sort.created", displayState)).toEqual({ sortBy: "created" });
     expect(homeDisplayActionPatch("projectOrder.custom", displayState)).toEqual({ projectOrder: "custom" });
     expect(homeDisplayActionPatch("status.archived", displayState)).toEqual({ statusFilter: "archived" });
-    expect(homeDisplayActionPatch("filter.vendor.pi", displayState)).toEqual({ vendorFilter: "pi" });
+    expect(homeDisplayActionPatch("filter.vendor:pi", displayState)).toEqual({ vendorFilter: ["pi"] });
+    expect(homeDisplayActionPatch("filter.vendor:pi", { ...displayState, vendorFilter: ["pi"] })).toEqual({ vendorFilter: "all" });
+    expect(homeDisplayActionPatch("filter.vendor.all", { ...displayState, vendorFilter: ["pi"] })).toEqual({ vendorFilter: "all" });
     expect(homeDisplayActionPatch("filter.lastActivity.30d", displayState)).toEqual({ lastActivityFilter: "30d" });
     expect(homeDisplayActionPatch("filter.project:p1", displayState)).toEqual({ projectFilter: ["p1"] });
     expect(homeDisplayActionPatch("filter.project:p1", { ...displayState, projectFilter: ["p1"] }))
       .toEqual({ projectFilter: "all" });
     expect(homeDisplayActionPatch("filter.projects.all", { ...displayState, projectFilter: ["p1"] }))
       .toEqual({ projectFilter: "all" });
-    expect(homeDisplayActionPatch("filter.reset", displayState)).toEqual({
-      hideAutomations: false,
+    expect(homeDisplayActionPatch("hide.automations", displayState)).toEqual({ hideAutomations: true });
+    expect(homeDisplayActionPatch("hide.taskCreated", displayState)).toEqual({ hideTaskCreated: true });
+    expect(homeDisplayActionPatch("hide.teammates", displayState)).toEqual({ teammateFilter: "none" });
+    expect(homeDisplayActionPatch("filter.reset", { ...displayState, teammateFilter: ["cindy"], hideAutomations: true, hideTaskCreated: true })).toEqual({
       lastActivityFilter: "all",
       projectFilter: "all",
       teammateFilter: "all",
@@ -310,17 +452,6 @@ describe("home chrome menus", () => {
     expect(homeDisplayActionPatch("taskInfo.time", displayState)).toEqual({ taskInfoFields: [] });
     expect(homeDisplayActionPatch("sort.bogus", displayState)).toBeNull();
     expect(homeDisplayActionPatch("group", displayState)).toBeNull();
+    expect(homeDisplayActionPatch("teammates.showCollapsedAvatars", displayState)).toBeNull();
   });
-  // Unit: the appearance submenu is distinct from filtering teammate-created tasks.
-  // Existing menu tests did not cover this independently checked, default-on action and the first click with no stored override.
-  it('keeps avatars checked by default and toggles an absent or explicit override', () => {
-    const menu = build().find(action => action.id === 'appearance')!;
-    const submenu = menu.subactions!.find(action => action.id === 'teammates')!;
-    expect(submenu.subactions).toEqual([{ id: 'teammates.showCollapsedAvatars', title: 'devices.list.menu.showCollapsedTeammateAvatars', state: 'on' }]);
-    expect(homeDisplayActionPatch('teammates.showCollapsedAvatars', displayState)).toEqual({ showCollapsedTeammateAvatars: false });
-    expect(find(build({ showCollapsedTeammateAvatars: false }), 'teammates.showCollapsedAvatars')?.state).toBe('off');
-    expect(homeDisplayActionPatch('teammates.showCollapsedAvatars', { ...displayState, showCollapsedTeammateAvatars: false })).toEqual({ showCollapsedTeammateAvatars: true });
-    expect(homeDisplayActionPatch('teammates.showCollapsedAvatars', { ...displayState, showCollapsedTeammateAvatars: true })).toEqual({ showCollapsedTeammateAvatars: false });
-  });
-
 });

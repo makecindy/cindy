@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { ghostControlPointActive, type GhostControlPointData, type GhostControlPointFailureAction,
-  type GhostControlPointId, type GhostControlPointResult, type GhostRuntimeControlPointResult,
-  type InstalledGhost } from '../../shared/ghost.js';
+import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
+  type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
+  type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
 import type { PluginModelPickerRoute } from '../../shared/pluginModelPicker.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -10,7 +10,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
-import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePluginDefaults } from '../maker-host/runtime-plugin-settings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
@@ -21,6 +21,7 @@ import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwit
   isPrPublishFallbackEligibleRow,
   type GhostScreenResult, type GhostSubscriptionGatewayDeps } from './subscriptionGateway.js';
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
+import { getToolResultRetention, withRetainedToolResults } from './toolResultRetention.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
 
 export const GHOST_HOOK_FUSED_CHANNEL = 'ghosts:hook-fused';
@@ -94,11 +95,25 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   isGhostOwnerStampCurrent(stamp: DataOwnerPushStamp | undefined): boolean;
   findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null;
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
+  /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
+  warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
+}
+
+/** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
+export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
+  setRuntimePluginDefaults(runtimePluginDefaultTargets(ghosts, installedGhostStoragePart));
 }
 
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
     isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
+  // 默认生效的纯优化插件由花名册写入快照:这里在宿主创建时先填一次(两个进程各自启动),
+  // 之后由花名册变化点刷新;派发只读快照,不在请求路径上枚举安装目录。
+  try {
+    setRuntimePluginDefaultsFrom(availableGhosts());
+  } catch (error) {
+    log.warn('runtime plugin defaults unavailable at startup', error);
+  }
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
   /**
    * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
@@ -209,23 +224,75 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     }
   }
 
+  function warmSessionPlugins(sessionId: string): void {
+    const settings = readRuntimePluginSettings(sessionId);
+    if (!settings) return;
+    if (ports.hookDeliveryPauseSignal?.()?.aborted || isAppSessionBoundaryPending()) return;
+    const ownerStamp = getGhostOwnerPushStamp();
+    if (!isGhostOwnerStampCurrent(ownerStamp)) return;
+    const seen = new Set<string>();
+    const points = ['will-model-request', 'did-tool-result', 'will-tool-call'] as const;
+    for (const point of points) {
+      const targets = settings[point];
+      if (!targets?.length) continue;
+      for (const target of targets) {
+        if (!isGhostOwnerStampCurrent(ownerStamp)) return;
+        const ghost = findGhostNotificationTarget(target.pluginId);
+        if (!ghost || !ghostControlPointActive(ghost, point)) continue;
+        const storagePart = installedGhostStoragePart(ghost);
+        if (seen.has(storagePart)) continue;
+        seen.add(storagePart);
+        const runtime = ports.getGhostRuntime();
+        if (runtime.stateOf(storagePart) !== 'running') {
+          void runtime.spawn(ghost).catch((err) => {
+            log.debug('runtime plugin logic pre-warm skipped', {
+              ghostId: storagePart,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+        if (ghost.manifest.node && ports.warmNodeWorker) {
+          void ports.warmNodeWorker(ghost).catch((err) => {
+            log.debug('runtime plugin node pre-warm skipped', {
+              ghostId: storagePart,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+      }
+    }
+  }
+
   /**
    * 控制节点询问(定时任务、例行任务在运行前调用)。只问该任务选定的插件(preRunPlugin);
    * 插件不可用或出错时按任务的 onFailure 处理。owner 在询问期间切换时按放行收口，调用方的
    * 流程自己也会因 owner 失效而中止；网关本身异常同样按 onFailure 处理，不静默放行。
    */
   function getGhostRuntimePluginControl(): ReturnType<typeof createRuntimePluginControl> {
-    return ghostRuntimeControl ??= createRuntimePluginControl({
-      readSettings: readRuntimePluginSettings,
-      captureOwner: () => {
-        const owner = getGhostOwnerPushStamp();
-        return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
-      },
-      screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
-    });
+    if (!ghostRuntimeControl) {
+      const base = createRuntimePluginControl({
+        readSettings: readRuntimePluginSettings,
+        readTaskSettings: readTaskRuntimePluginSettings,
+        captureOwner: () => {
+          const owner = getGhostOwnerPushStamp();
+          return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
+        },
+        screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+        warmSession: warmSessionPlugins,
+      });
+      ghostRuntimeControl = {
+        ...base,
+        forgetSession: (sessionId: string) => {
+          base.forgetSession(sessionId);
+          getToolResultRetention().dropSession(sessionId);
+        },
+      };
+    }
+    return ghostRuntimeControl;
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
-  const ghostToolLifecycleControl = createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl });
+  const ghostToolLifecycleControl = withRetainedToolResults(
+    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());
@@ -246,18 +313,18 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   function screenGhostControlPoint(
     point: 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result',
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult>;
   function screenGhostControlPoint(
     point: Exclude<GhostControlPointId, 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result'>,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
   ): Promise<GhostControlPointResult>;
   async function screenGhostControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction },
+    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult> {
     const ownerStamp = getGhostOwnerPushStamp();

@@ -171,15 +171,20 @@ describe('snapshot helper failure isolation', () => {
   });
 
   // Unit: the production start entry on unsupported platforms must keep screen
-  // capture optional, without attempting to spawn the Windows helper binary.
+  // capture optional, without attempting to spawn the Windows helper binary,
+  // and report capability availability from live helper state rather than platform checks.
   it('does not start a native helper on an unsupported platform', async () => {
+    expect(helper.isAvailable()).toBe(true);
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     mocks.spawn.mockClear();
     const unsupported = await SnapshotHelper.start();
     expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(unsupported.isAvailable()).toBe(false);
     await expect(unsupported.windows()).resolves.toEqual([]);
     await expect(unsupported.capture({ x: 0, y: 0, width: 2, height: 2 }, 960)).resolves.toBeNull();
     unsupported.dispose();
+    helper.dispose();
+    expect(helper.isAvailable()).toBe(false);
   });
 
   // Native video now supplies bytes instead of geometry. A truncated or oversized

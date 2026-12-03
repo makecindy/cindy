@@ -26,8 +26,9 @@ import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
 import type { RemoteSession } from './types';
+import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
-export type NewSessionAgentKind = 'claude-code' | 'codex' | 'pi';
+export type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 export type NewSessionWorkspaceKind = 'project' | 'dialogue';
 
 export const NEW_SESSION_AGENT_OPTIONS: readonly { kind: NewSessionAgentKind; label: string }[] = [
@@ -189,13 +190,6 @@ export interface CreateSessionResult {
   usedProjectContext?: boolean;
 }
 
-export interface RecentWorkspaceOption {
-  workingDir: string;
-  title: string;
-  sessionCount: number;
-  lastActivityAt: string;
-}
-
 export interface NewSessionDeviceOption {
   deviceId: string;
   name: string;
@@ -275,6 +269,7 @@ export interface NewSessionCreatePreview {
 
 export interface NewSessionDraftContentState {
   attachmentCount?: number;
+  failedAttachmentName?: string;
 }
 
 export function serializeNewSessionDeviceOptions(
@@ -356,6 +351,9 @@ export function validateNewSessionDraft(
     return i18n.t('session.new.enterProjectPath');
   }
   if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (content.failedAttachmentName !== undefined) {
+    return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
+  }
   if (!hasFirstMessagePayload(draft, content)) return i18n.t('session.new.enterFirstMessageOrAttachment');
   return null;
 }
@@ -536,18 +534,6 @@ export function buildRecentWorkspaceOptions(
   return [...byPath.values()]
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir))
     .slice(0, Math.max(0, limit));
-}
-
-export interface NewSessionRuntime {
-  agentKind: NewSessionAgentKind;
-  model: string;
-  effort: string;
-  /**
-   * 来源(供应商)id;null = 跟随被控端默认路由。跟随最近会话 / 取模型列表首项时连同
-   * model 一起带出 —— 只带 model 不带来源会把自定义供应商模型(如 deepseek-v4-flash)
-   * 回落到默认网关,网关无该裸 id → 400 Invalid model name(#1898)。
-   */
-  providerId: string | null;
 }
 
 type NewSessionDefaultModel = {

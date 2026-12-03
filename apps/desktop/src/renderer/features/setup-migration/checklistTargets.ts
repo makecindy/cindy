@@ -25,11 +25,14 @@ export function checklistRoute(item: SetupMigrationChecklistItem): string {
     case 'local-model':
       return '/settings?tab=providers';
     case 'mcp-token':
+    case 'local-mcp':
       return '/settings?tab=builtin-tools';
     case 'builtin-key':
       return `/settings?tab=${BUILTIN_KEY_TABS[item.ref ?? ''] ?? 'providers'}`;
     case 'im-channel':
-      return '/settings?tab=im-bot&imGroup=personal';
+      return item.ref === 'slack' || item.ref === 'x'
+        ? '/settings?tab=im-bot&imGroup=cindy'
+        : '/settings?tab=im-bot&imGroup=personal';
     case 'computer-use':
       return '/settings?tab=computer-use';
     case 'remote-desktop':

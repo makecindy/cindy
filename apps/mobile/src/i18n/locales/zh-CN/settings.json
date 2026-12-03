@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜漫步",
         "cindy-neon": "霓光侧影",
         "cindy-prism": "棱镜碎光"
-      }
+      },
+      "followApp": "跟随应用",
+      "followAppHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；当前跟随应用壁纸：{{name}}。",
+      "companionHint": "进入这位伙伴时，整个应用会切换为这里的壁纸；选择「跟随应用」可恢复应用壁纸。"
     },
     "userBubble": {
       "title": "我的消息气泡颜色",
@@ -117,6 +120,22 @@
         "wordmark": "Cindy 字标",
         "mark": "Cindy 符号"
       }
+    },
+    "readingScale": {
+      "title": "阅读字号",
+      "options": {
+        "xs": "特小",
+        "sm": "小",
+        "md": "默认",
+        "lg": "大",
+        "xl": "特大"
+      },
+      "preview": "我整理好了这次讨论的要点，方便你稍后阅读。",
+      "saveFailed": "无法保存此外观设置。"
+    },
+    "colorBlindFriendly": {
+      "title": "色盲友好状态色",
+      "saveFailed": "无法保存此外观设置。"
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

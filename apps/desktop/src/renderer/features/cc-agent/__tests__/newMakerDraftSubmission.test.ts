@@ -91,7 +91,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -265,8 +265,9 @@ async function submit(options: {
   };
   branchSaving?: boolean;
   currentBranch?: string | null;
-  displayedBranch?: string;
+  displayedBranch?: string | null;
   detectFailure?: boolean;
+  gitInstalled?: boolean;
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
   /** 首条 / 目标文案推导出的标题预览；默认算不出预览。 */
@@ -332,8 +333,9 @@ async function submit(options: {
   const hasWorktree = options.worktree?.enabled ?? options.worktreeSkills !== undefined;
   const detectCwd = vi.fn(async () => {
     if (options.detectFailure) throw new Error('fixture probe failed');
-    return { gitInstalled: true, isGitRepo: true, isInsideWorktree: false,
-      repoRoot: baseRepo, currentBranch: options.currentBranch === null ? undefined : options.currentBranch ?? 'main' };
+    const gitInstalled = options.gitInstalled ?? true;
+    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: false,
+      repoRoot: gitInstalled ? baseRepo : undefined, currentBranch: gitInstalled ? (options.currentBranch === null ? undefined : options.currentBranch ?? 'main') : undefined };
   });
   let worktreeSkills = options.worktreeSkills;
   const listAgentSkills = vi.fn(async (_agent, params) => ({ success: true,
@@ -492,7 +494,7 @@ async function submit(options: {
       ? { enabled: options.worktreeEnabled ?? true, confirmedIneligible: false, baseRepo, name: 'creator', sourceBranch: 'other-branch', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true }
       : { enabled: false, confirmedIneligible: true } },
     wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
-      displayedBranch: options.displayedBranch ?? 'main', refresh: refreshDisplayedBranch } },
+      displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
     wtCheckoutBusyRef: { current: options.checkoutBusy ?? false },
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
@@ -611,6 +613,22 @@ async function submit(options: {
 }
 
 describe('homepage submission to Main admission and first-message handoff', () => {
+  // #14211, unit: exercise the real ordinary/goal submit callbacks after a confirmed
+  // deletion, even if a catalog later offers the exact same source ID again.
+  // The existing unavailable-source cases only covered missing catalog entries.
+  it.each(['send', 'goal'] as const)('requires explicit reselection before %s even when the source reappears', async entry => {
+    const issue = draftEffort.savedDraftModelIssue({
+      agent: 'pi', model: modelId, providerId, selectionPending: true,
+      engineAvailable: true, enginesLoaded: true, enginesLoading: false,
+      providers: [provider()], providersLoading: false, providersLoadFailed: false,
+    });
+    expect(issue).toBe('source');
+    const result = await submit({ entry, localModelIssueText: issue ? `savedModel.${issue}` : undefined });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
   it.each(['send', 'goal'] as const)('keeps the draft when the saved route blocks %s', async (entry) => {
     const result = await submit({ entry, localModelIssueText: 'Saved engine unavailable' });
     expect(result.ipcCreate).not.toHaveBeenCalled();
@@ -864,6 +882,46 @@ describe('homepage submission to Main admission and first-message handoff', () =
       expect(result.refreshDisplayedBranch).toHaveBeenCalledOnce();
     }
     else expect(String(result.errors[0])).toContain('ccAgent.draft.branchCheckFailed');
+  });
+
+  // 回归: worktree 关闭且页面未确认 Git 仓库/未展示分支(初始探测失败 displayedBranch=null
+  // 或无 Git 环境 gitInstalled=false)时，不得用 branchCheckFailed 阻断普通项目任务创建；
+  // 已确认 Git 仓库(baseRepo 非空)但复检发现 git 消失仍保持 branchCheckFailed。
+  // 生产入口: NewMakerDraftRoute send/goal -> checkDraftBranchBeforeStart; tier: unit。
+  it.each(['send', 'goal'] as const)('allows %s when worktree is OFF and initial detectCwd failed with no displayed branch', async entry => {
+    const result = await submit({
+      entry,
+      detectFailure: true,
+      displayedBranch: null,
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: '', confirmedIneligible: null, baseRepo: null },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.detectCwd).not.toHaveBeenCalled();
+    expect(result.createSession).toHaveBeenCalledOnce();
+  });
+
+  it('allows ordinary project start when baseRepo was never confirmed and live probe reports git missing, while keeping failure for confirmed repos', async () => {
+    const unconfirmed = await submit({
+      entry: 'send',
+      gitInstalled: false,
+      displayedBranch: 'HEAD',
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: '', confirmedIneligible: null, baseRepo: null },
+    });
+    expect(unconfirmed.toastError).not.toHaveBeenCalled();
+    expect(unconfirmed.createSession).toHaveBeenCalledOnce();
+
+    const confirmed = await submit({
+      entry: 'send',
+      gitInstalled: false,
+      displayedBranch: 'main',
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: 'main', confirmedIneligible: false, baseRepo: '/fixture/repo' },
+    });
+    expect(confirmed.createSession).not.toHaveBeenCalled();
+    expect(confirmed.toastError).toHaveBeenCalledWith('ccAgent.draft.branchCheckFailed');
   });
   it.each(['send', 'goal'] as const)('waits for the new project branch preference before %s', async entry => {
     const result = await submit({ entry, worktree: {
@@ -1191,7 +1249,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(resolveDraftModelGroup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       context: expect.objectContaining({ effort: 'high', taskEffort: true }),
     }));
-    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true });
+    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true, taskEffortLevel: 'high' });
   });
 
   // 模型组选到另一台电脑上的来源：两条新建路径都要把运行位置带进任务，登录检查读那台的目录，
@@ -1851,5 +1909,178 @@ describe('controlled-computer plugin engine submission', () => {
     expect(result.toastWarning).toHaveBeenCalledWith('newChat.pluginEngines.unavailable');
     expect(result.invokeRemote).not.toHaveBeenCalled();
     expect(result.createSession).not.toHaveBeenCalled();
+  });
+
+  // 生产入口与可观察结果：NewMakerDraftRoute 真实的 pluginEnginesProps.onSelectEffort；
+  // 仅调当前插件引擎模型强度时保留既有 modelGroup 与 sourcePinned，不把合并路由误清并钉死；
+  // 调到其他模型/设备时则走完整选择分支，清掉 modelGroup 并钉选 sourcePinned。
+  // 规则依据：docs/product-rules/model-groups.md — 合并路由草稿仅调强度不脱离智能路由。
+  // 覆盖缺口：此前 pluginEnginesProps 未提供 onSelectEffort，收起态快捷按钮直接走 onSelect 导致合并路由丢失。
+  // 最小失败输入与 tier：unit；草稿处于合并插件引擎路由，调用 onSelectEffort 只改 effort。
+  it('preserves merged modelGroup and sourcePinned when onSelectEffort adjusts only effort on the active plugin engine (local and controlled)', () => {
+    // 1. 本机草稿（含合并路由）
+    let localDraft = {
+      pluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        deviceId: 'dev-seoul',
+        modelId: 'gemini-3-pro',
+        effort: 'medium' as const,
+        permissionMode: 'default' as const,
+      },
+      pluginModel: null,
+      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+      sourcePinned: false,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    };
+    const localPatchDraft = vi.fn((patch: Record<string, unknown>) => {
+      localDraft = { ...localDraft, ...patch };
+    });
+    const buildLocalProps = runInNewContext(executable('pluginEnginesProps'), {
+      pluginEnginesAllowed: true,
+      controlledPluginEnginesAllowed: false,
+      effectiveDeviceLinkDeviceId: null,
+      pluginEngineList: [activePluginEngine.engine],
+      pluginEngineDevices: [],
+      pluginEngineChoices: [activePluginEngine.engine],
+      activePluginEngine,
+      dlPluginEngine: null,
+      readPluginEngineCatalogues: vi.fn(),
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      getDraft: () => localDraft,
+      patchDraft: localPatchDraft,
+      getDraftPermissionPreference: () => 'default',
+      isPluginEnginePermissionModeId: () => true,
+      setDlSel: vi.fn(),
+      dlSeedKeyRef: { current: null },
+      dlSeedCapabilitiesRef: { current: null },
+      dlRuntimeTouchedRef: { current: false },
+      dlExplicitChoiceRef: { current: false },
+      setRemoteDraftPluginEngine: vi.fn(),
+      remoteDraftPermissionForDevice: null,
+      remoteDraftPermissionRef: { current: null },
+    });
+    const localProps = buildLocalProps();
+    localProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      deviceId: 'dev-seoul',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(localDraft.pluginEngine.effort).toBe('high');
+    expect(localDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+    expect(localDraft.sourcePinned).toBe(false);
+
+    // 调到另一台设备的同一模型：视为切换具体成员，清掉 modelGroup 并钉选 sourcePinned。
+    localProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    });
+    expect(localDraft.pluginEngine).toEqual(expect.objectContaining({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    }));
+    expect(localDraft.modelGroup).toBeNull();
+    expect(localDraft.sourcePinned).toBe(true);
+
+    // 2. 被控电脑草稿（含合并路由）
+    let remoteDraft = {
+      modelGroup: { type: 'route' as const, id: 'src:antigravity|gemini-3-pro' },
+      sourcePinned: false,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    };
+    let remoteSel: { deviceId: string; selection: PluginEngineSelection } | null = {
+      deviceId: 'task-b',
+      selection: { providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', effort: 'medium' },
+    };
+    const remotePatchDraft = vi.fn((patch: Record<string, unknown>) => {
+      remoteDraft = { ...remoteDraft, ...patch };
+    });
+    const setRemoteDraftPluginEngine = vi.fn(
+      (updater: (prev: typeof remoteSel) => typeof remoteSel) => {
+        remoteSel = updater(remoteSel);
+      },
+    );
+    const buildControlledProps = runInNewContext(executable('pluginEnginesProps'), {
+      pluginEnginesAllowed: false,
+      controlledPluginEnginesAllowed: true,
+      effectiveDeviceLinkDeviceId: 'task-b',
+      pluginEngineList: [],
+      pluginEngineDevices: [],
+      pluginEngineChoices: [activePluginEngine.engine],
+      activePluginEngine,
+      dlPluginEngine: remoteSel.selection,
+      readPluginEngineCatalogues: vi.fn(),
+      setAlternateModel: vi.fn(),
+      forgetRemoteAlternateDraftModel: vi.fn(),
+      getDraft: () => remoteDraft,
+      patchDraft: remotePatchDraft,
+      getDraftPermissionPreference: () => 'default',
+      isPluginEnginePermissionModeId: () => true,
+      setDlSel: vi.fn(),
+      dlSeedKeyRef: { current: null },
+      dlSeedCapabilitiesRef: { current: null },
+      dlRuntimeTouchedRef: { current: false },
+      dlExplicitChoiceRef: { current: false },
+      setRemoteDraftPluginEngine,
+      remoteDraftPermissionForDevice: null,
+      remoteDraftPermissionRef: { current: null },
+    });
+    const controlledProps = buildControlledProps();
+    controlledProps.onSelectEffort({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(remoteSel?.selection.effort).toBe('high');
+    expect(remoteDraft.modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+    expect(remoteDraft.sourcePinned).toBe(false);
+    expect(remotePatchDraft).not.toHaveBeenCalled();
+
+    // 3. 远控选择具体插件模型不污染本机持久草稿的 sourcePinned；切回本机后仍保留未钉选态，
+    // 远控期间则由 modelGroupsProps.memberPinned = draft.sourcePinned || !!dlPluginEngine 推导钉选。
+    controlledProps.onSelect({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'low',
+    });
+    expect(remoteDraft.modelGroup).toBeNull();
+    expect(remoteDraft.sourcePinned).toBe(false);
+    remotePatchDraft.mockClear();
+    controlledProps.onSelect({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(remotePatchDraft).not.toHaveBeenCalled();
+    expect(remoteDraft.sourcePinned).toBe(false);
+
+    const buildModelGroupsProps = (dlPluginEngine: PluginEngineSelection | null) =>
+      runInNewContext(executable('modelGroupsProps'), {
+        modelGroupsAllowed: true,
+        modelGroupsConfig: { routes: [], sourceRoutes: [] },
+        effectiveDisplayModelGroup: null,
+        navigate: vi.fn(),
+        isDeviceLinkDraft: Boolean(dlPluginEngine),
+        effectiveRemoteHostId: null,
+        modelGroupDevices: [],
+        setAlternateModel: vi.fn(),
+        forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine,
+        attachAlternateModelGroup: vi.fn(() => false),
+        routeTaskEffortKey: null,
+        routeTaskEffortValue: null,
+        setRouteTaskEffort: vi.fn(),
+        getDraft: () => remoteDraft,
+        patchDraft: remotePatchDraft,
+        draft: remoteDraft,
+        dlPluginEngine,
+      })();
+    expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
+    expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
   });
 });

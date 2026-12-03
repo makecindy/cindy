@@ -3366,7 +3366,30 @@ describe('makerChatStore text delta batching', () => {
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
   });
 
-  it('does not flip product isRunning for background compact status', () => {
+  it('projects an active Codex manual compaction until its foreground status ends', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'status',
+        source: 'codex',
+        data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true,
+          tokenUsage: 0, contextTokens: 415010, contextWindow: 500000,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBe(true);
+
+    emitStatus({ status: 'Done', isRunning: false });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBeUndefined();
+  });
+
+  // ACP sends the manual marker on a background status. The picker wait
+  // behavior in model-selector-unified.md only uses the foreground Codex status.
+  it.each([
+    { source: 'pi', compactFields: { tokenUsage: 0 } },
+    { source: 'acp', compactFields: { manualCompact: true } },
+  ])('keeps $source background compaction out of the foreground turn state', ({ source, compactFields }) => {
     emitStatus({ status: 'Done', isRunning: false });
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
 
@@ -3374,12 +3397,12 @@ describe('makerChatStore text delta batching', () => {
       sessionId: SESSION_ID,
       event: {
         type: 'status',
-        source: 'pi',
+        source,
         turnScope: 'background',
         data: {
           status: 'Compacting context…',
           isRunning: true,
-          tokenUsage: 0,
+          ...compactFields,
           contextTokens: 415010,
           contextWindow: 500000,
         },
@@ -3388,6 +3411,7 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.agentStatus.isRunning).toBe(false);
+    expect(snap.agentStatus.manualCompact).toBeUndefined();
     expect(snap.agentStatus.status).toBe('Compacting context…');
     expect(snap.agentStatus.contextTokens).toBe(415010);
     expect(snap.agentStatus.contextWindow).toBe(500000);
@@ -3486,6 +3510,7 @@ describe('makerChatStore text delta batching', () => {
       preserveWorkspace: true,
     });
     expect(input.retryLastError).toHaveBeenCalledOnce();
+    expect(input.retryLastError).toHaveBeenCalledWith(SESSION_ID);
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
@@ -3794,6 +3819,25 @@ describe('makerChatStore text delta batching', () => {
     makerChatStore.purgeSession(SESSION_ID);
     await reloadHistory([errorTailUserRow, persistedErrorRow('legacy-timeout', 'upstream timed out', { dismissed: true }), errorTailLocationRow]);
     expect(findErrorTailMessage(makerChatStore.getSnapshot(SESSION_ID).messages)).toBeNull();
+  });
+
+  // 测试价值：验证未绑定 errorPersistId 的实时错误横幅在历史尚未加载完前被用户关闭后，
+  // 历史加载完成时会同步把匹配的尾部 error 行标 dismissed，不会再弹出第二层 ErrorTailErrorBanner；
+  // 此前 _disposedLiveErrorIntents 只在 error-persisted 脏信号到达时消费，忽略已经落库的首次历史加载；
+  // 生产入口 makerChatStore.clearError + ensureInitialMessages + findErrorTailMessage；
+  // 最小失败输入为未带 errorPersistId 的投影 -> clearError -> reloadHistory；tier: unit。
+  it('disposes a matching persisted tail error when history finishes loading after an unbound live dismiss', async () => {
+    const error = persistedErrorRow('already-persisted-overload', 'Selected model is at capacity.');
+    onInputProjection?.(projection(SESSION_ID, { error: 'Selected model is at capacity.' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).historyLoaded).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBeNull();
+
+    makerChatStore.clearError(SESSION_ID);
+    await reloadHistory([errorTailUserRow, error]);
+
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(messageService.dismissError).toHaveBeenCalledWith(SESSION_ID, 'already-persisted-overload');
+    expect(findErrorTailMessage(state.messages, state.disposedErrorPersistId)).toBeNull();
   });
 
   it('keeps a newer same-text failure while an exact-ID dismissal is pending across a location record', async () => {

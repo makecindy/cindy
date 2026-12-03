@@ -1,3 +1,5 @@
+import { sharedTaskRecoveryReason } from './sharedTaskRecovery.js';
+
 /**
  * 提供方整台电脑的远程任务额度；包含空闲但尚未释放的运行实例。
  * idleMinutes：任务不忙且闲置满这么多分钟，提供方就结束它的 Agent 进程、还出名额(0 = 不收回)。
@@ -91,6 +93,9 @@ export function remoteAgentLimitErrorKey(error: unknown): string | null {
   const message = error instanceof Error ? error.message : typeof error === 'string'
     ? error : (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return null;
+  // Shared-task recovery failures wrap capacity/rate causes in [REMOTE_AGENT_BUSY]
+  // for wire compatibility; never misclassify them as single-host task limits.
+  if (sharedTaskRecoveryReason(message)) return null;
   const reason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
   return reason ? `chat.remoteError.REMOTE_AGENT_${reason}`
     : message.includes('[REMOTE_AGENT_BUSY]') ? 'chat.remoteError.REMOTE_AGENT_BUSY' : null;

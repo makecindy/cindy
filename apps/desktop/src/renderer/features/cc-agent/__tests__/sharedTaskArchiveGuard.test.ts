@@ -3,6 +3,12 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
+import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
+import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+
+vi.mock('@/features/scheduler/lib/archiveScheduleWarning', () => ({
+  loadActiveBoundScheduleNames: vi.fn(),
+}));
 
 // Execute the actual sidebar callbacks without mounting its unrelated stores.
 const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(process.cwd(),
@@ -143,14 +149,17 @@ describe('sidebar inbox Done with a bound automation', () => {
       toast: { warning: vi.fn() }, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
-      loadActiveBoundScheduleNames: async () => names, markSessionsRead,
+      shouldKeepCompletedTaskActive, markSessionsRead,
       viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
       runSessionAction: (id: string, action: string) => runSessionAction(id, action),
     });
-    return { session, run: () => handler('task', 'complete'), runSessionAction, markSessionsRead, handleSessionClick, navigate };
+    return { session, run: () => {
+      vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
+      return handler('task', 'complete');
+    }, runSessionAction, markSessionsRead, handleSessionClick, navigate };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
@@ -210,6 +219,8 @@ describe('sidebar inbox Done with a bound automation', () => {
 });
 
 describe('explicit read of a remote automation result', () => {
+  const readSource = ts.createSourceFile('useMarkSessionsRead.ts', readFileSync(resolve(process.cwd(),
+    'src/renderer/features/cc-agent/hooks/useMarkSessionsRead.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
   function remoteRead() {
     const remoteIndex = new Map([
       ['task', { unreadRunIds: ['current-run'] }],
@@ -217,18 +228,20 @@ describe('explicit read of a remote automation result', () => {
     ]);
     const readRemoteScheduleIndex = vi.fn().mockResolvedValue(remoteIndex);
     const markScheduleRunsReadAndSync = vi.fn().mockResolvedValue({ processed: ['current-run'], failed: [] });
+    const invalidateSessionScrollBookmark = vi.fn();
     const toast = { error: vi.fn() };
     const read = callback('markSessionsRead', {
-      clearSessionAttentionMany: vi.fn(), readRemoteScheduleIndex, markScheduleRunsReadAndSync,
+      clearSessionAttentionMany: vi.fn(), invalidateSessionScrollBookmark, readRemoteScheduleIndex, markScheduleRunsReadAndSync,
       remoteProjectsStore: { getSessionScheduleInfo: () => undefined },
-      scheduleSessionIndex: new Map([['task', { unreadRunIds: ['local-run'] }]]),
+      getPublishedAutomationScheduleSessionIndex: () => new Map([['task', { unreadRunIds: ['local-run'] }]]),
       toast, t: (key: string) => key,
-    });
-    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, toast };
+    }, readSource);
+    return { read: () => read(['task'], 'studio', { announce: false }), readRemoteScheduleIndex, markScheduleRunsReadAndSync, invalidateSessionScrollBookmark, toast };
   }
   it('reads the owner snapshot when the completion arrives before the mirrored run', async () => {
     const h = remoteRead();
     expect(await h.read()).toBe(true);
+    expect(h.invalidateSessionScrollBookmark).toHaveBeenCalledWith('task', 'studio');
     expect(h.readRemoteScheduleIndex).toHaveBeenCalledWith('studio');
     expect(h.markScheduleRunsReadAndSync).toHaveBeenCalledWith(['current-run'], 'studio');
   });
@@ -236,6 +249,7 @@ describe('explicit read of a remote automation result', () => {
     const h = remoteRead();
     h.markScheduleRunsReadAndSync.mockResolvedValueOnce({ processed: [], failed: ['current-run'], firstError: 'offline' });
     expect(await h.read()).toBe(false);
+    expect(h.invalidateSessionScrollBookmark).not.toHaveBeenCalled();
     expect(h.toast.error).toHaveBeenCalled();
   });
   // PR #11796: writes can all succeed while the controller mirror stays stale.
@@ -284,7 +298,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       'src/renderer/features/cc-agent', entry.file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const preflight = deferred<'clean' | 'dirty' | 'unknown'>();
     const decision = deferred<boolean>();
-    const session = { id: 'task', deviceLinkDeviceId: 'device-1' };
+    const session = { id: 'task', deviceLinkDeviceId: 'device-1', pinnedAt: null as string | null };
     let selectedTask: string | null = 'task';
     let rowVisible = true;
     // Both the previous optimistic entry and the actual archive change selection.
@@ -303,12 +317,14 @@ describe('archive preserves the current task until preflight and confirmation fi
       ));
     const bindings = {
       window: { electronAPI: { binding: { resolveSession: attachment } } },
-      toast: { error: vi.fn(), warning: vi.fn() }, t: (key: string) => key,
+      toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() }, t: (key: string) => key,
       sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, remoteWritesBlocked: false,
       resolveWorktreeRemovalPreflight: resolvePreflight,
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),
+      shouldKeepCompletedTaskActive,
+      markSessionsRead: vi.fn(async () => true),
       loadActiveBoundSchedules: schedules,
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
@@ -333,10 +349,46 @@ describe('archive preserves the current task until preflight and confirmation fi
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
       attachment, schedules,
       selected: () => selectedTask, visible: () => rowVisible,
-      archive: () => callback(entry.handler, bindings, entrySource)('task', 'archive'),
+      session, markSessionsRead: bindings.markSessionsRead,
+      archive: () => entry.name === 'header'
+        ? callback(entry.handler, bindings, entrySource)()
+        : callback(entry.handler, bindings, entrySource)('task', 'archive'),
+      completeInHeader: async () => {
+        vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(new Map(
+          scheduleNames.length ? [['task', scheduleNames]] : [],
+        ));
+        const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
+        const listener = callback('unsubFallback', {
+          sharedGuest: false, isArchived: false, isEmpty: false, taskListMode: 'inbox', handleArchive,
+        }, entrySource);
+        expect(listener({ type: 'archive-or-complete-task' })).toBe(true);
+        expect(handleArchive).toHaveBeenCalledWith('complete');
+        await handleArchive.mock.results[0]?.value;
+      },
       finish: async (confirmed: boolean) => { decision.resolve(confirmed); },
     };
   }
+
+  it.each(['pinned', 'automation'])('keeps a %s task active when completing through the window header', async (kind) => {
+    const h = archiveHarness(entrypoints[1]!, kind === 'automation' ? ['Nightly check'] : []);
+    if (kind === 'pinned') h.session.pinnedAt = '2026-12-01';
+    await h.completeInHeader();
+    expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], 'device-1', { announce: false });
+    expect(h.resolvePreflight).not.toHaveBeenCalled();
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+  });
+
+  it('still requires the worktree decision for a normal task completed through the window header', async () => {
+    const h = archiveHarness(entrypoints[1]!);
+    const completing = h.completeInHeader();
+    await vi.waitFor(() => expect(h.resolvePreflight).toHaveBeenCalledOnce());
+    h.preflight.resolve('dirty');
+    await vi.waitFor(() => expect(h.confirmDialog).toHaveBeenCalledWith('dirty', []));
+    await h.finish(false);
+    await completing;
+    expect(h.markSessionsRead).not.toHaveBeenCalled();
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+  });
 
   // Unit: replaces the stale sidebar source-order assertions (CI #6863).
   // Holding both earlier checks makes a prematurely sampled clean worktree

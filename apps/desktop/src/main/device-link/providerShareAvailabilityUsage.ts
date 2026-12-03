@@ -2,6 +2,9 @@ import { shareAvailabilityRequest } from './providerShareAvailabilityTransport.j
 import {
   classifyStandbySyncFailure,
   expectedErrorsForStandbyProbe,
+  isStandbyDisabledConverged,
+  isStandbyUsageAbsentConverged,
+  markStandbyUsageAbsentConverged,
   standbyUsageImportBackoff,
   standbyUsageReportBackoff,
 } from './providerShareAvailabilityBackoff.js';
@@ -157,6 +160,7 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
   const usage = getProviderShareUsageStore();
   if (!usage) return;
   const key = usageImportKey(shareId);
+  if (isStandbyUsageAbsentConverged(key)) return;
   if (standbyUsageImportBackoff.remaining(key) > 0) return;
   const priorKind = standbyUsageImportBackoff.kind(key);
   const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
@@ -171,6 +175,12 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
       if (usageImportKey(shareId) !== key) throw new ProviderShareScopeChangedError();
       const kind = classifyStandbySyncFailure(error);
       if (!kind) throw error;
+      if (kind === 'not_found' && cursor === '' && isStandbyDisabledConverged(key)) {
+        markStandbyUsageAbsentConverged(key);
+        standbyUsageImportBackoff.success(key);
+        log.debug('shared standby usage absent while locally disabled', { action: 'usage-read', kind });
+        return;
+      }
       const state = standbyUsageImportBackoff.fail(key, kind);
       const details = { action: 'usage-read', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
       if (state.firstFailure) log.warn('shared standby usage sync unavailable', details);

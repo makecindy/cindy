@@ -8,6 +8,7 @@
  * Maker / Desktop is a separate step; this module has no host dependencies.
  */
 
+import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname, resolve as resolvePath } from 'node:path';
@@ -25,7 +26,11 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
+  ACP_SIGN_IN_REQUIRED_MESSAGE,
+} from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -152,6 +157,13 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/**
+ * A reply segment emitted inside a long-running turn (for example before the agent
+ * waits on an internal timer or background subagent) has no `done` yet. Closing the
+ * open text segment after this much silence persists it without ending the turn or
+ * splitting ordinary streaming pauses.
+ */
+export const ACP_IN_TURN_TEXT_IDLE_MS = 15_000;
 /** A native `/compact` still running after this long is cancelled and reported as failed. */
 export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -417,13 +429,21 @@ class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
+  private announced = new Set<string>();
 
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
       this.target.handleNotification(method, params);
       return;
     }
-    if (method === 'session/update' && STATE_UPDATES.has(asRecord(params.update).sessionUpdate)) this.buffered.push(params);
+    if (method !== 'session/update') return;
+    const update = asRecord(params.update);
+    if (update.sessionUpdate === 'subagent_update') {
+      const childId = asNonEmptyString(update.sessionId);
+      if (childId && this.announced.size < 1024) this.announced.add(childId);
+    }
+    if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
+      || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
   async request(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
@@ -443,13 +463,16 @@ class AcpRouter {
     const buffered = this.buffered;
     const cutoff = this.replayCutoff;
     this.buffered = [];
+    this.announced.clear();
     this.replayCutoff = 0;
     for (let i = 0; i < buffered.length; i += 1) {
       const params = buffered[i]!;
       // The handshake response carries the newest configuration up to cutoff; only earlier updates are stale replay.
       const kind = asRecord(params.update).sessionUpdate;
       if (dropConfigUpdates && i < cutoff && (kind === 'config_option_update' || kind === 'current_mode_update')) continue;
-      session.handleNotification('session/update', params);
+      const history = session.resumeOutcome === 'loaded' && i < cutoff;
+      if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
+      session.handleNotification('session/update', params, history);
     }
   }
 }
@@ -491,6 +514,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        subagents: {},
         elicitation: { form: {} },
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
@@ -814,6 +838,7 @@ export class AcpSession {
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly subagents: AcpSubagents;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
@@ -874,8 +899,6 @@ export class AcpSession {
   private resolver: InteractionResolver | null = null;
   private turn: ActiveTurn | null = null;
   private turnSeq = 0;
-  private permissionSeq = 0;
-  private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private lastTurnUsage: AcpTurnUsage | null = null;
   private readonly generationTiming: AcpGenerationTiming;
@@ -889,6 +912,7 @@ export class AcpSession {
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
+  private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -982,11 +1006,13 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    this.translator = new AcpUpdateTranslator({
-      blockIdPrefix: `acp-${init.sessionId}`,
+    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+      blockIdPrefix,
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
+    this.translator = createTranslator(`acp-${init.sessionId}`);
+    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
     const emitAutoReviewRuntimeNotice = (message: string): void => {
       if (this.ended) return;
       this.queue.push({ type: 'error', data: { message, isTerminal: false } });
@@ -1102,7 +1128,7 @@ export class AcpSession {
 
   private hasBackgroundWork(): boolean {
     if (this.ended || this.turn) return false;
-    if (this.translator.openToolCount() > 0) return true;
+    if (this.translator.openToolCount() > 0 || this.subagents.hasRunningChild) return true;
     return this.lastBackgroundAt > 0 && this.now() - this.lastBackgroundAt <= ACP_BACKGROUND_QUIET_MS;
   }
 
@@ -1252,6 +1278,7 @@ export class AcpSession {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
           if (reply.outcome === 'injected' && this.turn === turn) {
+            this.clearInTurnTextIdleClose();
             this.generationTiming.noteSteerInjected(this.now());
             this.emit(this.translator.flushPending());
           }
@@ -1574,6 +1601,7 @@ export class AcpSession {
     // Output the agent wrote between turns is closed off first, as before an ordinary turn.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1758,9 +1786,14 @@ export class AcpSession {
   }
 
   /** @internal Called by the connection router. */
-  handleNotification(method: string, params: AcpRecord): void {
-    if (method !== 'session/update' || params.sessionId !== this.id) return;
+  handleNotification(method: string, params: AcpRecord, replay = false): void {
+    if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    if (replay && update.sessionUpdate === 'subagent_update') {
+      this.subagents.announce(this.id, params.sessionId, update, true);
+      return;
+    }
+    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -1796,6 +1829,11 @@ export class AcpSession {
         }
         this.emit(this.translator.handleUpdate(update));
         if (this.turn) {
+          if (update.sessionUpdate === 'agent_message_chunk') {
+            this.armInTurnTextIdleClose(this.turn);
+          } else {
+            this.clearInTurnTextIdleClose();
+          }
           if (this.observeTurnSpeedUpdate(update)) {
             this.emitRunningStatus();
           }
@@ -1833,13 +1871,31 @@ export class AcpSession {
     this.backgroundSegmentTimer = null;
   }
 
+  /** Closes an open in-turn text segment after prolonged silence so it persists without ending the turn. */
+  private armInTurnTextIdleClose(turn: ActiveTurn): void {
+    this.clearInTurnTextIdleClose();
+    this.inTurnTextIdleTimer = setTimeout(() => {
+      this.inTurnTextIdleTimer = null;
+      if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
+        this.emit(this.translator.flushPendingText());
+      }
+    }, ACP_IN_TURN_TEXT_IDLE_MS);
+    this.inTurnTextIdleTimer.unref?.();
+  }
+
+  private clearInTurnTextIdleClose(): void {
+    if (!this.inTurnTextIdleTimer) return;
+    clearTimeout(this.inTurnTextIdleTimer);
+    this.inTurnTextIdleTimer = null;
+  }
+
   /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
-    if (method === 'session/request_permission' && params.sessionId === this.id) {
+    if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return { outcome: await this.decidePermission(params, signal) };
     }
     if (method === ACP_ELICITATION_CREATE_METHOD
-      && (params.sessionId === undefined || params.sessionId === this.id)) {
+      && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return this.handleElicitation(params, signal);
     }
     // fs/* and terminal/* are not advertised in phase 1.
@@ -1966,6 +2022,7 @@ export class AcpSession {
     // Only an admitted turn supersedes ongoing background work.
     this.emit(this.translator.flushPending());
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
@@ -2005,6 +2062,7 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    this.translator.beginPrompt();
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2048,6 +2106,11 @@ export class AcpSession {
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
           }
+          return;
+        }
+        if (!turn.cancelTimer && stopReason === 'end_turn' && this.translator.licenseWarning()) {
+          // An account failure, not an answer: the pool cools the account and clients explain the license.
+          this.finishTurn(turn.token, { error: ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
           return;
         }
         this.finishTurn(turn.token, { stopReason });
@@ -2097,6 +2160,7 @@ export class AcpSession {
     const turn = this.turn;
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
+    this.clearInTurnTextIdleClose();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -2563,9 +2627,16 @@ export class AcpSession {
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
     if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
-    const { events, toolCall } = this.translator.noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
-    this.emit(events);
-    if (this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
+    const child = this.subagents.get(params.sessionId);
+    // A relative path in a different child cwd cannot be authorized as a path in the root.
+    if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
+      || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
+    const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
+      .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
+    if (child) this.subagents.tools(child, events);
+    else this.emit(events);
+    const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
       this.emitRunningStatus();
     }
     const rejectDecision = (): AcpPermissionOutcome => {
@@ -2731,9 +2802,10 @@ export class AcpSession {
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const baseRequest: InteractionRequest = {
       kind: 'permission',
-      requestId: `acp-permission-${++this.permissionSeq}`,
+      requestId: `acp-permission-${randomUUID()}`,
       toolUseId: toolCall.toolCallId,
       // A gated turn's confirmation goes through the channel's checks, which know tools by these names.
       toolName,
@@ -2792,9 +2864,10 @@ export class AcpSession {
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
     const toolCallId = asNonEmptyString(params.toolCallId);
+    // Desktop indexes pending interactions globally by requestId across sessions.
     const request: InteractionRequest = {
       kind: 'ask_user_question',
-      requestId: `acp-elicitation-${++this.elicitationSeq}`,
+      requestId: `acp-elicitation-${randomUUID()}`,
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };
@@ -3220,6 +3293,7 @@ export class AcpSession {
       this.emit(this.translator.settleOpenTools('interrupted'));
     }
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     if (info.reason === 'protocol-error') this.retireEndpoint();
   }
@@ -3259,12 +3333,14 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.subagents.close();
     this.ended = true;
     this.generationTiming.dispose();
     this.autoReviewDecisionCache.clear();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();
+    this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
     this.detachTransportClose?.();
     this.queue.end();

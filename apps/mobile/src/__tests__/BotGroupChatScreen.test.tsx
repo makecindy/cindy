@@ -7,6 +7,7 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
@@ -49,6 +50,7 @@ const h = vi.hoisted(() => ({
   }>(),
   inputFocus: vi.fn(),
   inputBlur: vi.fn(),
+  keyboardDismiss: vi.fn(),
   inputFocused: false,
   keyboardVisible: false,
   inputs: {} as Record<string, any>,
@@ -59,6 +61,7 @@ const h = vi.hoisted(() => ({
   scroll: null as any,
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
+  retainListCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
   speakerDisclosure: false,
@@ -79,6 +82,7 @@ const h = vi.hoisted(() => ({
 }));
 
 // Keep production message components; adapt native surfaces for jsdom.
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
@@ -122,7 +126,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
     scrollToOffset: ({ offset, animated }: any) => h.scrollTo({ y: offset, animated }), scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
-      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]), [data, renderItem, props.keyExtractor, h.rowWindow]);
+      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
+    [data, props.extraData, h.rowWindow, h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
@@ -186,7 +191,7 @@ vi.mock('react-native', () => {
       h.appStateListeners.add(listener); return { remove: () => h.appStateListeners.delete(listener) };
     } },
     BackHandler: { addEventListener: (_event: string, fn: () => boolean) => { h.hardwareBack = fn; return { remove() {} }; } },
-    Keyboard: { dismiss: () => {}, isVisible: () => h.keyboardVisible },
+    Keyboard: { dismiss: h.keyboardDismiss, isVisible: () => h.keyboardVisible },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(h.screenReader),
       addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
@@ -564,6 +569,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
+  h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -701,6 +707,25 @@ describe('group timeline', () => {
       await click('botGroup.openDiagram');
       expect(byId('diagramModal')?.getAttribute('data-source')).toBe(nextSource);
     } else expect(byId('botGroup.openDiagram')).toBeNull();
+  });
+
+  // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
+  // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
+  // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
+  it('keeps an 「@伙伴名 (主人)」 spelling whole and opens my own companion', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
+      authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
+    })] });
+    data.members = [
+      { botId: 'mine', actorKind: 'bot', name: 'Cindy', ownerName: 'Me', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ];
+    await render(data);
+    const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@Cindy (Me)');
+    expect(mention).toBeDefined();
+    await act(async () => mention!.click());
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('Me');
   });
 
   // PR #8818 / component: the identity matcher cannot reject a complete foreign
@@ -1012,6 +1037,23 @@ describe('group timeline', () => {
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 
+  it('keeps following initial content growth across intermediate layout scroll events on open', async () => {
+    await render();
+    h.scrollToEnd.mockClear();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(400, 2000);
+    });
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    // An intermediate native scroll sample before scrollToEnd settles must not unpin initial tail follow.
+    await act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: 0 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } }));
+    h.scrollToEnd.mockClear();
+    await act(async () => h.scroll.onContentSizeChange(400, 2600));
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  });
+
   // Unit regression: a ready group first used no bottom clearance, then lost 34pt
   // after the native SafeAreaView attached. Header clearance likewise arrived late.
   // Existing header tests skipped the first layout. The window snapshot is already
@@ -1207,6 +1249,9 @@ describe('group timeline', () => {
   });
 
   it('collapses consecutive joined notices into one line and expands inline for 3+ members', async () => {
+    // #13171: keep the three-member row mounted as LegendList does between taps.
+    // An eager renderItem mock showed the full list even when the phone kept the summary.
+    h.retainListCells = true;
     const joined = (id: string, sequence: number, authorName: string) => message(id, sequence, {
       kind: 'notice', authorKind: 'system', authorName, authorBotId: null, noticeCode: 'member-joined', content: 'Fallback text',
     });
@@ -1836,11 +1881,11 @@ describe('group composer', () => {
     expect(node.textContent).toContain('好的，我看看');
   });
 
-  it('offers 所有人 first, inserts a picked teammate and sends the resolved mentions', async () => {
-    await render(group({ openPlan: null }));
+  it('lists legacy local buddies before 所有人 and sends the picked buddy', async () => {
+    await render(parseBotGroupChatData(group({ openPlan: null }))!);
     await type('请 @');
     const options = [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map((entry) => entry.getAttribute('data-testid'));
-    expect(options).toEqual(['botGroup.mention.all', 'botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman']);
+    expect(options).toEqual(['botGroup.mention.mimi', 'botGroup.mention.abu', 'botGroup.mention.xiaoman', 'botGroup.mention.all']);
     await click('botGroup.mention.abu');
     expect(h.row.value).toBe('请 @阿布 ');
     await type('请 @阿布 写代码');
@@ -2171,6 +2216,93 @@ describe('group composer', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
   });
 
+  it('keeps mobile mention order across send confirmation and assistant switch changes', async () => {
+    h.chat.server = true;
+    const data = group({
+      openPlan: null,
+      serverBacked: true,
+      assistantEnabled: true,
+      supportsMentionAudiences: true,
+      allowMentionAllBots: true,
+      members: [
+        { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human', role: 'admin', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: 'Cindy (Chris)', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'owner-chris', actorId: 'owner-chris', name: 'Chris', actorKind: 'human', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'h-alice', actorId: 'h-alice', name: 'Alice', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      ],
+      messages: [
+        message('seed-own', 1, { authorKind: 'user', isSelf: true, createdAt: 5000, mentions: { all: false, botIds: ['h-alice'] } }),
+        message('seed-other', 2, { authorKind: 'user', isSelf: false, createdAt: 9000, mentions: { all: false, botIds: ['h-bob'] } }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    await type('@');
+    const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
+    const expectedOrder = [
+      'botGroup.mention.allBots',
+      'botGroup.mention.cindy',
+      'botGroup.mention.bot-mine',
+      'botGroup.mention.bot-other',
+      'botGroup.mention.all',
+      'botGroup.mention.self-me',
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+    ];
+    expect(optionIds()).toEqual(expectedOrder);
+    expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
+    expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.cindy')?.getAttribute('aria-label')).toBe('Cindy, groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.mention.groupBuddyTag');
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mentionDivider')?.nextElementSibling).toBe(byId('botGroup.mention.all'));
+    expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
+    await type('@Bob 看看');
+    await click('botGroup.composer.send');
+    await type('@');
+    expect(optionIds()).toEqual(expectedOrder);
+    await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
+      createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
+    expect(optionIds()).toEqual(expectedOrder);
+    // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
+    await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
+    expect(optionIds()).not.toContain('botGroup.mention.cindy');
+    await type('@Cindy');
+    expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+    expect(byId('botGroup.mentionDivider')).toBeNull();
+  });
+
+  // §9, unit: the server returns separate main and topic pages. No local send
+  // has populated the picker when the user's first mention came from another device.
+  it('keeps roster order when main and topic messages mention different members', async () => {
+    const data = group({ serverBacked: true, openPlan: null });
+    const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
+    const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
+    const topic = message('reply', 2, { authorKind: 'user', isSelf: true, threadRootId: 'root', content: '@阿布',
+      mentions: { all: false, botIds: ['abu'] } });
+    await render({ ...data, members, messages: [main] }, 'ready', undefined, '');
+    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
+    await type('@');
+    const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
+      .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
+      .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    const otherAccount = members.map(member => member.isSelf ? { ...member, actorId: 'another-user' } : member);
+    await render({ ...data, members: otherAccount, messages: [] }, 'ready', 'root', '');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+  });
+
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {
     const data = group({ openPlan: null });
     const namesakes = [{ ...data.members[0]!, name: 'Ann' }, { ...data.members[1]!, name: 'Ann' }];
@@ -2329,18 +2461,31 @@ describe('group attachments', () => {
     await focusComposer();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
     expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
-    // Sending waits for the upload and carries it.
+    // Sending dismisses the keyboard immediately while waiting for the upload, keeps the upload tray visible, then folds once sent.
     const photo = uploaded('att-1', 'a.jpg');
-    h.local.wait.mockImplementationOnce(async () => { await finishUpload(photo); return { failedCount: 0 }; });
+    let finishPendingUpload!: () => void;
+    h.local.wait.mockImplementationOnce(() => new Promise<{ failedCount: number }>((resolve) => {
+      finishPendingUpload = () => {
+        void finishUpload(photo).then(() => resolve({ failedCount: 0 }));
+      };
+    }));
     await act(async () => { h.row.onChangeText('看看这张'); });
-    await click('botGroup.composer.send');
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    let sendPromise!: Promise<void>;
+    await act(async () => {
+      sendPromise = Promise.resolve((byId('botGroup.composer.send') as HTMLButtonElement).click());
+    });
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('composer-row')?.getAttribute('data-card')).toBe('true');
+    expect(byId('tray.pending.l1')?.textContent).toBe('a.jpg');
+    await act(async () => { finishPendingUpload(); await sendPromise; });
     expect(h.chat.act).toHaveBeenLastCalledWith('send', {
       text: '看看这张', mentions: { all: false, botIds: [] }, clientId: 'uuid-1', attachments: [photo],
     });
     // Sent attachments leave the tray and are not reclaimed by the phone (the computer took them).
     expect(byId('botGroup.attachmentTray')).toBeNull();
-    // A delivered message folds the composer and keyboard away; a failed one keeps them (below).
-    expect(h.inputBlur).toHaveBeenCalled();
     expect(byId('composer-row')?.getAttribute('data-card')).toBe('false');
     expect(h.local.release).toHaveBeenCalledWith(['att-1']);
     expect(h.discarded).toEqual([]);
@@ -2357,16 +2502,24 @@ describe('group attachments', () => {
     expect(byId('tray.attachment.att-2')).not.toBeNull();
     // With only an attachment the button sends, even while a round runs.
     expect(byId('botGroup.composer.stop')).toBeNull();
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
     h.chat.act.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: '', clientId: 'uuid-1', attachments: [file] }));
     expect(h.chat.act.mock.calls.at(-1)?.[1].alsoSendToMain).toBe(topic ? true : undefined);
     expect(h.alert).toHaveBeenCalledWith('groupChat.composer.sendFailed');
+    // Tapping send dismisses the keyboard immediately; the failed attachment stays on the collapsed badge and expands when refocused.
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentTray')).toBeNull();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     expect(byId('tray.attachment.att-2')).not.toBeNull();
-    // The retry is the same message.
     await act(async () => h.row.onBlur());
     expect(byId('botGroup.attachmentTray')).toBeNull();
     expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    // The retry is the same message.
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ clientId: 'uuid-1', attachments: [file] }));
     expect(byId('tray.attachment.att-2')).toBeNull();
@@ -2384,6 +2537,9 @@ describe('group attachments', () => {
     await click('botGroup.composer.send');
     expect(h.chat.act).not.toHaveBeenCalled();
     expect(h.row.value).toBe('配图');
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+    expect(byId('botGroup.attachmentCollapsedBadge')?.textContent).toBe('1');
+    await focusComposer();
     await click('tray.attachment.att-3');
     expect(h.discarded).toEqual([photo]);
     expect(byId('botGroup.attachmentTray')).toBeNull();
@@ -2605,6 +2761,31 @@ describe('group settings', () => {
     expect(cindy.getAttribute('aria-label')).toBe('Cindy, groupChat.groupSettings.assistantHint');
     expect(byId('botGroup.settings.member.quinn-cindy')?.getAttribute('aria-label'))
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
+  });
+
+  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
+  it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members = [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'other-bot', actorId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'admin', actorId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'my-bot', actorId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'owner', actorId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    ];
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const renderedIds = () => Array.from(byId('botGroup.settings.members')!.querySelectorAll('[data-testid^="botGroup.settings.member."]'))
+      .map(el => el.getAttribute('data-testid')!.replace('botGroup.settings.member.', ''));
+    const expected = ['owner', 'admin', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2'];
+    expect(renderedIds()).toEqual(expected);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('c'));
+    expect(renderedIds()).toEqual(['owner', 'cindy']);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(renderedIds()).toEqual(expected);
   });
 
   // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
@@ -3655,7 +3836,7 @@ describe('mobile group threads', () => {
     h.chat.server = true;
     const reply = message('reply', 2, { threadRootId: rootId, authorKind: 'bot', content: 'Thread reply' });
     await render(threadGroup({ messages: [reply, rootMessage(), message('other', 3, { content: 'Unrelated main message' })] }), 'ready', rootId, '');
-    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId);
+    expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', rootId, undefined);
     expect(node.textContent).toContain('Original question');
     expect(node.textContent).toContain('Thread reply');
     expect(node.textContent).not.toContain('Unrelated main message');
@@ -3836,6 +4017,8 @@ describe('mobile group threads', () => {
 
   it('supports optimistic emoji reactions, tab retention, abortable reactor loads, read-only inspection, and select-text sheet', async () => {
     resetOptimisticReactionsForTest();
+    setMobileAuthOwner('quick-picker-owner');
+    onTestFinished(() => setMobileAuthOwner(null));
     h.chat.server = true;
     const react = vi.fn(async () => {});
     const reactorSignals: Array<{ emoji: string; signal?: AbortSignal }> = [];
@@ -3906,6 +4089,10 @@ describe('mobile group threads', () => {
 
     // Long-press "Select text" opens the native selectable text sheet.
     await openTopicMenu(rootId);
+    const quickBar = byId('botGroup.messageMenu.quickReactions')!;
+    const shortcuts = [...quickBar.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')]
+      .map(button => button.getAttribute('data-testid')!.split('.').pop()).filter(id => id !== 'more');
+    expect(shortcuts).toEqual(['🚀', '👍', '❤️', '😂', '🎉', '👀']);
     await click(`botGroup.thread.context.${rootId}.action.selectText`);
     expect(byId('botGroup.selectText.sheet')?.textContent).toContain('Select part of this message');
     await click('botGroup.selectText.sheet.close');
@@ -4093,6 +4280,57 @@ describe('mobile group threads', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Keep my draft', alsoSendToMain: true }));
+  });
+
+  // PR #14435, unit: the original reply and its forwarder can have opposite identities.
+  // Use the group menu and capture the actual export projection in both directions.
+  it('exports forwarded topic replies with the original speaker and bubble side', async () => {
+    h.chat.server = true;
+    const me = { botId: 'me', name: 'Me', avatar: '', avatarColor: '', isSelf: true, actorKind: 'human' as const, status: 'active' as const };
+    const reply = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'bot' as const,
+      authorBotId: 'mimi', authorName: '咪咪', sharedByAuthor: false, content: 'Buddy reply', attachments: [], edited: false, createdAt: 1 };
+    await render(threadGroup({ members: [...group().members, me], messages: [
+      message('my-forward', 1, { authorKind: 'user', authorBotId: 'me', authorName: 'Me', isSelf: true, threadShare: reply }),
+      message('their-forward', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', threadShare: {
+        ...reply, messageId: 'my-reply', authorKind: 'user', authorBotId: 'me', authorName: 'Me', content: 'My reply' } }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('my-forward');
+    await click('botGroup.thread.context.my-forward.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    expect(h.exported.at(-1)).toMatchObject([
+      { body: 'Buddy reply', kind: 'assistant', author: { name: '咪咪', isBuddy: true } },
+      { body: 'My reply', kind: 'user', author: { name: 'Me', isBuddy: false } },
+    ]);
+  });
+
+  // PR #14435, unit: the group menu used bubble placement to choose a body parser.
+  // Send identical fenced source from two left-aligned speakers and inspect the export.
+  it('keeps other members’ protocol samples as code and renders buddy answers', async () => {
+    h.chat.server = true;
+    const { buildConversationShareSvgLayout } = await import('@/session/conversationShareSvgLayout');
+    const fence = '```';
+    const operation = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'sample', kind: 'text', props: { text: 'Visible card' } });
+    const content = [fence + 'cindy-ui', operation, fence].join('\n');
+    await render(threadGroup({ messages: [
+      message('human', 1, { authorKind: 'user', authorBotId: 'other', authorName: 'Alice', isSelf: false, content }),
+      message('buddy', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('human');
+    await click('botGroup.thread.context.human.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    const theme = palettes.light;
+    const colors = { ...theme, background: theme.surface, codeSurface: theme.chatCodeSurface,
+      inlineCode: theme.chatInlineCodeText, syntax: {} };
+    const [human, buddy] = h.exported.at(-1);
+    const renderExport = (row: ConversationShareMessage) => {
+      const layout = buildConversationShareSvgLayout({ messages: [row], allShareableIds: [row.clientId], colors, width: 390 });
+      expect(layout.avatars[0]?.x).toBe(16);
+      return layout.bubbles.flatMap(bubble => bubble.textBlocks.flatMap(block => block.lines)).join('');
+    };
+    expect(renderExport(human)).toContain('"op":"create"');
+    expect(renderExport(buddy)).toBe('咪咪Visible card');
   });
 
   // Session parity, unit: an opening failure restores the same selection without losing the draft.
@@ -4907,9 +5145,9 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
   }), 'ready', undefined, '');
   const groupQuote = byId('botGroup.quote')!;
   const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}14`);
+  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
   const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.groupMentionText);
+  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
 });
 
 // PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.
@@ -4967,4 +5205,54 @@ it.each([
   for (const key of calledKeys) {
     expect(i18n.exists(key, { lng }), `${lng} missing key ${key}`).toBe(true);
   }
+});
+
+// Regression: tapping a group push notification opens with cached history before the fresh read lands.
+// Production entry: BotGroupChatScreen messageId/notificationResponse locate effect; tier: unit/component.
+it('waits for a verified read before alerting or paging backwards when locating a pushed message', async () => {
+  const pushedId = '22222222-2222-4222-8222-222222222222';
+  const missingId = '33333333-3333-4333-8333-333333333333';
+  const loadOlder = vi.fn(async () => {});
+  const cached = group({
+    serverBacked: true,
+    hasMoreBefore: true,
+    messages: [message('m1', 1, { serverSequence: '1', content: 'Cached message' })],
+  });
+  h.chat = {
+    ...h.chat,
+    server: true,
+    verified: false,
+    loadOlder,
+    state: { kind: 'ready', group: cached },
+  };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  // Unverified cache must neither alert "no longer available" nor page backwards for a brand-new message.
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.hookCalls).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: '' }), 'g1', undefined, 'id:push-1');
+
+  // Fresh network read arrives with the pushed message: locate succeeds with zero alerts or backward paging.
+  const fresh = group({
+    serverBacked: true,
+    hasMoreBefore: false,
+    messages: [
+      message('m1', 1, { serverSequence: '1', content: 'Cached message' }),
+      message(pushedId, 2, { serverSequence: '2', content: 'Just pushed' }),
+    ],
+  });
+  h.chat = { ...h.chat, verified: true, state: { kind: 'ready', group: fresh } };
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: pushedId, notificationResponse: 'id:push-1' }))));
+
+  expect(h.alert).not.toHaveBeenCalled();
+  expect(loadOlder).not.toHaveBeenCalled();
+  expect(h.scrollToItem).toHaveBeenCalled();
+
+  // If a target message is still absent after a verified read with no older history, alert as before.
+  h.alert.mockClear();
+  await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
+    el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
+  expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
 });

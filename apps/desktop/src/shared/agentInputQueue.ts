@@ -18,7 +18,7 @@ import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
 import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
 import {
   formatAnnotationRegion,
@@ -322,6 +322,12 @@ export interface AgentInputQueuedMessage {
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
+  /**
+   * 用户设置的停点: 这一条及其之后的排队消息不再自动派发(queue-head-held),
+   * 当前轮照常执行完。队列里至多一条,由 coordinator 的 hold/release 原子维护;
+   * 随队列快照持久化,旧快照没有该字段即视为未挂起。
+   */
+  held?: true;
   /** Host-owned merged delivery identities survive edits without granting recovery. */
   mergedDeliveryClientIds?: string[];
   /** Main-only persistence fence retained by edits; never grants automatic recovery. */
@@ -766,7 +772,7 @@ export function canEditQueuedMessage(
     && origin !== 'orca' && origin !== 'scheduler' && origin !== 'session'
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
-    && !isAnsweredAsyncQuestionClientId(entry.clientId);
+    && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
 export function updateQueuedMessageText(

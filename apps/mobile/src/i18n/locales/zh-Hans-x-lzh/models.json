@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "调校",
+    "chooseToAdjust": "择模型以调校",
+    "useModel": "用此模型",
+    "otherModels": "其余模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "权柄",
     "searchAccessibility": "寻模型",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "将重置",
     "quotaResetIn": "{{duration}}后复初",
     "quotaAverageHint": "周限额 · 诸名籍等权均值",
-    "quotaResetHint": "依今耗速，重置或尚有余：距 24 小时以内示黄，6 小时以内示红。"
+    "quotaResetHint": "依今耗速，重置或尚有余：距 24 小时以内示黄，6 小时以内示红。",
+    "mixed": {
+      "current": "方用",
+      "sources": "诸源",
+      "expiringShort": "将届期",
+      "expiringTitle_one": "{{count}} 份配额将届期而未尽",
+      "expiringTitle_other": "{{count}} 份配额将届期而未尽",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置则不存，宜及今用之。",
+      "memberNote": "{{name}}：{{note}}",
+      "off": "未用",
+      "unreadable": "余额不可读"
+    },
+    "brandTabs": "依厂家而择"
   },
   "modelGroups": {
     "title": "模型组",
+    "routing": "智能路由",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
-      "expiring": "将废者先用",
-      "order": "依序",
+      "expiring": "自择",
+      "order": "依序而用",
       "rotate": "轮值",
       "cheapest": "最省",
-      "drain": "尽而后易",
-      "headroom": "余多者先",
-      "weighted": "依权"
+      "drain": "尽其一再易",
+      "headroom": "所余最多者先",
+      "weighted": "按比例分"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已于此路停用",
+      "unavailable": "未连线，或此模型今不可择",
+      "limited": "限额已尽",
+      "tight": "五小时限额将满，姑不用",
+      "noVision": "讯中有图，彼不能观图",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",
       "expiring": "依限额居首",
       "order": "居首之可用者",
@@ -140,7 +164,7 @@
       "drainNext": "前源已尽或不可用，易至此",
       "headroom": "余额最多",
       "headroomQuota": "限额尚余 {{left}}%，多于诸源",
-      "weighted": "依权此番分至彼",
+      "weighted": "按比例此番分至彼",
       "exceptionImage": "讯中有图，唯于能观图之源中择",
       "exceptionImageFallback": "讯中有图，然无能观图之源，照常择之",
       "exceptionHours": "此时段改行「{{name}}」",
@@ -155,10 +179,15 @@
     "picker": {
       "switched": "「{{name}}」已将此差事易为 {{model}}",
       "switchUnavailable": "「{{name}}」今无可供此差事之源，模型未易。",
+      "selectedRouteUnavailable": "所择路由暂无可用之源，消息未发。",
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智能路由常管，仍用今之模型"
+      "detached": "已解智能路由常管，仍用今之模型",
+      "autoTab": "自动",
+      "routeDefault": "路定",
+      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
+      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
     },
     "anotherDevice": "他机",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 源）",

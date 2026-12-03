@@ -1,5 +1,7 @@
+import { ModelIconMark } from './ModelIconMark';
+export { ModelIconMark, ProviderMark } from './ModelIconMark';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
-import { listedSourceFolds } from '@cindy/model-providers';
+import { compactModelDisplayName, listedSourceFolds } from '@cindy/model-providers';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { SpeedIcon } from './SpeedIcon';
@@ -45,8 +47,6 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
-  Search,
-  Sparkles,
   Unplug,
   WifiOff,
   Zap,
@@ -56,7 +56,9 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
+import { toast } from '@/lib/toast';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { EffortQuickMenu, EFFORT_QUICK_MENU_SURFACE_CLASS, type EffortQuickMenuSpeed } from './EffortQuickMenu';
@@ -71,11 +73,6 @@ import {
   withMenuLabels,
 } from '@/components/ui/menu-row';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { AnthropicMark } from '@/components/icons/AnthropicMark';
-import { OpenAIMark } from '@/components/icons/OpenAIMark';
-import { CindyMark } from '@/components/icons/CindyMark';
-import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
-import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { agentOptionOf } from './agentOptions';
 import type { SelectableVendor } from '@/lib/agentVendors';
 import { FastModeToggle } from './FastModeToggle';
@@ -97,7 +94,7 @@ import {
   useModelSelectorSmartRouting,
 } from './modelSelectorSmartRouting';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
+import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupQuickEffortConfig, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
@@ -172,7 +169,6 @@ import {
   filterChatBridgedCodexProviders,
   isLocalOnlyProviderForAgent,
   isDeviceModelVisible,
-  providerMonogram,
   resolveVisibleModelAgentKind,
   selectVisibleModels,
 } from '@/lib/providerModels';
@@ -204,7 +200,6 @@ import {
   movedCindyAutoSourceId,
   modelSupportsFastMode,
   providerOffersModel,
-  resolveModelIconKind,
   resolveCodexCompatibilityWireProtocol,
   sourcesForModel,
   unifiedModelEntries,
@@ -212,7 +207,6 @@ import {
   withEffectiveModelContextWindows,
   type ProviderView,
 } from '@cindy/model-providers';
-import { isProviderLogoKind } from '@cindy/model-providers/branding';
 import { compactEnglishEffortLabel } from '@cindy/maker-shared/agent-capabilities';
 import type { ModelAccessAccountTier } from '../../../shared/modelAccess';
 import { applyProviderOrder } from '../../../shared/providerOrder';
@@ -519,124 +513,6 @@ function modelDisplayProvider(
   return eligible.find((provider) => provider.id === defaultId);
 }
 
-// 来源供应商 → 单色官方 mark(fill=currentColor)。trigger 默认右间距 + trigger 文字色;
-// 列表行前缀通过 colorClass / withMargin 改用 secondary 色 + 由 flex gap 控间距。
-export function ProviderMark(props: Parameters<typeof DefaultProviderMark>[0] & {
-  customIcon?: string;
-}) {
-  return (
-    <CustomProviderIcon svg={props.customIcon} size={props.dense ? 12.3 : 13}
-      className={cn(props.withMargin !== false && 'mr-1.5', 'shrink-0')}>
-      <DefaultProviderMark {...props} />
-    </CustomProviderIcon>
-  );
-}
-
-function DefaultProviderMark({
-  providerId,
-  name,
-  routing,
-  logoKind,
-  colorClass = 'text-[var(--model-trigger-text)]',
-  withMargin = true,
-  dense = false,
-}: {
-  providerId: string;
-  name?: string;
-  routing?: ProviderView['routing'];
-  logoKind?: ProviderView['logoKind'];
-  colorClass?: string;
-  withMargin?: boolean;
-  /** 列表行前缀用 dense:比 trigger 小一档(约 -10%)。两套静态尺寸,JIT 友好。 */
-  dense?: boolean;
-}) {
-  const common = cn(withMargin && 'mr-1.5', 'shrink-0', colorClass);
-  const markSize = dense ? 12.3 : 13;
-  if (isProviderLogoKind(logoKind) || hasProviderLogo(providerId, routing)) {
-    return (
-      <ProviderLogoMark
-        providerId={providerId}
-        routing={routing}
-        logoKind={logoKind}
-        size={markSize}
-        className={
-          logoKind === 'xd'
-            ? cn(dense ? 'h-[8.4px] w-[14.2px]' : 'h-[9px] w-[15px]', common)
-            : common
-        }
-      />
-    );
-  }
-  // 智能路由(合并了整个供应商、或自己排的那几条)没有品牌标时画路由图形，不画名字的第一个字(「智」)。
-  if (isSourceRouteProviderId(providerId)) {
-    return <Sparkles size={markSize} strokeWidth={2.2} aria-hidden className={common} />;
-  }
-  if (!name) return null;
-  // 未知自定义供应商:首字母描边方盒(border 跟随 currentColor = colorClass 设定的文字色)。
-  return (
-    <span
-      className={cn(
-        withMargin && 'mr-1.5',
-        'flex shrink-0 items-center justify-center rounded-[4px] border border-current font-semibold leading-none',
-        dense ? 'h-[14.2px] w-[14.2px] text-10' : 'h-[15px] w-[15px] text-10',
-        colorClass,
-      )}
-      aria-hidden
-    >
-      {providerMonogram(name)}
-    </span>
-  );
-}
-
-/**
- * 模型行 / trigger 的图标 —— 统一规则(桌面与手机同源,见 resolveModelIconKind):
- * 已选的连接图标优先，否则使用模型厂牌 `icon`，缺省时回落来源供应商标。
- * 禁止在客户端按 model id 猜厂牌。
- */
-export function ModelIconMark({
-  icon,
-  customIcon,
-  providerId,
-  name,
-  routing,
-  logoKind,
-  colorClass = 'text-[var(--model-trigger-text)]',
-  withMargin = true,
-  dense = false,
-}: {
-  /** 模型条目的展示图标 id(CatalogModel.icon);undefined = 未设定。 */
-  icon?: string;
-  customIcon?: string;
-  /** 回落用的来源供应商 id / 展示名(与 ProviderMark 同语义)。 */
-  providerId: string;
-  name?: string;
-  routing?: ProviderView['routing'];
-  logoKind?: ProviderView['logoKind'];
-  colorClass?: string;
-  withMargin?: boolean;
-  dense?: boolean;
-}) {
-  const kind = resolveModelIconKind(icon, logoKind, customIcon);
-  if (kind) {
-    const common = cn(withMargin && 'mr-1.5', 'shrink-0', colorClass);
-    const markSize = dense ? 12.3 : 13;
-    const Mark = kind === 'claude' ? AnthropicMark : kind === 'codex' ? OpenAIMark : CindyMark;
-    return <Mark size={markSize} className={common} />;
-  }
-  return (
-    <ProviderMark
-      providerId={providerId}
-      name={name}
-      routing={routing}
-      logoKind={logoKind}
-      customIcon={customIcon}
-      colorClass={colorClass}
-      withMargin={withMargin}
-      dense={dense}
-    />
-  );
-}
-
 // 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。
 function formatContextWindow(tokens: number): string {
   if (tokens >= 1_000_000) {
@@ -909,8 +785,23 @@ export interface ModelSelectorBaseProps {
   purpose: ModelSelectorPurpose;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
+  /** The current model switch is queued behind native context compaction. */
+  switchWaitingForCompaction?: boolean;
+  /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
+  toggleRequest?: number;
+  /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
+  shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
+  /** 可选的触发器元素 id(用于 FormField 的 label htmlFor 与焦点定位)。 */
+  id?: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
+  'aria-required'?: boolean;
+  /** 字段校验错误态(仅 triggerVariant="field" 生效，与 Input / Select 边框与焦点环一致)。 */
+  error?: boolean;
+  /** Request-owned preferences; edits never reach the user's saved defaults. */
+  preferenceStore?: ModelPickerPreferenceStore;
   'data-setting-id'?: string;
   /** 语义同 ModelSelectorContentProps.pluginModels。 */
   pluginModels?: PluginModelsPickerProps;
@@ -1020,6 +911,8 @@ export interface ModelSelectorBaseProps {
    * 不得从用于模型列表过滤的 vendorKey 推断。紧凑布局仅视觉收起，aria/title 保留完整语义。
    */
   agentIdentity?: ModelSelectorAgentIdentity;
+  /** A direct model pick still awaiting its acknowledgement, not a runtime mutation or an effort edit. */
+  optimisticModelSelection?: boolean;
   /** device-link 远程会话所属被控端 id;非空 = 列被控端的模型 + 退化为纯列表(不分供应商段)。 */
   deviceId?: string;
   /**
@@ -1438,7 +1331,13 @@ export function resolveRemoteModelListStatus({
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
     && !isTemporaryFailureWithSnapshot(providers.error, (providers.providers?.length ?? 0) > 0)) return 'error';
-  if (providers.loading || required.some((state) => state.loading || state.capabilities == null)) {
+  // Re-syncing in the background while an already-cached bounded snapshot is on screen
+  // must keep the models visible and selectable rather than replacing the list with a spinner.
+  const hasProviderSnapshot = providers.unsupported === true || (providers.providers?.length ?? 0) > 0;
+  if (required.some((state) => state.capabilities == null)) {
+    return 'loading';
+  }
+  if (providers.loading && !hasProviderSnapshot) {
     return 'loading';
   }
   return 'ready';
@@ -1513,17 +1412,17 @@ function ModelSelectorContentView({
   discoveringModels = false,
   interactionDisabled = false,
   pickerOpen = true,
+  activeRouteEffort,
   gatewayPricing,
   referencePricing,
   modelAccessAccountTier,
 }: ModelSelectorContentProps & {
   pickerOpen?: boolean;
+  activeRouteEffort?: ModelGroupQuickEffortConfig | null;
   gatewayPricing: ModelPricingCatalog | null;
   referencePricing: ModelPricingCatalog | null;
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
-  // 用途只是声明(§1.2 入口表)，面板行为各入口一致；留在参数里让漏写在编译期报错。
-  void purpose;
   const confirmDialog = useOptionalConfirmDialog();
   // 面板打开时请插件引擎刷新模型列表(或读取同账号其他电脑开放的插件引擎)，与供应商模型在同一时机自动刷新(冷却由 main 控制)。
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
@@ -1550,6 +1449,7 @@ function ModelSelectorContentView({
         currentProviderId: currentProviderIdProp,
         modelId,
         remoteAgentDeviceId,
+        activePluginEngine: pluginEngines?.active ?? null,
         catalogHostDeviceId: remoteAgent?.catalogHostDeviceId,
         homeDeviceId: remoteAgent?.homeDeviceId,
         deviceIdProp,
@@ -1562,23 +1462,28 @@ function ModelSelectorContentView({
       currentProviderIdProp,
       modelId,
       remoteAgentDeviceId,
+      pluginEngines?.active,
       remoteAgent?.catalogHostDeviceId,
       remoteAgent?.homeDeviceId,
       deviceIdProp,
     ],
   );
-  const { activeSourceRouteAtOpen } = routingMode;
-  // 面板里「当前选择」显示在哪份目录里。选着合并条目下的模型时是任务所在电脑的目录(合并后的那一格)：草稿里记的那个
-  // 成员可以在别的电脑上或是分享来的，按它算的话，面板会认为当前选择不在眼前这份目录里——不显示选中的行。
-  // 只管显示；引擎集合、档位记忆这些仍按草稿实际的运行位置(remoteAgentDeviceId)。
-  const selectionCatalogDeviceId = activeSourceRouteAtOpen ? null : remoteAgentDeviceId;
-  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen ? null : remoteAgentDeviceId;
+  const { activeSourceRouteAtOpen, customModelGroupActiveAtOpen } = routingMode;
+  // 没在浏览其他电脑时列任务所在电脑的目录:本机任务是本机,被控电脑上的任务是那台。
+  const homeDeviceId = remoteAgent?.homeDeviceId;
+  const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
+  // 面板里「当前选择」显示在哪份目录里。选着合并条目下的模型或自定义智能路由时是任务所在电脑的目录：
+  // 底层命中的真实成员可能在别的电脑上或是分享来的，打开面板仍落在宿主目录对应的「智能路由」栏。
+  const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
+  const preferredBrowseDeviceId = pluginEngines?.active || activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
     deviceId: string;
     /** null = 还不知道该落在哪个供应商格(等那台的目录到了再按当前来源 / 首个供应商定)。 */
     providerId: string | null;
   } | null>(() =>
-    preferredBrowseDeviceId ? { deviceId: preferredBrowseDeviceId, providerId: currentProviderIdProp ?? null } : null,
+    preferredBrowseDeviceId
+      ? { deviceId: preferredBrowseDeviceId, providerId: currentProviderIdProp ?? null }
+      : null,
   );
   // 落点在面板之外变了(那台电脑被解除配对而回到本机等):跟到新落点,不停在旧目录上。
   const lastPreferredBrowseDeviceIdRef = useRef(preferredBrowseDeviceId);
@@ -1593,8 +1498,6 @@ function ModelSelectorContentView({
           : null,
     );
   }, [preferredBrowseDeviceId]);
-  // 没在浏览其他电脑时列任务所在电脑的目录:本机任务是本机,被控电脑上的任务是那台。
-  const homeDeviceId = remoteAgent?.homeDeviceId;
   const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
   const catalogDeviceId = modelCatalogKey(deviceId, remoteAgent?.catalogHostDeviceId);
   /**
@@ -1769,6 +1672,7 @@ function ModelSelectorContentView({
     effectiveModelGroupsActive,
     sourceRoutes,
     homeSourceRoutes,
+    sourceRoutePluginEngines,
     currentProviderId,
     shownModelId,
     activeSourceRoute,
@@ -2185,8 +2089,6 @@ function ModelSelectorContentView({
       const providerIds = [...new Set(entries.map((entry) => entry.providerId))].filter(
         (providerId) =>
           !runLocationFold.hiddenRemote.has(remoteProviderEntryKey(device.deviceId, providerId)) &&
-          // 已经并进某条供应商路由的成员不再单列一格。
-          !homeSourceRoutes.hidesRemote(device.deviceId, providerId) &&
           ((!hiddenThere.has(providerId) && !remoteDisable.isHidden(device.deviceId, providerId)) ||
             (remoteAgentDeviceId === device.deviceId && currentProviderIdProp === providerId)),
       );
@@ -2200,7 +2102,6 @@ function ModelSelectorContentView({
       if (isProviderShareAgentDeviceId(device.deviceId) && shared.length > 0) {
         const listed = shared.map((provider) => provider.id).filter((providerId) =>
           !runLocationFold.hiddenRemote.has(remoteProviderEntryKey(device.deviceId, providerId))
-          && !homeSourceRoutes.hidesRemote(device.deviceId, providerId)
           && ((!hiddenThere.has(providerId) && !remoteDisable.isHidden(device.deviceId, providerId))
             || (remoteAgentDeviceId === device.deviceId && currentProviderIdProp === providerId)));
         if (listed.length > 0) return [{ deviceId: device.deviceId, providers: shared, providerIds: listed, entries: [] }];
@@ -2247,7 +2148,10 @@ function ModelSelectorContentView({
     [modelGroupsProp, mergedSourceRoutesEnabled, deviceModelGroupChoices],
   );
   const modelGroupRows = useModelGroupPickerRows(modelGroups?.config ?? MODEL_GROUPS_DEFAULTS);
-  const favoriteModelGroupCount = useFavoriteModelGroupCount(modelGroups?.config ?? MODEL_GROUPS_DEFAULTS);
+  const favoriteModelGroupCount = useFavoriteModelGroupCount(
+    modelGroups?.config ?? MODEL_GROUPS_DEFAULTS,
+    preferenceStore?.modelGroupFavorites?.items,
+  );
   // 目录还在读或读取失败的其他电脑(分享不算):收藏区里它们的收藏置灰列出,不当作模型已下架。
   const remoteAgentUnavailableDeviceIds = useMemo(
     () =>
@@ -2652,7 +2556,8 @@ function ModelSelectorContentView({
       return isCodexGatewayWireModel(id) && !hasSavedKey;
     }
     if (remoteModelListStatus !== 'ready') return true;
-    if (remoteProviders.error) return remoteProviders.unsupported ? false : true;
+    // Legacy hosts provide selectable models through capabilities without a provider catalog.
+    if (remoteProviders.unsupported) return false;
     const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({
       modelId: id,
       agentKind,
@@ -3046,9 +2951,11 @@ function ModelSelectorContentView({
     if (
       anchor &&
       !reselectEmitsChange &&
-      // 待切到插件引擎时,面板上选中的是那个引擎,不是底下还在跑的这一行:点收藏选回它是一次真的
-      // 选择(要把待切换撤掉),不能当成「已经选中、只对齐档位」直接返回。
+      // 待切到插件引擎或当前由智能路由托管时,点具体模型收藏是一次显式选回(撤掉待切换 / 退出路由托管),
+      // 不能当成「已经选中、只对齐档位」短路掉 onProviderChange。
       !pluginEngines?.active &&
+      !effectiveModelGroupsActive &&
+      !modelGroupsProp?.managedMeta &&
       isSelectedRow(args.providerId, args.wireModelId) &&
       liveAgentKind !== null &&
       vendorKeyToAgentKind(args.config.engine) === liveAgentKind
@@ -3835,6 +3742,15 @@ function ModelSelectorContentView({
     (providerId: string): string => withLocalGroupSize(providerId, unifiedProviderLabel(providerId)),
     [unifiedProviderLabel, withLocalGroupSize],
   );
+  // 「智能路由」顶部二级页签里只写合并供应商的简短名称(不带「· 路由（N 个来源）」和账号详情)，完整标题留在悬停提示与下方分组标题里。
+  const unifiedRouteTabLabel = useCallback(
+    (providerId: string): string =>
+      sourceRoutes.shortName(providerId)
+      ?? homeSourceRoutes.shortName(providerId)
+      ?? sourceRoutePluginEngines.shortName(providerId)
+      ?? unifiedProviderHeading(providerId),
+    [sourceRoutes, homeSourceRoutes, sourceRoutePluginEngines, unifiedProviderHeading],
+  );
   // 档名多语言按**该行自己的引擎**取 capabilities 兜底名(不同 agent 的同名档可能有
   // 各自的英文名),优先仍是 i18n 词表 effortLevels.*。
   const unifiedEffortLabel = useCallback(
@@ -3904,9 +3820,7 @@ function ModelSelectorContentView({
   const showRemoteStatusFooter =
     remoteStatusInList !== null && (hasAnyModel || trimmedQuery.length > 0);
 
-  // 搜索框 —— 共享 SearchInput(panel 档),**只给既有分段面板用**。统一面板的搜索行是设计稿的无框平铺形态
-  // (见下方 unifiedPanel 分支),与这里的胶囊框是两套视觉,刻意不共用;共用的只有
-  // placeholder / a11y 名的同一条 i18n key。
+  // 搜索框 —— 共享 SearchInput(panel 档),既有分段面板与统一面板(UnifiedModelPanel 右侧滚动首行)共用同一套视觉与 i18n key。
   const searchField = (
     <SearchInput
       surface="panel"
@@ -4123,31 +4037,6 @@ function ModelSelectorContentView({
               : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
           )}
         >
-          {/* 设计稿 .search-wrap:无框平铺行 + 底部 hairline(不是独立的胶囊输入框)。 */}
-          <div
-            className={cn(
-              'flex shrink-0 items-center gap-2 border-b border-[var(--model-dropdown-border)] px-3.5 py-3',
-              interactionDisabled
-                ? 'text-[var(--text-disabled-tertiary)]'
-                : 'text-[var(--text-tertiary)]',
-            )}
-          >
-            <Search size={14} className="shrink-0" />
-            <input
-              type="text"
-              disabled={interactionDisabled}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('newChat.modelSelector.search.placeholderAll')}
-              className={cn(
-                'min-w-0 flex-1 bg-transparent text-13 outline-none',
-                interactionDisabled
-                  ? 'cursor-not-allowed text-[var(--text-disabled)] placeholder:text-[var(--text-disabled)]'
-                  : 'text-[var(--model-item-text)] placeholder:text-[var(--text-placeholder)]',
-              )}
-              aria-label={t('newChat.modelSelector.search.placeholderAll')}
-            />
-          </div>
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
           {/* 任务在本机时，路由和有几个账号的供应商那几格写成员的平均余额(MixedBalance.tsx)；面板关着或任务在别的电脑上时不读。 */}
@@ -4156,6 +4045,7 @@ function ModelSelectorContentView({
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
           <UnifiedModelPanel
+            onQueryChange={setQuery}
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
@@ -4182,13 +4072,21 @@ function ModelSelectorContentView({
                     />
                   )}
                   {modelGroups && (
-                    <ModelGroupsPickerSection picker={modelGroups} query={query} onPicked={() => onDismiss?.()}
-                      variant={query.trim() ? 'search' : 'all'} />
+                    <ModelGroupsPickerSection
+                      picker={modelGroups}
+                      query={query}
+                      onPicked={() => onDismiss?.()}
+                      variant={query.trim() ? 'search' : 'all'}
+                      activeEffort={activeRouteEffort ?? null}
+                      overlayClassName={overlayContentClassName}
+                      favoritesOverride={preferenceStore?.modelGroupFavorites}
+                    />
                   )}
                   {/* 搜索时也列出其他电脑命中的模式，每台一段、标题带电脑名(不搜索时它们在各自那一格) */}
                   {modelGroups && query.trim() && deviceModelGroupChoices.map((device) => (
                     <ModelGroupsPickerSection key={`model-groups:${device.deviceId}`} picker={modelGroups} query={query}
-                      deviceId={device.deviceId} onPicked={() => onDismiss?.()} variant="search" />
+                      deviceId={device.deviceId} onPicked={() => onDismiss?.()} variant="search"
+                      favoritesOverride={preferenceStore?.modelGroupFavorites} />
                   ))}
                 </>
               ),
@@ -4199,8 +4097,54 @@ function ModelSelectorContentView({
                   matchModelGroupRows(buildModelGroupPickerRows(device.config, t, device.deviceId), query) > 0)),
             } : {})}
             {...(modelGroups && (modelGroupRows.length > 0 || (!!modelGroups.managedMeta && !!modelGroups.onDetach)) ? {
-              modelGroupsView: <ModelGroupsPickerSection picker={modelGroups} query="" onPicked={() => onDismiss?.()} />,
+              modelGroupsView: (
+                <ModelGroupsPickerSection
+                  picker={modelGroups}
+                  query=""
+                  onPicked={() => onDismiss?.()}
+                  activeEffort={activeRouteEffort ?? null}
+                  overlayClassName={overlayContentClassName}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites}
+                />
+              ),
+              modelGroupsAutoView: (
+                <ModelGroupsPickerSection
+                  picker={modelGroups}
+                  query=""
+                  onPicked={() => onDismiss?.()}
+                  hideSectionTitle
+                  activeEffort={activeRouteEffort ?? null}
+                  overlayClassName={overlayContentClassName}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites}
+                />
+              ),
             } : {})}
+            {...(homeSourceRoutes.providers.some((provider) => isSourceRouteProviderId(provider.id))
+              || sourceRoutePluginEngines.engines.some((engine) => isSourceRouteProviderId(engine.providerId))
+              ? { hasMergedRoutes: true }
+              : {})}
+            {...((() => {
+              const customRouteSelected =
+                !followSession?.active
+                && !pluginModels?.active
+                && (
+                  (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+                  || (!!effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+                );
+              if (customRouteSelected) {
+                const targetDeviceId = effectiveModelGroupsActive?.deviceId;
+                return { initialRouteTarget: { kind: 'custom' as const, ...(targetDeviceId ? { deviceId: targetDeviceId } : {}) } };
+              }
+              if (!followSession?.active && !pluginModels?.active && activeSourceRoute) {
+                const mergedId = isSourceRouteProviderId(currentProviderId)
+                  ? currentProviderId
+                  : isSourceRouteProviderId(effectivePluginEngines?.active?.providerId)
+                    ? effectivePluginEngines!.active!.providerId
+                    : null;
+                if (mergedId) return { initialRouteTarget: { kind: 'merged' as const, providerId: mergedId } };
+              }
+              return {};
+            })())}
             {...((modelGroups && modelGroupRows.length > 0) || (pluginModels && unifiedSelectionPolicy === 'personalized') ? {
               favoritesPinned: (
                 <>
@@ -4208,7 +4152,15 @@ function ModelSelectorContentView({
                     <PluginModelsSection picker={pluginModels} query="" onPicked={() => onDismiss?.()} variant="favorites" />
                   )}
                   {modelGroups && modelGroupRows.length > 0 && (
-                    <ModelGroupsPickerSection picker={modelGroups} query="" onPicked={() => onDismiss?.()} variant="favorites" />
+                    <ModelGroupsPickerSection
+                      picker={modelGroups}
+                      query=""
+                      onPicked={() => onDismiss?.()}
+                      variant="favorites"
+                      activeEffort={activeRouteEffort ?? null}
+                      overlayClassName={overlayContentClassName}
+                      favoritesOverride={preferenceStore?.modelGroupFavorites}
+                    />
                   )}
                 </>
               ),
@@ -4220,7 +4172,8 @@ function ModelSelectorContentView({
               // 其他电脑自己的模式：每台一格，排进那台电脑那一段；由那台选来源(model-groups.md §6.3)。
               deviceModelGroupTabs: deviceModelGroupChoices.map((device) => ({ deviceId: device.deviceId, name: device.name })),
               renderDeviceModelGroups: (deviceId: string) => (
-                <ModelGroupsPickerSection picker={modelGroups} query="" deviceId={deviceId} onPicked={() => onDismiss?.()} />
+                <ModelGroupsPickerSection picker={modelGroups} query="" deviceId={deviceId} onPicked={() => onDismiss?.()}
+                  favoritesOverride={preferenceStore?.modelGroupFavorites} />
               ),
             } : {})}
             {...(effectivePluginEngines && effectivePluginEngines.engines.length > 0 ? {
@@ -4265,11 +4218,18 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            keepWidthSizer={purpose === 'route-source' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
-            // 选中插件模型或草稿智能路由(非供应商路由、非进行中任务托管)时，普通模型行不再同时显示选中底色。
+            // 选中插件模型或自定义智能路由(含进行中任务持续托管，非合并供应商路由)时，普通模型行不再同时显示选中底色。
             // 首行「跟随…」选中时，模型行(哪怕是解析出的同一个模型)不同时显示选中底色。
-            selected={followSession?.active || pluginModels?.active || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta) || pluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
-            selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta) && !pluginEngines?.active
+            selected={followSession?.active || pluginModels?.active
+              || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+              || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+              || pluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
+            selectedFavoriteUid={browsingSelectionCatalog && !pluginModels?.active
+              && !(!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
+              && !(effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
+              && !pluginEngines?.active
               ? selectedFavoriteUid : null}
             liveAgentKind={
               !browsingLiveCatalog || (unifiedSelectionPolicy === 'official' && configurationEnabled !== 'harness')
@@ -4348,6 +4308,7 @@ function ModelSelectorContentView({
             }
             // 供应商组的分组标题与左栏提示带上台数(其他电脑的组已在 remoteAgentLabelOf 里带上)。
             {...(remoteBrowse ? {} : { providerHeading: unifiedProviderHeading })}
+            routeTabLabel={unifiedRouteTabLabel}
             effortLabelOf={unifiedEffortLabel}
             interactionDisabled={interactionDisabled}
             includePaymentRequired
@@ -4360,6 +4321,7 @@ function ModelSelectorContentView({
             configurationEnabled={configurationEnabled}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
+            rememberView={rememberView}
             isRouteDisabled={(providerId, id, rowAgent) => providersOverride || (sshCodexActive && rowAgent === 'codex') ? false : modelDisabledOf(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
             {...(panelSessionEngineFilter ? { sessionEngineFilter: panelSessionEngineFilter } : {})}
             {...(followSession ? { followSession: {
@@ -4800,7 +4762,10 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  switchWaitingForCompaction = false,
   openRequest = 0,
+  toggleRequest = 0,
+  shortcut,
   onOpenRequestConsumed,
   pluginModels,
   modelGroups,
@@ -4816,6 +4781,7 @@ export function ModelSelector({
   draftModelPending = false,
   currentSelection,
   selectionPreparation,
+  optimisticModelSelection,
   onReconnectSource,
   effort,
   onModelChange,
@@ -4864,6 +4830,12 @@ export function ModelSelector({
   resolvedTriggerSource,
   unknownModelDescription,
   ariaContext,
+  id,
+  'aria-describedby': ariaDescribedBy,
+  'aria-invalid': ariaInvalid,
+  'aria-required': ariaRequired,
+  error = false,
+  preferenceStore,
   'data-setting-id': settingId,
   currentProviderId,
   sourceDisconnected = false,
@@ -4891,10 +4863,11 @@ export function ModelSelector({
   // 只列该插件引擎模型的面板(任务不能换引擎时)；能换引擎时与内置任务同一个面板。
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
-  const composerResizeGenerationRef = useRef(0);
+  const dismissGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
   // 打开触发的那次模型发现是否仍在途(并发语义与理由见 useModelDiscoveryPending)。
   const discovery = useModelDiscoveryPending();
+  const resetDiscovery = discovery.reset;
   const [showDiscoveryPending, setShowDiscoveryPending] = useState(false);
   const showDiscoveryPendingRef = useRef(false);
   const discoveryIndicatorTimerRef = useRef<number | null>(null);
@@ -4927,13 +4900,29 @@ export function ModelSelector({
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
-        discovery.reset();
+        resetDiscovery();
         resetDiscoveryPresentation();
       }
       setOpen(next);
     },
-    [discovery, resetDiscoveryPresentation],
+    [resetDiscovery, resetDiscoveryPresentation],
   );
+  useLayoutEffect(() => {
+    if (!switchWaitingForCompaction) return;
+    // The request is still in flight. Its eventual result must not reopen the closed picker.
+    dismissGenerationRef.current += 1;
+    setKeepOpenForAgentSwitch(false);
+    setOpenWithoutAutoRefresh(false);
+  }, [switchWaitingForCompaction, setOpenWithoutAutoRefresh]);
+  const compactionWaitMessage = switchWaitingForCompaction
+    ? t('newChat.chatInput.agentSwitch.waitingForCompaction')
+    : undefined;
+  useEffect(() => {
+    if (!compactionWaitMessage) return;
+    const id = toast.loading(compactionWaitMessage);
+    return () => toast.dismiss(id);
+  }, [compactionWaitMessage]);
+  const remoteModelListStatusRef = useRef<RemoteModelListStatus>('idle');
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
@@ -4941,6 +4930,16 @@ export function ModelSelector({
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
+      } else if (nextOpen && !wasOpen && deviceId && !providersOverride && !pluginEngineSessionActive) {
+        // Stale remote catalogs keep cached models visible across brief disconnects and
+        // refreshes; opening the picker triggers a quiet background re-sync when the fresh
+        // cache is empty (0 RPCs when already warm).
+        if (remoteModelListStatusRef.current === 'ready') {
+          void Promise.allSettled([
+            prefetchDeviceProviders(deviceId),
+            prefetchDeviceCapabilities(deviceId),
+          ]);
+        }
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
         // 插件引擎任务的面板只列该引擎的模型，不读供应商目录，也就不触发目录发现。
         // SSH:远端 Codex 清单按需读取(首次打开才读),其余引擎照常刷新本机目录。
@@ -4967,6 +4966,13 @@ export function ModelSelector({
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
 
+  const consumedToggleRequest = useRef(0);
+  useEffect(() => {
+    if (!toggleRequest || consumedToggleRequest.current === toggleRequest || disabled) return;
+    consumedToggleRequest.current = toggleRequest;
+    handleOpenChange(!openRef.current);
+  }, [toggleRequest, disabled, handleOpenChange]);
+
   useEffect(() => {
     const composer = composerRef?.current;
     if (!composer || !(open || keepOpenForAgentSwitch) || typeof ResizeObserver === 'undefined') return;
@@ -4975,7 +4981,7 @@ export function ModelSelector({
       const nextWidth = composer.clientWidth;
       if (nextWidth === width) return;
       width = nextWidth;
-      composerResizeGenerationRef.current += 1;
+      dismissGenerationRef.current += 1;
       setKeepOpenForAgentSwitch(false);
       handleOpenChange(false);
     });
@@ -4992,17 +4998,17 @@ export function ModelSelector({
       args: Parameters<typeof onCrossEngineSelect>[0],
       configuring: boolean,
     ): Promise<boolean> => {
-      const resizeGeneration = composerResizeGenerationRef.current;
+      const dismissGeneration = dismissGenerationRef.current;
       setKeepOpenForAgentSwitch(true);
       try {
         const applied = await onCrossEngineSelect(args);
         // 配置浮层里的切换保持展开；选中模型行成功后才收起。
-        if (composerResizeGenerationRef.current === resizeGeneration) {
+        if (dismissGenerationRef.current === dismissGeneration) {
           setOpenWithoutAutoRefresh(configuring || applied === false);
         }
         return applied !== false;
       } catch {
-        if (composerResizeGenerationRef.current === resizeGeneration) setOpenWithoutAutoRefresh(true);
+        if (dismissGenerationRef.current === dismissGeneration) setOpenWithoutAutoRefresh(true);
         return false;
       } finally {
         setKeepOpenForAgentSwitch(false);
@@ -5052,6 +5058,7 @@ export function ModelSelector({
     pi,
     providers: remoteProviders,
   });
+  remoteModelListStatusRef.current = remoteModelListStatus;
   const remoteModelLoading = draftModelPending || providersOverrideState?.status === 'loading' ||
     (sshCodexCurrent && sshCodex?.status === 'loading') || (!!deviceId && remoteModelListStatus === 'loading');
   const localModelLoading = !deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
@@ -5314,6 +5321,9 @@ export function ModelSelector({
   // 伙伴已保存的固定来源只有显式选择路由后才交给路由托管。
   const triggerRouting = resolveModelSelectorTriggerRouting({
     modelGroups,
+    // The host projects a newly staged route even while an older runtime mutation is pending.
+    // Only a direct model pick can supersede a route whose removal has not echoed back yet.
+    pendingSelection: !!selectionPreparation || !!optimisticModelSelection || !!pluginEnginePending,
     hasUnifiedSelect: !!onUnifiedSelect,
     providersOverride: !!providersOverride,
     sshCatalog: sshCodex !== undefined,
@@ -5322,6 +5332,7 @@ export function ModelSelector({
     activeSourceId,
     modelId,
     agentDeviceId: remoteAgent?.selectedDeviceId ?? agentDevice?.deviceId ?? null,
+    activePluginEngine: pluginEngines?.active ?? null,
     t,
   });
   const {
@@ -5331,11 +5342,53 @@ export function ModelSelector({
     activeRouteBadgeName,
     shownModelGroupRow,
   } = triggerRouting;
-  // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的。
-  const routeTaskEffort = shownModelGroupRow ? modelGroups?.taskEffort?.value ?? null : null;
-  const shownModelGroupEffortLabel = routeTaskEffort
-    ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
-    : shownModelGroupRow?.effortLabel;
+  // 自定义智能路由持续托管且已落地到具体模型（非待切换态）时，在收起态路由名后以半角括号显示极简模型短名，
+  // 并在收起态与菜单内都按当前实际运行模型的真实思考强度展示与调节（2026-12-02 用户裁决）。
+  const isManagedCustomRoute = !!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute;
+  const managedCustomPendingSwitch = isManagedCustomRoute && modelGroups?.managedMeta?.pendingSwitch === true;
+  const managedCustomSettled = isManagedCustomRoute && !managedCustomPendingSwitch;
+  const managedCustomPluginEngine = managedCustomSettled && !pluginEnginePending && pluginEngineSession
+    ? pluginEngineSession
+    : null;
+  const managedCustomPluginEffort = managedCustomPluginEngine
+    ? resolvePluginEngineEffort(
+        managedCustomPluginEngine.engine,
+        managedCustomPluginEngine.modelId,
+        managedCustomPluginEngine.effort,
+        'session',
+      )
+    : null;
+  const managedCustomPluginCompactEffort = managedCustomPluginEffort
+    ? modelCompactEffortLabel(resolvedTranslationLanguage(i18n), t, null, managedCustomPluginEffort)
+    : null;
+  const managedCustomPluginFullEffort = managedCustomPluginEffort
+    ? modelEffortLabel(t, null, managedCustomPluginEffort)
+    : null;
+  const managedCustomActualModelName = managedCustomSettled
+    ? (managedCustomPluginEngine
+        ? pluginEngineModelName(managedCustomPluginEngine.engine, managedCustomPluginEngine.modelId) ?? null
+        : localizedName ?? null)
+    : null;
+  const managedCustomCompactModelName = managedCustomActualModelName
+    ? compactModelDisplayName(managedCustomActualModelName)
+    : null;
+  const deferredRouteEffort = modelGroups?.managedMeta?.pendingSwitch ? modelGroups.managedMeta.deferredEffort : null;
+  const deferredRouteEffortLabel = deferredRouteEffort
+    ? t(`effortLevels.${deferredRouteEffort}`, { defaultValue: deferredRouteEffort })
+    : undefined;
+  // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的；
+  // 进行中已落地任务则始终写任务此刻真实生效的思考强度，避免与路由静态配置脱节。
+  const routeTaskEffort = shownModelGroupRow && !isManagedCustomRoute ? modelGroups?.taskEffort?.value ?? null : null;
+  const shownModelGroupEffortLabel = managedCustomSettled
+    ? (managedCustomPluginEngine ? managedCustomPluginCompactEffort : effortLabel) ?? undefined
+    : managedCustomPendingSwitch
+      ? deferredRouteEffortLabel ?? shownModelGroupRow?.effortLabel
+      : modelGroups?.managedMeta?.pendingSwitch ? deferredRouteEffortLabel : routeTaskEffort
+        ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
+        : shownModelGroupRow?.effortLabel;
+  const shownModelGroupFullEffortLabel = managedCustomSettled
+    ? (managedCustomPluginEngine ? managedCustomPluginFullEffort : fullEffortLabel)
+    : shownModelGroupEffortLabel ?? null;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
   // 草稿处于未隐藏的供应商路由下时，单个成员断开由路由在发送时改走其他可用成员，不误报整条断连。
   const showSourceDisconnected = !noSource && !!currentProviderId &&
@@ -5406,7 +5459,25 @@ export function ModelSelector({
       selection.effort ? modelEffortLabel(t, model, selection.effort) : null,
       selection.fastMode ? t(selection.fastMode === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.meta.fastBadge') : null].filter(Boolean).join(' · ');
   };
-  const pendingSelectionTitle = silentSwitchAgent && currentAgentKind
+  const pendingRouteTitle = shownModelGroupRow && modelGroups?.managedMeta?.pendingSwitch
+    ? [shownModelGroupRow.name, deferredRouteEffortLabel,
+        t('modelGroups.picker.routeDecides', { name: modelGroups.managedMeta.routeName })].filter(Boolean).join(' · ')
+    : null;
+  const pluginEngineModelLabel = (knownName: string | null | undefined, pluginModelId: string): string =>
+    knownName ?? (!pluginModelId || pluginModelId === PLUGIN_ENGINE_DEFAULT_MODEL
+      ? t('newChat.pluginEngines.defaultModel')
+      // An unavailable engine or an undiscovered model must not expose an internal ID.
+      : t('newChat.modelSelector.trigger.unresolved'));
+  const currentRouteDescription = !pendingRouteTitle ? null : pluginEngineSession
+    ? [pluginEngineSession.engineName, pluginEngineModelLabel(
+        pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId), pluginEngineSession.modelId,
+      )].join(' · ')
+    : currentSelection ? describeSelection(currentSelection) : null;
+  const pendingSelectionTitle = pendingRouteTitle
+    ? currentRouteDescription
+      ? t('newChat.modelSelector.trigger.currentAndNext', { current: currentRouteDescription, next: pendingRouteTitle })
+      : pendingRouteTitle
+    : silentSwitchAgent && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
         next: `${silentSwitchAgent.label} · ${displayLabel}`,
@@ -5450,7 +5521,7 @@ export function ModelSelector({
         effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
       }
-    : pluginEngineSession
+    : pluginEngineSession && !shownModelGroupRow
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,
@@ -5482,11 +5553,7 @@ export function ModelSelector({
     ? pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId) ?? null
     : null;
   const triggerEngineModelLabel = triggerEngine
-    ? triggerEngineKnownModelName
-      ?? (!triggerEngine.modelId || triggerEngine.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
-        ? t('newChat.pluginEngines.defaultModel')
-        // 引擎已不在或还没报告这个模型：不把内部 id 当名字显示。
-        : t('newChat.modelSelector.trigger.unresolved'))
+    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
     : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
@@ -5501,7 +5568,9 @@ export function ModelSelector({
     : activePluginModel
     ? `${activePluginModel.name} · ${activePluginModel.pluginName}`
     : shownModelGroupRow
-      ? [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · ')
+      ? pendingSelectionTitle ?? (managedCustomSettled
+          ? [shownModelGroupRow.name, managedCustomActualModelName, shownModelGroupFullEffortLabel].filter(Boolean).join(' · ')
+          : [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · '))
       : triggerTitleBase;
   // 多实例同屏(IM 目录偏好)时前置「字段名 · 行别名」,读屏才能区分行与行。
   const accessibleLabel = triggerEngine
@@ -5516,7 +5585,16 @@ export function ModelSelector({
       ? triggerTitle
       : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
-  const isBudget = isCodexGatewayWireModel(modelId);
+  // 七色彩虹渐变(--model-budget-gradient)仅属于 XD / Cindy AI 网关的 Codex 折扣路由(DESIGN.md §Model-budget spectrum)。
+  // 自定义(user)与组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型按普通文本色展示。
+  const budgetSourceId = markSourceId ?? currentProviderId ?? null;
+  const budgetProvider = markProvider ?? routeProvider;
+  const isBudget =
+    !followLabelShown &&
+    !showingPlaceholder &&
+    isCodexGatewayWireModel(modelId) &&
+    !isCustomRoutedProvider(budgetProvider) &&
+    (budgetSourceId === null || budgetSourceId === 'xd');
   const isFieldTrigger = triggerVariant === 'field';
   // 存过但当前不可用的模型:说明放进悬停提示,按钮保持单行。
   const modelDescription = unknownLabel && !localizedName &&
@@ -5549,15 +5627,15 @@ export function ModelSelector({
       : null);
   const displayedEngineMarkVendor = silentSwitchAgent?.vendor ?? markVendor;
   const engineMarkOption = silentSwitchAgent ?? (markVendor ? agentOptionOf(markVendor) : null);
-  // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。
-  const showTriggerTail = (engineMarkOption || !!triggerEngine) ? !isUltraCompactToolbar : !isCompactToolbar;
+  // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。自定义智能路由同样保留强度按钮，括号短名在窄工具条优先让位。
+  const showTriggerTail = (engineMarkOption || !!triggerEngine || !!shownModelGroupRow) ? !isUltraCompactToolbar : !isCompactToolbar;
   // 工具行真挤时，尾部整组让位给模型名（只看 composer 里的 trigger，不影响表单入口）。
   const pillLabelRef = useRef<HTMLSpanElement | null>(null);
   const collapseTriggerTail = useTailCollapse(
     showTriggerTail && !isFieldTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
+    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkNode = engineMarkOption ? (
@@ -5617,6 +5695,110 @@ export function ModelSelector({
     (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
     !!(currentAgentKind === 'claude-code' ? cc.capabilities?.hasFastMode
       : currentAgentKind === 'codex' ? codex.capabilities?.hasFastMode : pi.capabilities?.hasFastMode);
+  // 自定义智能路由（草稿与进行中持续托管）的思考强度配置：收起态右侧强度按钮与菜单内选中路由行尾按钮共用同一份。
+  // 先只放开思考强度（不含速度档），且不改路由本身默认设置（2026-12-02 用户裁决）。
+  const activeRouteEffort: ModelGroupQuickEffortConfig | null = (() => {
+    if (!shownModelGroupRow || configurationEnabled !== true || activePluginModel || triggerEngine) return null;
+    const routeDefaultLabel = t('modelGroups.picker.routeDefault');
+    const routeLabelOf = (value: Effort) => t(`effortLevels.${value}`, { defaultValue: value });
+    if (!isManagedCustomRoute) {
+      // 新任务草稿选中自定义智能路由：只改这个任务的推理强度，路由默认不变。
+      const control = modelGroups?.taskEffort;
+      const active = modelGroups?.active;
+      if (!control || !active || activeSourceRouteName) return null;
+      const route = (active.deviceId
+        ? modelGroups?.devices?.find((device) => device.deviceId === active.deviceId)?.config
+        : modelGroups?.config
+      )?.routes.find((item) => item.id === active.id);
+      if (!route) return null;
+      const uniform = modelGroupUniformEffort(route);
+      return {
+        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
+        title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
+        efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
+        effort: (control.value ?? uniform ?? 'medium') as Effort,
+        recommended: (uniform ?? null) as Effort | null,
+        recommendedLabel: routeDefaultLabel,
+        labelOf: routeLabelOf,
+        onEffortChange: (value: Effort) => control.onChange(value),
+        hint: t('modelGroups.picker.draftEffortHint', { name: route.name }),
+        disabled: switching || disabled,
+      };
+    }
+    const managedRoute = modelGroups?.config?.routes.find((item) => item.id === modelGroups.managedMeta?.selection.id);
+    const taskHint = t('modelGroups.picker.taskEffortHint', { name: shownModelGroupRow.name });
+    if (managedCustomPendingSwitch) {
+      if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
+      const uniform = managedRoute ? modelGroupUniformEffort(managedRoute) : null;
+      return {
+        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
+        title: taskHint,
+        efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
+        effort: (deferredRouteEffort ?? uniform ?? 'medium') as Effort,
+        recommended: (uniform ?? null) as Effort | null,
+        recommendedLabel: routeDefaultLabel,
+        labelOf: routeLabelOf,
+        onEffortChange: (value: Effort) => onEffortChange(value),
+        hint: taskHint,
+        disabled: switching || disabled,
+      };
+    }
+    // 进行中已落地到具体模型：拉杆按当前实际运行模型的真实档位表提供，路由默认档在受支持时标为「路由默认」。
+    const matchedCandidate = managedRoute?.candidates.find((candidate) => {
+      if (managedCustomPluginEngine) {
+        return candidate.agentKind === 'acp'
+          && candidate.providerId === managedCustomPluginEngine.providerId
+          && candidate.model === managedCustomPluginEngine.modelId;
+      }
+      const dbAgent = currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind;
+      return !!dbAgent && candidate.agentKind === dbAgent
+        && candidate.providerId === (currentProviderId ?? activeSourceId)
+        && candidate.model === modelId;
+    });
+    const routeDefaultEffort = matchedCandidate?.effort ?? managedRoute?.effort ?? null;
+    if (managedCustomPluginEngine) {
+      const engine = managedCustomPluginEngine.engine;
+      if (!engine || !managedCustomPluginEffort || !managedCustomPluginCompactEffort) return null;
+      const engineRow = pluginEngineModelRows(engine, managedCustomPluginEngine.modelId, 'session')
+        .find((item) => item.id === managedCustomPluginEngine.modelId);
+      if (!engineRow || engineRow.efforts.length < 2) return null;
+      const routeDefaultSupported = !!routeDefaultEffort && engineRow.efforts.some((level) => level === routeDefaultEffort);
+      return {
+        label: managedCustomPluginCompactEffort,
+        title: managedCustomPluginFullEffort ?? managedCustomPluginCompactEffort,
+        efforts: engineRow.efforts,
+        effort: managedCustomPluginEffort,
+        recommended: (routeDefaultSupported ? routeDefaultEffort : engineRow.defaultEffort ?? null) as Effort | null,
+        ...(routeDefaultSupported ? { recommendedLabel: routeDefaultLabel } : {}),
+        labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+        onEffortChange: (value: Effort) => {
+          if (!isPluginEngineEffort(value)) return false;
+          return managedCustomPluginEngine.onSelectEffort
+            ? managedCustomPluginEngine.onSelectEffort(value)
+            : managedCustomPluginEngine.onSelectModel(managedCustomPluginEngine.modelId, value);
+        },
+        hint: taskHint,
+        disabled: switching || disabled,
+      };
+    }
+    if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
+    if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
+      !triggerProvider?.connected) return null;
+    const routeDefaultSupported = !!routeDefaultEffort && shortcutEfforts.some((level) => level === routeDefaultEffort);
+    return {
+      label: effortLabel,
+      title: fullEffortLabel ?? effortLabel,
+      efforts: shortcutEfforts,
+      effort,
+      recommended: (routeDefaultSupported ? routeDefaultEffort : triggerProviderModel?.defaultEffort ?? null) as Effort | null,
+      ...(routeDefaultSupported ? { recommendedLabel: routeDefaultLabel } : {}),
+      labelOf,
+      onEffortChange: (level: Effort) => onEffortChange(level),
+      hint: taskHint,
+      disabled: switching || disabled,
+    };
+  })();
+
   const effortShortcut: {
     kind: 'model' | 'engine' | 'route';
     label: string;
@@ -5624,9 +5806,11 @@ export function ModelSelector({
     efforts: readonly Effort[];
     effort: Effort;
     recommended: Effort | null;
+    recommendedLabel?: string;
     labelOf: (effort: Effort) => string;
     onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
     speed: EffortQuickMenuSpeed | null;
+    hint?: string | null;
   } | null = (() => {
     if (!shortcutAllowed) return null;
     if (triggerEngine) {
@@ -5650,7 +5834,7 @@ export function ModelSelector({
         onEffortChange: (value: Effort) => {
           if (!isPluginEngineEffort(value)) return false;
           return session
-            ? session.onSelectModel(modelId, value)
+            ? (session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value))
             : adjust!({
                 providerId: engine.providerId, modelId, effort: value,
                 ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
@@ -5661,31 +5845,24 @@ export function ModelSelector({
     }
     if (activePluginModel) return null;
     if (shownModelGroupRow) {
-      // 草稿选中智能路由(不是供应商路由、不是托管中的任务):只改这个任务的推理强度。路由没定档又没调过时
-      // 拉杆停在「中」只作起点，不发出去。
-      const control = modelGroups?.taskEffort;
-      const active = modelGroups?.active;
-      if (!control || !active || activeSourceRouteName || modelGroups?.managedMeta) return null;
-      const route = (active.deviceId
-        ? modelGroups?.devices?.find((device) => device.deviceId === active.deviceId)?.config
-        : modelGroups?.config
-      )?.routes.find((item) => item.id === active.id);
-      if (!route) return null;
-      const uniform = modelGroupUniformEffort(route);
-      const routeLabelOf = (value: Effort) => t(`effortLevels.${value}`, { defaultValue: value });
+      if (!activeRouteEffort) return null;
       return {
         kind: 'route' as const,
-        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
-        title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
-        efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
-        effort: (control.value ?? uniform ?? 'medium') as Effort,
-        recommended: (uniform ?? null) as Effort | null,
-        labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => control.onChange(value),
+        label: activeRouteEffort.label,
+        title: activeRouteEffort.title,
+        efforts: activeRouteEffort.efforts,
+        effort: activeRouteEffort.effort,
+        recommended: activeRouteEffort.recommended,
+        ...(activeRouteEffort.recommendedLabel ? { recommendedLabel: activeRouteEffort.recommendedLabel } : {}),
+        labelOf: activeRouteEffort.labelOf,
+        onEffortChange: activeRouteEffort.onEffortChange,
         speed: null,
+        ...(activeRouteEffort.hint ? { hint: activeRouteEffort.hint } : {}),
       };
     }
-    if (effectiveTriggerModelGroup || modelGroups?.managedMeta) return null;
+    // 合并供应商路由（isSourceRoute）在草稿和进行中已落地态都与普通模型一致，开放右侧强度与速度快捷按钮；
+    // 仅在延迟切换尚未落地(pendingSwitch)时暂不改旧模型的强度。
+    if (modelGroups?.managedMeta?.pendingSwitch) return null;
     if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
     return {
@@ -5709,7 +5886,7 @@ export function ModelSelector({
   })();
   const splitEffortTrigger = effortShortcut !== null;
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
-  const effortShortcutLabel = effortShortcut?.kind === 'route'
+  const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
     : `${effortMenuLabel} · ${effortShortcut?.title ?? ''}`;
   const triggerAriaLabel = effortShortcut?.kind === 'model'
@@ -5749,13 +5926,28 @@ export function ModelSelector({
     warmRemoteModelCatalogs(triggerWarmKeys);
   }, [disabled, switching, triggerWarmKeys]);
 
-  const trigger = (
+  const triggerSummaryLine = draftModelWarning
+    ? draftModelWarning
+    : followResolved
+      ? `${triggerTitle} · ${fallbackOption?.badge}`
+      : triggerTitle;
+  const triggerNativeTitle = draftModelWarning ?? [
+    followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
+    modelDescription,
+  ].filter(Boolean).join('\n');
+  const useShortcutTip = Boolean(shortcut && morphEnabled);
+
+  const triggerButton = (
     <button
+      id={id}
       data-setting-id={settingId}
       // 界面检查(scripts/ui-page/audit.mjs)按它核对字段最窄宽度(MODEL_FIELD_MIN_WIDTH_PX)。
       data-model-field={isFieldTrigger ? '' : undefined}
       type="button"
       disabled={switching || disabled}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={error ? true : ariaInvalid}
+      aria-required={ariaRequired}
       // 阻 mousedown 抢焦点 —— 否则点 pill 会先把光标从输入框挪走,选完模型后
       // 还要再点一次才能接着打字。键盘 Tab 仍可正常 focus。
       onMouseDown={morphEnabled ? (event) => event.preventDefault() : undefined}
@@ -5764,10 +5956,7 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={draftModelWarning ?? [
-        followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
-        modelDescription,
-      ].filter(Boolean).join('\n')}
+      title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         isFieldTrigger
@@ -5776,6 +5965,8 @@ export function ModelSelector({
               'w-full rounded-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
               'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
+              (error || ariaInvalid === true) &&
+                'border-[var(--error-border)] focus-visible:border-[var(--error-fg)] focus-visible:ring-[var(--error-fg)]',
             )
           : splitEffortTrigger
             ? 'h-full shrink overflow-hidden rounded-full pl-2.5 pr-0.5 hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]'
@@ -5915,12 +6106,20 @@ export function ModelSelector({
           </span>
         </>
       ) : shownModelGroupRow ? (
-        // 选的是路由：按钮只写路由名(与路由定的推理强度)，不写它此刻解析出的模型——真正用哪个由路由在开任务时决定。
+        // 选的是自定义智能路由：草稿只写路由名；进行中已落地到具体模型时，在路由名后以半角括号次级色显示极简模型短名（如 专家 (Opus 5.5)）。
         <>
           <ModelGroupIcon size={14} />
           <span ref={pillLabelRef} className={cn('min-w-0 truncate font-medium text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}>
             {shownModelGroupRow.name}
           </span>
+          {managedCustomCompactModelName && !isCompactToolbar && (
+            <span
+              data-model-group-trigger-model
+              className={cn('min-w-0 shrink truncate font-normal text-[var(--model-trigger-meta)]', dense ? 'text-12' : 'text-13')}
+            >
+              ({managedCustomCompactModelName})
+            </span>
+          )}
           {shownModelGroupEffortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
               <span className={cn('shrink-0 font-normal text-[var(--model-trigger-meta)]', dense ? 'text-12' : 'text-13')} aria-hidden="true">
@@ -6184,6 +6383,34 @@ export function ModelSelector({
     </button>
   );
 
+  const trigger = useShortcutTip ? (
+    <Tip
+      text={
+        !draftModelWarning && modelDescription ? (
+          <span className="flex flex-col gap-0.5">
+            <span className="inline-flex items-center justify-between gap-2 font-medium">
+              <span>{triggerSummaryLine}</span>
+              <TooltipShortcutKbd shortcut={shortcut} />
+            </span>
+            <span className="text-[color-mix(in_srgb,var(--tooltip-text)_82%,transparent)]">
+              {modelDescription}
+            </span>
+          </span>
+        ) : (
+          triggerSummaryLine
+        )
+      }
+      shortcut={!draftModelWarning && modelDescription ? undefined : shortcut}
+      side="top"
+      controlledOpen={open || keepOpenForAgentSwitch ? false : undefined}
+      contentClassName="max-w-[320px] whitespace-normal break-words text-left"
+    >
+      {triggerButton}
+    </Tip>
+  ) : (
+    triggerButton
+  );
+
   const content = pluginEngineSession && pluginEngineSessionActive ? (
     <PluginEngineSessionPanel
       picker={pluginEngineSession}
@@ -6235,6 +6462,7 @@ export function ModelSelector({
       thinkingEnabled={thinkingEnabled}
       onThinkingChange={onThinkingChange}
       modelMemory={modelMemory}
+      {...(preferenceStore ? { preferenceStore } : {})}
       vendorKey={vendorKey}
       deviceId={deviceId}
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
@@ -6265,6 +6493,7 @@ export function ModelSelector({
       onUnifiedSelect={onUnifiedSelect}
       {...(pluginModels ? { pluginModels } : {})}
       {...(modelGroups ? { modelGroups } : {})}
+      activeRouteEffort={activeRouteEffort}
       readModelGroupDevices={readModelGroupDevices}
       {...(pluginEngines ? { pluginEngines } : {})}
       reselectEmitsChange={reselectEmitsChange}
@@ -6358,9 +6587,11 @@ export function ModelSelector({
                   efforts={effortShortcut.efforts}
                   effort={effortShortcut.effort}
                   recommended={effortShortcut.recommended}
+                  recommendedLabel={effortShortcut.recommendedLabel}
                   labelOf={effortShortcut.labelOf}
                   onEffortChange={effortShortcut.onEffortChange}
                   speed={effortShortcut.speed}
+                  hint={effortShortcut.hint ?? null}
                   disabled={switching || disabled}
                 />
               </PopoverContent>
@@ -6403,6 +6634,13 @@ function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
         align="end"
         sideOffset={4}
         collisionPadding={8}
+        onOpenAutoFocus={(event) => {
+          // DESIGN.md §14.2: 与 MorphPopover 一致，弹层打开焦点落在右侧搜索框而非左栏首格。
+          const input = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('input, textarea');
+          if (!input) return;
+          event.preventDefault();
+          input.focus({ preventScroll: true });
+        }}
         className={cn(
           // 一条宽度规则(UNIFIED_COMPACT_PANEL_WIDTH_CLASS):面板按内容撑开，不窄于按钮。
           'w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-16px)]',

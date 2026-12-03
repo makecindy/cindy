@@ -318,6 +318,7 @@ describe('automatic Codex reset', () => {
     ['rejected offer', new CodexRateLimitResetRejectedError('OFFER_EXPIRED', 'expired'), 'offer_rejected'],
     ['rejected account change', new CodexRateLimitResetRejectedError('ACCOUNT_CHANGED', 'changed'), 'account_changed'],
     ['timeout', new Error('RPC timed out after 10s'), 'timeout'],
+    ['connection closed', new Error('Codex account connection closed'), 'unreachable'],
     ['unreachable', Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }), 'unreachable'],
     ['unknown secret-bearing error never leaks text', new Error('token=sk-secret user@example.com'), 'unknown'],
   ])('classifies failure errors without leaking raw text: %s', (_label, err, expected) => {

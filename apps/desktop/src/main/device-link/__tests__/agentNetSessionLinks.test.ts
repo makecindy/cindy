@@ -326,6 +326,39 @@ describe('AgentNetSessionLinks', () => {
       .toSatisfy((error) => error instanceof DeviceLinkError && error.code === 'LINK_NOT_OPEN' && error.inFlight !== true);
   });
 
+  // #12684（维护者 09:30 复审）：手机插件管理靠本次调用自己的「已写出」回执区分「确定没发出」和「发出了、结果不明」。会话路径和
+  // Device Link 一样：会话收下请求才算写出，回执在调用结束前调用一次；本端检查拦下的、会话已经没了（NOT_SENT → LINK_NOT_OPEN）的都不调用。
+  // 最小失败输入：会话上的调用没有回执，或没写出的调用也有回执。覆盖缺口：此前会话路径只有 inFlight 标记。tier：unit。
+  it('runs the write receipt only for a request the session took, once, before the call settles', async () => {
+    const { links, sessions } = pair();
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      if (env.kind === 'invoke' && (env.payload as InvokePayload).args?.[0] === 'answered') {
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'done' });
+      }
+    });
+    await links.controller.openLink('a-host', openPayload);
+    const refused = vi.fn();
+    const stop = new Error('stopped before the write');
+    await expect(links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['refused'] }, 1_000,
+      { preSend: () => { throw stop; }, onRequestWritten: refused })).rejects.toBe(stop);
+    expect(refused).not.toHaveBeenCalled();
+    const order: string[] = [];
+    await links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['answered'] }, 1_000,
+      { onRequestWritten: () => order.push('written') }).then(() => order.push('result'));
+    expect(order).toEqual(['written', 'result']);
+    const lost = vi.fn();
+    const write = links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['lost'] }, 40, { onRequestWritten: lost });
+    await expect.poll(() => links.controller.hasPendingRequestsTo('a-host')).toBe(true);
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    await expect(write).rejects.toMatchObject({ code: 'DEVICE_OFFLINE', inFlight: true });
+    expect(lost).toHaveBeenCalledTimes(1);
+    const gone = vi.fn();
+    await expect(links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['gone'] }, 1_000, { onRequestWritten: gone }))
+      .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(gone).not.toHaveBeenCalled();
+  });
+
   // 2026-11-17 审查：写在途时连接断了（换网、对方重建节点），Device Link 重连后按原序号续传、结果照样回来；会话上原来直接报
   // 「可能已执行」，界面显示发送失败。现在会话回来时请业务重开链路，重开后用原请求号再发，对方按请求号去重，只执行一次。
   it('sends a write that was in flight when the session broke again on the re-opened link, with its request id, so it runs once', async () => {
@@ -342,7 +375,9 @@ describe('AgentNetSessionLinks', () => {
       if (seen.push(env.id!) === 2) links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'sent once' });
     });
     await links.controller.openLink('a-host', openPayload);
-    const write = links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['s1', 'hello'] }, 5_000);
+    // #12684 的写出回执是调用方的结果不明边界；真实会话恢复重发仍只确认一次（unit，复用本例断链输入）。
+    const onRequestWritten = vi.fn();
+    const write = links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['s1', 'hello'] }, 5_000, { onRequestWritten });
     await expect.poll(() => seen.length).toBe(1);
     sessions.controller!.dispose('DEVICE_OFFLINE');
     sessions.host!.dispose('DEVICE_OFFLINE');
@@ -350,6 +385,7 @@ describe('AgentNetSessionLinks', () => {
     await expect(write).resolves.toEqual({ ok: true, result: 'sent once' });
     expect(seen).toEqual([seen[0], seen[0]]);
     expect(replay).toEqual([undefined, true]);
+    expect(onRequestWritten).toHaveBeenCalledTimes(1);
     expect(links.controller.getPeerLinkGeneration('a-host')).toBe(2);
   });
 
@@ -372,12 +408,14 @@ describe('AgentNetSessionLinks', () => {
       if (env.kind === 'invoke' && seen.push(env.id!) === 2) links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'sent once' });
     });
     await links.controller.openLink(hostKey, openPayload);
-    const write = links.controller.invoke(hostKey, { channel: 'maker:send-message', args: ['s1', 'hello'] }, 5_000);
+    const onRequestWritten = vi.fn();
+    const write = links.controller.invoke(hostKey, { channel: 'maker:send-message', args: ['s1', 'hello'] }, 5_000, { onRequestWritten });
     await expect.poll(() => seen.length).toBe(1);
     sessions.controller!.dispose('DEVICE_OFFLINE');
     sessions.host!.dispose('DEVICE_OFFLINE');
     await expect(write).resolves.toEqual({ ok: true, result: 'sent once' });
     expect(seen).toEqual([seen[0], seen[0]]);
+    expect(onRequestWritten).toHaveBeenCalledTimes(1);
   });
 
   // 对方中途重启（或清空了去重记忆：登出、关远程控制）：它已经不记得那次请求，再发会重复执行；和原来一样报「可能已执行」，不再发。
@@ -892,6 +930,64 @@ describe('AgentNetSessionLinks', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：已建立过 Agent-Net 会话的对端在手机休眠/Wi-Fi 切 5G 后重连，
+   *   即使经中转拨号 + 会话宣告需要 2.2 秒（超过直连 1.5 秒宽限），`routeSessionPeers.openLink` 仍等待至中转宽限（4 秒）
+   *   并继续走三通道 Agent-Net 会话，不误回退到旧单流 Device Link；而真正拨号失败时仍立即释放。
+   * - Bug／规则依据：2026-12-01 真机 5G 日志 `connected -> session ready` 耗时 2.155s，`connectFirst` 1.5s 提前超时触发旧单流粘滞。
+   * - 现有覆盖缺口：已有测试只覆盖首次冷启动（1.5s 超时），未覆盖曾建过会话的对端在 1.5s–4s 区间重连。
+   * - 最小失败输入：先建立一次会话并断开，再在 2.2s 后完成重连与会话就绪。
+   * - tier：unit，假计时器与内存会话桩。
+   */
+  it('gives previously session-capable peers the full relay grace window on reconnect instead of falling back at 1.5s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      let resolveDial!: (connected: boolean) => void;
+      const { links, sessions, connect } = pair({
+        connected: true,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        controllerPath: () => 'relay',
+        agentNetPeer: () => 'online',
+        connect: () => new Promise<boolean>((resolve) => { resolveDial = resolve; }),
+      });
+      answerOnSession(links.host);
+      const calls: string[] = [];
+      const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
+
+      // First link establishes that 'a-host' supports Agent-Net sessions.
+      await expect(client.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+
+      // Reconnect over cellular relay takes 2.2s (> 1.5s default dial grace, < 4.0s relay grace).
+      const reopening = client.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(calls).toEqual([]);
+      connectedAt.set('a-host', performance.now());
+      resolveDial(true);
+      await vi.advanceTimersByTimeAsync(200);
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(reopening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(calls).toEqual([]);
+
+      // If the dial actually fails (peer truly offline), it still releases immediately without waiting out 4s.
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+      const failedReconnect = client.openLink('a-host', openPayload);
+      resolveDial(false);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(failedReconnect).resolves.toMatchObject({ appVersion: 'dl' });
+      expect(calls).toEqual(['device-link:openLink:a-host']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // 同日真机：Host 重启时先连上 Device Link 中转，0.7 秒后才上 Agent-Net；控制端在这段时间里重试建链，中转上的探测拿到它
   // 「开着 Agent-Net」的签名回答，Device Link 改到主连接上重开，link-open 在会话出现之前作为 Device Link 的帧排进连接。
   it('opens the re-open of a peer that attested Agent-Net on its session once it arrives, and on the main connection otherwise', async () => {
@@ -1174,6 +1270,239 @@ describe('AgentNetSessionLinks', () => {
     expect(calls).toEqual(['device-link:openLink', 'device-link:invoke']);
   });
 
+  it('bypasses a recovering or return-stalled Device Link for scoped peer reads when a live session exists, retires old DL on handoff, and suppresses superseded host link-close', async () => {
+    const hostKey = providerShareHostPeer('share-1', 'a-host');
+    const guestKey = providerShareGuestPeer('share-1', 'member-1', 'g-guest');
+    const pureV1Key = providerShareHostPeer('share-v1-only', 'v1-host');
+    const { links } = pair({ hostKey, controllerKey: guestKey });
+    const sessionCalls: string[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'session-host', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') {
+        const payload = env.payload as InvokePayload;
+        const op = (payload.args?.[0] as { op?: string } | undefined)?.op;
+        sessionCalls.push(op ? `${payload.channel}:${op}` : payload.channel);
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'agent-net-session' });
+      }
+    });
+
+    const dlCalls: string[] = [];
+    let pending = true;
+    let ready = true;
+    let needsRecovery = false;
+    let stallReturn = true;
+    const targetFrameHandlers = new Set<(env: Envelope) => unknown>();
+    const deviceLink = {
+      onPresenceChanged: () => () => {},
+      onFrame: (cb: (env: Envelope) => unknown) => { targetFrameHandlers.add(cb); return () => targetFrameHandlers.delete(cb); },
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      getPeerLinkGeneration: () => 1,
+      isLinkReady: (id: string) => id === hostKey ? ready : id === pureV1Key,
+      needsLinkRecovery: (id: string) => id === hostKey && needsRecovery,
+      hasPendingRequestsTo: (id: string) => id === hostKey && pending,
+      isOutboundExplicitlyClosed: () => false,
+      getReliableSendQueueDepth: () => 0,
+      closeLink: (dst: string, reason: string) => {
+        dlCalls.push(`device-link:closeLink:${dst}:${reason}`);
+        if (dst === hostKey) { ready = false; needsRecovery = false; }
+      },
+      openLink: async (dst: string) => { dlCalls.push(`device-link:openLink:${dst}`); return { appVersion: 'dl', allowlistHash: 'dl' }; },
+      invoke: async (dst: string, payload: InvokePayload) => {
+        dlCalls.push(`device-link:invoke:${dst}:${payload.channel}`);
+        if (dst === hostKey && stallReturn) {
+          throw new DeviceLinkError('INVOKE_TIMEOUT', 'stalled old DL return path');
+        }
+        return { ok: true, result: 'device-link' };
+      },
+      connectionFor: () => deviceLink,
+    } as unknown as DeviceLinkClient;
+
+    const handoffs: string[] = [];
+    const guest = routeSessionPeers(deviceLink, links.controller, undefined, {
+      onSessionHandoff: (dst) => handoffs.push(dst),
+    });
+
+    // 1. Return-path timeout on ready old DL marks scoped peer stalled -> subsequent idempotent reads bypass to live session.
+    await expect(guest.invoke(hostKey, { channel: 'local-db:sessions:list', args: [] })).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll', runs: [] }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    // Non-idempotent write stays on old DL until drained handoff.
+    stallReturn = false;
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'send' }] })).resolves.toEqual({ ok: true, result: 'device-link' });
+    // Pure V1 peer (no live session) never routes onto session.
+    await expect(guest.invoke(pureV1Key, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'device-link' });
+
+    // 2. Recovery-period read bypass for scoped peer with live session.
+    ready = false; needsRecovery = true;
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll', runs: [] }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+
+    // 3. Drained handoff opens on Agent-Net session, retires old DL with 'transport-timeout', and fires onSessionHandoff.
+    ready = true; needsRecovery = false; pending = false;
+    await expect(guest.openLink(hostKey, openPayload)).resolves.toMatchObject({ appVersion: 'session-host' });
+    expect(links.controller.ownsOutbound(hostKey)).toBe(true);
+    expect(ready).toBe(false);
+    expect(handoffs).toEqual([hostKey]);
+    expect(dlCalls).toContain(`device-link:closeLink:${hostKey}:transport-timeout`);
+    expect(sessionCalls).toEqual(['maker:remote-agent:v1:poll', 'maker:remote-agent:v1:caps', 'maker:remote-agent:v1:poll']);
+
+    // 4. Host side: stale link-close arriving on superseded old DL while links.ownsInbound(guestKey) is true is suppressed;
+    // real user close on the Agent-Net session still delivers cleanly.
+    const hostTargetFrames = new Set<(env: Envelope) => unknown>();
+    const hostTarget = {
+      onPresenceChanged: () => () => {},
+      onFrame: (cb: (env: Envelope) => unknown) => { hostTargetFrames.add(cb); return () => hostTargetFrames.delete(cb); },
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+    } as unknown as DeviceLinkClient;
+    const hostRouter = routeSessionPeers(hostTarget, links.host);
+    const hostSeenCloses: string[] = [];
+    hostRouter.onFrame((env) => {
+      if (env.kind === 'link-close') hostSeenCloses.push(`${env.src}:${(env.payload as { reason?: string })?.reason}`);
+    });
+    expect(links.host.ownsInbound(guestKey)).toBe(true);
+    for (const cb of hostTargetFrames) cb({ v: 1, kind: 'link-close', src: guestKey, payload: { reason: 'user' } } as Envelope);
+    expect(hostSeenCloses).toEqual([]);
+    guest.closeLink(hostKey, 'user');
+    await vi.waitFor(() => expect(hostSeenCloses).toEqual([`${guestKey}:user`]));
+  });
+
+  it('opens attested scoped peers on their Agent-Net session when available or connecting, and falls back immediately for pure V1 scoped peers', async () => {
+    const hostKey = providerShareHostPeer('share-1', 'a-host');
+    const guestKey = providerShareGuestPeer('share-1', 'member-1', 'g-guest');
+    const pureV1Key = providerShareHostPeer('share-v1', 'v1-host');
+    const connectedAt = new Map<string, number>();
+    const { links, connect } = pair({
+      connected: false, hostKey, controllerKey: guestKey,
+      connectedAt: (id) => connectedAt.get(id) ?? null,
+      agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+      connect: async (id) => {
+        if (id !== hostKey) return false;
+        connectedAt.set(id, performance.now());
+        queueMicrotask(connect);
+        return true;
+      },
+    });
+    answerOnSession(links.host);
+    let primaryOpens = 0;
+    const primary = async () => { primaryOpens += 1; return { appVersion: 'dl', allowlistHash: 'dl' }; };
+    // Pure V1 scoped peer falls back to primary immediately.
+    await expect(links.controller.openAttested(pureV1Key, openPayload, undefined, primary)).resolves.toMatchObject({ appVersion: 'dl' });
+    expect(primaryOpens).toBe(1);
+    // Migrated scoped peer connects and opens directly on its Agent-Net session.
+    await expect(links.controller.openAttested(hostKey, openPayload, undefined, primary)).resolves.toMatchObject({ appVersion: 'host' });
+    expect(primaryOpens).toBe(1);
+    expect(links.controller.ownsOutbound(hostKey)).toBe(true);
+  });
+
+  // Unit: openAttested bounds dial + post-dial session wait to one shared deadline before falling back to primary().
+  it('caps scoped openAttested total wait across dial and post-dial session wait to a single deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const hostKey = providerShareHostPeer('share-budget', 'a-host');
+      const guestKey = providerShareGuestPeer('share-budget', 'member-1', 'g-guest');
+      const connectedAt = new Map<string, number>();
+      const { links } = pair({
+        connected: false, hostKey, controllerKey: guestKey,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+        connect: async (id) => {
+          // Dial succeeds right before the 3s ATTESTED_SESSION_WAIT_MS deadline, but no session ever arrives.
+          await new Promise<void>((resolve) => setTimeout(resolve, 2_800));
+          connectedAt.set(id, performance.now());
+          return true;
+        },
+      });
+      const startedAt = performance.now();
+      let primaryOpens = 0;
+      const openPromise = links.controller.openAttested(hostKey, openPayload, undefined, async () => {
+        primaryOpens += 1;
+        return { appVersion: 'dl-fallback', allowlistHash: 'dl' };
+      });
+      // Advance just past the 3s deadline (must NOT wait an extra 1.5s–4s sessionPendingMs on top).
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(openPromise).resolves.toMatchObject({ appVersion: 'dl-fallback' });
+      expect(primaryOpens).toBe(1);
+      expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: atomically blocks new writes from old DL during handoff and defers old DL retirement until send queue drains.
+  it('routes new writes to session atomically during handoff and defers retiring old DL until its send queue drains', async () => {
+    const hostKey = providerShareHostPeer('share-race', 'a-host');
+    const guestKey = providerShareGuestPeer('share-race', 'member-1', 'g-guest');
+    const { links } = pair({ hostKey, controllerKey: guestKey });
+    let releaseAccept: (() => void) | null = null;
+    const sessionCalls: string[] = [];
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        releaseAccept = () => links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'session-host', allowlistHash: 'h' });
+      }
+      if (env.kind === 'invoke') {
+        const p = env.payload as InvokePayload;
+        sessionCalls.push(p.channel);
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'agent-net-session' });
+      }
+    });
+
+    let ready = true;
+    let queueDepth = 0;
+    const sendProgressListeners = new Set<(peer: string) => void>();
+    const dlInvokes: string[] = [];
+    const dlCloses: string[] = [];
+    const deviceLink = {
+      onPresenceChanged: () => () => {},
+      onFrame: () => () => {},
+      onPeerRouteStateChanged: () => () => {},
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      onPeerSendProgress: (cb: (peer: string) => void) => { sendProgressListeners.add(cb); return () => sendProgressListeners.delete(cb); },
+      getPeerLinkGeneration: () => 1,
+      isLinkReady: (id: string) => id === hostKey && ready,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      isOutboundExplicitlyClosed: () => false,
+      getReliableSendQueueDepth: (id: string) => (id === hostKey ? queueDepth : 0),
+      closeLink: (dst: string, reason: string) => {
+        dlCloses.push(`${dst}:${reason}`);
+        if (dst === hostKey) ready = false;
+      },
+      openLink: async () => ({ appVersion: 'dl', allowlistHash: 'dl' }),
+      invoke: async (_dst: string, payload: InvokePayload) => {
+        dlInvokes.push(payload.channel);
+        return { ok: true, result: 'device-link' };
+      },
+      connectionFor: () => deviceLink,
+    } as unknown as DeviceLinkClient;
+
+    const guest = routeSessionPeers(deviceLink, links.controller);
+    const handoffOpen = guest.openLink(hostKey, openPayload);
+    await vi.waitFor(() => expect(releaseAccept).not.toBeNull());
+
+    // 1. Atomic write-stop barrier: links.ownsOutbound flipped synchronously at openLink entry, so a
+    // non-idempotent write started during await links.openLink never enters old DL.
+    const duringHandoffWrite = guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'call', method: 'send' }] });
+    expect(dlInvokes).toEqual([]);
+
+    // 2. If old DL still has unsent bytes in its send queue when openLink completes, retirement is deferred.
+    queueDepth = 1;
+    releaseAccept!();
+    await expect(handoffOpen).resolves.toMatchObject({ appVersion: 'session-host' });
+    await expect(duringHandoffWrite).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    expect(sessionCalls).toEqual(['maker:remote-agent:v1']);
+    expect(dlInvokes).toEqual([]);
+    expect(dlCloses).toEqual([]);
+
+    // 3. Once old DL's send queue drains, transport-timeout retirement fires cleanly.
+    queueDepth = 0;
+    for (const cb of sendProgressListeners) cb(hostKey);
+    expect(dlCloses).toEqual([`${hostKey}:transport-timeout`]);
+  });
+
   // Unit: one body starts before the timeout, completes after it, and serves both listing callers.
   it('lets coalesced Agent-Net listing callers receive a slowly arriving body', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -1420,5 +1749,214 @@ describe('AgentNetSessionLinks', () => {
     expect(audioErr).toBeInstanceOf(DeviceLinkError);
     expect((audioErr as DeviceLinkError).code).toBe('DEVICE_OFFLINE');
     expect((audioErr as Record<symbol, unknown>)[SESSION_INVOKE_REPLAY]).not.toBe(true);
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`AgentNetSessionLinks.openLink` / `sendLinkAccept` 处理并发建链与重叠入站 `link-open`：
+   *   ① 同 `(session, offer)` 上不同超时（300ms vs 2000ms）并发 `openLink()` 合并到同一条线上握手；短超时调用者本地超时，
+   *      不中断共享握手、不把控制链路 `generation` 重复递增；
+   *   ② 被控端收到两条重叠 `link-open` 时按 `requestId` 各自保留 `resumeOnly` 与能力表，应答第一条时仍携带 `agentNetInvokeEpoch`
+   *      和 `agentNetResumeOnly: true`，不会出现 `hostInvokeEpoch = null` 进而引发 `the peer no longer remembers it`。
+   * - Bug／规则依据：生产 SLS `generation=1..16` 高频翻滚与 `the peer no longer remembers it` 根因（G5）。
+   * - 现有覆盖缺口：已有测试未覆盖不同超时并发 `openLink` 合并，也未覆盖两条重叠入站 `link-open` 的按 ID 匹配。
+   * - 最小失败输入：1) 同会话并发 `openLink(300)` 与 `openLink(2000)`，500ms 后应答；2) 先发两条 `link-open` 再应答第一条。
+   * - tier：unit（假时钟 + 内存 `SessionPeer`）。
+   */
+  it('coalesces concurrent openLink calls across differing timeouts and keeps overlapping inbound link-open offers keyed by requestId', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const { links, sessions } = pair({ hostInvokeEpoch: () => 'epoch-1' });
+      const inboundOpens: Array<{ src: string; id: string }> = [];
+      const hostAccepts: unknown[] = [];
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') inboundOpens.push({ src: env.src!, id: env.id! });
+      });
+
+      // 1. Concurrent openLink with 2000ms and 300ms timeouts share a single wire `open`:
+      // shorter caller times out locally at 300ms without cancelling the shared handshake or bumping generation twice.
+      const longOpen = links.controller.openLink('a-host', openPayload, 2_000);
+      const shortOpen = links.controller.openLink('a-host', openPayload, 300).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inboundOpens).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await shortOpen).toMatchObject({ code: 'INVOKE_TIMEOUT' });
+
+      // Host accepts the single shared handshake at t=500ms -> longOpen succeeds without re-opening.
+      await vi.advanceTimersByTimeAsync(200);
+      links.host.sendLinkAccept(inboundOpens[0]!.src, inboundOpens[0]!.id, { appVersion: 'host', allowlistHash: 'h1' });
+      await vi.advanceTimersByTimeAsync(0);
+      const accepted = await longOpen;
+      hostAccepts.push(accepted);
+      expect(accepted).toMatchObject({ appVersion: 'host', allowlistHash: 'h1', agentNetInvokeEpoch: 'epoch-1', agentNetResumeOnly: true });
+      expect(inboundOpens).toHaveLength(1);
+
+      // 2. Two overlapping inbound `link-open`s on host: second must not clobber first's offer/capabilities.
+      // Send directly on the wire SessionPeer so both offers remain pending simultaneously on the host.
+      const wireOpen1 = sessions.controller!.open({ ...openPayload, capabilities: ['push-dict'], agentNetResumeOnly: true }, 5_000);
+      const wireOpen2 = sessions.controller!.open({ ...openPayload, capabilities: [], agentNetResumeOnly: true }, 5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inboundOpens).toHaveLength(3);
+      // Accept the earlier overlapping open (`inboundOpens[1]`) while `inboundOpens[2]` is already queued:
+      // host must still include `agentNetInvokeEpoch` and `agentNetResumeOnly: true` for it.
+      links.host.sendLinkAccept(inboundOpens[1]!.src, inboundOpens[1]!.id, { appVersion: 'host', allowlistHash: 'h2' });
+      links.host.sendLinkAccept(inboundOpens[2]!.src, inboundOpens[2]!.id, { appVersion: 'host', allowlistHash: 'h2' });
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(wireOpen1).resolves.toMatchObject({ agentNetInvokeEpoch: 'epoch-1', agentNetResumeOnly: true });
+      await expect(wireOpen2).resolves.toMatchObject({ agentNetInvokeEpoch: 'epoch-1', agentNetResumeOnly: true });
+      expect(hostAccepts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`AgentNetSessionLinks` 面对底层通道无缝换代（`SESSION_REPLACED`）与真实断线（`DEVICE_OFFLINE`）的分治：
+   *   ① `SESSION_REPLACED` 触发有界宽限抑制误报 `state: 'offline'`，新会话在宽限内到来时取消离线事件；
+   *   ② 在途幂等读（`local-db:sessions:list`）遇到 `SESSION_REPLACED` 时退役旧请求号，等新会话就绪后自动以新请求号重试一次并成功，
+   *      不向外抛 `PEER_RESET` 引发重开风暴；而真实 `DEVICE_OFFLINE` 仍立即报 `state: 'offline'` 且让幂等读快败为 `PEER_RESET`；
+   *   ③ 若 `SESSION_REPLACED` 宽限期满仍无新会话到来，仍按原语义补发 `state: 'offline'`，不悬空。
+   * - Bug／规则依据：生产 SLS `code=DEVICE_OFFLINE hadLink=true` + `generation=1..16` + 60+ `request timeout` 根因（G5）。
+   * - 现有覆盖缺口：已有测试只测 `DEVICE_OFFLINE` 立即离线与快败，未覆盖 `SESSION_REPLACED` 的宽限抑制、自动单次重读与宽限兜底离线。
+   * - 最小失败输入：1) 在途 `local-db:sessions:list` 时以 `SESSION_REPLACED` 销毁旧会话并在 50ms 后接入新会话；
+   *   2) 再以 `SESSION_REPLACED` 销毁且不接入新会话推进 5s；3) 真实 `DEVICE_OFFLINE` 断言立即离线与 `PEER_RESET`。
+   * - tier：unit（假时钟 + 内存 `SessionPeer`）。
+   */
+  it('suppresses spurious offline flicker and retries an in-flight idempotent read once on SESSION_REPLACED while keeping DEVICE_OFFLINE fail-fast', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const states: Array<{ state: string; linkGeneration: number }> = [];
+      const seenInvokes: Array<{ id: string; channel: string }> = [];
+      let respondImmediately = false;
+      let reopenCount = 0;
+      const ctx = pair({
+        hostInvokeEpoch: () => 'epoch-r',
+        reopenLink: (peerId) => {
+          reopenCount += 1;
+          void links.controller.openLink(peerId, openPayload).catch(() => undefined);
+        },
+      });
+      const { links, sessions, connect } = ctx;
+      links.controller.onPeerRouteStateChanged((e) => states.push({ state: e.state, linkGeneration: e.linkGeneration }));
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') {
+          links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'h' });
+        }
+        if (env.kind === 'invoke') {
+          seenInvokes.push({ id: env.id!, channel: (env.payload as InvokePayload).channel });
+          if (respondImmediately) {
+            links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: listResult(2) });
+          }
+        }
+      });
+
+      const opened = links.controller.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await opened;
+
+      // 1. In-flight idempotent read interrupted by SESSION_REPLACED: no immediate offline, retries once on new session.
+      // 与 #12684 写出回执组合：恢复请求可换 ID，调用方的回执仍只触发一次，不能因重试重复推进不确定性状态。
+      const onRequestWritten = vi.fn();
+      const readPromise = links.controller.invoke('a-host', { channel: 'local-db:sessions:list', args: [] }, 10_000, { onRequestWritten });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seenInvokes).toHaveLength(1);
+      const firstReadId = seenInvokes[0]!.id;
+
+      sessions.controller!.dispose('SESSION_REPLACED');
+      sessions.host!.dispose('SESSION_REPLACED');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(states.filter((s) => s.state === 'offline')).toEqual([]);
+
+      // Replacement session comes up within grace window; handlers() invokes reopenLink automatically.
+      respondImmediately = true;
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(readPromise).resolves.toEqual({ ok: true, result: listResult(2) });
+      expect(onRequestWritten).toHaveBeenCalledTimes(1);
+      expect(seenInvokes).toHaveLength(2);
+      expect(seenInvokes[1]!.id).not.toBe(firstReadId);
+      expect(states.filter((s) => s.state === 'offline')).toEqual([]);
+      expect(reopenCount).toBeGreaterThanOrEqual(1);
+
+      // 2. Genuine DEVICE_OFFLINE still emits immediate offline and fails in-flight idempotent read fast with PEER_RESET.
+      respondImmediately = false;
+      const offlineRead = links.controller.invoke('a-host', { channel: 'local-db:sessions:list', args: [10] }, 10_000).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await offlineRead).toMatchObject({ code: 'PEER_RESET' });
+      expect(states.filter((s) => s.state === 'offline')).toHaveLength(1);
+
+      // 3. If SESSION_REPLACED is NOT followed by a replacement session within grace (5s), offline is still emitted.
+      connect();
+      const reopened2 = links.controller.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await reopened2;
+      sessions.controller!.dispose('SESSION_REPLACED');
+      sessions.host!.dispose('SESSION_REPLACED');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(states.filter((s) => s.state === 'offline')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(states.filter((s) => s.state === 'offline')).toHaveLength(2);
+
+      // 4. Inbound-only link: SESSION_REPLACED -> new session attaches (handlers()) WITHOUT restoring the control link
+      // -> new session then dies with DEVICE_OFFLINE -> host MUST immediately emit offline with the pre-replacement generation!
+      const hostStates: Array<{ state: string; linkGeneration: number }> = [];
+      links.host.onPeerRouteStateChanged((e) => hostStates.push({ state: e.state, linkGeneration: e.linkGeneration }));
+      connect();
+      const reopened3 = links.controller.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await reopened3;
+      const hostGenBefore = links.host.getPeerLinkGeneration('b-controller');
+      // Old session replaced on host (inbound-only side): no immediate offline yet.
+      sessions.host!.dispose('SESSION_REPLACED');
+      expect(hostStates.filter((s) => s.state === 'offline')).toEqual([]);
+      // New transport session arrives on host (`handlers()`), but controller has NOT sent `link-open` yet.
+      connect();
+      expect(hostStates.filter((s) => s.state === 'offline')).toEqual([]);
+      // Replacement session dies with genuine DEVICE_OFFLINE before control link is restored -> offline MUST fire immediately!
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      expect(hostStates.filter((s) => s.state === 'offline')).toEqual([
+        { state: 'offline', linkGeneration: hostGenBefore },
+      ]);
+      // Advancing past 5s grace must not emit a duplicate offline.
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(hostStates.filter((s) => s.state === 'offline')).toHaveLength(1);
+
+      // 5. Bidirectional link partial recovery after SESSION_REPLACED:
+      // controller has both outbound AND inbound open (gen = G) -> SESSION_REPLACED -> ONLY outbound reopens (gen = G + 1)
+      // -> new session dies with DEVICE_OFFLINE -> offline MUST use the new generation (G + 1), NOT stale G!
+      links.controller.onFrame((env) => {
+        if (env.kind === 'link-open') {
+          links.controller.sendLinkAccept(env.src!, env.id!, { appVersion: 'controller', allowlistHash: 'hc' });
+        }
+      });
+      connect();
+      const bidirOut = links.controller.openLink('a-host', openPayload);
+      const bidirIn = links.host.openLink('b-controller', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all([bidirOut, bidirIn]);
+      const genBeforeReplace = links.controller.getPeerLinkGeneration('a-host');
+      const offlineBeforeBidir = states.filter((s) => s.state === 'offline').length;
+
+      // Replace session; only controller's outbound reopens (via reopenLink), host does NOT reopen its outbound.
+      sessions.controller!.dispose('SESSION_REPLACED');
+      sessions.host!.dispose('SESSION_REPLACED');
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const genAfterPartialRecover = links.controller.getPeerLinkGeneration('a-host');
+      expect(genAfterPartialRecover).toBe(genBeforeReplace + 1);
+
+      // New session now dies with genuine DEVICE_OFFLINE: offline MUST carry genAfterPartialRecover (not stale genBeforeReplace).
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      const offlineAfterBidir = states.filter((s) => s.state === 'offline');
+      expect(offlineAfterBidir).toHaveLength(offlineBeforeBidir + 1);
+      expect(offlineAfterBidir.at(-1)!.linkGeneration).toBe(genAfterPartialRecover);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -267,6 +267,7 @@ function wrapHandle(
   poolTurn?: { current?: { delivered: boolean; rejection?: OpenAiGroupProbeResult } },
 ): AgentSessionHandle {
   let cleanupPending = false;
+  let turnFailed = false;
   let observe: ReturnType<typeof captureOpenAiGroupApiResponse>;
   const modelForEngine = (id: string) => lease.apiConnectionId && agent ? apiKeyEngineModel(id, agent) : id;
   return new Proxy(handle, {
@@ -276,6 +277,7 @@ function wrapHandle(
           if (cleanupPending) throw new Error('Subscription account runtime is closing');
           if (lease.verifyLinkedLogin) await lease.verifyLinkedLogin();
           lease.assertDispatchable();
+          turnFailed = false;
           if (poolTurn) poolTurn.current = { delivered: false };
           if (lease.apiConnectionId && (agent === 'codex' || agent === 'pi'))
             observe = captureOpenAiGroupApiResponse(lease.apiConnectionId, agent);
@@ -283,6 +285,7 @@ function wrapHandle(
           try {
             return await target.send(...args);
           } catch (error) {
+            turnFailed = true;
             lease.observeFailure(error, model, 'run');
             if (!cleanupPending) lease.running(false);
             throw error;
@@ -332,6 +335,7 @@ function wrapHandle(
             if (event.type === 'account_usage' && !isCodexUsageReceipt && lease.account)
               observeSubscriptionAccountUsage(lease.account, event.data);
             if (event.type === 'error' && isTerminalTurnEvent(event)) {
+              if (event.turnScope !== 'background') turnFailed = true;
               lease.observeFailure(event.data, model, 'run');
               if (observe && event.turnScope !== 'background') {
                 const error = event.data as { message?: string; errorStatus?: number; codexErrorInfo?: string };
@@ -357,6 +361,14 @@ function wrapHandle(
               }
               if (lease.apiConnectionId && agent && event.turnScope !== 'background')
                 await settleOpenAiGroupAccountHealth(lease.apiConnectionId, agent);
+            }
+            if (event.type === 'done' && event.turnScope !== 'background') {
+              const data = event.data as { status?: unknown; cancelled?: unknown; interrupted?: unknown; isError?: unknown; subtype?: unknown } | undefined;
+              if (!turnFailed && !data?.cancelled && !data?.interrupted && !data?.isError && data?.subtype !== 'error'
+                && (agent !== 'pi' || data?.status === 'completed')) {
+                lease.observeSuccess?.(model);
+              }
+              turnFailed = false;
             }
             if (event.type === 'session_id') await lease.bind([`native:${target.id}`]);
             if (turn && isTerminalTurnEvent(event) && poolTurn) poolTurn.current = undefined;

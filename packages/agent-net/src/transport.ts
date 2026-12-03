@@ -19,6 +19,7 @@ import {
   type RecvStream,
   type SendStream,
 } from '@cindy/agent-net-core/node';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import { StunClient } from './stun.js';
 import { createPortMapSession, portMappingToCandidate } from './portMap.js';
@@ -29,8 +30,9 @@ import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
-  SESSION_LANE_PRIORITY as SESSION_PRIORITY, classifyNatMapping, formatTransportDiagnosticsLog,
-  type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
+  SESSION_LANE_PRIORITY as SESSION_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  formatTransportDiagnosticsLog, isPrivateCandidateAddress,
+  type DirectConnectBlocker, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
 } from './types.js';
 
@@ -44,7 +46,7 @@ const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
 /** 握手要在这么久内完成，否则放弃这次连接（名册外的节点收不到任何回复）。 */
 const CONNECT_TIMEOUT_MS = 3_000;
-/** 关闭时最多等这么久让对端确认已写入的数据。 */
+/** Graceful close keeps receiving for this bounded window, as NativeChannel does. */
 const DRAIN_TIMEOUT_MS = 2_000;
 /** 和核心放弃握手的时间（`dead_after_us`）一样长。 */
 const REFUSAL_MEMORY_MS = 30_000;
@@ -96,6 +98,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 class CoreChannel implements PeerChannel {
   readonly remoteId: string;
   private readonly events = new ChannelEvents();
+  private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly outbound: SendStream;
   private readonly control: SendStream;
   private readonly localCandidates: Address[];
@@ -130,12 +133,20 @@ class CoreChannel implements PeerChannel {
     private readonly connection: Connection,
     localCandidates: Address[],
     reprobeMs: number,
+    private readonly canSendUdpTo: (address: Address) => boolean,
     private readonly publicOnly = false,
     relayAddress: () => PeerAddress | null = () => null,
     localRelayVia: () => 'udp' | 'websocket' | null = () => null,
     private readonly webrtcOverlay: AgentNetWebRtcOverlay | null = null,
     private readonly webrtcDeviceId: string | null = null,
     private readonly deliverWebRtcDatagram?: (datagram: Uint8Array) => void,
+    onRelayDiagnostics?: (info: {
+      reason: DirectConnectBlocker;
+      peerPublicCandidates: number;
+      peerLocalCandidates: number;
+      directRttMs: number | null;
+      relayRttMs: number | null;
+    }) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
@@ -162,6 +173,7 @@ class CoreChannel implements PeerChannel {
       setPreferRelay: (prefer) => connection.setPreferRelay(prefer),
       writeControl: (line) => this.control.write(Buffer.from(line)),
       localRelayVia,
+      ...(onRelayDiagnostics ? { onRelayDiagnostics } : {}),
     }, reprobeMs);
     this.announceCandidates();
     this.router.announceRelayVia();
@@ -210,6 +222,7 @@ class CoreChannel implements PeerChannel {
       });
     });
     connection.on('close', () => {
+      clearTimeout(this.closeTimer); this.closeTimer = undefined;
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
@@ -297,8 +310,8 @@ class CoreChannel implements PeerChannel {
     if (!Array.isArray(message.candidates)) return;
     this.router.setCandidates(message.candidates
       .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
-      .filter((value) => !this.publicOnly || !isPrivate(value.address))
-      .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)))
+      .filter((value) => this.canSendUdpTo(value) && (!this.publicOnly || !isPrivate(value.address)))
+      .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
       .slice(0, MAX_CANDIDATES));
   }
   announceCandidates(): void {
@@ -520,23 +533,25 @@ class CoreChannel implements PeerChannel {
   }
 
   close(options?: { drain?: boolean }): void {
-    if (this.events.closed) return;
-    this.router.stop();
-    this.events.close();
+    if (this.connection.closed) return;
     if (options?.drain === false) {
-      if (this.webrtcDeviceId && this.webrtcPort) {
-        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
-        this.webrtcPort = null;
-      }
+      this.router.stop(); this.events.close();
       this.connection.close();
       return;
     }
-    // Keep `webrtcPort` attached until `connection.on('close')` fires after `closeWhenDrained()`
+    if (this.events.closed) return;
+    this.router.stop(); this.events.close();
+    // Keep `webrtcPort` attached until `connection.on('close')` fires after the drain
     // so Noise FIN/close frames can finish flushing over WebRTC.
     this.outbound.finish();
     this.control.finish();
     if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
-    void this.connection.closeWhenDrained(DRAIN_TIMEOUT_MS);
+    // Local FIN/ACK completion does not prove the peer's already-written data
+    // arrived. Retired channels keep their receiver for the same bounded grace
+    // as the native transport; endpoint shutdown and explicit abort still stop
+    // immediately, and a repeated graceful close never extends the deadline.
+    this.closeTimer = setTimeout(() => this.connection.close(), DRAIN_TIMEOUT_MS);
+    this.closeTimer.unref();
   }
 }
 
@@ -598,6 +613,11 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   let triggerRebind: (reason: UdpRebindReason) => boolean = () => false;
   const identity = options.identity ?? generateIdentity();
   const bindAddress = options.bindAddress ?? '0.0.0.0';
+  const supportsIpv6 = bindAddress.includes(':');
+  const canSendUdpTo = ({ address }: Address): boolean => {
+    const family = isIP(address);
+    return udp && (family === 4 || (family === 6 && supportsIpv6));
+  };
   const requestedPort = validBindPort(options.bindPort);
   if (options.bindPort !== undefined && options.bindPort !== 0 && requestedPort === undefined) {
     options.onLog?.('warn', `agent-net ignoring invalid bindPort=${String(options.bindPort)}; using ephemeral UDP port`);
@@ -675,6 +695,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       connection,
       candidates,
       reprobeMs,
+      canSendUdpTo,
       publicOnly,
       () => {
         const id = relay && options.relayIdOf?.(remoteId);
@@ -684,11 +705,34 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       webrtcOverlay,
       peerDeviceId,
       peerDeviceId ? (datagram) => linkFor(peerDeviceId).deliver(datagram) : undefined,
+      options.onLog
+        ? (info) => {
+            const local = computeDiagnostics();
+            options.onLog!('info', formatPeerRelayDiagnosticsLog({
+              peer: peerDeviceId ?? remoteId,
+              reason: info.reason,
+              peerPublicCandidates: info.peerPublicCandidates,
+              peerLocalCandidates: info.peerLocalCandidates,
+              localPublicCandidates: local.publicCandidates,
+              localLocalCandidates: local.localCandidates,
+              directRttMs: info.directRttMs,
+              relayRttMs: info.relayRttMs,
+            }));
+          }
+        : undefined,
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
   // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
-  endpoint.on('connection', (connection: Connection) => options.onIncoming(channelFor(connection)));
+  endpoint.on('connection', (connection: Connection) => {
+    // accept() has authenticated the initiation, but the peer has not yet
+    // confirmed this handshake. Simultaneous opens can still merge into the
+    // opposite dial, leaving this inbound connection unconfirmed forever.
+    // Install stream readers now, but only offer the route once the core has
+    // received authenticated transport data, as NativeTransport already does.
+    const channel = channelFor(connection);
+    connection.once('established', () => options.onIncoming(channel));
+  });
   const dial: CoreDial = { ...(udp ? { udp: endpoint.address() } : {}), ...(relay ? { relayId: relay.deviceId } : {}) };
 
   const networkRebindCooldownMs = options.udpRebindCooldownMs ?? DEFAULT_NETWORK_REBIND_COOLDOWN_MS;
@@ -841,8 +885,13 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
           await endpoint.rebind({ address: bindAddress, port: 0 }, false);
         }
         if (closed) return;
+        const previousPort = dial.udp?.port;
         socketOpenedAt = performance.now();
         dial.udp = endpoint.address();
+        if (previousPort !== dial.udp.port) {
+          portMapped = null;
+          lastLoggedDiagnostics = '';
+        }
         options.onLocalPortChanged?.(dial.udp.port, reason);
         refreshAfterNetworkChange();
       } catch {
@@ -936,8 +985,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     async connect(entry: RosterEntry): Promise<PeerChannel> {
       if (!options.admit(entry.id)) throw new Error('peer is not in the roster');
       const target = entry.dial as CoreDial;
+      const direct = target.udp && canSendUdpTo(target.udp) ? target.udp : null;
       // 有中转先走中转：一定连得上，之后再打洞。没有中转才直接走 UDP。
-      const via: PeerAddress | null = udp && target.udp && target.preferUdp ? target.udp : relay && target.relayId ? linkFor(target.relayId).address : udp && target.udp ? target.udp : null;
+      const via = direct && target.preferUdp ? direct : relay && target.relayId ? linkFor(target.relayId).address : direct;
       if (!via) throw new Error('no way to reach the peer');
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
       // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
@@ -1024,12 +1074,12 @@ function normalizeCandidates(found: readonly Address[], publicOnly: boolean): Ad
   return found
     .filter((address) => {
       if (publicOnly && isPrivate(address.address)) return false;
-      const key = `${address.address}:${address.port}`;
+      const key = `${address.address}|${address.port}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     })
-    .sort((a, b) => Number(isPrivate(a.address)) - Number(isPrivate(b.address)))
+    .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
     .slice(0, MAX_CANDIDATES);
 }
 
@@ -1053,9 +1103,5 @@ function validBindPort(port: unknown): number | undefined {
   return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-/** 私有地址：局域网、运营商 NAT、链路本地。 */
-function isPrivate(address: string): boolean {
-  if (address.includes(':')) return /^(fe80:|fc|fd)/i.test(address);
-  const [a, b] = address.split('.').map(Number);
-  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
-}
+/** 私有地址：局域网、运营商 NAT、ULA、链路本地。 */
+const isPrivate = isPrivateCandidateAddress;
