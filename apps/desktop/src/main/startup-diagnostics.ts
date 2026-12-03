@@ -115,12 +115,14 @@ export interface PreviousRunReport {
 /**
  * 由标记推算的存活下界(秒)。最后一次心跳只证明那一刻进程还活着,不给出退出时刻或
  * 退出原因;startedAt 是进程启动时刻,所以差值是「至少存活多久」。
+ * 只能向下取整:21.8 秒的心跳间隔只证明进程活了至少 21 个完整秒,四舍五入成 22 会
+ * 报出证据撑不住的数(维护者在 #11838 里明确要求向下取整)。
  */
 function aliveLowerBoundSec(marker: RunMarker): number | null {
   const started = Date.parse(marker.startedAt);
   const lastBeat = Date.parse(marker.heartbeatAt);
   if (!Number.isFinite(started) || !Number.isFinite(lastBeat)) return null;
-  return Math.max(0, Math.round((lastBeat - started) / 1000));
+  return Math.max(0, Math.floor((lastBeat - started) / 1000));
 }
 
 /**

@@ -343,9 +343,15 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
     expect(m.heartbeatIntervalMs).toBe(30_000);
   });
 
-  it('重启读回「启动后第 21 秒写标记、未等到首个周期心跳」的记录:主日志与弹窗详情都读出存活下界与心跳间隔', async () => {
-    // 上一实例:进程启动后第 21 秒才写标记,还没等到首个 30s 周期心跳就异常结束。
+  it.each([
+    ['21 秒', 21_000],
+    // 21.8 秒的间隔只证明进程活了至少 21 个完整秒:存活下界必须向下取整,四舍五入会
+    // 报成 22 秒(维护者在 #11838 里明确要求向下取整)。
+    ['21.8 秒(仍只报 21 秒)', 21_800],
+  ])('重启读回「启动后第 %s 写标记、未等到首个周期心跳」的记录:主日志与弹窗详情都读出存活下界与心跳间隔', async (_label, gapMs) => {
+    // 上一实例:进程启动后才写标记,还没等到首个 30s 周期心跳就异常结束。
     // 标记由生产写入口 RunMarkerStore.begin() 落盘,不是手写 JSON。
+    const markerWrittenAtMs = processStartedAtMs + gapMs;
     const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
     fs.mkdirSync(markerDir, { recursive: true });
     new RunMarkerStore({
