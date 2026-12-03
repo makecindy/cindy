@@ -88,16 +88,21 @@ export async function openPluginInSidebar(
   view: PluginViewKind = 'main',
 ): Promise<void> {
   const instanceId = installedGhostStoragePart(ghost);
-  // 若当前整页视图(/apps/<id>)正挂载且声明了 detachHandshake,先完成存盘握手再建侧栏页签,
-  // 避免 useSingleInstanceViewGuard 同步 navigate('/') 直接卸载整页。
+  // 仅当整页视图(/apps/<id>)会被 useSingleInstanceViewGuard 卸载时才提前发 will-detach:
+  // 声明了 mainView.multiple: true 的插件允许整页与侧栏并存,整页不会卸载;
+  // panel 与 mainView 指向不同 HTML 时也可并存,同样不会卸载整页。
+  const mainViewInstanceIds =
+    isSingleInstanceView(ghost) && tabShowsPluginView({ instanceId, view }, ghost, 'main')
+      ? [instanceId]
+      : undefined;
   if (
-    view === 'main' &&
-    hasGhostPanelsForDetach([], { reason: 'move', mainViewInstanceIds: [instanceId] })
+    mainViewInstanceIds &&
+    hasGhostPanelsForDetach([], { reason: 'move', mainViewInstanceIds })
   ) {
     const ownerGen = getDataOwnerGeneration();
     await prepareGhostPanelsForDetach([], {
       reason: 'move',
-      mainViewInstanceIds: [instanceId],
+      mainViewInstanceIds,
     }).catch(() => undefined);
     if (!isDataOwnerGenerationCurrent(ownerGen)) return;
   }
@@ -150,10 +155,13 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   };
 
   const tabIdsToDetach = existing ? [existing.id] : [];
+  // 仅当单实例主视图会被 useSingleInstanceViewGuard 卸载时才纳入整页握手;
+  // 声明 mainView.multiple: true 时原整页保持挂载,不得误发 will-detach。
+  const mainViewInstanceIds = isSingleInstanceView(ghost) ? [instanceId] : undefined;
   if (
     !hasGhostPanelsForDetach(tabIdsToDetach, {
       reason: 'popout',
-      mainViewInstanceIds: [instanceId],
+      mainViewInstanceIds,
     })
   ) {
     const tab = addGlobalPluginTab(instanceId, { ghost, view: 'main' });
@@ -171,7 +179,7 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     try {
       await prepareGhostPanelsForDetach(tabIdsToDetach, {
         reason: 'popout',
-        mainViewInstanceIds: [instanceId],
+        mainViewInstanceIds,
       }).catch(() => undefined);
       if (!isDataOwnerGenerationCurrent(ownerGen)) return;
       if (!isPluginWindowPlacement(instanceId)) return;

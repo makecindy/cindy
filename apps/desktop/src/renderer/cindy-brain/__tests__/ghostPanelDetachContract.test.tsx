@@ -2,14 +2,16 @@
  * @vitest-environment jsdom
  *
  * 测试价值（SC2）
- * - 生产入口与可观察结果：真实 PanelDragController、moveTabToGroup、openPluginInWindow 与
- *   SidebarTabWindowLayout（mergeBackTab 与 H1 onTeardown），不 mock prepareGhostPanelsForDetach；
+ * - 生产入口与可观察结果：真实 PanelDragController、moveTabToGroup、openPluginInWindow / openPluginInSidebar、
+ *   mergeSidebarWindowBack 与 SidebarTabWindowLayout（mergeBackTab 与 H1 onTeardown），不 mock prepareGhostPanelsForDetach；
  *   断言 layout.set / 跨组改归属 / popout open / 合并回主窗与拆卸卸载严格发生在 detach-ready
- *   之后（或在 1500ms 截止之后），同一次 mergeBack 进入 teardown 不等第二轮，取消拖动与未声明插件零等待。
- * - Bug / 规则依据：makecindy/cindy#14945（SC2 集成/契约验证 + 反证：撤除入口 await 即顺序变红）。
- * - 现有覆盖缺口：此前各拖动、跨组、弹出与合并入口均同步或直接卸载 <webview>，无存盘握手顺序测试。
+ *   之后（或在 1500ms 截止之后），同一次 mergeBack 进入 teardown 不等第二轮，取消拖动、未声明插件与
+ *   mainView.multiple=true 保留整页零误发/零等待，以及整栏合并等待期间切任务会重采当前任务快照并在剩余
+ *   1500ms 预算内补握手新挂载面板。
+ * - Bug / 规则依据：makecindy/cindy#14945（SC2 集成/契约验证 + 反证：撤除入口 await 或回归修复即变红）及 PR #15325 Greptile review。
+ * - 现有覆盖缺口：此前各拖动、跨组、弹出与合并入口均同步或直接卸载 <webview>，无存盘握手顺序与等待期切任务/多实例整页回归测试。
  * - 最小失败输入：挂载带 detachHandshake:true 的真实 GhostWebviewBody，执行拖动换位、跨组移动、
- *   弹出与独立窗合并回主窗/直接拆窗。
+ *   多实例整页打开侧栏/弹出、等待期切任务整栏合并与独立窗合并回主窗/直接拆窗。
  * - tier：unit（jsdom + vi.useFakeTimers()，零真实等待）。
  */
 
@@ -138,7 +140,7 @@ import {
 import { openPluginInSidebar, openPluginInWindow } from '@/features/right-sidebar/pluginPlacement';
 import { detachRightSidebarTab } from '@/features/right-sidebar/lib/detachSidebarTab';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
-import { importTabSnapshot } from '@/features/right-sidebar/store';
+import { _resetStore, importTabSnapshot } from '@/features/right-sidebar/store';
 import {
   __resetSidebarTabWindowsStateForTest,
   __setSidebarTabWindowsStateForTest,
@@ -221,6 +223,7 @@ function makeSwapLayout(): Layout {
 beforeEach(() => {
   vi.useFakeTimers();
   window.localStorage.clear();
+  _resetStore();
   __resetGhostPanelDetachRegistryForTest();
   __resetTabGroupsForTest();
   __resetGlobalTabsForTest();
@@ -237,6 +240,7 @@ afterEach(() => {
   cleanup();
   // Drain PanelDragController's 100ms click-swallow cleanup timer so no capture listener leaks across tests.
   vi.advanceTimersByTime(150);
+  _resetStore();
   __resetGhostPanelDetachRegistryForTest();
   __resetTabGroupsForTest();
   __resetGlobalTabsForTest();
@@ -586,6 +590,65 @@ describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSideb
     expect(findGlobalTab('g_mivo')).not.toBeNull();
   });
 
+  it('does not send will-detach to retained full-page GhostMainViewHost when mainView.multiple is true, while still handshaking a popped-out sidebar tab', async () => {
+    const open = vi.fn(async () => {});
+    window.electronAPI = {
+      sidebarTabWindow: { open, focus: vi.fn(), returnTab: vi.fn() },
+    } as unknown as Window['electronAPI'];
+    const base = makeOptInGhost('multi', true);
+    const multiGhost: InstalledGhost = {
+      ...base,
+      manifest: {
+        ...base.manifest,
+        mainView: { ...base.manifest.mainView!, multiple: true },
+      },
+    };
+    const mainPage = render(
+      createElement(GhostWebviewBody, {
+        ghost: multiGhost,
+        html: 'main-view.html',
+        isMainView: true,
+        allowMultiple: true,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const mainSpy = attachSendSpy(mainPage.container);
+
+    // 1) 无侧栏页签时直接弹出独立窗：mainView.multiple=true 不会卸载整页，不得误发 will-detach。
+    openPluginInWindow(multiGhost);
+    expect(mainSpy.sent).toHaveLength(0);
+    expect(findGlobalTab('g_multi')).not.toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // 2) 从整页打开侧栏页签：整页与侧栏并存，同样不得向整页发 will-detach。
+    removeGlobalTab('g_multi');
+    open.mockClear();
+    await openPluginInSidebar(multiGhost, 'main');
+    expect(mainSpy.sent).toHaveLength(0);
+    expect(findGlobalTab('g_multi')).not.toBeNull();
+
+    // 3) 整页与侧栏页签同时挂载时弹出独立窗：仅会被卸载的侧栏页签收 will-detach，整页零通知。
+    const sidebarTab = render(
+      createElement(GhostWebviewBody, {
+        ghost: multiGhost,
+        html: 'main-view.html',
+        tabId: 'g_multi',
+        allowMultiple: true,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const tabSpy = attachSendSpy(sidebarTab.container);
+    openPluginInWindow(multiGhost);
+    expect(mainSpy.sent).toHaveLength(0);
+    expect(tabSpy.sent).toHaveLength(1);
+    expect(tabSpy.sent[0].payload.reason).toBe('popout');
+    expect(open).not.toHaveBeenCalled();
+
+    tabSpy.replyDetachReady(tabSpy.sent[0].payload.requestId);
+    await flushMicrotasks();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for detach-ready in detachRightSidebarTab and aborts on data owner generation switch', async () => {
     const open = vi.fn(async (_req: unknown) => {});
     window.electronAPI = {
@@ -694,6 +757,165 @@ describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSideb
     expect(setDetached).toHaveBeenCalledTimes(1);
     // 失败后去重标记已清理，后续 teardown / merge-back 仍会正常触发握手。
     expect(hasGhostPanelsForDetach([tab.id], { reason: 'teardown' })).toBe(true);
+  });
+
+  it('re-collects current session snapshot and newly mounted opt-in panel within remaining 1500ms budget when session switches during mergeSidebarWindowBack', async () => {
+    const setDetached = vi.fn(async () => ({ detached: false, lastOpen: true, open: false }));
+    let currentContext = {
+      sessionId: 'sess-a' as string | null,
+      workdir: null,
+      remoteHostId: null,
+      available: true,
+    };
+    const getContext = vi.fn(async () => currentContext);
+    window.electronAPI = {
+      rightSidebarWindow: { setDetached, getContext },
+    } as unknown as Window['electronAPI'];
+
+    importTabSnapshot({
+      sessionId: 'sess-a',
+      persistable: false,
+      activeTabId: 'tab-a',
+      tabs: [{ id: 'tab-a', kind: 'web-browser', state: { url: 'https://a.example' } }],
+    });
+    importTabSnapshot({
+      sessionId: 'sess-b',
+      persistable: false,
+      activeTabId: 'tab-b',
+      tabs: [{ id: 'tab-b', kind: 'web-browser', state: { url: 'https://b.example' } }],
+    });
+
+    const ghost = makeOptInGhost('mivo', true);
+    const globalTab = addGlobalPluginTab('mivo', { ghost, view: 'main' })!;
+    const globalView = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: globalTab.id,
+        supportsDetachHandshake: true,
+      }),
+    );
+    const globalSpy = attachSendSpy(globalView.container);
+
+    const mergePromise = mergeSidebarWindowBack('sess-a');
+    expect(globalSpy.sent).toHaveLength(1);
+    expect(globalSpy.sent[0].payload).toMatchObject({
+      phase: 'will-detach',
+      reason: 'merge-back',
+      deadlineMs: 1500,
+    });
+    expect(setDetached).not.toHaveBeenCalled();
+
+    // 握手等待期间（400ms 后）主窗切到 sess-b，新任务挂出声明型任务面板。
+    await vi.advanceTimersByTimeAsync(400);
+    currentContext = {
+      sessionId: 'sess-b',
+      workdir: null,
+      remoteHostId: null,
+      available: true,
+    };
+    const taskBView = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'task-view.html',
+        tabId: 'task-b',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const taskBSpy = attachSendSpy(taskBView.container);
+
+    globalSpy.replyDetachReady(globalSpy.sent[0].payload.requestId);
+    await flushMicrotasks(8);
+
+    // 新挂载的 task-b 在剩余 1100ms 预算内补发一次握手，仍未放行 setDetached(false)。
+    expect(taskBSpy.sent).toHaveLength(1);
+    expect(taskBSpy.sent[0].payload).toMatchObject({
+      phase: 'will-detach',
+      reason: 'merge-back',
+      deadlineMs: 1100,
+    });
+    expect(setDetached).not.toHaveBeenCalled();
+
+    taskBSpy.replyDetachReady(taskBSpy.sent[0].payload.requestId);
+    await mergePromise;
+
+    expect(setDetached).toHaveBeenCalledTimes(1);
+    expect(setDetached).toHaveBeenCalledWith(false, {
+      snapshots: [
+        {
+          sessionId: 'sess-b',
+          tabs: [{ id: 'tab-b', kind: 'web-browser', state: { url: 'https://b.example' } }],
+          activeTabId: 'tab-b',
+          persistable: false,
+        },
+        {
+          sessionId: 'sess-a',
+          tabs: [{ id: 'tab-a', kind: 'web-browser', state: { url: 'https://a.example' } }],
+          activeTabId: 'tab-a',
+          persistable: false,
+        },
+      ],
+    });
+
+    // 若首轮握手已耗满 1500ms 且期间从持久化会话切到内存态会话 sess-c，不再额外延长等待，
+    // 但仍交回 sess-c 的内存态快照。
+    globalView.unmount();
+    taskBView.unmount();
+    setDetached.mockClear();
+    importTabSnapshot({
+      sessionId: 'sess-c',
+      persistable: false,
+      activeTabId: 'tab-c',
+      tabs: [{ id: 'tab-c', kind: 'web-browser', state: { url: 'https://c.example' } }],
+    });
+    const slowView = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'main-view.html',
+        tabId: 'g_slow',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const slowSpy = attachSendSpy(slowView.container);
+    currentContext = {
+      sessionId: 'sess-persisted',
+      workdir: null,
+      remoteHostId: null,
+      available: true,
+    };
+    const timeoutMerge = mergeSidebarWindowBack('sess-persisted');
+    expect(slowSpy.sent).toHaveLength(1);
+    currentContext = {
+      sessionId: 'sess-c',
+      workdir: null,
+      remoteHostId: null,
+      available: true,
+    };
+    const taskCView = render(
+      createElement(GhostWebviewBody, {
+        ghost,
+        html: 'task-view.html',
+        tabId: 'task-c',
+        supportsDetachHandshake: true,
+      }),
+    );
+    const taskCSpy = attachSendSpy(taskCView.container);
+
+    await vi.advanceTimersByTimeAsync(GHOST_PANEL_DETACH_DEADLINE_MS);
+    await timeoutMerge;
+
+    expect(taskCSpy.sent).toHaveLength(0);
+    expect(setDetached).toHaveBeenCalledTimes(1);
+    expect(setDetached).toHaveBeenCalledWith(false, {
+      snapshots: [
+        {
+          sessionId: 'sess-c',
+          tabs: [{ id: 'tab-c', kind: 'web-browser', state: { url: 'https://c.example' } }],
+          activeTabId: 'tab-c',
+          persistable: false,
+        },
+      ],
+    });
   });
 });
 

@@ -5,6 +5,8 @@
  * setDetached(false) 交接给主窗;可持久化会话的快照为 null,主窗按 SQLite 重新水合。
  */
 
+import { GHOST_PANEL_DETACH_DEADLINE_MS } from '@cindy/plugin-protocol';
+
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import {
   clearGhostPanelDetachPrepared,
@@ -14,6 +16,18 @@ import {
 } from '@/cindy-brain/ghostPanelDetach';
 import { browserWebviewPool } from './browserWebviewPool';
 import { getBucket, getSingleTabSnapshot, getTabSnapshot } from '../store';
+
+async function readCurrentSidebarSessionId(): Promise<string | null | undefined> {
+  const getContext = window.electronAPI?.rightSidebarWindow?.getContext;
+  if (typeof getContext !== 'function') return undefined;
+  try {
+    const ctx = await getContext();
+    if (!ctx) return undefined;
+    return ctx.available ? ctx.sessionId : null;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function mergeSidebarWindowBack(
   sessionId: string | null | undefined,
@@ -42,18 +56,71 @@ export async function mergeSidebarWindowBack(
     }
     return;
   }
+  const startedAt = Date.now();
   const mountedTabIds = getMountedGhostPanelTabIds();
+  const preparedTabIds = new Set<string>();
+  let waitedForDetach = false;
   if (hasGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' })) {
+    waitedForDetach = true;
+    for (const id of mountedTabIds) preparedTabIds.add(id);
     await prepareGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' }).catch(
       () => undefined,
     );
   }
-  const snapshot = getTabSnapshot(sessionId);
-  const handoff = snapshot ? { snapshots: [snapshot] } : undefined;
+
+  let currentSessionId = sessionId;
+  const observedSessionIds: string[] = [];
+  const recordSessionId = (id: string | null | undefined) => {
+    if (id && !observedSessionIds.includes(id)) observedSessionIds.push(id);
+  };
+
+  if (waitedForDetach) {
+    const afterFirstWaitSessionId = await readCurrentSidebarSessionId();
+    if (afterFirstWaitSessionId !== undefined) {
+      currentSessionId = afterFirstWaitSessionId;
+      recordSessionId(afterFirstWaitSessionId);
+    }
+
+    // 握手期间若主窗切到另一项任务并挂载了新的声明型插件面板,在剩余 1500ms 预算内补发一次握手,
+    // 守住总耗时不超过 1500ms 的上限,同时避免新任务的面板未存盘即随窗口销毁;已完成的面板由
+    // merge-back 去重窗口自动跳过,不会重复通知。
+    const remainingMs = GHOST_PANEL_DETACH_DEADLINE_MS - (Date.now() - startedAt);
+    const currentMountedTabIds = getMountedGhostPanelTabIds();
+    if (
+      remainingMs > 0 &&
+      hasGhostPanelsForDetach(currentMountedTabIds, { reason: 'merge-back' })
+    ) {
+      for (const id of currentMountedTabIds) preparedTabIds.add(id);
+      await prepareGhostPanelsForDetach(currentMountedTabIds, {
+        reason: 'merge-back',
+        deadlineMs: remainingMs,
+      }).catch(() => undefined);
+      const afterSecondWaitSessionId = await readCurrentSidebarSessionId();
+      if (afterSecondWaitSessionId !== undefined) {
+        currentSessionId = afterSecondWaitSessionId;
+        recordSessionId(afterSecondWaitSessionId);
+      }
+    }
+  }
+
+  // 整栏合并会销毁独立侧栏窗口:按等待结束时的当前任务重新生成快照,并附带切换前的原任务快照,
+  // 防止等待期间切任务导致新任务或旧任务的不可持久化内存态页签丢失。
+  const snapshotSessionIds: string[] = [];
+  const pushSnapshotSessionId = (id: string | null | undefined) => {
+    if (id && !snapshotSessionIds.includes(id)) snapshotSessionIds.push(id);
+  };
+  pushSnapshotSessionId(currentSessionId);
+  for (const id of observedSessionIds) pushSnapshotSessionId(id);
+  pushSnapshotSessionId(sessionId);
+
+  const snapshots = snapshotSessionIds
+    .map((id) => getTabSnapshot(id))
+    .filter((snapshot): snapshot is NonNullable<typeof snapshot> => snapshot !== null);
+  const handoff = snapshots.length > 0 ? { snapshots } : undefined;
   try {
     await window.electronAPI.rightSidebarWindow.setDetached(false, handoff);
   } catch (err) {
-    clearGhostPanelDetachPrepared(mountedTabIds);
+    clearGhostPanelDetachPrepared([...preparedTabIds]);
     throw err;
   }
 }
