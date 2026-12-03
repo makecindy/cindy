@@ -510,6 +510,12 @@
     "createRejectedResend": "所書已歸，可修之而再發。"
   },
   "menu": {
+    "fork": "另開差事",
+    "forkDescription": "自最近已畢之答另開差事，前文隨之。",
+    "forkFailed": "未能另開差事",
+    "forkNoReply": "近來對答中未見已畢之答。可開原差事，擇一答另起。",
+    "forkPending": "電腦尚未回報，可再查詢此事。",
+    "forkCheckList": "差事或已開。請先閱差事錄，再定是否另開。",
     "moveToProject": "移差事",
     "moveFailed": "移差事未成",
     "moveRunning": "差事方行，畢後再移",

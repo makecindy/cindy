@@ -2197,6 +2197,18 @@
         "trust": "信任新密钥并重连",
         "updateFailed": "无法更新主机信任记录。连接信息或已存密钥可能已变化，也可能无法写入记录文件。请重新连接以刷新指纹，并检查文件权限"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 认证失败：配置的身份{{identitySet}}都没有加载到 ssh-agent，因此没有提供任何密钥。请用 `ssh-add` 加载，或用已加载的身份重新添加这台主机。",
+        "agentSignFailed": "{{target}} 认证失败：ssh-agent 无法用配置的身份{{identitySet}}签名（ssh-agent 已锁定、硬件密钥确认被拒绝，或签名程序出错）。请解锁 ssh-agent 或重新确认密钥后再试。",
+        "agentSignedNotAccepted": "{{target}} 认证失败：远端表示可以接受配置的身份集合{{identitySet}}中的一把密钥，ssh-agent 也已用它签名，但认证仍未完成。服务器可能要求额外的认证方式，或拒绝了该签名；请查看服务器的 sshd 日志。",
+        "agentPinned": "使用配置的身份集合{{identitySet}}连接 {{target}} 时认证失败。请确认该身份的公钥已安装到远端，或用正确的身份重新添加这台主机；如果对应私钥不在 ssh-agent 中，请用 `ssh-add` 加载。",
+        "agentUnpinned": "ssh-agent 中没有远端接受的密钥。请在终端运行 `{{command}}` 安装你的公钥，或改用「私钥文件」认证重新添加这台主机。",
+        "keyRejected": "配置的私钥文件{{identitySet}}被远端拒绝。请确认它是 {{target}} 对应的密钥，或用与它匹配的公钥运行 `{{command}}`。",
+        "generic": "以 {{target}} 连接时认证失败。"
+      },
       "fromMyDevice": "来自我的设备",
       "fromMyDeviceKeyPinned": "来自我的设备 · 主机指纹已核对",
       "deviceUnavailable": "暂不可用"
@@ -3636,7 +3648,13 @@
         "end": "以上是从 {{source}} 导入的记录",
         "endHandoff": "以上是从 {{source}} 导入的记录，接下来由 {{harness}} 接着做"
       },
-      "projectMenu": "导入任务…"
+      "projectMenu": "导入任务…",
+      "timeRangeAria": "时间范围",
+      "timeRangeAll": "全部时间",
+      "timeRange7d": "最近 7 天",
+      "timeRange30d": "最近 30 天",
+      "quickSelect7d": "勾选最近 7 天（{{count}}）",
+      "quickSelectExistingDir": "仅选目录仍在的"
     },
     "connections": {
       "codex": {
@@ -7249,7 +7267,9 @@
             "title": "自动选路规则",
             "faster": "优先选择延迟更低的线路，低延迟微差时偏好直连。",
             "thresholds": "中转比直连快 25–50 ms 以上自动切到中转；直连恢复至相差 15 ms 以内时切回直连。",
-            "cooldown": "常规切换间隔 30 秒防抖；当前线路大幅劣化（慢 2 倍且超 100 ms）时立即切换。",
+            "idle": "两条线路都按空闲时测得的延迟比较；传大文件等繁忙时不因延迟换线。",
+            "cooldown": "连续两次判断一致才切换；常规切换间隔 30 秒，大幅劣化（慢 2 倍且超 100 ms）时不等间隔。",
+            "returnToRelay": "应走中转却因中转短暂中断退回直连时，约 30 秒后自动回到中转；反复中断时等待逐步拉长，最长 10 分钟。",
             "peerOverride": "若对端手动锁定了直连或中转，或对端版本较旧，则以对端设置或能力为准。"
           }
         },
@@ -10756,6 +10776,30 @@
     },
     "navigation": {
       "unavailable": "无法打开目标电脑的设置。请确认电脑在线并已允许远程控制；旧版本请先更新 Cindy。"
+    },
+    "worktreeStorage": {
+      "title": "worktree 空间",
+      "description": "管理本机项目的闲置 worktree，按需开启自动清理。",
+      "autoCleanTitle": "自动清理闲置 worktree",
+      "autoCleanDesc": "只清理已推送或已合并、无未提交改动且无运行中任务的闲置 worktree。",
+      "idleDaysTitle": "闲置超过",
+      "idleDaysDesc": "超过设定天数未改动才会自动清理。",
+      "daysOption": "{{days}} 天",
+      "daysRecommended": "{{days}} 天（推荐）",
+      "deleteBranchesTitle": "同时删除已合并分支",
+      "deleteBranchesDesc": "清理后顺带删除已安全合并的 cindy/* 分支。",
+      "overviewTitle": "本机项目占用",
+      "overviewNotScanned": "打开时自动扫描各项目闲置 worktree。",
+      "overviewEmpty": "目前没有闲置 worktree。",
+      "overviewSummary": "共 {{count}} 个闲置 worktree（约 {{size}}），其中 {{safeCount}} 个可安全清理（约 {{safeSize}}）。",
+      "rescan": "重新扫描",
+      "cleanAllSafe": "清理全部安全项",
+      "repoSummary": "{{idle}} 个闲置（约 {{size}}）· {{safe}} 个可安全清理（约 {{safeSize}}）",
+      "cleanRepoSafe": "清理安全项",
+      "cleanedToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
+      "nothingCleanedToast": "没有可安全清理的 worktree",
+      "cleanFailed": "清理 worktree 失败",
+      "policySaveFailed": "保存自动清理设置失败"
     }
   },
   "remoteDevice": {
@@ -11555,7 +11599,9 @@
     "historyBackUnavailable": "没有上一个任务",
     "historyForwardUnavailable": "没有下一个任务",
     "minimize": "最小化",
-    "maximizeOrRestore": "最大化或还原窗口",
+    "maximize": "最大化",
+
+    "restore": "还原",
     "close": "关闭",
     "menuItems": {
       "settings": "设置",
@@ -13870,7 +13916,8 @@
       "bots": "消息机器人",
       "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
       "sourceDisabled": "原来已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "正在查找已安装的 Agent…"
     },
     "learning": {
       "memory": "已记住：{{title}}",
@@ -16509,12 +16556,12 @@
       "moreFiles_many": "还有 {{count}} 个文件",
       "question": "这些改动怎么办？",
       "noLoss": "怎么选都不会丢",
-      "worktree": "都不动，改用 worktree",
-      "worktreeDescription": "在独立副本里从 {{branch}} 开始，这里不变",
+      "worktree": "不动主目录，仅本次用 worktree",
+      "worktreeDescription": "基于 {{branch}} 临时建一份副本，原目录和默认开关都不变",
       "carryConfirm": "带着改动切换",
       "stashConfirm": "存起来并切换",
       "startWorktree": "用 worktree 开始",
-      "remoteAutoWorktreeSub": "将在新 worktree 中基于最新代码开始",
+      "remoteAutoWorktreeSub": "仅本次用 worktree 从云端最新开始，不改默认开关",
       "autoWorktreeEnabled": "已开启 worktree，将基于 {{branch}} 开始",
       "autoWorktreeSaveFailed": "未能保存 worktree 设置",
       "showFiles": "查看",
@@ -16534,7 +16581,8 @@
       "runningWithWorktree": "它们跑完之前不能切换分支。用 worktree 现在就能在独立副本里开始，互不影响。",
       "runningWithWorktree_one": "它跑完之前不能切换分支。用 worktree 现在就能在独立副本里开始，互不影响。",
       "runningWithWorktree_other": "它们跑完之前不能切换分支。用 worktree 现在就能在独立副本里开始，互不影响。",
-      "runningWithWorktree_many": "它们跑完之前不能切换分支。用 worktree 现在就能在独立副本里开始，互不影响。"
+      "runningWithWorktree_many": "它们跑完之前不能切换分支。用 worktree 现在就能在独立副本里开始，互不影响。",
+      "oneOffWorktreeEnabled": "仅本次改用 worktree（起点 {{branch}}），未改默认开关"
     },
     "sendDelivery": {
       "menuAria": "这条消息的发送方式",
@@ -16562,18 +16610,18 @@
       "checkUpdatesAria": "检查云端分支最新状态",
       "openGuideAria": "不熟悉分支和 worktree？查看图解",
       "back": "返回",
-      "worktreeTitle": "在隔离副本中执行",
-      "worktreeOnDesc": "单独复制一份工作区，不干扰你当前目录的文件",
-      "worktreeOffDesc": "直接在当前项目目录中改动，切换分支会影响本机文件",
-      "worktreeCompareToggle": "开启和关闭有什么区别？",
-      "compareDirectTitle": "关闭 · 直接修改",
-      "compareIsolatedTitle": "开启 · 隔离副本",
+      "worktreeTitle": "新建独立副本",
+      "worktreeOnDesc": "单独建一个副本，不动主目录",
+      "worktreeOffDesc": "直接改主目录，点已有 worktree 直接进入",
+      "worktreeCompareToggle": "三种模式有什么区别？",
+      "compareDirectTitle": "主目录",
+      "compareIsolatedTitle": "新建 worktree",
       "badgeCurrent": "当前",
       "badgeOff": "未选用",
       "badgeRecommended": "推荐",
       "compareMainDir": "主目录",
       "compareDirectWrite": "直接写入",
-      "compareDirectNote": "适合单任务快速改动，但同时跑两个任务会互相覆盖",
+      "compareDirectNote": "直接改原目录，适合单任务",
       "compareUntouched": "保持原样",
       "compareTaskCopy": "任务副本",
       "compareIsolatedRun": "独立运行",
@@ -16603,7 +16651,7 @@
       "branchSwitchReadOnly": "当前位于 {{branch}} 分支；开启上方隔离副本后可自由挑选起始分支",
       "remoteGroupHint": "团队最新合并版本",
       "localGroupHint": "本机已有分支",
-      "remoteOptionSub": "基于团队已合并的最新代码开始",
+      "remoteOptionSub": "基于云端最新代码开始",
       "footerGuideCta": "不熟悉分支与 worktree？30 秒图解",
       "guideTitle": "分支与 worktree 小指南",
       "guideBranchTitle": "1. 什么是「分支」？",
@@ -16617,11 +16665,45 @@
       "guideRemoteDesc": "想基于团队已合并的最新版本开一个全新任务时选它（最省心）。",
       "guideLocalLabel": "本机分支：",
       "guideLocalDesc": "想接着你电脑上还没上传的改动继续往下做时选它。",
-      "guideProHint": "熟悉 Git 的开发者可在同步状态栏点「技术详情」随时查看提交计数与执行命令。"
+      "guideProHint": "熟悉 Git 的开发者可在同步状态栏点「技术详情」随时查看提交计数与执行命令。",
+      "worktreeOneOffDesc": "仅本次任务新建副本，不改本项目的默认开关",
+      "worktreeExistingDesc": "本次将直接进入已有 worktree，不新建副本",
+      "oneOffBadge": "仅本次",
+      "oneOffDefaultUnchanged": "默认开关未变",
+      "setAsDefault": "设为默认",
+      "perProjectScopeHint": "仅对当前项目记住",
+      "compareExistingTitle": "已有 worktree",
+      "compareExistingNote": "进入原目录接着改，保留未提交改动",
+      "compareIsolatedNote": "另建独立副本，多任务互不打扰",
+      "pillExisting": "已有 worktree",
+      "pillNew": "新建 worktree",
+      "pillOneOff": "本次 worktree",
+      "exitExistingAria": "退出 worktree，回到主目录",
+      "exitNewAria": "关闭新建 worktree，回到主目录",
+      "exitOneOffAria": "取消本次 worktree，回到主目录",
+      "tooltipExisting": "将直接进入已有 worktree（{{path}}）",
+      "tooltipOneOff": "仅本次任务新建 worktree，不影响本项目默认开关",
+      "dirtySourceTitle": "该分支在已有 worktree 里有 {{count}} 个未提交改动",
+      "dirtySourceDesc": "新建副本只带已提交代码，不会带入未提交改动。要接着改，建议直接进入原目录。",
+      "dirtySourceEnterAction": "直接进入该 worktree",
+      "existingWorktreeGroup": "已有 worktree",
+      "existingGroupHintEnter": "点击直接进入",
+      "existingGroupHintCopy": "点击选为起点",
+      "badgeExistingWorktree": "已有 worktree",
+      "badgeMainDir": "主目录",
+      "uncommittedCount": "{{count}} 个未提交",
+      "workingTreeClean": "无未提交改动",
+      "notCarriedOverShort": "新建不带入",
+      "existingBusyHint": "这个 worktree 里有任务在跑，要怎么做？",
+      "useOnceNewCopy": "仅本次新建副本",
+      "enterAnyway": "仍直接进入",
+      "enteredExistingToast": "已选定进入 {{branch}} 的已有 worktree",
+      "enteredExistingDirtyToast": "已选定进入 {{branch}} 的已有 worktree（含 {{count}} 个未提交改动）",
+      "returnedToMainToast": "已回到主目录（{{branch}}）"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "让 AI 整理本地分支与 worktree",
-      "entryUrgentTitle": "建议整理本地分支与 worktree",
+      "entrySuggestTitle": "清理闲置 worktree 与分支",
+      "entryUrgentTitle": "建议清理闲置 worktree",
       "entrySub": "已累计 {{cindyBranches}} 个历史分支与 {{idleWorktrees}} 个闲置副本",
       "entrySubWithFailed": "含 {{cindyBranches}} 个历史分支、{{idleWorktrees}} 个闲置副本及 {{failed}} 处回收残留",
       "entryCountBadge": "{{branches}} 分支 · {{worktrees}} 闲置",
@@ -16652,7 +16734,38 @@
       "promptStepFocus": "1. 重点盘点：{{focus}}。",
       "promptStepProtect": "2. 自动排除并保护（三重核验）：(a) Cindy 未归档活跃任务（含刚建好、干净且 ahead=0 的待确认任务，注意区分已结束的旧 Worker）；(b) 本机活跃进程占用的目录（lsof/句柄检查）与 .worktree-keep 目录；(c) 关联 OPEN/DRAFT PR 或含未提交/未合并改动的分支与副本。",
       "promptStepOutput": "3. 按「安全可清理 / 需我确认 / 活跃保护保留」三类通俗汇报；数量较多时按前缀/目录分组聚合并标出空间 Top 项，最后给出编号化的可选清理组合，等我明确回复后再分步执行。",
-      "promptProtectedList": "4. 当前本机检测到 {{count}} 个未归档任务占用中的 worktree 目录，必须全部归入「活跃保护保留」：{{paths}}。"
+      "promptProtectedList": "4. 当前本机检测到 {{count}} 个未归档任务占用中的 worktree 目录，必须全部归入「活跃保护保留」：{{paths}}。",
+      "entrySubWithSize": "{{idleWorktrees}} 个闲置 worktree · 约占 {{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} 个 · {{size}}",
+      "tabDirect": "直接清理",
+      "tabAi": "AI 盘点",
+      "scanning": "正在扫描闲置 worktree…",
+      "reclaimableLabel": "可安全回收",
+      "safeCountLabel": "安全项 {{count}} 个",
+      "apfsEstimateNote": "macOS 上磁盘占用为估算值，共享块按文件大小统计。",
+      "selectSafeOnly": "仅选安全项",
+      "clearSelection": "取消全选",
+      "groupSafe": "安全可清（{{count}}）",
+      "groupCaution": "请先确认（{{count}}）",
+      "noSafeItems": "当前没有可安全清理的闲置 worktree。",
+      "badgeMerged": "已合并",
+      "badgeClean": "无改动",
+      "badgeDirty": "{{count}} 个未提交（请先处理）",
+      "badgeUnpushed": "{{count}} 条未推送",
+      "badgeUnmanaged": "非 Cindy 创建",
+      "badgeResidual": "清理残留",
+      "idleDaysLabel": "闲置 {{days}} 天",
+      "protectedSummary": "已自动保护 {{count}} 个使用中或保留的 worktree",
+      "autoPolicyOffSummary": "自动清理：关闭",
+      "autoPolicyOnSummary": "自动清理：闲置超 {{days}} 天",
+      "autoPolicyConfigure": "设置",
+      "confirmUnpushedDesc": "包含 {{count}} 个未推送提交的 worktree。清理前会自动保存本地恢复快照，是否继续？",
+      "confirmCleanAction": "保存快照并清理",
+      "directCleanAction": "清理所选 {{count}} 个（约 {{size}}）",
+      "selectFirstHint": "请先勾选要清理的 worktree",
+      "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
+      "directNothingRemoved": "所选 worktree 当前不可自动清理",
+      "directFailed": "清理 worktree 失败"
     }
   },
   "onboarding": {
@@ -16687,6 +16800,15 @@
       },
       "detectedLabel": "已检测到",
       "oauthSub": "在浏览器打开授权页，登录后自动连接"
+    },
+    "homeEmptyImport": {
+      "title": "把其他工具里最近的任务接过来继续",
+      "desc": "在这台电脑上发现了最近的外部任务，只读导入，不会改动原工具记录。",
+      "dismiss": "关闭",
+      "pick": "去设置挑选",
+      "importRecent_other": "导入这 {{count}} 个最近任务",
+      "started_other": "已开始在后台导入 {{count}} 个任务",
+      "startFailed": "导入未能启动，可前往「设置 → 任务导入」重试"
     }
   },
   "voiceInputOverlay": {
@@ -18775,6 +18897,17 @@
       "deleteFailed": "删除失败，请重试",
       "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
       "archiveFailed": "归档失败，请重试",
+      "offlineArchive": {
+        "queued": "已在本机归档，所在电脑上线后自动同步。",
+        "queuedMany": "其中 {{count}} 个任务所在电脑离线，上线后自动同步。",
+        "automationNeedsOnline": "该任务绑定了启用中的自动化，需等所在电脑上线后再归档。",
+        "rejectedDirty": "「{{title}}」未归档：worktree 有未提交改动，需确认后再归档。",
+        "rejectedNewActivity": "「{{title}}」未归档：电脑离线期间该任务有新进展。",
+        "rejectedRunning": "「{{title}}」未归档：该任务正在运行中。",
+        "rejectedAttached": "「{{title}}」未归档：该任务正被接管或处于共享状态。",
+        "rejectedPreflight": "「{{title}}」未归档：未能核验 worktree 状态，需手动确认后归档。",
+        "rejectedAutomation": "「{{title}}」未归档：该任务绑定了启用中的自动化，需确认后再归档。"
+      },
       "unarchiveFailed": "恢复失败，请重试",
       "archiveBlocked": {
         "running": "当前任务正在运行，请先停止后再归档",
@@ -21826,6 +21959,7 @@
       "dingtalkBotDisconnectFailed": "钉钉机器人解绑失败"
     },
     "errors": {
+      "malformedToolMarkup": "模型返回了格式错误的工具调用，本轮工具未执行。请重新发送消息重试",
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」没有可用的引擎。请在那台电脑上安装引擎并重启 {{appName}} 后重试。",
@@ -24487,13 +24621,20 @@
       "body": "下面是在这台电脑的其他 AI 工具里找到的内容。只读取原记录，不会改动它们。",
       "empty": "这台电脑上没有找到可以导入的内容。",
       "tasksHeading": "任务",
-      "tasksHint": "勾选工具，把其中的任务接到 Cindy 接着做。",
+      "tasksHint": "勾选最近的任务或按工具批量导入，接到 Cindy 接着做。",
       "pick": "逐个挑选",
       "started": "已开始在后台导入，可在「设置 → 任务导入」查看进度。",
       "startFailed": "导入没有开始。可在「设置 → 任务导入」重新导入。",
       "teammatesHeading": "伙伴",
       "teammatesHint": "把其他工具里的 Agent 连同记忆、技能和自动化导入成伙伴。",
-      "importTeammate": "导入成伙伴"
+      "importTeammate": "导入成伙伴",
+      "viewModeAria": "任务视图",
+      "recentTab": "最近活跃（{{count}}）",
+      "byToolTab": "按工具全部（{{count}}）",
+      "clearSelection": "清空勾选",
+      "runningProgress": "正在后台导入，可直接继续下一步",
+      "readySummary_other": "{{count}} 个任务已就绪，可直接继续",
+      "buddyImported_other": "已导入 {{count}} 位伙伴"
     },
     "finish": {
       "title": "准备好了",
@@ -24501,8 +24642,13 @@
       "modelReady": "模型已连接",
       "modelMissing": "还没有连接模型。新建任务时可以随时连接。",
       "importStarted": "其他工具的任务正在后台导入",
-      "native": "你在 Claude Code、Codex 里的技能和 MCP 可以直接使用，不需要导入。",
-      "start": "开始第一个任务"
+      "native": "你在 Claude Code、Codex 和 Pi 里的技能与 MCP 可以直接使用，不需要导入。",
+      "start": "开始第一个任务",
+      "importReady_other": "已导入 {{count}} 个任务，可直接打开继续",
+      "importRunning": "后台正在导入任务（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已从其他工具导入 {{count}} 位伙伴",
+      "openImported": "打开最近导入的任务",
+      "newBlank": "新建空白任务"
     },
     "resume": {
       "label": "引导进行中 · {{step}}",

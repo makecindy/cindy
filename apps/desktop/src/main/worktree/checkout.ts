@@ -10,7 +10,9 @@ import type {
   CheckoutResult,
   CheckoutReceipt,
   CheckoutBlock,
+  LinkedWorktreeInfo,
 } from '../../shared/worktreeCheckout';
+import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 export interface CheckoutActivity extends CheckoutSession {
   workDir: string;
@@ -35,9 +37,37 @@ const DEFAULT_SCAN_TIMEOUT_MS = 25_000;
 const DEFAULT_FINGERPRINT_CONTENT_FILE_LIMIT = 256;
 const DEFAULT_FINGERPRINT_CONTENT_BYTE_BUDGET = 16 * 1024 * 1024;
 const FINGERPRINT_STAT_CONCURRENCY = 32;
+const LINKED_WORKTREE_DIRTY_MAX_COUNT = 12;
+const LINKED_WORKTREE_DIRTY_CONCURRENCY = 4;
+const LINKED_WORKTREE_DIRTY_TIMEOUT_MS = 1_500;
 const readOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
+const linkedDirtyOpts = {
+  timeoutMs: LINKED_WORKTREE_DIRTY_TIMEOUT_MS,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const stashPrefix = ' [cindy-checkout-v1:';
+const normalizePathForCompare = (value: string): string => {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+const isUnderManagedWorktreeRoot = (repo: string, dir: string): boolean => {
+  const dirKey = normalizePathForCompare(dir);
+  return MANAGED_WORKTREE_DIR_NAMES.some((folder) => {
+    const parent = normalizePathForCompare(path.join(repo, folder)) + path.sep;
+    return dirKey.startsWith(parent);
+  });
+};
+const countPorcelainEntries = (porcelain: string): number => {
+  const fields = porcelain.split('\0');
+  let count = 0;
+  for (let i = 0; i < fields.length; i++) {
+    if (!fields[i]) continue;
+    count += 1;
+    if (/[RC]/.test(fields[i].slice(0, 2))) i += 1;
+  }
+  return count;
+};
 const inside = (root: string, dir: string) => {
   const rel = path.relative(root, dir);
   return !rel || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
@@ -222,11 +252,18 @@ export function createCheckoutService(
         .map(async (block) => {
           const fields = block.split('\0');
           const dir = fields.find((x) => x.startsWith('worktree '))!.slice(9);
-          // A prunable checkout still occupies its branch, but has no running sessions.
+          // A prunable checkout still occupies its branch, but has no running sessions and cannot be entered directly.
+          const prunable = fields.some((x) => x === 'prunable' || x.startsWith('prunable '));
           const physical = await fs.realpath(dir).catch(() => path.resolve(dir));
+          const existsAsDir = !prunable && await fs.lstat(physical).then(
+            (st) => st.isDirectory() && !st.isSymbolicLink(),
+            () => false,
+          );
           return {
             dir: physical,
             branch: fields.find((x) => x.startsWith('branch refs/heads/'))?.slice(18),
+            prunable,
+            existsAsDir,
           };
         }),
     );
@@ -381,15 +418,62 @@ export function createCheckoutService(
         }
       }
     }
-    const sessions: CheckoutSession[] = [];
+    const sessionsByDir = new Map<string, CheckoutSession[]>();
     for (const s of await listActivity()) {
       if (s.remoteHostId) continue;
       const dir = await fs.realpath(s.workDir).catch(() => null);
-      if (!dir || !inside(repo, dir)) continue;
+      if (!dir) continue;
       const owner = trees
         .filter((t) => inside(t.dir, dir))
         .sort((a, b) => b.dir.length - a.dir.length)[0];
-      if (owner?.dir === repo) sessions.push({ id: s.id, name: s.name, running: s.running });
+      if (!owner) continue;
+      const list = sessionsByDir.get(owner.dir) ?? [];
+      list.push({ id: s.id, name: s.name, running: s.running });
+      sessionsByDir.set(owner.dir, list);
+    }
+    const sessions: CheckoutSession[] = sessionsByDir.get(repo) ?? [];
+    // Probe linked worktree dirty counts only during general status refresh (when target is
+    // absent) so switch/preflight mutations stay fast and deterministic.
+    // Exclude prunable/missing directories so users are never offered a nonexistent worktree.
+    const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch && t.existsAsDir);
+    let linkedWorktrees: LinkedWorktreeInfo[] | undefined;
+    if (linkedTreeCandidates.length > 0) {
+      const dirtyCounts = new Map<string, number>();
+      if (!target) {
+        const probeTargets = linkedTreeCandidates.slice(0, LINKED_WORKTREE_DIRTY_MAX_COUNT);
+        let cursor = 0;
+        const workers = Array.from(
+          { length: Math.min(LINKED_WORKTREE_DIRTY_CONCURRENCY, probeTargets.length) },
+          async () => {
+            while (cursor < probeTargets.length) {
+              const item = probeTargets[cursor++];
+              try {
+                const stat = await fs.lstat(item.dir);
+                if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+                const res = await gitExec(
+                  ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+                  item.dir,
+                  linkedDirtyOpts,
+                );
+                dirtyCounts.set(item.dir, countPorcelainEntries(res.stdout));
+              } catch {
+                // Best-effort display metadata; skip missing, prunable, or slow worktrees.
+              }
+            }
+          },
+        );
+        await Promise.all(workers);
+      }
+      linkedWorktrees = linkedTreeCandidates.map((t) => {
+        const dirtyFiles = dirtyCounts.get(t.dir);
+        return {
+          path: t.dir,
+          branch: t.branch!,
+          managed: isUnderManagedWorktreeRoot(repo, t.dir),
+          ...(dirtyFiles !== undefined ? { dirtyFiles } : {}),
+          sessions: sessionsByDir.get(t.dir) ?? [],
+        };
+      });
     }
     if (sessions.some((s) => s.running) || (!ownLock && active.has(repo))) blocked = 'busy';
     return {
@@ -400,6 +484,7 @@ export function createCheckoutService(
       fingerprint: hash.digest('hex'),
       sessions,
       occupied,
+      ...(linkedWorktrees ? { linkedWorktrees } : {}),
       blocked,
       carryAllowed,
       ...(ignoredCollision ? { ignoredCollision } : {}),

@@ -866,6 +866,17 @@ export function waitAgentNetProviderExecutorProof(
   })();
 }
 
+/** True when an authenticated Agent-Net sharing origin's cached list already contains this provider share (including on non-host executor devices). */
+export function hasAgentNetProviderShareInLists(shareId: string): boolean {
+  if (!shareId || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
+  const state = owner();
+  for (const [key, items] of state.lists) {
+    if (!key.startsWith('/api/device-link/provider-shares[') && !key.startsWith('/api/device-link/provider-shares/received[')) continue;
+    if (items.some(item => (item as { shareId?: unknown })?.shareId === shareId)) return true;
+  }
+  return false;
+}
+
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
 export function hasAgentNetProviderGuestRoute(shareId: string, memberId: string, ownerDeviceId: string): boolean {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
