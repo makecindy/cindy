@@ -830,7 +830,14 @@ describe('password fields', () => {
         .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
       expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a' }))
         .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a', modifiers: ['option'] }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
       expect(dispatch).toHaveBeenCalledTimes(1);
+      for (const keys of [{ key: 'Escape' }, { key: 'Return' }, { key: 'w', modifiers: ['cmd'] }]) {
+        expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', ...keys }))
+          .toMatchObject({ ok: true });
+      }
+      expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'press_key', 'press_key', 'press_key']);
     } finally {
       await axOnly.cleanup();
     }

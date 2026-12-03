@@ -1764,7 +1764,6 @@ export function createComputerMcpServer(
     let attempted = 0;
     let succeeded = 0;
     let failed = 0;
-    let anyUnknownOutcome = false;
     let firstErrorCode: string | undefined;
     let outcomeUnknownError = false;
     let windowUnresolved = false;
@@ -1803,12 +1802,9 @@ export function createComputerMcpServer(
         recovery?: unknown;
         data?: Record<string, unknown>;
       };
-      const stepOutcomeUnknown = payload.data?.outcome_unknown === true;
+      const stepOutcomeUnknown = payload.outcome?.status === 'unknown' || payload.data?.outcome_unknown === true;
       const remainingChars = typeof payload.data?.remaining_chars === 'number' && payload.data.remaining_chars > 0;
       const stepFailed = result.isError === true || payload.ok === false || stepOutcomeUnknown || remainingChars;
-      if (payload.outcome?.status === 'unknown') {
-        anyUnknownOutcome = true;
-      }
       stepResults.push({
         step: index,
         tool: step.tool,
@@ -1819,9 +1815,9 @@ export function createComputerMcpServer(
       });
       if (stepFailed) {
         failed += 1;
-        firstErrorCode = typeof payload.errorCode === 'string'
-          ? payload.errorCode
-          : remainingChars ? 'type_text_incomplete' : 'COMPUTER_DRIVER_ERROR';
+        if (typeof payload.errorCode === 'string') firstErrorCode = payload.errorCode;
+        else if (remainingChars) firstErrorCode = 'type_text_incomplete';
+        else firstErrorCode = stepOutcomeUnknown ? 'ACTION_OUTCOME_UNKNOWN' : 'COMPUTER_DRIVER_ERROR';
         outcomeUnknownError = stepOutcomeUnknown || remainingChars;
         windowUnresolved = Boolean(payload.recovery);
         break;
@@ -1882,9 +1878,7 @@ export function createComputerMcpServer(
       return textResult({
         ok: true,
         tool: 'run_steps',
-        outcome: anyUnknownOutcome
-          ? { status: 'unknown', next_step: 'verify_state' }
-          : { status: 'confirmed', next_step: 'done' },
+        outcome: { status: 'confirmed', next_step: 'done' },
         data: {
           pid,
           window_id: windowId,
@@ -2164,7 +2158,8 @@ export function createComputerMcpServer(
           .filter((modifier): modifier is string => typeof modifier === 'string')
           .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
       : [];
-    if (modifiers.some((modifier) => modifier !== 'shift')) return false;
+    if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
+    if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
     return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
   }
 
@@ -2178,10 +2173,9 @@ export function createComputerMcpServer(
     parsedData: Record<string, unknown>,
     sessionId: string | undefined,
   ) {
-    const hasExplicitElement = typeof parsedData.element_index === 'number' || typeof parsedData.element_token === 'string';
     const isTextInput = name === 'type_text'
       || name === 'set_value'
-      || (name === 'press_key' && (hasExplicitElement || isPrintableKeyPress(parsedData)));
+      || (name === 'press_key' && isPrintableKeyPress(parsedData));
     if (!isTextInput) return null;
     const pid = parsedData.pid as number;
     let snapshotId = typeof parsedData.snapshot_id === 'string' ? parsedData.snapshot_id : undefined;

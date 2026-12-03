@@ -2322,7 +2322,7 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
           ],
         };
       }
-      return { ok: true, effect: name === 'click' ? 'unverifiable' : 'confirmed' };
+      return { ok: true, effect: 'confirmed' };
     });
     const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'batch-ok' });
     try {
@@ -2356,7 +2356,7 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
 
       expect(batch).toMatchObject({
         ok: true,
-        outcome: { status: 'unknown', next_step: 'verify_state' },
+        outcome: { status: 'confirmed', next_step: 'done' },
         data: { attempted: 2, succeeded: 2, failed: 0 },
         observation: { ok: true },
       });
@@ -2372,6 +2372,51 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       expect(dispatched[2]?.args).not.toHaveProperty('session_goal');
       // Final observe inherits the initial explicit read scope.
       expect(dispatched[3]?.args).toMatchObject({ pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.each([
+    { effect: 'unverifiable' },
+    { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' },
+  ])('stops run_steps on an unknown click result ($effect) and returns the requested observation', async (clickResult) => {
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          snapshot_id: 'batch-view',
+          tree_markdown: '[0] AXRow',
+          elements: [{ element_index: 0, element_token: 'batch-view:0', role: 'AXRow' }],
+        }
+      : clickResult);
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-unknown' });
+    try {
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'click', args: { element_token: 'batch-view:0' } },
+              { tool: 'press_key', args: { key: 'Enter' } },
+            ],
+            observe: {},
+          },
+        },
+      }));
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
+      expect(batch).toMatchObject({
+        ok: false,
+        errorCode: 'ACTION_OUTCOME_UNKNOWN',
+        outcome: { status: 'unknown', next_step: 'fresh_state' },
+        data: { attempted: 1, succeeded: 0, failed: 1, stopped_at_step: 0, outcome_unknown: true },
+        observation: { ok: true },
+      });
     } finally {
       await h.cleanup();
     }
