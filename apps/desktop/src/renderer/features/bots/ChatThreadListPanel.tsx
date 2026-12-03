@@ -414,6 +414,7 @@ export function ChatThreadListPanel({
       : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
   });
   const requestSeqRef = useRef(0);
+  const loadMoreTokenRef = useRef(0);
   const headInFlightRef = useRef(false);
   const pendingLiveRefreshRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -634,10 +635,12 @@ export function ChatThreadListPanel({
   useEffect(() => {
     if (!serverIndexEnabled) return;
     clearScheduledLiveTimers();
+    loadMoreTokenRef.current += 1;
     runHeadFetchRef.current('query');
     return () => {
       clearScheduledLiveTimers();
       requestSeqRef.current += 1;
+      loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
     };
@@ -648,6 +651,7 @@ export function ChatThreadListPanel({
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
     const seq = requestSeqRef.current;
+    const loadMoreToken = ++loadMoreTokenRef.current;
     const cursor = serverState.nextBefore;
     setServerState(previous => ({ ...previous, loadingMore: true, loadMoreError: false }));
     try {
@@ -658,7 +662,7 @@ export function ChatThreadListPanel({
         limit: SERVER_THREAD_PAGE_LIMIT,
         ...(debouncedQuery ? { query: debouncedQuery } : {}),
       });
-      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      if (!mountedRef.current || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
       if (!result.ok) {
         const retryDeadline = result.retryAt !== undefined && Number.isFinite(result.retryAt)
           ? result.retryAt
@@ -666,13 +670,13 @@ export function ChatThreadListPanel({
         if (retryDeadline !== undefined) {
           rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
         }
-        setServerState(previous => (previous.loadingMore
+        setServerState(previous => (previous.loadingMore && previous.nextBefore === cursor
           ? { ...previous, loadingMore: false, loadMoreError: true }
           : previous));
         return;
       }
       setServerState(previous => {
-        if (!previous.loadingMore) return previous;
+        if (!previous.loadingMore || previous.nextBefore !== cursor) return previous;
         const seen = new Set(previous.items.map(item => item.rootId));
         const appended = result.threads.filter(item => !seen.has(item.rootId));
         return {
@@ -688,8 +692,8 @@ export function ChatThreadListPanel({
       });
       setOlderExpandedOverride(true);
     } catch {
-      if (!mountedRef.current || seq !== requestSeqRef.current) return;
-      setServerState(previous => (previous.loadingMore
+      if (!mountedRef.current || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
+      setServerState(previous => (previous.loadingMore && previous.nextBefore === cursor
         ? { ...previous, loadingMore: false, loadMoreError: true }
         : previous));
     }

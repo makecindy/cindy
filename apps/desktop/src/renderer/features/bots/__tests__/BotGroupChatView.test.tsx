@@ -8067,6 +8067,123 @@ describe('sidebar topic reply navigation', () => {
     expect(calls.some(call => call.before === '111')).toBe(true);
   });
 
+  // Unit, PR #15099 Codex Wave-5 (invalidate obsolete Load more after gap reset):
+  // Minimal input: Load more #1 (before '81') in flight -> gap refresh resets cursor to '111' ->
+  // Load more #2 (before '111') starts -> stale #1 settles first and must be ignored.
+  it('ignores an obsolete Load more response that settles after a gap reset started a new page', async () => {
+    const id100 = '80000000-0000-4000-8000-000000000091';
+    const id81 = '80000000-0000-4000-8000-000000000092';
+    const id130 = '80000000-0000-4000-8000-000000000093';
+    const id111 = '80000000-0000-4000-8000-000000000094';
+    const id110 = '80000000-0000-4000-8000-000000000095';
+    const id61 = '80000000-0000-4000-8000-000000000096';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    let resolveStaleLoadMore!: (value: unknown) => void;
+    let resolveFreshLoadMore!: (value: unknown) => void;
+    let headCall = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.before === '81') return new Promise(resolve => { resolveStaleLoadMore = resolve; });
+      if (input.before === '111') return new Promise(resolve => { resolveFreshLoadMore = resolve; });
+      headCall += 1;
+      if (headCall === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(id100, 'Head 100', '100'), makeRow(id81, 'Tail 81', '81')],
+          hasMore: true,
+          nextBefore: '81',
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(id130, 'Fresh 130', '130'), makeRow(id111, 'Fresh 111', '111')],
+        hasMore: true,
+        nextBefore: '111',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(id100, 'Head 100', '100')],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Tail 81');
+
+    // Start Load more #1 (before: '81') and keep it pending.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await waitFor(() => expect(resolveStaleLoadMore).toBeTypeOf('function'));
+
+    vi.useFakeTimers();
+    try {
+      // Gap live refresh resets pagination to 130..111 (cursor '111') and clears loadingMore.
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadReadSignature: 'r:gap',
+        threads: [makeRow(id130, 'Fresh 130', '130')],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Fresh 111')).toBeTruthy();
+
+      // Start Load more #2 (before: '111') BEFORE stale #1 settles.
+      fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+      expect(resolveFreshLoadMore).toBeTypeOf('function');
+
+      // Stale #1 settles FIRST -> must be ignored (must NOT append 'Stale 61' or clear loadingMore).
+      await act(async () => {
+        resolveStaleLoadMore({
+          ok: true,
+          threads: [makeRow(id61, 'Stale 61', '61')],
+          hasMore: true,
+          nextBefore: '61',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).queryByText('Stale 61')).toBeNull();
+
+      // Fresh #2 settles -> must append 'Intervening 110' cleanly.
+      await act(async () => {
+        resolveFreshLoadMore({
+          ok: true,
+          threads: [makeRow(id110, 'Intervening 110', '110')],
+          hasMore: false,
+          nextBefore: null,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Intervening 110')).toBeTruthy();
+      expect(within(panel).queryByText('Stale 61')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

@@ -228,6 +228,7 @@ export function BotGroupThreadListSheet({
   const serverIndexEnabled = typeof listThreads === 'function';
   const pageCacheRef = useRef<Map<string, ChatThreadListPage>>(new Map());
   const requestSeqRef = useRef(0);
+  const loadMoreTokenRef = useRef(0);
   const headControllerRef = useRef<AbortController | null>(null);
   const loadMoreControllerRef = useRef<AbortController | null>(null);
   const headInFlightRef = useRef(false);
@@ -442,6 +443,7 @@ export function BotGroupThreadListSheet({
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
       requestSeqRef.current += 1;
+      loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
       setServerState(previous => (previous.refreshing || previous.loadingMore
@@ -449,6 +451,7 @@ export function BotGroupThreadListSheet({
         : previous));
       return;
     }
+    loadMoreTokenRef.current += 1;
     runHeadFetchRef.current('query');
     return () => {
       clearScheduledLiveTimers();
@@ -457,6 +460,7 @@ export function BotGroupThreadListSheet({
       loadMoreControllerRef.current?.abort();
       loadMoreControllerRef.current = null;
       requestSeqRef.current += 1;
+      loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
     };
@@ -465,6 +469,7 @@ export function BotGroupThreadListSheet({
   const handleLoadMore = useCallback(() => {
     if (!serverIndexEnabled || !listThreads || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
     const seq = requestSeqRef.current;
+    const loadMoreToken = ++loadMoreTokenRef.current;
     const cursor = serverState.nextBefore;
     loadMoreControllerRef.current?.abort();
     const controller = new AbortController();
@@ -477,9 +482,9 @@ export function BotGroupThreadListSheet({
       ...(debouncedQuery ? { query: debouncedQuery } : {}),
     }, controller.signal)
       .then(result => {
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
         setServerState(previous => {
-          if (!previous.loadingMore) return previous;
+          if (!previous.loadingMore || previous.nextBefore !== cursor) return previous;
           const seen = new Set(previous.items.map(item => item.rootId));
           const appended = result.threads.filter(item => !seen.has(item.rootId));
           return {
@@ -495,12 +500,12 @@ export function BotGroupThreadListSheet({
         });
       })
       .catch(error => {
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        if (controller.signal.aborted || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
         const deadline = chatRateLimitDeadline(error);
         if (deadline !== undefined) {
           rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, deadline);
         }
-        setServerState(previous => (previous.loadingMore
+        setServerState(previous => (previous.loadingMore && previous.nextBefore === cursor
           ? { ...previous, loadingMore: false, loadMoreError: true }
           : previous));
       });
