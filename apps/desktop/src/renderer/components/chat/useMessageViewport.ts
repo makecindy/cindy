@@ -13,6 +13,9 @@ type Options = {
   itemsRef: RefObject<HTMLDivElement | null>;
   followRef: RefObject<boolean>;
   initialAnchor?: string;
+  /** Group entry positions its NEW divider or bottom in the parent layout effect. */
+  ownerPositionsEntry?: boolean;
+  minimumEntries?: number;
   initialHeights?: Record<string, number>;
   onProgrammaticScroll?: () => void;
   /** Wrap internal virtualization scrollTop adjustments in the owner's programmatic-scroll guard. */
@@ -30,6 +33,7 @@ const OVERSCAN = 600;
  * No browser display locking/content-visibility is used.
  */
 export function useMessageViewport(options: Options) {
+  const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
   latest.current = options;
   const [heightCache] = useState(() => new Map(Object.entries(options.initialHeights ?? {})
@@ -94,9 +98,9 @@ export function useMessageViewport(options: Options) {
     return geometry.range(root.scrollTop, root.clientHeight, 0).anchorElement;
   }, [geometry]);
   const needsReconcileRef = useRef<() => boolean>(() => true);
-  const reconcileRef = useRef<(preserveAnchor?: boolean, sync?: boolean) => void>(() => {});
+  const reconcileRef = useRef<(preserveAnchor?: boolean, sync?: boolean, target?: HTMLElement) => void>(() => {});
   const frame = useRef(0);
-  const reconcileViewport = useCallback(() => reconcileRef.current(true, false), []);
+  const reconcileViewport = useCallback((target?: HTMLElement) => reconcileRef.current(true, false, target), []);
   // Scroll events, programmatic writes, resize deliveries and external sync
   // calls can each arrive several times per frame (a streaming pin emits most
   // of them at once). Coalesce them into one rAF flush that commits the
@@ -160,10 +164,13 @@ export function useMessageViewport(options: Options) {
   const connectViewport = () => {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
-    if (!root || !items) return;
+    if (small || !root || !items) {
+      reconcileRef.current = () => {};
+      return;
+    }
     const initial = firstLayout.current;
     firstLayout.current = false;
-    if (initial) {
+    if (initial && !options.ownerPositionsEntry) {
       if (options.followRef.current) writeScrollTop(root, root.scrollHeight);
       else if (options.initialAnchor) {
         const row = Array.from(items.children).find(e => (e as HTMLElement).dataset.renderItemKey === options.initialAnchor);
@@ -209,8 +216,8 @@ export function useMessageViewport(options: Options) {
         !(position === cached.top || (position > cached.lower && position < cached.upper));
     };
     needsReconcileRef.current = needsReconcile;
-    const reconcile = (preserveAnchor = true, sync = false) => {
-      if (!needsReconcile()) return;
+    const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement) => {
+      if (!root.clientHeight || !needsReconcile()) return;
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
       const position = root.scrollTop;
@@ -234,8 +241,13 @@ export function useMessageViewport(options: Options) {
       );
       lastSettledScroll.current = { top: position, atBottom: nowAtBottom };
       if (next.size === mountedRef.current.size && [...next].every(key => mountedRef.current.has(key))) return;
-      if (preserveAnchor && viewportAnchor) pendingAnchor.current = {
-        ...viewportAnchor,
+      // When centering a quoted message, placeholder measurements above it may change.
+      // Keep that exact row at its requested offset across the ensuing commit.
+      const anchor = target?.dataset.renderItemKey && target.parentElement === items
+        ? { key: target.dataset.renderItemKey, offset: target.getBoundingClientRect().top - root.getBoundingClientRect().top }
+        : viewportAnchor;
+      if (preserveAnchor && anchor) pendingAnchor.current = {
+        ...anchor,
         wasFollowing: current.followRef.current,
         atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
       };
@@ -246,7 +258,7 @@ export function useMessageViewport(options: Options) {
     reconcileRef.current = reconcile;
     // First paint and anchor restoration need the destination immediately.
     // Ordinary commits share the frame requested by DOM/resize observers.
-    if (initial || anchor) reconcile(!initial, false);
+    if ((initial && !options.ownerPositionsEntry) || anchor) reconcile(!initial, false);
     else scheduleViewportReconcile();
   };
   useLayoutEffect(connectViewport);
@@ -254,7 +266,7 @@ export function useMessageViewport(options: Options) {
   useLayoutEffect(() => {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
-    if (!root || !items) return;
+    if (small || !root || !items) return;
     // A scroll event dispatches before this frame's rAF callbacks: a rAF
     // requested here reconciles before that frame paints, coalescing bursts
     // of scroll and resize signals into one commit.
@@ -438,14 +450,14 @@ export function useMessageViewport(options: Options) {
       document.removeEventListener('focusout', settleKeyboardRows);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
-  }, [options.scrollRef, options.itemsRef, options.connection, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
+  }, [options.scrollRef, options.itemsRef, options.connection, small, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
 
   return {
     getViewportTopRow,
     connectViewport,
     reconcileViewport,
     syncViewport,
-    shouldMount: (entry: Entry) => options.disabled || accessibilitySupport || pageTextAccess || keyboardOrSelection || entry.retain ||
+    shouldMount: (entry: Entry) => small || options.disabled || accessibilitySupport || pageTextAccess || keyboardOrSelection || entry.retain ||
       retained.current.has(entry.key) || selectedRows.current.has(entry.key) || keyboardRows.has(entry.key) || mounted.has(entry.key),
     placeholderHeight: (key: string) => heights.current.get(key) ?? ESTIMATE,
   };
