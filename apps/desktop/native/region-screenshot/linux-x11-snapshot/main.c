@@ -63,7 +63,14 @@ enum {
   X11_XA_CARDINAL = 6,
   X11_XA_WINDOW = 33,
   X11_XA_ATOM = 4,
+  X11_SHAPE_BOUNDING = 0,
+  X11_SHAPE_INPUT = 2,
 };
+
+typedef struct {
+  short x, y;
+  unsigned short width, height;
+} XRectangle;
 
 typedef struct {
   int x, y;
@@ -91,10 +98,11 @@ typedef struct {
 
 typedef int (*XErrorHandler)(Display *, void *);
 
-/* Dynamically resolved libX11 + libXtst entry points. */
+/* Dynamically resolved libX11 + libXtst + libXext entry points. */
 typedef struct {
   void *lib_x11;
   void *lib_xtst;
+  void *lib_xext;
   Display *(*XOpenDisplay)(const char *);
   int (*XCloseDisplay)(Display *);
   int (*XDefaultScreen)(Display *);
@@ -119,6 +127,10 @@ typedef struct {
   int (*XTestFakeMotionEvent)(Display *, int, int, int, unsigned long);
   int (*XTestFakeButtonEvent)(Display *, unsigned int, Bool, unsigned long);
   bool has_xtest;
+
+  Bool (*XShapeQueryExtension)(Display *, int *, int *);
+  XRectangle *(*XShapeGetRectangles)(Display *, Window, int, int *, int *);
+  bool has_xshape;
 } X11Api;
 
 static volatile int g_x11_last_error = 0;
@@ -174,10 +186,22 @@ static bool load_x11_api(X11Api *api) {
       api->lib_xtst = NULL;
     }
   }
+
+  api->lib_xext = dlopen("libXext.so.6", RTLD_LAZY | RTLD_LOCAL);
+  if (api->lib_xext) {
+    if (load_symbol(api->lib_xext, "XShapeQueryExtension", &api->XShapeQueryExtension) &&
+        load_symbol(api->lib_xext, "XShapeGetRectangles", &api->XShapeGetRectangles)) {
+      api->has_xshape = true;
+    } else {
+      dlclose(api->lib_xext);
+      api->lib_xext = NULL;
+    }
+  }
   return true;
 }
 
 static void unload_x11_api(X11Api *api) {
+  if (api->lib_xext) dlclose(api->lib_xext);
   if (api->lib_xtst) dlclose(api->lib_xtst);
   if (api->lib_x11) dlclose(api->lib_x11);
   memset(api, 0, sizeof(*api));
@@ -228,13 +252,20 @@ static bool has_local_x11_socket(long display_num) {
 
 /* Window geometry snapshot entry (no titles/classes/content). */
 typedef struct {
-  uint32_t hwnd;
+  uint32_t hwnd;      /* Client window XID (identity for scroll/exclude). */
+  uint32_t frame;     /* Outer WM frame XID (direct child of root, or hwnd if unreparented). */
   bool has_pid;
   int32_t pid;
+  /* Whole-window snap rect (includes WM titlebar/borders, trims CSD shadow). */
   int left;
   int top;
   int right;
   int bottom;
+  /* Scrollable client rect (excludes WM titlebar/borders, trims CSD shadow). */
+  int client_left;
+  int client_top;
+  int client_right;
+  int client_bottom;
 } WindowEntry;
 
 static bool apply_csd_frame_extents(int *left, int *top, int *right, int *bottom,
@@ -255,6 +286,65 @@ static bool apply_csd_frame_extents(int *left, int *top, int *right, int *bottom
   return true;
 }
 
+static bool apply_wm_frame_extents(int *left, int *top, int *right, int *bottom,
+                                   long ext_left, long ext_right,
+                                   long ext_top, long ext_bottom) {
+  if (ext_left < 0 || ext_right < 0 || ext_top < 0 || ext_bottom < 0) return false;
+  if (ext_left > 512 || ext_right > 512 || ext_top > 512 || ext_bottom > 512) return false;
+  if (ext_left == 0 && ext_right == 0 && ext_top == 0 && ext_bottom == 0) return false;
+  long nl = (long)(*left) - ext_left;
+  long nt = (long)(*top) - ext_top;
+  long nr = (long)(*right) + ext_right;
+  long nb = (long)(*bottom) + ext_bottom;
+  if (nr - nl < MIN_WINDOW_SIDE || nb - nt < MIN_WINDOW_SIDE) return false;
+  if (nl < INT_MIN || nt < INT_MIN || nr > INT_MAX || nb > INT_MAX) return false;
+  *left = (int)nl;
+  *top = (int)nt;
+  *right = (int)nr;
+  *bottom = (int)nb;
+  return true;
+}
+
+static bool apply_reparented_frame_bounds(int *left, int *top, int *right, int *bottom,
+                                          int frame_left, int frame_top,
+                                          int frame_right, int frame_bottom) {
+  long dl = (long)(*left) - (long)frame_left;
+  long dr = (long)frame_right - (long)(*right);
+  long dt = (long)(*top) - (long)frame_top;
+  long db = (long)frame_bottom - (long)(*bottom);
+  if (dl < 0 || dr < 0 || dt < 0 || db < 0) return false;
+  if (dl == 0 && dr == 0 && dt == 0 && db == 0) return false;
+  /* Guard against multi-window tiling containers masquerading as a single window frame. */
+  if (dl > 64 || dr > 64 || dt > 128 || db > 64) return false;
+  if (frame_right - frame_left < MIN_WINDOW_SIDE || frame_bottom - frame_top < MIN_WINDOW_SIDE) {
+    return false;
+  }
+  *left = frame_left;
+  *top = frame_top;
+  *right = frame_right;
+  *bottom = frame_bottom;
+  return true;
+}
+
+static bool point_in_xrects(const XRectangle *rects, int count, int x, int y) {
+  if (!rects || count <= 0) return false;
+  for (int i = 0; i < count; i++) {
+    int rx = rects[i].x;
+    int ry = rects[i].y;
+    int rw = (int)rects[i].width;
+    int rh = (int)rects[i].height;
+    if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool point_in_client_rect(const WindowEntry *w, int x, int y) {
+  return x >= w->client_left && x < w->client_right &&
+         y >= w->client_top && y < w->client_bottom;
+}
+
 static bool is_excluded_hwnd(uint32_t hwnd, const uint32_t *exclude, size_t exclude_count) {
   for (size_t i = 0; i < exclude_count; i++) {
     if (exclude[i] == hwnd) return true;
@@ -262,12 +352,18 @@ static bool is_excluded_hwnd(uint32_t hwnd, const uint32_t *exclude, size_t excl
   return false;
 }
 
+static bool is_excluded_window(const WindowEntry *w, const uint32_t *exclude,
+                               size_t exclude_count) {
+  return is_excluded_hwnd(w->hwnd, exclude, exclude_count) ||
+         (w->frame != 0 && is_excluded_hwnd(w->frame, exclude, exclude_count));
+}
+
 static const WindowEntry *find_topmost_at(const WindowEntry *entries, size_t count,
                                           int x, int y,
                                           const uint32_t *exclude, size_t exclude_count) {
   for (size_t i = 0; i < count; i++) {
     const WindowEntry *w = &entries[i];
-    if (is_excluded_hwnd(w->hwnd, exclude, exclude_count)) continue;
+    if (is_excluded_window(w, exclude, exclude_count)) continue;
     if (x >= w->left && x < w->right && y >= w->top && y < w->bottom) {
       return w;
     }
@@ -290,6 +386,7 @@ typedef struct {
   int screen;
   Window root;
   bool xtest_ready;
+  bool xshape_ready;
   Atom a_client_list_stacking;
   Atom a_client_list;
   Atom a_wm_pid;
@@ -299,6 +396,7 @@ typedef struct {
   Atom a_wm_window_type_desktop;
   Atom a_wm_window_type_dock;
   Atom a_gtk_frame_extents;
+  Atom a_net_frame_extents;
 } X11Context;
 
 static bool x11_ctx_open(X11Context *ctx) {
@@ -331,6 +429,12 @@ static bool x11_ctx_open(X11Context *ctx) {
       ctx->xtest_ready = true;
     }
   }
+  if (ctx->api.has_xshape) {
+    int ev = 0, err = 0;
+    if (ctx->api.XShapeQueryExtension(ctx->dpy, &ev, &err)) {
+      ctx->xshape_ready = true;
+    }
+  }
 
   ctx->a_client_list_stacking = ctx->api.XInternAtom(ctx->dpy, "_NET_CLIENT_LIST_STACKING", 0);
   ctx->a_client_list = ctx->api.XInternAtom(ctx->dpy, "_NET_CLIENT_LIST", 0);
@@ -341,6 +445,7 @@ static bool x11_ctx_open(X11Context *ctx) {
   ctx->a_wm_window_type_desktop = ctx->api.XInternAtom(ctx->dpy, "_NET_WM_WINDOW_TYPE_DESKTOP", 0);
   ctx->a_wm_window_type_dock = ctx->api.XInternAtom(ctx->dpy, "_NET_WM_WINDOW_TYPE_DOCK", 0);
   ctx->a_gtk_frame_extents = ctx->api.XInternAtom(ctx->dpy, "_GTK_FRAME_EXTENTS", 0);
+  ctx->a_net_frame_extents = ctx->api.XInternAtom(ctx->dpy, "_NET_FRAME_EXTENTS", 0);
   return true;
 }
 
@@ -428,6 +533,199 @@ static void maybe_trim_gtk_extents(X11Context *ctx, Window win,
   if (data) ctx->api.XFree(data);
 }
 
+static Window find_root_frame(X11Context *ctx, Window win) {
+  if (win == 0 || win == ctx->root) return 0;
+  Window cur = win;
+  for (int depth = 0; depth < 32; depth++) {
+    Window root_ret = 0, parent_ret = 0;
+    Window *children = NULL;
+    unsigned int nchildren = 0;
+    g_x11_last_error = 0;
+    Status st = ctx->api.XQueryTree(ctx->dpy, cur, &root_ret, &parent_ret, &children, &nchildren);
+    if (children) ctx->api.XFree(children);
+    if (!st || g_x11_last_error || parent_ret == 0) return 0;
+    if (parent_ret == ctx->root) return cur;
+    if (parent_ret == cur) return 0;
+    cur = parent_ret;
+  }
+  return 0;
+}
+
+static bool window_is_same_or_descendant(X11Context *ctx, Window leaf, Window ancestor) {
+  if (leaf == 0 || ancestor == 0) return false;
+  Window cur = leaf;
+  for (int depth = 0; depth < 32; depth++) {
+    if (cur == ancestor) return true;
+    if (cur == ctx->root) return false;
+    Window root_ret = 0, parent_ret = 0;
+    Window *children = NULL;
+    unsigned int nchildren = 0;
+    g_x11_last_error = 0;
+    Status st = ctx->api.XQueryTree(ctx->dpy, cur, &root_ret, &parent_ret, &children, &nchildren);
+    if (children) ctx->api.XFree(children);
+    if (!st || g_x11_last_error || parent_ret == 0 || parent_ret == cur) return false;
+    cur = parent_ret;
+  }
+  return false;
+}
+
+static bool maybe_apply_wm_frame(X11Context *ctx, Window win, Window frame,
+                                 int *left, int *top, int *right, int *bottom) {
+  /* 1. Prefer EWMH _NET_FRAME_EXTENTS (left, right, top, bottom) set by the WM on the client. */
+  if (ctx->a_net_frame_extents) {
+    Atom actual_type = 0;
+    int actual_format = 0;
+    unsigned long nitems = 0;
+    unsigned long bytes_after = 0;
+    unsigned char *data = NULL;
+    g_x11_last_error = 0;
+    int rc = ctx->api.XGetWindowProperty(ctx->dpy, win, ctx->a_net_frame_extents, 0, 4, 0,
+                                         X11_XA_CARDINAL, &actual_type, &actual_format,
+                                         &nitems, &bytes_after, &data);
+    bool applied = false;
+    if (rc == 0 && !g_x11_last_error && data && actual_format == 32 && nitems >= 4) {
+      const unsigned long *ext = (const unsigned long *)data;
+      if (ext[0] <= 512UL && ext[1] <= 512UL && ext[2] <= 512UL && ext[3] <= 512UL) {
+        applied = apply_wm_frame_extents(left, top, right, bottom,
+                                         (long)ext[0], (long)ext[1],
+                                         (long)ext[2], (long)ext[3]);
+      }
+    }
+    if (data) ctx->api.XFree(data);
+    if (applied) return true;
+  }
+
+  /* 2. Fallback for reparenting WMs that omit _NET_FRAME_EXTENTS: use the outer root-child frame. */
+  if (frame != 0 && frame != win) {
+    XWindowAttributes fattr;
+    memset(&fattr, 0, sizeof(fattr));
+    g_x11_last_error = 0;
+    if (ctx->api.XGetWindowAttributes(ctx->dpy, frame, &fattr) && !g_x11_last_error &&
+        fattr.map_state == X11_IS_VIEWABLE && fattr.c_class == X11_INPUT_OUTPUT) {
+      int fl = fattr.x;
+      int ft = fattr.y;
+      int fr = fattr.x + fattr.width + 2 * fattr.border_width;
+      int fb = fattr.y + fattr.height + 2 * fattr.border_width;
+      if (apply_reparented_frame_bounds(left, top, right, bottom, fl, ft, fr, fb)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool window_shape_contains_point(X11Context *ctx, Window w, int local_x, int local_y,
+                                        const XWindowAttributes *attr) {
+  if (!ctx->xshape_ready) return true;
+
+  if (attr->c_class == X11_INPUT_OUTPUT) {
+    int count = -1, ordering = 0;
+    g_x11_last_error = 0;
+    XRectangle *rects = ctx->api.XShapeGetRectangles(ctx->dpy, w, X11_SHAPE_BOUNDING,
+                                                     &count, &ordering);
+    if (!g_x11_last_error && count >= 0) {
+      bool hit = point_in_xrects(rects, count, local_x, local_y);
+      if (rects) ctx->api.XFree(rects);
+      if (!hit) return false;
+    } else if (rects) {
+      ctx->api.XFree(rects);
+    }
+  }
+
+  int count = -1, ordering = 0;
+  g_x11_last_error = 0;
+  XRectangle *rects = ctx->api.XShapeGetRectangles(ctx->dpy, w, X11_SHAPE_INPUT,
+                                                   &count, &ordering);
+  if (!g_x11_last_error && count >= 0) {
+    bool hit = point_in_xrects(rects, count, local_x, local_y);
+    if (rects) ctx->api.XFree(rects);
+    if (!hit) return false;
+  } else if (rects) {
+    ctx->api.XFree(rects);
+  }
+  return true;
+}
+
+typedef enum {
+  INPUT_HIT_NONE = 0,
+  INPUT_HIT_EXCLUDED = 1,
+  INPUT_HIT_WINDOW = 2,
+} InputHitKind;
+
+/*
+ * Walk the real X11 window stacking tree top-to-bottom to determine which window
+ * would actually receive XTest pointer/button events at root coordinates (px, py).
+ * Unlike snap-candidate enumeration, this NEVER ignores Dock windows, override-redirect
+ * popups/menus, or InputOnly blockers — it skips ONLY excluded overlay XIDs (and a
+ * reparenting WM frame wrapping an excluded overlay) plus click-through XShape holes.
+ */
+static InputHitKind find_input_window_at_rec(X11Context *ctx, Window parent,
+                                             int px, int py,
+                                             const uint32_t *exclude, size_t exclude_count,
+                                             int depth, Window *out_win) {
+  Window root_ret = 0, parent_ret = 0;
+  Window *children = NULL;
+  unsigned int nchildren = 0;
+  g_x11_last_error = 0;
+  if (!ctx->api.XQueryTree(ctx->dpy, parent, &root_ret, &parent_ret, &children, &nchildren) ||
+      g_x11_last_error || !children) {
+    if (children) ctx->api.XFree(children);
+    return INPUT_HIT_NONE;
+  }
+
+  for (unsigned int idx = nchildren; idx > 0; idx--) {
+    Window w = children[idx - 1];
+    XWindowAttributes attr;
+    memset(&attr, 0, sizeof(attr));
+    g_x11_last_error = 0;
+    if (!ctx->api.XGetWindowAttributes(ctx->dpy, w, &attr) || g_x11_last_error) continue;
+    if (attr.map_state != X11_IS_VIEWABLE) continue;
+    int bw = attr.border_width > 0 ? attr.border_width : 0;
+    int outer_right = attr.x + attr.width + 2 * bw;
+    int outer_bottom = attr.y + attr.height + 2 * bw;
+    if (px < attr.x || px >= outer_right || py < attr.y || py >= outer_bottom) continue;
+
+    int local_x = px - (attr.x + bw);
+    int local_y = py - (attr.y + bw);
+    if (!window_shape_contains_point(ctx, w, local_x, local_y, &attr)) continue;
+
+    if (w <= 0xFFFFFFFFUL && is_excluded_hwnd((uint32_t)w, exclude, exclude_count)) {
+      if (depth == 0) continue;
+      ctx->api.XFree(children);
+      return INPUT_HIT_EXCLUDED;
+    }
+
+    if (depth < 16) {
+      InputHitKind sub = find_input_window_at_rec(ctx, w, local_x, local_y,
+                                                  exclude, exclude_count, depth + 1, out_win);
+      if (sub == INPUT_HIT_WINDOW) {
+        ctx->api.XFree(children);
+        return INPUT_HIT_WINDOW;
+      }
+      if (sub == INPUT_HIT_EXCLUDED) {
+        if (depth == 0) continue;
+        ctx->api.XFree(children);
+        return INPUT_HIT_EXCLUDED;
+      }
+    }
+
+    *out_win = w;
+    ctx->api.XFree(children);
+    return INPUT_HIT_WINDOW;
+  }
+
+  ctx->api.XFree(children);
+  return INPUT_HIT_NONE;
+}
+
+static bool find_input_window_at(X11Context *ctx, int x, int y,
+                                 const uint32_t *exclude, size_t exclude_count,
+                                 Window *out_win) {
+  *out_win = 0;
+  return find_input_window_at_rec(ctx, ctx->root, x, y, exclude, exclude_count, 0, out_win) ==
+         INPUT_HIT_WINDOW;
+}
+
 static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redirect,
                            WindowEntry *out) {
   if (win == 0 || win == ctx->root || win > 0xFFFFFFFFUL) return false;
@@ -453,20 +751,48 @@ static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redi
       g_x11_last_error) {
     return false;
   }
-  int left = rx;
-  int top = ry;
-  int right = rx + attr.width;
-  int bottom = ry + attr.height;
-  maybe_trim_gtk_extents(ctx, win, &left, &top, &right, &bottom);
-  if (right - left < MIN_WINDOW_SIDE || bottom - top < MIN_WINDOW_SIDE) return false;
+  int client_left = rx;
+  int client_top = ry;
+  int client_right = rx + attr.width;
+  int client_bottom = ry + attr.height;
+
+  int snap_left = client_left;
+  int snap_top = client_top;
+  int snap_right = client_right;
+  int snap_bottom = client_bottom;
+
+  Window frame = find_root_frame(ctx, win);
+  if (frame == 0 || frame > 0xFFFFFFFFUL) frame = win;
+
+  if (!maybe_apply_wm_frame(ctx, win, frame, &snap_left, &snap_top, &snap_right, &snap_bottom)) {
+    /* CSD window: trim invisible drop-shadow from both snap and scrollable client rects. */
+    maybe_trim_gtk_extents(ctx, win, &snap_left, &snap_top, &snap_right, &snap_bottom);
+    client_left = snap_left;
+    client_top = snap_top;
+    client_right = snap_right;
+    client_bottom = snap_bottom;
+  }
+
+  if (snap_right - snap_left < MIN_WINDOW_SIDE || snap_bottom - snap_top < MIN_WINDOW_SIDE) {
+    return false;
+  }
+  if (client_right - client_left < MIN_WINDOW_SIDE ||
+      client_bottom - client_top < MIN_WINDOW_SIDE) {
+    return false;
+  }
 
   out->hwnd = (uint32_t)win;
+  out->frame = (uint32_t)frame;
   out->pid = 0;
   out->has_pid = read_window_pid(ctx, win, &out->pid);
-  out->left = left;
-  out->top = top;
-  out->right = right;
-  out->bottom = bottom;
+  out->left = snap_left;
+  out->top = snap_top;
+  out->right = snap_right;
+  out->bottom = snap_bottom;
+  out->client_left = client_left;
+  out->client_top = client_top;
+  out->client_right = client_right;
+  out->client_bottom = client_bottom;
   return true;
 }
 
@@ -875,16 +1201,28 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
   int clicks = compute_scroll_clicks(req->delta);
   if (clicks <= 0) return false;
 
-  /* Re-verify the target window is still topmost at (x, y), viewable, and matches pid. */
+  /* 1. Verify the target is a non-excluded, viewable snap candidate with matching PID
+   *    and that (x, y) lies inside its scrollable client area (not its WM titlebar). */
   WindowEntry windows[MAX_WINDOWS];
   size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
   const WindowEntry *hit = find_topmost_at(windows, count, x, y,
                                            req->exclude, req->exclude_count);
   if (!hit || hit->hwnd != req->hwnd) return false;
+  if (!point_in_client_rect(hit, x, y)) return false;
   if (req->has_pid) {
     if (!hit->has_pid || hit->pid != req->pid) return false;
   } else if (req->pid_is_null) {
     if (hit->has_pid) return false;
+  }
+
+  /* 2. Verify the real X11 input window at (x, y) is the target client or a descendant,
+   *    rejecting Docks, override-redirect popups/menus, InputOnly blockers, and WM frames. */
+  Window input_win = 0;
+  if (!find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win)) {
+    return false;
+  }
+  if (!window_is_same_or_descendant(ctx, input_win, (Window)req->hwnd)) {
+    return false;
   }
 
   /* Save pointer position so scrolling does not permanently move the user's cursor. */
@@ -945,6 +1283,24 @@ static void handle_request(X11Context *ctx, const Request *req) {
     size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
     const WindowEntry *hit = find_topmost_at(windows, count, x, y,
                                              req->exclude, req->exclude_count);
+    if (hit) {
+      Window input_win = 0;
+      if (find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win) &&
+          !window_is_same_or_descendant(ctx, input_win, (Window)hit->frame) &&
+          !window_is_same_or_descendant(ctx, input_win, (Window)hit->hwnd)) {
+        /* Reject if an occluder (e.g. Dock, override-redirect menu, or higher window) sits on top. */
+        size_t hit_idx = (size_t)(hit - windows);
+        bool input_is_below_hit = false;
+        for (size_t j = hit_idx + 1; j < count; j++) {
+          if (window_is_same_or_descendant(ctx, input_win, (Window)windows[j].frame) ||
+              window_is_same_or_descendant(ctx, input_win, (Window)windows[j].hwnd)) {
+            input_is_below_hit = true;
+            break;
+          }
+        }
+        if (!input_is_below_hit) hit = NULL;
+      }
+    }
     print_id_prefix(req);
     printf("\"hwnd\":%" PRIu32 "}\n", hit ? hit->hwnd : 0u);
     return;
@@ -957,11 +1313,18 @@ static void handle_request(X11Context *ctx, const Request *req) {
       printf("\"ok\":false}\n");
       return;
     }
+    Window input_win = 0;
+    if (!find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win)) {
+      print_id_prefix(req);
+      printf("\"ok\":false}\n");
+      return;
+    }
     WindowEntry windows[MAX_WINDOWS];
     size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
     const WindowEntry *hit = find_topmost_at(windows, count, x, y,
                                              req->exclude, req->exclude_count);
-    if (!hit) {
+    if (!hit || !point_in_client_rect(hit, x, y) ||
+        !window_is_same_or_descendant(ctx, input_win, (Window)hit->hwnd)) {
       print_id_prefix(req);
       printf("\"ok\":false}\n");
       return;
@@ -1021,25 +1384,47 @@ static int run_self_test(void) {
   if (compute_scroll_clicks(-80) != 2) return 16;
   if (compute_scroll_clicks(-120) != 3) return 17;
 
-  /* 3. CSD _GTK_FRAME_EXTENTS trimming & invalid extent rejection. */
+  /* 3. CSD _GTK_FRAME_EXTENTS trimming, SSD _NET_FRAME_EXTENTS expansion, and reparented frame bounds. */
   int l = 100, t = 200, r = 500, b = 600;
   if (!apply_csd_frame_extents(&l, &t, &r, &b, 10, 10, 8, 12)) return 18;
   if (l != 110 || t != 208 || r != 490 || b != 588) return 19;
   if (apply_csd_frame_extents(&l, &t, &r, &b, 300, 300, 0, 0)) return 20;
 
-  /* 4. Window hit-testing, exclusion, and occlusion order. */
+  int wl = 604, wt = 130, wr = 916, wb = 356;
+  if (!apply_wm_frame_extents(&wl, &wt, &wr, &wb, 4, 4, 30, 4)) return 32;
+  if (wl != 600 || wt != 100 || wr != 920 || wb != 360) return 33;
+  if (apply_wm_frame_extents(&wl, &wt, &wr, &wb, 0, 0, 0, 0)) return 34;
+  if (apply_wm_frame_extents(&wl, &wt, &wr, &wb, -1, 0, 30, 0)) return 35;
+  if (apply_wm_frame_extents(&wl, &wt, &wr, &wb, 0, 0, 600, 0)) return 36;
+
+  int fl = 604, ft = 130, fr = 916, fb = 356;
+  if (!apply_reparented_frame_bounds(&fl, &ft, &fr, &fb, 600, 100, 920, 360)) return 37;
+  if (fl != 600 || ft != 100 || fr != 920 || fb != 360) return 38;
+  /* Multi-window container much larger than client must be rejected. */
+  if (apply_reparented_frame_bounds(&fl, &ft, &fr, &fb, 0, 0, 1920, 1080)) return 39;
+
+  /* 4. Window hit-testing, exclusion, SSD snap vs client rect separation, and XShape rects. */
   WindowEntry list[3] = {
-      {999, true, 100, 0, 0, 800, 600},     /* overlay */
-      {200, true, 2000, 50, 50, 300, 300},  /* occluder / front window */
-      {100, true, 1000, 0, 0, 500, 500},    /* back window */
+      {999, 999, true, 100, 0, 0, 800, 600, 0, 0, 800, 600},          /* overlay */
+      {200, 201, true, 2000, 50, 20, 300, 300, 54, 50, 296, 296},     /* SSD front window (titlebar y=20..50) */
+      {100, 100, true, 1000, 0, 0, 500, 500, 0, 0, 500, 500},         /* back window */
   };
   uint32_t excl[1] = {999};
   const WindowEntry *hit = find_topmost_at(list, 3, 100, 100, excl, 1);
-  if (!hit || hit->hwnd != 200) return 21;
+  if (!hit || hit->hwnd != 200 || !point_in_client_rect(hit, 100, 100)) return 21;
+  /* Hovering SSD titlebar (100, 30) hits snap rect of window 200, NOT its scrollable client rect. */
+  hit = find_topmost_at(list, 3, 100, 30, excl, 1);
+  if (!hit || hit->hwnd != 200 || point_in_client_rect(hit, 100, 30)) return 40;
   hit = find_topmost_at(list, 3, 20, 20, excl, 1);
   if (!hit || hit->hwnd != 100) return 22;
   hit = find_topmost_at(list, 3, 600, 500, excl, 1);
   if (hit != NULL) return 23;
+
+  XRectangle shape_rects[1] = {{10, 10, 40, 20}};
+  if (point_in_xrects(NULL, 0, 15, 15)) return 41;
+  if (!point_in_xrects(shape_rects, 1, 15, 15)) return 42;
+  if (point_in_xrects(shape_rects, 1, 5, 15)) return 43;
+  if (sizeof(XRectangle) != 8) return 44;
 
   /* 5. Strict JSON request parsing. */
   Request req;

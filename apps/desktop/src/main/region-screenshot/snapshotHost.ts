@@ -121,7 +121,7 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
   const { root, files, directory, binary } = target;
   await fs.mkdir(directory, { recursive: true });
   if (process.platform === 'linux') {
-    await exec(process.execPath, [path.join(root, 'linux-x11-snapshot', 'build.mjs'), directory], {
+    await exec('node', [path.join(root, 'linux-x11-snapshot', 'build.mjs'), directory], {
       timeout: 60_000,
       maxBuffer: 64_000,
     });

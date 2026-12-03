@@ -405,4 +405,37 @@ describe('snapshot helper failure isolation', () => {
       resetDevSnapshotBinaryCacheForTest();
     }
   });
+
+  // 依据：评审 #14401 (PRRT_kwDOTgdRUs696lyR / PRRT_kwDOTgdRUs696uxR) 指出 Linux 源码模式下
+  // process.execPath 是 Electron 而非 Node，直接用它运行 build.mjs 会挂死到超时。
+  // 覆盖缺口：已有 dev 构建测试跑在 win32，未校验 Linux 源码构建使用的解释器。
+  // 最小失败输入：platform='linux' + DISPLAY=':0' + execPath='/opt/cindy/electron' + 缓存缺失。
+  // tier: unit。
+  it('runs the Linux X11 snapshot build script with node instead of Electron process.execPath', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      arch: { value: 'x64' },
+      execPath: { value: '/opt/cindy/electron' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+    try {
+      const built = await resolveSnapshotBinary(true);
+      expect(built).toContain('cindy-linux-screenshot-snapshot');
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+      const [command, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+      expect(command).toBe('node');
+      expect(command).not.toBe('/opt/cindy/electron');
+      expect(args[0]).toMatch(/linux-x11-snapshot[\\/]build\.mjs$/);
+      expect(args[1]).toContain('region-screenshot');
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
 });
