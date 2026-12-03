@@ -12,7 +12,7 @@ import { createHostSendFailure } from '../maker-host/send-outcome.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
-import { captureLocalCompanionConversation } from './botCanonicalSessionRegistry.js';
+import { readCompanionPayloadTargets } from './companionPayloadPluginScope.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
 import { activeDataOwnerId, isOwnerBoundaryPending } from '../ownerContext.js';
@@ -86,24 +86,7 @@ export function createPrepareTaskRuntimePluginTurn({
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
-    readCompanionPayloadTargets: async (sessionId, signal) => {
-      const read = captureLocalCompanionConversation(sessionId);
-      const link = await read();
-      if (!link || signal?.aborted) return [];
-      const isConversationCurrent = async () => {
-        const latest = await read();
-        return latest?.linkId === link.linkId && latest.botId === link.botId;
-      };
-      return Object.entries(readCompanionPayloadGrants(link.botId)).map(([pluginId, grant]) => ({
-        pluginId,
-        onFailure: 'allow' as const,
-        payloadScope: {
-          grant,
-          isConversationCurrent,
-          isGrantCurrent: () => !signal?.aborted && readCompanionPayloadGrants(link.botId)[pluginId] === grant,
-        },
-      }));
-    },
+    readCompanionPayloadTargets,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
@@ -138,8 +121,8 @@ export function createPrepareTaskRuntimePluginTurn({
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
   });
-  return (sessionId, message, signal, allowCompanionPayload, onPreparation) => {
-    const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, allowCompanionPayload, onPreparation);
+  return (sessionId, message, signal, onPreparation) => {
+    const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);
     return prepared?.then(options => ({ options })).catch(error => ({ failure: {
       accepted: false as const,
       reason: error instanceof RuntimePluginControlError && error.action === 'skip' ? 'PLUGIN_TURN_SKIPPED' as const : 'PLUGIN_TURN_BLOCKED' as const,

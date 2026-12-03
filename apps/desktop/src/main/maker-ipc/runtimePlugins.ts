@@ -31,10 +31,10 @@ export function createTaskRuntimePlugins(deps: {
   changed(sessionId: string, pluginId: string, phase: string): void;
 }) {
   return {
-    prepare(sessionId: string, message: unknown, signal?: AbortSignal, allowCompanionPayload = false,
+    prepare(sessionId: string, message: unknown, signal?: AbortSignal,
       onPreparation?: () => void): Promise<Partial<SendOptions>> | undefined {
       const settings = deps.readSettings(sessionId);
-      const checkCompanion = allowCompanionPayload && deps.hasCompanionPayloadPlugins?.() === true;
+      const checkCompanion = deps.hasCompanionPayloadPlugins?.() === true;
       if (settings?.['will-model-request']?.length || settings?.['did-tool-result']?.length || settings?.['will-tool-call']?.length) {
         deps.control.warmSession?.(sessionId);
       }

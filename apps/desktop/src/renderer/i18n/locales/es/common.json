@@ -6,7 +6,7 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Complementos de la conversación principal",
-    "companionPayloadDescription": "Al usar Pi en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
+    "companionPayloadDescription": "Al usar una conexión de modelo compatible en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
     "save": "Guardar",
     "promptUnsupported": "Esta ubicación de ejecución de Pi no admite fragmentos de instrucciones del sistema.",
     "nativeHooksUnsupported": "Los hooks de herramientas solo admiten Claude Code y Pi locales.",

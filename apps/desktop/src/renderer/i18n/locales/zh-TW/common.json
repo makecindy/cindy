@@ -6,7 +6,7 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話插件",
-    "companionPayloadDescription": "使用本機 Pi 時，允許所選插件讀取並改寫此夥伴主對話的模型請求正文。",
+    "companionPayloadDescription": "使用本機支援的模型連線時，允許所選插件讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "儲存",
     "promptUnsupported": "目前 Pi 執行位置不支援系統提示詞片段。",
     "nativeHooksUnsupported": "工具掛鉤僅支援本機 Claude Code 與 Pi。",

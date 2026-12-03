@@ -330,7 +330,7 @@ export interface MakerSendTransactionDeps {
   readMcpAppModelContext(sessionId: string): Promise<McpAppModelContext>;
   prepareRuntimePrompt?(sessionId: string): Promise<void> | undefined;
   composeRuntimeContext?(sessionId: string, readText: () => string, signal?: AbortSignal): Promise<string> | undefined;
-  prepareRuntimeTurn?(sessionId: string, message: unknown, signal?: AbortSignal, allowCompanionPayload?: boolean,
+  prepareRuntimeTurn?(sessionId: string, message: unknown, signal?: AbortSignal,
     onPreparation?: () => void): Promise<{
     options?: Partial<SessionSendOptions>; failure?: DesktopMakerSendResult;
   }> | undefined;
@@ -1282,12 +1282,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
         (sendOrigin as { kind?: unknown }).kind === 'scheduler';
-      const contextOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin.kind;
-      const channelInput = !!sendOrigin && typeof sendOrigin === 'object' && 'surface' in sendOrigin && sendOrigin.surface === 'im';
       const runtimePreparation = deps.prepareRuntimeTurn?.(sessionId,
         requestedSendOpts[AUTO_REVIEW_SOURCE_CONTENT] ?? requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.rawChannelText ?? message,
-        requestedSendOpts.signal, !scheduled && !channelInput && (!contextOrigin || contextOrigin === 'desktop'),
-        requestedSendOpts.onRuntimePreparation);
+        requestedSendOpts.signal, requestedSendOpts.onRuntimePreparation);
       if (runtimePreparation) {
         const runtime = await runtimePreparation;
         if (runtime.failure && !requestedSendOpts.signal?.aborted) return runtime.failure;

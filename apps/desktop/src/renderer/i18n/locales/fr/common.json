@@ -6,7 +6,7 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins de la conversation principale",
-    "companionPayloadDescription": "Avec Pi sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de ce ami.",
+    "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",
     "nativeHooksUnsupported": "Les hooks d’outils prennent uniquement en charge Claude Code et Pi en local.",

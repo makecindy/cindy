@@ -673,7 +673,8 @@ export class GhostSubscriptionGateway {
     };
     const payloadScope = target.payloadScope;
     if (payloadScope && (point !== 'will-model-request' || !('phase' in data)
-      || data.phase !== 'payload' || data.route.agentKind !== 'pi' || data.route.agentDeviceId)) return { action: 'allow' };
+      || data.phase !== 'payload' || data.route.agentDeviceId
+      || !(['pi', 'cc', 'codex'] as readonly string[]).includes(data.route.agentKind))) return { action: 'allow' };
     const verdict = e.pointFused ? null : await this.askControlPoint(ghost, e, point, data,
       Math.min(spec.timeoutMs, timeoutMs ?? spec.timeoutMs), ownerScope, pause,
       payloadScope && { ...payloadScope, installationCurrent: currentTarget });
