@@ -7,6 +7,7 @@ import { type InstalledGhost } from '../../../../shared/ghost';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
+import type { AtResourceItem } from '@/lib/atResourceService';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
@@ -14,6 +15,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import { ChatInput } from '../ChatInput';
+import { detectTrigger } from '../composerTrigger';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
 import { serializeEditorContent } from '../composerContentSerialization';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@/lib/mentionRefFormat';
@@ -310,7 +312,7 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
 // Smallest failure: `@fo|obar, please` + select `foobar` used to send
 // `@foobar, please`, swallowing the comma into the path. Retained in this
 // existing component suite to reuse its mounted editor fixture (unit).
-// Measured standalone file wall time: 7.88s.
+// Measured standalone file wall time: 8.30s on this checkout.
 it.each([
   { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
   { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
@@ -352,6 +354,59 @@ it.each([
     expect(tokens).toEqual(['', '@"foobar"', ', please']);
     expect(parseMentionToken(tokens[1] ?? '').ref).toBe('foobar');
   }
+});
+
+// #9588 review P1, unit: the real ChatInput directory-select then child-select
+// path must reuse the protective separator while preserving the following draft.
+// Existing coverage stopped after selecting a directory, so it never exercised
+// the second selection at a caret immediately before that separator.
+// Smallest failure: `@fo|word`, select `folder`, then `folder/item.txt`; the
+// resulting prose must contain one space before `word`, not two.
+it('reuses the protective separator after selecting a directory child', async () => {
+  h.showPluginChoices = true;
+  const originalApi = window.electronAPI;
+  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
+  const child: AtResourceItem = { type: 'file', name: 'item.txt', relPath: 'folder/item.txt' };
+  const scannedQueries: Array<string | undefined> = [];
+  window.electronAPI = new Proxy(originalApi, {
+    get: (target, key) => key === 'maker'
+      ? new Proxy(target.maker, {
+          get: (maker, method) => method === 'scanAtResources'
+            ? async (_agentKind: unknown, options: { query?: string }) => {
+                scannedQueries.push(options.query);
+                return {
+                  success: true,
+                  items: options.query === 'fo' ? [directory]
+                    : options.query === 'folder/' ? [child] : [],
+                  truncated: false,
+                };
+              }
+            : Reflect.get(maker, method),
+        })
+      : Reflect.get(target, key),
+  });
+  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  const editor = h.editor!;
+  editor.view.setProps({ handleScrollToSelection: () => true });
+  await act(async () => {
+    editor.commands.setContent('<p>word</p>');
+    editor.commands.setTextSelection(1);
+    editor.commands.insertContent('@fo');
+  });
+
+  const directoryChoice = await screen.findByRole('button', { name: 'folder' });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => { fireEvent.click(directoryChoice); });
+  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
+  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(201); });
+  expect(scannedQueries).toContain('folder/');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'item.txt' })); });
+
+  const paragraph = editor.state.doc.firstChild!;
+  expect(paragraph.firstChild?.type.name).toBe('mentionChip');
+  expect(paragraph.firstChild?.attrs.path).toBe('folder/item.txt');
+  expect(paragraph.lastChild?.text).toBe(' word');
 });
 
 // #8232, unit: the real composer Escape listener must not cancel a covered

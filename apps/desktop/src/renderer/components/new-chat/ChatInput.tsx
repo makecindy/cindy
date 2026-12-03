@@ -5705,10 +5705,17 @@ export function ChatInput({
         .command(({ tr }) => {
           const node = editor.schema.nodes.mentionChip.create(attrs);
           // Keep punctuation adjacent to the chip; otherwise leave the usual
-          // separator so the next typed word does not join the resource.
+          // separator so the next typed word does not join the resource. A
+          // directory drill-down may already have left that separator in the
+          // preserved draft immediately after the caret.
           const next = tr.doc.resolve(to).nodeAfter;
           const punctuationFollows = next?.isText && /^\p{P}/u.test(next.text ?? '');
-          tr.replaceWith(from, to, punctuationFollows ? [node] : [node, editor.schema.text(' ')]);
+          const separatorFollows = next?.isText && /^\s/u.test(next.text ?? '');
+          tr.replaceWith(
+            from,
+            to,
+            punctuationFollows || separatorFollows ? [node] : [node, editor.schema.text(' ')],
+          );
           return true;
         })
         .run();
