@@ -518,6 +518,10 @@ export function useRegisteredProjects(
     // 电脑不可达时这次读不会发生:标成已落定,别让调用方一直等(否则既不选目录
     // 也不开浏览器,页面什么都不发生)。
     if (availability === false) {
+      // 顺手丢掉这台电脑上次读到的结果:那是掉线前读的,恢复后清单可能已经变了
+      // (掉线期间电脑上加了或改了项目目录)。链路代次是全局的,单机掉线重连不改它,
+      // 不丢这份缓存的话恢复后会复用旧结果,清单一直停在掉线前。
+      readsRef.current.delete(deviceId);
       setState((previous) => previous?.deviceId === deviceId
         ? { ...previous, settled: true }
         : { deviceId, rows: [], settled: true });

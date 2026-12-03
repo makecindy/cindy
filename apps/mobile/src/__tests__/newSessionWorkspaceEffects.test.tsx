@@ -450,6 +450,25 @@ describe('new task page reads the host project catalog', () => {
     }
   });
 
+  it('reads the catalog again after the computer reconnects', async () => {
+    // 读成功之后电脑掉线又恢复:链路代次是全局的,单机重连不改它,
+    // 清单必须重新读一遍——不然恢复后还是掉线前那份,期间电脑上加的项目不出现。
+    const invoke = vi.fn(async () => [
+      { path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' },
+    ]);
+    const page = await mountRegisteredProjects(invoke, { availability: true });
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+
+    await page.setAvailability(false);
+    invoke.mockResolvedValue([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+    await page.setAvailability(true);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
   it('does not wait for a catalog the computer cannot deliver', async () => {
     // 电脑已知不可达:这次读不会发生,不能让它一直「未落定」,否则初始工作区
     // 既不选目录也不开浏览器。
