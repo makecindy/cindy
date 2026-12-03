@@ -2308,14 +2308,25 @@ describe('supplier process restart', () => {
   // Unit regression (smart-routing fallback after restart exhaustion): when a restarted
   // remote host never recovers and no computer-group relocation applies, hand off to
   // hooks.notHandled so smart routing (model groups) can fall back instead of stranding the turn.
-  it('hands off to notHandled after restart retries exhaust without a group relocation', async () => {
-    const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+  it.each(['unbound', 'bound', 'failed relocation'] as const)('hands off after restart and group exhaustion (%s)', async mode => {
+    const h = harness({ members: mode === 'failed relocation' ? [MINI, STUDIO] : [MINI],
+      row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    if (mode !== 'unbound') h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
     h.probe.mockResolvedValue('unavailable');
+    if (mode === 'failed relocation') {
+      h.deps.switchAgentLocation.mockImplementationOnce(async (_id, _route, options) => {
+        options?.onRelocationMutationStart?.();
+        h.deps.leaseRecovery.mockReturnValue(null);
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] the agent did not start on that computer');
+      });
+    }
     const notHandled = vi.fn(() => true);
     const beforeFallback = vi.fn();
     await h.service.onTurnError('task', signals, 1, { notHandled, beforeFallback });
     expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
-    expect(notHandled).toHaveBeenCalledOnce();
+    expect(notHandled).toHaveBeenCalledExactlyOnceWith(mode === 'failed relocation' ? 99 : 1);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(mode === 'failed relocation' ? 1 : 0);
+    if (mode !== 'unbound') expect(h.bindings.get('task')?.memberKey).toBe(MINI.key);
     expect(beforeFallback).not.toHaveBeenCalled();
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
