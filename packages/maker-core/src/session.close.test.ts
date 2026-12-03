@@ -116,6 +116,27 @@ describe('Session close lifecycle', () => {
     expect(recovered).toHaveLength(1);
   });
 
+  it('leaves a background-busy retirement to the idle-release channel instead of killing the task', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('kick off work');
+    idle();
+    // 退役意图在后台任务出现之前登记：回合收口时后台已经在跑，必须让路。
+    expect(await session.closeAfterCurrentTurn()).toBe('deferred');
+    backgroundTasks = [{ id: 'bg-1' }];
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    // 等 done 真正被消费（回合收口），不能拿 fake 的 isTurnRunning 标志当信号。
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    // 回合已收口、后台仍在跑：不关闭，退役意图留待真正闲置。
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    backgroundTasks = [];
+    // 空闲回收通道（同样守后台）完成退役。
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
   it('keeps a failed tool caller alive until its reply and product terminal are consumed', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     await session.send('update and report', { turnAttemptToken: 7 });

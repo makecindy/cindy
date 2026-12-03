@@ -791,20 +791,17 @@ export class Maker {
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
     // 自定义提示词栅栏：三个引擎都把 userPrompt 烤进进程启动参数，启动入口
-    // 记代数、发布点比对，保存后发布前自动退役。bot 档在 startSession 清空
-    // userPrompt 不消费该设置，但与包栅栏同口径不单独排除（退役浪费无害）。
+    // 记代数、发布后比对；落后的启动**不拒绝**（在途发送照常完成），发布后
+    // 延迟退役（见 activeSessions.set 之后），下一次发送以新值惰建。bot 档在
+    // startSession 清空 userPrompt 不消费该设置，发布点单独排除。
     const localUserPromptGeneration = (
       opts.agentKind !== 'acp' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localUserPromptRuntimeGeneration : null;
-    const staleLocalStartupCause = (): 'pi-package' | 'user-prompt' | null => {
+    const staleLocalStartupCause = (): 'pi-package' | null => {
       if (
         localPiPackageGeneration !== null
         && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
       ) return 'pi-package';
-      if (
-        localUserPromptGeneration !== null
-        && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
-      ) return 'user-prompt';
       return null;
     };
 
@@ -1090,9 +1087,9 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error(staleCauseAtStart === 'user-prompt'
-        ? 'Local runtime startup was invalidated by a custom prompt change; retry the task.'
-        : 'Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     }
@@ -1213,9 +1210,9 @@ export class Maker {
       // This handle was never published. Ordinary onClose may release a task's
       // worktree and other durable ownership, so it belongs only to published
       // session closure—not startup rollback.
-      const error = new Error(cause === 'user-prompt'
-        ? 'Local runtime startup was invalidated by a custom prompt change; retry the task.'
-        : 'Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     };
@@ -1369,6 +1366,23 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    // 自定义提示词栅栏收口：捕获后保存过提示词的启动在这里延迟退役 —— 不拒绝
+    // 启动、不触碰启动关键区（codex 线程锁等资源仍由原启动路径管理），在途发送
+    // 照常完成；关闭走常规 closeSessionIfCurrent（忙会话等回合结束）。bot 档
+    // 在 startSession 清空 userPrompt，不消费该设置，不进栅栏。
+    if (
+      localUserPromptGeneration !== null
+      && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
+      && !isolatedBotProfile(startOpts.botRuntimeProfile)
+    ) {
+      void this.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+        .catch((error) => {
+          this.logger.warn('failed to retire runtime after a custom prompt change', {
+            sessionId: meta.id,
+            error: String(error),
+          });
+        });
+    }
     return session;
   }
 
@@ -1511,9 +1525,10 @@ export class Maker {
 
   /**
    * Advance the local custom-instructions (userPrompt) boundary synchronously.
-   * Any ordinary local startup that captured an older value will close before
-   * publish，与包栅栏同构：desktop 在保存自定义提示词时先推进栅栏，再退役
-   * 已发布的存量运行时（apps/desktop/src/main/maker-host）。
+   * Any ordinary local startup that captured an older value retires after
+   * publish（延迟退役，不拒绝在途启动，与包栅栏的拒绝语义不同）：desktop 在
+   * 保存自定义提示词时先推进栅栏，再退役已发布的存量运行时
+   * （apps/desktop/src/main/maker-host）。
    */
   advanceLocalUserPromptRuntimeGeneration(): void {
     this.localUserPromptRuntimeGeneration += 1;

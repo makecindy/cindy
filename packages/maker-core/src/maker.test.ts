@@ -715,7 +715,7 @@ describe('Maker local Pi package generation fence', () => {
 });
 
 describe('Maker user prompt generation fence', () => {
-  it('closes an in-flight local codex startup before publish after the user-prompt generation advances', async () => {
+  it('retires a published local codex startup after the user-prompt generation advances mid-flight', async () => {
     const started = createDeferred<AgentSessionHandle>();
     const handle = createHandle({ id: 'cx-thread', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);
@@ -737,10 +737,36 @@ describe('Maker user prompt generation fence', () => {
     maker.advanceLocalUserPromptRuntimeGeneration();
     started.resolve(handle);
 
-    await expect(creating).rejects.toThrow('invalidated by a custom prompt change');
-    expect(handle.close).toHaveBeenCalledWith({ reason: 'navigation' });
-    expect(maker.listActiveSessions()).toEqual([]);
-    expect(await storage.get('local-cx')).toBeNull();
+    // 不拒绝在途启动：发布成功、sdkSessionId 照常落库，随后以 runtime-refresh
+    // 延迟退役（闲置会话立即关闭），在途发送不受影响。
+    const session = await creating;
+    expect(session.id).toBe('local-cx');
+    await vi.waitFor(() =>
+      expect(storage.get('local-cx')).resolves.toMatchObject({ sdkSessionId: 'cx-thread' }));
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
+  });
+
+  it('keeps prompt-independent bot starts out of the user-prompt fence', async () => {
+    const handle = createHandle({ id: 'bot-thread', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-bot',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      botRuntimeProfile: {} as never,
+    });
+    expect(session.id).toBe('local-bot');
+    // 不进栅栏：bot 启动照常完成（healthy active），绝不因代际推进被关闭。
+    await vi.waitFor(() => expect(session.getStatus()).toBe('active'));
+    expect(handle.close).not.toHaveBeenCalled();
   });
 
   it('publishes a local codex startup when the user-prompt generation stays unchanged', async () => {

@@ -106,17 +106,22 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect(maker.closeCalls.map((call) => call.id)).toEqual(['ok']);
   });
 
-  it('skips sessions with in-flight background work or pending wake continuations', async () => {
+  it('registers retirement intent for background-busy sessions and lets the Session gate decide', async () => {
     const maker = fakeMaker([
       fakeSession('with-task', 'pi', { backgroundTasks: 1 }),
       fakeSession('with-wake', 'codex', { wakeContinuations: 2 }),
       fakeSession('clean', 'claude-code'),
     ]);
     const result = await invalidateLocalUserPromptRuntimes(maker);
-    expect(result.requestedSessionIds).toEqual(['clean']);
-    expect(maker.closeCalls.map((call) => call.id)).toEqual(['clean']);
-    // 未退役的 codex 会话也不清标记（保持「历史已含指令」的事实）。
-    expect(writeCodexMarker).not.toHaveBeenCalledWith('with-wake', false);
+    // codex 标记写入在资格判定内 await，完成顺序不再稳定：按集合比较。
+    expect([...result.requestedSessionIds].sort()).toEqual(['clean', 'with-task', 'with-wake']);
+    expect(maker.closeCalls.map((call) => call.id).sort()).toEqual(['clean', 'with-task', 'with-wake']);
+    for (const call of maker.closeCalls) {
+      expect(call.opts).toEqual({ afterCurrentTurn: true });
+    }
+    // codex 的标记清理照常先行：退役意图登记后，由 Session 层在回合收口时按
+    // 后台实况决定是否立即关闭，真有跨回合工作就留给空闲回收通道。
+    expect(writeCodexMarker).toHaveBeenCalledWith('with-wake', false);
   });
 
   it('clears the codex product-prompt marker so the next resume delivers fresh instructions', async () => {
@@ -128,11 +133,12 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect([...maker.closeCalls.map((call) => call.id)].sort()).toEqual(['cx-1', 'pi-1']);
   });
 
-  it('keeps retiring the session when the codex marker write fails and reports it', async () => {
+  it('skips retiring a codex session when the marker write fails and reports it', async () => {
     writeCodexMarker.mockRejectedValueOnce(new Error('marker write failed'));
     const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
     const result = await invalidateLocalUserPromptRuntimes(maker);
-    expect(maker.closeCalls.map((call) => call.id)).toEqual(['cx-1']);
+    // 关闭一个 resume 会跳过指令的 codex 运行时等于白关 —— 不退役并如实计数。
+    expect(maker.closeCalls.map((call) => call.id)).toEqual([]);
     expect(result.failedSessionIds).toEqual(['cx-1']);
   });
 

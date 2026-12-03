@@ -1894,6 +1894,10 @@ export class Session {
     if (this.terminationStarted || !this.retirementRequested || this.hasUnsettledTurn()
       || this.sendReservation !== null || this.hostTurnLeases.size > 0
       || this.retirementContinuationGeneration === this.turnGeneration) return;
+    // 回合收口时可能已经冒出后台任务 / 待唤醒续延（登记退役时的快照过期了）。
+    // 不在这里关闭 —— 跨回合的后台工作会被拦腰截断；退役意图保持登记，交给
+    // 既有空闲回收通道（closeIfIdle 同样守后台）在真正闲置时完成。
+    if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
     void this.close().catch((error) => {
       this.logger.warn('runtime retirement close failed', { error: String(error) });
     });
