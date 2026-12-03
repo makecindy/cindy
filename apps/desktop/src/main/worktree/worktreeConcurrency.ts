@@ -266,7 +266,7 @@ export async function isRepoWorktreeQueueBusy(baseRepo: string): Promise<boolean
 
 /** Whether any heavy Multibox operation is currently active in this process. */
 export function hasActiveMultiboxHeavyOp(): boolean {
-  return multiboxActive > 0;
+  return multibox.active > 0;
 }
 
 /** Whether all process-wide Multibox heavy-op slots are currently saturated. */
