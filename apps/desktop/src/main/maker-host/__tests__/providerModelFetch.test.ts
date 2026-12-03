@@ -516,6 +516,12 @@ describe('buildModelsFetchRequest', () => {
     expect(
       buildModelsFetchRequest(spec({ modelsUrl: 'https://api.moonshot.cn/v1/models' })).url,
     ).toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://catalog.example/v1/models?client_version=0.147.0&tenant=a' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://previous.example/v1/models?client_version=0.147.0' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
   });
 
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {

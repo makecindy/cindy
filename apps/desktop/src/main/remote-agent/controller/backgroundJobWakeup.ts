@@ -13,6 +13,9 @@
  *  - 续跑正文只携带 `bash_id` 与退出码（不含未信任的 stdout/stderr 或本机路径），由模型再调 `BashOutput` 读取。
  */
 
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
+
 export interface BackgroundJobExitEvent {
   id: string;
   exitCode: number | null;
@@ -210,7 +213,7 @@ export class RemoteExecBackgroundNotifier {
     }
 
     const jobs = [...mergedJobs.values()];
-    const clientId = `remote-exec-bg:${this.opts.newId()}`;
+    const clientId = `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}${this.opts.newId()}`;
     const batch: TrackedBatch = {
       clientId,
       generation,
@@ -221,8 +224,9 @@ export class RemoteExecBackgroundNotifier {
     this.trackedBatches.set(clientId, batch);
 
     const message = formatBackgroundJobContinuationMessage(jobs);
+    // 后台命令自然退出属于宿主自发续跑，不继承子进程/定时器偶然带入的任务动作授权上下文。
     void Promise.resolve()
-      .then(() => this.opts.continuation.dispatch({
+      .then(() => runTaskActionRequest(() => this.opts.continuation.dispatch({
         sessionId: this.opts.sessionId,
         clientId,
         message,
@@ -231,7 +235,7 @@ export class RemoteExecBackgroundNotifier {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
           }
         },
-      }))
+      })))
       .then((result) => {
         if (!result.ok) {
           this.trackedBatches.delete(clientId);

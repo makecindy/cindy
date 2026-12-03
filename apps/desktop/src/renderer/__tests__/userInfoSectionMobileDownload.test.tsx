@@ -99,6 +99,10 @@ vi.mock('@/components/sidebar/MobileDownloadDialog', () => ({
 }));
 
 import { UserInfoSection } from '@/components/sidebar/UserInfoSection';
+import {
+  __resetDeviceStatusModalStoreForTests,
+  useDeviceStatusModalState,
+} from '@/features/remote-device/deviceStatusModalStore';
 import { toast } from '@/lib/toast';
 
 vi.mock('@/lib/toast', () => ({
@@ -168,6 +172,7 @@ beforeEach(() => {
   switchAccount.mockReset().mockResolvedValue(undefined);
   betaChannelState.enableBeta = false;
   betaChannelState.loading = false;
+  __resetDeviceStatusModalStoreForTests();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -193,7 +198,8 @@ describe('UserInfoSection mobile download entry', () => {
   it.each([
     ['expanded', false],
     ['collapsed', true],
-  ])('opens the dialog from the %s sidebar', (_label, isCollapsed) => {
+  ])('opens the mobile download dialog from the %s sidebar in local mode', (_label, isCollapsed) => {
+    authState.mode = 'local';
     render(<UserInfoSection isCollapsed={isCollapsed} />);
 
     fireEvent.click(
@@ -203,23 +209,27 @@ describe('UserInfoSection mobile download entry', () => {
     );
 
     expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByText('remote available')).toBeTruthy();
+    expect(screen.getByText('remote unavailable')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'open remote settings' }));
     expect(navigate).toHaveBeenCalledWith('/settings?tab=remote-control');
   });
 
-  it('opens the expanded device list from the dialog', () => {
-    render(<UserInfoSection isCollapsed={false} />);
-
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: 'sidebar.user.downloadMobile',
-      }),
+  it('opens the device status modal from the compact indicator pill in cloud mode', () => {
+    function Probe() {
+      const modal = useDeviceStatusModalState();
+      return <span data-testid="modal-open">{modal.open ? modal.tab : 'closed'}</span>;
+    }
+    render(
+      <>
+        <UserInfoSection isCollapsed={false} />
+        <Probe />
+      </>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'open linked devices' }));
 
-    expect(navigate).toHaveBeenCalledWith('/settings?tab=remote-control&section=devices');
+    expect(screen.getByTestId('modal-open').textContent).toBe('closed');
+    fireEvent.click(screen.getByTestId('device-connection-indicator-sidebar'));
+    expect(screen.getByTestId('modal-open').textContent).toBe('devices');
   });
 
   it('shows all saved accounts only in the multi-account menu and switches directly', async () => {

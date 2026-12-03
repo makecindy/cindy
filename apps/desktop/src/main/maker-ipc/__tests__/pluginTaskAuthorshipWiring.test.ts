@@ -20,7 +20,7 @@ import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
-import { isIndependentSchedulerOrigin } from '../queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -252,7 +252,7 @@ it('queues attachment-only internal sends while rejecting empty and context-only
     assertSessionNotRestarting: () => {}, sendToSessionLocks: new Map(),
     waitForSendToSessionLock: async () => {}, scheduledModelScope: { restore: async () => {} },
     getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null }),
-    isIndependentSchedulerOrigin,
+    canRecoverDirectSessionOrigin,
     inputCoordinator: { ensureQueueRestored: async () => {} },
     handoffProvisioningHolder: null,
     enqueueSendToSessionMessage: enqueue,

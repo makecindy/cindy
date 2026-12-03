@@ -194,6 +194,8 @@
     "uninstallBody": "將從 {{device}} 移除此插件、憑證和私有設定。作品庫及既有任務內容會保留。",
     "reject": "取消",
     "allow": "允許並繼續",
+    "confirmUpdateRunningEngine": "中斷任務並更新",
+    "runningEngineTasksWarning": "目前有 {{count}} 個任務正在使用此插件的引擎。更新會重啟引擎並中斷這些任務。",
     "review": "查看來源和權限",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "將安裝的版本：{{version}}",

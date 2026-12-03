@@ -2,6 +2,7 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -337,6 +338,28 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
     expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
     expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['archive', 'delete'] as const)('only clears the selected device bookmark on remote %s', async (action) => {
+    const sessionId = `session-device-scroll-${action}`;
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    const selected = sessionScrollKey(sessionId, target.deviceId);
+    const other = sessionScrollKey(sessionId, 'other');
+    const bookmark = { windowAnchorKey: null, viewportTopKey: 'history', offset: 40, isNearBottom: false };
+    for (const key of [sessionId, selected, other]) saveSessionScroll(key, bookmark);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    try {
+      await act(async () => {
+        expect(await result.current.runSessionAction(sessionId, action, {
+          activeSessionId: null, statusWriteTarget: target,
+        })).toBe(true);
+      });
+      expect(readSessionScroll(selected)).toBeUndefined();
+      expect(readSessionScroll(sessionId)).toEqual(bookmark);
+      expect(readSessionScroll(other)).toEqual(bookmark);
+    } finally {
+      for (const key of [sessionId, selected, other]) clearSessionScroll(key);
+    }
   });
 
   it('keeps a route changed while resolving the status write target', async () => {
@@ -964,4 +987,49 @@ it('applies a confirmed deletion to the original remote shard without a list rea
   expect(mocks.refreshSessions).not.toHaveBeenCalled();
   expect(mocks.toastWarning).not.toHaveBeenCalled();
   expect(mocks.toastError).not.toHaveBeenCalled();
+});
+
+// Unit regression: marking a task handled (archive) must reset its saved
+// reading bookmark to latest so when it later returns to Inbox it opens at
+// the newest messages instead of an earlier mid-history anchor; deleting clears it.
+it('resets saved scroll bookmark on archive and clears it on delete', async () => {
+  const sessionId = 'session-archive-scroll-reset';
+  clearSessionScroll(sessionId);
+  saveSessionScroll(sessionId, {
+    windowAnchorKey: 'msg-early',
+    viewportTopKey: 'msg-early',
+    offset: 120,
+    isNearBottom: false,
+    readingTail: { clientId: 'msg-tail' },
+  });
+  const prevHash = window.location.hash;
+  window.location.hash = `#/cc-agent/${sessionId}`;
+  const { result } = renderHook(() => useSessionLifecycleActions());
+
+  try {
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: sessionId,
+      });
+    });
+
+    const afterArchive = readSessionScroll(sessionId);
+    expect(afterArchive === undefined || afterArchive.isNearBottom === true).toBe(true);
+  } finally {
+    window.location.hash = prevHash;
+  }
+
+  // Deleting a local session removes its scroll memory completely.
+  saveSessionScroll(sessionId, {
+    windowAnchorKey: 'msg-early',
+    viewportTopKey: 'msg-early',
+    offset: 40,
+    isNearBottom: false,
+  });
+  await act(async () => {
+    await result.current.runSessionAction(sessionId, 'delete', {
+      activeSessionId: null,
+    });
+  });
+  expect(readSessionScroll(sessionId)).toBeUndefined();
 });
