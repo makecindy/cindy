@@ -268,6 +268,39 @@ const handles = [];
 const hub = createEventHub();
 const interactions = createInteractionBroker({ hub });
 const { createInputQueue } = await import("../src/agent/input-queue.mjs");
+const { createLocalRouteAdmission } =
+  await import("../../desktop/src/main/maker-ipc/localRouteAdmission.ts");
+const { assertModelRouteUsableWith } =
+  await import("../../desktop/src/main/maker-ipc/modelRouteAdmission.ts");
+const { pinExclusiveSessionProviderWithProviders, verdictForModelRouteWithProviders } =
+  await import("../../desktop/src/main/maker-host/model-route-guard-catalog.ts");
+const { hostManagedLocalModelNotReady } = await import("../src/agent/pi-native-providers.ts");
+const listProviders = async () => {
+  const providers = await config.publicViews(Boolean(modelAccess.gateway.credential));
+  // The loopback gateway serves this same synthetic model as the custom fixture.
+  const model = providers.find((provider) => provider.id === "cprov-fixture")
+    ?.models[kind]?.find((entry) => entry.id === "fixture-model");
+  assert.ok(model, "Missing the synthetic model in the fixture catalog");
+  return providers.map((provider) => provider.id === "xd" ? {
+    ...provider,
+    models: { ...provider.models, [kind]: [...(provider.models[kind] ?? []), model] },
+  } : provider);
+};
+const admitLocalRoute = createLocalRouteAdmission({
+  ensureManagedOllamaReadyForSession: ({ providerId, remoteHostId }) =>
+    hostManagedLocalModelNotReady({ providerId: providerId ?? "", remoteHostId: remoteHostId ?? null }),
+  getUserDataDir: () => profile,
+  assertModelRouteUsable: (agent, model, providerId, remoteHostId) =>
+    assertModelRouteUsableWith({
+      listSshCodexProviders: async () => {
+        throw new Error("Unexpected remote route in local handoff fixture");
+      },
+      verdictForModelRoute: (kind, modelId, source) =>
+        verdictForModelRouteWithProviders(listProviders, kind, modelId, source),
+    }, agent, model, providerId, remoteHostId),
+  pinExclusiveSessionProvider: (agent, model, providerId) =>
+    pinExclusiveSessionProviderWithProviders(listProviders, agent, model, providerId),
+});
 const { createHostMessageStore } = await import("../src/message-store.ts");
 const { readHostSession } = await import("../src/session-reads.ts");
 const {
@@ -282,6 +315,7 @@ const persistMessage = createHostMessageStore({
 const queue = createInputQueue({
   getOwner: getCurrentDbClientSnapshot,
   getMaker: () => graph.maker,
+  admitLocalRoute,
   hub,
   interactions,
   readSession: (id) => readHostSession(database.drizzle, id),
@@ -456,6 +490,17 @@ async function attachClient() {
 }
 let client;
 let browserFixture;
+function assertQueueSurvived(before, after) {
+  const { sequence: beforeSequence, ...beforeSnapshot } = before.queueSnapshot;
+  const { sequence: afterSequence, ...afterSnapshot } = after.queueSnapshot;
+  // Reading the same queue can advance the Host's projection sequence.
+  assert.ok(afterSequence >= beforeSequence, "Queue projection must not go backwards");
+  assert.deepEqual(
+    { ...after, queueSnapshot: afterSnapshot },
+    { ...before, queueSnapshot: beforeSnapshot },
+    "Pending queue survives client replacement",
+  );
+}
 try {
   await fs.mkdir(profile, { recursive: true });
   configureHostOwner({ userDataDir: profile, ownerId });
@@ -640,11 +685,7 @@ try {
           await browserFixture?.finish();
           if (queued) {
             const next = await client.snapshot();
-            assert.deepEqual(
-              next.queue,
-              snapshot.queue,
-              "pending queue survives full desktop replacement",
-            );
+            assertQueueSurvived(snapshot.queue, next.queue);
             assert.ok(
               JSON.stringify(next.history).includes(
                 "History before replacement",
@@ -767,7 +808,7 @@ try {
         JSON.stringify(after.history).includes("synthetic complete"),
         "completed native output must remain readable through the new window",
       );
-      assert.deepEqual(after.queue, snapshot.queue);
+      assertQueueSurvived(snapshot.queue, after.queue);
       await client.captureCompleted?.();
       console.log(
         `PASS ${desktop ? "full Electron windows" : "client processes"} + real input queue/history: old history retained, pending queue retained, native output persisted`,
