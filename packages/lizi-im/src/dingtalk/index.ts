@@ -991,20 +991,7 @@ interface MarkdownBlocks {
 
 function chunkMarkdownText(text: string): string[] | null {
   const blocks = scanMarkdownBlocks(text);
-  const { links, formatting } = findMarkdownChunkSpans(text, blocks);
-  const delimiterRuns: Array<{ start: number; end: number }> = [];
-  const delimiters = formatting.flatMap((span) => [
-    { start: span.start, end: span.start + span.opening.length },
-    { start: span.end - span.closing.length, end: span.end },
-  ]).sort((left, right) => left.start - right.start);
-  for (const delimiter of delimiters) {
-    const previous = delimiterRuns[delimiterRuns.length - 1];
-    if (previous && previous.end >= delimiter.start) {
-      previous.end = Math.max(previous.end, delimiter.end);
-    } else {
-      delimiterRuns.push({ ...delimiter });
-    }
-  }
+  const { links, formatting, delimiterRuns } = findMarkdownChunkSpans(text, blocks);
   const chunks: string[] = [];
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
@@ -1251,6 +1238,7 @@ function safeMarkdownChunkBoundary(
 function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text)): {
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
+  delimiterRuns: Array<{ start: number; end: number }>;
 } {
   const code = markdownCodeRanges(text, blocks);
   const blockBoundaries = blocks.boundaries;
@@ -1304,7 +1292,14 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
   }
 
   const formatting: MarkdownChunkSpan[] = [];
-  const active = new Map<string, Array<{ start: number; remaining: number; canClose: boolean }>>();
+  const delimiterRuns: Array<{ start: number; end: number }> = [];
+  type Opener = { start: number; remaining: number; canClose: boolean; position: number; live: boolean };
+  type OpenerStack = { openers: Opener[]; buckets: Opener[][] };
+  const active = new Map<string, OpenerStack>();
+  const bucketKey = (opener: Opener) => Number(opener.canClose) * 3 + opener.remaining % 3;
+  const discardAfter = (stack: OpenerStack, position: number) => {
+    while (stack.openers.length > position) stack.openers.pop()!.live = false;
+  };
   let linkIndex = 0;
   let codeIndex = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -1327,14 +1322,16 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
     }
     const marker = text[index];
     if (marker !== "*" && marker !== "_") continue;
+    // A backslash escapes one punctuation character, not its entire run.
+    if (markdownEscaped(text, index)) {
+      if (text[index + 1] !== marker) continue;
+      index += 1;
+    }
     let runEnd = index + 1;
     while (text[runEnd] === marker) runEnd += 1;
     const before = text[index - 1] ?? "";
     const after = text[runEnd] ?? "";
-    if (markdownEscaped(text, index)) {
-      index = runEnd - 1;
-      continue;
-    }
+    delimiterRuns.push({ start: index, end: runEnd });
 
     const beforeSpace = !before || /\s/.test(before);
     const afterSpace = !after || /\s/.test(after);
@@ -1345,28 +1342,33 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
     const canOpen = leftFlanking && (marker !== "_" || !rightFlanking || beforePunctuation);
     const canClose = rightFlanking && (marker !== "_" || !leftFlanking || afterPunctuation);
 
-    const openers = active.get(marker) ?? [];
+    const stack = active.get(marker) ?? { openers: [], buckets: Array.from({ length: 6 }, () => []) };
+    const { openers, buckets } = stack;
     let consumed = 0;
     if (canClose) {
       while (consumed < runEnd - index && openers.length > 0) {
-        let openerIndex = openers.length - 1;
-        while (openerIndex >= 0) {
-          const candidate = openers[openerIndex];
-          const remaining = runEnd - index - consumed;
-          if (!((candidate.canClose || canOpen) &&
+        // All candidates in one bucket have the same rule-of-three result.
+        // Keep only their newest live member instead of rescanning a rejected
+        // prefix for each closer. Stale entries are removed at most once.
+        let opener: Opener | undefined;
+        const remaining = runEnd - index - consumed;
+        for (let key = 0; key < buckets.length; key += 1) {
+          const bucket = buckets[key];
+          while (bucket.length && (!bucket[bucket.length - 1].live || bucketKey(bucket[bucket.length - 1]) !== key)) bucket.pop();
+          const candidate = bucket[bucket.length - 1];
+          if (!candidate || ((candidate.canClose || canOpen) &&
             (candidate.remaining + remaining) % 3 === 0 &&
-            (candidate.remaining % 3 !== 0 || remaining % 3 !== 0))) break;
-          openerIndex -= 1;
+            (candidate.remaining % 3 !== 0 || remaining % 3 !== 0))) continue;
+          if (!opener || candidate.start > opener.start) opener = candidate;
         }
-        if (openerIndex < 0) break;
-        const opener = openers[openerIndex];
-        openers.splice(openerIndex + 1);
-        for (const [otherMarker, otherOpeners] of active) {
+        if (!opener) break;
+        discardAfter(stack, opener.position + 1);
+        for (const [otherMarker, otherStack] of active) {
           if (otherMarker !== marker) {
             // Positions are ordered. Each discarded opener is popped once;
             // older unmatched openers need not be scanned for every match.
-            while (otherOpeners.length && otherOpeners[otherOpeners.length - 1].start >= opener.start) {
-              otherOpeners.pop();
+            while (otherStack.openers.length && otherStack.openers[otherStack.openers.length - 1].start >= opener.start) {
+              otherStack.openers.pop()!.live = false;
             }
           }
         }
@@ -1381,15 +1383,19 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
           closing: delimiter,
           atomic: false,
         });
+        const previousKey = bucketKey(opener);
         opener.remaining -= width;
         consumed += width;
-        if (opener.remaining === 0) openers.pop();
+        if (opener.remaining === 0) discardAfter(stack, openers.length - 1);
+        else if (bucketKey(opener) !== previousKey) buckets[bucketKey(opener)].push(opener);
       }
     }
     if (consumed < runEnd - index && canOpen) {
-      openers.push({ start: index + consumed, remaining: runEnd - index - consumed, canClose });
+      const opener = { start: index + consumed, remaining: runEnd - index - consumed, canClose, position: openers.length, live: true };
+      openers.push(opener);
+      buckets[bucketKey(opener)].push(opener);
     }
-    active.set(marker, openers);
+    active.set(marker, stack);
     index = runEnd - 1;
   }
 
@@ -1400,6 +1406,7 @@ function findMarkdownChunkSpans(text: string, blocks = scanMarkdownBlocks(text))
     links: [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "", atomic: true }))]
       .sort((left, right) => left.start - right.start),
     formatting,
+    delimiterRuns,
   };
 }
 
@@ -1604,20 +1611,23 @@ function markdownCodeRanges(text: string, blockContext = scanMarkdownBlocks(text
       next.clear();
       boundaryIndex -= 1;
     }
-    const length = ticks[index][0].length;
+    const length = ticks[index][0].length - Number(markdownEscaped(text, ticks[index].index));
     const end = next.get(length);
     if (end !== undefined) closing.set(index, end);
-    next.set(length, index);
+    // Backslashes are literal inside a code span: a closing run always uses
+    // its complete width, even when its first tick follows a backslash.
+    next.set(ticks[index][0].length, index);
   }
   blockIndex = 0;
   for (let index = 0; index < ticks.length; index += 1) {
-    if (markdownEscaped(text, ticks[index].index)) continue;
+    const start = ticks[index].index + Number(markdownEscaped(text, ticks[index].index));
+    if (start === ticks[index].index + ticks[index][0].length) continue;
     const end = closing.get(index);
     if (end === undefined) continue;
     while (blocks[blockIndex] && blocks[blockIndex].end <= ticks[index].index) blockIndex += 1;
     if (/\n[ \t]*\n/.test(text.slice(ticks[index].index, ticks[end].index)) ||
       (blocks[blockIndex] && blocks[blockIndex].start < ticks[end].index)) continue;
-    ranges.push({ start: ticks[index].index, end: ticks[end].index + ticks[end][0].length });
+    ranges.push({ start, end: ticks[end].index + ticks[end][0].length });
     index = end;
   }
   return ranges.sort((left, right) => left.start - right.start);

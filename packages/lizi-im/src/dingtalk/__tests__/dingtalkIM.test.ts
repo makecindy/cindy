@@ -989,9 +989,67 @@ describe("DingTalkIM", () => {
     }
   });
 
+  // #14742: real final-reply payloads must retain literal delimiter runs and
+  // code examples, including the unescaped suffix after one escaped marker.
+  // Existing escape tests covered single markers, not partial multi-marker runs.
+  it.each(["*", "_"])("recognizes the unescaped suffix of a %s run", async (marker) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `\\${marker.repeat(2)}note${marker}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.map((body) => body.msgKey)).toEqual(["sampleMarkdown"]);
+      expect(JSON.parse(bodies[0].msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([
+    "\\``![alt](url)`",
+    "\\```![alt](url)``",
+    "`![alt](url)\\`",
+  ])("preserves image-like code with a partially escaped tick run: %s", async (code) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${code}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.map((body) => body.msgKey)).toEqual(["sampleMarkdown"]);
+      expect(JSON.parse(bodies[0].msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("keeps an unmatched rule-of-three run atomic at the chunk boundary", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = `# Result\n*${"a".repeat(3489)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + "**b", terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).text)).toEqual([prefix, "**b"]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["*", ""], ["_", ""], ["*", "x**"], ["_", "x__"],
-  ])("bounds long literal %s runs with suffix %s in Markdown replies", async (marker, suffix) => {
+  ])("falls back to bounded text for an indivisible oversized %s run with suffix %s", async (marker, suffix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -999,9 +1057,14 @@ describe("DingTalkIM", () => {
     try {
       await im.init();
       await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
-      const chunks = fetcher.mock.calls
+      const bodies = fetcher.mock.calls
         .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
-        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      // A 4,000-character delimiter run cannot fit atomically. Preserve the
+      // source via the existing whole-reply plain-text fallback, never split
+      // it into independent Markdown fragments with different semantics.
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
       expect(chunks.join("")).toBe(text);
     } finally {
