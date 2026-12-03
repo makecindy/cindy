@@ -85,7 +85,7 @@ export function createFeishuTenantRest(
 ): { cache: Cache; httpInstance: HttpInstance } {
   let transport: HttpInstance | undefined;
   const http = () => transport ??= createHttp();
-  type TokenBody = { tenant_access_token?: string };
+  type TokenBody = { code?: unknown; tenant_access_token?: unknown };
   type RequestOptions = Parameters<HttpInstance['request']>[0];
   let cached: { value: string; expiresAt?: number } | undefined;
   type Exchange = { result: Promise<TokenBody>; value?: string };
@@ -146,9 +146,15 @@ export function createFeishuTenantRest(
         // Share the exchange until the SDK validates and writes its result.
         const current: Exchange = {
           result: http().post<TokenBody>(url, data, opts).then(body => {
-            if (body?.tenant_access_token) current.value = body.tenant_access_token;
-            else exchange = undefined;
-            return body;
+            const token = body?.tenant_access_token;
+            if (typeof token === 'string' && token.trim() !== '') {
+              current.value = token;
+              return body;
+            }
+            exchange = undefined;
+            // Let the SDK report a normal business rejection with no usable token.
+            if (!token && typeof body?.code === 'number' && body.code !== 0) return body;
+            throw new Error(platformFailure);
           }, error => {
             exchange = undefined;
             throw error;

@@ -265,3 +265,50 @@ it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token wit
     await im.dispose();
   }
 });
+
+// A truthy, non-string token used to leave the shared exchange settled but
+// uncached. The existing rejected-exchange case never returns a success body.
+it('rejects a malformed token before reading history and recovers on the next read', async () => {
+  const appendLog = vi.fn();
+  const im = createRestTestIM(true, appendLog);
+  const secret = 'synthetic_malformed_app_secret';
+  const rawBody = 'synthetic_malformed_response';
+  const token = 'synthetic_recovered_bearer';
+  let exchanges = 0;
+  const historyBearers: unknown[] = [];
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      expect(JSON.parse(config.data).app_secret).toBe(secret);
+      return ok(++exchanges === 1
+        ? { code: 0, tenant_access_token: { rawBody }, msg: rawBody, expire: 3600 }
+        : { code: 0, tenant_access_token: token, expire: 3600 });
+    }
+    expect(config.method).toBe('get');
+    expect(config.url).toContain('/open-apis/im/v1/messages');
+    const bearer = config.headers.get('Authorization');
+    historyBearers.push(bearer);
+    return ok(bearer === 'Bearer ' + token
+      ? { code: 0, data: { items: [] } }
+      : { code: 230001, msg: rawBody });
+  };
+  const read = () => im.fetchChatHistoryPage({ chatId: 'oc_fixture' });
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: secret }));
+    const error = await read().catch((failure: unknown) => failure);
+    expect({ exchanges, historyRequests: historyBearers.length }).toEqual({ exchanges: 1, historyRequests: 0 });
+    expect(error).toMatchObject({ message: 'Feishu platform request failed' });
+    expect(error).not.toHaveProperty('response');
+    expect(error).not.toHaveProperty('config');
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(exchanges).toBe(2);
+    expect(historyBearers).toEqual(['Bearer ' + token]);
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(exchanges).toBe(2);
+    expect(historyBearers).toEqual(['Bearer ' + token, 'Bearer ' + token]);
+    const diagnostics = inspect({ error, logs: appendLog.mock.calls }, { depth: null });
+    for (const canary of [secret, rawBody, token]) expect(diagnostics).not.toContain(canary);
+  } finally {
+    await im.dispose();
+  }
+});
