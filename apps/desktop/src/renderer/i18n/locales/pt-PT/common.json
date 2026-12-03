@@ -1436,6 +1436,11 @@
     "SSH_HOST_KEY_MISMATCH": "Chave do anfitrião SSH alterada",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada. Guarde uma cópia em Transferências ou noutra pasta acessível, remova o anexo original e adicione a cópia com o botão de anexos antes de enviar novamente."
   },
+  "regionCapture": {
+    "menuItem": "Captura de região",
+    "hint": "Arraste para selecionar a região a capturar; prima Esc para cancelar",
+    "failedToast": "A captura de ecrã falhou. Tente novamente"
+  },
   "providerError": {
     "AUTH_INVALID": "A autenticação falhou nesta interface. Verifique o endereço, a chave e o método de autenticação.",
     "AUTH_FORBIDDEN": "Esta interface recusou o acesso. Verifique o seu plano, modelo ou permissões regionais.",
@@ -8648,6 +8653,10 @@
         "open-terminal": {
           "label": "Abrir terminal",
           "description": "Abrir um terminal na barra lateral direita (foca o existente)"
+        },
+        "capture-region": {
+          "label": "Captura de região",
+          "description": "Selecionar uma região do ecrã, copiá-la para a área de transferência e anexá-la à caixa de mensagem (sem atalho predefinido)"
         },
         "switch-session-1": {
           "label": "Ir para a sessão 1",

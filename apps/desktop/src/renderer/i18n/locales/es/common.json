@@ -1436,6 +1436,11 @@
     "SSH_HOST_KEY_MISMATCH": "Clave de host SSH cambiada",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy no puede leer el archivo adjunto de origen; el mensaje no se envió. Guarda una copia en Descargas u otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviarlo."
   },
+  "regionCapture": {
+    "menuItem": "Captura de región",
+    "hint": "Arrastra para seleccionar la región que quieres capturar; pulsa Esc para cancelar",
+    "failedToast": "No se pudo hacer la captura. Inténtalo de nuevo"
+  },
   "providerError": {
     "AUTH_INVALID": "La autenticación falló para esta interfaz. Comprueba la dirección, la clave y el método de autenticación.",
     "AUTH_FORBIDDEN": "Esta interfaz denegó el acceso. Comprueba tu plan, el modelo o los permisos regionales.",
@@ -8648,6 +8653,10 @@
         "open-terminal": {
           "label": "Abrir terminal",
           "description": "Abrir una terminal en la barra lateral derecha (enfoca la existente)"
+        },
+        "capture-region": {
+          "label": "Captura de región",
+          "description": "Selecciona una región de la pantalla, cópiala al portapapeles y adjúntala al cuadro de mensaje (sin atajo predeterminado)"
         },
         "switch-session-1": {
           "label": "Ir a la sesión 1",

@@ -363,6 +363,7 @@ import { predictPromptUntilDisabled } from '@/lib/predictPromptUntilDisabled';
 import { promptRecommendationAgentKind } from '@/lib/promptRecommendationAgentKind';
 import {
   registerComposerCaptureLock,
+  createComposerCaptureDraftFlush,
   registerComposerCaptureDraftFlusher,
   requestRegionCaptureAfterPaint,
   useRegionCaptureAvailable,
@@ -3613,10 +3614,10 @@ export function ChatInput({
   useEffect(() => {
     if (!editor || !storageKey) return;
     const owner = editorDataOwnerRef.current;
-    return registerComposerCaptureDraftFlusher(storageKey, () => {
-      if (storageKeyForDraftRef.current !== storageKey || !isDataOwnerIdCurrent(owner)) return;
-      draftSaveSchedulerRef.current?.flush();
-    }, () => editor.isFocused, captureComposerIdRef.current, (listener) => {
+    return registerComposerCaptureDraftFlusher(
+      storageKey,
+      createComposerCaptureDraftFlush(storageKey, storageKeyForDraftRef, owner, draftSaveSchedulerRef),
+      () => editor.isFocused, captureComposerIdRef.current, (listener) => {
       editor.on('focus', listener);
       editor.on('blur', listener);
       return () => {

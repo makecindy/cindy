@@ -1421,7 +1421,7 @@
   "regionCapture": {
     "menuItem": "Region screenshot",
     "hint": "Drag to select the region to capture, press Esc to cancel",
-    "failedToast": "Screenshot failed, please try again"
+    "failedToast": "Screenshot failed. Try again."
   },
   "providerError": {
     "AUTH_INVALID": "Authentication failed for this interface. Check the address, key, and authentication method.",

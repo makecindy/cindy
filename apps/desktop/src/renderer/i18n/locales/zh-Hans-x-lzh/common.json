@@ -1405,6 +1405,11 @@
     "SSH_HOST_KEY_MISMATCH": "SSH 主机密钥已易",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy 不能读来源附件，讯未遣。请将文件另存至「下载」或他可访问之卷匣，移除原附件，再以附件按钮纳其副本而后遣之。"
   },
+  "regionCapture": {
+    "menuItem": "区域截图",
+    "hint": "拖曳框选所欲截之区域，按 Esc 罢之",
+    "failedToast": "截图未成，请再试"
+  },
   "providerError": {
     "AUTH_INVALID": "今接口验证未成，请察地址、密钥与验证方式",
     "AUTH_FORBIDDEN": "今接口拒绝访问，请察方案、模型或地区权限",
@@ -8533,6 +8538,10 @@
         "open-terminal": {
           "label": "启命令行",
           "description": "于右侧栏启终端（已启则聚焦之）"
+        },
+        "capture-region": {
+          "label": "区域截图",
+          "description": "框选屏幕一隅，录于剪贴板，并附于书牍框（默认未设快捷键）"
         },
         "switch-session-1": {
           "label": "至第 1 差事",

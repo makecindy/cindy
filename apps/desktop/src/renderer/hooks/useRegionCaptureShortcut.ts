@@ -60,6 +60,23 @@ interface CaptureDraftFlusher {
 }
 const composerCaptureDraftFlushers = new Map<string, Set<CaptureDraftFlusher>>();
 
+/**
+ * composer 登记的截图前落盘回调: 只在这个 composer 仍挂着登记时的草稿键、且数据
+ * 主人仍是挂载时的账号时才 flush 待写草稿。同账号刷新代次照常 flush, 切换账号
+ * 或切到别的草稿键则什么都不做, 避免把旧账号或别处的正文写进截图目标草稿。
+ */
+export function createComposerCaptureDraftFlush(
+  storageKey: string,
+  storageKeyForDraftRef: { readonly current: string | undefined },
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  draftSaveSchedulerRef: { readonly current: { flush(): void } | null | undefined },
+): () => void {
+  return () => {
+    if (storageKeyForDraftRef.current !== storageKey || !isDataOwnerIdCurrent(owner)) return;
+    draftSaveSchedulerRef.current?.flush();
+  };
+}
+
 export function registerComposerCaptureDraftFlusher(
   draftKey: string,
   flush: () => void,

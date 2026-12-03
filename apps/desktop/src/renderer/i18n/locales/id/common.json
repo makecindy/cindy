@@ -1418,6 +1418,11 @@
     "SSH_HOST_KEY_MISMATCH": "Kunci host SSH berubah",
     "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi."
   },
+  "regionCapture": {
+    "menuItem": "Tangkapan area",
+    "hint": "Seret untuk memilih area yang ingin ditangkap, tekan Esc untuk membatalkan",
+    "failedToast": "Tangkapan layar gagal, silakan coba lagi"
+  },
   "providerError": {
     "AUTH_INVALID": "Autentikasi antarmuka ini gagal. Periksa alamat, kunci, dan metode autentikasinya.",
     "AUTH_FORBIDDEN": "Antarmuka ini menolak akses. Periksa paket, model, atau izin wilayahmu.",
@@ -8575,6 +8580,10 @@
         "open-terminal": {
           "label": "Buka terminal",
           "description": "Buka terminal di sidebar kanan (fokuskan yang sudah terbuka)"
+        },
+        "capture-region": {
+          "label": "Tangkapan area",
+          "description": "Pilih area layar, salin ke papan klip, lalu lampirkan ke kotak input pesan (tanpa pintasan bawaan)"
         },
         "switch-session-1": {
           "label": "Ke sesi 1",
