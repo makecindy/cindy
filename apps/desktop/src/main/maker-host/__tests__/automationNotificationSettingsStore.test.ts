@@ -15,18 +15,19 @@ vi.mock('../logger-adapter.js', () => ({
   },
 }));
 
+import * as storeMod from '../automation-notification-settings-store';
+
 describe('automation-notification-settings-store', () => {
   beforeEach(() => {
     tmpState.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-auto-notify-store-'));
-    vi.resetModules();
+    storeMod.__testing.invalidateCache();
   });
 
   afterEach(() => {
     fs.rmSync(tmpState.dir, { recursive: true, force: true });
   });
 
-  it('defaults to enabled without creating a file, persists overrides, notifies listeners, and resets cleanly', async () => {
-    const storeMod = await import('../automation-notification-settings-store');
+  it('defaults to enabled without creating a file, persists overrides, notifies listeners, and resets cleanly', () => {
 
     expect(storeMod.isAutomationCompletionNotificationsEnabled()).toBe(true);
     expect(storeMod.readAutomationNotificationSettingsState()).toMatchObject({

@@ -96,4 +96,8 @@ export function onAutomationNotificationSettingsChanged(
   });
 }
 
-export const __testing = { normalize, DEFAULTS };
+export const __testing = {
+  normalize,
+  DEFAULTS,
+  invalidateCache: () => store.invalidateIfChanged(0),
+};
