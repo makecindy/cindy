@@ -1792,6 +1792,8 @@ export function buildRenderItems(
     historyArtifacts?: readonly import('@cindy/maker-shared/message-window').HistoryFileArtifact[];
     /** Bot-owned Session: show newly created files as deliverables, not an engineering diff card. */
     botSessionId?: string;
+    /** Shared-task guest view: suppress private host send_to_session task links. */
+    suppressStartedTasks?: boolean;
     activeVoiceCallId?: string | null;
     /** Reuse image Markdown extraction for completed assistant messages across stream batches. */
     markdownImageTargetCache?: MarkdownImageTargetCache;
@@ -2216,7 +2218,7 @@ export function buildRenderItems(
     }
 
     const slice = originalTurnSlice(lo, hi);
-    if (opts?.botSessionId) {
+    if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
       if (startedTasks.length > 0) {
         items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
@@ -2751,6 +2753,7 @@ export function buildCachedRenderItems(
     opts?.turnChangeSets,
     opts?.workingDir,
     opts?.botSessionId,
+    opts?.suppressStartedTasks,
     opts?.activeVoiceCallId,
     opts?.subagentRunStatuses,
     opts?.historyArtifacts,
@@ -3692,6 +3695,7 @@ export function MessageStream({
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
   const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
+  const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
@@ -3700,6 +3704,7 @@ export function MessageStream({
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
+      suppressStartedTasks: sharedGuest,
       activeVoiceCallId,
       markdownImageTargetCache: markdownImageTargetCacheRef.current,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
@@ -3717,6 +3722,7 @@ export function MessageStream({
         turnChangeSets,
         workingDir,
         simplifiedBotConversation,
+        sharedGuest,
         activeVoiceCallId,
         sessionId,
         cindyMakeSessionId,
@@ -3732,6 +3738,7 @@ export function MessageStream({
           turnChangeSets,
           workingDir,
           botSessionId: simplifiedBotConversation ? sessionId : undefined,
+          suppressStartedTasks: sharedGuest,
           activeVoiceCallId,
           markdownImageTargetCache: markdownImageTargetCacheRef.current,
           cindyMakeSessionId,
@@ -3759,6 +3766,7 @@ export function MessageStream({
     turnChangeSets,
     workingDir,
     simplifiedBotConversation,
+    sharedGuest,
     sessionId,
     streamProjection,
     historyProjection,
@@ -3806,9 +3814,11 @@ export function MessageStream({
       forkOrigin,
     );
     return appendPendingQueueItems(
-      simplifiedBotConversation
-        ? attachBotStartedTasks(botProcessItems(grouped, isSessionStreaming, botTailReplyIds))
-        : grouped,
+      attachBotStartedTasks(
+        simplifiedBotConversation
+          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+          : grouped,
+      ),
       pendingMessages ?? [],
       messages,
     );
