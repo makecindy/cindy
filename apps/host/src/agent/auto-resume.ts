@@ -181,6 +181,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         }
       : undefined,
     resumeQuotaWait: undefined,
+    resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
     // The Node Host does not manage local subscription-account pools.

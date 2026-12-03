@@ -114,6 +114,8 @@ interface ErrorBannerProps {
   onSilentStopContinue?: () => void;
   /** 账号限额等待中：额度重置后到这个时刻(unix ms)若无人处理，被控端自动继续任务。 */
   usageLimitWait?: { resumeAt: number } | null;
+  /** 断网/远端设备不可达持久化等待：连通恢复后若无人处理，自动继续任务。 */
+  networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 取消自动继续(错误与重试保留)。 */
   onCancelUsageLimitWait?: () => void;
   /**
@@ -212,6 +214,7 @@ export function ErrorBanner({
   dismissOnEscape = false,
   onSilentStopContinue,
   usageLimitWait,
+  networkRecoveryWait,
   onCancelUsageLimitWait,
   usageLimitRecovery,
   modelGroupSwitch,
@@ -1222,6 +1225,17 @@ export function ErrorBanner({
                 : t('chat.errorBanner.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
             </span>
           )}
+          {!usageLimitResumeAt && networkRecoveryWait && (
+            <span
+              className="shrink-0 flex select-none items-center gap-1 text-xs text-[var(--text-secondary)]"
+              title={t('chat.errorBanner.networkRecoveryAutoContinueTitle')}
+            >
+              <Timer size={12} />
+              {networkRecoveryWait.reason === 'remote-device'
+                ? t('chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue')
+                : t('chat.errorBanner.networkRecoveryAutoContinue')}
+            </span>
+          )}
           {(manualReset.canReset || manualReset.canRetry) && (
             <Button
               size="sm"
@@ -1236,7 +1250,7 @@ export function ErrorBanner({
                   })}
             </Button>
           )}
-          {usageLimitResumeAt && onCancelUsageLimitWait && (
+          {(usageLimitResumeAt || networkRecoveryWait) && onCancelUsageLimitWait && (
             <Button
               size="sm"
               compact

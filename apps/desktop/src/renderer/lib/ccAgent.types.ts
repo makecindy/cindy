@@ -299,7 +299,7 @@ export interface CcMeta {
    * "用量已恢复,继续目标")。同 goalCompletion,renderer 据此渲成 system card 分隔条,
    * 不进 prompt。
    */
-  goalNotice?: 'usage-resumed' | 'capacity-resumed';
+  goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
   /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
   contextRebuild?: ContextRebuildMeta;

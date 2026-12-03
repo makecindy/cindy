@@ -267,10 +267,12 @@ export interface GoalControllerDeps {
   ) => Promise<AccountLimitInfo | null>;
   /**
    * 持久化一条 goal 提示记录(注入 createMessage,role:'assistant' + agentMeta.goalNotice)。
-   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复,继续目标"。
+   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复 / 网络已恢复,继续目标"。
    */
   persistGoalNotice?: (
     sessionId: string,
-    kind: 'usage-resumed' | 'capacity-resumed',
+    kind: 'usage-resumed' | 'capacity-resumed' | 'network-resumed',
   ) => Promise<void>;
+  /** Single shared lightweight connectivity probe for network-outage Goal waits. */
+  probeConnectivity?: () => Promise<boolean>;
 }

@@ -52,6 +52,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     rescheduleWaitingDelay?: AutoResumeBookkeeping['rescheduleWaitingDelay'];
   };
   resumeQuotaWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
+  resumeNetworkWait?(sessionId: string, item: AgentInputQueuedMessage, signals: InterruptedTurnErrorSignals): void;
   botFallbackInputs: { has(createOpts: object): boolean };
   modelGroupInputs?: {
     get(createOpts: object): 'enabled' | 'disabled' | undefined;
@@ -95,7 +96,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
  * surface or flush the held error when no attempt runs. Shared by the desktop and the Node Host.
  */
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
-  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
+  inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
@@ -289,6 +290,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
+                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                  resumeNetworkWait?.(sessionId, item, signals);
                 }
                 return;
               }

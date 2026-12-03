@@ -339,8 +339,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
     // Host sessions are not stamped with a reconciled send_to_session route, so no hint is projected.
     sendToSessionHint: undefined,
-    // The usage-limit resume arrives with the third batch (release table).
+    // The usage-limit and desktop network-outage recovery waits arrive with the third batch (release table).
     onUsageLimitedTurnError: undefined,
+    onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
     onUserAction: undefined,
     // Provider-group tasks are refused at Host admission.

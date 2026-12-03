@@ -383,6 +383,11 @@ export interface InputProjection {
    * 无人处理时桌面端自动继续。老被控端缺省 = 无等待。
    */
   usageLimitWait?: { resumeAt: number } | null;
+  /**
+   * 断网/远端设备不可达持久化等待(对齐桌面 AgentInputProjection.networkRecoveryWait)。
+   * 老被控端缺省 = 无等待。
+   */
+  networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
 }
 
 export interface PendingInteraction {

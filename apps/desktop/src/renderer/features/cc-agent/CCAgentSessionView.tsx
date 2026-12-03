@@ -2059,6 +2059,7 @@ function CCAgentSessionContent({
     error,
     usageLimitRecovery,
     usageLimitWait,
+    networkRecoveryWait,
     cancelUsageLimitWait,
     errorIsRecoverable,
     errorRetryText,
@@ -3042,7 +3043,7 @@ function CCAgentSessionContent({
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
       && !isStreaming && !agentStatus.isRunning && !errorIsRecoverable
-      && !syntheticContinuationPending && !usageLimitWait && !activeReconnect,
+      && !syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect,
   });
   // 模型组(model-groups.md §6.1)：经路线建的本机任务撞了配额，横幅多给一个「换到下一个来源继续」。
   // 只在撞配额的横幅挂着时问一次；点了走输入框里选择器同一条换模型路径，换成了再走横幅原有的重试。
@@ -6806,6 +6807,7 @@ function CCAgentSessionContent({
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
                 usageLimitWait={usageLimitWait}
+                networkRecoveryWait={networkRecoveryWait}
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}

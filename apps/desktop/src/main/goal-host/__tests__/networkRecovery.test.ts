@@ -1,0 +1,203 @@
+// Standard tier: Goal Mode network-outage waiting, probe-gated resume, event wake, and 24h cap.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
+import { GoalController } from '../controller.js';
+import {
+  GOAL_NETWORK_RECOVERY_BACKOFF_MS,
+  GOAL_NETWORK_RECOVERY_MAX_WAIT_MS,
+  NETWORK_OUTAGE_LAST_REASON,
+  classifyTurnNetworkOutage,
+} from '../usageLimit.js';
+import type { GoalState, GoalStorageLike, SessionLike } from '../types.js';
+
+function createMemoryStorage(): GoalStorageLike {
+  const rows = new Map<string, GoalState>();
+  return {
+    get: async (sessionId) => rows.get(sessionId) ?? null,
+    upsert: async (state) => {
+      rows.set(state.sessionId, { ...state });
+    },
+    update: async (sessionId, patch) => {
+      const existing = rows.get(sessionId);
+      if (!existing) return null;
+      const next = { ...existing, ...patch };
+      rows.set(sessionId, next);
+      return next;
+    },
+    clear: async (sessionId) => {
+      rows.delete(sessionId);
+    },
+    listActive: async () => [...rows.values()].filter((g) => g.status === 'active'),
+    listUsageLimited: async () => [...rows.values()].filter((g) => g.status === 'usageLimited'),
+  };
+}
+
+function createFakeSession(id: string) {
+  const listeners = new Set<(event: AgentEvent) => void>();
+  let running = false;
+  let sendHandler: () => Promise<SessionSendResult> = async () => {
+    running = true;
+    return { kind: 'session-dispatch', dispatched: true } as unknown as SessionSendResult;
+  };
+  const session: SessionLike & {
+    emit(event: AgentEvent): void;
+    setSendHandler(fn: () => Promise<SessionSendResult>): void;
+    sendCount: number;
+  } = {
+    id,
+    agentKind: 'codex',
+    sendCount: 0,
+    async send(_msg, opts) {
+      session.sendCount += 1;
+      opts?.onDispatching?.();
+      await opts?.onAccepted?.();
+      return sendHandler();
+    },
+    onEvent(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    isTurnRunning: () => running,
+    async abort() {
+      running = false;
+    },
+    emit(event) {
+      if (event.type === 'done' || event.type === 'error') running = false;
+      for (const listener of [...listeners]) listener(event);
+    },
+    setSendHandler(fn) {
+      sendHandler = fn;
+    },
+  };
+  return session;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('classifyTurnNetworkOutage', () => {
+  it('classifies proxy outage, transport failures, and 503 while excluding auth/quota errors', () => {
+    expect(
+      classifyTurnNetworkOutage({
+        message: 'Configured outbound proxy http://127.0.0.1:54620 is unreachable (ECONNREFUSED).',
+      }),
+    ).toBe(true);
+    expect(classifyTurnNetworkOutage({ errorStatus: 503, message: 'Service Unavailable' })).toBe(
+      true,
+    );
+    expect(classifyTurnNetworkOutage({ errorStatus: 401, message: 'Unauthorized' })).toBe(false);
+    expect(
+      classifyTurnNetworkOutage({ sdkError: 'rate_limit', message: 'usage limit reached' }),
+    ).toBe(false);
+  });
+});
+
+describe('GoalController network outage auto-recovery', () => {
+  it('parks Goal in usageLimited on network turn error, gates resume on connectivity probe, and wakes on recovery', async () => {
+    vi.useFakeTimers();
+    let now = 1_000_000;
+    let online = false;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-net-1');
+    const notices: Array<{ sessionId: string; kind: string }> = [];
+
+    const controller = new GoalController({
+      storage,
+      getSession: (id) => (id === session.id ? session : undefined),
+      ensureSession: async (id) => (id === session.id ? session : undefined),
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => {
+        void session.abort();
+      },
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now,
+      continuationDebounceMs: 0,
+      probeConnectivity: async () => online,
+      persistGoalNotice: async (sessionId, kind) => {
+        notices.push({ sessionId, kind });
+      },
+    });
+
+    await controller.setGoal({ sessionId: session.id, objective: 'finish migration' });
+    expect(session.sendCount).toBe(1);
+
+    // Terminal network error -> usageLimited with NETWORK_OUTAGE_LAST_REASON, does not burn turnsUsed.
+    session.emit({
+      type: 'error',
+      source: 'codex',
+      turnOrigin: { kind: 'goal' },
+      data: {
+        message: 'Configured outbound proxy http://127.0.0.1:54620 is unreachable (ECONNREFUSED).',
+        isTerminal: true,
+      },
+    } as AgentEvent);
+    await vi.advanceTimersByTimeAsync(10);
+
+    const parked = await storage.get(session.id);
+    expect(parked?.status).toBe('usageLimited');
+    expect(parked?.lastReason).toBe(NETWORK_OUTAGE_LAST_REASON);
+    expect(parked?.turnsUsed).toBe(0);
+    expect(parked?.usageResetAt).toBe(now + GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+
+    // First timer fires while still offline: probe returns false, no notice, stays usageLimited.
+    now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
+    await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+    expect(notices).toHaveLength(0);
+    expect(session.sendCount).toBe(1);
+    expect((await storage.get(session.id))?.status).toBe('usageLimited');
+
+    // Connectivity returns -> event wakes Goal immediately, persists network-resumed notice, resumes turn!
+    online = true;
+    await controller.notifyConnectivityRecovered();
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(notices).toEqual([{ sessionId: session.id, kind: 'network-resumed' }]);
+    expect((await storage.get(session.id))?.status).toBe('active');
+    expect(session.sendCount).toBe(2);
+
+    await controller.dispose();
+  });
+
+  it('defers dispatch-time network failures into usageLimited instead of marking blocked, and stops after 24h cap', async () => {
+    vi.useFakeTimers();
+    let now = 2_000_000;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-net-2');
+    session.setSendHandler(async () => {
+      throw new Error('fetch failed: ECONNREFUSED');
+    });
+
+    const controller = new GoalController({
+      storage,
+      getSession: (id) => (id === session.id ? session : undefined),
+      ensureSession: async (id) => (id === session.id ? session : undefined),
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => {},
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: null, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now,
+      continuationDebounceMs: 0,
+      probeConnectivity: async () => true,
+    });
+
+    await controller.setGoal({ sessionId: session.id, objective: 'nightly check' });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const parked = await storage.get(session.id);
+    expect(parked?.status).toBe('usageLimited');
+    expect(parked?.lastReason).toBe(NETWORK_OUTAGE_LAST_REASON);
+
+    // Jump clock past 24h cap -> expires cleanly to blocked without firing another send.
+    const sendsBeforeExpiry = session.sendCount;
+    now += GOAL_NETWORK_RECOVERY_MAX_WAIT_MS + 60_000;
+    await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0] + 100);
+    expect(session.sendCount).toBe(sendsBeforeExpiry);
+    expect((await storage.get(session.id))?.status).toBe('blocked');
+
+    await controller.dispose();
+  });
+});

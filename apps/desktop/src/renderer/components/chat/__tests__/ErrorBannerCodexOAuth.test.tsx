@@ -1369,6 +1369,39 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ).toBeNull();
   });
 
+  it('shows network-recovery auto-continue copy for network and remote-device waits while keeping manual Retry and Cancel', () => {
+    const onCancel = vi.fn();
+    const { rerender } = render(
+      <ErrorBanner
+        error="Configured outbound proxy http://127.0.0.1:54620 is unreachable (ECONNREFUSED)."
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        networkRecoveryWait={{ expiresAt: Date.now() + 3_600_000, reason: 'network' }}
+        onCancelUsageLimitWait={onCancel}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.networkRecoveryAutoContinue')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chat.errorBanner.usageLimitAutoContinueCancel' }),
+    );
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    rerender(
+      <ErrorBanner
+        error="[REMOTE_AGENT_DEVICE_UNREACHABLE] Computer is offline"
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        networkRecoveryWait={{ expiresAt: Date.now() + 3_600_000, reason: 'remote-device' }}
+        onCancelUsageLimitWait={onCancel}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue')).toBeTruthy();
+  });
+
   // model-groups.md §6.1：换来源继续只在用户点了、且真的换成了之后才走原有的重试；取消确认则什么都不动。
   it.each([[true, 1], [false, 0]] as const)('retries through the existing path only after a model group switch applied=%s', async (applied, retries) => {
     const retry = vi.fn();
