@@ -2376,6 +2376,11 @@ async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait)
     row.status !== 'active' ||
     (row.clearedAt ?? 0) >= record.savedAt ||
     (row.userSendAt ?? 0) > record.savedAt ||
+    (record.startupInterruptedAt !== undefined && (
+      row.activeTurnStartedAt !== record.startupInterruptedAt ||
+      (row.lastTurnEndedAt ?? 0) >= record.startupInterruptedAt ||
+      (row.clearedAt ?? 0) >= record.startupInterruptedAt
+    )) ||
     usageLimitSavedRoute(row) !== record.route
   ) {
     return false;
@@ -2681,7 +2686,7 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
   if (!coordinator || networkRecoverySuspended) return false;
   const scope = activeOwnerScopeKey();
   const row = await getSessionRowSnapshot(sessionId);
-  if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
+  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || scope !== activeOwnerScopeKey()) {
     return false;
   }
   await coordinator.ensureQueueRestored(sessionId);
@@ -2702,11 +2707,53 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
     onlineAttempts: 0,
     savedAt: now,
     route: usageLimitSavedRoute(row),
+    startupInterruptedAt: row.activeTurnStartedAt,
   };
   const saved = await networkRecoveryStore.save(record, () => scope === activeOwnerScopeKey() && !networkRecoverySuspended);
   if (!saved || scope !== activeOwnerScopeKey() || networkRecoverySuspended) return false;
   await restoreSavedNetworkRecoveryWait(sessionId);
   return savedNetworkRecoveryWaits.has(sessionId);
+}
+
+async function resumeStartupScheduledContinuation(
+  sessionId: string,
+  queued: AgentInputQueuedMessage,
+  isCurrent: () => boolean,
+  dispatch: (item: AgentInputQueuedMessage) => void | Promise<void>,
+): ReturnType<typeof resumeInterruptedScheduleRun> {
+  const bridge = schedulerQueueBridgeHolder;
+  const dispatcher = orcaInterAgentDispatcherHolder;
+  if (!bridge || !dispatcher || !isCurrent()) throw new Error('Startup continuation was superseded');
+  return resumeInterruptedScheduleRun(sessionId, async (request) => {
+    if (request.sessionId !== sessionId) throw new Error('Interrupted schedule target changed');
+    const stored = request.inheritTargetPlanMode ? await getSessionFsSnapshot(sessionId) : null;
+    request.signal?.throwIfAborted();
+    if (!isCurrent() || schedulerQueueBridgeHolder !== bridge || orcaInterAgentDispatcherHolder !== dispatcher) {
+      throw new Error('Startup continuation was superseded');
+    }
+    const continuation = markManualSchedulerContinuation({
+      ...queued,
+      origin: request.origin,
+      createOpts: {
+        ...queued.createOpts,
+        ...(stored ? { planMode: stored.planModeEnabled === true } : {}),
+      },
+    });
+    const onAccepted = bridge.trackPrompt(continuation.clientId, request);
+    dispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
+      continuation.clientId,
+      () => onAccepted({ permissionMode: continuation.createOpts.permissionMode, planMode: continuation.createOpts.planMode }),
+      request.onAcceptedRollback,
+    );
+    try {
+      await dispatch(continuation);
+      return { clientId: continuation.clientId };
+    } catch (error) {
+      bridge.releasePrompt(sessionId, continuation.clientId);
+      dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(continuation.clientId);
+      throw error;
+    }
+  });
 }
 
 async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<boolean> {
@@ -2721,44 +2768,21 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
     return false;
   }
   const queued = buildStartupContinueQueuedItem(row);
-  // Respect interrupted scheduler runs if this session owns one.
-  const resumedScheduled = schedulerQueueBridgeHolder && orcaInterAgentDispatcherHolder
-    ? await resumeInterruptedScheduleRun(sessionId, async (req) => {
-        const clientId = queued.clientId;
-        const stored = req.inheritTargetPlanMode ? await getSessionFsSnapshot(sessionId) : null;
-        const continuation = markManualSchedulerContinuation({
-          ...queued,
-          origin: req.origin,
-          createOpts: {
-            ...queued.createOpts,
-            ...(stored ? { planMode: stored.planModeEnabled === true } : {}),
-          },
-        });
-        const onAccepted = schedulerQueueBridgeHolder!.trackPrompt(clientId, req);
-        orcaInterAgentDispatcherHolder!.registerQueuedOrcaInterAgentAcceptedCallback(
-          clientId,
-          () => onAccepted({ permissionMode: continuation.createOpts.permissionMode, planMode: continuation.createOpts.planMode }),
-          req.onAcceptedRollback,
-        );
-        try {
-          coordinator.enqueue(sessionId, continuation, { sendAtMs: Date.now(), manualUiSend: false });
-          return { clientId };
-        } catch (error) {
-          schedulerQueueBridgeHolder!.releasePrompt(sessionId, clientId);
-          schedulerQueuedPromptDiscardWatchers.delete(clientId);
-          schedulerQueuedPromptPreparations.delete(clientId);
-          orcaInterAgentDispatcherHolder!.discardQueuedOrcaInterAgentAcceptedCallback(clientId);
-          throw error;
-        }
-      }).catch(() => null)
-    : null;
+  const generation = coordinator.getGeneration(sessionId);
+  const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+    && coordinator.getGeneration(sessionId) === generation;
+  const enqueue = (item: AgentInputQueuedMessage) => {
+    coordinator.enqueue(sessionId, item, { sendAtMs: Date.now(), manualUiSend: false });
+  };
+  const resumedScheduled = await resumeStartupScheduledContinuation(sessionId, queued, isCurrent, enqueue);
   if (resumedScheduled) {
     void resumedScheduled.completion.catch((error) =>
       log.warn('startup auto-resume scheduled continuation failed', { sessionId, error: String(error) }),
     );
     return true;
   }
-  coordinator.enqueue(sessionId, queued, { sendAtMs: Date.now(), manualUiSend: false });
+  if (!isCurrent()) return false;
+  enqueue(queued);
   return true;
 }
 
@@ -2926,14 +2950,21 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   },
   continueSession: async (sessionId, token, info) => {
     const scope = activeOwnerScopeKey();
+    const coordinator = agentInputCoordinatorHolder;
     const saved = savedNetworkRecoveryWaits.get(sessionId);
+    const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+      && !networkRecoverySuspended && coordinator?.isNetworkRecoveryWaitCurrent(sessionId, token) === true;
     if (
+      !coordinator ||
       saved?.token !== token ||
       !(await isSavedNetworkRecoveryWaitValid(saved.record)) ||
-      scope !== activeOwnerScopeKey() ||
-      networkRecoverySuspended
+      !isCurrent()
     ) {
       return 'superseded';
+    }
+    const startupInterrupted = saved.record.startupInterruptedAt !== undefined;
+    if (startupInterrupted && (!getSchedulerIfInitialized() || !schedulerQueueBridgeHolder || !orcaInterAgentDispatcherHolder)) {
+      return 'capacity-wait';
     }
     const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
     if (pending?.networkRecoveryToken === token) {
@@ -2945,11 +2976,26 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       }
     }
     if (!(await networkRecoveryStore.take(sessionId, saved.record.id))) return 'superseded';
-    if (scope !== activeOwnerScopeKey() || networkRecoverySuspended) return 'superseded';
+    if (!isCurrent()) return 'superseded';
     savedNetworkRecoveryWaits.delete(sessionId);
-    return agentInputCoordinatorHolder
-      ? agentInputCoordinatorHolder.continueAfterNetworkRecovery(sessionId, token, info)
-      : 'superseded';
+    if (startupInterrupted) {
+      const canDispatch = () => isCurrent() && Date.now() < saved.record.expiresAt;
+      const resumed = await resumeStartupScheduledContinuation(sessionId, saved.record.item, canDispatch, async (item) => {
+        if (await coordinator.continueAfterNetworkRecovery(sessionId, token, info, item) !== 'resumed') {
+          throw new Error('Scheduled startup recovery was superseded');
+        }
+      });
+      if (resumed) {
+        void resumed.completion.catch(error => {
+          log.warn('network recovery scheduled continuation failed', { sessionId, error: String(error) });
+        }).finally(() => {
+          if (isCurrent()) coordinator.cancelNetworkRecoveryWait(sessionId, token);
+        });
+        return 'resumed';
+      }
+      if (!canDispatch()) return 'superseded';
+    }
+    return coordinator.continueAfterNetworkRecovery(sessionId, token, info);
   },
   log: (message, fields) => log.info(message, fields),
 });

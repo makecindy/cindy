@@ -22,6 +22,7 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   onlineAttempts: number;
   savedAt: number;
   route: string;
+  startupInterruptedAt?: number;
 }
 
 /** Reuse the owner-scoped atomic file store, including its cross-process lock. */
@@ -67,6 +68,8 @@ export function createNetworkRecoveryStore(options: {
             !Number.isFinite(v.expiresAt) ||
             v.expiresAt <= 0 ||
             !Number.isFinite(v.savedAt) ||
+            (v.startupInterruptedAt !== undefined &&
+              (!Number.isFinite(v.startupInterruptedAt) || v.startupInterruptedAt <= 0 || v.kind !== 'queue-head')) ||
             !Number.isInteger(v.onlineAttempts) ||
             v.onlineAttempts < 0 ||
             (v.agentDeviceId !== undefined &&

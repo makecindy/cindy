@@ -4296,7 +4296,7 @@ export class AgentInputCoordinator {
       /** Quota/group continuation shares the wait token, but retains its actual recovery owner. */
       usageLimitWait?: { token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group' };
       /** Durable network-outage recovery continuation shares the retry path and restore-pause fence. */
-      networkRecoveryWait?: { token: number; info: AutoResumeInfo };
+      networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage };
       /** Host-observed output already crossed the vendor boundary; never replay the original input. */
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
@@ -4560,6 +4560,13 @@ export class AgentInputCoordinator {
       await opts.beforeMutation();
       if (this.getState(sessionId).recovery !== recovery)
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
+    if (networkWait?.scheduledContinuation) {
+      const continuation = networkWait.scheduledContinuation;
+      if (!waitingQueueHead || state.pendingQueue[0]?.clientId !== continuation.clientId || usageWaitSuperseded()) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      state.pendingQueue[0] = continuation;
     }
     state.error = null;
     clearErrorProjectionSignals(state);
@@ -9993,9 +10000,10 @@ export class AgentInputCoordinator {
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
+    scheduledContinuation?: AgentInputQueuedMessage,
   ): Promise<AutoRetryOutcome> {
     const { outcome } = await this.performRetryLastError(sessionId, {
-      networkRecoveryWait: { token, info },
+      networkRecoveryWait: { token, info, scheduledContinuation },
     });
     return outcome;
   }

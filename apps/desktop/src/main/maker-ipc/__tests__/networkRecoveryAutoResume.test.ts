@@ -2,6 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NETWORK_RECOVERY_EVENT_DEBOUNCE_MS,
@@ -18,7 +19,8 @@ import {
   createNetworkRecoveryStore,
   type SavedNetworkRecoveryWait,
 } from '../networkRecoveryStore.js';
-import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
+import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   type AgentInputProjection,
@@ -463,7 +465,92 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }
 
+function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
+  const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);
+  const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info)', source.indexOf('const networkRecoveryAutoResume ='));
+  const wakeEnd = source.indexOf('  log: (message, fields)', wakeStart);
+  if (helperStart < 0 || helperEnd < 0 || wakeStart < 0 || wakeEnd < 0) throw new Error('Startup network wake wiring not found');
+  const wakeBody = transpileModule(
+    source.slice(helperStart, helperEnd) + 'return ({' + source.slice(wakeStart, wakeEnd) + '}).continueSession;',
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), wakeBody)(...Object.values(bindings)) as NetworkRecoveryAutoResumeDeps['continueSession'];
+}
+
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each(['scheduled', 'ordinary', 'cancelled'] as const)('wakes a startup wait via the scheduler only if it owns the turn: %s', async (mode) => {
+    const sessionId = 'startup-task';
+    const item = { ...makeQueuedItem('startup-continue'), originalSyntheticTrigger: 'continue' as const };
+    const origin = { kind: 'scheduler' as const, scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'interrupted-run' };
+    const accepted = vi.fn();
+    const dispatched = vi.fn();
+    const callbacks = new Map<string, () => Promise<void>>();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      onAcceptedQueuedMessage: async (_id, queued) => { await callbacks.get(queued.clientId)?.(); },
+      sendToAgent: async (_id, _message, createOpts, options) => {
+        await options.persistUserMessage?.onPersisted?.(options.signal);
+        dispatched(createOpts.planMode);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const now = Date.now();
+    const record: SavedNetworkRecoveryWait = {
+      id: 'wait', sessionId, item, kind: 'queue-head', error: 'Network unavailable after restart',
+      reason: 'network', firstFailedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS,
+      onlineAttempts: 0, savedAt: now, route: 'route', startupInterruptedAt: now - 1,
+    };
+    const token = coordinator.restoreNetworkRecovery(sessionId, record, coordinator.getGeneration(sessionId))!;
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, 'network')).toBe(true);
+    let schedulerReady = false;
+    const take = vi.fn(async () => true);
+    const trackPrompt = vi.fn((_clientId: string, request: SchedulerQueuedPromptRequest) => request.onAccepted);
+    let completion: Promise<unknown> | undefined;
+    const claim = vi.fn(async (_id: string, enqueue: (request: SchedulerQueuedPromptRequest) => Promise<unknown>) => {
+      if (mode === 'ordinary') return null;
+      completion = Promise.resolve().then(async () => {
+        if (mode === 'cancelled') coordinator.cancelNetworkRecoveryWait(sessionId, token);
+        return enqueue({ sessionId, origin, text: '', persistedContent: '', inheritTargetPlanMode: true, onAccepted: accepted });
+      });
+      return { completion };
+    });
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true, pendingSchedulerAutoResumeRunBySession: new Map(),
+      getSchedulerIfInitialized: () => schedulerReady ? {} : null,
+      schedulerQueueBridgeHolder: { trackPrompt, releasePrompt: vi.fn() },
+      orcaInterAgentDispatcherHolder: {
+        registerQueuedOrcaInterAgentAcceptedCallback: (clientId: string, callback: () => Promise<void>) => callbacks.set(clientId, callback),
+        discardQueuedOrcaInterAgentAcceptedCallback: (clientId: string) => callbacks.delete(clientId),
+      },
+      getSessionFsSnapshot: async () => ({ planModeEnabled: true }), markManualSchedulerContinuation,
+      networkRecoveryStore: { take }, resumeInterruptedScheduleRun: claim, log: { warn: vi.fn() },
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS, sessionTotal: 0 } as const;
+    expect(await wake(sessionId, token, info)).toBe('capacity-wait');
+    expect(take).not.toHaveBeenCalled();
+    schedulerReady = true;
+    expect(await wake(sessionId, token, info)).toBe('resumed');
+    expect(claim).toHaveBeenCalledOnce();
+    expect(take).toHaveBeenCalledOnce();
+    if (mode === 'cancelled') {
+      await expect(completion).rejects.toThrow('superseded');
+      expect(dispatched).not.toHaveBeenCalled();
+      expect(trackPrompt).not.toHaveBeenCalled();
+    } else {
+      await completion;
+      await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+      if (mode === 'scheduled') {
+        expect(trackPrompt).toHaveBeenCalledWith(item.clientId, expect.objectContaining({ origin }));
+        expect(accepted).toHaveBeenCalledWith(expect.objectContaining({ planMode: true }));
+      } else {
+        expect(trackPrompt).not.toHaveBeenCalled();
+      }
+    }
+  });
+
   it('arms networkRecoveryWait on pre-accept remote-device unreachable failure and clears on user cancel', async () => {
     const projections: AgentInputProjection[] = [];
     const onNetworkRecoverableError = vi.fn();
