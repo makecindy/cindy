@@ -102,14 +102,18 @@ export function useRemoteProjectAliasesState(
             else {
               const attempt = (attempts.get(id) ?? 0) + 1;
               attempts.set(id, attempt);
-              if (attempt < 3)
+              if (attempt < 3) {
                 timers.set(
                   id,
                   setTimeout(() => {
                     void refresh(id);
                   }, 2000),
                 );
-              return;
+                return;
+              }
+              // 重试用完仍失败:把这台设备记成「读完了但没有别名」,否则 settled 永远
+              // 是 false,搜索空态会一直挂着加载态。
+              aliases = EMPTY;
             }
           }
           if (!valid()) return;

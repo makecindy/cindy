@@ -190,3 +190,13 @@ it('treats an unreachable device as settled instead of blocking the search', asy
   await act(async () => root.render(createElement(SettledProbe)));
   expect(settledView).toBe(true);
 });
+it('settles after the retry budget is exhausted instead of pending forever', async () => {
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  // 前 3 次读失败会各排一次 2s 重试;预算用完后必须给出结论,不能一直挂着加载态。
+  await act(async () => {
+    await vi.runAllTimersAsync();
+  });
+  expect(settledView).toBe(true);
+});

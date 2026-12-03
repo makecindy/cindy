@@ -110,6 +110,7 @@ import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { WorkspaceSearchField } from '@/session/WorkspaceSearchField';
+import { WorkspaceSearchEmptyState } from '@/session/WorkspaceSearchEmptyState';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -7643,14 +7644,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     );
                   })}
                 </View>
-              ) : workspaceCatalogPending ? (
-                <ActivityIndicator color={colors.textSecondary} size="small" />
               ) : (
-                <Text style={styles.workspaceEmptyText}>
-                  {workspaceQuery.trim()
-                    ? t('devices.presentation.sessionList.context.noResults')
-                    : t('session.new.noProjects')}
-                </Text>
+                <WorkspaceSearchEmptyState
+                  pending={workspaceCatalogPending}
+                  hasQuery={Boolean(workspaceQuery.trim())}
+                />
               )}
               {registeredProjects.incomplete ? (
                 <ProjectListIncompleteNotice
@@ -8441,13 +8439,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginTop: 1,
-  },
-  workspaceEmptyText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
   },
   workspaceDivider: {
     backgroundColor: colors.border,
