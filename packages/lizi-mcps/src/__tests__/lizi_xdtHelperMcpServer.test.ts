@@ -2616,7 +2616,7 @@ describe('cindy_helper groups progressive tools', () => {
       getTaskDigest: vi.fn(),
     };
     const server = createXdtHelperMcpServer(
-      { groupChat, history, resolveSurface: async () => 'default' },
+      { groupChat, history, setSessionsStatus: vi.fn(), resolveSurface: async () => 'default' },
       { agentKind: 'claude-code', workingDir: '/workspace', sessionId: 'ordinary-task' },
     );
     const client = new Client({ name: 'history-vs-groups', version: '1' });
@@ -2631,7 +2631,7 @@ describe('cindy_helper groups progressive tools', () => {
       expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
       expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
 
-      for (const query of ['老对话', '查老对话', '历史对话', '聊天记录']) {
+      for (const query of ['老对话', '查老对话', '聊天记录']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
@@ -2639,19 +2639,25 @@ describe('cindy_helper groups progressive tools', () => {
         expect(res.items.map(i => i.key), `query=${query}`).not.toContain('groups.messages');
       }
 
-      for (const query of ['历史', '历史消息']) {
+      for (const query of ['历史对话', '历史', '历史消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('tasks.history');
       }
 
-      const groupHistoryDialogue = parsePayload(
-        await client.callTool({ name: 'list_tools', arguments: { query: '查询群历史对话' } }),
-      ) as { items: Array<{ key: string }> };
-      expect(groupHistoryDialogue.items.map(i => i.key)).toContain('groups.messages');
+      // Neighboring primary controls must not be hijacked by tasks.history or groups.messages.
+      const archiveSession = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '归档会话' } })) as {
+        items: Array<{ key: string }>;
+      };
+      expect(archiveSession.items[0]?.key).toBe('tasks.organization');
 
-      for (const query of ['群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
+      const groupSettings = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '群聊设置' } })) as {
+        items: Array<{ key: string }>;
+      };
+      expect(groupSettings.items[0]?.key).toBe('groups.settings');
+
+      for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
