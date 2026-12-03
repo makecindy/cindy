@@ -6398,11 +6398,12 @@ describe('Pi package fingerprint ordering', () => {
     }
   });
 
-  // 测试价值：证明遍历中途失败（越界链接/预算）时会先停发新读取、等已启动的读取关闭句柄，
-  // 再向调用方抛错，避免调用方清理或复用快照时仍有句柄在读同一目录。
-  // Bug 依据：Greptile 在 #14929 指出 visit 抛错会跳过后面的完成等待，已启动的读取仍在运行。
+  // 测试价值：证明遍历中途失败（越界链接/预算/读取失败）时会先停发新读取、逐个等已启动的读取
+  // 关闭句柄，再向调用方抛错，避免调用方清理或复用快照时仍有句柄在读同一目录。
+  // Bug 依据：Greptile 在 #14929 指出 visit 抛错会跳过后面的完成等待，已启动的读取仍在运行；
+  // 批次级 Promise.all 还会在首个读取失败时提前结束，把同批其余读取留在后台。
   // 覆盖缺口：byte / in-flight 用例只覆盖打开前的预算，不覆盖失败后的收尾。
-  // 最小失败输入：40 个小文件 + 只容得下首批的 maxEntries；tier：unit。
+  // 最小失败输入：40 个小文件 + 只容得下首批的 maxEntries + 一个先失败的读取；tier：unit。
   it('settles started reads before surfacing a walk failure', async () => {
     const root = path.join(runtime.userData, 'fingerprint-failure-drain');
     await fs.mkdir(root, { recursive: true });
@@ -6416,6 +6417,7 @@ describe('Pi package fingerprint ordering', () => {
     const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (...args) => {
       const handle = await originalOpen(...args);
       if (!String(args[0]).includes('fingerprint-failure-drain')) return handle;
+      const failsFast = String(args[0]).endsWith('f-00.txt');
       opened += 1;
       openHandles += 1;
       const originalRead = handle.read.bind(handle);
@@ -6423,9 +6425,11 @@ describe('Pi package fingerprint ordering', () => {
       return {
         stat: (...statArgs: Parameters<typeof handle.stat>) => handle.stat(...statArgs),
         read: async (...readArgs: Parameters<typeof handle.read>) => {
-          // Keep the first batch in flight until after the later batch fails.
-          // real-wait: 读取必须保持打开到后续批次触发超限，才能验证失败路径会等句柄关闭。
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          // One read rejects early while its batch siblings are still open; a
+          // batch-level Promise.all would settle there and leave them running.
+          // real-wait: 需要部分读取先失败、其余仍在途，才能验证失败路径逐个等句柄关闭。
+          await new Promise((resolve) => setTimeout(resolve, failsFast ? 50 : 150));
+          if (failsFast) throw new Error('simulated read failure');
           return originalRead(...readArgs);
         },
         close: async (...closeArgs: Parameters<typeof handle.close>) => {
@@ -6439,9 +6443,7 @@ describe('Pi package fingerprint ordering', () => {
         maxEntries: 33,
         maxBytes: 64 * 1024 * 1024,
         maxDurationMs: 10_000,
-      })).rejects.toMatchObject({
-        name: 'PiPackageSnapshotLimitError', scope: 'package', reason: 'entries',
-      });
+      })).rejects.toThrow();
       expect(opened).toBeGreaterThan(0);
       expect(openHandles).toBe(0);
     } finally {

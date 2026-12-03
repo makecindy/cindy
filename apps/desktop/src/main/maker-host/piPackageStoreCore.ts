@@ -3853,29 +3853,30 @@ async function fingerprintPiPackageTree(
   };
 
   const startReadBatch = (batch: readonly FingerprintFileJob[]): void => {
-    const task = (async () => {
-      try {
-        await Promise.all(batch.map(async (job) => {
-          try {
-            const { field, chunks } = await readFile(job.canonical, job.relativePath, job.stat);
-            ready.set(job.seq, {
-              kind: 'file',
-              field,
-              chunks,
-              bytes: job.stat.size,
-            });
-          } finally {
-            activeReads -= 1;
-            notify();
-          }
-        }));
-      } catch (error) {
-        failure ??= error;
-        notify();
-      }
-    })();
-    readTasks.add(task);
-    void task.finally(() => { readTasks.delete(task); });
+    for (const job of batch) {
+      // Track each read individually: Promise.all would settle the batch at
+      // the first rejection and leave its siblings running, which is exactly
+      // the failure path that must still close every handle before unwinding.
+      const task = (async () => {
+        try {
+          const { field, chunks } = await readFile(job.canonical, job.relativePath, job.stat);
+          ready.set(job.seq, {
+            kind: 'file',
+            field,
+            chunks,
+            bytes: job.stat.size,
+          });
+        } catch (error) {
+          failure ??= error;
+          notify();
+        } finally {
+          activeReads -= 1;
+          notify();
+        }
+      })();
+      readTasks.add(task);
+      void task.finally(() => { readTasks.delete(task); });
+    }
   };
 
   const pump = (): void => {
