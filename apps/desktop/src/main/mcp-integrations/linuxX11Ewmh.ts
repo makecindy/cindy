@@ -49,6 +49,7 @@ import json
 import locale
 import os
 import re
+import socket
 import stat
 import sys
 
@@ -123,6 +124,72 @@ def parse_wm_class(raw_bytes):
     if not parts:
         return None
     return ".".join(parts[:2])[:256]
+
+
+def get_local_hostnames():
+    names = []
+    try:
+        nodename = os.uname().nodename
+        if nodename:
+            names.append(nodename)
+    except AttributeError:
+        pass
+    try:
+        hostname = socket.gethostname()
+        if hostname:
+            names.append(hostname)
+    except OSError:
+        pass
+    return names
+
+
+def is_local_client_machine(client_machine, local_hostnames=None):
+    if not isinstance(client_machine, str):
+        return False
+    candidate = client_machine.strip().rstrip(".").lower()
+    if not candidate:
+        return False
+    if candidate in ("localhost", "localhost.localdomain", "127.0.0.1", "::1"):
+        return True
+    if local_hostnames is None:
+        local_hostnames = get_local_hostnames()
+    normalized_locals = set()
+    short_locals = set()
+    for host in local_hostnames:
+        if not isinstance(host, str):
+            continue
+        h = host.strip().rstrip(".").lower()
+        if not h:
+            continue
+        normalized_locals.add(h)
+        if "." in h:
+            short_locals.add(h.split(".", 1)[0])
+        else:
+            normalized_locals.add(f"{h}.localdomain")
+    if candidate in normalized_locals:
+        return True
+    if "." not in candidate and candidate in short_locals:
+        return True
+    return False
+
+
+def resolve_local_pid(raw_pid, client_machine, local_hostnames=None):
+    has_machine = isinstance(client_machine, str) and bool(client_machine.strip())
+    if has_machine and is_local_client_machine(client_machine, local_hostnames):
+        if isinstance(raw_pid, int) and raw_pid > 0:
+            return raw_pid, False
+        return None, False
+    if has_machine:
+        # X11-forwarded remote client: never correlate _NET_WM_PID against local /proc.
+        return None, True
+    # Missing WM_CLIENT_MACHINE cannot prove the PID belongs to the local host.
+    return None, False
+
+
+def serialize_snapshot(snapshot):
+    # Pure ASCII output avoids corrupting multi-byte UTF-8 characters when callers
+    # decode stdout chunks independently.
+    return json.dumps(snapshot, ensure_ascii=True)
 
 
 def read_proc_info(pid):
@@ -291,6 +358,7 @@ def collect_snapshot():
         a_net_name = atom("_NET_WM_NAME")
         a_wm_name = atom("WM_NAME")
         a_wm_class = atom("WM_CLASS")
+        a_client_machine = atom("WM_CLIENT_MACHINE")
         a_wm_state = atom("_NET_WM_STATE")
         a_state_hidden = atom("_NET_WM_STATE_HIDDEN")
         a_utf8 = atom("UTF8_STRING")
@@ -386,13 +454,27 @@ def collect_snapshot():
         if not client_ids:
             return {"Processes": [], "Windows": [], "Truncated": False, "TotalWindowCount": 0}
 
+        local_hostnames = get_local_hostnames()
         windows = []
         processes = {}
         for offset, wid in enumerate(client_ids):
             pid_vals, _, _, _ = get_prop_raw(wid, a_pid, 4)
-            if not pid_vals or pid_vals[0] <= 0:
+            raw_pid = int(pid_vals[0]) if (pid_vals and pid_vals[0] > 0) else None
+            cm_bytes, _, cm_type, _ = get_prop_raw(wid, a_client_machine, 256)
+            client_machine = (
+                decode_x11_text_property(
+                    cm_bytes,
+                    cm_type,
+                    utf8_atom=a_utf8,
+                    string_atom=XA_STRING,
+                    compound_text_atom=a_compound_text,
+                    converter=convert_compound_text,
+                ).strip()[:256]
+                or None
+            )
+            local_pid, is_remote = resolve_local_pid(raw_pid, client_machine, local_hostnames)
+            if local_pid is None and not is_remote:
                 continue
-            pid = int(pid_vals[0])
             attrs = XWindowAttributes()
             if not x11.XGetWindowAttributes(display, wid, ctypes.byref(attrs)):
                 continue
@@ -424,13 +506,15 @@ def collect_snapshot():
             is_visible = attrs.map_state == 2
             is_on_screen = bool(is_visible and not is_iconic and attrs.width > 0 and attrs.height > 0)
 
-            if pid not in processes:
-                processes[pid] = read_proc_info(pid)
+            if local_pid is not None and local_pid not in processes:
+                processes[local_pid] = read_proc_info(local_pid)
 
             windows.append(
                 {
                     "WindowId": int(wid),
-                    "ProcessId": pid,
+                    "ProcessId": local_pid,
+                    "ClientMachine": client_machine,
+                    "RemoteClient": is_remote,
                     "Title": title,
                     "WmClass": wm_class,
                     "Left": int(rx.value),
@@ -466,6 +550,12 @@ def self_test():
     assert decode_x11_text_property("Caf\u00e9".encode("utf-8"), 100, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200) == "Caf\u00e9"
     assert decode_x11_text_property(b"ct", 200, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200, converter=lambda _b: "OK") == "OK"
     assert decode_x11_text_property(b"Caf\xe9", 200, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200, converter=lambda _b: None) == "Caf\u00e9"
+    assert is_local_client_machine("gx101", ["gx101"]) is True
+    assert is_local_client_machine("remote-box", ["gx101"]) is False
+    assert resolve_local_pid(4200, "remote-box", ["gx101"]) == (None, True)
+    assert resolve_local_pid(4200, None, ["gx101"]) == (None, False)
+    encoded = serialize_snapshot({"Windows": [{"Title": "\u4e2d\u6587\U0001f680"}]})
+    assert encoded.isascii() and json.loads(encoded)["Windows"][0]["Title"] == "\u4e2d\u6587\U0001f680"
     assert LOCAL_DISPLAY_RE.match(":0") is not None
     assert LOCAL_DISPLAY_RE.match(":12.0") is not None
     assert LOCAL_DISPLAY_RE.match("192.168.1.1:0") is None
@@ -473,11 +563,16 @@ def self_test():
     print("self-test ok")
 
 
-if __name__ == "__main__":
-    if "--self-test" in sys.argv[1:]:
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if "--self-test" in args:
         self_test()
     else:
-        print(json.dumps(collect_snapshot(), ensure_ascii=False))
+        print(serialize_snapshot(collect_snapshot()))
+
+
+if __name__ == "__main__":
+    main()
 `;
 
 function objectValue(value: unknown): Record<string, unknown> | undefined {
@@ -539,7 +634,14 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
     const obj = objectValue(row);
     if (!obj) continue;
     const windowId = Number(obj.WindowId);
-    const pid = Number(obj.ProcessId);
+    const isRemoteClient = obj.RemoteClient === true;
+    const clientMachine =
+      typeof obj.ClientMachine === 'string' && obj.ClientMachine.trim().length > 0
+        ? obj.ClientMachine.trim()
+        : undefined;
+    const rawPid = obj.ProcessId === null || obj.ProcessId === undefined ? NaN : Number(obj.ProcessId);
+    const localPid =
+      !isRemoteClient && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
     const left = Number(obj.Left);
     const top = Number(obj.Top);
     const width = Number(obj.Width);
@@ -547,8 +649,7 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
     if (
       !Number.isSafeInteger(windowId) ||
       windowId < 0 ||
-      !Number.isInteger(pid) ||
-      pid <= 0 ||
+      (localPid === undefined && !isRemoteClient) ||
       !Number.isFinite(left) ||
       !Number.isFinite(top) ||
       !Number.isFinite(width) ||
@@ -556,17 +657,26 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
     ) {
       continue;
     }
-    const processInfo = processes.get(pid);
+    const processInfo = localPid !== undefined ? processes.get(localPid) : undefined;
     const wmClass = typeof obj.WmClass === 'string' && obj.WmClass.length > 0 ? obj.WmClass : undefined;
     const fallbackClassApp = wmClass?.split('.').at(-1) || wmClass;
     const zIndex =
       typeof obj.ZIndex === 'number' && Number.isInteger(obj.ZIndex) ? obj.ZIndex : null;
     windows.push({
       window_id: windowId,
-      pid,
-      app_name: processInfo?.name ?? fallbackClassApp ?? `pid:${pid}`,
+      ...(localPid !== undefined ? { pid: localPid } : {}),
+      app_name:
+        processInfo?.name ??
+        fallbackClassApp ??
+        (isRemoteClient
+          ? clientMachine
+            ? `remote:${clientMachine}`
+            : 'remote-x11'
+          : `pid:${localPid}`),
       title: typeof obj.Title === 'string' ? obj.Title : '',
       ...(wmClass ? { wm_class: wmClass } : {}),
+      ...(isRemoteClient ? { remote_client: true } : {}),
+      ...(isRemoteClient && clientMachine ? { client_machine: clientMachine } : {}),
       z_index: zIndex,
       bounds: {
         x: left,

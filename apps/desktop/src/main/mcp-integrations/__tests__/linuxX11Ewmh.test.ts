@@ -166,4 +166,200 @@ print("py-ewmh-checks: ok")
     expect(out).toContain('self-test ok');
     expect(out).toContain('py-ewmh-checks: ok');
   });
+
+  // 依据：评审 #14382 (PRRT_kwDOTgdRUs696mcS) 指出大量中文/emoji 标题跨越 stdout 分块时，
+  // ensure_ascii=False 会让调用方按块 toString('utf8') 把多字节字符切坏成 U+FFFD。
+  // 覆盖缺口：此前单测仅测单个短标题，未验证 Python 实际 JSON 输出为纯 ASCII 及跨分块解码无损。
+  // 最小失败输入：80 个 512 字符中文/emoji 标题，按 17 字节分块逐块 toString('utf8') 后解析。
+  // tier: unit。
+  it('emits ASCII-escaped JSON from the Python EWMH entrypoint so chunked UTF-8 reads never corrupt CJK or emoji titles', () => {
+    let hasPython = false;
+    try {
+      accessSync(LINUX_X11_EWMH_PYTHON_PATH, constants.X_OK);
+      hasPython = true;
+    } catch {
+      hasPython = false;
+    }
+    if (!hasPython) return;
+
+    const runner = `
+import types
+ns = {"__name__": "__not_main__"}
+exec(${JSON.stringify(LINUX_X11_EWMH_SNAPSHOT_SCRIPT)}, ns)
+sample_title = ("中文窗口标题🚀" * 74)[:512]
+payload = {
+    "Processes": [{"ProcessId": 4200, "Name": "editor"}],
+    "Windows": [
+        {
+            "WindowId": 1000 + i,
+            "ProcessId": 4200,
+            "Title": sample_title,
+            "WmClass": "code.Code",
+            "Left": 0,
+            "Top": 0,
+            "Width": 800,
+            "Height": 600,
+            "ZIndex": i,
+            "IsVisible": True,
+            "IsIconic": False,
+            "IsOnScreen": True,
+        }
+        for i in range(80)
+    ],
+    "Truncated": False,
+    "TotalWindowCount": 80,
+}
+ns["collect_snapshot"] = lambda: payload
+ns["main"]([])
+`;
+    const rawBuf = execFileSync(LINUX_X11_EWMH_PYTHON_PATH, ['-I', '-B', '-c', runner], {
+      timeout: 5_000,
+    });
+    // Every byte must be pure 7-bit ASCII so arbitrary chunk splits cannot bisect multi-byte UTF-8.
+    for (const byte of rawBuf) {
+      expect(byte).toBeLessThan(0x80);
+    }
+
+    // Reproduce computer.ts runProcess per-chunk toString('utf8') across odd 17-byte boundaries.
+    let reassembled = '';
+    for (let offset = 0; offset < rawBuf.length; offset += 17) {
+      reassembled += rawBuf.subarray(offset, offset + 17).toString('utf8');
+    }
+    const expectedTitle = Array.from('中文窗口标题🚀'.repeat(74)).slice(0, 512).join('');
+    const snapshot = parseLinuxX11EwmhSnapshot(reassembled);
+    expect(snapshot.windows).toHaveLength(80);
+    for (const win of snapshot.windows) {
+      expect(String(win.title)).not.toContain('\uFFFD');
+      expect(win.title).toBe(expectedTitle);
+    }
+  });
+
+  // 依据：评审 #14382 (PRRT_kwDOTgdRUs696mcW) 指出 X11 转发的远端窗口带有远端机器的 _NET_WM_PID，
+  // 未核对 WM_CLIENT_MACHINE 直接读本机 /proc/<pid> 会把无关本机进程错配到远端窗口。
+  // 覆盖缺口：此前无 WM_CLIENT_MACHINE 本机主机核对与远端窗口去 PID 关联测试。
+  // 最小失败输入：WM_CLIENT_MACHINE="remote-server" 且 _NET_WM_PID 与本机进程 PID 4200 重合。
+  // tier: unit。
+  it('verifies WM_CLIENT_MACHINE against local hostnames and never associates remote X11 windows with local PIDs', () => {
+    const snapshot = parseLinuxX11EwmhSnapshot(
+      JSON.stringify({
+        Processes: [
+          {
+            ProcessId: 4200,
+            Name: 'local-firefox',
+            CommandLine: '/usr/lib/firefox/firefox',
+            Cwd: '/home/alice/secret',
+          },
+        ],
+        Windows: [
+          {
+            WindowId: 0x101,
+            ProcessId: 4200,
+            ClientMachine: 'workstation',
+            RemoteClient: false,
+            Title: 'Local Browser',
+            WmClass: 'Navigator.firefox',
+            Left: 0,
+            Top: 0,
+            Width: 800,
+            Height: 600,
+            ZIndex: 0,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+          {
+            WindowId: 0x202,
+            // Even if a stale/foreign PID number appears alongside RemoteClient=true, parser must never bind local PID/process.
+            ProcessId: 4200,
+            ClientMachine: 'remote-buildbox',
+            RemoteClient: true,
+            Title: 'Remote xterm',
+            WmClass: 'xterm.XTerm',
+            Left: 50,
+            Top: 50,
+            Width: 640,
+            Height: 480,
+            ZIndex: 1,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+          {
+            WindowId: 0x303,
+            ProcessId: null,
+            ClientMachine: 'remote-server',
+            RemoteClient: true,
+            Title: 'Forwarded GUI',
+            WmClass: 'gedit.Gedit',
+            Left: 80,
+            Top: 80,
+            Width: 700,
+            Height: 500,
+            ZIndex: 2,
+            IsVisible: true,
+            IsIconic: false,
+            IsOnScreen: true,
+          },
+        ],
+      }),
+    );
+
+    expect(snapshot.windows).toHaveLength(3);
+    expect(snapshot.windows[0]).toMatchObject({
+      window_id: 0x101,
+      pid: 4200,
+      app_name: 'local-firefox',
+    });
+    expect(snapshot.windows[0]).not.toHaveProperty('remote_client');
+
+    expect(snapshot.windows[1]).toMatchObject({
+      window_id: 0x202,
+      app_name: 'XTerm',
+      remote_client: true,
+      client_machine: 'remote-buildbox',
+    });
+    expect(snapshot.windows[1]).not.toHaveProperty('pid');
+
+    expect(snapshot.windows[2]).toMatchObject({
+      window_id: 0x303,
+      app_name: 'Gedit',
+      remote_client: true,
+      client_machine: 'remote-server',
+    });
+    expect(snapshot.windows[2]).not.toHaveProperty('pid');
+
+    let hasPython = false;
+    try {
+      accessSync(LINUX_X11_EWMH_PYTHON_PATH, constants.X_OK);
+      hasPython = true;
+    } catch {
+      hasPython = false;
+    }
+    if (!hasPython) return;
+
+    const probe = [
+      LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
+      `
+assert is_local_client_machine("gx101", ["gx101"]) is True
+assert is_local_client_machine("GX101.", ["gx101"]) is True
+assert is_local_client_machine("gx101", ["gx101.corp.local"]) is True
+assert is_local_client_machine("gx101.other.com", ["gx101.corp.local"]) is False
+assert is_local_client_machine("gx101.remote.org", ["gx101"]) is False
+assert is_local_client_machine("localhost", ["gx101"]) is True
+assert is_local_client_machine("remote-box", ["gx101"]) is False
+assert is_local_client_machine("", ["gx101"]) is False
+assert is_local_client_machine(None, ["gx101"]) is False
+
+assert resolve_local_pid(4200, "gx101", ["gx101"]) == (4200, False)
+assert resolve_local_pid(4200, "remote-box", ["gx101"]) == (None, True)
+assert resolve_local_pid(4200, None, ["gx101"]) == (None, False)
+print("wm-client-machine-checks: ok")
+`,
+    ].join('\n');
+    const out = execFileSync(LINUX_X11_EWMH_PYTHON_PATH, ['-I', '-B', '-c', probe, '--self-test'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    expect(out).toContain('wm-client-machine-checks: ok');
+  });
 });
