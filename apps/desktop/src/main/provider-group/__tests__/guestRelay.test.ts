@@ -173,7 +173,7 @@ describe('provider group guest relay planner', () => {
       readGroup: () => config, connect: () => ({ invoke: async () => ({}), poller: {} as never }), now: () => 1_000, log: { warn() {} } });
     const plans = await Promise.all(Array.from({ length: 5 }, () => relay.plan({ ...PLAN, reserve: true })));
     try {
-      expect(plans.map(plan => plan?.kind === 'member' ? plan.memberKey : null)).toEqual([MINI.key, MINI.key, MINI.key, MINI.key, second.key]);
+      expect(plans.map(plan => plan?.kind === 'member' ? plan.memberKey : null)).toEqual([MINI.key, MINI.key, MINI.key, second.key, MINI.key]);
       expect(externalLoad.pending('anthropic', MINI.key)).toBe(4);
       if (plans[0]?.kind === 'member') plans[0].load?.setRunning(true);
       expect(externalLoad.pending('anthropic', MINI.key)).toBe(3);
@@ -384,11 +384,15 @@ describe('provider group guest relay planner', () => {
     const env = setup([MINI]);
     const load = env.relay.trackRun('anthropic', MINI.key);
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(1);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     load.setRunning(false);
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(0);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(1);
     load.setRunning(true);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     load.release();
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(0);
+    expect(env.externalLoad.idleRelays('anthropic', MINI.key)).toBe(0);
     await env.relay.forget('mini', 'a'.repeat(32));
     expect(env.invoke).toHaveBeenCalledWith([{ op: 'forget', relay: 'a'.repeat(32) }]);
   });

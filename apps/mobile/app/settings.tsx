@@ -81,6 +81,7 @@ import {
 } from '@/notifications/pushNotifications';
 import { CHAT_BACKGROUND_MODES, type ChatBackgroundMode, isChatBackgroundSupported, readChatBackgroundMode, writeChatBackgroundMode } from '@/notifications/chatBackground';
 import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
+import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { shouldCheckBundleUpdate } from '@/update/bundleUpdate';
@@ -927,6 +928,9 @@ export default function SettingsScreen() {
               value={t(`settings.appearance.options.${themePreference}`)}
             />
           </NativePullDownMenu>
+          <ReadingSizeSetting />
+          <StatusColorsSetting />
+          <ReadingAppearancePreview />
           {supportsAppWallpaper(Platform.OS) && <ActionInfoRow
             label={wallpaperLabel}
             value={wallpaperName}

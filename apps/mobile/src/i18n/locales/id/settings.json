@@ -120,6 +120,22 @@
         "wordmark": "Wordmark Cindy",
         "mark": "Simbol Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Ukuran teks bacaan",
+      "options": {
+        "xs": "Sangat kecil",
+        "sm": "Kecil",
+        "md": "Default",
+        "lg": "Besar",
+        "xl": "Sangat besar"
+      },
+      "preview": "Aku sudah merangkum poin-poin utama agar bisa kamu baca lagi nanti.",
+      "saveFailed": "Pengaturan tampilan ini gagal disimpan."
+    },
+    "colorBlindFriendly": {
+      "title": "Warna status ramah buta warna",
+      "saveFailed": "Pengaturan tampilan ini gagal disimpan."
     }
   },
   "language": {

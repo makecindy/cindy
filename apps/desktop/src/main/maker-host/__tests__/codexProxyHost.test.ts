@@ -4511,28 +4511,54 @@ describe('codex proxy host', () => {
       const config = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
       const names = ['spawn_agent', 'send_message', 'followup_task'];
       let current: any = { model, tools: [{ type: 'namespace', name: namespace, tools: names.map(name => ({
-        type: 'function', name, parameters: { type: 'object', properties: { message: { type: 'string' } } },
+        type: 'function', name, parameters: { type: 'object', properties: { message: { type: 'string', encrypted: true } } },
       })) }] };
+      const original = current;
       const ctx = { reqId: 1, method: 'POST', url: '/responses', upstreamBase: XD_GATEWAY_BASE_URL + '/v1', headers: { 'thread-id': 'marker-thread' } };
       for (const transform of config.transformRequest) current = transform(current, ctx) ?? current;
       expect(current.tools.map((tool: any) => tool.name)).toEqual(names.map(name => `${namespace}__${name}`));
+      for (const tool of current.tools) expect(tool.parameters.properties.message).not.toHaveProperty('encrypted');
       const calls = names.map((name, i) => ({ type: 'function_call', name: `${namespace}__${name}`, call_id: `c${i}`, arguments: '{"message":"task"}' }));
       const events = calls.flatMap(item => [
         { type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
       ]).concat([{ type: 'response.completed', response: { output: calls } }] as any);
+      // The next request has the same thread but no conversion. Preserve native
+      // absence, explicit []/encrypted/null/invalid values and unrelated calls;
+      // neither the prior plaintext response nor an HTTP header supplies proof.
+      const nativeCalls = names.flatMap(name => [
+        { type: 'function_call', namespace, name, arguments: '{"message":"synthetic-opaque"}' },
+        ...[[], ['message'], null, 'invalid'].map(encrypted_function_args => ({ type: 'function_call', namespace, name,
+          arguments: '{"message":"synthetic-opaque"}', encrypted_function_args })),
+      ]);
+      const nativeEvents = nativeCalls.flatMap(item => [
+        { type: 'response.output_item.added', item }, { type: 'response.output_item.done', item },
+      ]).concat([{ type: 'response.completed', response: { output: nativeCalls } }] as any);
+      const nativeWire = nativeEvents.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
       const upstream = createServer(async (req, res) => {
         await new Promise<void>(resolve => { req.once('end', resolve); req.resume(); });
-        res.writeHead(200, { 'content-type': 'text/event-stream' }).end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+        res.writeHead(200, { 'content-type': 'text/event-stream' }).end(req.headers['x-synthetic-native']
+          ? nativeWire : events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
       });
       await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
       const { createAnthropicCompatProxy } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
       let delivery: Awaited<ReturnType<typeof createAnthropicCompatProxy>> | undefined;
       let wire = '';
       try {
-        delivery = await createAnthropicCompatProxy({ upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, transformResponse: config.transformResponse, requestGuard: config.requestGuard });
-        const response = await fetch(`${delivery.url}/responses`, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'marker-thread' }, body: JSON.stringify(current) });
+        delivery = await createAnthropicCompatProxy({ upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+          // Exercise adaptation on this HTTP request, sharing its real headers
+          // identity with the final guard. Only the synthetic upstream URL differs.
+          transformRequest: config.transformRequest.map((transform: any) => (body: unknown, context: any) =>
+            context.headers['x-synthetic-native'] ? null : transform(body, { ...context, upstreamBase: ctx.upstreamBase })),
+          transformResponse: config.transformResponse, requestGuard: config.requestGuard });
+        const response = await fetch(`${delivery.url}/responses`, { method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'marker-thread' }, body: JSON.stringify(original) });
         expect(response.ok).toBe(true);
         wire = await response.text();
+        const nativeResponse = await fetch(`${delivery.url}/responses`, { method: 'POST', headers: {
+          'content-type': 'application/json', 'thread-id': 'marker-thread', 'x-synthetic-native': 'true',
+          'x-cindy-plaintext': 'true',
+        }, body: JSON.stringify(original) });
+        expect(nativeResponse.ok).toBe(true);
+        expect(await nativeResponse.text()).toBe(nativeWire);
       } finally {
         await delivery?.dispose(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
       }

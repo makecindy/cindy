@@ -9,6 +9,13 @@ import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
+import {
+  isPluginEngineProviderId,
+  isPluginEngineSelectable,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  type MobilePluginEngine,
+  type MobilePluginEngineModel,
+} from './pluginEngines';
 
 const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
 const BRAND_FALLBACK_NAME = new Map<string, string>(
@@ -416,21 +423,192 @@ export function withMobileSourceRouteProviders(
   };
 }
 
+export interface MobileSourceRoutePluginEngineHit {
+  route: HostExpandedRoute;
+  candidate: HostExpandedCandidate & { agentKind: 'acp' };
+}
+
+export interface MobileSourceRoutePluginEngines {
+  engines: MobilePluginEngine[];
+  hit(providerId: string | null | undefined, modelId: string): MobileSourceRoutePluginEngineHit | null;
+  shownAs(providerId: string | null | undefined, activeRouteId?: string | null, deviceId?: string | null): string | null;
+  mergedOf(providerId: string, modelId: string, agentDeviceId?: string | null): { providerId: string; modelId: string } | null;
+}
+
+/**
+ * 合并了插件执行引擎（如本机多账号 Antigravity、本机 + 分享来的 Antigravity）的供应商路由在手机选择器里的样子：
+ * 与内置供应商路由及 Desktop `withSourceRoutePluginEngines` 同一口径：合并路由收在「智能路由」区，
+ * 真实插件引擎成员照常保留独立占格；在成员里选就是只用那一家，在「智能路由」里选才是走路由。
+ */
+export function withMobileSourceRoutePluginEngines(
+  engines: readonly MobilePluginEngine[],
+  payload: HostModelGroupsPayload | null | undefined,
+  label?: (name: string, members: number) => string,
+): MobileSourceRoutePluginEngines {
+  const routes = (payload?.sourceRoutes ?? []).filter((route) => !route.hidden);
+  const none: MobileSourceRoutePluginEngines = {
+    engines: [...engines],
+    hit: () => null,
+    shownAs: () => null,
+    mergedOf: () => null,
+  };
+  if (!payload || routes.length === 0 || engines.length === 0) return none;
+  const hits = new Map<string, MobileSourceRoutePluginEngineHit>();
+  const byRoute = new Map<string, string>();
+  const memberOf = new Map<string, string>();
+  const candidateRepModel = new Map<string, { routeProviderId: string; modelId: string }>();
+  const virtual: MobilePluginEngine[] = [];
+  for (const route of routes) {
+    // 混有内置供应商与插件引擎的路由由 withMobileSourceRouteProviders 承载，不重复拼第二格。
+    if (route.sources.some((source) => !source.off && !isPluginEngineProviderId(source.providerId))) continue;
+    const activeSources = route.sources.filter((source) => !source.off && !source.sameModelsOnly);
+    const seenMembers = new Set<string>();
+    const members: MobilePluginEngine[] = [];
+    for (const source of activeSources) {
+      for (const engine of engines) {
+        if (engine.providerId !== source.providerId || (engine.deviceId ?? null) !== (source.agentDeviceId ?? null)) continue;
+        const key = memberKey(engine.deviceId, engine.providerId);
+        if (seenMembers.has(key)) continue;
+        seenMembers.add(key);
+        members.push(engine);
+      }
+    }
+    if (members.length === 0) continue;
+    const id = `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${route.id}`;
+    const models: MobilePluginEngineModel[] = [];
+    let allowDefault = false;
+    let hasUsableCandidate = false;
+    for (const child of payload.expandedRoutes) {
+      if (child.parent.id !== route.id || child.hidden) continue;
+      let picked: { candidate: HostExpandedCandidate & { agentKind: 'acp' }; member: MobilePluginEngine; model?: MobilePluginEngineModel } | null = null;
+      for (const candidate of child.candidates) {
+        if (candidate.off || candidate.agentKind !== 'acp') continue;
+        const acpCandidate: HostExpandedCandidate & { agentKind: 'acp' } = { ...candidate, agentKind: 'acp' };
+        const member = members.find((engine) =>
+          engine.providerId === acpCandidate.providerId && (engine.deviceId ?? null) === (acpCandidate.agentDeviceId ?? null));
+        if (!member) continue;
+        if (acpCandidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) {
+          if (member.defaultModelAllowed === false) continue;
+          if (isPluginEngineSelectable(member)) {
+            picked = { candidate: acpCandidate, member };
+            break;
+          }
+          picked ??= { candidate: acpCandidate, member };
+          continue;
+        }
+        const model = member.models.find((item) => item.id === acpCandidate.model);
+        if (!model) continue;
+        if (isPluginEngineSelectable(member)) {
+          picked = { candidate: acpCandidate, member, model };
+          break;
+        }
+        picked ??= { candidate: acpCandidate, member, model };
+      }
+      if (!picked) continue;
+      if (isPluginEngineSelectable(picked.member)) hasUsableCandidate = true;
+      const repModelId = picked.model ? picked.model.id : PLUGIN_ENGINE_DEFAULT_MODEL;
+      if (picked.model) {
+        models.push({ ...picked.model, displayName: child.name || picked.model.displayName });
+      } else {
+        allowDefault = true;
+      }
+      hits.set(`${id}\u0000${repModelId}`, { route: child, candidate: picked.candidate });
+      byRoute.set(child.id, id);
+      for (const candidate of child.candidates) {
+        if (candidate.off || candidate.agentKind !== 'acp') continue;
+        const key = `${memberKey(candidate.agentDeviceId, candidate.providerId)}\u0000${candidate.model}`;
+        if (!candidateRepModel.has(key)) {
+          candidateRepModel.set(key, { routeProviderId: id, modelId: repModelId });
+        }
+      }
+    }
+    const children = payload.expandedRoutes.filter((child) => child.parent.id === route.id);
+    if (models.length === 0 && !allowDefault && !(children.length > 0 && children.every((child) => child.hidden))) continue;
+    const usableMembers = members.filter(isPluginEngineSelectable);
+    const base = usableMembers.find((member) => !member.hidden)
+      ?? usableMembers[0]
+      ?? members.find((member) => !member.hidden)
+      ?? members[0];
+    const cleanName = mobileSourceRouteShortName(route);
+    const totalSources = members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length;
+    virtual.push({
+      ...base,
+      key: id,
+      providerId: id,
+      deviceId: undefined,
+      deviceName: undefined,
+      favoriteSource: undefined,
+      name: label ? label(cleanName, totalSources) : cleanName,
+      models,
+      defaultModelAllowed: allowDefault ? undefined : false,
+      availability: hasUsableCandidate
+        ? (isPluginEngineSelectable(base) ? base.availability : { state: 'available' })
+        : (base.availability.state === 'unavailable' ? base.availability : { state: 'unavailable' }),
+      reportsUsage: undefined,
+      hidden: undefined,
+    });
+    for (const member of members) memberOf.set(memberKey(member.deviceId, member.providerId), id);
+  }
+  if (virtual.length === 0) return none;
+  return {
+    engines: [...virtual, ...engines],
+    hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
+    shownAs: (_providerId, activeRouteId) => (activeRouteId && byRoute.get(activeRouteId)) || null,
+    mergedOf: (providerId, modelId, agentDeviceId) => {
+      const merged = memberOf.get(memberKey(agentDeviceId, providerId));
+      if (!merged) return null;
+      const mapped = candidateRepModel.get(`${memberKey(agentDeviceId, providerId)}\u0000${modelId}`);
+      return mapped?.routeProviderId === merged ? { providerId: merged, modelId: mapped.modelId } : null;
+    },
+  };
+}
+
+/**
+ * 将虚拟 `sroute:` 条目还原为对应展开路由的真实成员身份，避免把 `sroute:` 写入跨设备收藏或偏好记忆。
+ */
+export function resolveMobileSourceRouteStoredIdentity(
+  sourceRoutes: Pick<MobileSourceRouteProviders, 'hit'>,
+  providerId: string,
+  modelId: string,
+): { providerId: string; modelId: string; agentDeviceId: string | null } | null {
+  if (!isMobileSourceRouteProviderId(providerId)) {
+    return { providerId, modelId, agentDeviceId: null };
+  }
+  const hit = sourceRoutes.hit(providerId, modelId);
+  if (!hit) return null;
+  return {
+    providerId: hit.candidate.providerId,
+    modelId: hit.candidate.model,
+    agentDeviceId: hit.candidate.agentDeviceId ?? null,
+  };
+}
+
 /**
  * 草稿里记的是合并供应商成员的模型、却没显式记路由(升级前旧草稿或收藏)：开任务时仍按那条展开路由挑源。
+ * 隐藏的父供应商路由与 `sameModelsOnly` 成员(独立列在各自来源里)不隐式挂载。
  */
 export function implicitMobileSourceRouteSelection(
   payload: HostModelGroupsPayload | null | undefined,
   current: { providerId?: string | null; model: string; agentDeviceId?: string | null },
 ): { type: 'route'; id: string } | null {
   if (!payload || !current.providerId) return null;
+  const hiddenParents = new Set(payload.sourceRoutes.filter((route) => route.hidden).map((route) => route.id));
+  const listedAlone = new Set(
+    payload.sourceRoutes.flatMap((route) =>
+      route.sources
+        .filter((source) => source.sameModelsOnly)
+        .map((source) => `${route.id}\u0000${memberKey(source.agentDeviceId, source.providerId)}`),
+    ),
+  );
   const route = payload.expandedRoutes.find((item) =>
-    !item.hidden && item.candidates.some((candidate) =>
+    !item.hidden
+    && !hiddenParents.has(item.parent.id)
+    && item.candidates.some((candidate) =>
       !candidate.off
-      && candidate.agentKind !== 'acp'
       && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
       && candidate.providerId === current.providerId
-      && candidate.model === current.model,
+      && candidate.model === current.model
+      && !listedAlone.has(`${item.parent.id}\u0000${memberKey(candidate.agentDeviceId, candidate.providerId)}`),
     ),
   );
   return route ? { type: 'route', id: route.id } : null;

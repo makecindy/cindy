@@ -7729,6 +7729,7 @@ const MessageItem = memo(function MessageItem({
             sessionRunning={sessionRunning}
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
+            isPendingPersist={message.isPendingPersist}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}

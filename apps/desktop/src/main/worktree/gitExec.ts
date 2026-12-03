@@ -110,6 +110,8 @@ export interface GitExecOpts {
   signal?: AbortSignal;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
+  /** Optional streaming callback invoked for each CR/LF-delimited stderr line (best-effort; errors ignored). */
+  onStderrLine?: (line: string) => void;
   /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
   maxBuffer?: number;
   /**
@@ -528,6 +530,39 @@ function execFileOnce(
       child.stderr?.on('data', onProgress);
       child.once('close', () => child.stderr?.removeListener('data', onProgress));
       renew();
+    }
+
+    if (opts?.onStderrLine && child.stderr) {
+      const emitLine = opts.onStderrLine;
+      let pendingStderr = '';
+      const onStderrData = (chunk: Buffer | string) => {
+        if (settled || timedOut) return;
+        const lines = (pendingStderr + chunk.toString()).split(/[\r\n]/);
+        pendingStderr = (lines.pop() ?? '').slice(-1024);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            emitLine(trimmed);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      const onStderrClose = () => {
+        child.stderr?.removeListener('data', onStderrData);
+        const tail = pendingStderr.trim();
+        pendingStderr = '';
+        if (tail && !settled && !timedOut) {
+          try {
+            emitLine(tail);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      child.stderr.on('data', onStderrData);
+      child.prependOnceListener('close', onStderrClose);
     }
 
     function startTreeCleanup(

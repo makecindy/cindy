@@ -10,7 +10,7 @@
 > `packages/model-providers/src/**/unifiedSelection*`、`packages/device-link/src/**/modelFavorites*`、
 > `apps/desktop/src/renderer/state/modelFavorites.ts`、
 > `apps/desktop/scripts/fixtures/{model-selector-performance,model-selector-remote-repro,plugin-engines,model-selector-entries}/**`、
-> 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
+> 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{GhostFormDialogHost,OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
 > `apps/desktop/src/renderer/components/chat/GhostCardModelSelect.tsx`、
 > `apps/desktop/src/renderer/components/settings/{HookWorkspacePrefsEditor,ImChatSettingsSection,ImDefaultSettingsSection,ModelGroupsSection,SubagentModelSection}.tsx`、
 > `apps/desktop/src/renderer/features/{bots/BotModelChainEditor,cc-agent/CreateWorkerPopover,cloud-settings/CloudImSettings,scheduler/components/ScheduleChips}.tsx`
@@ -114,7 +114,7 @@ Mobile `useMobileModelQuotas`、`unifiedMobilePicker`；共享模型准入 `unif
   | `chat` | 输入框新任务草稿、已有任务（`ChatInput`，传 `quickConfig`：固定上限宽度、远程控制时底栏写电脑名） | 可点 | 完整配置，记「最近」 |
   | `task-config` | 定时任务、Worker、伙伴 / Bot、能建任务的插件「模型与任务」、分叉目标 | 可点 | 完整配置；Worker 与定时任务只对 Codex / Pi 存速度 |
   | `im-config` | IM 新对话默认、群聊模型、IM 项目与模型、云端 IM | 可点（无速度） | 引擎、模型、推理强度；不存速度 |
-  | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`） | 可点 | 只对这一次请求有效 |
+  | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`、`cindy.form` 的 `model` 字段） | 可点 | 只对这一次请求有效 |
   | `model-only` | 辅助模型、Subagent、只有快问快答的插件 | 说明文字 | 只存模型（快问快答是本机直发的一次性请求，不拉起引擎，不读推理强度与速度） |
   | `route-source` | 智能路由的来源 | 说明文字 | 只用目录推荐配置，不读个人收藏 |
 

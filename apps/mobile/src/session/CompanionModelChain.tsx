@@ -1,8 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { normalizeCompanionModelRoute, type CompanionModelRoute } from '@cindy/maker-shared/model-route';
 import { findCatalogModel } from '@cindy/model-providers';
 import { buildMobileModelSections } from './providerModelSections';
 import { mobileProviderAccountTitle } from './mobileModelRowPresentation';
+import { useHostModelGroupsState } from './hostModelGroups';
 import { iconSize, lineHeight } from '@/theme';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight, Plus } from 'lucide-react-native';
@@ -68,16 +69,31 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
     connectionEpoch: link.connectionEpoch,
   });
   const allPluginEngines = [...pluginEngines.engines, ...remotePluginEngines.engines];
+  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(
+    deviceId,
+    maker,
+    chain.some(route => !!route.modelGroup && !modelGroups?.some(item => item.id === route.modelGroup)),
+  );
   const following = values.followsDefault === true;
   const routeRow = (route: CompanionModelRoute) => {
     const remote = route.agentDeviceId ? routeCatalogs.find(item => item.deviceId === route.agentDeviceId) : undefined;
     const group = route.modelGroup ? modelGroups?.find(item => item.id === route.modelGroup) : undefined;
+    const expandedRoute = !group && route.modelGroup
+      ? hostModelGroupsPayload?.expandedRoutes.find(item => item.id === route.modelGroup)
+      : undefined;
     const effort = route.effort ? t(`models.options.effortLevels.${route.effort}`, { defaultValue: route.effort }) : '';
     let title: string;
     let detail: string;
     if (group) {
       title = group.name;
       detail = modelGroupHint(group, t);
+    } else if (expandedRoute) {
+      title = expandedRoute.name;
+      detail = [
+        expandedRoute.parent.name,
+        effort,
+        route.fastMode ? t(route.fastMode === 'ultrafast' ? 'models.options.speed.ultrafast' : 'models.options.fastMode') : '',
+      ].filter(Boolean).join(' · ');
     } else if (route.harness === 'acp') {
       const engine = findPluginEngine(allPluginEngines, route.providerId, route.agentDeviceId ?? null);
       title = pluginEngineModelName(engine, route.model)
@@ -136,6 +152,8 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
     connectionEpoch: link.connectionEpoch,
   });
   const allPluginEngines = [...pluginEngines.engines, ...remotePluginEngines.engines];
+  const { payload: hostModelGroupsPayload } = useHostModelGroupsState(deviceId, maker, visible);
+  const lastSelectedRouteRef = useRef<CompanionModelRoute | null>(null);
   const agent = route?.harness === 'claude' ? 'claude-code' : route?.harness === 'codex' || route?.harness === 'pi' ? route.harness : 'pi';
   const activePluginEngine = route?.harness === 'acp' && route.providerId
     ? {
@@ -145,15 +163,34 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
         ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
       }
     : null;
-  const selectPluginEngine = (selection: MobilePluginEngineSelection) => onSelect({
-    agentDeviceId: selection.deviceId ?? null,
-    harness: 'acp',
-    model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-    providerId: selection.providerId,
-    effort: selection.effort ?? '',
-    fastMode: false,
-  });
-  const select = async (config: MobileModelConfiguration, source?: { deviceId: string | null }) => onSelect({ agentDeviceId: source?.deviceId ?? null, harness: config.agent === 'claude-code' ? 'claude' : config.agent, model: config.modelId, providerId: config.providerId, effort: config.effort, fastMode: config.fast });
+  const selectPluginEngine = (selection: MobilePluginEngineSelection) => {
+    const next: CompanionModelRoute = {
+      agentDeviceId: selection.deviceId ?? null,
+      harness: 'acp',
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      providerId: selection.providerId,
+      effort: selection.effort ?? '',
+      fastMode: false,
+    };
+    lastSelectedRouteRef.current = next;
+    return onSelect(next);
+  };
+  const select = async (config: MobileModelConfiguration, source?: { deviceId: string | null }) => {
+    const next: CompanionModelRoute = {
+      agentDeviceId: source?.deviceId ?? null,
+      harness: config.agent === 'claude-code' ? 'claude' : config.agent,
+      model: config.modelId,
+      providerId: config.providerId,
+      effort: config.effort,
+      fastMode: config.fast,
+    };
+    lastSelectedRouteRef.current = next;
+    return onSelect(next);
+  };
+  const attachSourceRoute = useCallback((routeId: string | null) => {
+    if (!routeId || !lastSelectedRouteRef.current) return;
+    onSelect({ ...lastSelectedRouteRef.current, modelGroup: routeId });
+  }, [onSelect]);
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
     remotePluginEngines.refresh();
@@ -172,6 +209,7 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
   };
   const groupRows = (modelGroups ?? []).filter(group => !!route?.model || group.fallback)
     .map(group => ({ id: group.id, title: group.name, subtitle: modelGroupHint(group, t), selected: route?.modelGroup === group.id }));
+  const hasSourceRoutes = (hostModelGroupsPayload?.sourceRoutes.length ?? 0) > 0;
   return <ModelPickerSheet visible={visible} onClose={onClose} onClosed={onClosed} providers={catalog.ready ? catalog.providers : []}
     modelVisibilityOverrides={catalog.modelVisibilityOverrides} providersReady={catalog.ready}
     flatOptions={[]} agentKind={agent} capabilities={null} activeModelId={route?.harness === 'acp' ? '' : (route?.model ?? '')} selectedProviderId={route?.harness === 'acp' ? null : (route?.providerId ?? null)}
@@ -183,7 +221,17 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
       agents: ['claude-code', 'codex', 'pi'],
       loadCapabilities: async agent => { const value = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent)); if (!value) throw new Error('Capabilities unavailable'); return value; },
       onSelect: select,
-      ...(groupRows.length ? { modelGroups: { rows: groupRows, onSelect: selectGroup } } : {}),
+      ...(groupRows.length || hasSourceRoutes
+        ? {
+            modelGroups: {
+              rows: groupRows,
+              onSelect: selectGroup,
+              ...(hasSourceRoutes ? { sourceRoutesPayload: hostModelGroupsPayload } : {}),
+              activeRouteId: route?.modelGroup ?? null,
+              onAttach: attachSourceRoute,
+            },
+          }
+        : {}),
       ...(allPluginEngines.length || activePluginEngine
         ? {
             pluginEngines: {
