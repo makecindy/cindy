@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
@@ -296,6 +298,10 @@ interface BackgroundJob {
   done: boolean;
   killed: boolean;
   readOffset: number;
+  notifyOnExit: boolean;
+  startedEpoch: number;
+  completedObserved: boolean;
+  exitNotified: boolean;
 }
 
 export interface ShellSessionOptions {
@@ -304,6 +310,17 @@ export interface ShellSessionOptions {
   isAllowedCwd: (cwd: string) => boolean;
   /** 后台命令输出文件所在目录(本机)。 */
   tempDir?: string;
+  /** 读取当前停止代次，用于在后台命令启动时快照归属代次。 */
+  backgroundNotificationEpoch?: () => number;
+  /** 工作类后台命令自然退出时通知上层续跑。 */
+  onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
+  /** 模型读到已完成态或主动结束后台命令时通知上层去重/撤回待发续跑。 */
+  onBackgroundJobObserved?: (id: string) => void;
+  /**
+   * 「仍在运行、退出时会唤醒会话」的后台命令数变化时通知(启动、退出、KillShell、停止代次变化、关闭)。
+   * 回合在命令跑完之前就结束了，界面靠它显示任务仍在后台工作。每次给的都是当前总数，不靠调用方配对。
+   */
+  onBackgroundWorkChanged?: (workingCount: number) => void;
 }
 
 /** Git Bash 的 pwd 使用 MSYS 挂载路径，权限与后续文件工具必须回到 Windows 本机路径。 */
@@ -319,6 +336,7 @@ export class ShellSession {
   private readonly jobs = new Map<string, BackgroundJob>();
   private readonly tempDir: string;
   private closed = false;
+  private reportedWork = 0;
 
   constructor(private readonly opts: ShellSessionOptions) {
     this.cwd = opts.workingDir;
@@ -382,13 +400,20 @@ export class ShellSession {
   }
 
   /** 后台执行：立即返回编号与输出文件位置。 */
-  async startBackground(command: string, startCwd: string): Promise<ShellCommandResult> {
+  async startBackground(
+    command: string,
+    startCwd: string,
+    startedEpochOverride?: number,
+  ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
+    // 在任何异步准备（mkdir / 写临时脚本）之前快照停止代次，避免停止期间启动的旧作业落到新代次。
+    const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
     this.pruneJobs();
     if ([...this.jobs.values()].filter((job) => !job.done).length >= MAX_BACKGROUND_JOBS) {
       return { text: `Too many background commands are running (limit ${MAX_BACKGROUND_JOBS}). Stop one with KillShell first.`, isError: true };
     }
     await fsp.mkdir(this.tempDir, { recursive: true });
+    if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const id = `bash_${randomUUID().slice(0, 8)}`;
     const outputPath = path.join(this.tempDir, `${id}.output`);
     const shell = resolveExecutorShell();
@@ -400,6 +425,10 @@ export class ShellSession {
       file = await writeScriptFile(this.tempDir, shell, startCwd, body);
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
+    }
+    if (this.closed) {
+      void file.cleanup();
+      return { text: 'The shell session has ended.', isError: true };
     }
     const out = fs.openSync(outputPath, 'w');
     let child: ChildProcess;
@@ -417,19 +446,49 @@ export class ShellSession {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
     fs.closeSync(out);
-    const job: BackgroundJob = { id, command, outputPath, child, exitCode: null, done: false, killed: false, readOffset: 0 };
+    const notifyOnExit = this.opts.onBackgroundJobExit !== undefined
+      && classifyBackgroundCommand(command) === 'work';
+    const job: BackgroundJob = {
+      id,
+      command,
+      outputPath,
+      child,
+      exitCode: null,
+      done: false,
+      killed: false,
+      readOffset: 0,
+      notifyOnExit,
+      startedEpoch,
+      completedObserved: false,
+      exitNotified: false,
+    };
+    const emitExit = (exitCode: number | null, errored: boolean): void => {
+      if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
+      job.exitNotified = true;
+      this.opts.onBackgroundJobExit?.({ id, exitCode, errored }, job.startedEpoch);
+    };
     child.once('exit', (code) => {
       job.exitCode = code;
       job.done = true;
       void file.cleanup();
+      this.syncBackgroundWork();
+      emitExit(code, false);
     });
     child.once('error', () => {
       job.done = true;
       void file.cleanup();
+      this.syncBackgroundWork();
+      emitExit(null, true);
     });
     this.jobs.set(id, job);
+    this.syncBackgroundWork();
+    const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
+      || this.opts.backgroundNotificationEpoch() === startedEpoch;
+    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
+      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+      : '';
     return {
-      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.`,
+      text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
   }
@@ -465,6 +524,10 @@ export class ShellSession {
       }
     }
     const status = job.killed ? 'killed' : job.done ? 'completed' : 'running';
+    if (job.done && !job.completedObserved) {
+      job.completedObserved = true;
+      this.opts.onBackgroundJobObserved?.(id);
+    }
     const lines = [
       `<status>${status}</status>`,
       ...(job.done && job.exitCode !== null ? [`<exit_code>${job.exitCode}</exit_code>`] : []),
@@ -476,16 +539,50 @@ export class ShellSession {
   killBackground(id: string): ShellCommandResult {
     const job = this.jobs.get(id);
     if (!job) return { text: `No background command found with ID: ${id}`, isError: true };
-    if (job.done) return { text: `Background command ${id} has already finished.`, isError: false };
+    if (job.done) {
+      if (!job.completedObserved) {
+        job.completedObserved = true;
+        this.opts.onBackgroundJobObserved?.(id);
+      }
+      return { text: `Background command ${id} has already finished.`, isError: false };
+    }
     job.killed = true;
+    job.completedObserved = true;
+    this.opts.onBackgroundJobObserved?.(id);
     terminate(job.child);
+    // 被结束的命令不会再唤醒会话：不等进程真正退出就不再算作仍在工作。
+    this.syncBackgroundWork();
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
+  }
+
+  /**
+   * 重新统计「仍在运行、退出时会唤醒会话」的后台命令并在数目变化时上报。用户停止回合(停止代次变化)
+   * 后由上层调用：停止前启动的命令跑完也不会再唤醒，不再算作仍在工作。
+   */
+  syncBackgroundWork(): void {
+    let working = 0;
+    if (!this.closed) {
+      const epoch = this.opts.backgroundNotificationEpoch?.();
+      for (const job of this.jobs.values()) {
+        if (job.done || job.killed || !job.notifyOnExit) continue;
+        if (epoch !== undefined && job.startedEpoch !== epoch) continue;
+        working += 1;
+      }
+    }
+    if (working === this.reportedWork) return;
+    this.reportedWork = working;
+    try {
+      this.opts.onBackgroundWorkChanged?.(working);
+    } catch {
+      // 只影响展示，不为它打断命令收尾。
+    }
   }
 
   /** 任务结束：结束所有后台命令并清理输出文件。 */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.syncBackgroundWork();
     for (const job of this.jobs.values()) {
       if (!job.done) terminate(job.child);
       await fsp.rm(job.outputPath, { force: true });

@@ -254,6 +254,31 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
   });
 
+  // `subscribe.defaultOn` opts a pure optimisation plugin into applying to every task. It is accepted
+  // only with optimisation-only controls, so a provider can never become a default through it
+  // (plugin-security-and-authoring.md §5, protocol contract, unit).
+  it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
+    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
+    const hooks = ['will-model-request', 'did-tool-result'];
+    expect(validateGhostManifest({ ...base, subscribe: { hooks, defaultOn: true } }))
+      .toMatchObject({ ok: true, manifest: { subscribe: { hooks, defaultOn: true } } });
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' }, { defaultOn: true },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
+    // Declared on a Host that did not know it: still installs, and is not a default there.
+    expect(validateGhostManifest({ ...base, subscribe: { hooks } })).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
+    // Historical records from such a Host stay loadable; only the default-on capability is dropped.
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const stored = validateStoredGhostManifest({ ...base, subscribe });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
+    }
+  });
+
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {
     const base = {
       ...validManifest,

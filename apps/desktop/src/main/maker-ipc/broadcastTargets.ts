@@ -10,11 +10,13 @@
 import type { BrowserWindow } from 'electron';
 
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
+import { isPrewarmedSecondaryWindow } from '../secondaryWindowRegistry.js';
 import { isAppContentWindow } from '../windowFocusClassifier.js';
 
 export interface MakerBroadcastTargetDeps {
   isAppContentWindow?: (win: BrowserWindow) => boolean;
   isResourceUsageWebContentsId?: (webContentsId: number) => boolean;
+  isPrewarmedSecondaryWindow?: (win: BrowserWindow) => boolean;
 }
 
 export function shouldReceiveMakerBroadcast(
@@ -26,6 +28,8 @@ export function shouldReceiveMakerBroadcast(
   if (!wc || wc.isDestroyed()) return false;
   const checkAppContent = deps.isAppContentWindow ?? isAppContentWindow;
   if (!checkAppContent(win)) return false;
+  const checkPrewarmedSecondary = deps.isPrewarmedSecondaryWindow ?? isPrewarmedSecondaryWindow;
+  if (checkPrewarmedSecondary(win)) return false;
   const checkResourceUsage = deps.isResourceUsageWebContentsId ?? isResourceUsageWebContentsId;
   if (typeof wc.id === 'number' && checkResourceUsage(wc.id)) return false;
   return true;

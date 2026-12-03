@@ -87,6 +87,8 @@ export interface SetupMigrationServiceDeps {
   access(): { remoteControlEnabled: boolean; keepAwake: boolean };
   /** Built-in keys saved here (ids only). */
   builtinKeys(): ReadonlySet<string>;
+  /** Plugin keys (`plugin:<ns>:<ghostId>`) whose declared user keys are already saved here. */
+  pluginSecretsComplete?(): ReadonlySet<string>;
   sshHostIds(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
@@ -95,7 +97,12 @@ export interface SetupMigrationServiceDeps {
   readState(): PersistedSetupMigrationState;
   writeState(next: PersistedSetupMigrationState): Promise<void>;
   /** Live completion of a checklist item; null when only the user can tell. */
-  checklistItemDone(item: SetupMigrationChecklistItem): boolean | null;
+  checklistItemDone(item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null>;
+  /**
+   * Optional per-pass factory so one `state()` / `apply()` checklist check shares host reads
+   * (e.g. `scanAllSkills`, `listSources`) across all pending items without caching across calls.
+   */
+  createChecklistDoneChecker?(): (item: SetupMigrationChecklistItem) => boolean | null | Promise<boolean | null>;
   /** True when this computer has none of the user's plugins, providers or MCP yet. */
   looksNew(): Promise<boolean>;
   /** Earlier-version data was brought over during this process's sign-in. */
@@ -249,6 +256,12 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     } catch {
       builtinKeys = new Set(snapshot.hints.builtinKeys);
     }
+    let pluginSecretsComplete: ReadonlySet<string>;
+    try {
+      pluginSecretsComplete = deps.pluginSecretsComplete?.() ?? new Set<string>();
+    } catch {
+      pluginSecretsComplete = new Set<string>();
+    }
     if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
     const settings = deps.settingsGroups.map((group) => {
       let customized: Record<string, unknown> = {};
@@ -257,7 +270,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       } catch {
         customized = {};
       }
-      return { id: group.id, platforms: group.platforms, customized };
+      return { id: group.id, platforms: group.platforms, samePlatformOnly: group.samePlatformOnly, customized };
     });
     const planId = randomUUID();
     const plan = buildSetupPlan({
@@ -276,6 +289,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       builtinTools,
       access: deps.access(),
       builtinKeys,
+      pluginSecretsComplete,
       sshHostIds,
     });
     prune();
@@ -329,7 +343,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         },
       );
       // Items finished by this run (keys copied, servers added) are shown done right away.
-      const checklist = result.checklist.map((item) => (isChecklistItemDone(item) ? { ...item, done: true } : item));
+      const checklist = await evaluateChecklist(result.checklist);
       if (deps.ownerKey() === owner) {
         const current = deps.readState();
         await deps.writeState({
@@ -348,13 +362,21 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     }
   }
 
-  function isChecklistItemDone(item: SetupMigrationChecklistItem): boolean {
-    if (item.done) return true;
-    try {
-      return deps.checklistItemDone(item) === true;
-    } catch {
-      return false;
-    }
+  async function evaluateChecklist(
+    items: readonly SetupMigrationChecklistItem[],
+  ): Promise<SetupMigrationChecklistItem[]> {
+    if (items.length === 0 || items.every((item) => item.done)) return [...items];
+    const check = deps.createChecklistDoneChecker?.() ?? deps.checklistItemDone;
+    return Promise.all(
+      items.map(async (item) => {
+        if (item.done) return item;
+        try {
+          return (await check(item)) === true ? { ...item, done: true } : item;
+        } catch {
+          return item;
+        }
+      }),
+    );
   }
 
   async function state(): Promise<SetupMigrationState> {
@@ -363,9 +385,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const lastRun = persisted.lastRun
       ? {
           ...persisted.lastRun,
-          checklist: persisted.lastRun.checklist.map((item) =>
-            isChecklistItemDone(item) ? { ...item, done: true } : item,
-          ),
+          checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;
     return { lastRun };

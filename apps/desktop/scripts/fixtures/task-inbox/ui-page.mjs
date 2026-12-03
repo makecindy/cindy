@@ -11,6 +11,9 @@ export default {
     },
   },
   cases: {
+    'worktree-roundtrip': {
+      about: 'A dismissed worktree group stays hidden after switching to the list and back',
+    },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
       // Leave room next to the sidebar for its cascading desktop menus.
@@ -47,6 +50,22 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'worktree-roundtrip') {
+      const toggle = page.locator('[data-task-list-mode-toggle]');
+      const strip = page.getByTestId('inbox-environment-health');
+      await toggle.click();
+      await strip.waitFor();
+      await ui.capture('paused');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.dismiss') }).click();
+      await strip.waitFor({ state: 'detached' });
+      await toggle.click();
+      await page.locator('[data-project-header]').first().waitFor();
+      await toggle.click();
+      await page.locator('[data-task-inbox-section="inbox"]').waitFor();
+      await ui.capture('returned-to-inbox');
+      assert.equal(await strip.count(), 0);
+      return;
+    }
     if (ui.case === 'cleared') {
       await page.evaluate(() => {
         window.__confettiSeen = false;

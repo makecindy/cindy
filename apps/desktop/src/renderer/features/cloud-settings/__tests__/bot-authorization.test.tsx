@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
@@ -250,7 +250,12 @@ it('clears a credential draft when the channel card is collapsed', async () => {
 // The new controller must never save model or group settings to this computer or
 // to an official hook. Mock only the heavy picker, keep the native view/controller.
 // The props the controller passes to the target pickers that these tests inspect.
-type PickerProps = { deviceId: string; onUnifiedSelect: (selection: Record<string, unknown>) => unknown };
+type PickerProps = {
+  deviceId: string;
+  onUnifiedSelect: (selection: Record<string, unknown>) => unknown;
+  fallbackOption?: { active: boolean; onSelect: () => unknown };
+  configurationEnabled?: unknown;
+};
 const pickers = vi.hoisted(() => ({ model: null as PickerProps | null, permission: null as PickerProps | null }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: PickerProps) => {
@@ -299,7 +304,10 @@ it('saves an admitted target route, rejects a local-only route and resets only t
     claudeCode: saved.value?.claudeCode,
   });
   view.rerender(<CloudImSettings {...props} states={{ imFeishu: saved }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.defaults.useAutomatic' }));
+  // 「自动选择」是列表首行(model-selector-unified §1.2);云端 IM 的推理强度照常可调。
+  expect(pickers.model!.fallbackOption?.active).toBe(false);
+  expect(pickers.model!.configurationEnabled).toBeUndefined();
+  await act(async () => { await pickers.model!.fallbackOption!.onSelect(); });
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   const [automatic] = await client.read(['imFeishu']);
   expect(automatic.value?.claudeCode).toEqual({ modelId: '', providerId: null, effort: 'high' });

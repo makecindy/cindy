@@ -1,5 +1,6 @@
 import { BotGroupProcess } from './BotGroupProcess';
-import { FileText } from 'lucide-react';
+import { Bot, FileText } from 'lucide-react';
+import { groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -38,7 +39,15 @@ import { ShareMessageCheckbox } from '@/components/chat/ShareMessageCheckbox';
 import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { SHARE_EXCLUDE_ATTR, SHARE_MESSAGE_ATTR, SHARE_SESSION_ATTR } from '@/lib/shareConversationImage';
+import {
+  SHARE_CONTINUED_ATTR,
+  SHARE_EXCLUDE_ATTR,
+  SHARE_IDENTITY_ATTR,
+  SHARE_MESSAGE_ATTR,
+  SHARE_SESSION_ATTR,
+  SHARE_SPEAKER_ATTR,
+  SHARE_STRIP_CLASS_ATTR,
+} from '@/lib/shareConversationImage';
 import { ChatReadReceipt } from './ChatMessageReaders';
 import { cn } from '@/lib/utils';
 import type {
@@ -607,18 +616,53 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     </div>
   ) : null;
 
+  const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
+  const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
+  const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
+  const selfMember = self ? members.find(member => member.isSelf === true) : undefined;
+  const resolvedAuthorName = authorName
+    || (selfMember ? (selfMember.nickname?.trim() || selfMember.displayName?.trim() || selfMember.name) : '')
+    || message.authorName;
+  const resolvedAvatar = props.avatar ?? (selfMember
+    ? { name: resolvedAuthorName || selfMember.name, avatar: selfMember.avatar ?? null, avatarUrl: selfMember.avatarUrl, avatarColor: selfMember.avatarColor ?? null }
+    : { name: resolvedAuthorName, avatar: null, avatarColor: null });
+  const speakerKey = attribution
+    ? `${self ? 'self:' : ''}mask:${attribution.self.id}:${attribution.companion.id}`
+    : self
+      ? `self:${message.authorBotId || resolvedAuthorName}`
+      : `${message.authorKind}:${message.authorBotId || resolvedAuthorName}`;
+  const shareSpeakerAttr = shareable ? {
+    [SHARE_SPEAKER_ATTR]: speakerKey,
+    [SHARE_CONTINUED_ATTR]: continued ? '' : undefined,
+  } : {};
+
+  const exportAuthor = sharing && shareable
+    ? groupShareSpeaker(message, selfMember ?? members.find(member => member.botId === message.authorBotId), attribution?.self)
+    : null;
+  const exportHeader = exportAuthor && (
+    <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }}
+      className="flex max-w-full select-none items-center gap-1 text-13 font-medium leading-[1.54] text-[var(--text-primary)]">
+      {exportAuthor.isBuddy && <Bot size={14} role="img" aria-label={t('bots.groupChat.server.settings.teammateTag')}
+        className="shrink-0 text-[var(--text-secondary)]" />}
+      <span className="min-w-0 truncate">{exportAuthor.name}</span>
+    </span>
+  );
+
   if (message.kind === 'message' && self) {
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
         <article
           {...shareAttrs}
+          {...shareSpeakerAttr}
+          {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: attribution ? 'ml-10 pr-10' : 'ml-10' } : {})}
           data-testid={message.outbox ? "bot-group-outbox" : undefined}
           data-status={message.outbox?.status}
           aria-busy={sending && message.outbox?.status !== 'failed' ? true : undefined}
-          className={cn('group/message chat-bubble-layout relative flex min-w-0 justify-end rounded-lg py-0.5', sharing && 'ml-10', attribution && 'pr-10')}
+          className={cn('group/message chat-bubble-layout relative flex min-w-0 items-start justify-end gap-2.5 rounded-lg py-0.5', sharing && 'ml-10', attribution && 'pr-10')}
         >
           {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
           <div className={cn('flex min-w-0 flex-col items-end gap-1.5 transition-opacity', share ? 'chat-bubble-column max-w-[min(560px,calc(100%-var(--chat-bubble-gutter,120px)))]' : CHAT_BUBBLE_COLUMN_CLASS, sending && message.outbox?.status !== 'failed' && 'opacity-60')}>
+            {exportHeader}
             <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", threadPreview && "self-stretch")}>
               {share ? <div className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
               {/* A short root and its wider thread entry share the column width and both edges. */}
@@ -647,7 +691,24 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} /> : null}
             {sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
           </div>
-          {attribution ? <div className="absolute right-0 top-0 w-8"><GroupMaskMessageAvatar messageId={message.id} attribution={attribution} /></div> : null}
+          {sharing && shareable ? (
+            <>
+              <div
+                {...{ [SHARE_IDENTITY_ATTR]: 'show' }}
+                style={{ display: 'none' }}
+                className="flex w-7 shrink-0 justify-start"
+              >
+                <BotAvatar bot={attribution?.self ?? resolvedAvatar} size="sm" />
+              </div>
+              <span
+                aria-hidden
+                {...{ [SHARE_IDENTITY_ATTR]: 'spacer' }}
+                style={{ display: 'none' }}
+                className="w-7 shrink-0"
+              />
+            </>
+          ) : null}
+          {attribution ? <div {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="absolute right-0 top-0 w-8"><GroupMaskMessageAvatar messageId={message.id} attribution={attribution} /></div> : null}
         </article>
       </Row>
     );
@@ -685,45 +746,61 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   }
   // A legacy plan is signed by its human creator; present the organizer without changing authorship.
   const isPlanCard = message.kind === 'plan';
-  const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
-  const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
-  const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
+  const authorAvatarNode = attribution ? <>
+    <span {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="contents"><GroupMaskMessageAvatar messageId={message.id} attribution={attribution} /></span>
+    {exportAuthor && <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }} className="inline-flex">
+      <BotAvatar bot={attribution.self} size="sm" />
+    </span>}
+  </> : <BotAvatar bot={resolvedAvatar} size="sm" />;
+  const authorHeaderContent = (
+    <>
+      <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
+      {props.external ? <BotGroupExternalBadge /> : null}
+      {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
+      {isPlanCard ? <BotGroupOrganizerTag /> : null}
+      {props.stepNumber ? <BotGroupNameTag>{t('bots.groupChat.timeline.stepTag', { count: props.stepNumber })}</BotGroupNameTag> : null}
+      {props.ownerOf ? <BotGroupNameTag>{t('bots.groupChat.ownerOf', { name: props.ownerOf })}</BotGroupNameTag> : null}
+      {timed ? (
+        <time dateTime={dateTime} className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+          {clock}
+        </time>
+      ) : null}
+    </>
+  );
   return (
     <Row {...rowProps} block={continued ? 'continued' : 'author'}>
       <article
         {...shareAttrs}
+        {...shareSpeakerAttr}
+        {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: 'ml-8' } : {})}
         className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
       >
         {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
         <div className="flex w-7 shrink-0 justify-end">
           {continued ? (
-            <time
-              dateTime={dateTime}
-              className="select-none pt-0.5 text-11 leading-5 tabular-nums text-[var(--text-tertiary)] opacity-0 group-hover/message:opacity-100"
-            >
-              {clock}
-            </time>
+            <>
+              <time
+                dateTime={dateTime}
+                {...{ [SHARE_IDENTITY_ATTR]: 'continued-only' }}
+                className="select-none pt-0.5 text-11 leading-5 tabular-nums text-[var(--text-tertiary)] opacity-0 group-hover/message:opacity-100"
+              >
+                {clock}
+              </time>
+              {sharing && shareable ? (
+                <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }} className="inline-flex">
+                  {authorAvatarNode}
+                </span>
+              ) : null}
+            </>
           ) : (
-            attribution ? <GroupMaskMessageAvatar messageId={message.id} attribution={attribution} />
-              : <BotAvatar bot={props.avatar ?? { name: authorName, avatar: null, avatarColor: null }} size="sm" />
+            authorAvatarNode
           )}
         </div>
         <div className="chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1">
-          {!continued ? (
-            <span className="flex min-w-0 max-w-full select-none items-baseline gap-1.5">
-              <span className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{authorName}</span>
-              {props.external ? <BotGroupExternalBadge /> : null}
-              {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
-              {isPlanCard ? <BotGroupOrganizerTag /> : null}
-              {props.stepNumber ? <BotGroupNameTag>{t('bots.groupChat.timeline.stepTag', { count: props.stepNumber })}</BotGroupNameTag> : null}
-              {props.ownerOf ? <BotGroupNameTag>{t('bots.groupChat.ownerOf', { name: props.ownerOf })}</BotGroupNameTag> : null}
-              {timed ? (
-                <time dateTime={dateTime} className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
-                  {clock}
-                </time>
-              ) : null}
-            </span>
-          ) : null}
+          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className="flex min-w-0 max-w-full select-none items-baseline gap-1.5">
+            {authorHeaderContent}
+          </span>}
+          {exportHeader}
           <div className={cn('relative flex min-w-0 flex-col', CHAT_BUBBLE_COLUMN_CLASS,
             message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
             {message.process && message.process.groupId === props.reactionGroupId ? <BotGroupProcess process={message.process}

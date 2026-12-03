@@ -8,19 +8,24 @@ import path from 'node:path';
  *   1. Per-session precreated operation queue (WorktreeManager)
  *   2. Per-repo worktree creation queue (`withRepoWorktreeQueue`)
  *   3. Per-worktree physical resource lock (`withWorktreeResourceLock`)
- *   4. Process-wide heavy Multibox clone queue (`withMultiboxHeavyOpQueue`, concurrency = 1)
+ *   4. Process-wide heavy Multibox clone queue (`withMultiboxHeavyOpQueue`,
+ *      per-repo concurrency = 1, cross-repo concurrency = 2)
  *
  * Lightweight non-Multibox `git worktree add --no-checkout` across different repos
  * never enters the Multibox queue and continues to run concurrently without regression.
  */
 
-export const MULTIBOX_MAX_CONCURRENCY = 1;
+export const MULTIBOX_MAX_CONCURRENCY = 2;
 
 interface QueueWaiter {
   resolve: () => void;
   reject: (error: unknown) => void;
   signal?: AbortSignal;
   onAbort?: () => void;
+}
+
+interface MultiboxWaiter extends QueueWaiter {
+  repoKey?: string;
 }
 
 interface RepoQueueState {
@@ -32,7 +37,8 @@ const repoQueues = new Map<string, RepoQueueState>();
 
 let multiboxLimit = MULTIBOX_MAX_CONCURRENCY;
 let multiboxActive = 0;
-const multiboxWaiters: QueueWaiter[] = [];
+const activeMultiboxRepos = new Set<string>();
+const multiboxWaiters: MultiboxWaiter[] = [];
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -137,26 +143,45 @@ export async function withRepoWorktreeQueue<T>(
   }
 }
 
+export interface MultiboxQueueOptions extends WorktreeQueueOptions {
+  /**
+   * Canonical base repository path. When provided, at most one Multibox
+   * operation runs per repository while distinct repositories may overlap up
+   * to `MULTIBOX_MAX_CONCURRENCY`, avoiding cross-repo head-of-line blocking.
+   */
+  baseRepo?: string;
+}
+
 /**
  * Process-wide concurrency cap for heavy Multibox clones (`git multibox add`
- * during both creation and restoration). Acquire strictly as a leaf lock inside
- * per-repo / per-worktree locks.
+ * during both creation and restoration). Enforces at most 1 active clone per
+ * canonical repository and up to `MULTIBOX_MAX_CONCURRENCY` across distinct
+ * repositories. Acquire strictly as a leaf lock inside per-repo / per-worktree locks.
  */
 export async function withMultiboxHeavyOpQueue<T>(
   fn: () => Promise<T>,
-  options?: WorktreeQueueOptions,
+  options?: MultiboxQueueOptions,
 ): Promise<T> {
   const signal = options?.signal;
   if (signal?.aborted) {
     throw createAbortError(signal.reason);
   }
 
-  if (multiboxActive < multiboxLimit) {
+  const repoKey = options?.baseRepo ? await canonicalRepoKey(options.baseRepo) : undefined;
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  const canAcquire =
+    multiboxActive < multiboxLimit && (!repoKey || !activeMultiboxRepos.has(repoKey));
+
+  if (canAcquire) {
     multiboxActive += 1;
+    if (repoKey) activeMultiboxRepos.add(repoKey);
   } else {
     options?.onQueueWaitStart?.();
     await new Promise<void>((resolve, reject) => {
-      const waiter: QueueWaiter = { resolve, reject, signal };
+      const waiter: MultiboxWaiter = { resolve, reject, signal, repoKey };
       if (signal) {
         const onAbort = () => {
           const idx = multiboxWaiters.indexOf(waiter);
@@ -174,16 +199,23 @@ export async function withMultiboxHeavyOpQueue<T>(
   const release = () => {
     if (released) return;
     released = true;
-    while (multiboxWaiters.length > 0 && multiboxActive <= multiboxLimit) {
-      const next = multiboxWaiters.shift()!;
+    if (repoKey) activeMultiboxRepos.delete(repoKey);
+    multiboxActive = Math.max(0, multiboxActive - 1);
+    // Wake eligible waiters in FIFO order, skipping waiters whose repository is
+    // still held by another active slot so distinct repos never starve behind it.
+    while (multiboxActive < multiboxLimit) {
+      const idx = multiboxWaiters.findIndex(
+        (waiter) => !waiter.repoKey || !activeMultiboxRepos.has(waiter.repoKey),
+      );
+      if (idx === -1) break;
+      const [next] = multiboxWaiters.splice(idx, 1);
       if (next.signal && next.onAbort) {
         next.signal.removeEventListener('abort', next.onAbort);
       }
-      // Slot transfers directly to the woken waiter (multiboxActive unchanged).
+      multiboxActive += 1;
+      if (next.repoKey) activeMultiboxRepos.add(next.repoKey);
       next.resolve();
-      return;
     }
-    multiboxActive = Math.max(0, multiboxActive - 1);
   };
 
   if (signal?.aborted) {
@@ -205,7 +237,12 @@ export async function isRepoWorktreeQueueBusy(baseRepo: string): Promise<boolean
   return repoQueues.get(key)?.active === true;
 }
 
-/** Whether the process-wide Multibox heavy-op slot is currently saturated. */
+/** Whether any heavy Multibox operation is currently active in this process. */
+export function hasActiveMultiboxHeavyOp(): boolean {
+  return multiboxActive > 0;
+}
+
+/** Whether all process-wide Multibox heavy-op slots are currently saturated. */
 export function isMultiboxHeavyOpQueueBusy(): boolean {
   return multiboxActive >= multiboxLimit;
 }
@@ -220,12 +257,15 @@ export async function isWorktreeCreationQueueBusy(
   useMultibox: boolean,
 ): Promise<boolean> {
   if (useMultibox && isMultiboxHeavyOpQueueBusy()) return true;
-  return isRepoWorktreeQueueBusy(baseRepo);
+  const key = await canonicalRepoKey(baseRepo);
+  if (useMultibox && activeMultiboxRepos.has(key)) return true;
+  return repoQueues.get(key)?.active === true;
 }
 
 /** Test-only reset to ensure clean isolation between unit tests. */
 export function resetWorktreeConcurrencyForTest(limit = MULTIBOX_MAX_CONCURRENCY): void {
   repoQueues.clear();
+  activeMultiboxRepos.clear();
   multiboxWaiters.length = 0;
   multiboxActive = 0;
   multiboxLimit = limit;

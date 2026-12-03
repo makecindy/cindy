@@ -221,10 +221,19 @@ export function trackGhostCardFormDelivery(
   });
 }
 /** Retire an editor's failed barrier without letting chat overtake an in-flight edit. */
-export function releaseGhostCardFormDelivery(scope: string, key: string): void {
+export function releaseGhostCardFormDelivery(
+  scope: string,
+  key: string,
+  expected?: Promise<boolean>,
+): void {
   const entries = deliveries.get(scope);
   const delivery = entries?.get(key);
-  if (!delivery) return;
+  if (!delivery || (expected && delivery !== expected)) return;
+  if (expected) {
+    entries!.delete(key);
+    if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
+    return;
+  }
   void delivery.then(() => {
     if (entries!.get(key) === delivery) entries!.delete(key);
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);

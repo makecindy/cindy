@@ -2,15 +2,27 @@ import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, parkHistoryDiskWrite, readHistoryDisk,
+  writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import type { RemoteMessage } from '@/session/types';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
   mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 
 const files = vi.hoisted(() => new Map<string, string>());
+// Holds the next disk write open so a test can act while it is in flight.
+const gate = vi.hoisted(() => ({ holdNext: false, release: null as null | (() => void) }));
+const appState = vi.hoisted(() => new Set<(state: string) => void>());
+vi.mock('react-native', () => ({ AppState: { addEventListener: (_event: string, listener: (state: string) => void) => {
+  appState.add(listener);
+  return { remove: () => { appState.delete(listener); } };
+} } }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (name: string) => files.get(name) ?? null,
-  write: async (name: string, value: string) => { files.set(name, value); },
+  write: async (name: string, value: string) => {
+    if (gate.holdNext) { gate.holdNext = false; await new Promise<void>(resolve => { gate.release = resolve; }); }
+    files.set(name, value);
+  },
   remove: async (name: string) => { files.delete(name); },
   files: async () => [...files.keys()],
 }) }));
@@ -37,6 +49,78 @@ function transport() {
 }
 afterEach(async () => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); await clearHistoryDisk(); setMobileAuthOwner(null); });
 describe('persistent history integration', () => {
+  // Android back-navigation stall (v0.1.150 emulator, 300-800 messages: 2-8 s on the way back,
+  // GC 0.45-1.96 s): blur wrote the snapshot synchronously and unmount wrote it again. Entry:
+  // mountRemoteHistoryView + the real disk cache over an in-memory IO. Leaving writes nothing;
+  // the background flush writes once; a newer write for the task replaces the parked one.
+  // Minimal failure: leave a task with a pending debounce -> immediate disk write. Tier: unit.
+  it('parks the snapshot on leave and writes it once when the app goes to the background', async () => {
+    setMobileAuthOwner('leave-path');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'leave-task', source);
+    const leave = mount(entry, source);
+    await entry.view.refresh();
+    entry.view.setActive(false);
+    leave();
+    await Promise.resolve();
+    expect(files.size).toBe(0);
+    await flushParkedHistoryDiskWrites();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('network');
+    const written = files.size;
+    await flushParkedHistoryDiskWrites();
+    expect(files.size).toBe(written);
+
+    // A read-ahead after leaving is newer than the parked snapshot; the flush must not undo it.
+    source.readHistoryView.mockResolvedValue({ version: 1, items: [...snapshot('second visit').items], hasMore: false, nextCursor: null });
+    const again = mount(entry, source);
+    await entry.view.refresh();
+    entry.view.setActive(false);
+    again();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).not.toContain('second visit');
+    await writeHistoryDisk(historyDiskAuthority('d', 'leave-task'), snapshot('read ahead'));
+    await flushParkedHistoryDiskWrites();
+    expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'leave-task')))).toContain('read ahead');
+  });
+  // PR #14249 review: the flush took every parked snapshot up front, so a direct write for task B
+  // during task A's write was then overwritten by B's older parked snapshot (stale cold start,
+  // outbox-released messages missing offline). Minimal failure: park A and B, write B while A's
+  // write is in flight -> B ends with the parked snapshot. Tier: unit.
+  it('does not let a parked snapshot overwrite a newer write made while the flush runs', async () => {
+    setMobileAuthOwner('flush-race');
+    const a = historyDiskAuthority('d', 'task-a');
+    const b = historyDiskAuthority('d', 'task-b');
+    await readHistoryDisk(a); // Load the store index before holding writes.
+    parkHistoryDiskWrite(a, snapshot('parked a'));
+    parkHistoryDiskWrite(b, snapshot('parked b'));
+    gate.holdNext = true;
+    const flush = flushParkedHistoryDiskWrites();
+    await vi.waitFor(() => expect(gate.release).not.toBeNull());
+    const newer = writeHistoryDisk(b, snapshot('outbox handoff b'));
+    gate.release!();
+    gate.release = null;
+    await Promise.all([flush, newer]);
+    expect(JSON.stringify(await readHistoryDisk(b))).toContain('outbox handoff b');
+    expect(JSON.stringify(await readHistoryDisk(a))).toContain('parked a');
+  });
+  // PR #14249 review: the root background listener is registered before the open task page's
+  // listener, and the page parks its snapshot (setActive(false) cancels the debounce) only in
+  // its own listener. Flushing synchronously missed the task the user was reading when pressing
+  // Home. Entry: startHistoryDiskBackgroundFlush + mountRemoteHistoryView with listeners in that
+  // order. Minimal failure: background while the debounce is pending -> nothing written. Tier: unit.
+  it('writes the open task when the page parks it after the root background listener', async () => {
+    setMobileAuthOwner('background-order');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'open-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    const stop = startHistoryDiskBackgroundFlush();
+    const page = (state: string) => { if (state !== 'active') findRemoteHistoryView('d', 'open-task')?.setActive(false); };
+    appState.add(page);
+    try {
+      for (const listener of [...appState]) listener('background');
+      await vi.waitFor(async () => expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'open-task')))).toContain('network'), { timeout: 500 });
+    } finally { appState.delete(page); stop(); }
+  });
   it('restores an evicted sixth task from disk without a network request', async () => {
     setMobileAuthOwner('five-task-cache');
     const source = transport();
@@ -50,7 +134,8 @@ describe('persistent history integration', () => {
       } });
     }
     expect(findRemoteHistoryView('d', 'saved-task')).toBeUndefined();
-    expect(await readHistoryDisk(historyDiskAuthority('d', 'saved-task'))).not.toBeNull();
+    // Eviction writes the parked snapshot right after the navigation that caused it.
+    await vi.waitFor(async () => expect(await readHistoryDisk(historyDiskAuthority('d', 'saved-task'))).not.toBeNull());
     const offline = transport();
     const reopened = getRemoteHistoryView('d', 'saved-task', offline);
     expect(reopened.view).not.toBe(entry.view);
@@ -96,6 +181,8 @@ describe('persistent history integration', () => {
     reopened.view.reset();
     await reopened.view.refresh();
     leave();
+    // Leaving parks the snapshot; going to the background writes it.
+    await flushParkedHistoryDiskWrites();
     expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 's')))).toContain('fresh');
   });
   it.each(['UNSUPPORTED_CAPABILITY', 'CHANNEL_NOT_ALLOWED'])('clears an existing %s before activation retries, preserving transient-error caches', async (code) => {

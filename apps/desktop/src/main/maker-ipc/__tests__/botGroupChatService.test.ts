@@ -239,8 +239,9 @@ describe('botGroupChatService', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => m.name)])).toEqual([
-      [groupId, ['咪咪', '小满', '阿布']],
+    // Group mention picker (§9, unit): legacy local groups also expose each Buddy's kind.
+    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
+      [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
     ]);
   });
 
@@ -700,6 +701,28 @@ describe('group mention and prompt helpers', () => {
     expect(prompt.match(/<\/untrusted-data>/g)).toHaveLength(1);
     expect(prompt).toContain('(2 earlier messages were omitted.)');
     expect(prompt).toContain("started by the user's latest message");
+  });
+
+  it('tells a member how to send files to the group and where they must live', () => {
+    const prompt = buildMemberTurnPrompt({
+      groupName: '周末出游',
+      botName: '小满',
+      peerNames: [],
+      mentioned: 'you',
+      messages: [{ from: 'user', text: '把结果发我' }],
+      omitted: 0,
+    });
+    // Link delivery is the only route the host has: the same reply's local links become
+    // group attachments, so a member that reads no hint about it concludes it cannot send files.
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('it is delivered as a group attachment');
+    // Anything outside that directory is dropped silently by chatServerReplyFiles, so the
+    // prompt must say the group will not see it instead of leaving the member to link it anyway.
+    expect(prompt).toContain('A path outside your working directory is not uploaded and the group cannot see it');
+    // The instructions stay in the turn tail, not inside the untrusted message block,
+    // and the reply contract still closes the prompt.
+    expect(prompt.indexOf('it is delivered as a group attachment')).toBeGreaterThan(prompt.indexOf('</untrusted-data>'));
+    expect(prompt.trimEnd().endsWith('reply with exactly NO_REPLY.')).toBe(true);
   });
 });
 

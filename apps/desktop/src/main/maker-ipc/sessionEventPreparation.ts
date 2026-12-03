@@ -253,6 +253,7 @@ export function prepareSessionEvent(
     });
   }
   if (event.type === 'account_usage' && event.source === 'codex' && !session.remoteHostId && !session.agentDeviceId
+      && (event.data as { type?: unknown } | undefined)?.type !== 'codex/usage_receipt'
       && !(event.data as { [NATIVE_SUBSCRIPTION_ACCOUNT]?: boolean })?.[NATIVE_SUBSCRIPTION_ACCOUNT]) {
     pendingCodexAccountUsageSnapshot = event.data;
   }

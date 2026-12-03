@@ -21,16 +21,26 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { applyPluginEnginePick, buildRemoteCreateSessionOptions, type NewSessionDraft } from '@/session/newSession';
+import {
+  applyPluginEnginePick,
+  applyRemoteAgentPick,
+  buildRemoteCreateSessionOptions,
+  type NewSessionDraft,
+} from '@/session/newSession';
 import {
   buildPluginEngineGroups,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
+  MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
   getCachedPluginEngines,
+  invalidateControlledPluginEnginesCache,
+  invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
   loadControlledPluginEngines,
   loadPluginEngines,
+  prefetchControlledPluginEngineIcons,
+  prefetchPluginEngineIcons,
   normalizeOfferedRemotePluginEngines,
   normalizePluginEngines,
   parseControlledModelLocations,
@@ -278,6 +288,31 @@ describe('creating a task on a plugin engine', () => {
   it('leaves the built-in options untouched when no engine is picked', () => {
     expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, null))).toMatchObject({
       agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true, agentDeviceId: 'mac-mini',
+    });
+  });
+
+  // 2026-12-01 防御性回归：若草稿曾残留 pluginEngine，取消插件引擎或改选远程内置模型后不得继续幽灵发送 acp。
+  // 最小失败输入：带 pluginEngine + agentDeviceId 的草稿经 applyPluginEnginePick(_, null) 或 applyRemoteAgentPick(_, remote)。
+  it('clears a stale pluginEngine when switching back to a local or remote built-in model', () => {
+    const poisoned = applyPluginEnginePick(draft, {
+      providerId: DSH, model: 'deepseek-v4', effort: 'high', permissionMode: 'default', agentDeviceId: 'mac-studio',
+    });
+    const localOpts = buildRemoteCreateSessionOptions(applyPluginEnginePick(poisoned, null));
+    expect(localOpts).toMatchObject({
+      agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true,
+    });
+    expect(localOpts).not.toHaveProperty('agentDeviceId');
+
+    const remoteOpts = buildRemoteCreateSessionOptions(
+      applyPluginEnginePick(
+        applyRemoteAgentPick(poisoned, {
+          deviceId: 'mac-mini', agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'medium', fastMode: false,
+        }),
+        null,
+      ),
+    );
+    expect(remoteOpts).toMatchObject({
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'medium', fastMode: false, agentDeviceId: 'mac-mini',
     });
   });
 });
@@ -660,5 +695,90 @@ describe('a task running on a plugin engine', () => {
       agentDeviceId: 'share:plugin-1',
       fastMode: false,
     });
+  });
+
+  // 协议兼容(plugin-harnesses.md 2026-11-30): 收到 maker:plugin-engines:changed 时保留旧缓存防闪烁、
+  // 失败不清除失效标记、卸载后不发补读、并在活跃读取在途失效后自动补读一次。
+  it('retains cached engines on push invalidation, keeps stale on failure, stops trailing reads when inactive, and rereads when active', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('acct-push-invalidation');
+      const [engine] = normalizePluginEngines([desktopView]);
+      setCachedPluginEngines('desk-push', [engine!], true);
+
+      // Invalidating outside an in-flight read keeps cached entries visible and makes icon prefetch re-read.
+      invalidatePluginEnginesCache('desk-push');
+      expect(getCachedPluginEngines('desk-push')).toEqual([engine]);
+
+      // A failed read keeps the cached list and leaves the device stale so the next prefetch retries.
+      const failingList = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValueOnce([engine!]);
+      const failingReader = { listPluginEngines: failingList, refreshPluginEngines: async () => undefined };
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(1);
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(2);
+      // Once succeeded for the current generation, a subsequent prefetch reuses the cache.
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(2);
+
+      // An empty catalogue (e.g. legacy host whose plugin was not yet ready) retries on full prefetch,
+      // but push-driven `onlyStale` prefetch skips unrelated non-stale empty catalogues.
+      setCachedPluginEngines('desk-empty', [], true);
+      const emptyList = vi.fn<() => Promise<MobilePluginEngine[]>>(async () => []);
+      const emptyReader = { listPluginEngines: emptyList, refreshPluginEngines: async () => undefined };
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(0);
+      await prefetchPluginEngineIcons('desk-empty', emptyReader);
+      expect(emptyList).toHaveBeenCalledTimes(1);
+      invalidatePluginEnginesCache('desk-empty');
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(2);
+
+      // Same `onlyStale` gating for controlled remote/shared routes on push invalidations.
+      const controlledInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(0);
+      invalidateControlledPluginEnginesCache('host-empty', 'studio-empty');
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(1);
+
+      // Invalidating while an active read is in-flight queues one coalesced trailing re-read; inactive skips it.
+      let resolveInactive!: (list: MobilePluginEngine[]) => void;
+      const inactiveList = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveInactive = resolve; }));
+      let stillActive = true;
+      const inactiveRun = loadPluginEngines(
+        'desk-push',
+        { listPluginEngines: inactiveList, refreshPluginEngines: async () => undefined },
+        { isActive: () => stillActive },
+      );
+      invalidatePluginEnginesCache('desk-push');
+      stillActive = false;
+      resolveInactive([engine!]);
+      await inactiveRun;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+      expect(inactiveList).toHaveBeenCalledTimes(1);
+
+      let resolveFirst!: (list: MobilePluginEngine[]) => void;
+      const updatedEngine: MobilePluginEngine = { ...engine!, name: 'DeepSeek Harness v2' };
+      const listPluginEngines = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveFirst = resolve; }))
+        .mockImplementationOnce(async () => [updatedEngine]);
+      const reader = { listPluginEngines, refreshPluginEngines: async () => undefined };
+
+      const first = loadPluginEngines('desk-push', reader, { isActive: () => true });
+      expect(listPluginEngines).toHaveBeenCalledTimes(1);
+      invalidatePluginEnginesCache('desk-push');
+      resolveFirst([engine!]);
+      await first;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+      expect(listPluginEngines).toHaveBeenCalledTimes(2);
+      expect(getCachedPluginEngines('desk-push')).toEqual([updatedEngine]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

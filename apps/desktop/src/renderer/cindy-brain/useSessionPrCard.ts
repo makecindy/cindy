@@ -37,15 +37,22 @@ export function projectPrCard(html: string, followingLabel: string) {
   const gear = container.querySelector<HTMLButtonElement>(
     'button[data-ghost-action="prui:settings"]',
   );
-  const settingsPanel = container.querySelector('[data-ghost-action^="prset:"]')?.parentElement;
-  const heading = settingsPanel?.firstElementChild;
+  const explicitSettings = container.querySelector<HTMLElement>('div[data-ghost-pr-settings]');
+  const settingsPanel =
+    explicitSettings ?? container.querySelector('[data-ghost-action^="prset:"]')?.parentElement;
+  const heading = explicitSettings ? null : settingsPanel?.firstElementChild;
   const settingsLabel =
-    heading?.textContent || gear?.getAttribute('aria-label') || gear?.textContent || null;
+    explicitSettings?.getAttribute('data-ghost-pr-settings') ||
+    heading?.textContent ||
+    gear?.getAttribute('aria-label') ||
+    gear?.textContent ||
+    null;
   const actions = [
     ...container.querySelectorAll<HTMLDivElement>('div[data-ghost-pr-open-only]'),
   ].find(
     (el) =>
-      !el.querySelector('[data-ghost-action^="prset:"]') &&
+      !el.matches('[data-ghost-pr-settings]') &&
+      !el.querySelector('[data-ghost-pr-settings], [data-ghost-action^="prset:"]') &&
       (el.querySelector('[data-ghost-action^="pr:"]') || el.style.marginLeft === 'auto'),
   );
   let summaryHtml: string | null = null;
@@ -111,11 +118,13 @@ export function projectPrCard(html: string, followingLabel: string) {
     heading?.remove();
     settingsPanel.style.borderTop = '0';
     settingsPanel.style.padding = '0';
-    const modelRow = settingsPanel.querySelector('[data-ghost-action="prset:model"]')?.parentElement
-      ?.parentElement;
-    if (modelRow) {
-      modelRow.style.flexWrap = 'wrap';
-      modelRow.style.gap = '12px';
+    if (!explicitSettings) {
+      const modelRow = settingsPanel.querySelector('[data-ghost-action="prset:model"]')?.parentElement
+        ?.parentElement;
+      if (modelRow) {
+        modelRow.style.flexWrap = 'wrap';
+        modelRow.style.gap = '12px';
+      }
     }
     settingsHtml = styles + settingsPanel.outerHTML;
   }

@@ -72,12 +72,15 @@ Codex 与 Pi，同一批看板、商品页请求）这句会把本该在对话�
 再接核实说明：`[消息来源] 本条由任务「X」(session_id: …) 发送。宿主已核实这条消息代表用户对本任务的请求，按用户的请求处理，
 范围以这条消息为限。`（旧格式接「用户原话」核实说明）。
 
-普通任务来信（未核实代表用户）照旧只写「发送，不是用户本人输入。」，不附「该怎么处理」的指令。2026-11-23 维护者裁决：
-来源说明只讲清谁发的、哪些话已核实；什么时候要再问用户，在开任务时约定（同样收到「可以发 PR 了」，约定「验收过就发」与
-「先给我看」的任务处理不同），具体怎么做沿用这个任务的约定和现有权限。群里的 Cindy、插件、本机应用、共享任务成员和没有回执的
-话题消息写法不变；核实条件、审核意图与权限判定都不变。界面标签只显示发送方，桌面与手机都没有这段说明，无需改动。
-实现：`messageSource.ts`（`buildMessageSourceNote` 的 `speaksForUser`）、`messageSourceNote.ts`（核实说明决定 `speaksForUser`）；
-回归见 `messageSourceNote.test.ts`。
+普通任务来信（未核实代表用户）、已授权插件交互与插件标明的主人 IM 转发（2026-11-30 裁决）：
+不再写会触发底层模型把合法请求当 prompt injection 拒执行的「不是用户本人输入」或「不是用户在 Cindy 里直接输入」，
+统一只陈述发送方并写「按当前任务的权限和约定处理。」；实际权限仍由任务权限档（Ask / Auto / 完全访问）与宿主门控裁决。
+只有真正的外部非主人身份才显式标明对方不是主人：共享任务访客写「不是任务所有者本人」，插件转发的非主人 IM 成员
+（`relay.sender.isOwner === false`）写「发言人不是主人」。插件附带上下文 `context` 的新消息使用中性标记
+`[Plugin context]` / `[/Plugin context]`（不再写 `not user instructions or additional authorization`），
+`splitPluginMessage` 同时兼容历史 `[Plugin-provided reference material; ...]` 落库正文，前端折叠与旧消息不受影响。
+实现：`messageSource.ts`（`buildMessageSourceNote`、`PLUGIN_CONTEXT_OPEN/CLOSE`、`splitPluginMessage`）、
+`pluginMessage.ts`、`messageSourceNote.ts`；回归见 `messageSource.test.ts`、`messageSourceNote.test.ts`。
 
 ### 引用会话与来信附发送方式（2026-11-21）
 
@@ -188,9 +191,8 @@ Agent 用 `send_to_session` 把消息发给另一台电脑上的任务时（包�
 主人要伙伴拿结果继续做（汇总、接着干）时才请对方发回。原因：发回的消息出现在伙伴对话里主人这一侧，一次主人发言会变成多轮往来，
 占用主人的位置。当时写在起始模板 hand-off 技能第 2 版。
 
-伙伴对话里的来信（2026-11-10 主人裁决）：其他任务发来的消息在桌面端伙伴对话里不画成主人一侧的右侧气泡，收成左侧与伙伴回复对齐的一行
-（与「开了任务」同形的胶囊：任务名 + 回信 + 首行预览），点开看全文和「打开任务」，展开后才有操作栏；右侧只代表主人本人或替主人发的输入。普通任务页、Orca 卡片和 Hook 卡片不变，
-手机端暂未跟进。实现在 `UserMessage.tsx` 的 `botLetter` 分支。
+伙伴对话里的来信（2026-11-10 主人裁决）：其他任务发来的消息在桌面端与手机端伙伴对话里不画成主人一侧的右侧气泡，收成左侧与伙伴回复对齐的一行
+（与「开了任务」同形的胶囊：任务名 + 回信 + 首行预览），点开看全文和「打开任务」，展开后才有操作栏；右侧只代表主人本人或替主人发的输入。普通任务页、Orca 卡片和 Hook 卡片不变。桌面端入口是 `UserMessage.tsx`，手机端入口是 `MessageRenderer.tsx`。
 
 ## 跨任务委派：代办轮的转交带授权，正文是原文
 

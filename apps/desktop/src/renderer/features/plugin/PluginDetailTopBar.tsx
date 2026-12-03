@@ -133,9 +133,9 @@ export function PluginDetailTopBar({
     <div
       data-testid="plugin-detail-top-bar"
       className={cn(
-        'sticky top-0 z-page-float w-full',
+        'plugin-detail-top-bar sticky top-0 z-page-float w-full',
         'transition-[background-color] duration-[var(--motion-fast,150ms)] motion-reduce:transition-none',
-        scrolled ? 'bg-[var(--surface)]' : 'bg-transparent',
+        scrolled ? 'plugin-detail-scroll-mask bg-[var(--surface)]' : 'bg-transparent',
         isMac && [
           'after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-[var(--border-default)]',
           'after:transition-opacity after:duration-[var(--motion-fast,150ms)] motion-reduce:after:transition-none',

@@ -113,3 +113,42 @@ it('treats a system without loginctl as having no login session, but not other f
   h.exec.mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(new Error('timeout'));
   expect(await resolveLinuxGraphicalSession({ DISPLAY: ':99' })).toEqual({ kind: 'unavailable' });
 });
+
+// GNOME Wayland sets both WAYLAND_DISPLAY and XWayland DISPLAY; discovery must bind
+// only to the active local Type=wayland logind session verified against systemd user env.
+it.each([
+  ['wayland-0', 'yes', 'no', 'wayland', { kind: 'session', id: '2' }],
+  ['wayland-1', 'yes', 'no', 'wayland', { kind: 'none' }],
+  ['wayland-0', 'no', 'no', 'wayland', { kind: 'unavailable' }],
+  ['wayland-0', 'yes', 'yes', 'wayland', { kind: 'none' }],
+  ['wayland-0', 'yes', 'no', 'x11', { kind: 'unavailable' }],
+])(
+  'discovers only the matching local GNOME Wayland session: %s active=%s remote=%s envType=%s',
+  async (waylandDisplay, active, remote, envType, expected) => {
+    vi.stubGlobal('process', { ...process, getuid: () => 1000 });
+    h.exec
+      .mockResolvedValueOnce({ stdout: 'Display=2\nSessions=2 4\n' })
+      .mockResolvedValueOnce({
+        stdout: `User=1000\nType=wayland\nActive=${active}\nRemote=${remote}\nDisplay=\n`,
+      })
+      .mockResolvedValueOnce({ stdout: 'User=1000\nType=tty\nRemote=no\n' })
+      .mockResolvedValueOnce({
+        stdout: `WAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_SESSION_TYPE=${envType}\n`,
+      });
+    expect(
+      await resolveLinuxGraphicalSession({ WAYLAND_DISPLAY: waylandDisplay, DISPLAY: ':0' }),
+    ).toEqual(expected);
+    expect(h.exec).toHaveBeenCalledWith(
+      '/usr/bin/loginctl',
+      ['show-user', '1000', '-p', 'Display', '-p', 'Sessions'],
+      expect.any(Object),
+    );
+    if (remote === 'no') {
+      expect(h.exec).toHaveBeenCalledWith(
+        '/usr/bin/systemctl',
+        ['--user', 'show-environment'],
+        expect.any(Object),
+      );
+    }
+  },
+);

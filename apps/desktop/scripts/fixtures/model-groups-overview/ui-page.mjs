@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 // says where it is on a second line, and an automatically combined route says so next to its name.
 // Minimal failing input: an account used by a route in each part is drawn twice; the computers and accounts sit inside
 // one part instead of in columns shared by both; a whole-provider route is missing from the map or draws a cell per model; quota is
-// read by resolving every expanded model; the latest task is not marked on the combined route; the recent
+// read by resolving every expanded model; the recent
 // list is open by default or the row under the map cannot open it.
 export default {
   name: 'model-groups-overview', entry: './fixture.tsx', viewport: { width: 960, height: 760 },
@@ -32,13 +32,86 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
-    default: { about: 'One route by model and two that combine whole providers; the latest task went through a combined one' },
+    default: { about: 'One route by model and two that combine whole providers' },
+    'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
+    'merged-source': { about: 'A route by model takes a model of a combined provider as one source: the map, the source row and the picker', data: { mergedSource: true }, viewport: { width: 1100, height: 860 } },
+    'merged-source-busy': { about: 'Three routes by model with five sources that refer to combined providers: how crowded the map gets', data: { mergedSource: true, busy: true }, viewport: { width: 1100, height: 980 } },
     mixed: { about: 'The picker rail and the task usage indicator state the same mixed balance as the map, and point out only quota about to reset unused', data: { mixed: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'quota-history') {
+      await page.waitForFunction(() => document.querySelector('[data-model-group-node="route:quota"] [data-model-group-node-left]')?.textContent === '80%');
+      assert.equal(await page.locator('[data-model-group-node^="source:"]').count(), 2);
+      assert.equal(await page.locator('[data-model-group-node^="source:"] [data-model-group-node-left]').allTextContents().then((texts) => texts.includes('20%')), false);
+      await ui.capture('current-quota');
+      return;
+    }
+    if (ui.case === 'merged-source-busy') {
+      await page.locator('[data-model-group-node="route:code"]').waitFor();
+      await page.waitForFunction(() => document.querySelectorAll('[data-model-group-node^="account:"]').length === 10);
+      const sonnetRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first();
+      const opusRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Opus' }).first();
+      const agyMember = page.locator('[data-model-group-node^="source:provider"]').filter({ hasText: 'Antigravity' }).first();
+      const agyAccount = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'kai@example.com' }).first();
+      // Antigravity only lends Claude Opus, not Claude Sonnet: Sonnet shows 3 sources while Opus shows 4.
+      assert.match(await sonnetRef.locator('[data-model-group-node-detail]').textContent(), /3/);
+      assert.match(await opusRef.locator('[data-model-group-node-detail]').textContent(), /4/);
+      await ui.capture('map');
+      await page.locator('[data-model-group-node="route:code"]').hover();
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity accounts');
+      await ui.capture('hover-route');
+      await page.locator('[data-model-group-node="route:auto:anthropic"]').hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), '');
+      await ui.capture('hover-merged');
+      await sonnetRef.hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity accounts');
+      await ui.capture('hover-reference');
+      // Reverse hover: hovering Antigravity highlights Opus reference and routes using Opus, but never Sonnet or route:code.
+      await agyMember.hover();
+      assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
+      assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
+      return;
+    }
+    if (ui.case === 'merged-source') {
+      // 2026-12-01 user decision: a model of a combined provider is one source of a route by model. Demo stage: the map,
+      // the source row and the picker; choosing a member at dispatch is not built yet.
+      const reference = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Anthropic' }).first();
+      await reference.waitFor();
+      // The cell that refers to the combined provider states that provider's number, and so does the source row below.
+      const leftOf = async (locator) => Number((await locator.textContent()).replace(/\D/g, ''));
+      const mapLeft = await leftOf(page.locator('[data-model-group-node="route:auto:anthropic"] [data-model-group-node-left]'));
+      assert.equal(await leftOf(reference.locator('[data-model-group-node-left]')), mapLeft);
+      await ui.capture('map');
+      await reference.hover();
+      await ui.capture('map-hover');
+      await page.locator('[data-model-group-node="route:mine"]').click();
+      await page.locator('[data-model-group-candidate-merged]').first().waitFor();
+      const rowBalance = page.locator('[data-model-group-candidate-merged]').first().locator('[data-model-group-candidate-balance]');
+      await rowBalance.waitFor();
+      assert.equal(await leftOf(rowBalance), mapLeft, 'the source row states the same mixed balance as the map');
+      await ui.capture('route-detail');
+      const detail = page.getByTestId('model-group-route-detail');
+      await detail.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.addSource')) }).click();
+      await page.getByRole('listbox').waitFor();
+      await ui.capture('picker');
+      await page.locator('[data-rail-item="model-groups"]').click();
+      await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
+      await ui.capture('picker-merged');
+      await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
+      await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();
+      assert.equal(await detail.locator('[data-model-group-candidate-merged]').count(), 2);
+      // The plain OpenAI-Codex source is a member of the combined OpenAI provider just added: its row says it is counted once.
+      await detail.locator('[data-model-group-candidate="1"]').getByText(await ui.t('modelGroups.settings.coveredByMerged', { name: 'OpenAI' })).waitFor();
+      await ui.capture('added');
+      return;
+    }
     if (ui.case === 'mixed') {
       // 2026-11-30 user decision: wherever the choice is a route (or a provider with several accounts) the number is the
       // mix of its members, the same one the map states; a member running low is the route's business and gets no mark.
@@ -95,7 +168,10 @@ export default {
       await flyout.locator('[data-engine-capsule="codex"]').click();
       await candidate.getByText('OpenAI · Codex').waitFor();
       const oldCandidate = detail.locator('[data-model-group-candidate="2"]');
-      await oldCandidate.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.editSource')) }).click();
+      // Same provider and model IDs on both computers, with different display names.
+      const remoteField = oldCandidate.locator('[data-model-field]');
+      assert.match(await remoteField.getAttribute('aria-label'), /Shared Opus/);
+      await remoteField.click();
       // A provider on an old host has no selectable models. The same panel
       // still lets the user edit this row in place and choose a local source.
       await page.locator('[data-rail-item="provider:openai"]').click();
@@ -237,8 +313,9 @@ export default {
     const toggle = page.locator('[data-model-groups-recent-toggle]');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.locator('[data-model-group-decision]').count(), 0);
+    // 2026-12-01 (user decision): the map no longer marks the path of the latest task; nobody could tell what the dot meant.
+    assert.equal(await page.locator('[data-latest]').count(), 0);
     if (ui.case === 'empty') {
-      assert.equal(await page.locator('[data-latest]').count(), 0);
       await ui.capture('folded');
       await toggle.click();
       await page.locator('[data-model-groups-recent-toggle][aria-expanded="true"]').waitFor();
@@ -246,9 +323,6 @@ export default {
       await ui.capture('unfolded');
       return;
     }
-    // The latest task is marked on the combined route it went through and on the member it landed on.
-    assert.deepEqual(await page.locator('[data-latest]').evaluateAll((items) => items.map((item) => item.getAttribute('data-model-group-node')).sort()),
-      ['route:auto:anthropic', 'source:provider\u0000share:11111111-1111-4111-8111-111111111111\u0000anthropic'].sort());
     await ui.capture('folded');
     // Hovering an account opens the shared QuotaHoverCard tip with its detailed subscription windows and reset times
     // (2026-11-28 dash: hover on a specific account shows detailed subscription balance via Tips).
@@ -300,6 +374,27 @@ export default {
     assert.match(await tip.textContent(), /60%/);
     assert.equal(await coversRelated(), false);
     await ui.capture('route-tip');
+    // Electron UI regression: a transparent Radix wrapper left above a button
+    // must not intercept it. The existing detach check cannot detect hit testing.
+    const trigger = await cell('route:auto:openai').elementHandle();
+    const hitsTrigger = await tip.evaluate((card, button) => {
+      const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+      const { x, y, width, height } = button.getBoundingClientRect();
+      const centerX = x + width / 2;
+      const centerY = y + height / 2;
+      const originalStyle = wrapper.style.cssText;
+      try {
+        Object.assign(wrapper.style, {
+          position: 'fixed', top: '0', left: '0',
+          transform: `translate(${centerX - 10}px, ${centerY - 10}px)`,
+          opacity: '0',
+        });
+        return button.contains(document.elementFromPoint(centerX, centerY));
+      } finally {
+        wrapper.style.cssText = originalStyle;
+      }
+    }, trigger);
+    assert.equal(hitsTrigger, true, 'a lingering quota tooltip wrapper must let pointer input reach the button underneath');
     await page.mouse.move(4, 4);
     await tip.waitFor({ state: 'detached' });
     // A card with many windows (a route with four sources here; an account whose quota comes in several model groups)

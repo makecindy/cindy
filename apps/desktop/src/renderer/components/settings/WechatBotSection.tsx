@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { Check, FolderOpen, Loader2, RotateCw, Trash2, Unplug } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -18,11 +18,11 @@ import {
   ImBotBlockCard,
   ImBotPersonalWay,
   ImBotStatusText,
-  ImBotSubPage,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
-import { ImChannelProjectRows, usePersonalChannelProject } from './ImChannelProjectRows';
+import { ImBotDefaultsCard, usePersonalChannelProject } from './ImChannelProjectRows';
 import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
 import { ResetGroupButton } from '@/components/ui/reset-buttons';
@@ -489,7 +489,6 @@ function useWechatReplyTarget(wechat: ReturnType<typeof useWechatBot>): ImReplyT
 export function WechatBotSettings() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const nav = useImBotNav();
   const wechat = useWechatBot();
   const { state, channelSettings, isAuthorizing, isUnbinding, isUpdatingWorkingDir, authorize, cancelAuthorization,
     unbind, chooseWorkingDirectory, resetWorkingDirectory, isUpdatingCompanion } = wechat;
@@ -536,14 +535,11 @@ export function WechatBotSettings() {
   const inProject = !!usePersonalChannelProject('wechat').state?.projectDir;
   const authorizationPending = state.phase === 'authorizing' || state.phase === 'waiting_confirmation';
   const disabledByPolicy = state.phase === 'disabled_by_policy';
-
-  if (nav.page === 'model') {
-    return (
-      <ImBotSubPage title={t('settings.imBot.rows.model')} description={t('settings.imBot.apps.wechat')}>
-        <ImBotBlockCard><ImDefaultSettingsSection channel="wechat" embedded /></ImBotBlockCard>
-      </ImBotSubPage>
-    );
-  }
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const nav = useImBotNav();
+  useEffect(() => {
+    if (state.bound && nav.page === 'setup') nav.open('personal');
+  }, [state.bound, nav]);
 
   if (authorizationPending) {
     return (
@@ -585,36 +581,45 @@ export function WechatBotSettings() {
   }
 
   return (
-    <ImBotPersonalWay id="personal-im-wechat">
-      <SettingsCard>
-        <ImReplyTargetField target={replyTarget} setting="wechat" />
-        {toCompanion ? null : <ImChannelProjectRows channel="wechat" appName={t('settings.imBot.apps.wechat')} settingId={imBotSettings.wechat.id} />}
-        {toCompanion || inProject ? null : (
-          <SettingsBlock>
-            <WechatWorkingDirectory
-              settings={channelSettings}
-              pending={isUpdatingWorkingDir}
-              onChoose={() => void chooseWorkingDirectory()}
-              onReset={() => void resetWorkingDirectory()}
-            />
-          </SettingsBlock>
-        )}
-      </SettingsCard>
-      <SettingsCard>
-        <SettingsRow
-          wrap
-          title={t('settings.wechatBot.title')}
-          hint={<ImBotStatusText tone={STATUS_TONE[state.phase]}>{t(`settings.wechatBot.bound.notes.${state.phase}`)}</ImBotStatusText>}
-          trailing={<Button data-setting-id={imBotSettings.wechat.id} variant="secondary" size="sm" loading={isAuthorizing} type="button"
-            onClick={() => void handleAuthorize()}
-            disabled={isAuthorizing || isUpdatingCompanion || !channelSettings || disabledByPolicy}>
-            <RotateCw size={13} />
-            {t('settings.wechatBot.actions.rebind')}
-          </Button>}
-        />
-        <SettingsRow data-setting-id={imBotSettings.wechat.id} danger title={t('settings.imBot.rows.unbind')}
-          disabled={isUnbinding} onClick={() => void handleUnbind()} />
-      </SettingsCard>
-    </ImBotPersonalWay>
+    <ImPersonalBotLayout
+      id="personal-im-wechat"
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="wechat" />}
+      defaults={(
+        <>
+          <ImBotDefaultsCard channel="wechat" appName={t('settings.imBot.apps.wechat')} settingId={imBotSettings.wechat.id} />
+          {/* 选了项目时任务放进项目; 「不放进项目」时才看这个微信自己的对话目录。 */}
+          {inProject ? null : (
+            <SettingsCard>
+              <SettingsBlock>
+                <WechatWorkingDirectory
+                  settings={channelSettings}
+                  pending={isUpdatingWorkingDir}
+                  onChoose={() => void chooseWorkingDirectory()}
+                  onReset={() => void resetWorkingDirectory()}
+                />
+              </SettingsBlock>
+            </SettingsCard>
+          )}
+        </>
+      )}
+      connection={(
+        <SettingsCard>
+          <SettingsRow
+            wrap
+            title={t('settings.wechatBot.title')}
+            hint={<ImBotStatusText tone={STATUS_TONE[state.phase]}>{t(`settings.wechatBot.bound.notes.${state.phase}`)}</ImBotStatusText>}
+            trailing={<Button data-setting-id={imBotSettings.wechat.id} variant="secondary" size="sm" loading={isAuthorizing} type="button"
+              onClick={() => void handleAuthorize()}
+              disabled={isAuthorizing || isUpdatingCompanion || !channelSettings || disabledByPolicy}>
+              <RotateCw size={13} />
+              {t('settings.wechatBot.actions.rebind')}
+            </Button>}
+          />
+          <SettingsRow data-setting-id={imBotSettings.wechat.id} danger title={t('settings.imBot.rows.unbind')}
+            disabled={isUnbinding} onClick={() => void handleUnbind()} />
+        </SettingsCard>
+      )}
+    />
   );
 }

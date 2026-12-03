@@ -1,7 +1,7 @@
 import { HistoryViewController, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, parkHistoryDiskWrite, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -18,7 +18,11 @@ function pruneDetachedViews() {
   for (const [key, entry] of views) {
     // A live route still owns its controller. Release it when that route unmounts;
     // never create a second controller for an existing consumer.
-    if (!entry.consumers && !retained.has(key)) views.delete(key);
+    if (!entry.consumers && !retained.has(key)) {
+      views.delete(key);
+      // Disk is now its only copy. Write a parked snapshot after this navigation commits.
+      setTimeout(() => { void flushParkedHistoryDiskWrites(entry.deviceId, entry.sessionId); }, 0);
+    }
   }
 }
 subscribeRecentTasks(pruneDetachedViews);
@@ -98,6 +102,12 @@ export function mountRemoteHistoryView(
     timer = undefined;
     void writeHistoryDisk(writeAuthority, pendingSnapshot);
   };
+  // Leaving (blur or unmount) must not serialize on the navigation path; see parkHistoryDiskWrite.
+  const park = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    parkHistoryDiskWrite(writeAuthority, pendingSnapshot);
+  };
   const onSnapshot = () => {
     if (timer) clearTimeout(timer);
     const snapshot = entry.view.getSnapshot();
@@ -112,7 +122,7 @@ export function mountRemoteHistoryView(
     // A new authoritative snapshot after rewind gets new write authority. Old timers/unmounts
     // keep their old authority and cannot repopulate a cleared snapshot.
     writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);
-    if (!entry.view.isActive()) { persist(); return; }
+    if (!entry.view.isActive()) { park(); return; }
     timer = setTimeout(persist, 1200);
   };
   const unsubscribe = entry.view.subscribe(onSnapshot);
@@ -125,7 +135,8 @@ export function mountRemoteHistoryView(
   void entry.view.restoreCachedView(() => readHistoryDisk(authority)).finally(() => onCacheSettled?.());
   return () => {
     unsubscribe();
-    persist();
+    // Only a snapshot still waiting for its debounce needs parking; written ones are skipped.
+    if (timer) park();
     if (--entry.consumers > 0) return;
     entry.view.setActive(false);
     const key = keyFor(entry.deviceId, entry.sessionId);

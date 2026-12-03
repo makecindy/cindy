@@ -15,11 +15,14 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
+import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
 import { PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { LocalHomeList } from './ResidentHomeList';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { getActiveNativeModalCount } from './nativeModalPresentation';
 import { useWallpaper } from '@/theme/wallpaper';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
@@ -140,7 +143,7 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
 }
 
 export function SessionListDrawerSurface({ currentSessionId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
+  onClose, onClosed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight, onColumnReady, retainPresentation = false,
 }: {
   currentSessionId: string;
   /** The root owns this exit even after the originating route loses focus. */
@@ -164,6 +167,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   onSelectSession?(item: RemoteSessionListItem): void;
   runNavigation(action: () => void): void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
+  sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
   width: number;
   /** Floating drawer only: its right edge drags the shared task-list width,
@@ -514,10 +518,10 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
   const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} width={shownWidth} currentSessionId={currentSessionId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={persistent ? residentEdgeInset : edge.rowInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId}
     newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, newSessionInSystemBar, persistent, residentEdgeInset, edge.rowInset, selectsSession, selectHomeSession, runHomeNavigation]);
   // Remove a collapsed column in this render, before Home receives width=0.
   // The layout effect still settles motion and suppresses modal-close callbacks.
   // The existing native host keeps Fabric ownership while its plain content
@@ -532,7 +536,75 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
     <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
-  if (!mounted || collapsingColumn || sharedList && retainHome && persistent && !handoff) return <>{retainedHome}</>;
+  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
+  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
+  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
+  // Keep the floating <Modal> mounted after its first open and dismiss via
+  // `visible={false}` so iOS Fabric sends `_shouldPresent = NO` instead of
+  // tearing down `RCTModalHostView` while `visible={true}` (which adds a
+  // snapshot view and bypasses controlled `onDismiss`).
+  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
+  if (floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const floatingModalVisibleRef = useRef(floatingModalVisible);
+  floatingModalVisibleRef.current = floatingModalVisible;
+  const prevFloatingModalVisibleRef = useRef(false);
+  const modalPresentedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    const prev = prevFloatingModalVisibleRef.current;
+    prevFloatingModalVisibleRef.current = floatingModalVisible;
+    if (floatingModalVisible && !prev) {
+      modalPresentedAtRef.current = Date.now();
+      const activeNativeModals = getActiveNativeModalCount();
+      mobileDebugLog(activeNativeModals > 0 ? 'warn' : 'info', 'lifecycle', 'task drawer modal', {
+        event: 'present',
+        open,
+        mounted,
+        handoff: !!handoff,
+        activeNativeModals,
+      });
+    } else if (!floatingModalVisible && prev) {
+      const elapsedMs = modalPresentedAtRef.current !== null
+        ? Math.max(0, Date.now() - modalPresentedAtRef.current)
+        : undefined;
+      mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
+        event: 'hide',
+        open,
+        mounted,
+        persistent,
+        handoff: !!handoff,
+        ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+      });
+    }
+  }, [floatingModalVisible, handoff, mounted, open, persistent]);
+  useEffect(() => () => {
+    if (!floatingModalVisibleRef.current) return;
+    mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
+      event: 'unmount-while-visible',
+      open: openRef.current,
+      mounted: mountedRef.current,
+    });
+  }, []);
+  const handleFloatingModalShow = useCallback(() => {
+    mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
+      event: 'show',
+      open: openRef.current,
+      mounted: mountedRef.current,
+      activeNativeModals: getActiveNativeModalCount(),
+    });
+  }, []);
+  const handleFloatingModalDismiss = useCallback(() => {
+    const elapsedMs = modalPresentedAtRef.current !== null
+      ? Math.max(0, Date.now() - modalPresentedAtRef.current)
+      : undefined;
+    if (!floatingModalVisibleRef.current) modalPresentedAtRef.current = null;
+    mobileDebugLog('info', 'lifecycle', 'task drawer modal', {
+      event: 'dismiss',
+      open: openRef.current,
+      mounted: mountedRef.current,
+      stillVisible: floatingModalVisibleRef.current,
+      ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+    });
+  }, []);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
         (!persistent || handoffShell) && panelStyle,
@@ -572,14 +644,17 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   // Stable sibling keys preserve the old Modal and its slot while the column
   // mounts alongside it. Its transparent shell cannot cover the newly docked list.
   return <>{retainedHome}
-    {(!persistent && aboveSystemBar) || handoff ? <Modal key="floating" animationType="none" transparent visible onRequestClose={onClose}
+    {floatingModalHosted ? <Modal key="floating" animationType="none" transparent visible={floatingModalVisible}
+      onRequestClose={onClose} onShow={handleFloatingModalShow} onDismiss={handleFloatingModalDismiss}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
-      {/* Modal's first Fabric layout can still carry the pre-unfold window
-          size. Use the same live geometry as the task, without waiting for the
-          modal controller's bounds callback or shrinking to that stale parent. */}
-      <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
+      {floatingModalVisible ? (
+        /* Modal's first Fabric layout can still carry the pre-unfold window
+            size. Use the same live geometry as the task, without waiting for the
+            modal controller's bounds callback or shrinking to that stale parent. */
+        <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
+      ) : null}
     </Modal> : null}
-    {persistent || !aboveSystemBar ? <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View> : null}
+    {showColumnOverlay ? <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View> : null}
   </>;
 
 }

@@ -3,6 +3,7 @@ import frCommon from '../renderer/i18n/locales/fr/common.json';
 import deCommon from '../renderer/i18n/locales/de/common.json';
 import ptPTCommon from '../renderer/i18n/locales/pt-PT/common.json';
 import ptBRCommon from '../renderer/i18n/locales/pt-BR/common.json';
+import idCommon from '../renderer/i18n/locales/id/common.json';
 import lzhCommon from '../renderer/i18n/locales/zh-Hant-x-lzh/common.json';
 import lzhHansCommon from '../renderer/i18n/locales/zh-Hans-x-lzh/common.json';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -14,8 +15,14 @@ import {
 import {
   DEFAULT_LOCALE,
   resolvePreferredSystemLocale,
+  SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../shared/locale.js';
+import {
+  setForwardedRequestCopyTable,
+  type ForwardedRequestCopy,
+  type ForwardedRequestCopyTable,
+} from '../shared/forwardedRequest.js';
 
 import { withCloudStrings } from './cloudStrings.js';
 import enCommon from '../renderer/i18n/locales/en/common.json';
@@ -30,6 +37,7 @@ const resources: Record<SupportedLocale, Record<string, unknown>> = withCloudStr
   de: deCommon as Record<string, unknown>,
   'pt-PT': ptPTCommon as Record<string, unknown>,
   'pt-BR': ptBRCommon as Record<string, unknown>,
+  id: idCommon as Record<string, unknown>,
   'zh-Hant-x-lzh': lzhCommon as Record<string, unknown>,
   'zh-Hans-x-lzh': lzhHansCommon as Record<string, unknown>,
   en: enCommon as Record<string, unknown>,
@@ -38,6 +46,38 @@ const resources: Record<SupportedLocale, Record<string, unknown>> = withCloudStr
   ja: jaCommon as Record<string, unknown>,
   ko: koCommon as Record<string, unknown>,
 });
+
+function forwardedRequestCopyOf(locale: SupportedLocale): ForwardedRequestCopy {
+  const bundle = resources[locale];
+  const raw = bundle.forwardedRequest;
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(`forwardedRequest copy missing in ${locale}/common.json`);
+  }
+  const fields = raw as Record<string, unknown>;
+  const read = (key: keyof ForwardedRequestCopy): string => {
+    const value = fields[key];
+    if (typeof value !== 'string') {
+      throw new Error(`forwardedRequest.${key} missing in ${locale}/common.json`);
+    }
+    return value;
+  };
+  return {
+    sourcePresent: read('sourcePresent'),
+    sourceMissing: read('sourceMissing'),
+    userPrefix: read('userPrefix'),
+    agentPrefix: read('agentPrefix'),
+  };
+}
+
+/**
+ * Receipt wording for every dialect, for the shared formatter. Built from the catalogs this process
+ * already loads, so packaged builds need no catalog files outside the bundle.
+ */
+export const forwardedRequestCopyTable: ForwardedRequestCopyTable = Object.fromEntries(
+  SUPPORTED_LOCALES.map(locale => [locale, forwardedRequestCopyOf(locale)]),
+) as ForwardedRequestCopyTable;
+
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 /**
  * 与 renderer i18next 的 fallbackLng 对齐:缺 key 先落本 locale 再落 en。
@@ -49,6 +89,7 @@ const FALLBACK_CHAIN: Record<SupportedLocale, readonly SupportedLocale[]> = {
   de: ['de', 'en'],
   'pt-PT': ['pt-PT', 'en'],
   'pt-BR': ['pt-BR', 'en'],
+  id: ['id', 'en'],
   // 文言版缺 key 先落其现代底本，再落英文。
   'zh-Hant-x-lzh': ['zh-Hant-x-lzh', 'zh-TW', 'en'],
   'zh-Hans-x-lzh': ['zh-Hans-x-lzh', 'zh-CN', 'en'],

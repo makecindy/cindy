@@ -1595,7 +1595,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
 });
 
 // 2026-11-30 用户裁决：任务选的是一条路由(或有几个账号的供应商)时，右下角只写这条路由一共「剩余 N%」——不写「平均」、不写
-// 重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、不提醒，只在有额度快到期还没用完时多一个沙漏。
+// 重置时间，也不写任务此刻落在的那个账号的窗口；哪个账号快用完由路由去换、不提醒，只在有额度快过期还没用完时多一个沙漏。
 // 悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额，再是全部来源。
 // 真实入口：TodaySpendChip 的 mixedBalance(余额由任务视图读好交进来，算法另有 routeBalances.test.tsx 约束)。
 // 覆盖缺口：此前指示器只会写单个账号的窗口。最小失败输入：一个 5 小时窗口已用完(被拒)的 Claude 账号 + 一份混合余额；
@@ -1634,7 +1634,7 @@ describe('TodaySpendChip mixed balance', () => {
     expect(trigger.querySelector('[class*="error-fg"]')).toBeNull();
 
     const { card } = openCardFromHover();
-    // 最上面：路由的名字和一共剩多少，紧跟着快到期的那一份。
+    // 最上面：路由的名字和一共剩多少，紧跟着快过期的那一份。
     expect(within(card).getByTestId('mixed-balance-header').textContent).toContain('Anthropic');
     expect(within(card).getByTestId('quota-expiring').textContent).toContain('ada@example.com');
     // 正在用的这个账号照样写它自己的窗口(悬停要看得到是它用完了)。

@@ -87,6 +87,35 @@ const automationIssueLabels: Record<CompanionAutomationRestoreIssue, string> = {
   configuration: 'bots.cloud.projectSchedules.configuration',
 };
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
+}
+
 export function createHostCompanionEntry(ports: {
   request<T>(path: string, signal: AbortSignal): Promise<T>;
   selfDeviceId(): string | null;
@@ -97,7 +126,7 @@ export function createHostCompanionEntry(ports: {
   deleteCompanion?(botId: string, actorId: string, name: string, assertAccess: () => void): Promise<{ cleanupPending: boolean }>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
-  readRegistry(maxAgeMs?: number): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
+  readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
   setIdentityBlocked(blocked: boolean): void;
   invalidate(): void;
   invokeSettingsAction(context: RemoteResourceHostContext, request: RemoteActionInvokeRequest, assertAccess: () => void): Promise<RemoteActionInvokeResponse>;
@@ -151,7 +180,7 @@ export function createHostCompanionEntry(ports: {
     const abort = new AbortController();
     const entry: HomeRead = { scope, abort, revision, startedAt, expiresAt: null, result: Promise.resolve().then(async () => {
       assertCurrent(entry);
-      const me = await ports.request<ChatMe>('/me', abort.signal);
+      const me = await raceWithAbort(ports.request<ChatMe>('/me', abort.signal), abort.signal);
       assertCurrent(entry);
       if (!me || typeof me.actor?.id !== 'string' || !me.actor.id)
         throw new RemoteResourceRegistryError('INTERNAL', 'Companion identity is unavailable');
@@ -160,7 +189,7 @@ export function createHostCompanionEntry(ports: {
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
-      const actors = await ports.request<CompanionRuntimeActor[]>('/actors', abort.signal);
+      const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);
       if (!Array.isArray(actors)) throw new RemoteResourceRegistryError('INTERNAL', 'Companion actors are unavailable');
       const homes = companionSnapshot({ enabled: true, selfDeviceId: scope.self, humanActorId: me.actor.id, actors });
@@ -323,11 +352,13 @@ export function createHostCompanionEntry(ports: {
       return result;
     },
     verifyLocalHome,
-    async readRegistry(maxAgeMs) {
+    async readRegistry(maxAgeMs, signal) {
+      signal?.throwIfAborted();
       const scope = readScope();
       if (!scope.self || scope.held || isBlocked(scope)) return null;
       const entry = readHomes({ ...scope, self: scope.self }, maxAgeMs);
-      const snapshot = await entry.result;
+      const snapshot = await raceWithAbort(entry.result, signal);
+      signal?.throwIfAborted();
       assertCurrent(entry);
       return { ...snapshot, assertCurrent: () => assertCurrent(entry),
         ageMs: () => now() - entry.startedAt,

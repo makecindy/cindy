@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "Current {{version}}. It updates automatically during the update hours.",
       "badgeScheduled": "Scheduled",
       "sleepAfterUpdate": "Can sleep after the update",
-      "wakeAfterUpdate": "Can wake after the update"
+      "wakeAfterUpdate": "Can wake after the update",
+      "retiredBadge": "No longer issued"
     },
     "onboarding": {
       "subtitle": "Claim and manage your cloud Cindy",
@@ -271,6 +272,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "You have reached your cloud Cindy limit. Ask an administrator to raise it.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "This cloud Cindy has been transferred to someone else and can no longer be woken. Ask an administrator if you still need it.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "Transferred files are being copied. It is available again in a few minutes."
+    },
+    "piKernel": {
+      "title": "Pi version management",
+      "selectionInvalid": "The selected version is unavailable. Install a version to recover.",
+      "current": "Current version: {{version}}",
+      "notInstalled": "No Pi version is installed",
+      "restartRequired": "Restart the Cindy background service after installation.",
+      "refresh": "Refresh",
+      "source": "Source",
+      "official": "Official",
+      "upstream": "Upstream",
+      "version": "Version",
+      "versionPlaceholder": "e.g. 0.1.2",
+      "install": "Install",
+      "error": "Could not read Pi version management.",
+      "installFailed": "Installation failed."
     }
   }
 }

@@ -20,6 +20,7 @@ export function exposePluginPageModelPicker(): void {
       directoryListeners.add(listener);
       return () => { directoryListeners.delete(listener); };
     },
+    supportsClearOption: true,
     pickModel: async (options: PluginPageModelPickerOptions): Promise<PluginModelPickerResult> => {
       const cancel = () => ipcRenderer.send('ghost-page:cancel-model-picker');
       const hidden = () => {

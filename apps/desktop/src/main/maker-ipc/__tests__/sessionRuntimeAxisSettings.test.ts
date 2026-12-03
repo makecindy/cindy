@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
-import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler.js';
+import { createPendingAgentSwitchRegistry, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent, type PendingAgentSwitchRegistry } from '../sessionAgentSwitchHandler.js';
+import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 
 const ENGINE = 'acp-plugin:antigravity:agy';
 
@@ -10,7 +11,7 @@ const ENGINE = 'acp-plugin:antigravity:agy';
 // pending intents. Minimal failing input: pending intent with targetAgentKind 'acp',
 // targetAgentDeviceId 'studio', and no local admitPluginEngineTarget. Tier: unit.
 describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () => {
-  function setup(overrides: Partial<MakerSessionAgentSwitchHandlerDeps> = {}) {
+  function setup(overrides: Partial<MakerSessionAgentSwitchHandlerDeps> = {}, registry?: PendingAgentSwitchRegistry) {
     const pending = new Map<string, PendingAgentSwitchIntent>();
     const onPendingSwitchChanged = vi.fn();
     const wakeSessionInputAfterCredentialSwitch = vi.fn();
@@ -43,9 +44,9 @@ describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () =
     const stage = createStagePendingUserRuntimeAxis({
       agentSwitchDeps,
       readUsableAgentDeviceProviders: vi.fn(async () => []),
-      agentSwitchPending: {
+      agentSwitchPending: registry ?? ({
         set: (id: string, intent: PendingAgentSwitchIntent) => { pending.set(id, intent); },
-      } as never,
+      } as never),
       getDesktopProviderService: () => ({ listProviders: async () => [] }) as never,
       persistSessionFields: vi.fn(async () => {}),
       wakeSessionInputAfterCredentialSwitch,
@@ -79,6 +80,24 @@ describe('createStagePendingUserRuntimeAxis (plugin engine remote target)', () =
     });
     expect(pending.get('s1')).toMatchObject({ targetAgentKind: 'acp', targetAgentDeviceId: 'studio', effort: 'max', fastMode: false });
     expect(onPendingSwitchChanged).toHaveBeenCalledOnce();
+  });
+
+  // #14225: editing a restored remote pick must replace the saved revision.
+  // The in-memory fixture did not exercise restore or a stale write.
+  it('keeps revised remote effort on restart and rejects an outdated edit', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const registry = createPendingAgentSwitchRegistry(store);
+    await registry.set('s1', { ...remoteIntent, rememberRemoteSelection: true });
+    const previous = registry.get('s1')!;
+    const { stage } = setup({}, registry);
+    await stage('s1', previous, { effort: 'max' }, vi.fn());
+
+    const reopened = createPendingAgentSwitchRegistry(store);
+    await reopened.restore?.('s1');
+    expect(reopened.get('s1')).toMatchObject({ targetAgentDeviceId: 'studio', effort: 'max' });
+    await expect(stage('s1', previous, { effort: 'high' }, vi.fn())).rejects.toThrow('choice changed');
+    await reopened.restore?.('s1');
+    expect(reopened.get('s1')?.effort).toBe('max');
   });
 
   it('rejects unsupported effort levels on the remote plugin engine with INVALID_PARAMS', async () => {

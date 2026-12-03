@@ -19,7 +19,7 @@ import { appendSpeechModels, missingSpeechReference } from '../../shared/speechP
 import { cloudManagementExecution } from '../host-settings/managementCalls.js';
 import { presentManagementDeviceCode } from '../host-settings/managementAuthorization.js';
 import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/model-providers/branding';
-import { readProviderConnectionIcons, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
+import { readProviderConnectionIcons, readProviderPresentation, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { writeProviderGroup } from '../provider-group/store.js';
@@ -384,6 +384,7 @@ export interface ProviderHandlerDeps {
   setProviderOrder(providerIds: readonly string[]): boolean;
   /** Persisted Settings display order, returned as metadata without reordering ProviderView[]. */
   getProviderOrder(): string[];
+  stageClearProviderOrder(providerId: string): () => boolean;
   /** 目录 presets 段（生产 = () => getActiveCatalog().presets ?? []）。 */
   listPresets(): ProviderPreset[];
   /** Current Registry and presets for classifying freshly discovered custom models. */
@@ -788,7 +789,7 @@ export function registerProviderHandlers(
           const storedKey = previous ? deps.readCustomProviderKeyForMutation(config.id, agent as AgentKind) : null;
           const storedHeaders = previous ? deps.readCustomProviderHeadersForMutation(config.id, agent as AgentKind) : null;
           const request = buildModelsFetchRequest({ agent: agent as AgentKind,
-            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl,
+            baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl, catalogPresetId: runtime.catalogPresetId,
             wireProtocol: runtime.wireProtocol, authMethod: config.auth?.method ?? 'apiKey',
             apiKey: keys[agent] ?? (typeof storedKey === 'string' ? storedKey : undefined),
             // Saving replaces the complete secret header map; omitted old keys
@@ -1920,9 +1921,17 @@ export function registerProviderHandlers(
             throw error;
           }
           assertOptionalRequestedOwner(value);
+          if (provider.auth?.method === 'oauth') {
+            await setProviderPresentation(providerId, { name }).catch(() => {
+              log.warn('Failed to record OAuth provider presentation name', { providerId });
+            });
+            assertOptionalRequestedOwner(value);
+          }
           await refreshCatalogAfterCommit();
         });
       }
+    } else if (value.action === 'resetName' && provider.source === 'builtin') {
+      await setProviderPresentation(providerId, { name: null });
     } else if (value.action === 'remove' && provider.source === 'builtin') {
       if (provider.connected) throwIpcError('INVALID_PARAMS', 'Disconnect the provider first');
       await setProviderPresentation(providerId, { removed: true });
@@ -1965,22 +1974,25 @@ export function registerProviderHandlers(
     ) {
       throwIpcError('INVALID_PARAMS', 'providerIds must be a bounded unique non-empty string[]');
     }
-    assertRequestedProviderOwner(requestedDataOwnerId as string | null, requestedOwnerGeneration);
-    const catalogIds = new Set(deps.listProviderIds());
-    const requestedIds = ids as string[];
-    if (requestedIds.some((id) => !catalogIds.has(id))) {
-      throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');
-    }
-    try {
-      const changed = deps.setProviderOrder(requestedIds);
-      if (changed) deps.broadcastChanged();
-    } catch (err) {
-      log.warn('provider display order persist failed', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      throwIpcError('INTERNAL', 'failed to persist provider order');
-    }
-    return { ok: true };
+    // Validate against the refreshed catalog if a deletion is already in progress.
+    return enqueueDisableWrite(() => {
+      assertRequestedProviderOwner(requestedDataOwnerId as string | null, requestedOwnerGeneration);
+      const catalogIds = new Set(deps.listProviderIds());
+      const requestedIds = ids as string[];
+      if (requestedIds.some((id) => !catalogIds.has(id))) {
+        throwIpcError('INVALID_PARAMS', 'providerIds must belong to the current provider catalog');
+      }
+      try {
+        const changed = deps.setProviderOrder(requestedIds);
+        if (changed) deps.broadcastChanged();
+      } catch (err) {
+        log.warn('provider display order persist failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        throwIpcError('INTERNAL', 'failed to persist provider order');
+      }
+      return { ok: true };
+    });
   };
   registry.handle(MAKER_INVOKE.PROVIDER_ORDER_SET, (event, input: unknown) => {
     assertTrustedProviderMutationSender(event);
@@ -2985,6 +2997,7 @@ export function registerProviderHandlers(
           let restoreOAuthCredentials: (() => boolean) | null = null;
           let restoreDisableOverrides: (() => boolean) | null = null;
           let restorePriceOverrides: (() => boolean) | null = null;
+          let restoreOrder: (() => boolean) | null = null;
           let restoreCompactionOverrides: (() => boolean) | null = null;
           // 整个删除事务(清 override → 删凭证 → 删配置 → 刷目录)在 disable 写队列**内**
           // 执行,持队列直到 afterChange 刷完 active-catalog:只把清理入队的话,清理落盘
@@ -3022,21 +3035,24 @@ export function registerProviderHandlers(
               restoreCompactionOverrides =
                 deps.stageClearProviderModelCompaction?.(runtimeProviderId) ?? null;
               assertProviderMutationOwner(ownerAtIngress);
+              if (previous) restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
               restoreOAuthCredentials = deps.removeOAuthCredentials(providerId);
               if (!restoreOAuthCredentials) {
                 throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
               }
               await deleteCustomProvider(providerId);
+              restoreOrder = null; // The deletion is committed, even if the owner changed.
               if (providerId === MANAGED_OLLAMA_PROVIDER_ID) notifyManagedOllamaRemoved();
               assertProviderMutationOwner(ownerAtIngress);
             } catch (err) {
+              const orderRestored = !restoreOrder || restoreOrder();
               assertProviderMutationOwner(ownerAtIngress);
               const overridesRestored = !restoreDisableOverrides || restoreDisableOverrides();
               const pricesRestored = !restorePriceOverrides || restorePriceOverrides();
               const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
               const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
               const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-              if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored) {
+              if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
                 commitRouteMutation();
                 throwIpcError(
                   'INTERNAL',
@@ -3070,6 +3086,19 @@ export function registerProviderHandlers(
             if (Object.hasOwn(readProviderConnectionIcons(), runtimeProviderId)) {
               await setProviderConnectionIcon(runtimeProviderId, null).catch(() => {
                 log.warn('Failed to clear connection icon after provider deletion', { providerId });
+              });
+              assertProviderMutationOwner(ownerAtIngress);
+            }
+            // 展示配置损坏或不可读时只记录，不能阻断删除后的目录刷新与供应商组清理。
+            let hasCustomName = false;
+            try {
+              hasCustomName = readProviderPresentation(runtimeProviderId, { allowSideEffects: false }).name !== undefined;
+            } catch {
+              log.warn('Failed to read presentation name after provider deletion', { providerId });
+            }
+            if (hasCustomName) {
+              await setProviderPresentation(runtimeProviderId, { name: null }).catch(() => {
+                log.warn('Failed to clear presentation name after provider deletion', { providerId });
               });
               assertProviderMutationOwner(ownerAtIngress);
             }

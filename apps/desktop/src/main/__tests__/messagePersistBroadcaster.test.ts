@@ -4980,3 +4980,48 @@ it('does not publish a pending media import after its owner is superseded', asyn
   await drainPersistQueue();
   expect(updateMessageContent).not.toHaveBeenCalled();
 });
+
+// Regression: closing an ask_user card with empty {} answers persisted status='answered'
+// instead of 'cancelled', hiding unanswered questions as answered in history.
+// Entry: onInteractionMessage + onInteractionResolved; tier: unit.
+it('persists empty ask_user closes as cancelled and saves skippedKeys and answeredBy on answered rows', async () => {
+  const emptyReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-empty',
+    questions: [{ question: 'Pick?' }],
+  };
+  const emptyId = onInteractionMessage(SESSION, emptyReq);
+  expect(emptyId).toBeTruthy();
+  onInteractionResolved(SESSION, emptyId, 'ask_user_question', emptyReq, {
+    answers: {},
+  });
+  const collabReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-collab',
+    questions: [{ question: 'Q1?' }, { question: 'Q2?' }],
+  };
+  const collabId = onInteractionMessage(SESSION, collabReq);
+  expect(collabId).toBeTruthy();
+  onInteractionResolved(SESSION, collabId, 'ask_user_question', collabReq, {
+    answers: { 'Q1?': 'A', 'Q2?': '' },
+    skippedKeys: ['Q2?'],
+    answeredBy: { kind: 'shared_member', displayName: 'Fico', memberId: 'm2' },
+  });
+  await drainPersistQueue();
+
+  const updates = vi.mocked(updateMessageContent).mock.calls;
+  const rawEmpty = updates.find(([, id]) => id === emptyId)?.[2];
+  const emptyPayload = (typeof rawEmpty === 'string' ? JSON.parse(rawEmpty) : rawEmpty) as Record<string, unknown>;
+  expect(emptyPayload.status).toBe('cancelled');
+  expect(emptyPayload.answers).toEqual({});
+
+  const rawCollab = updates.find(([, id]) => id === collabId)?.[2];
+  const collabPayload = (typeof rawCollab === 'string' ? JSON.parse(rawCollab) : rawCollab) as Record<string, unknown>;
+  expect(collabPayload.status).toBe('answered');
+  expect(collabPayload.skippedKeys).toEqual(['Q2?']);
+  expect(collabPayload.answeredBy).toEqual({
+    kind: 'shared_member',
+    displayName: 'Fico',
+    memberId: 'm2',
+  });
+});

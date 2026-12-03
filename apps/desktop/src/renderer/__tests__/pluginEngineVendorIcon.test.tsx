@@ -347,6 +347,33 @@ describe('remote plugin engine icons in sidebar SessionStatusIcon', () => {
         />,
       );
       expect(third.container.querySelector('img')).toBeNull();
+      third.unmount();
+
+      // Invalidation + prefetch arriving mid-flight schedules one trailing re-read (behind the
+      // 250ms coalescer) so a stale in-flight snapshot cannot hide a newly registered plugin engine.
+      let resolveFirstRead!: (value: PluginEngineView[]) => void;
+      const freshIcon = 'data:image/png;base64,after-push';
+      invoke.mockImplementationOnce(() => new Promise<PluginEngineView[]>((resolve) => {
+        resolveFirstRead = resolve;
+      }));
+      invoke.mockImplementationOnce(async () => [remoteEngine('dsh-plugin:dsh', 'DeepSeek Harness', freshIcon)]);
+      const trailingView = render(
+        <SessionStatusIcon
+          session={acpSession({ id: 's4', deviceLinkDeviceId: 'device-a', deviceLinkConnectionStatus: 'connected' })}
+          isRunning={false}
+          isAttached={false}
+          hasAttentionNotification={false}
+          isActive={false}
+        />,
+      );
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+      markRemotePluginEnginesStale('device-a');
+      void prefetchRemotePluginEngines('device-a');
+      resolveFirstRead([]);
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(5), { timeout: 2_000 });
+      await waitFor(() => {
+        expect(trailingView.container.querySelector('img')?.getAttribute('src')).toBe(freshIcon);
+      });
     } finally {
       now.mockRestore();
       setDataOwnerGeneration(before.dataOwnerId, before.generation);

@@ -84,6 +84,16 @@ describe('gamepad helper demand', () => {
     expect(mocks.host.start).toHaveBeenCalledTimes(1);
   });
 
+  // Regression (Linux parity): Linux must start the native gamepad host instead
+  // of marking every family unavailable. Tier: unit (stubbed platform + host).
+  it('starts the gamepad host on Linux instead of marking families unavailable', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
+    mocks.settings.xbox.deviceEnabled = true;
+    await register();
+    expect(mocks.host.start).toHaveBeenCalledTimes(1);
+    expect(invoke(XBOX_GAMEPAD_GET_STATE_CHANNEL).xbox.connectionStatus).not.toBe('unavailable');
+  });
+
   it('keeps the shared helper until the last enabled family is disabled', async () => {
     await register();
     invoke(XBOX_GAMEPAD_SET_SETTINGS_CHANNEL, 'xbox', { deviceEnabled: true });

@@ -435,6 +435,7 @@ it.each([
 it.each([
   [{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, true],
   [{ reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' }, true],
+  [{ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' }, true],
   [{ reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' }, true],
   [{ reason: 'acp-request-failed', message: 'User denied permission' }, false],
   [{ reason: 'acp-request-failed', message: 'Prompt too long for context window' }, false],
@@ -452,6 +453,7 @@ describe('model group failure handling', () => {
   it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
     ['an overload', { reason: 'upstream-overload' }, 'overload'],
+    ['an ACP overload', { reason: 'acp-overloaded', errorStatus: 529 }, 'overload'],
     ['a Codex serverOverloaded tag', { codexErrorInfo: 'serverOverloaded' }, 'overload'],
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
@@ -459,6 +461,7 @@ describe('model group failure handling', () => {
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
     ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
+    ['an ACP agent exit mid-turn', { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }, 'transient'],
     ['a short rate limit', { errorStatus: 429, sdkError: 'rate_limit' }, 'transient'],
     ['a short rate limit enriched with usageLimit by translator', { errorStatus: 429, sdkError: 'rate_limit', usageLimit: true, message: '429 Too Many Requests: rate_limit_exceeded' }, 'transient'],
     ['a Codex rateLimitExceeded tag', { codexErrorInfo: 'rateLimitExceeded', errorStatus: 429, usageLimit: true, message: 'Too Many Requests' }, 'transient'],
@@ -511,8 +514,10 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true) {
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
+    const botFallbackInputs = new WeakSet<object>();
+    if (isBot) botFallbackInputs.add(item.createOpts);
     const scheduled: Array<() => Promise<void>> = [];
     const delays: number[] = [];
     const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
@@ -546,7 +551,7 @@ describe('model group failure handling', () => {
       getStableSessionForTurnBoundary: () => ({}),
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       log,
-      botFallbackInputs: new WeakSet(),
+      botFallbackInputs,
       modelGroupInputs: {
         get: (opts: object) => opts === item.createOpts ? policy : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
@@ -565,7 +570,7 @@ describe('model group failure handling', () => {
       const call = fallback.mock.calls.at(-1)!;
       return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
-    return { fail, fallback, delays, resume, finalize, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   // Unit: an accepted CONTINUE that stalls again gets another chance only after
@@ -731,13 +736,24 @@ describe('model group failure handling', () => {
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1]);
   });
 
-  // 测试价值：依据 model-groups.md §4.1（2026-11-30），过载（529 / upstream-overload）有备用来源时应 0ms 立即换源
-  // 且不封禁整条连接（accountUnavailable: false）、活动行原因记为 overload；换完后全部耗尽即停下报错；
-  // 若已是路由里唯一可用来源，则退回最多两次原地重试并在重试间隔退避，产出进展后重新获得预算。
+  // 测试价值：依据 model-groups.md §4.1（2026-12-01），过载（529 / upstream-overload / acp-overloaded）
+  // 应先留在同模型原地重试最多两次，仍过载后再由智能路由 0ms 立即切到下一个可用来源（不封禁整条连接、活动行记为
+  // overload）；新来源获得独立的两轮重试预算，所有候选耗尽后才停下报错。
   // 生产入口 createInterruptedTurnAutoResumeHooks / modelGroupFailureScope；最小失败输入为 upstream-overload；tier: unit。
-  it('switches immediately on overload with cause overload, then stops when later candidates are exhausted', async () => {
+  it('retries the same model twice on overload before switching with cause overload, then gives the next source its own retries', async () => {
     const h = groupHarness('enabled', false);
     const signals = { reason: 'upstream-overload', message: 'Selected model is at capacity. Please try a different model.' };
+
+    // First two overload failures stay on the same model/source with exponential backoff.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive overload switches immediately at 0ms to the next Smart Routing source.
     h.fallback.mockResolvedValueOnce({
       session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
     });
@@ -745,62 +761,95 @@ describe('model group failure handling', () => {
       requireRouteChange: true,
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
-    expect(h.delays).toEqual([0]);
-    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, {
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'GPT · A', to: 'GPT · B', cause: 'overload' },
     }]);
 
-    // Second source also overloads and no third candidate exists: stop cleanly without retrying B in place.
+    // Second source gets its own two same-source retries before failing over / exhausting.
+    for (let retry = 0; retry < 2; retry += 1) {
+      expect(await h.fail(signals)).toMatchObject({
+        requireRouteChange: false,
+        recovery: { retrySameSource: true, accountUnavailable: false },
+      });
+    }
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted' });
     await h.fail(signals);
-    expect(h.delays).toEqual([0, 0]);
-    expect(h.resume).toHaveBeenCalledTimes(1);
-    expect(h.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+    expect(h.resume).toHaveBeenCalledTimes(5);
+    expect(h.finalize).toHaveBeenCalledWith('s', 6, { surfaceBanner: true });
   });
 
   it.each(['exhausted', 'unchanged'] as const)(
-    'falls back to bounded same-source retries on overload when sole source returns %s',
+    'retries a sole source twice on overload then surfaces the error when route returns %s',
     async outcome => {
       const h = groupHarness('enabled', false);
       const signals = { reason: 'upstream-overload', errorStatus: 529 };
       h.fallback.mockResolvedValue({ session: null, outcome });
 
-      // Attempt 1 checks for another source at 0ms, finds none, and retries in place once.
+      // Attempts 1 and 2 retry in place with backoff.
       await h.fail(signals);
-      expect(h.resume).toHaveBeenCalledTimes(1);
+      await h.fail(signals);
+      expect(h.resume).toHaveBeenCalledTimes(2);
       expect(h.resume.mock.calls[0]).toEqual(['s', 1]);
-      expect(h.delays).toEqual([0]);
+      expect(h.resume.mock.calls[1]).toEqual(['s', 2]);
+      expect(h.delays).toEqual([3000, 6000]);
 
-      // Attempt 2 backs off before checking again and performing the 2nd same-source retry.
+      // Attempt 3 tries to switch at 0ms, finds no other source, and surfaces the error cleanly.
       await h.fail(signals);
       expect(h.resume).toHaveBeenCalledTimes(2);
-      expect(h.delays).toEqual([0, 6000]);
-
-      // Attempt 3 exceeds MODEL_GROUP_SAME_SOURCE_RETRIES and surfaces the error cleanly.
-      await h.fail(signals);
-      expect(h.resume).toHaveBeenCalledTimes(2);
+      expect(h.delays).toEqual([3000, 6000, 0]);
       expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
 
       // Substantive progress on a sole source restores same-source retry budget.
       const progressed = groupHarness('enabled', false);
       progressed.fallback.mockResolvedValue({ session: null, outcome });
       await progressed.fail(signals);
+      await progressed.fail(signals);
       expect(progressed.noteProgress()).toBe(true);
       await progressed.fail(signals);
-      expect(progressed.resume).toHaveBeenCalledTimes(2);
+      expect(progressed.resume).toHaveBeenCalledTimes(3);
       expect(progressed.finalize).not.toHaveBeenCalled();
     },
   );
 
-  // Same-pool account failover (e.g. plugin-engine pool, remote multi-account pool, or
-  // non-Smart-Routing fallback): when an overload error can immediately move to another healthy
-  // account, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS; otherwise keep backoff.
-  // Smart Routing overload switching (groupScope='overload') handles switching at 0ms and skips this probe.
+  // 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks / modelGroupFailureScope 在模型组无其他可用来源时，
+  // 遇到 acp-agent-exited（例如插件热更新重启引擎进程）必须按 transient 先原地退避续跑两次而非 0ms 秒判 exhausted
+  // 弹红框；且日志 interrupted-turn auto-resume scheduled 的 delayMs 与实际 schedule 延迟一致（原地重试记退避、切源记 0）。
+  // Bug／规则依据：2026-12-02 实机故障（Antigravity 更新重启导致 6 个模型组任务在 11ms 内全部放弃自愈）与 model-groups.md §4.1。
+  // 现有覆盖缺口：此前 acp-agent-exited 归在 model scope 触发 0ms 强切源，无唯一来源原地退避与日志延迟一致性回归。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' } + fallback exhausted。
+  it('retries acp-agent-exited in place with backoff on a sole model-group source and logs the effective schedule delay', async () => {
+    const h = groupHarness('enabled', false);
+    const signals = { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' };
+    h.fallback.mockResolvedValue({ session: null, outcome: 'exhausted' });
+
+    await h.fail(signals);
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.finalize).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([3000, 6000]);
+
+    // Third consecutive exit tries to switch at 0ms and surfaces the error when no other candidate exists.
+    await h.fail(signals);
+    expect(h.resume).toHaveBeenCalledTimes(2);
+    expect(h.delays).toEqual([3000, 6000, 0]);
+    expect(h.finalize).toHaveBeenCalledWith('s', 3, { surfaceBanner: true });
+
+    const loggedDelays = h.log.info.mock.calls
+      .filter(([msg]) => msg === 'interrupted-turn auto-resume scheduled')
+      .map(([, meta]) => (meta as { delayMs?: number })?.delayMs);
+    expect(loggedDelays).toEqual([3000, 6000, 0]);
+  });
+
+  // Same-pool account failover (both ordinary tasks and Smart Routing during its same-model
+  // retry attempts): when an overload error can immediately move to another healthy sibling
+  // account in the same pool, shorten the 3s–20s backoff to ACCOUNT_SWITCH_RESUME_DELAY_MS.
   it.each([
     ['expedites when a sibling account is ready', undefined, () => Promise.resolve(true), 1, 1],
     ['keeps normal backoff when no sibling account is ready', undefined, () => Promise.resolve(false), 1, 0],
     ['keeps normal backoff when the probe rejects', undefined, () => Promise.reject(new Error('probe failed')), 1, 0],
-    ['skips account probe when Smart Routing owns overload switching', 'enabled' as const, () => Promise.resolve(true), 0, 0],
+    ['expedites same-model sibling account switch during Smart Routing same-source overload retries', 'enabled' as const, () => Promise.resolve(true), 1, 1],
   ])('%s on upstream overload', async (_label, modelGroupPolicy, probeFactory, expectedProbes, expectedReschedules) => {
     const canSwitchAccountNow = vi.fn(() => probeFactory());
     const rescheduleWaitingDelay = vi.fn(() => true);
@@ -864,5 +913,41 @@ describe('model group failure handling', () => {
     if (expectedReschedules > 0) {
       expect(rescheduleWaitingDelay).toHaveBeenCalledWith('s1', 1, ACCOUNT_SWITCH_RESUME_DELAY_MS);
     }
+  });
+
+  // Basis: model-groups.md (autoSwitch=false forbids switching; companion must not fall into a same-source retry loop on quota/auth errors; REMOTE_AGENT_GROUP_USAGE_LIMIT & provider-rejected-before-dispatch must classify properly).
+  // Coverage gap: previous tests only ran groupHarness('disabled') with isBot=false, and omitted providerGroupUsageLimit / provider-rejected-before-dispatch classification.
+  // Minimal failing input: companion turn with modelGroupPolicy='disabled' receiving 429 usageLimit or 401 auth error; providerGroupUsageLimit object; provider-rejected-before-dispatch with 429 vs acp-image-prompt-too-large. Tier: unit.
+  it.each([
+    ['usage limit', { reason: 'rate_limit', errorStatus: 429, usageLimit: true }],
+    ['auth failure', { sdkError: 'authentication_failed', errorStatus: 401 }],
+  ])('does not loop same-source retries for a companion when Smart Routing autoSwitch is disabled (%s)', async (_label, signals) => {
+    const h = groupHarness('disabled', true, true);
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
+  it('classifies REMOTE_AGENT_GROUP_USAGE_LIMIT and provider-rejected-before-dispatch accurately', () => {
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      providerGroupUsageLimit: { resetAtMs: null },
+      message: 'all computers limited',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      errorStatus: 429,
+      usageLimit: true,
+      message: 'quota exceeded',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      message: 'acp-image-prompt-too-large',
+    })).toBeNull();
   });
 });

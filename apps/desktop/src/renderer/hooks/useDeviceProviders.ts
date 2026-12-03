@@ -12,7 +12,7 @@
  * 调用方(ModelSelector)回退到基于 capabilities 的扁平列表(`selectVisibleModels`)。
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
@@ -21,6 +21,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
 import { isTransientRemoteError, isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -50,7 +51,11 @@ export interface DeviceProvidersPayload {
 
 const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
-const expiry = new MetadataSnapshotExpiry();
+// Bounded display-only snapshot retained across transient disconnects and in-flight
+// refreshes so newly mounted pickers/tasks never flash empty while re-syncing. Always
+// bounded by `expiry` and purged immediately on hard eviction, revocation or owner switch.
+const displayCache = new Map<string, DeviceProvidersPayload>();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 // Retained across a policy refresh failure; discarded on disconnect/owner
 // eviction. Otherwise a failed refresh loses the identity needed to retry it.
 const subscriptionFetchedAt = new Map<string, number>();
@@ -65,6 +70,7 @@ const EXPIRY_REREAD_MIN_INTERVAL_MS = 5_000;
 const expiryRereadAt = new Map<string, number>();
 export type DeviceProvidersEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
+  | { status: 'stale' }
   | ({ status: 'ready' } & DeviceProvidersPayload)
   | { status: 'error'; error: string; unsupported: boolean };
 const listeners = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
@@ -219,6 +225,10 @@ export function subscribeDeviceProviders(
 async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) return cached;
+  if (isModelCatalogTargetDisconnected(deviceId)) {
+    notifyDeviceProviders(deviceId, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false });
+    throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
+  }
   const ip = inflight.get(deviceId);
   if (ip) return ip;
 
@@ -251,12 +261,13 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
           // prefetching the expired target (a prefetch would renew the view).
           // Only this direct snapshot expired. Routed aliases keep their own
           // independently measured budgets; do not cascade into a healthy host neighbor.
-          evictDeviceProviders(deviceId, { directOnly: true, deferNotify: true });
+          const expiredGen = evictDeviceProviders(deviceId, { directOnly: true, deferNotify: true });
           queueMicrotask(() => {
-            if (cache.has(deviceId)) return;
+            if (cache.has(deviceId) || (deviceGen.get(deviceId) ?? 0) !== expiredGen) return;
             const now = performance.now();
             const last = expiryRereadAt.get(deviceId);
             if ((listeners.get(deviceId)?.size ?? 0) > 0
+              && !isModelCatalogTargetDisconnected(deviceId)
               && (last === undefined || now - last >= EXPIRY_REREAD_MIN_INTERVAL_MS)) {
               if (expiryRereadAt.size >= 256) expiryRereadAt.clear();
               expiryRereadAt.set(deviceId, now);
@@ -270,9 +281,11 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
           });
         })) {
           cache.delete(deviceId);
+          displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
         cache.set(deviceId, payload);
+        displayCache.set(deviceId, payload);
         if (deviceId.startsWith('share:') && payload.providers.some(provider => !!provider.subscriptionFastPolicy))
           subscriptionFetchedAt.set(deviceId, Date.now());
         else subscriptionFetchedAt.delete(deviceId);
@@ -284,11 +297,17 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
     .catch((e) => {
       if (isCurrent()) {
         inflight.delete(deviceId);
-        if (isProviderAccessDeniedError(e)) { cache.delete(deviceId); expiry.forget(deviceId); }
+        const message = e instanceof Error ? e.message : String(e);
+        const nextUnsupported = isDeviceProvidersUnsupportedError(e);
+        if (isProviderAccessDeniedError(e) || nextUnsupported || !isTemporaryCatalogFailure(message)) {
+          cache.delete(deviceId);
+          displayCache.delete(deviceId);
+          if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
+        }
         notifyDeviceProviders(deviceId, {
           status: 'error',
-          error: e instanceof Error ? e.message : String(e),
-          unsupported: isDeviceProvidersUnsupportedError(e),
+          error: message,
+          unsupported: nextUnsupported,
         });
       }
       throw e;
@@ -309,7 +328,9 @@ export interface UseDeviceProvidersResult {
 }
 
 export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult {
-  const initialPayload = deviceId ? getCachedDeviceProviders(deviceId) ?? undefined : undefined;
+  const initialPayload = deviceId
+    ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? undefined
+    : undefined;
   const [ownerDeviceId, setOwnerDeviceId] = useState<string | null>(
     initialPayload ? (deviceId ?? null) : null,
   );
@@ -343,9 +364,18 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
     document.addEventListener('visibilitychange', onVisibility);
     const unsubscribe = subscribeDeviceProviders(deviceId, (event) => {
       if (cancelled) return;
+      if (event.status === 'stale') {
+        retryOwner = getDataOwnerGeneration();
+        retryGeneration = deviceGen.get(deviceId) ?? 0;
+        setOwnerDeviceId(deviceId);
+        setLoading(false);
+        setError(null);
+        setUnsupported(false);
+        return;
+      }
       if (event.status === 'loading') {
         retryGeneration = undefined;
-        // 配置刷新可保留显示快照；断链或账号切换必须立即清掉旧目录。
+        // 配置刷新可保留显示快照；断链移除或账号切换必须立即清掉旧目录。
         if (!event.retainDisplaySnapshot) setPayload(EMPTY_PAYLOAD);
         setOwnerDeviceId(deviceId);
         setLoading(true);
@@ -362,9 +392,11 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         );
         retryGeneration = recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerDeviceId(deviceId);
-        // 只有可重试的瞬时故障可以继续显示有界快照；明确拒绝、移除或
+        // 只有可重试的瞬时故障可以继续显示有界快照；明确拒绝、移除、预算到期或
         // 无效目录等永久失败必须立刻清掉旧模型，不能让界面停在旧结果。
-        if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') setPayload(EMPTY_PAYLOAD);
+        if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
+          setPayload(EMPTY_PAYLOAD);
+        }
         setLoading(false);
         setError(event.error);
         setUnsupported(event.unsupported);
@@ -396,9 +428,10 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       setLoading(false);
       return cleanup;
     }
-    // cache miss:先清空,避免 fetch 解析前(失败则永远)残留上一设备的供应商。
+    const retained = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true });
+    // cache miss:若有同设备的有界展示快照则先继续显示、后台重拉，绝不残留上一设备的供应商。
     setOwnerDeviceId(deviceId);
-    setPayload(EMPTY_PAYLOAD);
+    setPayload(retained ?? EMPTY_PAYLOAD);
     setLoading(true);
     setError(null);
     setUnsupported(false);
@@ -407,9 +440,10 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       .catch((e: unknown) => {
         if (cancelled) return;
         if ((deviceGen.get(deviceId) ?? 0) !== remoteGeneration) return;
+        const message = e instanceof Error ? e.message : String(e);
         const nextUnsupported = isDeviceProvidersUnsupportedError(e);
-        if (nextUnsupported) setPayload(EMPTY_PAYLOAD);
-        setError(e instanceof Error ? e.message : String(e));
+        if (nextUnsupported || !isTemporaryCatalogFailure(message)) setPayload(EMPTY_PAYLOAD);
+        setError(message);
         setUnsupported(nextUnsupported);
       })
       .finally(() => {
@@ -452,7 +486,7 @@ export async function prefetchDeviceProviders(deviceId: string): Promise<DeviceP
 
 /** Refresh mounted task-host catalogs after that host's discovery has recovered. */
 export function evictControlledDeviceProviders(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
-  for (const key of new Set([...cache.keys(), ...inflight.keys(), ...listeners.keys()])) {
+  for (const key of new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...listeners.keys()])) {
     if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) evictDeviceProviders(key);
   }
 }
@@ -466,8 +500,12 @@ export function getCachedControlledDeviceProviderTargets(taskDeviceId: string): 
 }
 
 /** device-link:被控设备下线 / 断链时驱逐其供应商缓存(只清该设备的 key + 代际自增)。 */
-export function getCachedDeviceProviders(deviceId: string): DeviceProvidersPayload | null {
-  return expiry.valid(deviceId) ? cache.get(deviceId) ?? null : null;
+export function getCachedDeviceProviders(
+  deviceId: string,
+  options?: { allowRetainedDisplay?: boolean },
+): DeviceProvidersPayload | null {
+  if (!expiry.valid(deviceId)) return null;
+  return cache.get(deviceId) ?? (options?.allowRetainedDisplay ? displayCache.get(deviceId) ?? null : null);
 }
 
 /** Mounted consumers (including empty/error states) and reads still in flight. */
@@ -529,7 +567,17 @@ function notifyRoutedProviderInvalidation(
 
 export function evictDeviceProviders(
   deviceId: string,
-  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean; deferNotify?: boolean },
+  options?: {
+    retainDisplaySnapshot?: boolean;
+    directOnly?: boolean;
+    deferNotify?: boolean;
+    /**
+     * Transient disconnect stale mark: retire fresh cache and cancel in-flight reads while
+     * keeping the bounded display snapshot without putting mounted consumers into a stuck
+     * `loading` state while the peer is offline.
+     */
+    keepIdle?: boolean;
+  },
 ): number {
   // A provisional direct target must not evict the host's healthy routed aliases.
   const routedInvalidated = !options?.directOnly && !parseModelCatalogKey(deviceId);
@@ -537,22 +585,34 @@ export function evictDeviceProviders(
     if (!parseModelCatalogKey(deviceId)) {
       routedProviderGenerations.set(deviceId, getRoutedProviderGeneration(deviceId) + 1);
     }
-    for (const key of new Set([...cache.keys(), ...inflight.keys(), ...listeners.keys()])) {
+    for (const key of new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...listeners.keys()])) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
         evictDeviceProviders(key, options);
       }
     }
   }
+  if (options?.retainDisplaySnapshot) expiry.retain(deviceId);
+  const hasDisplay = options?.keepIdle === true
+    && options?.retainDisplaySnapshot === true
+    && displayCache.has(deviceId)
+    && expiry.valid(deviceId);
   cache.delete(deviceId);
-  if (!options?.retainDisplaySnapshot) expiry.forget(deviceId);
-  if (!options?.retainDisplaySnapshot) subscriptionFetchedAt.delete(deviceId);
+  if (!options?.retainDisplaySnapshot) {
+    displayCache.delete(deviceId);
+    expiry.forget(deviceId);
+    subscriptionFetchedAt.delete(deviceId);
+  }
   inflight.delete(deviceId);
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
-  const event: DeviceProvidersEvent = {
-    status: 'loading',
-    ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
-  };
+  const event: DeviceProvidersEvent = options?.keepIdle
+    ? hasDisplay
+      ? { status: 'stale' }
+      : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE, unsupported: false }
+    : {
+        status: 'loading',
+        ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
+      };
   // A synchronous getter may discover expiry during React render. Retire the
   // cache immediately but defer listener notifications to a microtask.
   if (options?.deferNotify) {
@@ -560,14 +620,22 @@ export function evictDeviceProviders(
       if (!cache.has(deviceId)) notifyDeviceProviders(deviceId, event);
     });
   } else notifyDeviceProviders(deviceId, event);
-  if (routedInvalidated) notifyRoutedProviderInvalidation(deviceId, options);
+  // Controlled-task location watchers still clear routed share lists on peer disconnect
+  // (keepIdle); only active retained refreshes keep routed location lists visible.
+  if (routedInvalidated) notifyRoutedProviderInvalidation(deviceId, options?.keepIdle ? undefined : options);
   return deviceGen.get(deviceId)!;
 }
 
 /** 账号边界：缓存、在途读取及挂载中的旧账号目录一起失效。 */
 export function evictAllDeviceProviders(): void {
   allEvictGen += 1;
-  const devices = new Set([...cache.keys(), ...inflight.keys(), ...listeners.keys(), ...deviceGen.keys()]);
+  const devices = new Set([
+    ...cache.keys(),
+    ...displayCache.keys(),
+    ...inflight.keys(),
+    ...listeners.keys(),
+    ...deviceGen.keys(),
+  ]);
   for (const deviceId of devices) evictDeviceProviders(deviceId);
   notifyRoutedProviderInvalidation(null);
 }

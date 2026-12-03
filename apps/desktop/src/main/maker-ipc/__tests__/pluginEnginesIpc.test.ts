@@ -109,11 +109,13 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
   const pushes: PluginEngineView[][] = [];
+  const remoteChanged = vi.fn();
   let deviceLink = false;
   disposers.push(registerPluginEnginesIpc({
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
+    notifyRemoteChanged: remoteChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
@@ -122,6 +124,7 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
   const invoke = (channel: string, input?: unknown) => handlers.get(channel)!({}, input);
   return {
     pushes,
+    remoteChanged,
     list: () => invoke(PLUGIN_ENGINES_INVOKE.LIST) as PluginEngineView[],
     listFromAnotherDevice: (input?: unknown) => {
       deviceLink = true;
@@ -361,6 +364,34 @@ describe('plugin engines with the settings from Settings → Model providers', (
     host.harnesses = [dsh()];
     expect(ipc.list()[0]).toMatchObject({ name: 'DeepSeek Harness', availability: { state: 'available' } });
     expect(ipc.list()[0]).not.toHaveProperty('declaredName');
+  });
+
+  // 协议兼容(plugin-harnesses.md 2026-11-30): 远端可见目录变更触发空失效回调，仅本机的 live 详情不触发。
+  it('notifies remote controllers only when remote-visible plugin engine views change', async () => {
+    const ipc = register();
+    expect(ipc.remoteChanged).not.toHaveBeenCalled();
+
+    // Local-only live ACP model details stay off the remote invalidation channel.
+    const reportDetails = observePluginEngineModelDetails(`acp-plugin:${KEY}`);
+    reportDetails({
+      modelId: 'deepseek-v4',
+      imageInput: true,
+      contextWindow: 128_000,
+    });
+    expect(ipc.remoteChanged).not.toHaveBeenCalled();
+    reportDetails(undefined);
+    expect(ipc.remoteChanged).not.toHaveBeenCalled();
+
+    // Settings changes that alter remote-visible fields (model list, name, suspended) fire once per change.
+    await ipc.set({ key: KEY, models: { ids: ['deepseek-lite'], disabled: true } });
+    expect(ipc.remoteChanged).toHaveBeenCalledTimes(1);
+
+    // Repeating an identical setting produces no redundant remote invalidation.
+    await ipc.set({ key: KEY, models: { ids: ['deepseek-lite'], disabled: true } });
+    expect(ipc.remoteChanged).toHaveBeenCalledTimes(1);
+
+    await ipc.set({ key: KEY, suspended: true });
+    expect(ipc.remoteChanged).toHaveBeenCalledTimes(2);
   });
 });
 

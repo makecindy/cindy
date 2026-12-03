@@ -151,6 +151,7 @@ export interface PortMapController {
   current(): PortMappingEntry | null;
   close(): Promise<void>;
 }
+export type DirectConnectBlocker = 'no-peer-candidates' | 'probes-unanswered' | 'auto-prefer-relay' | 'manual-prefer-relay';
 /** Non-sensitive connectivity diagnostics summary (contains only enums and counts — never raw IPs, ports, or keys). */
 export interface TransportDiagnostics {
   natMapping: NatMappingKind;
@@ -159,6 +160,48 @@ export interface TransportDiagnostics {
   portMapped: PortMapProtocol | null;
   localCandidates: number;
   publicCandidates: number;
+}
+/** Non-sensitive per-peer reason for remaining on relay (enums, counts, rounded RTT ms — never raw IPs, ports, or keys). */
+export interface PeerRelayDiagnostics {
+  peer: string;
+  reason: DirectConnectBlocker;
+  peerPublicCandidates: number;
+  peerLocalCandidates: number;
+  localPublicCandidates: number;
+  localLocalCandidates: number;
+  directRttMs?: number | null;
+  relayRttMs?: number | null;
+}
+/** Private addresses: LAN, carrier NAT, ULA, loopback, link-local. */
+export function isPrivateCandidateAddress(address: string): boolean {
+  if (address.includes(':')) return /^(::1?$|fe[89ab][0-9a-f]:|fc|fd)/i.test(address);
+  const [a, b] = address.split('.').map(Number);
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
+}
+/** Whether an IPv6 literal is routable without a local interface scope (excludes loopback, unspecified, link-local, multicast, zone-scoped). */
+export function isUsableIpv6Candidate(address: string): boolean {
+  if (!address.includes(':') || address.includes('%')) return false;
+  if (address === '::' || address === '::1') return false;
+  if (/^(fe[89ab][0-9a-f]:|ff)/i.test(address)) return false;
+  return true;
+}
+/**
+ * Candidate probe priority rank:
+ * 0 = public IPv4 (STUN/NAT-PMP), 1 = global IPv6, 2 = private IPv4 (LAN/Tailscale), 3 = private IPv6 (ULA).
+ * Keeping public IPv4 first and global IPv6 second ensures direct IPv6 is probed in round 1 without starving IPv4.
+ */
+export function candidatePriorityRank(address: string): number {
+  const priv = isPrivateCandidateAddress(address);
+  const v6 = address.includes(':');
+  if (!priv && !v6) return 0;
+  if (!priv && v6) return 1;
+  if (priv && !v6) return 2;
+  return 3;
+}
+/** Short non-sensitive peer reference matching workerSocket.ts log formatting. */
+export function shortPeerLogRef(deviceId: string): string {
+  return deviceId.startsWith('guest:') ? deviceId.slice(0, 8) : deviceId.slice(0, 8);
 }
 /**
  * Classifies NAT mapping behavior from STUN responses observed on a single local UDP socket.
@@ -169,14 +212,20 @@ export interface TransportDiagnostics {
 export function classifyNatMapping(
   observations: readonly { address: string; port: number }[],
   localPort?: number | null,
+  localPortV6?: number | null,
 ): { natMapping: NatMappingKind; portPreserving: boolean | null } {
   if (!observations.length) return { natMapping: 'unknown', portPreserving: null };
-  const ips = new Set(observations.map((entry) => entry.address));
-  const ports = new Set(observations.map((entry) => entry.port));
-  const portPreserving = typeof localPort === 'number' && localPort > 0
-    ? observations.every((entry) => entry.port === localPort)
+  // Classify IPv4 NAT behavior separately when IPv4 observations exist so dual-stack IPv6 STUN replies
+  // never get misclassified as `multi-egress`.
+  const v4 = observations.filter((entry) => !entry.address.includes(':'));
+  const target = v4.length > 0 ? v4 : observations;
+  const expectedLocalPort = v4.length > 0 ? localPort : (localPortV6 ?? localPort);
+  const ips = new Set(target.map((entry) => entry.address));
+  const ports = new Set(target.map((entry) => entry.port));
+  const portPreserving = typeof expectedLocalPort === 'number' && expectedLocalPort > 0
+    ? target.every((entry) => entry.port === expectedLocalPort)
     : null;
-  if (observations.length === 1) return { natMapping: 'single-server', portPreserving };
+  if (target.length === 1) return { natMapping: 'single-server', portPreserving };
   if (ips.size > 1) return { natMapping: 'multi-egress', portPreserving };
   if (ports.size > 1) return { natMapping: 'symmetric', portPreserving: false };
   return { natMapping: 'cone', portPreserving };
@@ -188,6 +237,22 @@ export function formatTransportDiagnosticsLog(diagnostics: TransportDiagnostics)
     + ` stun=${diagnostics.stunResponses}`
     + ` portMap=${diagnostics.portMapped ?? 'none'}`
     + ` candidates=public:${diagnostics.publicCandidates},local:${diagnostics.localCandidates}`;
+}
+/** Formats non-sensitive per-peer stay-on-relay diagnostics for `onLog` (never IPs, ports, or keys). */
+export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): string {
+  const parts = [
+    `agent-net peer ${shortPeerLogRef(info.peer)} staying on relay`,
+    `(reason=${info.reason}`,
+  ];
+  if (typeof info.directRttMs === 'number' && Number.isFinite(info.directRttMs)) {
+    parts.push(`directRtt=${Math.round(info.directRttMs)}ms`);
+  }
+  if (typeof info.relayRttMs === 'number' && Number.isFinite(info.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(info.relayRttMs)}ms`);
+  }
+  parts.push(`peerCandidates=public:${info.peerPublicCandidates},local:${info.peerLocalCandidates}`);
+  parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
+  return parts.join(' ');
 }
 export interface Transport {
   readonly id: string;

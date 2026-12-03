@@ -22,8 +22,8 @@ interface ReadOptions { limit: number; before?: string; after?: string }
 
 /**
  * What a latest page looked like when it was delivered. Each top-level item has a
- * fingerprint taken before the outline revision suffix (a DB-wide write counter that
- * changes on every write); a running leaf work item is identified only by its start,
+ * fingerprint taken before the outline revision suffix (a per-task write counter, or a
+ * DB-wide one on connections without it); a running leaf work item is identified only by its start,
  * because its contents are exactly what a work patch replaces.
  */
 export interface HistoryPageShape {
@@ -74,7 +74,8 @@ export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   /** Lightweight rows sufficient for grouping, never used as message bodies. */
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
-  revision?(): Promise<string>;
+  /** Changes whenever this task's history may have changed; see localHistoryViewReader. */
+  revision?(sessionId: string): Promise<string>;
   validate?(sessionId: string, ids: string[]): Promise<void>;
   /** Must reject anchors outside this session, cleared history or rewound history. */
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
@@ -182,7 +183,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const batchSize = outlined ? 1000 : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
-      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.() ?? ++readRevision}` : undefined;
+      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
       const beforeAnchor = before ? await deps.anchor(sessionId, before, outlined) : undefined;
       let cursor = beforeAnchor?.id.startsWith('history-live:') ? undefined : beforeAnchor?.id;
       const chunks: T[][] = [];
@@ -393,7 +394,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         if (cursorAnchor && (compareRows(cursorAnchor, first) < 0 || compareRows(cursorAnchor, last) > 0)) {
           throwIpcError('INVALID_PARAMS', 'Invalid detail cursor');
         }
-        const revision = outlined && !ref.liveMessageIds?.length && deps.revision ? await deps.revision() : undefined;
+        const revision = outlined && !ref.liveMessageIds?.length && deps.revision ? await deps.revision(sessionId) : undefined;
         if (revision !== detailRevision) {
           detailRanges.clear(); detailCacheBytes = 0; detailRevision = revision;
         }
@@ -434,7 +435,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           const scopes = historySubagentScopes(headers, ref.parentToolUseId);
           scoped = headers.filter((row) => scopes.get(row.id) === ref.parentToolUseId);
           // A write during the scan must not publish a cache for an older epoch.
-          if (revision !== undefined && revision === await deps.revision!() && revision === detailRevision) {
+          if (revision !== undefined && revision === await deps.revision!(sessionId) && revision === detailRevision) {
             const bytes = Buffer.byteLength(JSON.stringify(scoped), 'utf8');
             if (bytes <= MAX_HISTORY_SCAN_BYTES) {
               while (detailRanges.size && (detailRanges.size >= 2 || detailCacheBytes + bytes > MAX_HISTORY_SCAN_BYTES)) {
@@ -555,7 +556,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const outlined = lazyDetails && !!deps.outline && !!deps.hydrate;
       if (!outlined || !deps.revision || deps.running(sessionId)) return reader.page(sessionId, before, lazyDetails, options);
       const scope = deps.shareScope?.() ?? '';
-      const revision = await deps.revision();
+      const revision = await deps.revision(sessionId);
       if (deps.running(sessionId)) return reader.page(sessionId, before, lazyDetails, options, revision);
       const key = JSON.stringify([scope, sessionId, before ?? null, !!options.workLines, !!options.onShape, revision]);
       // Same shared-page semantics as a concurrent in-flight read: callers get

@@ -53,7 +53,75 @@
       "memory": "Mémoire",
       "lastSeen": "Dernière connexion",
       "deviceId": "ID de l'appareil"
-    }
+    },
+    "quickActionsSection": "Actions rapides",
+    "infoSection": "Infos de l’appareil",
+    "manageSection": "Gérer",
+    "liveStatus": {
+      "sectionTitle": "État en direct",
+      "refreshA11y": "Actualiser l’état en direct",
+      "loading": "Lecture de l’état en direct…",
+      "updateRequired": "Mettez à jour Cindy sur cet ordinateur pour voir l’état en direct.",
+      "unavailable": "Impossible de lire l’état en direct pour le moment.",
+      "cpuLabel": "CPU",
+      "memoryLabel": "Mémoire",
+      "diskLabel": "Disque",
+      "cpuValue": "{{percent}} % · {{cores}} cœurs",
+      "cpuCoresOnly": "{{cores}} cœurs",
+      "memoryValue": "{{available}} libres / {{total}}",
+      "diskValue": "{{free}} libres / {{total}}",
+      "activeNow": "Actif",
+      "idleMinutes": "Inactif {{count}} min",
+      "idleHours": "Inactif {{count}} h",
+      "onBattery": "Sur batterie",
+      "onBatteryShort": "Batterie",
+      "pluggedIn": "Sur secteur",
+      "noRunningTasks": "Inactif",
+      "runningTasksCount": "{{count}} en cours",
+      "compactCpu": "CPU {{percent}} %",
+      "compactMemoryFree": "RAM {{size}} libre",
+      "compactDiskFree": "Disque {{size}} libre",
+      "availableShort": "libre",
+      "freeShort": "libre",
+      "totalAndUsed": "{{total}} au total · {{percent}} % utilisé",
+      "totalOnly": "{{total}} au total",
+      "coresMeta": "{{cores}} cœurs",
+      "loadMeta": "Charge {{load}}",
+      "refreshShort": "Actualiser"
+    },
+    "peerUpdate": {
+      "sectionTitle": "Mise à jour Cindy",
+      "checking": "Recherche de mises à jour…",
+      "availableTitle": "Version {{version}} disponible",
+      "currentVersion": "Version actuelle {{version}}",
+      "action": "Mettre à jour",
+      "actionA11y": "Mettre à jour Cindy vers {{version}}",
+      "downloading": "Téléchargement de {{version}}…",
+      "relaunching": "Redémarrage pour installer {{version}}…",
+      "updatingShort": "Mise à jour",
+      "updatingFooter": "Cindy se reconnectera automatiquement après le redémarrage. Vous pouvez quitter cet écran.",
+      "upToDate": "À jour",
+      "recheckA11y": "Vérifier à nouveau les mises à jour",
+      "checkFailed": "Impossible de vérifier les mises à jour.",
+      "listBadgeA11y": "Mettre à jour Cindy sur {{name}} vers {{version}}",
+      "confirm": {
+        "title": "Mettre à jour Cindy sur « {{name}} » ?",
+        "description": "Cindy passera de {{from}} à {{to}} et redémarrera sur cet appareil. La connexion à distance sera brièvement interrompue.",
+        "busyWarning": "Les tâches en cours ou en arrière-plan sur cet appareil seront interrompues par le redémarrage.",
+        "linuxPermissionHint": "Les installations Linux gérées peuvent demander un mot de passe système sur l’ordinateur cible.",
+        "windowsPermissionHint": "Les installations dans un dossier protégé peuvent demander une autorisation système sur l’ordinateur cible.",
+        "action": "Mettre à jour"
+      },
+      "feedback": {
+        "started": "Mise à jour de « {{name}} » vers {{version}}",
+        "relaunching": "« {{name}} » redémarre pour installer {{version}}",
+        "versionChanged": "La version disponible sur « {{name}} » a changé. Veuillez revérifier.",
+        "noUpdate": "Aucune mise à jour installable n’est disponible sur « {{name}} ».",
+        "busy": "« {{name}} » exécute déjà une mise à jour. Réessayez bientôt.",
+        "failed": "Impossible de mettre à jour Cindy sur « {{name}} »."
+      }
+    },
+    "systemSection": "Système et version"
   },
   "common": {
     "cancel": "Annuler",
@@ -446,7 +514,8 @@
       "view": {
         "card": "Cartes",
         "text": "Texte",
-        "list": "Liste"
+        "list": "Liste",
+        "avatars": "Avatars"
       },
       "taskInfoHeading": "Infos de la tâche",
       "taskInfo": {
@@ -477,6 +546,32 @@
         "restore": "Restaurer la tâche",
         "process": "Marquer comme traitée (archiver)",
         "empty": "La boîte de réception est vide",
+        "cleared": {
+          "coffee": {
+            "title": "Tout est fait",
+            "body": "Plus rien en attente. Prenez un café et soufflez un peu."
+          },
+          "sun": {
+            "title": "Beau travail aujourd’hui",
+            "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
+          },
+          "moon": {
+            "title": "Reposez-vous l’esprit tranquille",
+            "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
+          },
+          "sprout": {
+            "title": "Tout est clair",
+            "body": "Respirez profondément, étirez-vous et accordez-vous un peu d’espace."
+          },
+          "armchair": {
+            "title": "Boîte vide",
+            "body": "Installez-vous confortablement et détendez-vous. Vous l’avez bien mérité."
+          },
+          "music": {
+            "title": "Offrez-vous une chanson",
+            "body": "Votre travail est bouclé pour l’instant. Mettez votre casque et profitez."
+          }
+        },
         "snoozeFailed": "Impossible de conserver l’heure du report. Vérifiez la connexion et mettez à jour l’ordinateur hébergeant cette tâche.",
         "hours": "Dans {{count}} heures",
         "hours_one": "Dans {{count}} heure",
@@ -499,6 +594,32 @@
       "taskListMode": {
         "enterInbox": "Boîte de réception",
         "leaveInbox": "Liste des tâches"
+      },
+      "sortByHeading": "Trier par",
+      "groupHint": {
+        "device": "Niveau extérieur",
+        "dialogue": "Sessions sans projet",
+        "automation": "Exécutions d’automatisations"
+      },
+      "sortByHint": {
+        "priority": "D’abord celles qui vous attendent",
+        "recency": "Dernière activité d’abord",
+        "created": "Créées récemment d’abord"
+      },
+      "projectOrderHint": {
+        "custom": "Maintenez et faites glisser les lignes"
+      },
+      "filterSelectedHarnesses": "{{count}} sélectionnés",
+      "filterVendorPluginHeading": "Depuis des plugins",
+      "hideHeading": "Masquer",
+      "hideOptions": {
+        "automations": "Tâches automatisées",
+        "taskCreated": "Tâches créées par d’autres tâches",
+        "teammates": "Tâches des amis"
+      },
+      "taskInfoSection": {
+        "identity": "Repères de session",
+        "meta": "Détails à droite · dans l’ordre de sélection"
       }
     },
     "search": {
@@ -549,6 +670,8 @@
       "saveA11y": "Enregistrer le nom de l'appareil"
     },
     "renameSession": {
+      "aiAction": "Renommer avec l’IA",
+      "aiGenerate": "Générer avec l’IA",
       "title": "Renommer la session",
       "placeholder": "Titre de la session",
       "savingA11y": "Enregistrement du titre de la session",
@@ -876,7 +999,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Appel vocal"
+    "voice": "Appel vocal",
+    "wallpaper": "Fond d'écran"
   },
   "companionImport": {
     "title": "Importer un ami",

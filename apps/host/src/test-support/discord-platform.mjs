@@ -105,6 +105,7 @@ export async function createDiscordPlatformFixture() {
   const member = { roles: [], joined_at: '2026-01-01T00:00:00.000Z', mute: false, deaf: false, flags: 0 };
   const sockets = new Map();
   const posted = new Map();
+  const history = new Map();
   const terminal = [];
   const unexpected = [];
   let opens = 0;
@@ -149,7 +150,7 @@ export async function createDiscordPlatformFixture() {
         body = message(String(nextId++), bot, post.content ?? '', channel);
         posted.set(body.id, body);
       } else {
-        body = [];
+        body = history.get(channel.id) ?? [];
       }
     } else if (channel && endpoint.startsWith('/channels/' + channel.id + '/messages/')) {
       if (req.method === 'DELETE' || req.method === 'PUT') { res.writeHead(204).end(); return; }
@@ -218,6 +219,11 @@ export async function createDiscordPlatformFixture() {
       const nativeId = String(nextId++);
       for (const dispatch of sockets.values()) dispatch('MESSAGE_CREATE', message(nativeId, user, text));
       return nativeId;
+    },
+    addHistoryMessage(channelId, text, attachments) {
+      const channel = channels.get(channelId);
+      const entry = { ...message(String(nextId++), owner, text, channel), attachments };
+      history.set(channelId, [entry, ...(history.get(channelId) ?? [])]);
     },
     mention(channelId, text) {
       const channel = channels.get(channelId);

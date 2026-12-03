@@ -34,6 +34,7 @@ import { collectLogs } from '../log-upload/collect';
 import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
 
 import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicitStopDiagnostics';
+import { createAgentNetSharingDiagnostics } from '../device-link/agentNetSharingDiagnostics';
 
 let logDir = '';
 
@@ -80,6 +81,47 @@ function recordScopes(content: string): string[] {
 }
 
 describe('main 日志的记录边界（写侧）', () => {
+  // Reported shared-task 4410: mocked logs missed the packaged INFO/upload path.
+  // Unit, existing isolated writer fixture: one failure, repeated retry and close.
+  it('collects bounded sharing renewal diagnostics without private identifiers or error text', async () => {
+    setLogLevel('info');
+    try {
+      const diagnostic = createAgentNetSharingDiagnostics({ kind: 'shared-task', role: 'guest', resourceId: 'PRIVATE_RESOURCE' });
+      const grant = { id: 'PRIVATE_GRANT', expiresAt: Date.now() + 1000 };
+      for (let index = 0; index < 12; index++) {
+        diagnostic({ stage: 'renew', outcome: 'started', grant });
+        diagnostic({ stage: 'renew', outcome: 'failed', grant, retryMs: 5000,
+          activeGrant: { id: 'PRIVATE_ACTIVE_GRANT', expiresAt: grant.expiresAt },
+          error: { code: 'PRIVATE_CODE', message: 'PRIVATE_TOKEN\n[2026-01-01] forged', status: 503 } });
+      }
+      diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode: 4410, serverReason: 'access unavailable' });
+      diagnostic({ stage: 'replace', outcome: 'ok', grant });
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401') });
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401_PRIVATE_TOKEN') });
+      await readMainLogContaining('"failures":2');
+      const collected = await collectLogs({
+        logDir, listDir: dir => fs.promises.readdir(dir),
+        openFile: async file => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return data && { size: async () => data.length,
+            read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+        },
+        now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+      }, { reason: 'manual', anchors: [] });
+      const rows = collected.records.filter(row => row.scope === 'device-link' && row.msg.startsWith('agent-net sharing diagnostic '))
+        .map(row => JSON.parse(row.msg.slice('agent-net sharing diagnostic '.length)));
+      expect(rows.map(row => row.stage)).toEqual(['renew', 'renew', 'relay-close', 'replace', 'connect', 'connect']);
+      expect(rows[1]).toMatchObject({ outcome: 'failed', code: 'OTHER', status: 503, retryMs: 5000 });
+      expect(rows[1].activeGrant).toMatch(/^[a-f0-9]{16}$/);
+      expect(rows[1].activeRemainingMs).toBeTypeOf('number');
+      expect(rows[2]).toMatchObject({ closeCode: 4410, serverReason: 'access unavailable', failures: 12, suppressed: 11 });
+      expect(rows[4]).toMatchObject({ code: 'AGENT_NET_UPGRADE_401', status: 401 });
+      expect(rows[5]).toMatchObject({ code: 'OTHER' });
+      expect(rows.every(row => /^[a-f0-9]{16}$/.test(row.resource) && /^[a-f0-9]{16}$/.test(row.grant))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
+    } finally { setLogLevel('trace'); }
+  });
+
   // #11644: new operation labels must survive packaged INFO -> real writer ->
   // collector, not only a mocked logger. Existing cases tested record boundaries.
   // Unit with the file's existing isolated log fixture; no private input is logged.
