@@ -108,6 +108,33 @@ describe('sidebar window expansion', () => {
     controller.update(native, 500, area);
     expect(win.setBounds).not.toHaveBeenCalled();
   });
+  // 测试价值:
+  // - 生产入口与可观察结果: SidebarWindowExpansion.getStandaloneBounds + persistenceView；验证展开侧栏后
+  //   窗口最大化或全屏时，独立窗口几何取普通态边界（getNormalBounds / 退化回 state.after）而非最大化／全屏矩形。
+  // - Bug／规则依据: PR #15033 Codex P2；展开侧栏后最大化源窗开副窗不应复制 2160×1440 近满屏尺寸。
+  // - 现有覆盖缺口: 此前未覆盖 expanded 状态下 isMaximized / isFullScreen 时读取 getStandaloneBounds 与 persistenceView。
+  // - 最小失败输入: 900×800 展开 400 至 1300×800，随后最大化到 1920×1080 并调 getStandaloneBounds(win)。
+  // - tier: unit（纯内存 Electron mock）。
+  it('excludes maximized and fullscreen geometry when reading standalone bounds', () => {
+    const { win, native, area } = fixture();
+    const controller = new SidebarWindowExpansion();
+    const saved = controller.persistenceView(native);
+    controller.update(native, 400, area);
+    // User resizes normal window to 1500×860, then maximizes to fill the display.
+    const normalWhileOpen = { x: -1600, y: 40, width: 1500, height: 860 };
+    win.setBounds(normalWhileOpen);
+    (win as Record<string, unknown>).getNormalBounds = () => ({ ...normalWhileOpen });
+    win.isMaximized.mockReturnValue(true);
+    win.setBounds({ ...area });
+    expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 1100, height: 860 });
+    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 1100, height: 860 });
+    // Without getNormalBounds (e.g. fullscreen fallback), fall back to pre-expansion geometry.
+    delete (win as Record<string, unknown>).getNormalBounds;
+    win.isMaximized.mockReturnValue(false);
+    win.isFullScreen.mockReturnValue(true);
+    expect(controller.getStandaloneBounds(native)).toEqual({ x: -1600, y: 40, width: 900, height: 800 });
+    expect(saved.getBounds()).toEqual({ x: -1600, y: 40, width: 900, height: 800 });
+  });
   // Unit regression: divider redistribution must not shift the close width, while
   // user resizes/drags while open persist identically on quit and close without drift.
   it('persists standalone edits and open-state resizes without cumulative geometry drift', () => {

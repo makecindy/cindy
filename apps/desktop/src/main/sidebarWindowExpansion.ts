@@ -26,10 +26,12 @@ export class SidebarWindowExpansion {
   /** Read the unexpanded window geometry without mutating expansion state. */
   getStandaloneBounds(win: BrowserWindow, screenApi?: WorkAreaScreen): Rectangle {
     const state = this.expanded.get(win);
-    if (!state) return win.getBounds();
+    if (!state) {
+      return isNonNormalWindowState(win) ? (readNormalBounds(win) ?? win.getBounds()) : win.getBounds();
+    }
     return state.expanding
       ? { ...state.before }
-      : standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi);
+      : standaloneTarget(state, readStandaloneSourceBounds(win, state), readMinWidth(win), screenApi);
   }
 
   /**
@@ -46,7 +48,7 @@ export class SidebarWindowExpansion {
         if (!state) return win.getBounds();
         return state.expanding
           ? { ...state.before }
-          : standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi);
+          : standaloneTarget(state, readStandaloneSourceBounds(win, state), readMinWidth(win), screenApi);
       }),
       getLiveBounds: () => {
         const live = win.getBounds();
@@ -98,6 +100,33 @@ export class SidebarWindowExpansion {
     }
     return state.after.width - bounds.width;
   }
+}
+
+function isNonNormalWindowState(win: BrowserWindow): boolean {
+  return (
+    (typeof win.isMaximized === 'function' && win.isMaximized()) ||
+    (typeof win.isFullScreen === 'function' && win.isFullScreen()) ||
+    (typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen()) ||
+    (typeof win.isMinimized === 'function' && win.isMinimized())
+  );
+}
+
+function readNormalBounds(win: BrowserWindow): Rectangle | null {
+  if (typeof win.getNormalBounds !== 'function') return null;
+  const bounds = win.getNormalBounds();
+  return bounds &&
+    Number.isFinite(bounds.x) &&
+    Number.isFinite(bounds.y) &&
+    Number.isFinite(bounds.width) &&
+    Number.isFinite(bounds.height) &&
+    bounds.width > 0 &&
+    bounds.height > 0
+    ? bounds
+    : null;
+}
+
+function readStandaloneSourceBounds(win: BrowserWindow, state: ExpansionState): Rectangle {
+  return isNonNormalWindowState(win) ? (readNormalBounds(win) ?? state.after) : win.getBounds();
 }
 
 function readMinWidth(win: BrowserWindow): number {
