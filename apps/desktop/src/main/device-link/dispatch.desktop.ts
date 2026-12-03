@@ -91,6 +91,7 @@ export const {
   getControllerDisplayName,
   clearControllerDisplayNames,
   getActiveControllers,
+  setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   publishHostTaskActivity,

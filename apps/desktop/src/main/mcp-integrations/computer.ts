@@ -32,6 +32,15 @@ import {
 import { computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget, isUnavailableDesktopObservation, isUnavailableWindowObservation } from '@cindy/mcps/computer';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
+import {
+  isLinuxX11EwmhSession,
+  LINUX_X11_EWMH_FALLBACK_SOURCE,
+  LINUX_X11_EWMH_PYTHON_PATH,
+  LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
+  LINUX_X11_EWMH_TIMEOUT_MS,
+  parseLinuxX11EwmhSnapshot,
+  type LinuxX11EwmhFallbackSnapshot,
+} from './linuxX11Ewmh.js';
 
 
 interface ExecResult {
@@ -2021,6 +2030,94 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
   };
 }
 
+async function readLinuxX11EwmhFallbackSnapshot(): Promise<LinuxX11EwmhFallbackSnapshot> {
+  if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+    throw new ComputerDriverError('Linux X11 EWMH fallback is only available on local X11 sessions');
+  }
+  const result = await runProcess(
+    LINUX_X11_EWMH_PYTHON_PATH,
+    ['-I', '-B', '-c', LINUX_X11_EWMH_SNAPSHOT_SCRIPT],
+    LINUX_X11_EWMH_TIMEOUT_MS,
+  );
+  if (result.exitCode !== 0) {
+    throw new ComputerDriverError(
+      result.stderr.trim() || result.stdout.trim() || `Linux X11 EWMH fallback exited ${result.exitCode}`,
+    );
+  }
+  try {
+    return parseLinuxX11EwmhSnapshot(result.stdout);
+  } catch (error) {
+    throw new ComputerDriverError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function buildLinuxX11EwmhListWindowsFallback(args: Record<string, unknown>): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  return enrichAndFilterListWindowsResult(
+    {
+      ok: true,
+      source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+      degraded: true,
+      accessibility_unavailable: true,
+      ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+      ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+        ? { total_window_count: fallbackSnapshot.totalWindowCount }
+        : {}),
+      windows: fallbackSnapshot.windows,
+    },
+    args,
+    {
+      processSnapshot: fallbackSnapshot.processSnapshot,
+      applyDriverSideFilters: true,
+    },
+  );
+}
+
+async function buildLinuxX11EwmhListAppsFallback(): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  const apps = Array.from(fallbackSnapshot.processSnapshot.processes.values())
+    .flatMap((processInfo): Record<string, unknown>[] => {
+      const windows = fallbackSnapshot.windows.filter((window) => window.pid === processInfo.pid);
+      if (windows.length === 0) return [];
+      return [{
+        pid: processInfo.pid,
+        name: processInfo.name ?? `pid:${processInfo.pid}`,
+        app_name: processInfo.name ?? `pid:${processInfo.pid}`,
+        process_name: processInfo.name,
+        executable: processInfo.executable,
+        is_running: true,
+        running_windows_only: true,
+        installed_app_metadata_unavailable: true,
+        source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+        accessibility_unavailable: true,
+        window_count: windows.length,
+        windows: windows.map((window) => ({
+          window_id: window.window_id,
+          title: window.title,
+          bounds: window.bounds,
+          z_index: window.z_index,
+          is_on_screen: window.is_on_screen,
+          source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+          accessibility_unavailable: true,
+        })),
+      }];
+    });
+
+  return {
+    ok: true,
+    source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+    degraded: true,
+    running_apps_only: true,
+    installed_app_metadata_unavailable: true,
+    accessibility_unavailable: true,
+    ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+    ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+      ? { total_window_count: fallbackSnapshot.totalWindowCount }
+      : {}),
+    apps,
+  };
+}
+
 /**
  * Cheap, read-only window catalog for the Composer's `@` palette.
  *
@@ -2028,6 +2125,8 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
  * MCP session. On macOS a cold app cache first refreshes permission state via
  * the driver's strictly read-only status command; unsupported/older drivers
  * fail closed, so opening the palette can never become a permission prompt.
+ * On local Linux X11 sessions, a failing/unavailable CUA CLI falls back to
+ * the read-only EWMH (_NET_CLIENT_LIST + /proc) snapshot.
  * Results are briefly cached because the palette rescans while the user types.
  */
 async function listComputerWindowsForAtMention(): Promise<unknown> {
@@ -2054,19 +2153,26 @@ async function listComputerWindowsForAtMention(): Promise<unknown> {
     ) {
       result = { ok: true, windows: [] };
     } else {
-      const response = await runDriver(
-        ['call', 'list_windows'],
-        WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
-        { stdin: '{}\n' },
-      );
-      if (response.exitCode !== 0) {
-        throw new ComputerDriverError(
-          response.stderr.trim()
-          || response.stdout.trim()
-          || `cua-driver call list_windows exited ${response.exitCode}`,
+      try {
+        const response = await runDriver(
+          ['call', 'list_windows'],
+          WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
+          { stdin: '{}\n' },
         );
+        if (response.exitCode !== 0) {
+          throw new ComputerDriverError(
+            response.stderr.trim()
+            || response.stdout.trim()
+            || `cua-driver call list_windows exited ${response.exitCode}`,
+          );
+        }
+        result = parseJsonOutput(response.stdout);
+      } catch (driverErr) {
+        if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+          throw driverErr;
+        }
+        result = await buildLinuxX11EwmhListWindowsFallback({});
       }
-      result = parseJsonOutput(response.stdout);
     }
   }
 
@@ -2280,8 +2386,10 @@ function shouldUseCliFallbackAfterError(name: ComputerMcpToolName, err: unknown)
   return /timed out after|not connected/i.test(message);
 }
 
-function shouldUseWindowsWin32FallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
-  if (process.platform !== 'win32' || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
+function shouldUsePlatformDegradedFallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
+  const supportedPlatform =
+    process.platform === 'win32' || isLinuxX11EwmhSession(process.platform, process.env);
+  if (!supportedPlatform || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
   const message = err instanceof Error ? err.message : String(err);
   if (!/timed out after/i.test(message)) return false;
   if (STALE_CUA_SESSION_MARKER_RE.test(message)) return false;
@@ -2297,18 +2405,28 @@ async function tryWindowsWin32Fallback(
   args: Record<string, unknown>,
   cause: unknown,
 ): Promise<unknown> {
-  if (!shouldUseWindowsWin32FallbackAfterError(name, cause)) {
+  if (!shouldUsePlatformDegradedFallbackAfterError(name, cause)) {
     throw cause;
   }
   try {
-    if (name === 'list_windows') {
-      return await buildWindowsWin32ListWindowsFallback(args);
-    }
-    if (name === 'list_apps') {
-      return await buildWindowsWin32ListAppsFallback();
+    if (process.platform === 'win32') {
+      if (name === 'list_windows') {
+        return await buildWindowsWin32ListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildWindowsWin32ListAppsFallback();
+      }
+    } else if (isLinuxX11EwmhSession(process.platform, process.env)) {
+      if (name === 'list_windows') {
+        return await buildLinuxX11EwmhListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildLinuxX11EwmhListAppsFallback();
+      }
     }
   } catch (fallbackErr) {
-    logger.warn('Win32 degraded computer-use fallback failed', {
+    logger.warn('Platform degraded computer-use fallback failed', {
+      platform: process.platform,
       tool: name,
       cause: cause instanceof Error ? cause.message : String(cause),
       error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),

@@ -52,7 +52,8 @@ export interface ModelGroupsPickerProps {
    */
   managedMeta?: ModelGroupSessionBindingView | null;
   /** 显式解除当前任务的智能路由持续托管，保留当前具体模型。 */
-  onDetach?(): void;
+  onDetach?(): void | boolean;
+  detachDisabled?: boolean;
   /**
    * 当前记着的选择是用户在某个供应商自己那一格里选的(「只用这一家」)：它已并进一条合并的供应商时，面板也不把它
    * 显示成那条路由下的一行。不带 = 升级前存下的选择，照旧算作交给路由。
@@ -237,7 +238,7 @@ export function ModelGroupsPickerSection({
     onPicked();
   };
   const detach = () => {
-    picker.onDetach?.();
+    if (selectionInFlight.current || picker.detachDisabled || picker.onDetach?.() === false) return;
     onPicked();
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
@@ -262,8 +263,9 @@ export function ModelGroupsPickerSection({
           <button
             type="button"
             data-model-group-detach
+            disabled={picker.detachDisabled}
             onClick={detach}
-            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="shrink-0 rounded px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:text-[var(--text-tertiary)]"
           >
             {t('modelGroups.picker.detach')}
           </button>
