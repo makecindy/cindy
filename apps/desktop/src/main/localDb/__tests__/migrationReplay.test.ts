@@ -338,7 +338,6 @@ describeMigrationReplay('existing side-chat teams', () => {
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('claimed_revision');
       expect(columnNames(db, 'schedules')).toContain('claimed_at');
-      expect(columnNames(db, 'schedule_runs')).toContain('claimed_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
@@ -925,6 +924,7 @@ describeMigrationReplay('migration replay', () => {
       expect(indexExists(db, 'idx_bot_group_plans_group_created')).toBe(true);
       expect(indexExists(db, 'idx_messages_active_error_tail')).toBe(true);
       expect(columnNames(db, 'schedule_runs')).toContain('mr_observation');
+      expect(columnNames(db, 'schedule_runs')).toContain('claimed_revision');
       expect(indexExists(db, 'idx_schedule_runs_mr_observation')).toBe(true);
       expect(indexExists(db, 'idx_schedule_runs_running_schedule')).toBe(true);
       expect(indexExists(db, 'idx_schedule_runs_running_heartbeat')).toBe(true);
