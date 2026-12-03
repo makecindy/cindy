@@ -3633,7 +3633,13 @@
         "end": "위 내용은 {{source}}에서 가져온 기록입니다",
         "endHandoff": "위 내용은 {{source}}에서 가져온 기록입니다. 여기부터 {{harness}}(으)로 이어서 작업합니다."
       },
-      "projectMenu": "작업 가져오기…"
+      "projectMenu": "작업 가져오기…",
+      "timeRangeAria": "기간",
+      "timeRangeAll": "전체 기간",
+      "timeRange7d": "최근 7일",
+      "timeRange30d": "최근 30일",
+      "quickSelect7d": "최근 7일 선택 ({{count}})",
+      "quickSelectExistingDir": "폴더가 남아 있는 항목만"
     },
     "connections": {
       "codex": {
@@ -13866,7 +13872,8 @@
       "bots": "메시지 봇",
       "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
       "sourceDisabled": "원래 사용 중지됨",
-      "botOwner": "소유자 ID {{id}}"
+      "botOwner": "소유자 ID {{id}}",
+      "loading": "설치된 Agent 확인 중…"
     },
     "learning": {
       "memory": "기억했어요: {{title}}",
@@ -16683,6 +16690,15 @@
       },
       "detectedLabel": "감지됨",
       "oauthSub": "브라우저에서 인증 페이지가 열리며, 로그인 후 자동으로 연결됩니다"
+    },
+    "homeEmptyImport": {
+      "title": "다른 도구의 최근 세션 이어서 하기",
+      "desc": "이 컴퓨터에서 최근 작업을 찾았습니다. 원본 기록은 변경되지 않습니다.",
+      "dismiss": "닫기",
+      "pick": "설정에서 선택",
+      "importRecent_other": "최근 세션 {{count}}개 가져오기",
+      "started_other": "백그라운드에서 세션 {{count}}개를 가져오고 있습니다.",
+      "startFailed": "가져오기를 시작하지 못했습니다. 설정 → 세션 가져오기에서 다시 시도할 수 있습니다."
     }
   },
   "voiceInputOverlay": {
@@ -24483,13 +24499,20 @@
       "body": "이 컴퓨터의 다른 AI 도구에서 찾은 내용입니다. 원본 기록은 읽기만 하고 변경하지 않습니다.",
       "empty": "이 컴퓨터에서 가져올 내용을 찾지 못했습니다.",
       "tasksHeading": "세션",
-      "tasksHint": "도구를 선택하면 해당 세션을 Cindy로 가져와 이어서 작업할 수 있습니다.",
+      "tasksHint": "최근 세션이나 도구를 선택해 Cindy로 가져와 이어서 작업하세요.",
       "pick": "하나씩 선택",
       "started": "백그라운드에서 가져오기를 시작했습니다. 진행 상황은 “설정 → 세션 가져오기”에서 확인할 수 있습니다.",
       "startFailed": "가져오기를 시작하지 못했습니다. “설정 → 세션 가져오기”에서 다시 가져올 수 있습니다.",
       "teammatesHeading": "동반자",
       "teammatesHint": "다른 도구의 Agent를 기억, 스킬, 자동화와 함께 동반자로 가져옵니다.",
-      "importTeammate": "동반자로 가져오기"
+      "importTeammate": "동반자로 가져오기",
+      "viewModeAria": "세션 보기 모드",
+      "recentTab": "최근 활성 ({{count}})",
+      "byToolTab": "도구별 전체 ({{count}})",
+      "clearSelection": "선택 해제",
+      "runningProgress": "백그라운드에서 가져오는 중…",
+      "readySummary_other": "{{count}}개 세션을 바로 이어서 할 수 있습니다",
+      "buddyImported_other": "동반자 {{count}}명을 가져왔습니다"
     },
     "finish": {
       "title": "준비를 마쳤습니다",
@@ -24497,8 +24520,13 @@
       "modelReady": "모델이 연결되었습니다",
       "modelMissing": "아직 모델이 연결되지 않았습니다. 세션을 시작할 때 언제든 연결할 수 있습니다.",
       "importStarted": "다른 도구의 세션을 백그라운드에서 가져오는 중입니다",
-      "native": "Claude Code와 Codex의 스킬과 MCP는 바로 사용할 수 있으며 가져올 필요가 없습니다.",
-      "start": "첫 세션 시작"
+      "native": "Claude Code, Codex, Pi의 스킬과 MCP는 여기에서 바로 사용할 수 있어 가져올 필요가 없습니다.",
+      "start": "첫 세션 시작",
+      "importReady_other": "가져온 세션 {{count}}개를 바로 이어서 할 수 있습니다",
+      "importRunning": "백그라운드에서 세션 가져오는 중 ({{done}} / {{total}})",
+      "buddyImported_other": "다른 도구에서 동반자 {{count}}명을 가져왔습니다",
+      "openImported": "최근 가져온 세션 열기",
+      "newBlank": "새 빈 세션 시작"
     },
     "resume": {
       "label": "가이드 진행 중 · {{step}}",

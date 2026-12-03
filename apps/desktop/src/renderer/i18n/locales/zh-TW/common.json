@@ -3633,7 +3633,13 @@
         "end": "以上是從 {{source}} 匯入的記錄",
         "endHandoff": "以上是從 {{source}} 匯入的記錄，接下來由 {{harness}} 接著做"
       },
-      "projectMenu": "匯入任務…"
+      "projectMenu": "匯入任務…",
+      "timeRangeAria": "時間範圍",
+      "timeRangeAll": "全部時間",
+      "timeRange7d": "最近 7 天",
+      "timeRange30d": "最近 30 天",
+      "quickSelect7d": "勾選最近 7 天（{{count}}）",
+      "quickSelectExistingDir": "僅選資料夾仍在的"
     },
     "connections": {
       "codex": {
@@ -13866,7 +13872,8 @@
       "bots": "訊息機器人",
       "botsNote": "匯入後，{{source}} 裡的這些機器人會停用，由夥伴接管。",
       "sourceDisabled": "原本已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "正在尋找已安裝的 Agent…"
     },
     "learning": {
       "memory": "已記住：{{title}}",
@@ -16683,6 +16690,15 @@
       },
       "detectedLabel": "已偵測到",
       "oauthSub": "在瀏覽器開啟授權頁，登入後自動連線"
+    },
+    "homeEmptyImport": {
+      "title": "把其他工具裡最近的任務接過來繼續",
+      "desc": "在這台電腦上找到最近的外部任務，只讀匯入，不會改動原工具紀錄。",
+      "dismiss": "關閉",
+      "pick": "前往設定挑選",
+      "importRecent_other": "匯入這 {{count}} 個最近任務",
+      "started_other": "已開始在背景匯入 {{count}} 個任務",
+      "startFailed": "匯入未能啟動，可前往「設定 → 任務匯入」重試"
     }
   },
   "voiceInputOverlay": {
@@ -24483,13 +24499,20 @@
       "body": "下面是在這台電腦的其他 AI 工具裡找到的內容。只讀取原始記錄，不會改動它們。",
       "empty": "這台電腦上沒有找到可以匯入的內容。",
       "tasksHeading": "任務",
-      "tasksHint": "勾選工具，把其中的任務接到 Cindy 接著做。",
+      "tasksHint": "勾選最近的任務或依工具批次匯入，接到 Cindy 接著做。",
       "pick": "逐個挑選",
       "started": "已開始在背景匯入，可在「設定 → 任務匯入」查看進度。",
       "startFailed": "匯入沒有開始。可在「設定 → 任務匯入」重新匯入。",
       "teammatesHeading": "夥伴",
       "teammatesHint": "把其他工具裡的 Agent 連同記憶、技能和自動化匯入成夥伴。",
-      "importTeammate": "匯入成夥伴"
+      "importTeammate": "匯入成夥伴",
+      "viewModeAria": "任務檢視模式",
+      "recentTab": "最近活躍（{{count}}）",
+      "byToolTab": "依工具全部（{{count}}）",
+      "clearSelection": "清除勾選",
+      "runningProgress": "正在背景匯入，可直接前往下一步",
+      "readySummary_other": "{{count}} 個任務已就緒，可直接繼續",
+      "buddyImported_other": "已匯入 {{count}} 位夥伴"
     },
     "finish": {
       "title": "準備好了",
@@ -24497,8 +24520,13 @@
       "modelReady": "模型已連線",
       "modelMissing": "還沒有連線模型。新建任務時可以隨時連線。",
       "importStarted": "其他工具的任務正在背景匯入",
-      "native": "你在 Claude Code、Codex 裡的技能和 MCP 可以直接使用，不需要匯入。",
-      "start": "開始第一個任務"
+      "native": "你在 Claude Code、Codex 和 Pi 裡的技能與 MCP 可以直接使用，不需要匯入。",
+      "start": "開始第一個任務",
+      "importReady_other": "已匯入 {{count}} 個任務，可直接開啟繼續",
+      "importRunning": "背景正在匯入任務（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已從其他工具匯入 {{count}} 位夥伴",
+      "openImported": "開啟最近匯入的任務",
+      "newBlank": "新建空白任務"
     },
     "resume": {
       "label": "引導進行中 · {{step}}",

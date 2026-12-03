@@ -3674,7 +3674,13 @@
         "end": "Semua di atas diimpor dari {{source}}",
         "endHandoff": "Semua di atas diimpor dari {{source}}. {{harness}} melanjutkan dari sini."
       },
-      "projectMenu": "Impor sesi proyek ini dari alat lain…"
+      "projectMenu": "Impor sesi proyek ini dari alat lain…",
+      "timeRangeAria": "Rentang waktu",
+      "timeRangeAll": "Semua waktu",
+      "timeRange7d": "7 hari terakhir",
+      "timeRange30d": "30 hari terakhir",
+      "quickSelect7d": "Pilih 7 hari terakhir ({{count}})",
+      "quickSelectExistingDir": "Hanya folder yang ada"
     },
     "connections": {
       "codex": {
@@ -13915,7 +13921,8 @@
       "bots": "Bot pesan",
       "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
       "sourceDisabled": "Sudah nonaktif sebelumnya",
-      "botOwner": "ID pemilik {{id}}"
+      "botOwner": "ID pemilik {{id}}",
+      "loading": "Memeriksa Agent yang terpasang…"
     },
     "learning": {
       "memory": "Diingat: {{title}}",
@@ -16749,6 +16756,17 @@
       },
       "detectedLabel": "Terdeteksi",
       "oauthSub": "Membuka halaman otorisasi di browser — tersambung otomatis setelah masuk"
+    },
+    "homeEmptyImport": {
+      "title": "Lanjutkan sesi terbaru dari alat lain",
+      "desc": "Cindy menemukan pekerjaan terbaru di komputer ini. Data asli tetap tidak diubah.",
+      "dismiss": "Tutup",
+      "pick": "Pilih di Pengaturan",
+      "importRecent_one": "Impor sesi terbaru ini",
+      "importRecent_other": "Impor {{count}} sesi terbaru ini",
+      "started_one": "Mengimpor 1 sesi di latar belakang.",
+      "started_other": "Mengimpor {{count}} sesi di latar belakang.",
+      "startFailed": "Tidak dapat memulai impor. Coba lagi di Pengaturan → Impor Sesi."
     }
   },
   "voiceInputOverlay": {
@@ -24583,13 +24601,22 @@
       "body": "Berikut yang Cindy temukan di alat AI lain di komputer ini. Cindy hanya membaca data aslinya dan tidak mengubahnya.",
       "empty": "Tidak ada konten yang bisa diimpor di komputer ini.",
       "tasksHeading": "Tugas",
-      "tasksHint": "Pilih alat untuk membawa sesinya ke Cindy dan melanjutkan pekerjaan.",
+      "tasksHint": "Pilih sesi terbaru atau alat untuk dibawa ke Cindy dan lanjutkan pekerjaan.",
       "pick": "Pilih satu per satu",
       "started": "Impor dimulai di latar belakang. Lihat progresnya di “Pengaturan → Impor sesi”.",
       "startFailed": "Impor tidak dimulai. Impor lagi dari “Pengaturan → Impor sesi”.",
       "teammatesHeading": "Rekan",
       "teammatesHint": "Impor Agent dari alat lain sebagai Rekan, beserta memori, Skill, dan otomasinya.",
-      "importTeammate": "Impor sebagai Rekan"
+      "importTeammate": "Impor sebagai Rekan",
+      "viewModeAria": "Mode tampilan sesi",
+      "recentTab": "Aktif baru-baru ini ({{count}})",
+      "byToolTab": "Berdasarkan alat ({{count}})",
+      "clearSelection": "Hapus pilihan",
+      "runningProgress": "Mengimpor di latar belakang…",
+      "readySummary_one": "1 sesi siap dilanjutkan",
+      "readySummary_other": "{{count}} sesi siap dilanjutkan",
+      "buddyImported_one": "1 rekan diimpor",
+      "buddyImported_other": "{{count}} rekan diimpor"
     },
     "finish": {
       "title": "Semua sudah siap",
@@ -24597,8 +24624,15 @@
       "modelReady": "Model sudah terhubung",
       "modelMissing": "Belum ada model terhubung. Kamu bisa menghubungkannya kapan saja saat membuat sesi baru.",
       "importStarted": "Sesi dari alat lain sedang diimpor di latar belakang",
-      "native": "Skill dan MCP di Claude Code dan Codex langsung bisa dipakai di sini, tidak perlu diimpor.",
-      "start": "Mulai sesi pertama"
+      "native": "Keterampilan dan server MCP Anda di Claude Code, Codex, dan Pi langsung berfungsi di sini; tidak perlu diimpor.",
+      "start": "Mulai sesi pertama",
+      "importReady_one": "1 sesi yang diimpor siap dilanjutkan",
+      "importReady_other": "{{count}} sesi yang diimpor siap dilanjutkan",
+      "importRunning": "Mengimpor sesi di latar belakang ({{done}} / {{total}})",
+      "buddyImported_one": "1 rekan diimpor dari alat lain",
+      "buddyImported_other": "{{count}} rekan diimpor dari alat lain",
+      "openImported": "Buka sesi impor terbaru",
+      "newBlank": "Mulai sesi kosong"
     },
     "resume": {
       "label": "Panduan berjalan · {{step}}",

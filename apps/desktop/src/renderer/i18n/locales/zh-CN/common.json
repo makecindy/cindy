@@ -3633,7 +3633,13 @@
         "end": "以上是从 {{source}} 导入的记录",
         "endHandoff": "以上是从 {{source}} 导入的记录，接下来由 {{harness}} 接着做"
       },
-      "projectMenu": "导入任务…"
+      "projectMenu": "导入任务…",
+      "timeRangeAria": "时间范围",
+      "timeRangeAll": "全部时间",
+      "timeRange7d": "最近 7 天",
+      "timeRange30d": "最近 30 天",
+      "quickSelect7d": "勾选最近 7 天（{{count}}）",
+      "quickSelectExistingDir": "仅选目录仍在的"
     },
     "connections": {
       "codex": {
@@ -13866,7 +13872,8 @@
       "bots": "消息机器人",
       "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
       "sourceDisabled": "原来已停用",
-      "botOwner": "主人 ID {{id}}"
+      "botOwner": "主人 ID {{id}}",
+      "loading": "正在查找已安装的 Agent…"
     },
     "learning": {
       "memory": "已记住：{{title}}",
@@ -16683,6 +16690,15 @@
       },
       "detectedLabel": "已检测到",
       "oauthSub": "在浏览器打开授权页，登录后自动连接"
+    },
+    "homeEmptyImport": {
+      "title": "把其他工具里最近的任务接过来继续",
+      "desc": "在这台电脑上发现了最近的外部任务，只读导入，不会改动原工具记录。",
+      "dismiss": "关闭",
+      "pick": "去设置挑选",
+      "importRecent_other": "导入这 {{count}} 个最近任务",
+      "started_other": "已开始在后台导入 {{count}} 个任务",
+      "startFailed": "导入未能启动，可前往「设置 → 任务导入」重试"
     }
   },
   "voiceInputOverlay": {
@@ -24483,13 +24499,20 @@
       "body": "下面是在这台电脑的其他 AI 工具里找到的内容。只读取原记录，不会改动它们。",
       "empty": "这台电脑上没有找到可以导入的内容。",
       "tasksHeading": "任务",
-      "tasksHint": "勾选工具，把其中的任务接到 Cindy 接着做。",
+      "tasksHint": "勾选最近的任务或按工具批量导入，接到 Cindy 接着做。",
       "pick": "逐个挑选",
       "started": "已开始在后台导入，可在「设置 → 任务导入」查看进度。",
       "startFailed": "导入没有开始。可在「设置 → 任务导入」重新导入。",
       "teammatesHeading": "伙伴",
       "teammatesHint": "把其他工具里的 Agent 连同记忆、技能和自动化导入成伙伴。",
-      "importTeammate": "导入成伙伴"
+      "importTeammate": "导入成伙伴",
+      "viewModeAria": "任务视图",
+      "recentTab": "最近活跃（{{count}}）",
+      "byToolTab": "按工具全部（{{count}}）",
+      "clearSelection": "清空勾选",
+      "runningProgress": "正在后台导入，可直接继续下一步",
+      "readySummary_other": "{{count}} 个任务已就绪，可直接继续",
+      "buddyImported_other": "已导入 {{count}} 位伙伴"
     },
     "finish": {
       "title": "准备好了",
@@ -24497,8 +24520,13 @@
       "modelReady": "模型已连接",
       "modelMissing": "还没有连接模型。新建任务时可以随时连接。",
       "importStarted": "其他工具的任务正在后台导入",
-      "native": "你在 Claude Code、Codex 里的技能和 MCP 可以直接使用，不需要导入。",
-      "start": "开始第一个任务"
+      "native": "你在 Claude Code、Codex 和 Pi 里的技能与 MCP 可以直接使用，不需要导入。",
+      "start": "开始第一个任务",
+      "importReady_other": "已导入 {{count}} 个任务，可直接打开继续",
+      "importRunning": "后台正在导入任务（已完成 {{done}} / {{total}}）",
+      "buddyImported_other": "已从其他工具导入 {{count}} 位伙伴",
+      "openImported": "打开最近导入的任务",
+      "newBlank": "新建空白任务"
     },
     "resume": {
       "label": "引导进行中 · {{step}}",

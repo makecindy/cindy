@@ -3674,7 +3674,13 @@
         "end": "Alles darüber wurde aus {{source}} importiert",
         "endHandoff": "Alles darüber wurde aus {{source}} importiert. {{harness}} setzt hier fort."
       },
-      "projectMenu": "Aufgaben importieren…"
+      "projectMenu": "Aufgaben importieren…",
+      "timeRangeAria": "Zeitraum",
+      "timeRangeAll": "Gesamter Zeitraum",
+      "timeRange7d": "Letzte 7 Tage",
+      "timeRange30d": "Letzte 30 Tage",
+      "quickSelect7d": "Letzte 7 Tage auswählen ({{count}})",
+      "quickSelectExistingDir": "Nur vorhandene Ordner"
     },
     "connections": {
       "codex": {
@@ -13916,7 +13922,8 @@
       "bots": "Messaging-Bots",
       "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
       "sourceDisabled": "Bereits ausgeschaltet",
-      "botOwner": "Eigentümer-ID {{id}}"
+      "botOwner": "Eigentümer-ID {{id}}",
+      "loading": "Installierte Agents werden gesucht…"
     },
     "learning": {
       "memory": "Gemerkt: {{title}}",
@@ -16751,6 +16758,17 @@
       },
       "detectedLabel": "Erkannt",
       "oauthSub": "Öffnet eine Bestätigungsseite in deinem Browser — verbindet sich automatisch"
+    },
+    "homeEmptyImport": {
+      "title": "Aktuelle Sitzungen aus anderen Tools fortsetzen",
+      "desc": "Cindy hat kürzliche Arbeit auf diesem Computer gefunden. Die Originale bleiben unverändert.",
+      "dismiss": "Schließen",
+      "pick": "In den Einstellungen wählen",
+      "importRecent_one": "Diese aktuelle Sitzung importieren",
+      "importRecent_other": "Diese {{count}} aktuellen Sitzungen importieren",
+      "started_one": "1 Sitzung wird im Hintergrund importiert.",
+      "started_other": "{{count}} Sitzungen werden im Hintergrund importiert.",
+      "startFailed": "Der Import konnte nicht gestartet werden. Versuche es unter Einstellungen → Sitzungsimport erneut."
     }
   },
   "voiceInputOverlay": {
@@ -24585,13 +24603,22 @@
       "body": "Das hat Cindy in anderen KI-Werkzeugen auf diesem Computer gefunden. Cindy liest die Originale nur und verändert sie nicht.",
       "empty": "Auf diesem Computer wurde nichts zum Importieren gefunden.",
       "tasksHeading": "Sitzungen",
-      "tasksHint": "Wähle Werkzeuge aus, um ihre Sitzungen in Cindy zu übernehmen und weiterzuarbeiten.",
+      "tasksHint": "Wähle aktuelle Sitzungen oder Tools aus, um sie in Cindy fortzusetzen.",
       "pick": "Einzeln auswählen",
       "started": "Der Import läuft im Hintergrund. Den Fortschritt findest du unter Einstellungen → Sitzungsimport.",
       "startFailed": "Der Import wurde nicht gestartet. Importiere erneut unter Einstellungen → Sitzungsimport.",
       "teammatesHeading": "Freunde",
       "teammatesHint": "Importiere einen Agent aus einem anderen Werkzeug als Freund, mit seinen Erinnerungen, Skills und Automatisierungen.",
-      "importTeammate": "Als Freund importieren"
+      "importTeammate": "Als Freund importieren",
+      "viewModeAria": "Ansichtsmodus für Sitzungen",
+      "recentTab": "Kürzlich aktiv ({{count}})",
+      "byToolTab": "Nach Tool ({{count}})",
+      "clearSelection": "Auswahl aufheben",
+      "runningProgress": "Import läuft im Hintergrund…",
+      "readySummary_one": "1 Sitzung bereit zum Fortsetzen",
+      "readySummary_other": "{{count}} Sitzungen bereit zum Fortsetzen",
+      "buddyImported_one": "1 Freund importiert",
+      "buddyImported_other": "{{count}} Freunde importiert"
     },
     "finish": {
       "title": "Alles bereit",
@@ -24599,8 +24626,15 @@
       "modelReady": "Ein Modell ist verbunden",
       "modelMissing": "Es ist noch kein Modell verbunden. Du kannst jederzeit eines verbinden, wenn du eine Sitzung startest.",
       "importStarted": "Sitzungen aus anderen Werkzeugen werden im Hintergrund importiert",
-      "native": "Deine Skills und MCP-Server aus Claude Code und Codex funktionieren hier direkt; es gibt nichts zu importieren.",
-      "start": "Erste Sitzung starten"
+      "native": "Deine Skills und MCP-Server aus Claude Code, Codex und Pi funktionieren hier direkt – ein Import ist nicht nötig.",
+      "start": "Erste Sitzung starten",
+      "importReady_one": "1 importierte Sitzung ist bereit zum Fortsetzen",
+      "importReady_other": "{{count}} importierte Sitzungen sind bereit zum Fortsetzen",
+      "importRunning": "Sitzungen werden im Hintergrund importiert ({{done}} / {{total}})",
+      "buddyImported_one": "1 Freund aus einem anderen Tool importiert",
+      "buddyImported_other": "{{count}} Freunde aus anderen Tools importiert",
+      "openImported": "Zuletzt importierte Sitzung öffnen",
+      "newBlank": "Leere Sitzung starten"
     },
     "resume": {
       "label": "Einführung läuft · {{step}}",

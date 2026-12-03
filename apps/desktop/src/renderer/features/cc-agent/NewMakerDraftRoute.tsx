@@ -140,6 +140,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
+import { HomeEmptyImportCard } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
 import { hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
@@ -915,7 +916,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // Icon-only mode is reserved for the tighter toolbar state, not merely a
   // moderately narrow content rail (for example, when attachments are present).
   const isDraftToolbarNarrow = inputWidthBand <= 1;
-  const { createSession: createSessionRow } = useCCSessions();
+  const { createSession: createSessionRow, sessions: localSessions, isLoading: localSessionsLoading } = useCCSessions();
+  const hasZeroLocalSessions = Array.isArray(localSessions) && localSessions.length === 0 && localSessionsLoading === false;
   const createSessionErrorRef = useRef<unknown>(null);
   const createSessionErrorHandledRef = useRef(false);
   const directoryRecoveryRef = useRef<DraftDirectoryRecovery | null>(null);
@@ -9046,6 +9048,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     onPluginSelect={handlePluginSuggestion}
                     onPreviewChange={handleSuggestionPreview}
                     composerTextFor={suggestionDescriptionText}
+                  />
+                )}
+                {/* 0-task local empty state fallback: lightweight dismissible import card for recent external tasks. */}
+                {!showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && hasZeroLocalSessions && (
+                  <HomeEmptyImportCard
+                    ownerId={dataOwnerId}
+                    narrow={isDraftNarrow}
+                    enabled={hasZeroLocalSessions}
                   />
                 )}
                 {/* 首页「新建目标」弹窗:无 sessionId → onCreate 建会话并 setGoal(见 handleCreateGoal)。

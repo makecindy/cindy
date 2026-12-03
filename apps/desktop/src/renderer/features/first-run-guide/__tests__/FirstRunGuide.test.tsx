@@ -5,10 +5,10 @@
  * Minimal failures: Cindy AI already connected; balance resolves on the finish step. Tier: unit. Standalone Vitest duration: 2.42s (403ms tests).
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FirstRunGuide } from '../FirstRunGuide';
-import { closeFirstRunGuide, getFirstRunGuideState, openFirstRunGuide, parkFirstRunGuide, parkFirstRunGuideForConnection, useFirstRunGuideConnectionDialog } from '../firstRunGuideStore';
+import { closeFirstRunGuide, getFirstRunGuideState, notifyFirstRunGuideCompanionImported, openFirstRunGuide, parkFirstRunGuide, parkFirstRunGuideForConnection, useFirstRunGuideConnectionDialog } from '../firstRunGuideStore';
 
 const mock = vi.hoisted(() => ({
   providers: [{ id: 'xd', name: 'Cindy AI', connected: true }, { id: 'openai', name: 'OpenAI', connected: false }],
@@ -149,4 +149,111 @@ it('ignores an old dialog completion after the guide is closed and reopened', as
     callbacks.complete?.();
   });
   expect(getFirstRunGuideState().parked).toBe(true);
+});
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
+}
+
+it('shows scrollable recent active tasks default unchecked, opens ready imported task on finish, and deep-links companion rows', async () => {
+  mock.balance.mockResolvedValue(null);
+  let progressListener: ((view: unknown) => void) | undefined;
+  const startMock = vi.fn(async (keys: string[]) => ({
+    requestId: 'req-1',
+    status: 'completed' as const,
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+    items: keys.map((key, idx) => ({
+      key,
+      source: 'claude' as const,
+      title: `Recent task ${idx + 1}`,
+      status: 'ready' as const,
+      step: null,
+      messagesWritten: 4,
+      mode: 'native' as const,
+      harness: 'cc' as const,
+      issue: null,
+      sessionId: `sess-${idx + 1}`,
+    })),
+  }));
+  const candidates = Array.from({ length: 12 }, (_, idx) => ({
+    key: `claude:task-${idx + 1}`,
+    source: 'claude' as const,
+    id: `task-${idx + 1}`,
+    title: `Recent task ${idx + 1}`,
+    cwd: '/workspace/demo',
+    groupKey: '/workspace/demo',
+    groupName: 'demo',
+    groupPath: '/workspace/demo',
+    dialogue: false,
+    updatedAt: Date.now() - idx * 60_000,
+    archived: false,
+    sizeBytes: 2048,
+    missingDir: false,
+    hidden: null,
+    unsupportedVersion: null,
+  }));
+  Object.assign(window, {
+    electronAPI: {
+      localDb: {
+        sessionImport: {
+          scan: async () => ({
+            candidates,
+            hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
+            sources: [{ id: 'claude', label: 'Claude Code', count: 12 }],
+            sourceErrors: [],
+            scannedAt: Date.now(),
+          }),
+          start: startMock,
+          status: async () => null,
+          onProgress: (cb: (view: unknown) => void) => {
+            progressListener = cb;
+            return () => { progressListener = undefined; };
+          },
+        },
+      },
+      companionImport: { sources: async () => [{ id: 'openclaw:main', kind: 'openclaw', name: 'Atlas' }] },
+      setupMigration: { state: async () => ({ lastRun: null }) },
+    },
+  });
+
+  openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
+  render(<MemoryRouter><FirstRunGuide /><LocationProbe /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
+
+  // All 12 recent tasks render in the scrollable recent tab and start unchecked.
+  const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+  expect(boxes).toHaveLength(12);
+  expect(boxes.every((box) => !box.checked)).toBe(true);
+
+  // Clicking a specific companion row deep-links straight to its import preview.
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Atlas/ })); });
+  expect(screen.getByTestId('location-probe').textContent).toBe('/bots/roster?import=1&source=openclaw%3Amain');
+  expect(getFirstRunGuideState().parked).toBe(true);
+
+  // Importing a buddy notifies the guide; resuming shows the buddy imported confirmation.
+  await act(async () => {
+    notifyFirstRunGuideCompanionImported('Atlas');
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' }));
+  });
+  expect(screen.getByText('firstRunGuide.import.buddyImported')).toBeTruthy();
+
+  // Check one recent task, start import, and verify Finish step offers direct-open + blank session CTA.
+  fireEvent.click(screen.getAllByRole('checkbox')[0]!);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.sessionImport.importCount' }));
+  });
+  expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
+  expect(progressListener).toBeTypeOf('function');
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
+  expect(screen.getByRole('button', { name: 'firstRunGuide.finish.newBlank' })).toBeTruthy();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.finish.openImported' }));
+  });
+  expect(screen.getByTestId('location-probe').textContent).toBe('/cc-agent/sess-1');
+  expect(getFirstRunGuideState().open).toBe(false);
 });

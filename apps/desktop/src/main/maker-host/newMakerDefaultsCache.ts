@@ -387,6 +387,11 @@ export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undef
   return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
 }
 
+/** Read only the active owner’s selected plugin engine (New Maker default), if any. */
+export function getSelectedNewMakerPluginEngine(ownerScope: string): NewTaskPluginEngineSelection | undefined {
+  return selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
+}
+
 export function getSelectedNewMakerPermissionMode(ownerScope: string): string | undefined {
   return selectedRouteOwner === ownerScope ? cache?.permissionMode : undefined;
 }

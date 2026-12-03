@@ -3723,7 +3723,13 @@
       "hiddenCount_many": "{{count}} masquées",
       "groupTasks_many": "{{count}} sessions",
       "selectedSummary_many": "{{count}} sélectionnées · {{size}}",
-      "importCount_many": "Importer {{count}} sessions"
+      "importCount_many": "Importer {{count}} sessions",
+      "timeRangeAria": "Période",
+      "timeRangeAll": "Toute période",
+      "timeRange7d": "7 derniers jours",
+      "timeRange30d": "30 derniers jours",
+      "quickSelect7d": "Sélectionner les 7 derniers jours ({{count}})",
+      "quickSelectExistingDir": "Uniquement dossiers existants"
     },
     "connections": {
       "codex": {
@@ -14026,7 +14032,8 @@
       "bots": "Bots de messagerie",
       "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
       "sourceDisabled": "Déjà désactivé",
-      "botOwner": "ID du propriétaire {{id}}"
+      "botOwner": "ID du propriétaire {{id}}",
+      "loading": "Recherche des Agents installés…"
     },
     "learning": {
       "memory": "Mémorisé : {{title}}",
@@ -16887,6 +16894,19 @@
       },
       "detectedLabel": "Détecté",
       "oauthSub": "Ouvre une page de vérification dans votre navigateur (connexion automatique)"
+    },
+    "homeEmptyImport": {
+      "title": "Reprendre des sessions récentes d’autres outils",
+      "desc": "Cindy a trouvé des travaux récents sur cet ordinateur. Les originaux restent intacts.",
+      "dismiss": "Fermer",
+      "pick": "Choisir dans les paramètres",
+      "importRecent_one": "Importer cette session récente",
+      "importRecent_other": "Importer ces {{count}} sessions récentes",
+      "importRecent_many": "Importer ces {{count}} sessions récentes",
+      "started_one": "Importation d’une session en arrière-plan.",
+      "started_other": "Importation de {{count}} sessions en arrière-plan.",
+      "started_many": "Importation de {{count}} sessions en arrière-plan.",
+      "startFailed": "Impossible de lancer l’importation. Réessayez dans Paramètres → Importation de sessions."
     }
   },
   "voiceInputOverlay": {
@@ -24826,13 +24846,24 @@
       "body": "Voici ce que Cindy a trouvé dans les autres outils d’IA de cet ordinateur. Cindy lit les originaux sans jamais les modifier.",
       "empty": "Rien à importer n’a été trouvé sur cet ordinateur.",
       "tasksHeading": "Sessions",
-      "tasksHint": "Sélectionnez des outils pour importer leurs sessions dans Cindy et poursuivre le travail.",
+      "tasksHint": "Sélectionnez des sessions récentes ou des outils à importer dans Cindy pour continuer.",
       "pick": "Choisir une par une",
       "started": "L’import a démarré en arrière-plan. Suivez sa progression dans Réglages → Import de sessions.",
       "startFailed": "L’import n’a pas démarré. Relancez-le depuis Réglages → Import de sessions.",
       "teammatesHeading": "Amis",
       "teammatesHint": "Importez un Agent d’un autre outil comme ami, avec sa mémoire, ses skills et ses automatisations.",
-      "importTeammate": "Importer comme ami"
+      "importTeammate": "Importer comme ami",
+      "viewModeAria": "Mode d’affichage des sessions",
+      "recentTab": "Récemment actives ({{count}})",
+      "byToolTab": "Par outil ({{count}})",
+      "clearSelection": "Effacer la sélection",
+      "runningProgress": "Importation en arrière-plan…",
+      "readySummary_one": "1 session prête à reprendre",
+      "readySummary_other": "{{count}} sessions prêtes à reprendre",
+      "readySummary_many": "{{count}} sessions prêtes à reprendre",
+      "buddyImported_one": "1 ami importé",
+      "buddyImported_other": "{{count}} amis importés",
+      "buddyImported_many": "{{count}} amis importés"
     },
     "finish": {
       "title": "Tout est prêt",
@@ -24840,8 +24871,17 @@
       "modelReady": "Un modèle est connecté",
       "modelMissing": "Aucun modèle n’est encore connecté. Vous pourrez en connecter un au moment de démarrer une session.",
       "importStarted": "Les sessions des autres outils sont importées en arrière-plan",
-      "native": "Vos skills et serveurs MCP de Claude Code et Codex fonctionnent ici directement ; il n’y a rien à importer.",
-      "start": "Démarrer votre première session"
+      "native": "Vos compétences et serveurs MCP de Claude Code, Codex et Pi fonctionnent directement ici sans importation.",
+      "start": "Démarrer votre première session",
+      "importReady_one": "1 session importée est prête à reprendre",
+      "importReady_other": "{{count}} sessions importées sont prêtes à reprendre",
+      "importReady_many": "{{count}} sessions importées sont prêtes à reprendre",
+      "importRunning": "Importation des sessions en arrière-plan ({{done}} / {{total}})",
+      "buddyImported_one": "1 ami importé depuis un autre outil",
+      "buddyImported_other": "{{count}} amis importés depuis un autre outil",
+      "buddyImported_many": "{{count}} amis importés depuis un autre outil",
+      "openImported": "Ouvrir la dernière session importée",
+      "newBlank": "Démarrer une session vide"
     },
     "resume": {
       "label": "Guide en cours · {{step}}",
