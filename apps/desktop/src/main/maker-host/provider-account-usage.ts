@@ -47,6 +47,11 @@ import {
 import { isKimiCodingProvider, kimiCodingUsageEndpoint, parseKimiCodingUsage } from '../../shared/kimiCodingUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
+import {
+  observeKimiCapacityQuota,
+  observeOpenCodeGoCapacityQuota,
+  observeZhipuCapacityQuota,
+} from '../usage/subscriptionCapacityQuota.js';
 import { createMakerLogger } from './logger-adapter.js';
 
 const log = createMakerLogger('provider-account-usage');
@@ -737,6 +742,13 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
+    if (snapshot.kind === 'kimi-coding-quota') {
+      observeKimiCapacityQuota(request.providerId, snapshot, fetchedAt);
+    } else if (snapshot.kind === 'opencode-go-quota') {
+      observeOpenCodeGoCapacityQuota(request.providerId, snapshot, fetchedAt);
+    } else if (snapshot.kind === 'zhipu-coding-plan-quota') {
+      observeZhipuCapacityQuota(request.providerId, snapshot, fetchedAt);
+    }
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };

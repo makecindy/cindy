@@ -1754,7 +1754,19 @@
       "resetCount_many": "{{n}} restablecimientos",
       "full": "Completo",
       "notStarted": "Comienza al usar",
-      "fromDevice": "Desde {{name}}"
+      "fromDevice": "Desde {{name}}",
+      "weeklyCapacity": "Capacidad sem. est.",
+      "monthlyCapacity": "Capacidad mens. est.",
+      "windowCapacity": "Capacidad est.",
+      "capacitySub": "Quedan {{remaining}} · ~{{tokens}} tokens",
+      "capacityTokensOnly": "~{{tokens}} tokens",
+      "capacityLeftOnly": "Quedan {{remaining}}",
+      "capacityLocalOnly": "Estimación local",
+      "capacityDetail": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
+      "capacityDetailCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% muestreado",
+      "capacityWarmingEmpty": "Calibrando con uso local",
+      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana."
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",
@@ -1890,7 +1902,13 @@
       "updatedDays_many": "Actualizado {{n}} hace días",
       "moreTasks_many": "{{n}} más tareas",
       "wideCaptionMoney_many": "Últimos días de {{n}} · Valor de suscripción",
-      "listModels_many": "Modelos · {{n}} días"
+      "listModels_many": "Modelos · {{n}} días",
+      "listPlans": "Planes",
+      "plansNote": "Estimado localmente con precios API públicos y variaciones de cuota observadas en este equipo."
+    },
+    "plans": {
+      "meta": "Quedan {{remaining}} · ~{{tokens}} tokens · {{percent}}%",
+      "metaNoTokens": "Quedan {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11520,7 +11538,9 @@
     "paceTrendFast": "Avance rápido al ritmo promedio actual (estimación aproximada)",
     "paceTrendNormal": "Avance normal al ritmo promedio actual (estimación aproximada)",
     "paceTrendSlow": "Avance lento al ritmo promedio actual (estimación aproximada)",
-    "includedLabel": "Incluye {{name}}"
+    "includedLabel": "Incluye {{name}}",
+    "capacityLine": "Quedan {{remaining}} / {{full}} total (~{{tokens}} tokens)",
+    "capacityLineNoTokens": "Quedan {{remaining}} / {{full}} total"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -11728,7 +11748,6 @@
     "historyForwardUnavailable": "No hay tarea siguiente",
     "minimize": "Minimizar",
     "maximize": "Maximizar",
-
     "restore": "Restaurar",
     "close": "Cerrar",
     "menuItems": {
@@ -25296,7 +25315,19 @@
     "quotaUpdating": "Cuota pendiente de actualizar",
     "quotaResetSoon": "Se restablece pronto",
     "quotaAverageHint": "Cuota semanal · Mismo peso por cuenta",
-    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas."
+    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas.",
+    "capacity": {
+      "weeklyLabel": "Capacidad semanal est.",
+      "monthlyLabel": "Capacidad mensual est.",
+      "readyFull": "{{full}} (quedan {{remaining}} · ~{{tokens}} tokens)",
+      "readyTokens": "{{full}} (~{{tokens}} tokens)",
+      "readyRemaining": "{{full}} (quedan {{remaining}})",
+      "warmingProgress": "Calibrando ({{current}}% / {{target}}%)",
+      "warmingEmpty": "Calibrando con uso local",
+      "provenance": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total) según precios API públicos. Los tokens reales varían según modelo y caché.",
+      "provenanceCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. Los tokens reales varían según modelo y caché.",
+      "warmingDetail": "Las estimaciones se muestran al observar {{target}}% de uso local de cuota en este equipo."
+    }
   },
   "sessionNotify": {
     "finished": "Esta tarea terminó su turno. Su respuesta final:",

@@ -740,6 +740,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       getCodexRateLimits: (providerId?: string) => ipcRenderer.invoke('maker:usage:codex-rate-limits', providerId),
       getClaudeSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:claude-subscription', providerId),
       getXaiSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:xai-subscription', providerId),
+      getSubscriptionCapacity: (query: { providerId?: string | null; sessionId?: string | null }) =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       onCodexAccountChanged: (cb: (payload: unknown) => void, providerId?: string) =>
         onProviderUsage('usage:codex-account-changed', 'openai', cb, providerId),
       onClaudeSubscriptionChanged: (cb: (payload: unknown) => void, providerId?: string) =>

@@ -116,6 +116,12 @@ import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../usage/accountUsageStorage.js';
 import {
+  observeClaudeCapacityQuota,
+  observeCodexCapacityQuota,
+  readClaudeCapacityEstimates,
+  readCodexCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
+import {
   ADAPTIVE_QUOTA_TIERS,
   epochSecondsToMs,
   nextExponentialBackoffMs,
@@ -469,6 +475,12 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
     credits: info.usage.codexCredits, updatedAt: info.usageAt,
   };
   if (!payload) return;
+  const observedAt = Date.now();
+  if (provider === 'anthropic' && info.usage.claudeUsage) {
+    observeClaudeCapacityQuota(id, info.usage.claudeUsage, observedAt);
+  } else if (provider === 'openai' && info.usage.codexUsage) {
+    observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
+  }
   await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
     && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
 }
@@ -3021,6 +3033,14 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
+          ? (() => {
+              const capacity = provider === 'anthropic'
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage)
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage);
+              return capacity.length > 0 ? { capacity } : {};
+            })()
+          : {}),
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
           ? (() => {
               const coolingScopes = accountCoolingScopes(state, provider, account.id);

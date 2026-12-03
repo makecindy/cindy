@@ -1702,7 +1702,19 @@
       "deviceSub": "自分の別のコンピュータ",
       "full": "満タン",
       "notStarted": "使用開始後に計測",
-      "fromDevice": "{{name}} より"
+      "fromDevice": "{{name}} より",
+      "weeklyCapacity": "週間容量の推定",
+      "monthlyCapacity": "月間容量の推定",
+      "windowCapacity": "期間容量の推定",
+      "capacitySub": "残り {{remaining}} · 約 {{tokens}} トークン",
+      "capacityTokensOnly": "約 {{tokens}} トークン",
+      "capacityLeftOnly": "残り {{remaining}}",
+      "capacityLocalOnly": "ローカル参考推定",
+      "capacityDetail": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%）から算出。他端末の使用量は除外します。",
+      "capacityDetailCache": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）から算出。他端末の使用量は除外します。",
+      "capacityWarmingProgress": "計測中 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "利用しながら校正中",
+      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -1822,7 +1834,13 @@
       "showSource": "{{name}} をメニューに表示",
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
-      "moveDown": "下へ移動"
+      "moveDown": "下へ移動",
+      "listPlans": "プラン",
+      "plansNote": "公開 API 参考価格とこの端末で観測したクォータ変動に基づくローカル推定値です。"
+    },
+    "plans": {
+      "meta": "残り {{remaining}} · 約 {{tokens}} トークン · {{percent}}%",
+      "metaNoTokens": "残り {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11398,7 +11416,9 @@
     "paceTrendFast": "現在の平均使用ペースは速めです（おおよその傾向）",
     "paceTrendNormal": "現在の平均使用ペースは通常です（おおよその傾向）",
     "paceTrendSlow": "現在の平均使用ペースは遅めです（おおよその傾向）",
-    "includedLabel": "うち {{name}}"
+    "includedLabel": "うち {{name}}",
+    "capacityLine": "残り {{remaining}} / 満額 {{full}}（約 {{tokens}} トークン）",
+    "capacityLineNoTokens": "残り {{remaining}} / 満額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -11605,7 +11625,6 @@
     "historyForwardUnavailable": "次のセッションがありません",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "元のサイズに戻す",
     "close": "閉じる",
     "menuItems": {
@@ -24941,7 +24960,19 @@
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
     "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。"
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "capacity": {
+      "weeklyLabel": "週間満額の目安",
+      "monthlyLabel": "月間満額の目安",
+      "readyFull": "{{full}}（残り {{remaining}} · 約 {{tokens}} トークン）",
+      "readyTokens": "{{full}}（約 {{tokens}} トークン）",
+      "readyRemaining": "{{full}}（残り {{remaining}}）",
+      "warmingProgress": "計測中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "計測中（利用を続けると算出）",
+      "provenance": "この端末での {{samples}} 回のクォータ変動（計 {{delta}}%）を公開 API 参考価格で換算した目安です。モデルやキャッシュ率により変動します。",
+      "provenanceCache": "この端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）を公開 API 参考価格で換算した目安です。モデルやキャッシュ率により変動します。",
+      "warmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると目安が表示されます。"
+    }
   },
   "sessionNotify": {
     "finished": "このタスクは今回のターンを終えました。最終回答：",

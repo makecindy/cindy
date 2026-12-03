@@ -1702,7 +1702,19 @@
       "deviceSub": "我的其他电脑",
       "full": "满额",
       "notStarted": "未开始计窗",
-      "fromDevice": "来自 {{name}}"
+      "fromDevice": "来自 {{name}}",
+      "weeklyCapacity": "周满额估算",
+      "monthlyCapacity": "月满额估算",
+      "windowCapacity": "周期满额估算",
+      "capacitySub": "剩 {{remaining}} · 约 {{tokens}} token",
+      "capacityTokensOnly": "约 {{tokens}} token",
+      "capacityLeftOnly": "剩 {{remaining}}",
+      "capacityLocalOnly": "本机参考估算",
+      "capacityDetail": "按公开 API 参考价与本机 {{samples}} 次配额变化（累计 {{delta}}%）估算，自动剔除他机用量干扰。",
+      "capacityDetailCache": "按公开 API 参考价与本机 {{samples}} 次配额变化（累计 {{delta}}%，缓存命中约 {{cache}}%）估算，自动剔除他机用量干扰。",
+      "capacityWarmingProgress": "已采样 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "需继续使用以校准",
+      "capacityWarmingDetail": "本机累计观测到 {{target}}% 配额消耗后自动给出估算，仅在本地计算。"
     },
     "action": {
       "newTask": "用 {{name}} 开新任务",
@@ -1822,7 +1834,13 @@
       "showSource": "在菜单里显示 {{name}}",
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "listPlans": "套餐体量",
+      "plansNote": "按公开 API 参考价与本机观测到的配额变化本地估算，实际可用 token 随模型与缓存比例浮动。"
+    },
+    "plans": {
+      "meta": "剩 {{remaining}} · 约 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "剩 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11398,7 +11416,9 @@
     "paceTrendFast": "按当前平均速度偏快（粗略趋势）",
     "paceTrendNormal": "按当前平均速度正常（粗略趋势）",
     "paceTrendSlow": "按当前平均速度偏慢（粗略趋势）",
-    "includedLabel": "其中 {{name}}"
+    "includedLabel": "其中 {{name}}",
+    "capacityLine": "剩余约 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
+    "capacityLineNoTokens": "剩余约 {{remaining}} / 满额 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -11605,7 +11625,6 @@
     "historyForwardUnavailable": "没有下一个任务",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "还原",
     "close": "关闭",
     "menuItems": {
@@ -24941,7 +24960,19 @@
     "quotaUpdating": "余量待更新",
     "quotaResetSoon": "即将重置",
     "quotaAverageHint": "每周配额 · 按账号等权平均",
-    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。"
+    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。",
+    "capacity": {
+      "weeklyLabel": "周满额参考",
+      "monthlyLabel": "月满额参考",
+      "readyFull": "{{full}}（剩余 {{remaining}} · 约 {{tokens}} token）",
+      "readyTokens": "{{full}}（约 {{tokens}} token）",
+      "readyRemaining": "{{full}}（剩余 {{remaining}}）",
+      "warmingProgress": "采样中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "采样中，继续使用后估算",
+      "provenance": "基于本机 {{samples}} 次配额变化（累计 {{delta}}%）按公开 API 参考价估算；实际 token 数随模型与缓存命中率浮动。",
+      "provenanceCache": "基于本机 {{samples}} 次配额变化（累计 {{delta}}%，缓存命中约 {{cache}}%）按公开 API 参考价估算；实际 token 数随模型与缓存命中率浮动。",
+      "warmingDetail": "本机累计观测到 {{target}}% 配额消耗后将自动显示参考估算。"
+    }
   },
   "sessionNotify": {
     "finished": "这个任务这一轮做完了，最终答复如下：",

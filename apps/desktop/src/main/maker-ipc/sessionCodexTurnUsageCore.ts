@@ -30,7 +30,7 @@ import {
 import { isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
 import { isCodexGatewayWireModel } from '@cindy/model-providers';
 import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
-import { recordProviderAccountActivity, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
+import { recordProviderAccountActivity, recordSubscriptionCapacityTurn, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import {
   rebroadcastCodexTodayUsage,
@@ -346,6 +346,17 @@ export function recordSessionCodexTurnUsage(
           );
           const money = computePriceQuoteTurnMoney(row, price, rowSegments);
           if (!money) continue;
+          if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+            recordSubscriptionCapacityTurn({
+              sessionId: session.id,
+              agentKind: 'codex',
+              providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+              model: rowModel,
+              money,
+              tokens: row,
+              atMs: recordedAt,
+            });
+          }
           if (isSubscriptionValue || price?.source === 'gateway') {
             await recordModelTurnUsage({
               sessionId: session.id,
@@ -672,6 +683,17 @@ export function recordSessionCodexTurnUsage(
             }
             if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap) {
               ledgerCostValues.push(money);
+              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+                recordSubscriptionCapacityTurn({
+                  sessionId: session.id,
+                  agentKind: 'codex',
+                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                  model: rowModel,
+                  money,
+                  tokens: row,
+                  atMs: recordedAt,
+                });
+              }
             }
             perModelCost.push({ ...billing, model: row.model, money });
           }
@@ -708,6 +730,17 @@ export function recordSessionCodexTurnUsage(
                 });
               }
               ledgerCostValues.push(money);
+              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+                recordSubscriptionCapacityTurn({
+                  sessionId: session.id,
+                  agentKind: 'codex',
+                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                  model: rowModel,
+                  money,
+                  tokens: row,
+                  atMs: recordedAt,
+                });
+              }
             }
           }
           const values = perModelCost.map(row => row.money);

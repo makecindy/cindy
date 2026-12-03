@@ -1702,7 +1702,19 @@
       "deviceSub": "내 다른 컴퓨터",
       "full": "가득 참",
       "notStarted": "사용 시 시작",
-      "fromDevice": "{{name}}에서"
+      "fromDevice": "{{name}}에서",
+      "weeklyCapacity": "주간 용량 추정",
+      "monthlyCapacity": "월간 용량 추정",
+      "windowCapacity": "기간 용량 추정",
+      "capacitySub": "{{remaining}} 남음 · 약 {{tokens}} 토큰",
+      "capacityTokensOnly": "약 {{tokens}} 토큰",
+      "capacityLeftOnly": "{{remaining}} 남음",
+      "capacityLocalOnly": "로컬 참고 추정",
+      "capacityDetail": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
+      "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
+      "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -1822,7 +1834,13 @@
       "showSource": "메뉴에 {{name}} 표시",
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
-      "moveDown": "아래로 이동"
+      "moveDown": "아래로 이동",
+      "listPlans": "플랜",
+      "plansNote": "공개 API 참고가와 이 컴퓨터에서 관측한 할당량 변화를 바탕으로 로컬에서 추정했습니다."
+    },
+    "plans": {
+      "meta": "{{remaining}} 남음 · 약 {{tokens}} 토큰 · {{percent}}%",
+      "metaNoTokens": "{{remaining}} 남음 · {{percent}}%"
     }
   },
   "settings": {
@@ -11398,7 +11416,9 @@
     "paceTrendFast": "현재 평균 사용 속도는 빠른 편입니다(대략적인 추세)",
     "paceTrendNormal": "현재 평균 사용 속도는 보통입니다(대략적인 추세)",
     "paceTrendSlow": "현재 평균 사용 속도는 느린 편입니다(대략적인 추세)",
-    "includedLabel": "그중 {{name}}"
+    "includedLabel": "그중 {{name}}",
+    "capacityLine": "{{remaining}} 남음 / 전체 {{full}}(약 {{tokens}} 토큰)",
+    "capacityLineNoTokens": "{{remaining}} 남음 / 전체 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}초",
@@ -11605,7 +11625,6 @@
     "historyForwardUnavailable": "다음 세션이 없습니다",
     "minimize": "최소화",
     "maximize": "최대화",
-
     "restore": "복원",
     "close": "닫기",
     "menuItems": {
@@ -24941,7 +24960,19 @@
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
     "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다."
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "capacity": {
+      "weeklyLabel": "주간 용량 참고",
+      "monthlyLabel": "월간 용량 참고",
+      "readyFull": "{{full}}({{remaining}} 남음 · 약 {{tokens}} 토큰)",
+      "readyTokens": "{{full}}(약 {{tokens}} 토큰)",
+      "readyRemaining": "{{full}}({{remaining}} 남음)",
+      "warmingProgress": "수집 중({{current}}% / {{target}}%)",
+      "warmingEmpty": "수집 중, 계속 사용하면 추정됩니다",
+      "provenance": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "provenanceCache": "이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)를 공개 API 참고가로 환산했습니다. 실제 토큰 수는 모델과 캐시 비율에 따라 달라집니다.",
+      "warmingDetail": "이 컴퓨터에서 누적 {{target}}% 할당량 소모가 관측되면 참고 추정치가 표시됩니다."
+    }
   },
   "sessionNotify": {
     "finished": "이 작업이 이번 턴을 마쳤습니다. 최종 답변:",

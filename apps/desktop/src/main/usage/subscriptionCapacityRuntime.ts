@@ -1,0 +1,293 @@
+/**
+ * Local subscription turn attribution + canonical USD resolution for capacity estimation.
+ *
+ * Re-exports the lightweight quota observer / reader surface from `subscriptionCapacityQuota.ts`
+ * and adds turn-usage pricing attribution (which consults `referenceModelPricingCore.ts` for ACP
+ * models that do not report `usagePrice`).
+ */
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { selectPluginWindowsForModel } from '@cindy/maker-shared/plugin-engine-quota';
+import {
+  CAPACITY_WEEKLY_POOL_KEY,
+  capacityGroupPoolKey,
+  compactCapacityPoolLabel,
+} from '@cindy/maker-shared/subscription-capacity';
+
+import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
+import { USD_TO_CNY_FIXED_RATE, type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
+import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
+import { readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { readAccountBinding } from '../subscription-accounts/store.js';
+import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
+import {
+  claudeCapacityAccountKey,
+  codexCapacityAccountKey,
+  getSubscriptionCapacityStore,
+  pluginCapacityAccountKey,
+  providerCapacityAccountKey,
+  readCachedPluginCapacityWindows,
+} from './subscriptionCapacityQuota.js';
+import type { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
+import {
+  computePriceQuoteTurnMoney,
+  normalizeModelIdForPricing,
+  type TurnTokenDeltas,
+} from './turnCostCalculator.js';
+
+export * from './subscriptionCapacityQuota.js';
+
+export interface SubscriptionCapacityTurnSignal {
+  sessionId: string;
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  providerId: string | null;
+  model: string;
+  /** Precomputed API-equivalent turn money if available (USD or CNY). */
+  money?: RegionalMoney | null;
+  /** Token deltas for both token tracking and ACP reference USD fallback pricing. */
+  tokens: TurnTokenDeltas;
+  atMs?: number;
+}
+
+const REFERENCE_PROVIDER_SCAN_ORDER = [
+  'google',
+  'anthropic',
+  'openai',
+  'xai',
+  'zhipu',
+  'moonshot',
+  'deepseek',
+] as const;
+
+export function resolveTurnCanonicalUsd(signal: SubscriptionCapacityTurnSignal): number {
+  if (signal.money && Number.isFinite(signal.money.amount) && signal.money.amount > 0) {
+    return signal.money.currency === 'CNY'
+      ? signal.money.amount / USD_TO_CNY_FIXED_RATE
+      : signal.money.amount;
+  }
+  const totalTokens =
+    signal.tokens.inputTokens +
+    signal.tokens.outputTokens +
+    signal.tokens.cacheReadTokens +
+    signal.tokens.cacheCreateTokens;
+  if (totalTokens <= 0) return 0;
+
+  const quote = lookupPublicReferencePriceQuote(signal.model, signal.providerId);
+  if (!quote) return 0;
+  const computed = computePriceQuoteTurnMoney(signal.tokens, quote);
+  if (!computed || !(computed.amount > 0)) return 0;
+  return computed.currency === 'CNY'
+    ? computed.amount / USD_TO_CNY_FIXED_RATE
+    : computed.amount;
+}
+
+function modelIdCandidates(rawModel: string): string[] {
+  const normalized = normalizeModelIdForPricing(rawModel);
+  if (!normalized || normalized === 'unknown') return [];
+  const candidates = new Set<string>([normalized]);
+  const slashIndex = normalized.lastIndexOf('/');
+  if (slashIndex > 0 && slashIndex < normalized.length - 1) {
+    candidates.add(normalized.slice(slashIndex + 1));
+  }
+  for (const candidate of [...candidates]) {
+    const undated = candidate.replace(/-\d{8}$/, '');
+    if (undated !== candidate) candidates.add(undated);
+    const withoutEffort = candidate.replace(/-(?:thinking|high|medium|low)$/i, '');
+    if (withoutEffort !== candidate) candidates.add(withoutEffort);
+  }
+  return [...candidates];
+}
+
+function lookupPublicReferencePriceQuote(
+  rawModel: string,
+  providerId: string | null,
+): ModelPriceQuote | undefined {
+  const candidates = modelIdCandidates(rawModel);
+  if (candidates.length === 0) return undefined;
+  let pricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
+  try {
+    pricing = getReferenceModelPricing();
+  } catch {
+    return undefined;
+  }
+  if (!pricing || typeof pricing !== 'object') return undefined;
+  const providerOrder: string[] = [];
+  if (providerId && providerId !== 'xd' && !parsePluginEngineProviderId(providerId)) {
+    providerOrder.push(providerId);
+  }
+  for (const id of REFERENCE_PROVIDER_SCAN_ORDER) {
+    if (!providerOrder.includes(id)) providerOrder.push(id);
+  }
+  for (const id of Object.keys(pricing)) {
+    if (id !== 'xd' && !providerOrder.includes(id)) providerOrder.push(id);
+  }
+
+  for (const candidate of candidates) {
+    const direct = getSubscriptionDirectValuePrice(candidate, undefined, pricing);
+    if (direct) return direct;
+    for (const provider of providerOrder) {
+      const quote = getModelPriceQuote(pricing, provider, candidate);
+      if (quote) return quote;
+    }
+  }
+  return undefined;
+}
+
+function resolvePluginPoolKey(
+  scopeKey: string,
+  providerId: string,
+  model: string,
+  nowMs: number,
+  store: SubscriptionCapacityStore,
+): { poolKey: string; poolLabel?: string } {
+  const cachedWindows = readCachedPluginCapacityWindows(scopeKey);
+  if (cachedWindows?.length) {
+    const selected = selectPluginWindowsForModel(cachedWindows, { id: model }, nowMs);
+    if (selected.groupName) {
+      return {
+        poolKey: capacityGroupPoolKey(selected.groupName),
+        poolLabel: compactCapacityPoolLabel(selected.groupName),
+      };
+    }
+    if (selected.singleGroup) {
+      return { poolKey: CAPACITY_WEEKLY_POOL_KEY };
+    }
+  }
+  const existing = store.readPoolRecords(scopeKey);
+  if (existing.length === 1) {
+    return { poolKey: existing[0]!.poolKey, poolLabel: existing[0]!.poolLabel };
+  }
+  const lower = model.toLowerCase();
+  if (isAntigravityProviderId(providerId)) {
+    if (lower.includes('gemini')) {
+      return { poolKey: capacityGroupPoolKey('Gemini'), poolLabel: 'Gemini' };
+    }
+    if (
+      lower.includes('claude') ||
+      lower.includes('gpt') ||
+      /(?:^|[/-])o[134](?:$|[/-])/.test(lower)
+    ) {
+      return { poolKey: capacityGroupPoolKey('Claude & GPT'), poolLabel: 'Claude & GPT' };
+    }
+  }
+  return { poolKey: CAPACITY_WEEKLY_POOL_KEY };
+}
+
+function resolveTurnTarget(
+  signal: SubscriptionCapacityTurnSignal,
+  nowMs: number,
+  store: SubscriptionCapacityStore,
+): { accountScopeKey: string; poolKeys: Array<{ poolKey: string; poolLabel?: string }> } | null {
+  const providerId = signal.providerId;
+  const model = signal.model?.trim() || '';
+
+  const pluginRef = parsePluginEngineProviderId(providerId);
+  if (pluginRef) {
+    const binding = readPluginEngineBinding(pluginRef.engineKey, `task:${signal.sessionId}`);
+    const accountId = binding?.accountId ?? 'default';
+    const scopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
+    const pool = resolvePluginPoolKey(scopeKey, pluginRef.providerId, model, nowMs, store);
+    return { accountScopeKey: scopeKey, poolKeys: [pool] };
+  }
+
+  const poolRef = resolveSubscriptionPoolProvider(providerId);
+  if (poolRef) {
+    const binding = readAccountBinding(`task:${signal.sessionId}`, poolRef.kind);
+    const accountId = binding?.accountId ?? 'default';
+    return {
+      accountScopeKey:
+        poolRef.kind === 'anthropic'
+          ? claudeCapacityAccountKey(accountId)
+          : codexCapacityAccountKey(accountId),
+      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+    };
+  }
+
+  if (model.startsWith(CHATGPT_MODEL_PREFIX) || (signal.agentKind === 'codex' && !providerId)) {
+    const binding = readAccountBinding(`task:${signal.sessionId}`, 'openai');
+    return {
+      accountScopeKey: codexCapacityAccountKey(binding?.accountId ?? 'default'),
+      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+    };
+  }
+  if (
+    isXaiSubscriptionProviderId(providerId) ||
+    model.startsWith(XAI_MODEL_PREFIX) ||
+    isExclusiveXaiModelId(model)
+  ) {
+    return {
+      accountScopeKey: providerCapacityAccountKey(providerId || 'xai'),
+      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+    };
+  }
+  if (isClaudeSubscriptionProviderId(providerId)) {
+    const binding = readAccountBinding(`task:${signal.sessionId}`, 'anthropic');
+    return {
+      accountScopeKey: claudeCapacityAccountKey(binding?.accountId ?? 'default'),
+      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+    };
+  }
+
+  if (providerId && providerId !== 'xd') {
+    const scopeKey = providerCapacityAccountKey(providerId);
+    const existing = store.readPoolRecords(scopeKey);
+    if (existing.length > 0) {
+      return {
+        accountScopeKey: scopeKey,
+        poolKeys: existing.map((record) => ({
+          poolKey: record.poolKey,
+          ...(record.poolLabel ? { poolLabel: record.poolLabel } : {}),
+        })),
+      };
+    }
+    return {
+      accountScopeKey: scopeKey,
+      poolKeys: [{ poolKey: CAPACITY_WEEKLY_POOL_KEY }],
+    };
+  }
+
+  return null;
+}
+
+export function recordSubscriptionCapacityTurn(
+  signal: SubscriptionCapacityTurnSignal,
+  store: SubscriptionCapacityStore = getSubscriptionCapacityStore(),
+): boolean {
+  try {
+    if (isAppSessionBoundaryPending()) return false;
+    const atMs = signal.atMs ?? Date.now();
+    const totalTokens =
+      Math.max(0, signal.tokens.inputTokens) +
+      Math.max(0, signal.tokens.outputTokens) +
+      Math.max(0, signal.tokens.cacheReadTokens) +
+      Math.max(0, signal.tokens.cacheCreateTokens);
+    const usd = resolveTurnCanonicalUsd(signal);
+    if (usd <= 0 && totalTokens <= 0) return false;
+
+    const target = resolveTurnTarget(signal, atMs, store);
+    if (!target) return false;
+
+    let recorded = false;
+    for (const pool of target.poolKeys) {
+      if (
+        store.recordTurn({
+          accountScopeKey: target.accountScopeKey,
+          poolKey: pool.poolKey,
+          ...(pool.poolLabel ? { poolLabel: pool.poolLabel } : {}),
+          usd,
+          tokens: totalTokens,
+          cacheReadTokens: Math.max(0, signal.tokens.cacheReadTokens),
+          atMs,
+        })
+      ) {
+        recorded = true;
+      }
+    }
+    return recorded;
+  } catch {
+    return false;
+  }
+}

@@ -1702,7 +1702,19 @@
       "deviceSub": "我的其他電腦",
       "full": "滿額",
       "notStarted": "尚未開始計窗",
-      "fromDevice": "來自 {{name}}"
+      "fromDevice": "來自 {{name}}",
+      "weeklyCapacity": "週滿額估算",
+      "monthlyCapacity": "月滿額估算",
+      "windowCapacity": "週期滿額估算",
+      "capacitySub": "剩 {{remaining}} · 約 {{tokens}} token",
+      "capacityTokensOnly": "約 {{tokens}} token",
+      "capacityLeftOnly": "剩 {{remaining}}",
+      "capacityLocalOnly": "本機參考估算",
+      "capacityDetail": "依公開 API 參考價與本機 {{samples}} 次配額變化（累計 {{delta}}%）估算，自動排除其他裝置用量干擾。",
+      "capacityDetailCache": "依公開 API 參考價與本機 {{samples}} 次配額變化（累計 {{delta}}%，快取命中約 {{cache}}%）估算，自動排除其他裝置用量干擾。",
+      "capacityWarmingProgress": "已取樣 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "需繼續使用以校準",
+      "capacityWarmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示估算，僅於本機計算。"
     },
     "action": {
       "newTask": "用 {{name}} 開新任務",
@@ -1822,7 +1834,13 @@
       "showSource": "在選單裡顯示 {{name}}",
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "listPlans": "方案體量",
+      "plansNote": "依公開 API 參考價與本機觀測到的配額變化本機估算，實際可用 token 隨模型與快取比例浮動。"
+    },
+    "plans": {
+      "meta": "剩 {{remaining}} · 約 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "剩 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11398,7 +11416,9 @@
     "paceTrendFast": "按目前平均速度偏快（粗略趨勢）",
     "paceTrendNormal": "按目前平均速度正常（粗略趨勢）",
     "paceTrendSlow": "按目前平均速度偏慢（粗略趨勢）",
-    "includedLabel": "其中 {{name}}"
+    "includedLabel": "其中 {{name}}",
+    "capacityLine": "剩餘約 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "剩餘約 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -11605,7 +11625,6 @@
     "historyForwardUnavailable": "沒有下一個任務",
     "minimize": "最小化",
     "maximize": "最大化",
-
     "restore": "還原",
     "close": "關閉",
     "menuItems": {
@@ -24941,7 +24960,19 @@
     "quotaUpdating": "餘量待更新",
     "quotaResetSoon": "即將重設",
     "quotaAverageHint": "每週限額 · 各帳號等權平均",
-    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。"
+    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。",
+    "capacity": {
+      "weeklyLabel": "週滿額參考",
+      "monthlyLabel": "月滿額參考",
+      "readyFull": "{{full}}（剩餘 {{remaining}} · 約 {{tokens}} token）",
+      "readyTokens": "{{full}}（約 {{tokens}} token）",
+      "readyRemaining": "{{full}}（剩餘 {{remaining}}）",
+      "warmingProgress": "取樣中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "取樣中，繼續使用後估算",
+      "provenance": "依據本機 {{samples}} 次配額變化（累計 {{delta}}%）按公開 API 參考價估算；實際 token 數隨模型與快取命中率浮動。",
+      "provenanceCache": "依據本機 {{samples}} 次配額變化（累計 {{delta}}%，快取命中約 {{cache}}%）按公開 API 參考價估算；實際 token 數隨模型與快取命中率浮動。",
+      "warmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示參考估算。"
+    }
   },
   "sessionNotify": {
     "finished": "這個任務這一輪做完了，最終答覆如下：",

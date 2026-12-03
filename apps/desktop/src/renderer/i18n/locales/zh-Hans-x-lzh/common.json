@@ -1702,7 +1702,19 @@
       "deviceSub": "君之他机",
       "full": "满额",
       "notStarted": "尚未启计",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "周满额约估",
+      "monthlyCapacity": "月满额约估",
+      "windowCapacity": "期满额约估",
+      "capacitySub": "余 {{remaining}} · 约 {{tokens}} token",
+      "capacityTokensOnly": "约 {{tokens}} token",
+      "capacityLeftOnly": "余 {{remaining}}",
+      "capacityLocalOnly": "本机参估",
+      "capacityDetail": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%）推算，他机耗用不计入校准。",
+      "capacityDetailCache": "依公开 API 参价与本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）推算，他机耗用不计入校准。",
+      "capacityWarmingProgress": "已采 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待续用以校准",
+      "capacityWarmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其约估，唯于本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新开差事",
@@ -1822,7 +1834,13 @@
       "showSource": "于菜单中显 {{name}}",
       "reorderHint": "拖之，或以操作菜单调其次序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "listPlans": "方案体量",
+      "plansNote": "依公开 API 参价与本机所观限额之变于本地推算，实得 token 数随模型与缓存比例而异。"
+    },
+    "plans": {
+      "meta": "余 {{remaining}} · 约 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "余 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -11398,7 +11416,9 @@
     "paceTrendFast": "依今均速，偏快（约略之势）",
     "paceTrendNormal": "依今均速，如常（约略之势）",
     "paceTrendSlow": "依今均速，偏慢（约略之势）",
-    "includedLabel": "内含 {{name}}"
+    "includedLabel": "内含 {{name}}",
+    "capacityLine": "尚余 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
+    "capacityLineNoTokens": "尚余 {{remaining}} / 满额 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -11605,7 +11625,6 @@
     "historyForwardUnavailable": "无后一差事",
     "minimize": "敛之",
     "maximize": "展尽",
-
     "restore": "复原",
     "close": "阖",
     "menuItems": {
@@ -24941,7 +24960,19 @@
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
     "quotaAverageHint": "周限额 · 诸账号等权均值",
-    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。"
+    "quotaResetHint": "依今耗速，重置时或尚有余：距重置 24 小时内示黄，6 小时内示红。",
+    "capacity": {
+      "weeklyLabel": "周满额参估",
+      "monthlyLabel": "月满额参估",
+      "readyFull": "{{full}}（尚余 {{remaining}} · 约 {{tokens}} token）",
+      "readyTokens": "{{full}}（约 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚余 {{remaining}}）",
+      "warmingProgress": "采录中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "采录中，续用乃估",
+      "provenance": "据本机 {{samples}} 次限额之变（累 {{delta}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "provenanceCache": "据本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
+      "warmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其参估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此轮已毕，终答如下：",

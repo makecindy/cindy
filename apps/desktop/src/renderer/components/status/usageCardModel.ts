@@ -38,6 +38,8 @@ export interface UsageCardWindow {
   };
   /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
+  /** Ready-only local API-equivalent capacity line rendered under the weekly window in popovers. */
+  capacityNote?: string;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
