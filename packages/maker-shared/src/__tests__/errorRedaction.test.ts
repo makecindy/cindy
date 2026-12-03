@@ -3,7 +3,17 @@ import {
   redactSensitiveText,
   redactSensitiveTextDeep,
   parseAgentErrorCode,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
+  isAcpPluginUpdateInterruption,
 } from '../errorRedaction';
+
+// #14989 · unit: both viewers recognize only the exact Host copy and existing ACP exit reason.
+it('does not infer update presentation from exit reason, exit code or loosely matching text', () => {
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(true);
+  expect(isAcpPluginUpdateInterruption('exit 0', 'acp-agent-exited')).toBe(false);
+  expect(isAcpPluginUpdateInterruption(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-error')).toBe(false);
+  expect(isAcpPluginUpdateInterruption('upstream: ' + ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, 'acp-agent-exited')).toBe(false);
+});
 
 // #8706 unit: the shared allowlist feeds Desktop and Mobile error presentation.
 // An unregistered code otherwise collapses the safe quota handoff to an unknown failure.

@@ -107,6 +107,14 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+/** Fixed Host-produced message; keep the existing continuation reason across clients and stored rows. */
+export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
+  'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+
+export function isAcpPluginUpdateInterruption(message: string, reason?: unknown): boolean {
+  return reason === 'acp-agent-exited' && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+}
+
 /**
  * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
  * on `session/new` / `session/load`). The startup path carries only this message (wrapped in

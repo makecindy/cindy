@@ -645,6 +645,7 @@
     "readableHistoryRecovery": "Continue in a New Session",
     "readableHistoryRecoveryDescription": "Keep your chat history and original session. Resend your last message in the new session.",
     "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
+    "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
     "replyFailed": "Could not complete the reply",
     "usageLimitReached": "This model account has reached its usage limit",
     "showErrorDetails": "Error Details",

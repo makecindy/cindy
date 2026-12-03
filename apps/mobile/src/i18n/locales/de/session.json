@@ -645,6 +645,7 @@
     "readableHistoryRecovery": "In neuer Sitzung fortfahren",
     "readableHistoryRecoveryDescription": "Behalte deinen Chatverlauf und die ursprüngliche Sitzung. Sende deine letzte Nachricht in der neuen Sitzung erneut.",
     "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
+    "acpPluginUpdateInterrupted": "Das Engine-Plugin wurde für ein Update angehalten und diese Antwort unterbrochen. Nach dem Neustart kannst du in dieser Aufgabe fortfahren.",
     "replyFailed": "Antwort konnte nicht abgeschlossen werden",
     "usageLimitReached": "Das Modellkonto hat sein Nutzungslimit erreicht",
     "showErrorDetails": "Fehlerdetails",

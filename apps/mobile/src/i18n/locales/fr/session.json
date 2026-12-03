@@ -648,6 +648,7 @@
     "readableHistoryRecovery": "Continuer dans une nouvelle session",
     "readableHistoryRecoveryDescription": "Conserve votre historique de conversation et la session d'origine. Renvoyez votre dernier message dans la nouvelle session.",
     "requestFormatError": "L'application a envoyé une requête non valide : cette réponse n'a donc pas pu aboutir.",
+    "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
     "replyFailed": "Impossible de terminer la réponse",
     "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",
     "showErrorDetails": "Détails de l'erreur",

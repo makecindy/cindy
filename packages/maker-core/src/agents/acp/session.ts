@@ -28,6 +28,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
 } from '@cindy/maker-shared/error-redaction';
@@ -3279,7 +3280,7 @@ export class AcpSession {
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
     return {
       error: info.hostStopReason === 'plugin-update'
-        ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
         : 'The agent process ended unexpectedly.',
       // Preserve accepted-turn continuation and source recovery classification.
       reason: 'acp-agent-exited',
