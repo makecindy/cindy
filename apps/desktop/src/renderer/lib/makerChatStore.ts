@@ -4287,6 +4287,7 @@ function _trimMessagesIfNeeded(): void {
 
 const LONG_TURN_RECENT_WINDOW = 60;
 const LONG_TURN_COMPACT_PAYLOAD_CHARS = 4 * 1024;
+const LONG_TURN_COMPACT_SESSION_CHARACTERS = 4 * 1024 * 1024;
 const LONG_TURN_COMPACT_RESULT_PREFIX_CHARS = 512;
 const LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS = 256;
 const LONG_TURN_COMPACT_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
@@ -4384,12 +4385,22 @@ function canCompactToolResultContent(content: string): boolean {
  * `tool_result` text) on completed, persisted rows far older than the recent window so V8
  * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
  */
-function _compactLongTurnToolPayloads(sessionId: string): void {
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
-  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
-  const compactableEnd = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  if (!state) return;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
   if (compactableEnd <= 0) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    let prefixCharacters = 0;
+    for (let i = 0; i < compactableEnd; i += 1) {
+      prefixCharacters += _messageCharacters(state.messages[i]);
+      if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
+    }
+    if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
+  }
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
 
   const completedToolUseIds = new Set<string>();
   for (const row of state.messages) {
@@ -4569,7 +4580,38 @@ async function hydrateCompactedMessage(
 
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
+  if (!state) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
+        _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
   // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
   const floors: number[] = [];
   // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理

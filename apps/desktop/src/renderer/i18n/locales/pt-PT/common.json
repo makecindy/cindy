@@ -19037,6 +19037,8 @@
         "title": "Eliminar sessão",
         "description": "Eliminar esta sessão? Esta ação não pode ser anulada.",
         "dirtyWorktreeWarning": "O worktree desta sessão tem alterações sem commit; serão guardadas como um snapshot git antes da eliminação (a branch é mantida e pode ser recuperada através do git).",
+        "gitOperationWorktreeWarning": "O Worktree desta sessão tem uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação (o branch é mantido e recuperável via git).",
+        "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta sessão; quaisquer alterações sem commit serão protegidas antes da eliminação.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19045,6 +19047,9 @@
         "description": "Arquivar esta sessão? Será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em ficheiros que ainda não foram incluídas num commit. Por predefinição, são guardadas ao arquivar a tarefa e podem ser restauradas mais tarde na própria tarefa.",
         "unmergedWorktreeWarning": "Esta tarefa tem conflitos de fusão do Git por resolver. O arquivamento preserva o diretório do worktree para os poder resolver, ou selecione abaixo para descartar as alterações por confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarefa tem uma operação Git em curso ou conflitos por resolver. O arquivamento guarda este estado por predefinição para que o possa restaurar mais tarde a partir da tarefa.",
+        "timedOutWorktreeWarning": "Não foi possível verificar a tempo o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
+        "unknownWorktreeWarning": "Não foi possível verificar o estado do Worktree desta tarefa. O arquivamento mantém o Worktree protegido por predefinição para que o possa restaurar mais tarde.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os ficheiros novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -19147,6 +19152,8 @@
           "title": "Eliminar sessões selecionadas",
           "description": "Eliminar {{count}} sessões selecionadas? Esta ação não pode ser anulada.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão guardadas como snapshots git antes da eliminação.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes da eliminação.",
+          "unverifiedWorktreeWarning": "Não foi possível verificar o estado do Worktree de {{count}} delas; quaisquer alterações serão protegidas antes da eliminação.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19155,6 +19162,8 @@
           "description": "Arquivar {{count}} sessões selecionadas? Serão removidas da lista.",
           "descriptionWithSkip": "Arquivar {{count}} sessões selecionadas; serão ignoradas {{skip}}. As sessões arquivadas serão removidas da lista.",
           "dirtyWorktreeWarning": "{{count}} delas têm worktrees com alterações sem commit; as alterações serão guardadas como snapshots git antes de arquivar e poderão ser restauradas a partir das respetivas sessões mais tarde.",
+          "gitOperationWorktreeWarning": "{{count}} delas têm Worktrees com uma operação Git em curso ou conflitos por resolver; este estado será guardado como snapshot git antes de arquivar e poderá ser restaurado a partir das respetivas sessões mais tarde.",
+          "unverifiedWorktreeWarning": "Não foi possível verificar o estado do Worktree de {{count}} delas; o arquivamento mantém estes Worktrees protegidos por predefinição.",
           "confirm": "Arquivar",
           "cancel": "Cancelar"
         },
