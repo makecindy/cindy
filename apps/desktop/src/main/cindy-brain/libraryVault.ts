@@ -1610,6 +1610,21 @@ export class LibraryVault {
       });
       let published = false;
       let movedToPublishing = false;
+      // 待发布文件本体身份：退避期间它可能被同目录的其他进程原子替换，
+      // 重试或归位前必须复核仍是最初暂存的那个普通文件，否则会把替换内容
+      // 发布出去却回执原流缓存的 sha256。
+      let publishingIdentity: LibraryFileIdentity | null = null;
+      let publishingChanged = false;
+      const isPublishingIdentityCurrent = async (): Promise<boolean> => {
+        const current = await this.lstatTargetBigInt(publishing);
+        const ok = publishingIdentity !== null && current !== null && current.isFile()
+          && current.size === BigInt(stream.totalBytes)
+          // ino=0(部分网络盘拿不到稳定身份)时只保留类型与大小复验，不误拒存量卷。
+          && (publishingIdentity.ino === 0n
+            || isSameLibraryFileObject(publishingIdentity, toLibraryFileIdentity(current)));
+        if (!ok) publishingChanged = true;
+        return ok;
+      };
       try {
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
@@ -1620,15 +1635,25 @@ export class LibraryVault {
           assertCurrent: guard.assertCurrent,
         });
         movedToPublishing = true;
+        const stagedSt = await this.lstatTargetBigInt(publishing);
+        if (stagedSt === null || !stagedSt.isFile()) {
+          publishingChanged = true;
+          throw new TransientRetryAbortedError();
+        }
+        publishingIdentity = toLibraryFileIdentity(stagedSt);
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
-          assertCurrent: guard.assertCurrent,
+          assertCurrent: async () => (await guard.assertCurrent()) && (await isPublishingIdentityCurrent()),
         });
         published = true;
       } catch (err) {
         if (guard.wasAborted()) {
           await this.abortStreamUnlocked(stream.streamId).catch(() => {});
           return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
+        }
+        if (publishingChanged) {
+          await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+          return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
         }
         if (isRetryableFsError(err)) {
           let bytesPreserved = !movedToPublishing;
@@ -1642,6 +1667,10 @@ export class LibraryVault {
             if (!current) {
               await this.abortStreamUnlocked(stream.streamId).catch(() => {});
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
+            }
+            if (!(await isPublishingIdentityCurrent())) {
+              await this.abortStreamUnlocked(stream.streamId).catch(() => {});
+              return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
             }
             try {
               // 把待发布临时文件归位回 stream.tmpAbs，保留字节、流状态与缓存摘要供同 streamId 重试。
