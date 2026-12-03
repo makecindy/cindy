@@ -212,6 +212,19 @@ function providerDisplayName(provider: NeutralHookProvider): string {
   return NEUTRAL_PROVIDER_DISPLAY_NAMES[provider];
 }
 
+/** Read-only channel list for new-computer setup hints and checklist completion. */
+export function readConfiguredOfficialImChannelsForSetup(): string[] {
+  if (!hookControlAvailable() || !store) return [];
+  const cfg = store.get();
+  const channels: string[] = [];
+  if (cfg.enabled) channels.push('slack');
+  if (cfg.telegramEnabled) channels.push('telegram');
+  if (cfg.feishuEnabled) channels.push('feishu');
+  if (cfg.discordEnabled) channels.push('discord');
+  if (cfg.xEnabled) channels.push('x');
+  return channels;
+}
+
 /** Host assembly only: reuse the existing native instance, without creating a connection. */
 export function getHostHookPreferencesContext() {
   if (!hookControlAvailable() || !store || !manager) return null;

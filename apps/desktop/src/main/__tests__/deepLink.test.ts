@@ -29,6 +29,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 }));
 
 import { vi } from 'vitest';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
   buildFocusDeepLink,
@@ -295,6 +296,24 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  // MCP Apps owner boundary, unit: a settings link queued without the main
+  // window may only be consumed by the account that owned its View.
+  it('drops a pending App settings link when the data owner changes', () => {
+    const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
+    expect(link).not.toBeNull();
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      openMcpAppCindyLink(link!);
+      expect(takePendingDeepLink()).toEqual(link?.target);
+      openMcpAppCindyLink(link!);
+      owner.generation++;
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
+  });
   // #913 / #500: workspace focus:true must navigate without taking the OS foreground.
   // Existing tests cover explicit clicks, not background navigation or a hidden/loading main window.
   // Production entry: openMainWindowSession; minimal input: focus:'if-active', no focused app window.

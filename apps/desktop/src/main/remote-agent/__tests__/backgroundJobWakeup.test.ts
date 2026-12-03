@@ -3,19 +3,28 @@
  * - 生产入口与可观察结果：
  *   1. `RemoteExecBackgroundNotifier` / `formatBackgroundJobContinuationMessage`：验证工作类后台命令退出后的防抖合并、
  *      隐藏续跑派发、已读去重/撤回、用户停止（`onAbort`）隔离代次及句柄释放（`dispose`）边界；
- *   2. `RemoteExecutor.callTool('Bash' | 'BashOutput' | 'KillShell')` 与 `toolDefinitions()`：验证真实子进程
- *      `work` vs `service` 分类、自然退出回调、主动终止与已读观察回调，以及工具描述中的自动通知提示。
+ *   2. `RemoteExecutor.callTool('Bash' | 'BashOutput' | 'KillShell')` 与 `toolDefinitions()`：控制 spawn 返回的
+ *      ChildProcess 的退出事件，验证 `work` vs `service` 分类、退出回调、主动终止与已读观察回调及自动通知提示。
  * - Bug／规则依据：2026-11-30 远程 ACP 会话 `86588a6c` 两次中断事故（`cindy_exec` 后台命令完成后无退出唤醒，模型漏调或幻觉声称调用
  *   `schedule` 即永久停住）；`packages/maker-core/src/agents/claude-code/background-command-kind.ts` 的 `work` vs `service` 契约。
- * - 现有覆盖缺口：`executor.test.ts` 与 `connectionPool.test.ts` 仅验证手动 `BashOutput` 轮询，未覆盖退出自动唤醒、去重撤回与 `abort` 隔离。
- * - 最小失败输入：远程 `Bash(run_in_background: true)` 启动的 `work` 命令自然退出后不触发 `dispatch`，或 `service`/`KillShell`/pre-abort 作业误触发唤醒。
- * - tier：unit（纯状态机用例使用 fake timers；执行器用例复用文件级临时目录与瞬时子进程，单文件总耗时 < 3s）。
+ * - 现有覆盖缺口：原执行器用例把 Windows shell 必须在 5 秒内退出混入通知契约（CI run 46694121244）；
+ *   没有退出事件时数组为空不能区分 shell 尚未退出与通知丢失。真实 Windows shell 通知 smoke 复用 `executor.test.ts`。
+ * - 最小失败输入：保持 `work` 子进程运行超过原 5 秒预算，再发 exit；以及 `service`/KillShell/close 后发 exit、启动准备期间停止。
+ * - tier：unit（只替换 spawn，保留实际执行器、ShellSession、临时脚本和输出读取；事件与时间可控，无外部进程启动等待）。
+ *
+ * 「仍会唤醒会话的后台命令数」上报（onBackgroundWorkChanged，2026-12-02）：
+ * - 生产入口与可观察结果：`RemoteExecutor.callTool('Bash' | 'KillShell')`、`syncBackgroundWork()`、`close()` 报出的数目，
+ *   host 据此在回合结束后显示任务仍在后台工作。
+ * - Bug／规则依据：Antigravity 插件引擎用 cindy_exec 后台跑测试、回合先结束，唤醒前界面一直显示空闲。
+ * - 现有覆盖缺口：上面只验证退出唤醒，没有「命令还在跑」的信号。
+ * - 最小失败输入：启动一条 work 命令后读上报（修复前没有任何上报）；长驻服务、KillShell、停止代次变化、关闭各一格。
  */
+import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS,
@@ -24,9 +33,22 @@ import {
   type BackgroundJobExitEvent,
   type RemoteExecBackgroundContinuation,
 } from '../controller/backgroundJobWakeup';
+import {
+  admitTaskAction,
+  assertTaskActionCurrent,
+  hasTaskActionAuthorization,
+  TaskActionAuthorizationError,
+} from '../../maker-ipc/taskActionAuthorization';
+import { formatReconnectLocalBackgroundJobsNote } from '../controller/startRemote';
 import { RemoteExecutor } from '../executor/executor';
+import type { LocalBackgroundTaskLifecycleUpdate } from '../executor/shell';
 import { ExecutorGate } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn() };
+});
 
 const text = (result: { content: Array<{ type: string; text?: string }> }) =>
   result.content.map((item) => item.text ?? '').join('\n');
@@ -280,11 +302,88 @@ describe('RemoteExecBackgroundNotifier', () => {
     expect(freshMessage).toContain('bash_fresh');
     expect(freshMessage).not.toContain('bash_consumed');
   });
+
+  // 2026-12-02 现场：后台命令退出回调继承了其它会话已过期的 send_to_session 授权上下文，
+  // sendToSessionInternal -> assertTaskActionCurrent() 抛 TASK_ACTION_AUTHORIZATION_EXPIRED
+  // 后被 flush() 捕获记 warn 并丢弃唤醒。
+  it('dispatches background continuations without inheriting an expired ambient task-action context', async () => {
+    // Use real zero-delay timers so Node's AsyncLocalStorage genuinely propagates into setTimeout
+    // (fake timers drop ALS context on scheduled callbacks and would mask a missing exit).
+    let current = true;
+    const decision = await admitTaskAction(
+      { sessionId: 'other-session', server: 'cindy_helper', tool: 'send_to_session', args: { targetSessionId: 'other' } },
+      {
+        key: 'expired-input',
+        ownerInput: true,
+        delegated: true,
+        assertCurrent: async () => {
+          if (!current) throw new TaskActionAuthorizationError('The active input changed.');
+        },
+      },
+    );
+    if (!decision.ok || !decision.run) throw new Error('expected ambient task action to be admitted');
+
+    const warn = vi.fn();
+    let dispatchSawAuth: boolean | undefined;
+    let timerSawStore: boolean | undefined;
+    const dispatched: string[] = [];
+    const notifier = new RemoteExecBackgroundNotifier({
+      sessionId: 'sess-bg-isolated',
+      continuation: {
+        dispatch: vi.fn(async (input) => {
+          dispatchSawAuth = hasTaskActionAuthorization();
+          // Mirrors sendToSessionInternal's opening assertTaskActionCurrent() check.
+          await assertTaskActionCurrent();
+          input.assertDispatchCurrent?.();
+          dispatched.push(input.message);
+          return { ok: true, queuedMessageId: input.clientId };
+        }),
+      },
+      newId: () => 'id-isolated',
+      coalesceMs: 0,
+      log: { warn },
+    });
+
+    await decision.run(async () => {
+      setTimeout(() => {
+        timerSawStore = hasTaskActionAuthorization();
+      }, 0);
+      notifier.onJobExited({ id: 'bash_after_expiry', exitCode: 0, errored: false }, notifier.currentEpoch());
+    });
+    // The unrelated send_to_session action expires before the debounce timer fires.
+    current = false;
+
+    await vi.waitFor(() => {
+      expect(timerSawStore).toBe(true);
+      expect(dispatched).toHaveLength(1);
+    });
+
+    expect(dispatchSawAuth).toBe(false);
+    expect(dispatched[0]).toContain('bash_after_expiry completed (exit code 0)');
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
 
 describe('RemoteExecutor background exit notifications', () => {
   let root: string;
   let project: string;
+  let children: ChildProcess[];
+
+  beforeEach(() => {
+    children = [];
+    // Keep shell preparation/notification registration real; only the OS process
+    // lifetime is controlled. A slow shell is still running, not a lost exit event.
+    vi.mocked(spawn).mockImplementation(() => {
+      const child = new ChildProcess();
+      children.push(child);
+      return child;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 
   beforeAll(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-bg-wakeup-'));
@@ -300,7 +399,11 @@ describe('RemoteExecutor background exit notifications', () => {
     epoch?: () => number;
     onExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
     onObserved?: (id: string) => void;
+    onWork?: (workingCount: number) => void;
+    onTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
     beforeWorktreeAccess?: () => Promise<void>;
+    backgroundWorkTimeoutMs?: number;
+    compactToolCatalog?: boolean;
   }) {
     const workspace = new ExecutorWorkspace({ workingDir: project });
     const gate = new ExecutorGate(workspace, 'full');
@@ -309,14 +412,21 @@ describe('RemoteExecutor background exit notifications', () => {
       gate,
       rgPath: 'rg',
       tempDir: path.join(root, `tmp-${Math.random().toString(16).slice(2)}`),
+      ...(hooks.compactToolCatalog !== undefined ? { compactToolCatalog: hooks.compactToolCatalog } : {}),
+      ...(hooks.backgroundWorkTimeoutMs !== undefined
+        ? { backgroundWorkTimeoutMs: hooks.backgroundWorkTimeoutMs }
+        : {}),
       ...(hooks.epoch ? { backgroundNotificationEpoch: hooks.epoch } : {}),
       ...(hooks.onExit ? { onBackgroundJobExit: hooks.onExit } : {}),
       ...(hooks.onObserved ? { onBackgroundJobObserved: hooks.onObserved } : {}),
+      ...(hooks.onWork ? { onBackgroundWorkChanged: hooks.onWork } : {}),
+      ...(hooks.onTaskUpdate ? { onBackgroundTaskUpdate: hooks.onTaskUpdate } : {}),
       ...(hooks.beforeWorktreeAccess ? { beforeWorktreeAccess: hooks.beforeWorktreeAccess } : {}),
     });
   }
 
   it('notifies on work command exit, skips service commands, and suppresses on KillShell / close', async () => {
+    vi.useFakeTimers();
     const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];
     const observed: string[] = [];
     const epoch = 3;
@@ -340,12 +450,15 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(workId).toBeTruthy();
       expect(workStarted).toContain('notified automatically when it finishes');
 
-      await vi.waitFor(() => {
-        expect(exits).toContainEqual({
-          event: { id: workId!, exitCode: 7, errored: false },
-          epoch: 3,
-        });
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(exits).toEqual([]);
+      expect(text(await executor.callTool('BashOutput', { bash_id: workId }))).toContain('<status>running</status>');
+      children[0]!.emit('exit', 7, null);
+      expect(exits).toEqual([{
+        event: { id: workId!, exitCode: 7, errored: false },
+        epoch: 3,
+      }]);
 
       const readRes = text(await executor.callTool('BashOutput', { bash_id: workId }));
       expect(readRes).toContain('<status>completed</status>');
@@ -361,10 +474,10 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(serviceId).toBeTruthy();
       expect(serviceStarted).not.toContain('notified automatically');
 
-      await vi.waitFor(async () => {
-        const res = text(await executor.callTool('BashOutput', { bash_id: serviceId }));
-        expect(res).toContain('<status>completed</status>');
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(2);
+      children[1]!.emit('exit', 1, null);
+      const serviceOutput = text(await executor.callTool('BashOutput', { bash_id: serviceId }));
+      expect(serviceOutput).toContain('<status>completed</status>');
       expect(exits.some((item) => item.event.id === serviceId)).toBe(false);
 
       // 3. Killed work command triggers onObserved and does NOT fire onExit.
@@ -377,6 +490,9 @@ describe('RemoteExecutor background exit notifications', () => {
       const killRes = text(await executor.callTool('KillShell', { shell_id: killedId }));
       expect(killRes).toContain('Successfully killed');
       expect(observed).toContain(killedId);
+      expect(children).toHaveLength(3);
+      children[2]!.emit('exit', 1, null);
+      expect(text(await executor.callTool('BashOutput', { bash_id: killedId }))).toContain('<status>killed</status>');
       expect(exits.some((item) => item.event.id === killedId)).toBe(false);
 
       // 4. Closing executor terminates remaining work commands without firing onExit.
@@ -387,7 +503,47 @@ describe('RemoteExecutor background exit notifications', () => {
       const closedId = /ID: (bash_[0-9a-f]+)/.exec(closedStarted)?.[1];
       expect(closedId).toBeTruthy();
       await executor.close();
+      expect(children).toHaveLength(4);
+      children[3]!.emit('exit', 1, null);
       expect(exits.some((item) => item.event.id === closedId)).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('reports how many running background commands will still wake the session as they start, exit, are killed, are orphaned by a stop, or the executor closes', async () => {
+    const work: number[] = [];
+    let epoch = 1;
+    const executor = makeExecutor({
+      epoch: () => epoch,
+      onExit: () => undefined,
+      onWork: (count) => work.push(count),
+    });
+    const start = async (command: string) =>
+      /ID: (bash_[0-9a-f]+)/.exec(text(await executor.callTool('Bash', { command, run_in_background: true })))?.[1];
+
+    try {
+      await start('pnpm test');
+      // A long-lived service never wakes the session: not counted.
+      await start('pnpm dev');
+      expect(work).toEqual([1]);
+      const buildId = await start('pnpm build');
+      expect(work).toEqual([1, 2]);
+      // KillShell: the command will not wake the session, so it stops counting before the process exits.
+      await executor.callTool('KillShell', { shell_id: buildId });
+      expect(work).toEqual([1, 2, 1]);
+      children[2]!.emit('exit', 143, null);
+      children[0]!.emit('exit', 0, null);
+      expect(work).toEqual([1, 2, 1, 0]);
+
+      // A stop bumps the epoch: commands started before it no longer wake the session.
+      await start('pnpm test');
+      epoch += 1;
+      executor.syncBackgroundWork();
+      await start('pnpm lint');
+      expect(work).toEqual([1, 2, 1, 0, 1, 0, 1]);
+      await executor.close();
+      expect(work).toEqual([1, 2, 1, 0, 1, 0, 1, 0]);
     } finally {
       await executor.close();
     }
@@ -427,12 +583,162 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(jobId).toBeTruthy();
       expect(startedText).not.toContain('notified automatically');
 
-      await vi.waitFor(() => {
-        expect(exits).toContainEqual({
-          event: { id: jobId!, exitCode: 0, errored: false },
-          epoch: 1,
-        });
-      }, { timeout: 5_000 });
+      expect(children).toHaveLength(1);
+      children[0]!.emit('exit', 0, null);
+      expect(exits).toEqual([{
+        event: { id: jobId!, exitCode: 0, errored: false },
+        epoch: 1,
+      }]);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  // 2026-12-02 回归（挂死后台 work 命令永久滞留 + 远端重连后模型误信 server restart）：
+  // - 依据：远程 ACP 现场发现 cindy_exec work 后台进程挂死超 3 小时，既不退出唤醒也持续泄露进程；
+  //   同时远端 15 分钟 idleReclaim 重连后，引擎注入的 "server restart" 会误导模型重跑仍在本机存活的命令。
+  // - 覆盖缺口：原用例未覆盖 work 后台超时终止/唤醒/常驻豁免，也未覆盖 listActiveBackgroundTasks 与重连摘要。
+  // - 最小失败输入：work 子进程永不发 exit 且跨过 backgroundWorkTimeoutMs；service 子进程跨过同一阈值。
+  // - tier：unit（vi.useFakeTimers + mock spawn，零真实等待）。
+  it('times out hung work background commands with timed_out wakeup while sparing service commands', async () => {
+    vi.useFakeTimers();
+    const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];
+    const observed: string[] = [];
+    const work: number[] = [];
+    const taskUpdates: Array<[string, LocalBackgroundTaskLifecycleUpdate['status'], 'work' | 'service']> = [];
+    const executor = makeExecutor({
+      backgroundWorkTimeoutMs: 5_000,
+      epoch: () => 2,
+      onExit: (event, startedEpoch) => exits.push({ event, epoch: startedEpoch }),
+      onObserved: (id) => observed.push(id),
+      onWork: (count) => work.push(count),
+      onTaskUpdate: (u) => taskUpdates.push([u.taskId, u.status, u.backgroundCommandKind]),
+    });
+
+    try {
+      // 普通版与精简版工具说明均应同步后台工作超时规则（60m 默认、最高 2h、常驻不超时）。
+      const fullBash = executor.toolDefinitions().find((tool) => tool.name === 'Bash');
+      expect(fullBash?.description).toContain('60 minutes');
+      expect(fullBash?.description).toContain('7200000');
+      const compactExecutor = makeExecutor({ compactToolCatalog: true });
+      const compactBash = compactExecutor.toolDefinitions().find((tool) => tool.name === 'Bash');
+      expect(compactBash?.description).toContain('bg work 60m, max 2h');
+      await compactExecutor.close();
+
+      // 传入低于默认阈值的 timeout（如模型习惯带入前台上限）不得把工作类后台命令提前杀掉。
+      const workStarted = text(await executor.callTool('Bash', {
+        command: 'pnpm --filter @cindy/desktop typecheck',
+        run_in_background: true,
+        timeout: 1_000,
+      }));
+      const workId = /ID: (bash_[0-9a-f]+)/.exec(workStarted)?.[1]!;
+      const serviceStarted = text(await executor.callTool('Bash', {
+        command: 'pnpm dev',
+        run_in_background: true,
+      }));
+      const serviceId = /ID: (bash_[0-9a-f]+)/.exec(serviceStarted)?.[1]!;
+
+      expect(executor.listActiveBackgroundTasks().map((t) => [t.taskId, t.backgroundCommandKind])).toEqual([
+        [workId, 'work'],
+        [serviceId, 'service'],
+      ]);
+      expect(work).toEqual([1]);
+      expect(taskUpdates).toEqual([
+        [workId, 'running', 'work'],
+        [serviceId, 'running', 'service'],
+      ]);
+
+      // 超过 1_000ms 但未到 5_000ms：仍正常运行，不误杀。
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(exits).toEqual([]);
+
+      // 刚过 5_000ms 进入终止宽限期（child 尚未 exit/fallback）：BashOutput 仍报 running，不提前暴露未记账的 timed_out。
+      await vi.advanceTimersByTimeAsync(3_100);
+      expect(text(await executor.callTool('BashOutput', { bash_id: workId }))).toContain('<status>running</status>');
+      expect(observed).not.toContain(workId);
+
+      // 超过 5_000ms + 2_500ms fallback：即使子进程拒绝发 exit 也强制收尾、唤醒、推送 failed 终态并清零后台工作计数。
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect(exits).toEqual([{
+        event: { id: workId, exitCode: null, errored: false, timedOut: true },
+        epoch: 2,
+      }]);
+      expect(work).toEqual([1, 0]);
+      expect(taskUpdates).toContainEqual([workId, 'failed', 'work']);
+      expect(formatBackgroundJobContinuationMessage([exits[0]!.event])).toContain(
+        `Background command ${workId} timed out.`,
+      );
+      expect(formatBackgroundJobContinuationMessage([
+        exits[0]!.event,
+        { id: 'bash_ok', exitCode: 0, errored: false },
+      ])).toContain(`- ${workId} (timed out)`);
+
+      const out = text(await executor.callTool('BashOutput', { bash_id: workId }));
+      expect(out).toContain('<status>timed_out</status>');
+      expect(out).toContain('Background command timed out after 5s');
+      expect(observed).toContain(workId);
+
+      // 常驻服务（pnpm dev）不受工作超时影响，仍存活且可通过 stopBackgroundTask 精确终止并推送 stopped 终态。
+      expect(executor.listActiveBackgroundTasks().map((t) => t.taskId)).toEqual([serviceId]);
+      expect(executor.stopBackgroundTask('bash_missing')).toBe(false);
+      expect(executor.stopBackgroundTask(serviceId)).toBe(true);
+      expect(executor.listActiveBackgroundTasks()).toEqual([]);
+      expect(taskUpdates).toContainEqual([serviceId, 'stopped', 'service']);
+
+      // 超时兜底 finalize 后底层子进程仍未真正 exit 时，close() 仍须对其补发终止（不遗留孤儿进程）。
+      Object.defineProperty(children[0]!, 'pid', { value: 999_999, configurable: true });
+      const spawnMock = vi.mocked(spawn);
+      const killsBeforeClose = spawnMock.mock.calls.filter(([cmd]) => cmd === 'taskkill').length;
+      const processKillSpy = process.platform !== 'win32'
+        ? vi.spyOn(process, 'kill').mockImplementation(() => true)
+        : undefined;
+      await executor.close();
+      if (process.platform === 'win32') {
+        const killsAfterClose = spawnMock.mock.calls.filter(([cmd]) => cmd === 'taskkill').length;
+        expect(killsAfterClose).toBeGreaterThan(killsBeforeClose);
+      } else {
+        expect(processKillSpy).toHaveBeenCalledWith(-999_999, 'SIGTERM');
+      }
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('builds reconnect notice only for current-epoch running or unobserved local jobs without leaking commands', async () => {
+    let epoch = 1;
+    const executor = makeExecutor({
+      epoch: () => epoch,
+      onExit: () => undefined,
+    });
+    try {
+      expect(formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice())).toBeUndefined();
+
+      const oldText = text(await executor.callTool('Bash', { command: 'echo secret-old', run_in_background: true }));
+      const oldId = /ID: (bash_[0-9a-f]+)/.exec(oldText)?.[1]!;
+      epoch += 1; // 模拟停止回合后进入新代次：旧代次作业不再写入重连提示。
+
+      const runningText = text(await executor.callTool('Bash', { command: 'pnpm test --secret-token', run_in_background: true }));
+      const runningId = /ID: (bash_[0-9a-f]+)/.exec(runningText)?.[1]!;
+      const doneText = text(await executor.callTool('Bash', { command: 'echo done-secret', run_in_background: true }));
+      const doneId = /ID: (bash_[0-9a-f]+)/.exec(doneText)?.[1]!;
+      children[2]!.emit('exit', 0, null);
+
+      const summary = executor.listLocalBackgroundJobsForReconnectNotice();
+      expect(summary).toEqual([
+        { id: runningId, status: 'running', exitCode: null },
+        { id: doneId, status: 'completed', exitCode: 0 },
+      ]);
+      const note = formatReconnectLocalBackgroundJobsNote(summary)!;
+      expect(note).toContain(`${runningId} (running)`);
+      expect(note).toContain(`${doneId} (completed, exit code 0)`);
+      expect(note).not.toContain(oldId);
+      expect(note).not.toContain('secret');
+
+      // BashOutput 观察完成态后，不再出现在重连提示中。
+      await executor.callTool('BashOutput', { bash_id: doneId });
+      expect(executor.listLocalBackgroundJobsForReconnectNotice()).toEqual([
+        { id: runningId, status: 'running', exitCode: null },
+      ]);
     } finally {
       await executor.close();
     }

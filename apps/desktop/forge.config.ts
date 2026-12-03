@@ -1128,6 +1128,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   fs.mkdirSync(destDir, { recursive: true });
   if (platform === 'linux') {
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
+    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
+    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
   }
   if (process.platform === 'linux' && platform === 'linux') {
     if (arch !== process.arch)
@@ -1668,6 +1670,28 @@ function buildMacXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): vo
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
   fs.chmodSync(dest, 0o755);
+}
+
+function buildLinuxXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): void {
+  if (process.platform !== 'linux' || platform !== 'linux') return;
+  if (arch !== process.arch) {
+    throw new Error('[forge] Linux Xbox gamepad helper requires a native architecture build');
+  }
+  const buildScript = path.join(__dirname, 'native', 'xbox-gamepad', 'build-linux.mjs');
+  const destDir = path.join(__dirname, 'resources', 'tools', 'xbox-gamepad');
+  const dest = path.join(destDir, 'cindy-linux-xbox-gamepad-helper');
+  fs.mkdirSync(destDir, { recursive: true });
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-linux-gamepad-'));
+  try {
+    const result = spawnSync(process.execPath, [buildScript, tempDir], { stdio: 'inherit' });
+    if (result.error || result.status !== 0) {
+      throw new Error('[forge] Linux Xbox gamepad helper build failed');
+    }
+    fs.copyFileSync(path.join(tempDir, 'cindy-linux-xbox-gamepad-helper'), dest);
+    fs.chmodSync(dest, 0o755);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 function buildMacVoiceInputTextInsertionHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -2256,6 +2280,7 @@ const config: ForgeConfig = {
       buildMacVoiceInputTextInsertionHelper(platform, arch);
       buildMacXboxGamepadHelper(platform, arch);
       buildWindowsGamepadHelper(platform, arch);
+      buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
       buildWindowsTaskbarAddon(platform, arch);
       stageAgentNetNative(platform, arch);
@@ -2382,7 +2407,7 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
           config: 'vite.speaker-gate-worker.config.ts',
-          // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
+          // 本机识别在独立 utilityProcess 中加载 sherpa，超时可单独回收。
           target: 'preload',
         },
         {

@@ -414,18 +414,24 @@ describe('resolvePreRunHookTimeoutMs(无默认超时)', () => {
 });
 
 describe('resolveHookCommand(xdt-node 前缀解析)', () => {
-  it('xdt-node 前缀 → 替换为当前运行时 execPath + ELECTRON_RUN_AS_NODE', async () => {
-    const { resolveHookCommand } = await import('../pre-run-hook');
-    const resolved = resolveHookCommand('xdt-node "C:/x/check.mjs"');
-    expect(resolved.command).toBe(`"${process.execPath}" "C:/x/check.mjs"`);
-    expect(resolved.extraEnv).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
-  });
-
-  it('普通命令原样透传,无额外 env', async () => {
-    const { resolveHookCommand } = await import('../pre-run-hook');
-    const resolved = resolveHookCommand('node check.mjs');
-    expect(resolved.command).toBe('node check.mjs');
-    expect(resolved.extraEnv).toEqual({});
+  it('Electron 中旧命令执行真实 Node 脚本，入口缺失则阻止', async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'legacy-hook-'));
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'test' });
+    try {
+      const script = path.join(dir, 'check.mjs');
+      // A stale, non-executable POSIX candidate must not hide the installed Node.
+      if (process.platform !== 'win32') writeFileSync(path.join(dir, 'node'), '', { mode: 0o644 });
+      const env = { ...process.env, PATH: [dir, path.dirname(process.execPath)].join(path.delimiter) };
+      const run = () => executePreRunHook({ command: `xdt-node "${script}"`, cwd: dir, env, stdinPayload: payload });
+      expect((await run()).decision).toBe('block');
+      writeFileSync(script, "import fs from 'node:fs'; fs.writeFileSync('ran', 'yes'); process.exit(2)");
+      expect((await run()).decision).toBe('skip');
+      expect(readFileSync(path.join(dir, 'ran'), 'utf8')).toBe('yes');
+    } finally {
+      Reflect.deleteProperty(process.versions, 'electron');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('端到端:xdt-node 命令真实执行(测试环境 execPath 即 node)→ exit 2 = skip', async () => {

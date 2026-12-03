@@ -36,8 +36,15 @@ import {
 } from './files';
 import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMode } from './gate';
 import type { GitCredentialHistory } from './gitCredentials';
+import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { piGrep, type PiGrepInput } from './search';
-import { resolveExecutorShell, runOnce, ShellSession } from './shell';
+import {
+  resolveExecutorShell,
+  runOnce,
+  ShellSession,
+  type LocalBackgroundJobReconnectSummary,
+  type LocalBackgroundTaskLifecycleUpdate,
+} from './shell';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
 import { ExecutorPathError, type ExecutorWorkspace } from './workspace';
@@ -61,6 +68,8 @@ export interface RemoteExecutorOptions {
   capture?: ExecutorCaptureHooks;
   /** 后台命令输出文件所在目录。 */
   tempDir?: string;
+  /** 工作类后台命令的默认运行上限（毫秒；缺省为 60 分钟，单测可覆写）。 */
+  backgroundWorkTimeoutMs?: number;
   /** Read 读 PDF 时取文字；缺省时 PDF 不能用 Read 读取。 */
   extractPdfText?: PdfTextExtractor;
   /** 提供 WebFetch(在本机抓取网页)所用的出站通道；缺省时不提供这个工具。 */
@@ -89,6 +98,10 @@ export interface RemoteExecutorOptions {
   onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
   /** 模型通过 BashOutput 读到完成态或经 KillShell 结束后台命令时去重/撤回待发续跑。 */
   onBackgroundJobObserved?: (id: string) => void;
+  /** 仍在运行、退出时会唤醒会话的后台命令数变化(见 ShellSessionOptions.onBackgroundWorkChanged)。 */
+  onBackgroundWorkChanged?: (workingCount: number) => void;
+  /** 本机后台命令的开始/结束生命周期变更（用于向事件流发出 agent_task_update）。 */
+  onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
 export class ExecutorRequestError extends Error {
@@ -156,9 +169,12 @@ export class RemoteExecutor {
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
+      ...(opts.backgroundWorkTimeoutMs !== undefined ? { backgroundWorkTimeoutMs: opts.backgroundWorkTimeoutMs } : {}),
       ...(opts.backgroundNotificationEpoch ? { backgroundNotificationEpoch: opts.backgroundNotificationEpoch } : {}),
       ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
       ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
+      ...(opts.onBackgroundWorkChanged ? { onBackgroundWorkChanged: opts.onBackgroundWorkChanged } : {}),
+      ...(opts.onBackgroundTaskUpdate ? { onBackgroundTaskUpdate: opts.onBackgroundTaskUpdate } : {}),
     });
     this.writeHooks = {
       beforeWrite: async (absPath) => {
@@ -197,6 +213,26 @@ export class RemoteExecutor {
 
   getCwd(): string {
     return this.shell.getCwd();
+  }
+
+  /** 停止代次变化后重新统计仍会唤醒会话的后台命令(见 ShellSession.syncBackgroundWork)。 */
+  syncBackgroundWork(): void {
+    this.shell.syncBackgroundWork();
+  }
+
+  /** 当前仍在运行的本机后台命令快照（供控制端 listBackgroundTasks 合并）。 */
+  listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
+    return this.shell.listActiveBackgroundTasks();
+  }
+
+  /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
+  stopBackgroundTask(taskId: string): boolean {
+    return this.shell.stopBackgroundTask(taskId);
+  }
+
+  /** 远端重连后需同步给模型的本机后台命令摘要。 */
+  listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
+    return this.shell.listLocalBackgroundJobsForReconnectNotice();
   }
 
   /** 权限上限检查(Codex exec-server 中继用；本执行器自己的操作在内部检查)。 */
@@ -580,7 +616,7 @@ export class RemoteExecutor {
     const timeout = optionalNumber(args, 'timeout');
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch)
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {
@@ -597,7 +633,7 @@ class ExecutorDenied extends Error {
 }
 
 const ANTIGRAVITY_HELP = {
-  Bash: 'Run a workspace command. Timeout in ms (max 600000).',
+  Bash: 'Run a workspace command. Timeout in ms (fg max 600000; bg work 60m, max 2h; services never time out).',
   BashOutput: 'Read new background output; filter is a regex.',
   KillShell: 'Stop a background command.',
   Read: 'Read an absolute file path. Offset and limit count lines; pages selects PDF pages.',
@@ -645,7 +681,7 @@ export function executorCcToolDefinitions(
       description: [
         `Run a shell command ${where}. ${shellNote}`,
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
-        'Default timeout is 120000 ms (max 600000). Output longer than 30000 characters is shortened in the middle.',
+        'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
         options.backgroundExitNotification
           ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
           : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
@@ -655,7 +691,7 @@ export function executorCcToolDefinitions(
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command to execute' },
-          timeout: { type: 'number', description: 'Optional timeout in milliseconds (max 600000)' },
+          timeout: { type: 'number', description: 'Optional timeout in milliseconds (foreground max 600000; finite background work defaults to 3600000, extendable up to 7200000)' },
           description: { type: 'string', description: 'A short description of what the command does, in plain words' },
           run_in_background: { type: 'boolean', description: 'Run the command in the background' },
         },
