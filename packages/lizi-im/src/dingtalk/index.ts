@@ -1003,7 +1003,7 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
   while (start < text.length) {
     const sourcePrefix = sourceMarkdownPrefix(text, start, text.slice(start), blocks.prefixes);
     const lazyQuoteLength = continuationPrefix ? 0 : (sourcePrefix.listPrefix ?? sourcePrefix.lazyQuote).length;
-    const escapeLength = sourcePrefix.literalMarker ? 1 : 0;
+    const escapeLength = sourcePrefix.literalMarker?.match(/\D/g)?.length ?? 0;
     while (formatting[formattingIndex]?.start < start) formattingIndex += 1;
     // Filtering preserves analyzeMarkdown's source order for every chunk.
     const reopening = activeFormatting.map((span) => span.opening).join("");
@@ -1106,7 +1106,7 @@ function formatMarkdownChunk(
   const content = formattedText.slice(contentOffset);
   const marker = sourcePrefix.literalMarker;
   const escapedContent = marker && content.startsWith(marker)
-    ? marker.slice(0, -1) + "\\" + marker.at(-1) + content.slice(marker.length)
+    ? marker.replace(/\D/g, "\\$&") + content.slice(marker.length)
     : content;
   return (
     continuationPrefix + chunkWhitespace + (continuationPrefix || reopenList ? "" : sourcePrefix.lazyQuote) +
@@ -1655,7 +1655,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     if (!indentedCode && /^ {4}/.test(content)) {
       const exposed = content.trimStart();
       literalMarker = markdownListPrefix(exposed)?.marker ??
-        (startsBlock(exposed) || exposed.startsWith(">") ? exposed[0] : undefined);
+        (startsBlock(exposed) || exposed.startsWith(">") ? exposed.match(/^([`*~_-])\1*/)?.[0] ?? exposed[0] : undefined);
     }
     if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation || literalMarker) {
       const prefixColumns = containerIndent + headingPrefix.length;

@@ -225,7 +225,7 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  it.each([["#", "\\#"], ["-", "\\-"], ["2.", "2\\."], ["~~~", "\\~~~"], [">", "\\>"]] as const)(
+  it.each([["#", "\\#"], ["-", "\\-"], ["2.", "2\\."], ["~~~", "\\~\\~\\~"], [">", "\\>"]] as const)(
     "keeps the indented paragraph marker %s literal after splitting", async (marker, escaped) => {
       const { host } = makeHost();
       const fetcher = outboundImageFetcher();
@@ -243,6 +243,23 @@ describe("DingTalkIM", () => {
       }
     },
   );
+
+  it("keeps unmatched backtick runs literal after escaping a paragraph prefix", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const literal = "````text" + "b".repeat(2000) + "\n    ``` tail";
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: "# Result\n" + "a".repeat(2000) + "\n    " + literal, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks[1].trimStart()).toBe("\\`".repeat(4) + literal.slice(4));
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
 
   it("preserves many short emphasis spans across independent chunks", async () => {
     const { host } = makeHost();
