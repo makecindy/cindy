@@ -25,11 +25,12 @@ import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePrevie
 import { makerChatStore } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { acquirePageTextAccess } from '@/lib/pageTextAccess';
+import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
-import { ControlledBanner, __resetControlledBannerForTests } from '../../remote-device/ControlledBanner';
 import type {
   BotGroupChangedPayload,
   BotGroupDetail,
@@ -363,6 +364,7 @@ function renderView() {
 }
 
 beforeEach(() => {
+  clearBotGroupDetails();
   // jsdom has no layout observer; browser geometry is covered by the group-width UI fixture.
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   resetCompanionCloudStoreForTests();
@@ -385,7 +387,6 @@ beforeEach(() => {
   mocks.locationSearch = '';
   mocks.locationKey = 'initial';
   mocks.createInvite.mockReset().mockResolvedValue({ ok: true, link: 'cindy://chat-invite/preview', expiresAt: null, reusable: true });
-  __resetControlledBannerForTests();
   mocks.controlledPush = null;
   mocks.getControlledState.mockReset().mockResolvedValue({ controlledBy: [] });
   mocks.revoke.mockReset();
@@ -462,6 +463,31 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('BotGroupChatView', () => {
+  // Unit, bot-group-chat §11.3.3: a sidebar preview can finish after leaving a room;
+  // mounted-route cancellation alone cannot fence that result on the next open.
+  it.each(['hidden', 'owner', 'generation', 'revision'] as const)('rejects a late sidebar preview after %s', async boundary => {
+    const initial = mocks.ownerGeneration;
+    const api = window.electronAPI.maker;
+    const group = detail({ historyRevision: 'old', messages: [msg({ content: 'Former room content' })] });
+    let finish!: (result: { ok: true; group: BotGroupDetail }) => void;
+    const get = vi.spyOn(api, 'getBotGroup').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    try {
+      const pending = preloadBotGroupDetail(group.id, false);
+      if (boundary === 'owner' || boundary === 'generation') {
+        mocks.ownerGeneration = { dataOwnerId: boundary === 'owner' ? 'account-b' : initial.dataOwnerId, generation: initial.generation + 1 };
+      } else {
+        for (const push of mocks.pushes) push(boundary === 'hidden'
+          ? { groupId: group.id, change: 'list', listState: { hidden: true, revision: 1 } }
+          : { groupId: group.id, change: 'messages', historyRevision: 'new' });
+      }
+      finish({ ok: true, group });
+      await pending;
+      get.mockImplementation(() => new Promise(() => {}));
+      renderView();
+      expect(screen.queryByText('Former room content')).toBeNull();
+    } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
+  });
+
   // Review 4362888100: main group and thread timelines own separate scroll roots.
   it.each(['group', 'thread'])('sanitizes selection copy in the real %s timeline', async (timeline) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -619,7 +645,6 @@ describe('BotGroupChatView', () => {
   });
 
   it('offers jump to bottom while scrolling down through read history', async () => {
-    mocks.getControlledState.mockResolvedValue({ controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }] });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail() });
     const mask = {
       groupId: 'g1',
@@ -655,13 +680,8 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       const jump = screen.getByRole('button', { name: 'chat.jumpToBottom' });
       expect(jump.parentElement?.className).toContain('opacity-100');
-      const chip = view.container.querySelector('[data-controlled-banner-chip]')!;
-      expect(chip).toBeTruthy();
-      expect(chip.closest('[inert]')).not.toBeNull();
       act(() => vi.advanceTimersByTime(2000));
-      expect(chip.closest('[inert]')).toBeNull();
       expect(screen.queryByRole('dialog')).toBeNull();
-      expect(view.container.querySelector('[data-controlled-banner-chip]')).toBe(chip);
       expect(jump.parentElement?.className).toContain('opacity-0');
       scroll.scrollTop = 200; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-100');
@@ -671,9 +691,7 @@ describe('BotGroupChatView', () => {
       const scrollTo = vi.fn(); scroll.scrollTo = scrollTo;
       fireEvent.click(jump);
       expect(scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' });
-      expect(chip.closest('[inert]')).not.toBeNull();
       scroll.scrollTop = 400; fireEvent.scroll(scroll);
-      expect(chip.closest('[inert]')).not.toBeNull();
       scroll.scrollTop = 1500; fireEvent.scroll(scroll);
       expect(jump.parentElement?.className).toContain('opacity-0');
     } finally { view.unmount(); vi.useRealTimers(); }
@@ -1759,39 +1777,6 @@ describe('BotGroupChatView', () => {
     expect(screen.getByText('Hello from another account').closest('article')?.className).not.toContain('justify-end');
   });
 
-  it.each([true, false])('preserves the reader position when the notice changes (pinned=%s)', async (pinned) => {
-    const view = renderView();
-    await screen.findByRole('textbox');
-    const scroller = view.container.querySelector('main > div') as HTMLDivElement;
-    const main = scroller.parentElement!;
-    let top = 0;
-    // jsdom has no layout. Model a fixed content height and the viewport consumed
-    // by the mounted notice; scrollTop follows the browser's clamping behavior.
-    Object.defineProperties(scroller, {
-      scrollHeight: { configurable: true, get: () => 1600 },
-      clientHeight: {
-        configurable: true,
-        get: () => main.querySelector('[data-controlled-banner-chip]') ? 564
-          : main.querySelector('[data-controlled-banner="collapsed"]') ? 572 : 600,
-      },
-      scrollTop: {
-        configurable: true,
-        get: () => top,
-        set: (value: number) => { top = Math.min(value, scroller.scrollHeight - scroller.clientHeight); },
-      },
-    });
-    scroller.scrollTop = pinned ? 1000 : 180;
-    fireEvent.scroll(scroller);
-    act(() => mocks.controlledPush?.({ controllers: [{ deviceId: 'studio', name: 'Mac Studio' }] }));
-    expect(scroller.scrollTop).toBe(pinned ? 1036 : 180);
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.collapseControlledNotice' }));
-    expect(scroller.scrollTop).toBe(pinned ? 1028 : 180);
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' }));
-    expect(scroller.scrollTop).toBe(pinned ? 1036 : 180);
-    act(() => mocks.controlledPush?.({ controllers: [] }));
-    expect(scroller.scrollTop).toBe(pinned ? 1000 : 180);
-  });
-
   it('keeps initial bottom follow when content expands before the first scroll event arrives', async () => {
     let resizeCallback: (() => void) | null = null;
     const originalRO = globalThis.ResizeObserver;
@@ -1834,81 +1819,15 @@ describe('BotGroupChatView', () => {
     }
   });
 
-  it('reuses the composer close and restore controls with independent group state', async () => {
-    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: detail({ id: mocks.groupId }) }));
+  it('keeps the composer visible without an inline remote connection notice', async () => {
     mocks.getControlledState.mockResolvedValue({
       controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }],
     });
-    const fallback = render(<ControlledBanner />);
-    let groupView = renderView();
-    fireEvent.click(await screen.findByRole('button', { name: 'remoteDevice.collapseControlledNotice' }));
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    expect(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' })).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-    expect(mocks.revoke).not.toHaveBeenCalled();
-    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
-    groupView.unmount();
-
-    // A task with the same raw ID must not inherit the group's collapse state.
-    const task = render(<ControlledBanner placement="composer" sessionId="g1" />);
-    expect(task.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    task.unmount();
-    mocks.groupId = 'g2';
-    groupView = renderView();
-    await screen.findByRole('textbox');
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    groupView.unmount();
-
-    mocks.groupId = 'g1';
-    groupView = renderView();
-    await screen.findByRole('textbox');
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.expandControlledNotice' }));
-    expect(groupView.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'remoteDevice.revokeAccess' })).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-  });
-
-  it('hosts the connection notice before the composer and restores the global fallback on exit', async () => {
-    mocks.getControlledState.mockResolvedValue({
-      controlledBy: [{ deviceId: 'studio', name: 'Mac Studio' }],
-    });
-    const fallback = render(<ControlledBanner />);
     const view = renderView();
-    const input = await screen.findByRole('textbox');
-    await waitFor(() => expect(fallback.container.childElementCount).toBe(0));
-    expect(screen.getAllByText('remoteDevice.controlledBy:Mac Studio')).toHaveLength(1);
-    const chip = view.container.querySelector('[data-controlled-banner-chip]')!;
-    expect(chip).toBeTruthy();
-    expect(chip.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(chip.closest('main')).toBe(input.closest('main'));
-    expect(screen.getByRole('button', { name: 'remoteDevice.revokeAccess' })).toBeTruthy();
-
-    fireEvent.change(input, { target: { value: '第一行\n第二行\n第三行' } });
-    expect(view.container.querySelector('[data-controlled-banner-chip]')).toBe(chip);
-    expect(fallback.container.childElementCount).toBe(0);
-    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
-    expect(mocks.revoke).not.toHaveBeenCalled();
-
-    view.unmount();
-    expect(fallback.container.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-  });
-
-  it('adds and removes the inline notice as connections change without leaving an empty row', async () => {
-    const fallback = render(<ControlledBanner />);
-    const view = renderView();
-    await screen.findByRole('textbox');
-    const main = view.container.querySelector('main')!;
-    const bottomStack = main.querySelector('[data-group-bottom-bubbles]')!;
-    const originalRows = bottomStack.childElementCount;
-    expect(main.querySelector('[data-controlled-banner-chip]')).toBeNull();
-    act(() => mocks.controlledPush?.({ controllers: [{ deviceId: 'studio', name: 'Mac Studio' }] }));
-    expect(bottomStack.childElementCount).toBe(originalRows + 1);
-    expect(main.querySelector('[data-controlled-banner-chip]')).toBeTruthy();
-    expect(fallback.container.childElementCount).toBe(0);
-    act(() => mocks.controlledPush?.({ controllers: [] }));
-    expect(bottomStack.childElementCount).toBe(originalRows);
-    expect(document.querySelector('[data-controlled-banner-chip]')).toBeNull();
+    expect(await screen.findByRole('textbox')).toBeTruthy();
+    expect(view.container.querySelector('[data-controlled-banner-chip]')).toBeNull();
+    expect(mocks.getControlledState).not.toHaveBeenCalled();
+    expect(mocks.controlledPush).toBeNull();
   });
 
   it('renders a joined member as a localized system line without message actions', async () => {
@@ -3204,8 +3123,10 @@ describe('BotGroupChatView', () => {
           </FeatureSidebarSlotProvider>
         </Tooltip.Provider>,
       );
-      await waitFor(() => expect(screen.getAllByText('离开前发的')).toHaveLength(1));
-      expect(outboxItems()).toHaveLength(0);
+      await waitFor(() => {
+        expect(screen.getAllByText('离开前发的')).toHaveLength(1);
+        expect(outboxItems()).toHaveLength(0);
+      });
     });
   });
 
@@ -3213,6 +3134,28 @@ describe('BotGroupChatView', () => {
     const quoteOf = (messageId: string, overrides: Partial<NonNullable<BotGroupMessageView['quote']>> = {}) => ({
       messageId, authorName: '小满', authorKind: 'bot' as const, excerpt: '周六 8:10 有票', attachmentCount: 0, attachmentName: null, sequence: 2, ...overrides,
     });
+    // Unit, group entry performance and bot-group-chat §11. Existing single-page quote tests
+    // have no offscreen rows. Reopen a warm page while the authoritative IPC is blocked.
+    it('reopens at the unread boundary and focuses a quoted row outside the entry viewport', async () => {
+      const messages = Array.from({ length: 24 }, (_, i) => msg({
+        id: `room-${i + 1}`, sequence: i + 1, isSelf: false, content: `Room message ${i + 1}`,
+        ...(i === 13 ? { quote: quoteOf('room-1', { sequence: 1 }) } : {}),
+      }));
+      const group = detail({ serverBacked: true, historyRevision: 'entry', readSequence: '13', messages });
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+      const first = renderView();
+      await screen.findByText('Room message 14');
+      first.unmount();
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      renderView();
+      const divider = screen.getByTestId('bot-group-new-messages');
+      expect(divider.nextElementSibling?.getAttribute('data-bot-group-message-id')).toBe('room-14');
+      expect(document.querySelectorAll('[data-bot-group-message-id]').length).toBeLessThanOrEqual(12);
+      expect(document.querySelector('[data-bot-group-message-id="room-1"]')).toBeNull();
+      fireEvent.click(screen.getByTestId('bot-group-quote'));
+      expect(document.activeElement?.getAttribute('data-bot-group-message-id')).toBe('room-1');
+    });
+
     const quoteButton = async (id = 'b1') => {
       await screen.findAllByText('周六 8:10 有票');
       const row = document.querySelector(`[data-bot-group-message-id="${id}"]`) as HTMLElement;
@@ -4573,6 +4516,33 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
     expect(bubbles.hasAttribute('inert')).toBe(false);
   } finally { focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+// Unit: a warm entry with several screens after NEW must start there before the fresh read.
+it('opens at the cached NEW divider and keeps the reading position after refresh', async () => {
+  const cached = detail({ serverBacked: true, readSequence: '1', messages: [
+    msg({ id: 'old', sequence: 1, authorKind: 'bot', content: 'Read already' }),
+    msg({ id: 'new', sequence: 2, authorKind: 'bot', content: 'Read from here' }),
+  ] });
+  mocks.cachedGroup = cached;
+  let finish!: (value: unknown) => void;
+  mocks.getBotGroup.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const scroller = this.closest<HTMLElement>('[data-testid="bot-group-timeline"]');
+    const top = this.dataset.testid === 'bot-group-new-messages' ? 500 - (scroller?.scrollTop ?? 0) : 0;
+    return new DOMRect(0, top, 400, 20);
+  });
+  try {
+    renderView();
+    const scroller = await screen.findByTestId('bot-group-timeline');
+    expect(scroller.scrollTop).toBe(500);
+    fireEvent.pointerDown(scroller);
+    scroller.scrollTop = 360;
+    fireEvent.scroll(scroller);
+    await act(async () => finish({ ok: true, group: cached }));
+    expect(scroller.scrollTop).toBe(360);
+  } finally { height.mockRestore(); rect.mockRestore(); mocks.cachedGroup = null; }
 });
 
 it('shows the NEW unread divider on the main timeline for local groups, keeps it after read acknowledgement, and breaks author continuation', async () => {
@@ -6037,6 +6007,8 @@ describe('shares on older pages', () => {
 });
 
 describe('more older shares than one refresh re-reads', () => {
+  // These history reconciliation assertions inspect the text of every loaded row.
+  beforeEach(() => acquirePageTextAccess());
   const t = (name: string) => `bots.groupChat.server.thread.${name}`;
 
   it.each(['source', 'attachment'] as const)('settles every older %s after overlapping completion pushes', { timeout: 20_000 }, async (pending) => {
@@ -7482,5 +7454,96 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(headerBtn);
     await screen.findByTestId('bot-group-thread-list-panel');
     expect(mocks.getBotGroup).not.toHaveBeenCalled();
+  });
+
+  // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
+  // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
+  it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
+    const rev = 'rev-reading-updates';
+    const loadingInFlight = {
+      id: 'att-inflight', name: 'inflight.png', category: 'file' as const,
+      mimeType: '', size: 0, url: null, path: null, state: 'loading' as const,
+    };
+    const readyInFlight = {
+      id: 'att-inflight', name: 'inflight.png', category: 'image' as const,
+      mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/inflight.png', path: null,
+    };
+    const loadingLive = {
+      id: 'att-live', name: 'live.png', category: 'file' as const,
+      mimeType: '', size: 0, url: null, path: null, state: 'loading' as const,
+    };
+    const readyLive = {
+      id: 'att-live', name: 'live.png', category: 'image' as const,
+      mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/live.png', path: null,
+    };
+    const latestGroup = detail({
+      serverBacked: true,
+      historyRevision: rev,
+      readSequence: '200',
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+      messages: [msg({ id: 'm1101', sequence: 1101, content: 'Latest 1101' }), msg({ id: 'm1200', sequence: 1200, content: 'Latest 1200' })],
+    });
+    let resolveForward!: (value: { ok: true; group: BotGroupDetail }) => void;
+    mocks.getBotGroup.mockImplementation((_groupId: string, options?: { cacheOnly?: boolean; afterSequence?: string }) => {
+      if (options?.cacheOnly) return Promise.resolve({ ok: false, errorCode: 'NOT_FOUND' });
+      if (options?.afterSequence === '200') {
+        return new Promise(resolve => { resolveForward = resolve; });
+      }
+      return Promise.resolve({ ok: true, group: latestGroup });
+    });
+
+    renderView();
+    await waitFor(() => expect(resolveForward).toBeTypeOf('function'));
+
+    // Both an attachment settlement and a message edit arrive while the forward page IPC is still in flight.
+    await act(async () => {
+      for (const push of mocks.pushes) {
+        push({ groupId: 'g1', change: 'attachments', attachments: [readyInFlight] });
+        push({
+          groupId: 'g1',
+          change: 'messages',
+          historyRevision: rev,
+          messages: [msg({ id: 'm202', sequence: 202, content: 'Edited in flight' })],
+        });
+      }
+    });
+
+    await act(async () => {
+      resolveForward({
+        ok: true,
+        group: detail({
+          serverBacked: true,
+          historyRevision: rev,
+          hasMoreBefore: true,
+          forwardCursor: '250',
+          messages: [
+            msg({ id: 'm201', sequence: 201, content: 'Original 201', attachments: [loadingInFlight, loadingLive] }),
+            msg({ id: 'm202', sequence: 202, content: 'Stale 202' }),
+          ],
+        }),
+      });
+    });
+
+    await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/inflight.png"]')).toBeTruthy());
+    expect(screen.getByText('Edited in flight')).toBeTruthy();
+    expect(screen.queryByText('Latest 1101')).toBeNull();
+
+    // Live attachment settlement + live edit on m201 must update the reading window and must NOT collapse the 251..1100 gap.
+    await act(async () => {
+      for (const push of mocks.pushes) {
+        push({ groupId: 'g1', change: 'attachments', attachments: [readyLive] });
+        push({
+          groupId: 'g1',
+          change: 'messages',
+          historyRevision: rev,
+          messages: [msg({ id: 'm201', sequence: 201, content: 'Edited live 201', attachments: [readyInFlight, readyLive] })],
+        });
+      }
+    });
+
+    await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/live.png"]')).toBeTruthy());
+    expect(screen.getByText('Edited live 201')).toBeTruthy();
+    expect(screen.queryByText('Latest 1101')).toBeNull();
   });
 });

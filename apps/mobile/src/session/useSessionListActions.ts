@@ -51,6 +51,10 @@ import {
   settleInboxDisposition,
   type InboxDisposition,
 } from '@/session/inboxClearCelebration';
+import type {
+  SessionRemovalAdvanceHandle,
+  SessionRemovalAdvanceOptions,
+} from '@/session/sessionRemovalNavigation';
 
 /**
  * 首页与设备详情共用的任务行写回 / 滑动 / 选项菜单 / 重命名。
@@ -75,6 +79,11 @@ export function useSessionListActions(options?: {
   userId?: string;
   /** Returns true when the task's owning computer is currently known to be offline. */
   isDeviceOffline?: (deviceId: string) => boolean;
+  /** Snapshots dual-pane list order before removing/completing a task and returns a paired commit/cancel handle. */
+  prepareSessionRemovalAdvance?: (
+    session: RemoteSession,
+    options?: SessionRemovalAdvanceOptions,
+  ) => SessionRemovalAdvanceHandle | null;
 }) {
   const animateListChange = options?.animateListChange;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
@@ -85,6 +94,8 @@ export function useSessionListActions(options?: {
   userIdRef.current = options?.userId ?? '';
   const isDeviceOfflineRef = useRef(options?.isDeviceOffline);
   isDeviceOfflineRef.current = options?.isDeviceOffline;
+  const prepareSessionRemovalAdvanceRef = useRef(options?.prepareSessionRemovalAdvance);
+  prepareSessionRemovalAdvanceRef.current = options?.prepareSessionRemovalAdvance;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
   const { t } = useTranslation();
   const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getConnectionEpoch,
@@ -237,7 +248,6 @@ export function useSessionListActions(options?: {
           remoteSessionStore.requestReseed(shardId);
         }
       }
-      return write.isLatest() && deletionCurrent();
     } catch (err) {
       if (!deletionCurrent()) return false;
       const reseed = patch.status !== 'deleted' || !isRemoteSessionDeletionUnknown(err);
@@ -250,7 +260,7 @@ export function useSessionListActions(options?: {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             await removeMissingHomeSession(cacheUserId, shardId, session.id,
               () => write.isLatest() && deletionCurrent());
-            return false;
+            return write.isLatest() && deletionCurrent();
           }
           if (!removing && isExplicitRemoteNotFoundError(err)) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
@@ -282,6 +292,7 @@ export function useSessionListActions(options?: {
       releasePending();
       if (finishPreview) await updateList(finishPreview);
     }
+    return write.isLatest() && deletionCurrent();
   }, [animateListChange, invoke, preferredRpcDeviceId, t]);
 
   const patchSessionWithoutOutcome = useCallback(async (
@@ -289,8 +300,16 @@ export function useSessionListActions(options?: {
     patch: SessionMetaPatch,
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
     onApplied?: () => void,
+    onConfirmed?: () => void,
+    onCancelled?: () => void,
   ): Promise<void> => {
-    await patchSession(session, patch, prepare, onApplied);
+    let confirmed = false;
+    try {
+      confirmed = await patchSession(session, patch, prepare, onApplied);
+    } finally {
+      if (confirmed) onConfirmed?.();
+      else onCancelled?.();
+    }
   }, [patchSession]);
 
   const applyOfflineInboxAction = useCallback((
@@ -351,6 +370,7 @@ export function useSessionListActions(options?: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
       disposition?: { rowKey: string; attempt: InboxDisposition } | null;
+      advance?: SessionRemovalAdvanceHandle | null;
     } = {},
   ) => {
     if (action === 'restore') {
@@ -364,6 +384,14 @@ export function useSessionListActions(options?: {
         return;
       }
     }
+    const advance = options.advance !== undefined
+      ? options.advance
+      : action === 'archive' || action === 'delete'
+        ? prepareSessionRemovalAdvanceRef.current?.(session, {
+            preferInboxPending: options.inboxComplete === true,
+            includeArchived: action === 'delete' && session.status === 'archived',
+          }) ?? null
+        : null;
     const disposition = options.disposition !== undefined
       ? options.disposition
       : action === 'archive' && isInboxModeRef.current()
@@ -375,10 +403,15 @@ export function useSessionListActions(options?: {
     const settleDisposition = (succeeded: boolean) => {
       if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
     };
+    const settleAndAdvance = (succeeded: boolean) => {
+      settleDisposition(succeeded);
+      if (succeeded) advance?.commit();
+      else advance?.cancel();
+    };
     if (action === 'archive' && options.inboxComplete && isSessionHostOffline(session)) {
       const queued = applyOfflineInboxAction(session, 'complete');
-      if (queued) void queued.then(settleDisposition);
-      else settleDisposition(false);
+      if (queued) void queued.then(settleAndAdvance);
+      else settleAndAdvance(false);
       return;
     }
     // Inbox Done is one tap: it archives without the automation reminder (quiet runs re-archive).
@@ -393,9 +426,7 @@ export function useSessionListActions(options?: {
       }) : [];
       return isLatest() && confirmArchiveWithSchedules(t, names);
     } : undefined).then(
-      (succeeded) => {
-        settleDisposition(succeeded);
-      },
+      settleAndAdvance,
       (err: unknown) => {
         if (
           action === 'archive' &&
@@ -405,11 +436,11 @@ export function useSessionListActions(options?: {
           const queued = applyOfflineInboxAction(session, 'complete');
           if (queued) {
             swipeRegistry.closeOpenRow();
-            void queued.then(settleDisposition);
+            void queued.then(settleAndAdvance);
             return;
           }
         }
-        settleDisposition(false);
+        settleAndAdvance(false);
         swipeRegistry.closeOpenRow();
         if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
           Alert.alert(t('session.screen.deleteUnconfirmed'));
@@ -655,21 +686,27 @@ export function useSessionListActions(options?: {
 
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
   const completeSession = useCallback((session: RemoteSession) => {
+    const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
     const rowKey = inboxCelebrationRowKey(session);
     const disposition = { rowKey, attempt: markInboxDisposition(rowKey) };
     const settleDisposition = (succeeded: boolean) => {
       settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
     };
+    const settleAndAdvance = (succeeded: boolean) => {
+      settleDisposition(succeeded);
+      if (succeeded) advance?.commit();
+      else advance?.cancel();
+    };
     if (isSessionHostOffline(session)) {
       swipeRegistry.closeOpenRow();
       const queued = applyOfflineInboxAction(session, 'complete');
-      if (queued) void queued.then(settleDisposition);
-      else settleDisposition(false);
+      if (queued) void queued.then(settleAndAdvance);
+      else settleAndAdvance(false);
       return;
     }
     if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
       swipeRegistry.closeOpenRow();
-      void markSessionRead(session).then(settleDisposition);
+      void markSessionRead(session).then(settleAndAdvance);
       return;
     }
     // An Orca Lead's active Worker may sit outside the 200-row home window; check authoritatively
@@ -687,18 +724,18 @@ export function useSessionListActions(options?: {
         })
           .then((names) => {
             if (names.length > 0) {
-              void markSessionRead(session).then(settleDisposition);
+              void markSessionRead(session).then(settleAndAdvance);
               return;
             }
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition });
+            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
           })
           .catch(() => {
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition });
+            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
           });
         return;
       }
     }
-    runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition });
+    runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
   }, [applyOfflineInboxAction, isSessionHostOffline, invoke, markSessionRead, preferredRpcDeviceId, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({

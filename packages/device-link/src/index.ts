@@ -101,6 +101,7 @@ export * from "./machineStatus.js";
 export * from "./agentNetSwitch.js";
 export * from "./sshAccess.js";
 export * from "./peerAppUpdate.js";
+export * from "./deviceRemoteSettings.js";
 export * from "./pluginPages.js";
 export * from "./voiceCall.js";
 
