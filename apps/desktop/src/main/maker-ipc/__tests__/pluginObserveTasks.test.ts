@@ -8,7 +8,7 @@ import * as schema from '../../localDb/schema.js';
 
 const mocks = vi.hoisted(() => ({
   workdirs: [] as Array<{ path: string; exists: boolean }>,
-  phases: new Map<string, { phase: string; attention: boolean }>(),
+  phases: new Map<string, { phase: string; attention: boolean; startedAtMs?: number }>(),
   onRead: null as null | (() => void),
   batchReaders: [] as string[][],
 }));
@@ -23,7 +23,12 @@ vi.mock('../sessionActivityProjection.js', () => ({
   },
 }));
 
-import { assertPluginObservableTask, listPluginObserveTasks } from '../pluginObserveTasks.js';
+import {
+  assertDeviceObservableTask,
+  assertPluginObservableTask,
+  listDeviceObserveTasks,
+  listPluginObserveTasks,
+} from '../pluginObserveTasks.js';
 
 let db: Database.Database;
 let client: DbClient;
@@ -127,4 +132,69 @@ it('fails closed when the account database changes during the read', async () =>
   insert('task', '/repo', 1);
   mocks.onRead = () => setCurrentDbClient({} as DbClient, 'other-user');
   await expect(listPluginObserveTasks('/repo')).rejects.toThrow('PERMISSION_DENIED');
+});
+
+// makecindy/cindy#11188: the external-device list is the sidebar's local tasks, dialogues included, and its
+// rows are the only task data that reaches the local-app API. Gap: the plugin cases above are project-scoped
+// and exclude dialogues. Minimal failing input: one projectless dialogue next to an archived task. tier: unit.
+it('lists local sidebar tasks for devices, dialogues included, as metadata without paths', async () => {
+  insert('project', '/repo', 30, "agent_kind = 'pi'");
+  insert('dialogue', '/im', 40, "workspace_kind = 'dialogue', source = 'feishu'");
+  insert('lead', '/repo', 10, "orca_role = 'lead'");
+  insert('worker', '/repo', 99, "orca_role = 'worker'");
+  db.exec("INSERT INTO orca_teams VALUES ('t1', 'lead', 'active'); INSERT INTO orca_workers VALUES ('1', 't1', 'worker', NULL)");
+  insert('archived', '/repo', 99, "status = 'archived'");
+  insert('hidden', '/repo', 99, 'hidden_at = 1');
+  insert('review', '/repo', 99, "source = 'review'");
+  insert('side-chat', '/repo', 99, "source = 'side-chat'");
+  insert('remote', '/repo', 99, "remote_host_id = 'ssh-host'");
+  insert('device', '/repo', 99, "agent_device_id = 'other'");
+  insert('bot', '/repo', 99);
+  db.exec("INSERT INTO bot_session_links VALUES ('link', 'bot')");
+  mocks.phases.set('project', { phase: 'running', attention: false, startedAtMs: 25 });
+  mocks.phases.set('dialogue', { phase: 'completed', attention: true, startedAtMs: 5 });
+  mocks.phases.set('worker', { phase: 'needs-interaction', attention: true });
+  mocks.phases.set('lead', { phase: 'running', attention: false, startedAtMs: 7 });
+
+  expect(await listDeviceObserveTasks()).toEqual([
+    { id: 'dialogue', title: 'title dialogue', agentKind: 'claude-code', status: 'done', lastActivityAt: 40, startedAt: null },
+    { id: 'project', title: 'title project', agentKind: 'pi', status: 'running', lastActivityAt: 30, startedAt: 25 },
+    { id: 'lead', title: 'title lead', agentKind: 'claude-code', status: 'awaiting', lastActivityAt: 10, startedAt: null },
+  ]);
+
+  mocks.onRead = () => setCurrentDbClient({} as DbClient, 'other-user');
+  await expect(listDeviceObserveTasks()).rejects.toThrow('PERMISSION_DENIED');
+});
+
+// makecindy/cindy#11188: the SQL cap must apply after filtering, or hidden/archived rows crowd out
+// visible ones. Gap: the case above never exceeds the cap. Minimal failing input: 100 visible rows
+// plus one hidden row newer than all of them. tier: unit.
+it('filters before the SQL cap, breaks ties by id, and prefers activity over fallback timestamps', async () => {
+  for (let i = 0; i < 99; i += 1) insert(`recent-${String(i).padStart(2, '0')}`, '/repo', 200 + i);
+  insert('edge-b', '/repo', 999, 'last_activity_at = 100, user_send_at = 998');
+  insert('edge-a', '/repo', 999, 'user_send_at = 100');
+  insert('hidden', '/repo', 9999, 'hidden_at = 1');
+  insert('ancient', '/repo', 1);
+
+  const ids = (await listDeviceObserveTasks()).map((task) => task.id);
+
+  const recents = Array.from({ length: 99 }, (_, i) => `recent-${String(98 - i).padStart(2, '0')}`);
+  expect(ids).toEqual([...recents, 'edge-a']);
+});
+
+// makecindy/cindy#11188: focus re-checks visibility by primary key immediately before opening so a task
+// archived or hidden during an activity batch read cannot still be opened. Gap: listDeviceObserveTasks
+// above covers initial snapshot selection only. Minimal failing input: active row flipped to hidden. tier: unit.
+it('re-checks single-task device visibility right before focus', async () => {
+  insert('project', '/repo', 10);
+  insert('dialogue', '/im', 20, "workspace_kind = 'dialogue', source = 'feishu'");
+  insert('hidden', '/repo', 30, 'hidden_at = 1');
+  insert('archived', '/repo', 40, "status = 'archived'");
+  insert('worker', '/repo', 50, "orca_role = 'worker'");
+
+  await expect(assertDeviceObservableTask('project')).resolves.toBeUndefined();
+  await expect(assertDeviceObservableTask('dialogue')).resolves.toBeUndefined();
+  for (const id of ['hidden', 'archived', 'worker', 'missing']) {
+    await expect(assertDeviceObservableTask(id)).rejects.toThrow('TARGET_UNAVAILABLE');
+  }
 });
