@@ -131,7 +131,8 @@ function selectSubscriptionGroupWindows(
         return groupId === preferred || groupId === null;
       });
     } else {
-      const primary = primaryWindow(live);
+      const named = live.filter((window) => windowGroupId(window) !== null);
+      const primary = primaryWindow(named.length > 0 ? named : live);
       const primaryGroupId = primary ? windowGroupId(primary) : null;
       if (primaryGroupId) {
         scoped = live.filter((window) => {
@@ -145,18 +146,15 @@ function selectSubscriptionGroupWindows(
 
   const modelScopes = new Set(scoped.map(windowModelScopeKey));
   if (modelScopes.size >= 2) {
-    const primary = primaryWindow(scoped);
-    if (primary) {
-      const targetModels = windowNormalizedModels(primary);
-      if (targetModels === null) {
-        scoped = scoped.filter((window) => windowNormalizedModels(window) === null);
-      } else {
-        const targetSet = new Set(targetModels);
-        scoped = scoped.filter((window) => {
-          const models = windowNormalizedModels(window);
-          return models === null || models.some((id) => targetSet.has(id));
-        });
-      }
+    const explicitScoped = scoped.filter((window) => (windowNormalizedModels(window)?.length ?? 0) > 0);
+    const primary = primaryWindow(explicitScoped.length > 0 ? explicitScoped : scoped);
+    const targetModels = primary ? windowNormalizedModels(primary) : null;
+    if (targetModels && targetModels.length > 0) {
+      const targetSet = new Set(targetModels);
+      scoped = scoped.filter((window) => {
+        const models = windowNormalizedModels(window);
+        return models === null || models.some((id) => targetSet.has(id));
+      });
     }
   }
   return scoped;
