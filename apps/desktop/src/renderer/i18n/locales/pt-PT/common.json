@@ -20046,8 +20046,8 @@
         "cindyNotifyStateOff": "Desligado",
         "cindyNotifyOn": "Ligado",
         "cindyNotifyOff": "Desligado",
-        "cindyNotifyInheritOnHint": "Segue a definição global — atualmente alerta no Cindy quando termina com sucesso. Mesmo com o alerta global desativado, reportes da IA e falhas continuam a notificar sem arquivar.",
-        "cindyNotifyInheritOffHint": "Segue a definição global — conclusões normais ficam silenciosas; reportes da IA e falhas continuam a notificar sem arquivar.",
+        "cindyNotifyInheritOnHint": "Segue a definição global — atualmente alerta no Cindy quando termina com sucesso. Mesmo com o alerta global desativado, reportes da IA, falhas e pedidos continuam a notificar sem arquivar.",
+        "cindyNotifyInheritOffHint": "Segue a definição global — conclusões normais ficam silenciosas; reportes da IA, falhas e pedidos continuam a notificar sem arquivar.",
         "cindyNotifyOnHint": "Alerta sempre no Cindy ao terminar, mesmo com a definição global desligada.",
         "cindyNotifyOffHint": "Silencia alertas e distintivos do Cindy em conclusões bem-sucedidas; falhas, pedidos, canais externos e arquivo não são afetados.",
         "externalNotify": "Canais externos"

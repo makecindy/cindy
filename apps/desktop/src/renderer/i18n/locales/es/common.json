@@ -20046,8 +20046,8 @@
         "cindyNotifyStateOff": "Desactivado",
         "cindyNotifyOn": "Activado",
         "cindyNotifyOff": "Desactivado",
-        "cindyNotifyInheritOnHint": "Sigue el ajuste global: actualmente avisa en Cindy al terminar con éxito. Aunque se desactive el ajuste global, los avisos explícitos de la IA y los errores seguirán notificando sin archivar.",
-        "cindyNotifyInheritOffHint": "Sigue el ajuste global: las ejecuciones normales no avisan; los avisos explícitos de la IA y los errores sí, sin archivar.",
+        "cindyNotifyInheritOnHint": "Sigue el ajuste global: actualmente avisa en Cindy al terminar con éxito. Aunque el ajuste global esté desactivado, los avisos explícitos de la IA, los errores y las consultas siguen avisando sin archivar.",
+        "cindyNotifyInheritOffHint": "Sigue el ajuste global: las ejecuciones normales no avisan; los avisos explícitos de la IA, los errores y las consultas siguen avisando sin archivar.",
         "cindyNotifyOnHint": "Avisa siempre en Cindy al terminar, aunque el ajuste global esté desactivado.",
         "cindyNotifyOffHint": "Silencia avisos e insignias de Cindy al terminar con éxito; errores, consultas, canales externos y archivado no cambian.",
         "externalNotify": "Canales externos"

@@ -19849,8 +19849,8 @@
         "cindyNotifyStateOff": "Off",
         "cindyNotifyOn": "On",
         "cindyNotifyOff": "Off",
-        "cindyNotifyInheritOnHint": "Follows the global setting — currently alerts in Cindy when a run succeeds. Even if global alerts are turned off, AI escalations and failures still notify without archiving.",
-        "cindyNotifyInheritOffHint": "Follows the global setting — routine completions stay quiet; AI escalations and failures still notify without archiving.",
+        "cindyNotifyInheritOnHint": "Follows the global setting — currently alerts in Cindy when a run completes. Even when global alerts are off, AI escalations, failures, and prompts still notify without archiving.",
+        "cindyNotifyInheritOffHint": "Follows the global setting — routine completions stay quiet; AI escalations, failures, and prompts still notify without archiving.",
         "cindyNotifyOnHint": "Always alert in Cindy on completion, even when global alerts are off.",
         "cindyNotifyOffHint": "Mute Cindy completion alerts and unread badges on success; failures, prompts, external channels, and archive status are unaffected.",
         "externalNotify": "External channels"

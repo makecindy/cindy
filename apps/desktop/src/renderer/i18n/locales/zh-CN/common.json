@@ -19763,8 +19763,8 @@
         "cindyNotifyStateOff": "关",
         "cindyNotifyOn": "开启",
         "cindyNotifyOff": "关闭",
-        "cindyNotifyInheritOnHint": "跟随全局设置，当前成功完成时会在 Cindy 内提醒；若全局关闭，AI 主动上报或失败仍会提醒，不影响归档。",
-        "cindyNotifyInheritOffHint": "跟随全局设置，当前常规完成静默；AI 主动上报或失败仍会提醒，不影响归档。",
+        "cindyNotifyInheritOnHint": "跟随全局设置，当前成功完成时会在 Cindy 内提醒；即使全局关闭，AI 主动上报、失败与待确认仍会提醒，不影响归档。",
+        "cindyNotifyInheritOffHint": "跟随全局设置，当前常规完成静默；AI 主动上报、失败与待确认仍会提醒，不影响归档。",
         "cindyNotifyOnHint": "始终在 Cindy 内发送完成提醒，不受全局关闭影响。",
         "cindyNotifyOffHint": "关闭成功完成时的 Cindy 提醒与未读提示；失败与待确认仍会提醒，不影响外部通道或归档。",
         "externalNotify": "外部通知"

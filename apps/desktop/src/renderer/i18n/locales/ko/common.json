@@ -19763,8 +19763,8 @@
         "cindyNotifyStateOff": "꺼짐",
         "cindyNotifyOn": "켜기",
         "cindyNotifyOff": "끄기",
-        "cindyNotifyInheritOnHint": "전역 설정을 따르며, 현재 성공 완료 시 Cindy 내에서 알립니다. 전역 알림을 꺼도 AI 보고와 실패는 계속 알리며 자동 보관되지 않습니다.",
-        "cindyNotifyInheritOffHint": "전역 설정을 따르며 일반 완료는 조용합니다. AI 보고와 실패는 계속 알리며 자동 보관되지 않습니다.",
+        "cindyNotifyInheritOnHint": "전역 설정을 따르며, 현재 성공 완료 시 Cindy 내에서 알립니다. 전역 알림이 꺼져 있어도 AI 보고, 실패, 확인 요청은 계속 알리며 자동 보관되지 않습니다.",
+        "cindyNotifyInheritOffHint": "전역 설정을 따르며 일반 완료는 조용합니다. AI 보고, 실패, 확인 요청은 계속 알리며 자동 보관되지 않습니다.",
         "cindyNotifyOnHint": "전역 알림이 꺼져 있어도 완료 시 항상 Cindy 내에서 알립니다.",
         "cindyNotifyOffHint": "성공 완료 시 Cindy 알림과 읽지 않음 표시를 끕니다. 실패, 확인 요청, 외부 채널 및 보관 상태에는 영향이 없습니다.",
         "externalNotify": "외부 채널"
