@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { scrubProviderShareLabel } from '@cindy/device-link';
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
   effectiveSubscriptionAccountKeys,
   listedSourceFolds,
@@ -324,9 +324,10 @@ function withoutRepeatedAccounts(
 
 const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
 const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
-const FAMILY_FALLBACK_NAME = new Map<string, string>(
-  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
-);
+const FAMILY_FALLBACK_NAME = new Map<string, string>([
+  ...CONNECTION_BRAND_OPTIONS.map(({ value, label }): [string, string] => [CONNECTION_BRANDS[value], label]),
+  ['antigravity', GOOGLE_GEMINI_PROVIDER_NAME],
+]);
 
 /**
  * 自动合成路由代表整个品牌/引擎家族，不应把首个成员的账号邮箱、登录名或副本序号带进路由名

@@ -4707,7 +4707,22 @@
         },
         "retryPlugin": "Retry",
         "officialModelPlugins": "Official model plugins",
-        "moreLocal": "More local servers"
+        "moreLocal": "More local servers",
+        "googleGeminiSubscription": {
+          "subtitle": "Connect your Google Gemini subscription via the official Antigravity plugin, no API key needed.",
+          "preparing": "Preparing the Antigravity plugin…",
+          "enabling": "Enabling the Antigravity plugin…",
+          "installing": "Installing the Antigravity plugin…",
+          "awaitingConsent": "Confirm the Antigravity plugin installation in the permission dialog.",
+          "cancelledNote": "Install the Antigravity plugin to connect your Google Gemini subscription.",
+          "installAction": "Install Antigravity plugin",
+          "detecting": "Checking the Google Gemini runtime…",
+          "connectedHeading": "Connected Google accounts",
+          "signInWithGoogle": "Sign in with Google",
+          "addAnotherAccount": "Sign in to another Google account",
+          "signingInHint": "Complete Google sign-in in the browser window that opens.",
+          "cliSetupHint": "Install the local Antigravity CLI below to continue to Google sign-in automatically."
+        }
       },
       "local": {
         "title": "Ollama",

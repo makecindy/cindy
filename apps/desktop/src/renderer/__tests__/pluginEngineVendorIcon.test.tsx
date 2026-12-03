@@ -86,7 +86,7 @@ describe('plugin engine identity icon', () => {
       const { container } = render(<Detail />);
       await act(async () => setDataOwnerGeneration('owner-new'));
       await act(async () => resolveOld([{ ...engine, reportedModelDetails: [{ modelId, contextWindow: 524_288 }] }]));
-      expect(container.textContent).toBe('Antigravity');
+      expect(container.textContent).toBe('Google Gemini');
     } finally {
       cleanup();
       setDataOwnerGeneration(initial.dataOwnerId, initial.generation);

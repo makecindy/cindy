@@ -4664,7 +4664,22 @@
         },
         "retryPlugin": "重试",
         "officialModelPlugins": "官方模型插件",
-        "moreLocal": "更多本机服务"
+        "moreLocal": "更多本机服务",
+        "googleGeminiSubscription": {
+          "subtitle": "通过官方 Antigravity 插件连接 Google Gemini 订阅，无需 API key。",
+          "preparing": "正在准备 Antigravity 插件…",
+          "enabling": "正在启用 Antigravity 插件…",
+          "installing": "正在安装 Antigravity 插件…",
+          "awaitingConsent": "请在确认窗口中允许安装 Antigravity 插件。",
+          "cancelledNote": "安装 Antigravity 插件后即可连接 Google Gemini 订阅。",
+          "installAction": "安装 Antigravity 插件",
+          "detecting": "正在检测 Google Gemini 运行环境…",
+          "connectedHeading": "已连接的 Google 账号",
+          "signInWithGoogle": "用 Google 账号登录",
+          "addAnotherAccount": "登录其他 Google 账号",
+          "signingInHint": "请在打开的浏览器窗口中完成 Google 登录。",
+          "cliSetupHint": "在下方安装本机 Antigravity CLI 后，将自动进入 Google 登录。"
+        }
       },
       "local": {
         "title": "Ollama",

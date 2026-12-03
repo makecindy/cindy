@@ -2686,6 +2686,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
@@ -4626,6 +4627,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             if (reason !== 'connection-failed') toast.error(t('settings.providers.custom.nameSearchUnavailable'));
           } : undefined}
           showOfficialModelPlugins
+          onOpenPluginPage={(ghostInstanceId) => {
+            setWizard(null);
+            navigate(
+              ghostInstanceId
+                ? `/settings?tab=ghosts&ghost=${encodeURIComponent(ghostInstanceId)}`
+                : '/settings?tab=ghosts',
+            );
+          }}
           onOpenCustomForm={() => {
             setWizard(null);
             setDialog({ mode: 'create' });
@@ -4636,7 +4645,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             setWizard(current => current === wizard ? null : current);
             // 只清理本次搜索挂起的草稿；刷新期间用户可以打开另一个编辑框。
             setDialog(current => current?.mode === 'create' && current === dialog ? null : current);
-            if (providerId) selectProvider(providerId);
+            if (providerId) {
+              const engineKey = pluginEngineKeyFromProviderId(providerId);
+              if (engineKey) selectEngine(engineKey);
+              else selectProvider(providerId);
+            }
             await refetch();
           }}
         />

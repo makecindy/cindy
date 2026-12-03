@@ -4707,7 +4707,22 @@
         },
         "retryPlugin": "Erneut versuchen",
         "officialModelPlugins": "Offizielle Modell-Plugins",
-        "moreLocal": "Weitere lokale Server"
+        "moreLocal": "Weitere lokale Server",
+        "googleGeminiSubscription": {
+          "subtitle": "Google Gemini-Abonnement über das offizielle Antigravity-Plugin verbinden, ohne API key.",
+          "preparing": "Antigravity-Plugin wird vorbereitet…",
+          "enabling": "Antigravity-Plugin wird aktiviert…",
+          "installing": "Antigravity-Plugin wird installiert…",
+          "awaitingConsent": "Bestätige die Installation des Antigravity-Plugins im Berechtigungsdialog.",
+          "cancelledNote": "Installiere das Antigravity-Plugin, um dein Google Gemini-Abonnement zu verbinden.",
+          "installAction": "Antigravity-Plugin installieren",
+          "detecting": "Google Gemini-Laufzeitumgebung wird geprüft…",
+          "connectedHeading": "Verbundene Google-Konten",
+          "signInWithGoogle": "Mit Google anmelden",
+          "addAnotherAccount": "Weiteres Google-Konto anmelden",
+          "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+        }
       },
       "local": {
         "title": "Ollama",

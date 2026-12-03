@@ -4707,7 +4707,22 @@
         },
         "retryPlugin": "Coba lagi",
         "officialModelPlugins": "Plugin model resmi",
-        "moreLocal": "Server lokal lainnya"
+        "moreLocal": "Server lokal lainnya",
+        "googleGeminiSubscription": {
+          "subtitle": "Hubungkan langganan Google Gemini lewat Plugin resmi Antigravity, tanpa API key.",
+          "preparing": "Menyiapkan Plugin Antigravity…",
+          "enabling": "Mengaktifkan Plugin Antigravity…",
+          "installing": "Memasang Plugin Antigravity…",
+          "awaitingConsent": "Konfirmasi pemasangan Plugin Antigravity di dialog izin.",
+          "cancelledNote": "Pasang Plugin Antigravity untuk menghubungkan langganan Google Gemini.",
+          "installAction": "Pasang Plugin Antigravity",
+          "detecting": "Memeriksa lingkungan Google Gemini…",
+          "connectedHeading": "Akun Google terhubung",
+          "signInWithGoogle": "Masuk dengan Google",
+          "addAnotherAccount": "Masuk ke akun Google lain",
+          "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
+          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
+        }
       },
       "local": {
         "title": "Ollama",

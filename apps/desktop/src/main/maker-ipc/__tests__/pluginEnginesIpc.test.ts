@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
+import { GOOGLE_GEMINI_MARK_DATA_URL, GOOGLE_GEMINI_PROVIDER_NAME } from '@cindy/maker-shared/branding';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
@@ -458,5 +459,62 @@ describe('plugin engines with accounts', () => {
     deviceLink = false;
     expect(await usage({}, KEY)).toBeNull();
     expect(readTaskUsage).toHaveBeenCalledTimes(3);
+  });
+
+  it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
+    host.owner = `antigravity-branding-${caseIndex += 1}`;
+    const AGY_KEY = '_root__cindy-antigravity-acp:agy';
+    host.harnesses = [{
+      key: AGY_KEY,
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      protocol: 'acp',
+      name: 'Antigravity',
+      description: 'Run Antigravity CLI as a Cindy task engine',
+      iconDataUrl: 'data:image/png;base64,old-agy-icon',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }] },
+      remoteWorkspace: true,
+    } satisfies PluginHarness];
+
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, fn) => { handlers.set(channel, fn as (...args: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
+        onChange: () => () => {},
+      },
+    }));
+
+    const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
+    const [base, separate] = list();
+    expect(base).toMatchObject({
+      key: AGY_KEY,
+      name: GOOGLE_GEMINI_PROVIDER_NAME,
+      iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+    });
+    expect(base).not.toHaveProperty('declaredName');
+    expect(separate).toMatchObject({
+      key: `${AGY_KEY}~ab12cd34`,
+      name: `${GOOGLE_GEMINI_PROVIDER_NAME} · dash@google.com`,
+      iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL,
+      accountProviderOf: AGY_KEY,
+    });
+
+    // Renaming records declaredName as Google Gemini; setting it back to Google Gemini clears the override.
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: AGY_KEY, name: 'Work Gemini' });
+    expect(list()[0]).toMatchObject({ name: 'Work Gemini', declaredName: GOOGLE_GEMINI_PROVIDER_NAME });
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: AGY_KEY, name: GOOGLE_GEMINI_PROVIDER_NAME });
+    expect(list()[0]!.name).toBe(GOOGLE_GEMINI_PROVIDER_NAME);
+    expect(list()[0]).not.toHaveProperty('declaredName');
+
+    // A persisted pre-upgrade rename that equals the new default ("Google Gemini") does not surface a redundant declaredName.
+    await updatePluginEnginePrefs(AGY_KEY, { name: GOOGLE_GEMINI_PROVIDER_NAME });
+    expect(list()[0]!.name).toBe(GOOGLE_GEMINI_PROVIDER_NAME);
+    expect(list()[0]).not.toHaveProperty('declaredName');
   });
 });
