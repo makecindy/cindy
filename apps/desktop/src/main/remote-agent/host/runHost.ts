@@ -2149,6 +2149,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
+          trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
           http: async (request, signal) => {
             // Pi API-key providers keep their native transports. Their adapter
             // checks this authenticated, run-local endpoint before opening a stream.
@@ -2356,9 +2357,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await handle.close({ reason: 'navigation' }).catch(() => undefined);
         return;
       }
-      const handshakes = tunnel.mcpHandshakes();
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
         // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
+        const handshakes = tunnel.mcpHandshakes();
         const unready = unreadyStartupMcpServers(handshakes);
         if (unready.length) {
           // 只记个数：自定义 MCP 的名字由用户起，不进日志。

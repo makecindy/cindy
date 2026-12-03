@@ -57,6 +57,7 @@ export interface TunnelHttpResponse {
 }
 
 export interface TunnelHandlers {
+  trackStartupMcp?: boolean;
   http(request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse>;
   wsOpen(connId: string, path: string): void;
   wsMessage(connId: string, data: string): void;
@@ -70,8 +71,7 @@ export interface RunTunnel {
   closeWs(connId: string): void;
   /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
-  /** 本条隧道上各 `/mcp/<服务>` 握手请求（initialize / tools/list）的观测快照。 */
-  /** 结束启动观测并取出结果。每个 run 调用一次。 */
+  /** 结束插件引擎的启动观测并取出各 MCP 服务的握手结果。 */
   mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
 }
@@ -142,7 +142,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   let nextConn = 0;
   let closed = false;
   const activity = new TunnelLinkActivity();
-  const handshakes = createMcpHandshakeTracker();
+  let handshakes = handlers.trackStartupMcp ? createMcpHandshakeTracker() : undefined;
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -217,9 +217,9 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       };
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
-      const handshake = parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
+      const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
       // 只有回包完整交给了 Agent 才算成功；Agent 先放弃（连接关闭）或出错都记为失败。
-      const settleHandshake = handshake ? handshakes.begin(handshake) : undefined;
+      const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
         const response = await handlers.http({
@@ -320,7 +320,11 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
-    mcpHandshakes: () => handshakes.finish(),
+    mcpHandshakes: () => {
+      const snapshot = handshakes?.finish() ?? {};
+      handshakes = undefined;
+      return snapshot;
+    },
     async close() {
       if (closed) return;
       closed = true;
