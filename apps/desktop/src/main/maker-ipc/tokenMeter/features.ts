@@ -392,3 +392,63 @@ export function featureCountsOfRequestBody(
   }
   return counts;
 }
+
+/** 主循环让步阈值：每累计这么多字符把事件循环让给待处理的流/IPC 回调。 */
+export const TOKEN_METER_SLICE_CHARS = 512_000;
+
+/** 特征计数的总数：每个码点恰好落入一类，总和即已扫描的字符数。 */
+export function countsTotalOf(counts: FeatureCounts): number {
+  return (
+    counts.han +
+    counts.kana +
+    counts.hangul +
+    counts.latin +
+    counts.digits +
+    counts.ws +
+    counts.punct +
+    counts.other
+  );
+}
+
+/**
+ * `featureCountsOfRequestBody` 的分片版：接近 4 MiB 上限的正文一次扫描会占住
+ * 主循环约 33 ms；每累计一段就让一步事件循环，把连续停顿切成小段。
+ * 让步粒度是消息条目，单条超大字符串仍是原子的一段，这类体极少见。
+ */
+export async function featureCountsOfRequestBodyAsync(
+  body: unknown,
+  resolve?: FeatureCountsResolver,
+  onSlice?: () => void,
+): Promise<FeatureCounts> {
+  const counts = emptyFeatureCounts();
+  if (!isRecord(body)) return counts;
+  let baseline = 0;
+  const maybeYield = async (): Promise<void> => {
+    if (countsTotalOf(counts) - baseline < TOKEN_METER_SLICE_CHARS) return;
+    baseline = countsTotalOf(counts);
+    onSlice?.();
+    await new Promise<void>((step) => setImmediate(step));
+  };
+  for (const key of SYSTEM_KEYS) {
+    if (body[key] !== undefined) walkContent(counts, body[key], resolve);
+  }
+  await maybeYield();
+  if (Array.isArray(body.tools)) {
+    for (const tool of body.tools) countUnknown(counts, tool, resolve);
+  }
+  await maybeYield();
+  for (const key of MESSAGE_KEYS) {
+    const list = body[key];
+    if (typeof list === 'string') {
+      countText(counts, list, resolve);
+      await maybeYield();
+      continue;
+    }
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      walkMessage(counts, item, resolve);
+      await maybeYield();
+    }
+  }
+  return counts;
+}

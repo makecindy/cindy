@@ -15,7 +15,7 @@ import { tokenMeter, type TokenMeterRouteKey } from './index.js';
 import {
   countFeatureChars,
   emptyFeatureCounts,
-  featureCountsOfRequestBody,
+  featureCountsOfRequestBodyAsync,
   type FeatureCounts,
 } from './features.js';
 
@@ -84,13 +84,13 @@ function retainedCountsOfValue(
  * 带占位符还原的特征统计。导出仅供测试：验证 unfilled 只数「识别出的占位符但还原失败」，
  * 普通字符串不算失败。
  */
-export function measureRetained(
+export async function measureRetained(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
   ownerId: string | undefined,
-): { counts: FeatureCounts; unfilled: number } {
+): Promise<{ counts: FeatureCounts; unfilled: number }> {
   let unfilled = 0;
-  const counts = featureCountsOfRequestBody(body, (value) => {
+  const counts = await featureCountsOfRequestBodyAsync(body, (value) => {
     const resolved = retainedCountsOfValue(value, retention, ownerId);
     if (resolved === null) unfilled += 1;
     return resolved;
@@ -122,34 +122,39 @@ export interface TokenMeterRecordInput {
  */
 export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
   setImmediate(() => {
-    try {
-      // request-too-large 等路径下请求体不可见（input.request 缺失）；
-      // 零特征样本会教坏路由系数，宁可不计。
-      if (!input.origBody) return;
-      const ownerId = input.readOwnerId();
-      const measure = (
-        body: Record<string, unknown>,
-      ): {
-        counts: FeatureCounts;
-        unfilled: number;
-      } => {
-        if (!input.restorePlaceholders)
-          return { counts: featureCountsOfRequestBody(body), unfilled: 0 };
-        return measureRetained(body, input.retention, ownerId);
-      };
-      const orig = measure(input.origBody);
-      const sent = input.sentBody === undefined ? orig : measure(input.sentBody);
-      // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
-      if (orig.unfilled > 0 || sent.unfilled > 0) return;
-      tokenMeter().recordRequest(input.sessionId, input.route, {
-        origCounts: orig.counts,
-        sentCounts: input.sentBody === undefined ? undefined : sent.counts,
-        unchanged: input.sentBody === undefined,
-        bodyOnly: input.bodyOnly,
-      });
-    } catch {
-      // 计量是旁路：任何失败都不影响请求本身。
-    }
+    void (async () => {
+      try {
+        // request-too-large 等路径下请求体不可见（input.request 缺失）；
+        // 零特征样本会教坏路由系数，宁可不计。
+        if (!input.origBody) return;
+        const ownerId = input.readOwnerId();
+        const measure = (
+          body: Record<string, unknown>,
+        ): Promise<{
+          counts: FeatureCounts;
+          unfilled: number;
+        }> => {
+          if (!input.restorePlaceholders)
+            return featureCountsOfRequestBodyAsync(body).then((counts) => ({
+              counts,
+              unfilled: 0,
+            }));
+          return measureRetained(body, input.retention, ownerId);
+        };
+        const orig = await measure(input.origBody);
+        const sent = input.sentBody === undefined ? orig : await measure(input.sentBody);
+        // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
+        if (orig.unfilled > 0 || sent.unfilled > 0) return;
+        tokenMeter().recordRequest(input.sessionId, input.route, {
+          origCounts: orig.counts,
+          sentCounts: input.sentBody === undefined ? undefined : sent.counts,
+          unchanged: input.sentBody === undefined,
+          bodyOnly: input.bodyOnly,
+        });
+      } catch {
+        // 计量是旁路：任何失败都不影响请求本身。
+      }
+    })();
   });
 }
 

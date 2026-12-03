@@ -122,6 +122,8 @@ interface SessionState {
   pending: PendingEntry[];
   /** 最近若干请求的「真实用量 − 系数部分」，用于本会话截距。 */
   interceptSamples: number[];
+  /** 窗口里样本的估计基准：true=路由拟合、false=纯先验。基准翻转时清窗重估。 */
+  interceptBasis: boolean | null;
   /** 已配对但尚未随 did-turn-end 下发的结算结果。 */
   ready: RequestSettlement[];
   /** 逐边界用量桶，结算时一次性配对。 */
@@ -156,6 +158,7 @@ export class TokenMeterLedger {
       session = {
         pending: [],
         interceptSamples: [],
+        interceptBasis: null,
         ready: [],
         buckets: [],
       };
@@ -231,6 +234,13 @@ export class TokenMeterLedger {
         if (actual > 0) {
           state.residuals.push(Math.abs(actual - estimate) / actual);
           if (state.residuals.length > RESIDUAL_WINDOW) state.residuals.shift();
+        }
+        // 截距基准翻转（路由拟合从无到有）就清窗重估：纯先验期的样本含固定基线，
+        // 混进拟合后的窗口会把同一段常量重复计进结算。
+        const basis = fit !== null;
+        if (session.interceptBasis !== basis) {
+          session.interceptSamples.length = 0;
+          session.interceptBasis = basis;
         }
         session.interceptSamples.push(actual - estimate);
         if (session.interceptSamples.length > INTERCEPT_WINDOW) session.interceptSamples.shift();

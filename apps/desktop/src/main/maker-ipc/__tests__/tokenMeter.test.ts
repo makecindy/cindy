@@ -12,8 +12,10 @@ import {
 } from '../tokenMeter/estimator.js';
 import {
   countFeatureChars,
+  countsTotalOf,
   emptyFeatureCounts,
   featureCountsOfRequestBody,
+  featureCountsOfRequestBodyAsync,
   TOKEN_METER_RENDER_VERSION,
   type FeatureCounts,
 } from '../tokenMeter/features.js';
@@ -91,7 +93,7 @@ describe('token meter features', () => {
     expect(actual.latin).toBeGreaterThan(20);
   });
 
-  it('counts only failed placeholder lookups as unfilled', () => {
+  it('counts only failed placeholder lookups as unfilled', async () => {
     const hit = '__cindy_retained__:0123456789abcdef';
     const miss = '__cindy_retained__:ffffffffffffffff';
     const plain = '普通文本不计入还原失败 plain ascii 12345';
@@ -112,7 +114,7 @@ describe('token meter features', () => {
           ? ' detained tool output, ascii words plus 12345 digits! '
           : undefined,
     } as unknown as ToolResultRetention;
-    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
     // 只有还原失败的占位符算 unfilled；普通 role/文本串不算。
     expect(result.unfilled).toBe(1);
     // 等价性对照只用可还原的体（不可还原的样本整体丢弃，计数无意义）。
@@ -124,11 +126,15 @@ describe('token meter features', () => {
         retention.readFull(token, 'owner-1'),
       ) as Record<string, unknown>,
     );
-    const actual = measureRetained(resolvable as Record<string, unknown>, retention, undefined);
+    const actual = await measureRetained(
+      resolvable as Record<string, unknown>,
+      retention,
+      undefined,
+    );
     expect(actual.counts).toEqual(expected);
   });
 
-  it('resolves retained tokens nested inside unknown blocks before serialization', () => {
+  it('resolves retained tokens nested inside unknown blocks before serialization', async () => {
     // Gemini functionResponse 的嵌套结果串被替换成整串占位符后，容器对象
     // 走 countUnknown 序列化；深扫必须先还原原文，而不是把 JSON 字面量当正文。
     const token = '__cindy_retained__:fedcba9876543210';
@@ -148,7 +154,7 @@ describe('token meter features', () => {
           : undefined,
       readFull: (t: string) => (t === 'fedcba9876543210' ? retainedText : undefined),
     } as unknown as ToolResultRetention;
-    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
     expect(result.unfilled).toBe(0);
     expect(result.counts.latin).toBeGreaterThan(0);
     expect(result.counts.han).toBeGreaterThan(0);
@@ -162,7 +168,7 @@ describe('token meter features', () => {
     expect(result.counts).toEqual(expected);
   });
 
-  it('fails the sample closed when an unknown block holds an unresolvable token', () => {
+  it('fails the sample closed when an unknown block holds an unresolvable token', async () => {
     const token = '__cindy_retained__:0f0f0f0f0f0f0f0f';
     const body = {
       contents: [{ parts: [{ functionResponse: { response: { output: token } } }] }],
@@ -171,7 +177,7 @@ describe('token meter features', () => {
       meta: () => undefined,
       readFull: () => undefined,
     } as unknown as ToolResultRetention;
-    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
     expect(result.unfilled).toBe(1);
   });
 
@@ -755,5 +761,43 @@ describe('token meter usage collection', () => {
     });
     expect(ledger.takeSettlements('session-1')).toEqual([]);
     expect(ledger.inspectRoute(ROUTE).samples).toBe(0);
+  });
+
+  it('rebases the intercept window when the route fit becomes available', () => {
+    // 冷路由的截距窗口按纯先验估出，含固定基线；路由拟合可用后若不清窗，
+    // 拟合截距会与旧窗口叠加，把同一段常量计两遍。
+    const ledger = new TokenMeterLedger();
+    const settlements: number[] = [];
+    for (let i = 0; i < MIN_FIT_SAMPLES + 4; i += 1) {
+      record(ledger, 1_000 + (i % 20) * 37);
+      // 真实用量 = 纯先验估计(sent) + 5_000 会话常量，保持精确线性以便断言。
+      const priorEstimate = 3_250 - ((i % 20) * 37) / 4;
+      ledger.noteTurnUsage('session-1', { inputTokens: usageRows(priorEstimate + 5_000) });
+      const [settlement] = ledger.takeSettlements('session-1');
+      settlements.push(settlement!.origTokens);
+    }
+    const lastActual = 3_250 - ((27 % 20) * 37) / 4 + 5_000;
+    // 先验期：截距窗口吸收了会话常量。
+    expect(settlements[10]!).toBeGreaterThan(7_000);
+    // 拟合后：截距清窗重估，估计贴近真值，不再叠加旧基线。
+    expect(settlements[settlements.length - 1]!).toBeLessThan(lastActual + 600);
+    expect(settlements[settlements.length - 1]!).toBeGreaterThan(lastActual - 600);
+  });
+
+  it('yields the main loop between slices of a large body', async () => {
+    const body = {
+      messages: [
+        { role: 'user', content: 'a'.repeat(600_000) },
+        { role: 'user', content: 'b'.repeat(600_000) },
+        { role: 'user', content: 'c'.repeat(600_000) },
+      ],
+    };
+    let slices = 0;
+    const counts = await featureCountsOfRequestBodyAsync(body, undefined, () => {
+      slices += 1;
+    });
+    expect(counts).toEqual(featureCountsOfRequestBody(body));
+    expect(countsTotalOf(counts)).toBe(1_800_012);
+    expect(slices).toBeGreaterThanOrEqual(2);
   });
 });
