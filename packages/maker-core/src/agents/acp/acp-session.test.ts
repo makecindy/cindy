@@ -3643,6 +3643,29 @@ describe('AcpSession extraDirs and writableDirs', () => {
     }
   });
 
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } } },
+    { method: 'session/load', caps: { loadSession: true } },
+  ])('preserves explicit library revocation during $method', async ({ method, caps }) => {
+    for (const libraryRoot of [null, undefined]) {
+      const agent = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(agent, { resumeSessionId: 'old-library-session', libraryRoot });
+      try {
+        await session.setExtraDirs([], null);
+        await session.send({ type: 'user', content: 'Read the attachment' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const promptText = (agent.prompts[0]!.params.prompt as Array<{ text?: string }>)
+          .map((block) => block.text ?? '').join('\n');
+        expect(promptText).toContain('<cindy-library-native-read>');
+        expect(promptText).toContain(JSON.stringify({ libraryRoot: null }));
+        if (libraryRoot === null) expect(promptText).not.toContain('<cindy-directory-grants-update>');
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      } finally {
+        await session.close();
+      }
+    }
+  });
+
   it('enforces realpath-verified write directory boundaries and immediate revocation for routine policy auto-approval', async () => {
     const root = mkdtempSync(join(tmpdir(), 'acp-write-bounds-'));
     try {

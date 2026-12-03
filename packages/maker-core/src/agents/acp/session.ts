@@ -934,7 +934,9 @@ export class AcpSession {
       ? []
       : userExtraDirsForHandshake(init.options.extraDirs, init.options.libraryRoot);
     this.writableDirs = this.reviewMode ? [] : [...new Set((init.options.writableDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
-    this.libraryRoot = this.reviewMode ? undefined : (init.options.libraryRoot ?? undefined);
+    this.libraryRoot = this.reviewMode || (init.resumeOutcome === 'new' && init.options.libraryRoot === null)
+      ? undefined
+      : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
     this.cindySessionId = init.options.cindySessionId;
@@ -1445,11 +1447,10 @@ export class AcpSession {
   async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
     if (this.reviewMode) return;
     const normalized = [...new Set(dirs.map((dir) => dir.trim()).filter(Boolean))];
-    const nextLibraryRoot = libraryRoot === undefined
+    const noPriorLibraryMapping = this.resumeOutcome === 'new' && this.libraryRoot === undefined;
+    const nextLibraryRoot = libraryRoot === undefined || (libraryRoot === null && noPriorLibraryMapping)
       ? this.libraryRoot
-      : libraryRoot === null
-        ? (this.libraryRoot === undefined ? undefined : null)
-        : libraryRoot;
+      : libraryRoot;
     const nextAdditionalDirs = userExtraDirsForHandshake(dirs, nextLibraryRoot);
     const additionalDirsUnchanged = nextAdditionalDirs.length === this.boundAdditionalDirs.length
       && nextAdditionalDirs.every((dir, index) => dir === this.boundAdditionalDirs[index]);
