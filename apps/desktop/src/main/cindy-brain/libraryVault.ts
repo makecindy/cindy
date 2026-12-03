@@ -1180,7 +1180,14 @@ export class LibraryVault {
     }
   }
 
-  private async prepareUsageMutationUnlocked(assertCurrent?: LibraryAssertCurrent): Promise<LibraryFailure | null> {
+  /**
+   * 首次业务变更前写脏标记。脏标记落盘可能在 win32 瞬时锁上退避等待;等待后
+   * 调用方沿用的已解析目标可能已被换成指向根外的链接,故落盘后复验 boundaries。
+   */
+  private async prepareUsageMutationUnlocked(
+    assertCurrent?: LibraryAssertCurrent,
+    boundaries: readonly LibraryTargetBoundary[] = [],
+  ): Promise<LibraryFailure | null> {
     this.usageChanged = true;
     if (!this.usageDirtyOnDisk) {
       const persisted = await this.persistUsageUnlocked('dirty', true, { assertCurrent });
@@ -1199,6 +1206,11 @@ export class LibraryVault {
         return fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入');
       }
       this.usageDirtyOnDisk = true;
+      for (const boundary of boundaries) {
+        if (!(await this.isTargetBoundaryCurrent(boundary))) {
+          return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');
+        }
+      }
     }
     this.usagePrepareFailed = false;
     return null;
@@ -1394,13 +1406,14 @@ export class LibraryVault {
       }
       const disk = await this.checkDiskReserve(decoded.bytes.byteLength);
       if (disk) return disk;
-      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
+      const boundary = { relPath, target: resolved.target, usageTarget: resolved.usageTarget };
+      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, [boundary]);
       if (checkpoint) return checkpoint;
       const w = await this.atomicWrite(resolved.target, decoded.bytes, {
         ifNotExists: req.ifNotExists === true,
         trackUsage: true,
         assertCurrent: req.assertCurrent,
-        boundary: { relPath, target: resolved.target, usageTarget: resolved.usageTarget },
+        boundary,
       });
       if (!w.ok) return w;
       // 用量增量记账(files/bytes);覆盖写扣除旧体积。
@@ -1796,7 +1809,9 @@ export class LibraryVault {
         if (!prior.isDirectory()) return fail('ALREADY_EXISTS', `目标已存在且不是目录:${relPath}`);
         return { ok: true as const, path: relPath, existed: true };
       }
-      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
+      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, [
+        { relPath, target: resolved.target, usageTarget: resolved.usageTarget },
+      ]);
       if (checkpoint) return checkpoint;
       try {
         await fs.promises.mkdir(resolved.target, { recursive: true });
@@ -1940,12 +1955,10 @@ export class LibraryVault {
       if (!('target' in resolved)) return resolved;
       const st = await this.lstatTarget(resolved.target);
       if (!st) return { ok: true as const, path: relPath, existed: false }; // 幂等
-      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
+      const boundaries = [{ relPath, target: resolved.target, usageTarget: resolved.usageTarget }];
+      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, boundaries);
       if (checkpoint) return checkpoint;
-      const guard = this.createMutationCurrentGuard({
-        extra: req.assertCurrent,
-        boundaries: [{ relPath, target: resolved.target, usageTarget: resolved.usageTarget }],
-      });
+      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent, boundaries });
       let removedBytes = 0;
       let removedFiles = 0;
       if (st.isDirectory()) {
@@ -2078,15 +2091,13 @@ export class LibraryVault {
       }
       const disk = await this.checkDiskReserve(0);
       if (disk) return disk;
-      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
+      const boundaries = [
+        { relPath: from, target: src.target, usageTarget: src.usageTarget },
+        { relPath: to, target: dst.target, usageTarget: dst.usageTarget },
+      ];
+      const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, boundaries);
       if (checkpoint) return checkpoint;
-      const guard = this.createMutationCurrentGuard({
-        extra: req.assertCurrent,
-        boundaries: [
-          { relPath: from, target: src.target, usageTarget: src.usageTarget },
-          { relPath: to, target: dst.target, usageTarget: dst.usageTarget },
-        ],
-      });
+      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent, boundaries });
       const expectedSrc = toLibraryFileIdentity(st);
       const identity = { dev: st.dev, ino: st.ino };
       let linked = false;

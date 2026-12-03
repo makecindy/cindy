@@ -2179,6 +2179,46 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside-original');
     });
 
+    it.each(['write', 'delete'] as const)(
+      'win32 首次变更的用量脏标记落盘退避期间父目录被换成库外链接时，%s 中止且不碰库外文件',
+      async (op) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        const seed = makeVault();
+        await seed.open();
+        await seed.write({ path: 'docs/victim.txt', content: 'inside' });
+        await seed.invalidate();
+
+        const outside = path.join(tmpRoot, 'outside');
+        await fs.promises.mkdir(outside);
+        await fs.promises.writeFile(path.join(outside, 'victim.txt'), 'outside-original');
+        // 从 clean 账本重开:首次变更必先把脏标记写进 usage.json。
+        const vault = makeVault();
+        await vault.open();
+
+        const docs = path.join(libraryRoot, 'docs');
+        const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+        const realRename = fs.promises.rename.bind(fs.promises);
+        let usageAttempts = 0;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+          if (String(dst) === usageFile && usageAttempts === 0) {
+            usageAttempts += 1;
+            await realRename(docs, path.join(libraryRoot, 'docs-old'));
+            await fs.promises.symlink(outside, docs, 'junction');
+            throw errno('EPERM', 'usage ledger lock');
+          }
+          await realRename(src, dst);
+        });
+
+        const res = await driveFakeRetryTimers(() => (op === 'write'
+          ? vault.write({ path: 'docs/victim.txt', content: 'escaped' })
+          : vault.delete({ path: 'docs/victim.txt' })));
+        expect(usageAttempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+        expect(await fs.promises.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside-original');
+      },
+    );
+
     it('win32 atomicWrite(ifNotExists link) 与非递归 delete(rmdir) 遇瞬时锁后退避恢复', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
