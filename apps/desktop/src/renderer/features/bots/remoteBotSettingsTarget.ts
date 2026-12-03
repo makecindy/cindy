@@ -14,6 +14,7 @@ import { normalizeDbProfile, type BotProfile, type BotProfileUpdatePatch } from 
 import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 import { invokeBotSettings, splitProfilePatch } from './remoteBotSettingsClient';
 import { useRemoteBots } from './useRemoteBots';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 
 export interface RemoteBotSettingsInput {
   deviceId: string;
@@ -169,7 +170,8 @@ const hostOnly = () => Promise.reject(createIpcError('PRECONDITION_FAILED', 'Thi
 /** Pages the host can serve, from the operations it implements. */
 export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<string> {
   const has = (...needed: BotSettingsOp[]) => needed.every((op) => ops.has(op));
-  const pages = new Set<string>();
+  // Wallpaper is a client-local preference on this computer, available for every buddy.
+  const pages = new Set<string>(['wallpaper']);
   if (has('profile.get', 'profile.update')) {
     pages.add('profile');
     pages.add('personality');
@@ -227,6 +229,13 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     resetLane: (payload) => call2('channels.im.resetLane', { ...payload }),
     listAdoptable: () => invokeBotSettings(deviceId, 'channels.im.listAdoptable', null),
     adopt: (payload) => call2('channels.im.adopt', { channel: payload.channel }),
+    // 扫码授权必须在那台电脑上完成, 远程页不发起。
+    feishuRegistrationBegin: hostOnly,
+    feishuRegistrationCancel: hostOnly,
+    onFeishuRegistrationStatus: () => {
+      hostOnly().catch(() => undefined);
+      return () => undefined;
+    },
     onChanged: (listener) => pollWhileVisible(() => call2<{ connections: unknown[] }>('channels.im.list'), listener as never),
   };
   let wechatRead: { at: number; value: Promise<{ state: WechatBotState; channelSettings: WechatChannelSettingsState }> } | null = null;
@@ -285,13 +294,17 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     },
     lifecycle: {
       async run(request) {
+        const cleanWallpaper = request.action === 'delete'
+          ? prepareRemoteCompanionWallpaperCleanup(deviceId, botId)
+          : undefined;
         const result = await call<Awaited<ReturnType<BotSettingsTarget['lifecycle']['run']>>>('lifecycle.run', {
           action: request.action,
           confirmName: request.confirmName,
           worktreeDisposition: request.worktreeDisposition,
           keepTaskHistory: request.keepTaskHistory,
         });
-        if (result.status !== 'deleted') await profiles.refresh();
+        if (result.status === 'deleted') await cleanWallpaper?.();
+        else await profiles.refresh();
         return result;
       },
     },

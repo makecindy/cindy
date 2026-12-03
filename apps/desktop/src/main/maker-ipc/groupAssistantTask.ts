@@ -1,6 +1,6 @@
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { BOT_GROUP_ASSISTANT_NAME } from '../../shared/botGroupChat.js';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
+import { formatGroupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
 import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
 import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
@@ -19,6 +19,8 @@ export interface GroupAssistantTask {
   topicName?: { initialTitle?: string; topic: GroupTaskTopic };
   /** The group's newest message already delivered into the task, per conversation (`main` or a Thread's root ID). */
   delivered: Record<string, string>;
+  /** The task was just opened on this computer's model instead of the selected one; the reply says so once. */
+  modelFallback?: { name?: string };
 }
 
 /** Keep the legacy room key for the main group. Threads never inherit its mixed history. */
@@ -30,9 +32,10 @@ export function createGroupAssistantTasks(deps: {
   current: () => boolean;
   store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
   folders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
+  groupChannel: () => string;
   /** The given task when it is still usable, else a new ordinary task in `projectDir` (null: under 「对话」). */
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
-    Promise<{ ok: true; sessionId: string; created?: boolean } | { ok: false; errorCode: string; message: string }>;
+    Promise<{ ok: true; sessionId: string; created?: boolean; modelFallback?: GroupAssistantTask['modelFallback'] } | { ok: false; errorCode: string; message: string }>;
 }) {
   // One lookup per conversation at a time, so two requests arriving together share the same task.
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
@@ -46,7 +49,7 @@ export function createGroupAssistantTasks(deps: {
     if (folder.continueConversation && saved?.resolved && saved.projectDir
       && await deps.folders.registered(saved.projectDir)) folder.dir = saved.projectDir;
     if (!isCurrent() || !deps.current()) throw new Error('OWNER_CHANGED');
-    const name = groupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, threadRootId ? subject ?? '' : undefined);
+    const name = formatGroupTaskName(room.name, BOT_GROUP_ASSISTANT_NAME, deps.groupChannel(), threadRootId ? subject ?? '' : undefined);
     const ensured = await deps.ensureSession({ ...(saved?.projectDir === folder.dir ? { sessionId: saved.sessionId } : {}),
       title: name.title, projectDir: folder.dir });
     if (!ensured.ok) throw new Error(botGroupRuntimeFailureCode({ code: ensured.errorCode, message: ensured.message }));
@@ -56,6 +59,7 @@ export function createGroupAssistantTasks(deps: {
     all[key] = record;
     deps.store().save(all);
     return { sessionId: record.sessionId, delivered: record.deliveredSeq ?? {},
+      ...(ensured.created && ensured.modelFallback ? { modelFallback: ensured.modelFallback } : {}),
       ...(name.topic ? { topicName: { initialTitle: ensured.created ? name.title : undefined, topic: name.topic } } : {}) };
   }
 

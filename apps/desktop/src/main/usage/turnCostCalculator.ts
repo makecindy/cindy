@@ -43,6 +43,7 @@ export interface TurnUsageSegment extends TurnTokenDeltas {
   modelConfirmed?: boolean;
   priceVariant?: PriceVariant;
   costUsd?: number;
+  requestBoundaryUnknown?: true;
   complete?: boolean;
 }
 
@@ -88,6 +89,7 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
     );
     if (cacheCreate1hTokens > 0) segment.cacheCreate1hTokens = cacheCreate1hTokens;
     if (costUsd > 0) segment.costUsd = costUsd;
+    if (raw.requestBoundaryUnknown === true) segment.requestBoundaryUnknown = true;
     if (raw.complete === true || raw.complete === false) segment.complete = raw.complete;
     segments.push(segment);
   }
@@ -336,7 +338,7 @@ export function isAnthropicModel(normalizedModel: string): boolean {
 
 /** token × quote → quote 币种金额。缺少实际使用桶的价格时拒绝猜价。 */
 export function computeGatewayTurnCost(
-  tokens: TurnTokenDeltas,
+  tokens: TurnTokenDeltas & Pick<TurnUsageSegment, 'requestBoundaryUnknown'>,
   price: ModelPriceQuote | undefined,
   variant: PriceVariant = 'standard',
 ): number | null {
@@ -345,6 +347,9 @@ export function computeGatewayTurnCost(
   const priority = variant === 'priority' || variant === 'fast';
   const tariff = priority ? price.priority : price;
   if (!tariff) return null;
+  // A cumulative gap can span several requests, each on a different band.
+  // Leave a tiered quote unavailable until we have actual request boundaries.
+  if (tokens.requestBoundaryUnknown && tariff.inputTokenPriceBands?.length) return null;
   const totalInputTokens = tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreateTokens;
   const band = tariff.inputTokenPriceBands
     ?.filter(

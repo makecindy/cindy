@@ -1,8 +1,7 @@
 /**
- * Whether work needs this computer's screen awake behind the privacy screen
- * (docs/product-rules/privacy-screen.md, "只在需要时常亮"). Without work the display is
- * left to the system, which sleeps and locks on its own schedule; an LCD backlight
- * stays lit even behind a black cover, so an idle machine must not hold it.
+ * Whether local Agent work currently needs this computer's screen
+ * (docs/product-rules/privacy-screen.md): an executing local Agent task or an active
+ * scheduled task about to start. Used by remote desktop idle keep-alive (`keepWhileWorking`).
  */
 
 /** Keep the display awake this long before a scheduled task starts. */

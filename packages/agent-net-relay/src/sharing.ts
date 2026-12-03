@@ -21,9 +21,12 @@ export interface AgentNetSharingOptions {
   /** Accept linked Device Link provider shares (`linked-provider-shares-v1`); only the account sharing service does. */
   linkedProviderShares?: boolean;
 }
-/** Per network: the host's linked V1 shares, and the distinct guest devices waiting on one of them. */
+/** Per network: the host's linked V1 shares, and the distinct unsigned guest requests waiting on one host.
+ * Matched to `MAX_DIRECTORY_DELEGATION_REQUESTS` (128) across the host's linked shares so every admitted
+ * pending request fits in a single directory frame without breaking older host clients (<=128) or starving another share. */
 export const MAX_LINKED_SHARES_PER_NETWORK = 256;
-export const MAX_LINKED_SHARE_PENDING_GUESTS = 64;
+export const MAX_LINKED_SHARE_PENDING_GUESTS = 128;
+export const MAX_DIRECTORY_DELEGATION_REQUESTS = 128;
 /** How long an unlinked share keeps its generation: past every lease and request it could have signed. */
 const LINKED_SHARE_TOMBSTONE_MS = 2 * MAX_GRANT_LIFETIME_MS;
 /**
@@ -96,10 +99,11 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
           return status;
         } }) };
   };
-  /** Only on a service that advertises linked shares; a native V2 resource with that ID always wins. */
-  function linkedShare(state: ReturnType<SharingStorage['read']>, kind: string, id: string) {
+  /** Only on a service that advertises linked shares; a native V2 resource with that ID always wins.
+   * Scoped to `networkId` so another account linking a known V1 share ID in its own network never blocks the real host. */
+  function linkedShare(state: ReturnType<SharingStorage['read']>, kind: string, id: string, networkId: string) {
     if (!options.linkedProviderShares || kind !== 'provider-share') return undefined;
-    const row = state.linkedShares?.find(l => l.shareId === id && l.removedAt === undefined);
+    const row = state.linkedShares?.find(l => l.shareId === id && l.networkId === networkId && l.removedAt === undefined);
     return row && !state.shares.some(s => s.shareId === id) && !state.bindings.some(b => b.kind === 'provider-share' && b.resourceId === id) ? row : undefined;
   }
   async function linkShare(actor: SharingActor, shareId: string): Promise<{ shareId: string; linked: true }> {
@@ -109,7 +113,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       if (s.shares.some(p => p.shareId === shareId) || s.bindings.some(b => b.kind === 'provider-share' && b.resourceId === shareId))
         throw new AppError('PROVIDER_SHARE_LINK_CONFLICT', 409, 'The share already belongs to this service');
       const rows = s.linkedShares = pruneTombstones(s.linkedShares ?? []);
-      const existing = rows.find(l => l.shareId === shareId);
+      const existing = rows.find(l => l.shareId === shareId && l.networkId === actor.networkId);
       if (existing?.removedAt !== undefined) {
         // Linked again after a removal: continue from its generation, never reuse one an old lease still carries.
         if (rows.filter(l => l.networkId === actor.networkId && l.removedAt === undefined).length >= MAX_LINKED_SHARES_PER_NETWORK)
@@ -118,8 +122,8 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
           linkedAt: host.now(), generation: nextGeneration(existing.generation) });
         delete existing.removedAt; return;
       }
-      if (existing && (existing.networkId !== actor.networkId || existing.ownerAccountId !== actor.accountId))
-        throw new AppError('PROVIDER_SHARE_LINK_CONFLICT', 409, 'The share is linked by another network');
+      if (existing && existing.ownerAccountId !== actor.accountId)
+        throw new AppError('PROVIDER_SHARE_LINK_CONFLICT', 409, 'The share is linked by another account');
       // Another computer of the account now hosts it: a new generation, so the previous host's leases stay withdrawn.
       if (existing) {
         if (existing.hostDeviceId !== actor.deviceId) { existing.hostDeviceId = actor.deviceId; existing.generation = nextGeneration(existing.generation); }
@@ -176,8 +180,8 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
   function check(d: Pick<Delegation, 'kind' | 'resourceId' | 'networkId' | 'hostDeviceId' | 'guestDeviceId' | 'scope'>, state: ReturnType<SharingStorage['read']>): boolean {
     // A linked V1 share has no member book here: its host device signs only guests its V1 share admits,
     // and removing the link withdraws every lease at once (`changed` closes their sessions).
-    const linked = linkedShare(state, d.kind, d.resourceId);
-    if (linked) return linked.networkId === d.networkId && linked.hostDeviceId === d.hostDeviceId && d.scope?.memberVersion === linked.generation;
+    const linked = linkedShare(state, d.kind, d.resourceId, d.networkId);
+    if (linked) return linked.hostDeviceId === d.hostDeviceId && d.scope?.memberVersion === linked.generation;
     const binding = state.bindings.find(b => b.kind === d.kind && b.resourceId === d.resourceId && b.networkId === d.networkId);
     if (!binding) return false;
     if (d.kind === 'shared-task') {
@@ -265,32 +269,41 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         const kind = input.kind, resourceId = text(input.resourceId), memberId = text(input.memberId);
         if ((kind !== 'shared-task' && kind !== 'provider-share') || !ID_PATTERN.test(resourceId) || !ID_PATTERN.test(memberId))
           throw invalidParams('Invalid resource');
-        const linked = linkedShare(host.storage.read(), kind, resourceId);
+        const initialState = host.storage.read();
+        const linked = linkedShare(initialState, kind, resourceId, actor.networkId);
         if (linked) {
           // The member book is the V1 share's. Stage the possession-proved CSR for the host device, which
           // signs it only for a guest its own V1 share admits; the relay pins the account and device.
-          if (linked.networkId !== actor.networkId) throw notFound();
           const now = host.now();
-          const waiting = host.requests().filter(r => r.networkId === linked.networkId && r.kind === 'provider-share'
-            && r.resourceId === resourceId && r.expiresAt > now);
-          const existing = waiting.find(r => r.guestDeviceId === actor.deviceId && r.scope.memberId === memberId
-            && r.scope.guestSubject === actor.accountId && r.guestSigningKey === signingKey && r.guestTransportKey === transportKey
-            && r.hostDeviceId === linked.hostDeviceId && r.scope.memberVersion === linked.generation);
-          // A place is a request of the current registration (host and generation) still waiting for its signature;
-          // requests left from an earlier registration can never be signed and hold none. Checked again inside the
-          // write, so concurrent new guests cannot both take the last place.
-          const waitingForSignature = (r: DelegationRequest) => r.networkId === linked.networkId && r.kind === 'provider-share'
-            && r.resourceId === resourceId && r.expiresAt > now && r.hostDeviceId === linked.hostDeviceId
-            && r.scope.memberVersion === linked.generation && !host.grant(r).delegation;
-          // A guest is its device within its account: device IDs are unique per account only, so another account claiming the
-          // same ID is a different guest and never replaces (or shares a place with) this one.
-          const own = (r: DelegationRequest) => r.guestDeviceId === actor.deviceId && r.scope.guestSubject === actor.accountId;
+          const hostWaiting = host.requests().filter(r => r.networkId === linked.networkId
+            && r.hostDeviceId === linked.hostDeviceId && r.kind === 'provider-share' && r.expiresAt > now);
+          const existing = hostWaiting.find(r => r.resourceId === resourceId && r.guestDeviceId === actor.deviceId
+            && r.scope.memberId === memberId && r.scope.guestSubject === actor.accountId
+            && r.guestSigningKey === signingKey && r.guestTransportKey === transportKey
+            && r.scope.memberVersion === linked.generation);
+          // A place is any unsigned request across this host's active linked shares still waiting for its signature;
+          // scoping the cap to the host matches `requestsFor()`, so rejected requests on one share cannot bury
+          // another share behind the 128-entry directory frame limit. Checked again inside the write.
+          const waitingForSignature = (r: DelegationRequest, state: ReturnType<SharingStorage['read']>, at: number) => {
+            if (r.networkId !== linked.networkId || r.hostDeviceId !== linked.hostDeviceId
+              || r.kind !== 'provider-share' || r.expiresAt <= at) return false;
+            const row = linkedShare(state, r.kind, r.resourceId, r.networkId);
+            return !!row && row.hostDeviceId === r.hostDeviceId && r.scope.memberVersion === row.generation
+              && !host.grant(r).delegation;
+          };
+          // A pending slot is (share, device, account): device IDs are unique per account only, and requests for
+          // different shares on the same host occupy separate rows in `host.requests()` and `requestsFor()`.
+          const own = (r: DelegationRequest) => r.resourceId === resourceId
+            && r.guestDeviceId === actor.deviceId && r.scope.guestSubject === actor.accountId;
           // No new place: renewing a signed request with the same keys, or replacing this guest's own waiting request.
-          const exempt = (!!existing && !!host.grant(existing).delegation) || waiting.some(r => own(r) && waitingForSignature(r));
-          const unsignedGuests = (pending: readonly DelegationRequest[]) => new Set(pending.filter(r => !own(r) && waitingForSignature(r))
-            .map(r => r.guestDeviceId + '\0' + r.scope.guestSubject)).size;
-          const admit = (pending: readonly DelegationRequest[]) => exempt || unsignedGuests(pending) < MAX_LINKED_SHARE_PENDING_GUESTS;
-          if (!admit(waiting)) throw new AppError('TOO_MANY_REQUESTS', 429, 'Too many pending guests');
+          const exempt = (!!existing && !!host.grant(existing).delegation)
+            || hostWaiting.some(r => own(r) && waitingForSignature(r, initialState, now));
+          const unsignedGuests = (pending: readonly DelegationRequest[], state: ReturnType<SharingStorage['read']>, at: number) =>
+            new Set(pending.filter(r => !own(r) && waitingForSignature(r, state, at))
+              .map(r => r.resourceId + '\0' + r.guestDeviceId + '\0' + r.scope.guestSubject)).size;
+          const admit = (pending: readonly DelegationRequest[]) =>
+            exempt || unsignedGuests(pending, host.storage.read(), host.now()) < MAX_LINKED_SHARE_PENDING_GUESTS;
+          if (!admit(hostWaiting)) throw new AppError('TOO_MANY_REQUESTS', 429, 'Too many pending guests');
           request = { id: existing && !host.grant(existing).revoked ? existing.id : randomUUID(), kind: 'provider-share', resourceId,
             hostDeviceId: linked.hostDeviceId, networkId: linked.networkId, scope: { memberId, guestSubject: actor.accountId, memberVersion: linked.generation },
             guestDeviceId: actor.deviceId, guestSigningKey: signingKey, guestTransportKey: transportKey,
@@ -328,8 +341,11 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         rootPublicKey: grant.rootPublicKey, certificate: grant.certificate, ...(grant.delegation ? { delegation: grant.delegation } : {}) };
     } else if (path === '/shared-tasks' && method === 'GET') result = { sharedTasks: (await ordinary.tasks.list(actor)).filter(row => inNetwork('shared-task', row.sharedTaskId)) };
     else if (path === '/shared-tasks' && method === 'POST') {
-      body(['sessionId', 'title']); const { tasks } = await certified();
-      const row = await tasks.create(actor, text(input.sessionId), text(input.title));
+      body(['sessionId', 'title', 'sessionSource']); const { tasks } = await certified();
+      const sessionSource = input.sessionSource === undefined || input.sessionSource === null
+        ? input.sessionSource
+        : text(input.sessionSource);
+      const row = await tasks.create(actor, text(input.sessionId), text(input.title), sessionSource);
       result = { sharedTaskId: row.sharedTaskId, revision: row.revision };
     } else if (path === '/shared-tasks/join' && method === 'POST') {
       body(['invitation', 'displayName']);
@@ -396,7 +412,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     const state = host.storage.read();
     return host.requests().filter(r => r.networkId === networkId && r.hostDeviceId === deviceId
       && r.expiresAt > host.now() && check(r, state)
-      && (host.grant(r).delegation?.expiresAt ?? 0) < r.expiresAt - 30_000).slice(0, 128);
+      && (host.grant(r).delegation?.expiresAt ?? 0) < r.expiresAt - 30_000).slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS);
   }
   return { handle, authorized, requestsFor, ownsResource };
 }

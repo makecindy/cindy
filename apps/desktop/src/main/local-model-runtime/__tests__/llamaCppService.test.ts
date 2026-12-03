@@ -144,19 +144,20 @@ describe('managed llama.cpp model lifecycle', () => {
     async ({ stage, previous }) => {
       const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
       const source = path.join(root, 'archive-source');
+      const binary = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
       await mkdir(source);
-      await writeFile(
-        path.join(source, process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'),
-        'stub',
-      );
+      await writeFile(path.join(source, binary), 'stub');
       mocks.release.mockResolvedValue({ name: 'runtime.tar', version: 'test', size: 10 });
       mocks.download.mockImplementation(async (_asset, dest) => {
+        // Include only the payload: Windows tar can mistake an existing './'
+        // directory for the archive (libarchive/libarchive#3781), preventing
+        // these cases from reaching manifest publication and cleanup.
         execFileSync(process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar', [
           '-cf',
           dest,
           '-C',
           source,
-          '.',
+          binary,
         ]);
       });
       const error = Object.assign(new Error('manifest publication failed'), { code: 'ENOSPC' });

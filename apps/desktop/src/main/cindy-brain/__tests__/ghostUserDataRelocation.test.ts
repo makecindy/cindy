@@ -203,7 +203,7 @@ it('completes source replacement and another plugin uninstall without reversing 
   const started = new Promise<void>(resolve => { entered = resolve; });
   const gate = new Promise<void>(resolve => { finish = resolve; });
   const manager = new GhostManager({ getRootDir: () => root,
-    onUninstallSourceState: id => withGhostOauthMutationLock(scope.dir, id, path.join(scope.dir, `${id}.oauth.lock`), async () => {}),
+    onUninstallSourceState: (id, context) => withGhostOauthMutationLock(scope.dir, id, path.join(scope.dir, `${id}.oauth.lock`), async () => context.assertCurrent()),
     onArchiveSourceState: async (source, destination) => {
     entered(); await gate; await service.relocatePlugin(source, destination);
   } });
@@ -216,19 +216,19 @@ it('completes source replacement and another plugin uninstall without reversing 
     expectedInstalledApproval: ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval) });
   await started;
   const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('    const downloadScope = activeOwnerScopeKey();');
-  const end = source.indexOf('    await pluginDownloads.removePlugin', start);
+  const start = source.indexOf('    const uninstallTasks = pluginTaskUninstaller;');
+  const end = source.indexOf('    // Library(', start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('activeOwnerScopeKey', 'pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', code);
+  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
-  const removing = remove(() => scope.dir, (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
+  const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
     '_root__other', manager, '_ns/_root/other', (failure: { reason: string }) => { throw new Error(failure.reason); },
-    () => ({ detach }), log, {});
+    () => ({ detach }), log, {}, {}, () => undefined);
   await new Promise<void>(resolve => setImmediate(resolve));
   finish();
   const [updated] = await Promise.all([updating, removing]);

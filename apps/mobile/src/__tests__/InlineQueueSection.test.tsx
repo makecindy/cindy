@@ -17,7 +17,11 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null }));
+vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('@/session/NoticeExplainSheet', () => ({
+  NoticeExplainSheet: () => null,
+  NoticeExplainButton: () => null,
+}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { seconds?: number }) => opts?.seconds === undefined ? key : key + ' ' + opts.seconds }),
@@ -187,6 +191,15 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, pendingQueue: [] }, isRunning: true });
   expect(notice()).toBeNull();
+
+  await show({ projection: { ...base, pendingQueue: [{ clientId: 'remote-exec-bg:batch-1' } as never] }, isRunning: true });
+  expect(notice()).toBeNull();
+
+  await show({
+    projection: { ...base, queuePaused: true, pendingQueue: [{ clientId: 'remote-exec-bg:batch-1' } as never] },
+    isRunning: false,
+  });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
 
   await show({ projection: { ...base, queuePaused: true }, isRunning: true });
   expect(notice()).toBeNull();

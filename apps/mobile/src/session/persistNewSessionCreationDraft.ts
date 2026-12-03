@@ -1,8 +1,9 @@
 import type { NewSessionDraft } from './newSession';
+import { creationEditorAttachment } from './newSessionAttachmentUploads';
 import { i18n } from '@/i18n';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from './durableOutbox';
-import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
+import type { MobileLocalAttachmentUploadCandidate, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 import { durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes, removeRetainedOutboxFiles, retainOutboxFile } from './durableOutboxFiles';
 import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 
@@ -21,7 +22,10 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
   const saved = await mobileDurableOutbox.editCreationDraft(record, current => {
     guard();
     const slots = current.item.attachmentSlots.map((attachment, slot) => ({ attachment, slot }))
-      .filter(({ attachment }) => attachment && attachment.id !== edit.removeAttachmentId);
+      .filter(({ slot }) => {
+        const file = creationEditorAttachment(current, slot);
+        return file && file.id !== edit.removeAttachmentId;
+      });
     const firstMessage = edit.firstMessage ?? current.creation!.draft.firstMessage;
     const uploads = current.uploads.filter(upload => slots.some(({ slot }) => slot === upload.slot));
     removed = { ...current, uploads: current.uploads.filter(upload => !uploads.includes(upload)) };
@@ -52,10 +56,11 @@ export async function persistNewSessionDraftEdit(record: DurableOutboxRecord, ed
 }
 
 /** Save attachment bytes before the form reserves a worktree or hands off creation. */
-export async function persistNewSessionCreationDraft({ record, recovering, getUploadedSource, isCurrent }: {
+export async function persistNewSessionCreationDraft({ record, recovering, getUploadedSource, pendingSources = [], isCurrent }: {
   record: DurableOutboxRecord;
   recovering: DurableOutboxRecord | null | undefined;
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
+  pendingSources?: readonly PreparedOutboxAttachment[];
   isCurrent: () => boolean;
 }): Promise<DurableOutboxRecord | null> {
   // Recovery may carry local-only slots or expired remote references. Delivery
@@ -65,15 +70,20 @@ export async function persistNewSessionCreationDraft({ record, recovering, getUp
   try {
     for (let slot = 0; slot < saved.item.attachmentSlots.length; slot++) {
       const attachment = saved.item.attachmentSlots[slot];
-      if (!attachment) continue;
+      if (!attachment) {
+        const pending = pendingSources.find(source => saved.item.slotByLocalId[source.localId] === slot);
+        if (!pending) throw new Error(i18n.t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
+        saved.uploads.push(await retainOutboxFile(saved, slot, pending.source));
+        continue;
+      }
       const source = getUploadedSource(attachment.id);
-      const oldSlot = recovering?.item.attachmentSlots.findIndex(a => a?.id === attachment.id);
+      const oldSlot = recovering?.item.attachmentSlots.findIndex((_, slot) => creationEditorAttachment(recovering, slot)?.id === attachment.id);
       const oldUpload = recovering?.uploads.find(u => u.slot === oldSlot);
       if (source) saved.uploads.push(await retainOutboxFile(saved, slot, source));
       else if (recovering && oldUpload) saved.uploads.push(await retainOutboxFile(saved, slot, {
         ...oldUpload, uri: durableOutboxUploadUri(recovering, oldUpload),
       }));
-      else if (outboxAttachmentNeedsLocalBytes(attachment)) {
+      else if (attachment.path.startsWith('file://') || outboxAttachmentNeedsLocalBytes(attachment)) {
         throw new Error(i18n.t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
       }
     }

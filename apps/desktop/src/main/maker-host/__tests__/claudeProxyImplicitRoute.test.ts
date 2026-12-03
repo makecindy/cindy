@@ -65,8 +65,9 @@ import {
 } from '../provider-route';
 import { getActiveCatalog, setCustomProviders } from '../active-catalog';
 import * as providerRoute from '../provider-route';
-import { buildRegistry, buildUserProvider, providerPresetOAuth, PROVIDER_MODEL_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse, providerPresetOAuth, PROVIDER_MODEL_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store';
+import { buildPiNativeProvidersFromConfigs } from '../pi-native-catalog';
 import { registerPiProxySession } from '../pi-proxy-session-auth';
 import {
   readClaudeSessionRoute,
@@ -75,8 +76,8 @@ import {
 
 const ZHIPU_UPSTREAM = 'https://open.bigmodel.example/api/anthropic';
 
-function ctxWith(headers: Record<string, string>) {
-  return { reqId: 1, method: 'POST', url: '/v1/messages', headers } as never;
+function ctxWith(headers: Record<string, string>, url = '/v1/messages') {
+  return { reqId: 1, method: 'POST', url, headers } as never;
 }
 
 function installZhipuProvider(): void {
@@ -221,6 +222,56 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     }
   });
 
+  // #14313: unknown models can bypass the native SDK via both Pi dispatch branches and Claude Messages.
+  it.each(['claude-code', 'pi-session', 'pi-token'] as const)('fills official inference headers on the %s forward path', async entry => {
+    const pi = entry !== 'claude-code';
+    const agent = pi ? 'pi' : 'claude-code';
+    const chat = entry === 'pi-token';
+    const id = chat ? 'future-chat-only' : 'future-messages-only';
+    const path = chat ? '/chat/completions' : '/v1/messages';
+    const api = chat ? 'openai-completions' : 'anthropic-messages';
+    const providerId = 'copilot-account';
+    const session = 'sess-race';
+    const dispose = registerPiProxySession(session, 'fixture-secret', () => providerId);
+    try {
+      for (const baseUrl of ['https://api.business.githubcopilot.com.example.org', 'https://api.business.githubcopilot.com']) {
+        const official = baseUrl === 'https://api.business.githubcopilot.com';
+        const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse(
+          { data: [{ id, supported_endpoints: [path] }] }, baseUrl + '/models',
+        )!);
+        const config: CustomProviderConfig = { id: providerId, name: 'Copilot',
+          auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+          runtimes: { [agent]: { baseUrl, catalogPresetId: 'github-copilot', wireProtocol: 'openai-responses',
+            headers: { 'eDiTor-Version': 'my-editor' }, models: official ? models : models.map(m => ({ ...m, api })) } },
+        };
+        const provider = buildUserProvider(config);
+        setCustomProviders([provider]);
+        if (pi) {
+          const loopback = 'http://127.0.0.1:12345';
+          const spec = buildPiNativeProvidersFromConfigs([config], () => null, undefined, undefined,
+            { ...BUNDLED_CATALOG, providers: [provider] }, loopback).providers[0];
+          expect(spec.models[0]).toMatchObject({ api, baseUrl: loopback });
+        }
+        setOAuthTokenReader(() => 'fixture-token');
+        setClaudeProxySessionIdResolver(() => session);
+        if (entry !== 'pi-token') setSessionProvider(session, providerId);
+        const ctx = ctxWith(pi ? { 'x-cindy-pi-session-id': session, 'x-cindy-pi-session-token': 'fixture-secret',
+          'x-cindy-pi-provider-id': providerId } : { 'x-claude-code-session-id': 'sdk-race' }, path);
+        const route = await transform({ model: id, messages: [] }, ctx);
+        expect(route?.upstreamOverride).toBe(baseUrl);
+        const headers = new Headers(route?.headerOverride);
+        expect(headers.get('editor-version')).toBe('my-editor');
+        const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'][0].execution.pi.headers!;
+        for (const [name, value] of Object.entries(defaults)) {
+          if (name.toLowerCase() !== 'editor-version') expect(headers.get(name)).toBe(official ? value : null);
+        }
+      }
+    } finally {
+      dispose();
+      clearSessionProvider(session);
+    }
+  });
+
   it.each(['github-copilot', 'cloudflare-ai-gateway'])('keeps %s native authentication for Claude Messages routes', async sourceId => {
     const row = PROVIDER_MODEL_CATALOG.providers[sourceId].find(row => row.execution.pi.api === 'anthropic-messages')!;
     const baseUrl = row.upstream.replace('{CLOUDFLARE_ACCOUNT_ID}', 'fixture-account').replace('{CLOUDFLARE_GATEWAY_ID}', 'fixture-gateway');
@@ -231,6 +282,34 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     setSessionProvider('sess-race', 'zhipu-plan');
     const route = await transform({ model: row.id }, ctxWith({ 'x-claude-code-session-id': 'sdk-race' }));
     expect(route?.localHandler).toBeTypeOf('function');
+  });
+
+  // #14313, unit: exercise both authenticated Pi routing branches. The native
+  // serializer tests cannot detect a path filter that skips transparent requests.
+  it.each([false, true])('fills Copilot inference headers on Pi routes (session selected=%s)', async selected => {
+    const id = 'copilot-test';
+    const upstream = 'https://api.business.githubcopilot.com';
+    setCustomProviders([buildUserProvider({ id, name: 'Copilot',
+      auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      runtimes: { pi: { baseUrl: upstream, catalogPresetId: 'github-copilot',
+        wireProtocol: 'openai-chat', models: [{ id: 'unlisted', name: 'Unlisted' }] } },
+    })]);
+    setOAuthTokenReader(() => 'fixture-token');
+    if (selected) setSessionProvider('sess-race', id);
+    const dispose = registerPiProxySession('sess-race', 'pi-secret', () => id);
+    try {
+      for (const url of ['/chat/completions', '/v1/messages', '/responses', '/v1/messages/count_tokens']) {
+        const decision = await transform({ model: 'unlisted' }, { reqId: 1, method: 'POST', url,
+          headers: { 'x-cindy-pi-session-id': 'sess-race', 'x-cindy-pi-session-token': 'pi-secret',
+            'x-cindy-pi-provider-id': id, 'editor-version': 'user-editor' } });
+        expect(decision?.upstreamOverride).toBe(upstream);
+        const headers = new Headers(decision?.headerOverride);
+        expect(headers.has('editor-version')).toBe(false);
+        expect(headers.get('copilot-integration-id')).toBe(url.endsWith('count_tokens') ? null : 'vscode-chat');
+        expect(decision?.localHandler).toBeUndefined();
+        expect(decision?.pathOverride ?? url).toBe(url);
+      }
+    } finally { dispose(); }
   });
 
   it.each(['individual', 'business', 'enterprise'])('sends Copilot %s requests with native headers to the assigned host', async account => {

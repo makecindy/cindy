@@ -450,13 +450,15 @@ describe('Session turn stall watchdog', () => {
       let answer!: (decision: InteractionDecision) => void;
       session.setInteractionListener(() => new Promise((resolve) => { answer = resolve; }));
       await session.send('work');
-      const pending = stub.callInteraction({ kind: 'ask_user_question', requestId: 'question', toolUseId: 'question-item',
+      // #13394: blocking provider requests can arrive without a tool-use ID.
+      const pending = stub.callInteraction({ kind: 'ask_user_question', requestId: 'question',
         questions: [{ question: 'Optional scope?' }], ...(delivery === 'async' ? { delivery } : {}) });
       expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(delivery === 'async' ? 0 : 1);
       await vi.advanceTimersByTimeAsync(STALL_MS + 1);
       expect(stub.abort).toHaveBeenCalledTimes(delivery === 'async' ? 1 : 0);
       answer({ kind: 'ask_user_question', answers: {} });
       await pending;
+      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(0);
       if (delivery === 'sync') {
         await vi.advanceTimersByTimeAsync(STALL_MS + 1);
         expect(stub.abort).toHaveBeenCalledOnce();

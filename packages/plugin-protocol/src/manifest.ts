@@ -235,10 +235,40 @@ export interface GhostToolDecl {
   approval?: 'auto' | 'each-call';
 }
 
+/** Explicitly selected values the plugin lets an Agent inspect or change. */
+export interface GhostAgentSetting {
+  key: string;
+  scope: 'device' | 'account';
+  readTool: string;
+  updateTool?: string;
+}
+
+export function parseGhostAgentSettings(value: unknown, tools: readonly GhostToolDecl[] | undefined): GhostAgentSetting[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 64) return undefined;
+  const names = new Set(tools?.map(tool => tool.name));
+  const settings = new Map<string, GhostAgentSetting>();
+  for (const item of value) {
+    if (!isPlainObject(item) || typeof item.key !== 'string' ||
+        !/^[a-z][a-z0-9_-]{0,63}$/.test(item.key) || settings.has(item.key) ||
+        (item.scope !== 'device' && item.scope !== 'account') ||
+        typeof item.readTool !== 'string' || !names.has(item.readTool) ||
+        (item.updateTool !== undefined && (typeof item.updateTool !== 'string' ||
+          item.updateTool === item.readTool || !names.has(item.updateTool)))) return undefined;
+    settings.set(item.key, {
+      key: item.key, scope: item.scope, readTool: item.readTool,
+      ...(typeof item.updateTool === 'string' ? { updateTool: item.updateTool } : {}),
+    });
+  }
+  const readers = new Set([...settings.values()].map(item => item.readTool));
+  return [...settings.values()].some(item => item.updateTool && readers.has(item.updateTool))
+    ? undefined
+    : [...settings.values()];
+}
+
 /**
  * Card 槽能力详单。card 槽默认仅允许渲染静态/交互卡片(含按钮动作);
  * externalLinks: true 额外允许卡片声明 data-ghost-link 外链,点击经宿主
- * 确认框后 openExternal——这是独立加档权限,插件详情中单列。
+ * openExternal 直接在系统浏览器打开——这是独立加档权限,插件详情中单列。
  */
 export interface GhostCardNeeds {
   externalLinks?: boolean;
@@ -250,7 +280,7 @@ export interface GhostCardNeeds {
  * 声明 `agent` 默认只允许消费宿主在真实用户点击插件卡片时签发的
  * 一次性通行票；可选加档由 Desktop 如实展示，并由 Host 在运行时守门。
  */
-export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage'] as const;
+export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage', 'github'] as const;
 export type GhostHostToolGroup = (typeof GHOST_HOST_TOOL_GROUPS)[number];
 
 /** Unknown groups survive normalization but never become runtime authority. */
@@ -260,7 +290,7 @@ export function declaredGhostHostToolGroups(manifest: { agent?: { hostTools?: un
 }
 
 export interface GhostAgentNeeds {
-  /** Independently approved groups of the same Host tools exposed to Agents. */
+  /** Whole-package install/update approved groups of the same Host tools exposed to Agents. */
   hostTools?: string[];
   background?: boolean;
   errand?: boolean;
@@ -278,6 +308,10 @@ export interface GhostAgentNeeds {
   companions?: boolean;
   /** 读取并修改本机模型收藏、只读最近使用的模型;不依赖 tasks,安装/更新确认中单列。 */
   modelPreferences?: boolean;
+  /** Independently approved, content-free change checks between plugins. Never grants tool calls. */
+  checks?: boolean;
+  /** Source kinds this plugin can check using its own accounts; requires checks. */
+  checkSources?: string[];
 }
 
 /** 插件随包本地 Node 工作进程使用的 stdio 协议。 */
@@ -352,6 +386,8 @@ export interface GhostNodeNeeds {
    * 权限本质不变:仍只能跑包内申报过的 JS,node 槽本就是用户级执行权。
    */
   childSpawn?: boolean;
+  /** 显式全量继承宿主环境；默认仅保留基础环境，安装与扩权更新时披露。 */
+  inheritEnv?: boolean;
   /**
    * 由主机 safeStorage 持久化、按声明的方法临时注入 Worker 的凭证。
    * 这是 Node 高风险能力的一部分，插件详情会逐条披露。
@@ -446,7 +482,7 @@ export interface GhostCindyNeeds {
  * message = 已保存的用户/助手消息内容，task-state = 任务与运行状态字段。
  * 两项分别展示权限并记录显式批准；旧元数据主题的批准语义保持。
  */
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
 export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 
 /**
@@ -471,7 +507,15 @@ export type GhostSubscribeHook = (typeof GHOST_SUBSCRIBE_HOOKS)[number] | 'will-
 export interface GhostSubscribeNeeds {
   topics?: GhostSubscribeTopic[];
   hooks?: GhostSubscribeHook[];
+  /**
+   * 纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务
+   * 生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。
+   */
+  defaultOn?: true;
 }
+
+/** 可以配合 `subscribe.defaultOn` 的节点:只改写请求或工具结果,失败时不影响任务继续。 */
+export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['will-model-request', 'did-tool-result'];
 
 /* ── network 槽详单──────────────────────────────────
  * 意识自带服务:作者声明域名白名单 + 凭证需求,装入时钉死、确认框逐项展示。
@@ -1062,11 +1106,12 @@ export interface GhostManifest {
   slots?: LegacyGhostSlot[];
   /**
    * card 能力；v3 空对象表示仅渲染、无外链。
-   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。
+   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。
    */
   card?: GhostCardNeeds;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: GhostToolDecl[];
+  agentSettings?: GhostAgentSetting[];
   /**
    * Cindy 代办能力。v2 的旧字段名 model 在兼容校验层收入本字段。
    */
@@ -2227,7 +2272,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       };
     }
     const subRaw = raw.subscribe as Record<string, unknown>;
-    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks']);
+    subscribe = unknownDeclarationFields(subRaw, ['topics', 'hooks', 'defaultOn']);
     for (const field of ['topics', 'hooks'] as const) {
       const listRaw = subRaw[field];
       if (listRaw === undefined) continue;
@@ -2252,6 +2297,19 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
       if (field === 'topics') subscribe.topics = list as GhostSubscribeTopic[];
       else subscribe.hooks = list as GhostSubscribeHook[];
+    }
+    if (subRaw.defaultOn !== undefined) {
+      const validDefaultOn = subRaw.defaultOn === true && !!subscribe.hooks?.length &&
+        subscribe.hooks.every((hook) => (GHOST_RUNTIME_DEFAULT_ON_HOOKS as readonly string[]).includes(hook));
+      if (validDefaultOn) {
+        subscribe.defaultOn = true;
+      } else if (!preserveHistoricalParameterSize) {
+        // 新包严格拒装；历史记录只关闭默认生效能力，插件本身照旧可用。
+        return {
+          ok: false,
+          reason: 'subscribe.defaultOn 只能是 true，且 hooks 只能声明优化节点(will-model-request、did-tool-result)',
+        };
+      }
     }
     if (Object.keys(subscribe).length === 0) {
       return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
@@ -3339,15 +3397,21 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     }
     if (agentRaw.companions !== undefined && typeof agentRaw.companions !== 'boolean') return { ok: false, reason: 'agent.companions must be boolean' };
     if (agentRaw.modelPreferences !== undefined && typeof agentRaw.modelPreferences !== 'boolean') return { ok: false, reason: 'agent.modelPreferences must be boolean' };
-    if (agentRaw.background !== true && agentRaw.errand !== true && agentRaw.schedule !== true && agentRaw.tasks !== true && agentRaw.observe !== true && agentRaw.companions !== true && agentRaw.modelPreferences !== true && Object.keys(unknownDeclarationFields(agentRaw, ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions', 'modelPreferences'])).length === 0) {
+    if (agentRaw.checks !== undefined && typeof agentRaw.checks !== 'boolean') return { ok: false, reason: 'agent.checks must be boolean' };
+    if (agentRaw.checkSources !== undefined &&
+        (agentRaw.checks !== true || !Array.isArray(agentRaw.checkSources) || agentRaw.checkSources.length < 1 || agentRaw.checkSources.length > 16 ||
+         !agentRaw.checkSources.every((v: unknown) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(v)) ||
+         new Set(agentRaw.checkSources).size !== agentRaw.checkSources.length))
+      return { ok: false, reason: 'agent.checkSources requires checks and 1–16 unique source names' };
+    if (agentRaw.background !== true && agentRaw.errand !== true && agentRaw.schedule !== true && agentRaw.tasks !== true && agentRaw.observe !== true && agentRaw.companions !== true && agentRaw.modelPreferences !== true && agentRaw.checks !== true && Object.keys(unknownDeclarationFields(agentRaw, ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions', 'modelPreferences', 'checks', 'checkSources'])).length === 0) {
       return {
         ok: false,
         reason:
-          'agent 能力详单只有 background: true / errand: true / schedule: true / tasks: true / observe: true / companions: true / modelPreferences: true 七项加档;仅需用户点击触发时请省略 agent 字段',
+          'agent 能力详单只有 background: true / errand: true / schedule: true / tasks: true / observe: true / companions: true / modelPreferences: true / checks: true 八项加档;仅需用户点击触发时请省略 agent 字段',
       };
     }
     agent = {
-      ...unknownDeclarationFields(agentRaw, ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions', 'modelPreferences']),
+      ...unknownDeclarationFields(agentRaw, ['background', 'errand', 'schedule', 'tasks', 'hiddenTasks', 'targets', 'delegation', 'observe', 'companions', 'modelPreferences', 'checks', 'checkSources']),
       ...(agentRaw.background === true ? { background: true } : {}),
       ...(agentRaw.errand === true ? { errand: true } : {}),
       ...(agentRaw.tasks === true ? { tasks: true } : {}),
@@ -3358,6 +3422,8 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       ...(agentRaw.observe === true ? { observe: true } : {}),
       ...(agentRaw.companions === true ? { companions: true } : {}),
       ...(agentRaw.modelPreferences === true ? { modelPreferences: true } : {}),
+      ...(agentRaw.checks === true ? { checks: true } : {}),
+      ...(agentRaw.checks === true && Array.isArray(agentRaw.checkSources) ? { checkSources: agentRaw.checkSources as string[] } : {}),
     };
   }
 
@@ -3482,6 +3548,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     }
     if (nodeRaw.childSpawn !== undefined && typeof nodeRaw.childSpawn !== 'boolean') {
       return { ok: false, reason: 'node.childSpawn 必须是布尔值' };
+    }
+    if (nodeRaw.inheritEnv !== undefined && typeof nodeRaw.inheritEnv !== 'boolean') {
+      return { ok: false, reason: 'node.inheritEnv 必须是布尔值' };
     }
     let nodeSecretBindings: GhostNodeSecretBinding[] | undefined;
     if (nodeRaw.secretBindings !== undefined) {
@@ -3631,7 +3700,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     node = {
-      ...unknownDeclarationFields(nodeRaw, ['entry', 'protocol', 'lifecycle', 'idleTimeoutSeconds', 'entries', 'childSpawn', 'secretBindings']),
+      ...unknownDeclarationFields(nodeRaw, ['entry', 'protocol', 'lifecycle', 'idleTimeoutSeconds', 'entries', 'childSpawn', 'inheritEnv', 'secretBindings']),
       entry: nodeRaw.entry,
       protocol: nodeRaw.protocol as GhostNodeProtocol,
       ...(nodeRaw.lifecycle !== undefined
@@ -3642,6 +3711,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         : {}),
       ...(nodeEntries !== undefined ? { entries: nodeEntries } : {}),
       ...(nodeRaw.childSpawn !== undefined ? { childSpawn: nodeRaw.childSpawn } : {}),
+      ...(nodeRaw.inheritEnv !== undefined ? { inheritEnv: nodeRaw.inheritEnv } : {}),
       ...(nodeSecretBindings !== undefined ? { secretBindings: nodeSecretBindings } : {}),
     };
   }
@@ -4187,6 +4257,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         ? { card: card ?? {} }
         : {}),
       ...(tools !== undefined ? { tools } : {}),
+      ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
+        ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
+        : {}),
       ...(raw.mail === true ? { mail: true as const } : {}),
       ...(reader ? { mailReader: { ...reader, tool: reader.tool as string, hosts: [...new Set(reader.hosts as string[])] } } : {}),
       ...(cindy !== undefined ? { cindy } : {}),

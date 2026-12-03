@@ -27,7 +27,9 @@ describe('mobile optimistic composer while session is not ready', () => {
     const remove = source.slice(source.indexOf('const removeOutboxItem ='), source.indexOf('return { findDurableOutboxRecord'));
     expect(remove).toContain('if (isDurableOutboxUnsent(record))');
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
-    expect(remove).toContain("else await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain('if (unconfirmed) {');
+    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(record)');
+    expect(remove).toContain("await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -117,14 +119,12 @@ describe('mobile optimistic composer while session is not ready', () => {
 
     expect(helper).toContain('const before = availabilityByDevice.get(deviceId) ?? null;');
     expect(helper).toContain('const after = availabilityByDevice.get(deviceId) ?? null;');
-    expect(helper).toContain('if (before !== after) setPresenceVersion((version) => version + 1);');
     expect(source).not.toContain('presenceAvailableByDeviceRef.current.set');
     // Transport notification behavior is exercised through the real Provider in
     // historyViewProvider.test.tsx, including a reconnect before its reply arrives.
     // The number of mutation callers is not a stable cross-file contract.
     expect(source).toContain('connectionEpochRef.current = ++nextDeviceLinkConnectionEpoch;');
     expect(source).toContain('setConnectionEpoch(connectionEpochRef.current);');
-    expect(source).toContain('setPresenceVersion((n) => n + 1);\n      const presence = updatePresenceAvailability(');
   });
 
   it('lets the app owner obtain authoritative parameters before dispatch, independently of the page', () => {
@@ -135,7 +135,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(bridge).toContain('hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null');
     expect(bridge).toContain('isCreationHeld: isDurableOutboxCreationHeld');
     expect(bridge).toContain('readSession: (record) => maker(record).getSession(record.item.sessionId)');
-    expect(bridge).toContain('const session = await readSessionOnce(r)');
+    expect(bridge).toContain('const session = prefetchedSession ?? await readSessionOnce(r)');
     expect(bridge).toContain('if (!session?.workingDir)');
     expect(bridge).toContain('}, [link.status, link.connectionEpoch, link.getConnectionState])');
   });
@@ -240,8 +240,10 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).not.toContain('const dispatchOutboxItem =');
     // The transport must use the record-scoped adapter, whose delayed pre-send
     // invalidation is exercised by cindyMakeOutboxBridge.test.ts.
-    expect(bridge).toContain('invoke: invokeOwned(r),');
-    expect(delivery).toMatch(/await update\(\{\s*state: ["']sending["'],\s*enqueueStarted: true,\s*error: undefined\s*\}\)/);
+    expect(bridge).toContain('invoke: invokeOwned(r, options),');
+    const sendingFence = delivery.search(/await update\(\{\s*\.\.\.preparation,\s*state: ["']sending["'],\s*enqueueStarted: true,\s*error: undefined/);
+    expect(sendingFence).toBeGreaterThan(-1);
+    expect(delivery.indexOf('deps.enqueue(record')).toBeGreaterThan(sendingFence);
     expect(delivery).toContain('record.retrySafe && projection.inputDeliveryVersion === 1');
     expect(delivery).not.toContain('createOutboxClientId');
   });
@@ -334,7 +336,6 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(branch).toContain("takeOutboxForSession(sessionId, 'cancel')");
     expect(branch).toContain('useFailedCreationReturnToEdit({');
     expect(branch).not.toContain('Alert.alert');
-    expect(source).not.toContain('retryNewSessionCreation');
     expect(branch).toContain('stashDraft: prepared => {');
     const recovery = readSource('src/session/returnNewSessionToEdit.ts');
     const stash = recovery.indexOf('stashDraft(prepared);');
@@ -415,15 +416,24 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(screen).toContain('const [locallyRemovedQueueClientIds, setLocallyRemovedQueueClientIds]');
     expect(screen).not.toContain('prevPendingQueueRef');
     expect(screen).not.toContain('locallyRemovedQueueClientIdsRef');
+    const excludedStart = screen.indexOf('const inputsThatDidNotDispatch = useMemo(');
+    const excluded = screen.slice(excludedStart, screen.indexOf('\n  //', excludedStart));
+    const excludedDeps = excluded.slice(excluded.indexOf(']), [') + 3);
+    expect(excluded).toContain('...locallyRemovedQueueClientIds,');
+    expect(excluded).toContain('...(inputProjection.withdrawnQueueClientIds ?? []),');
+    expect(excluded).toContain('...(inputProjection.unsentInputs ?? []).map(({ item }) => item.clientId),');
+    for (const dep of ['locallyRemovedQueueClientIds', 'inputProjection.withdrawnQueueClientIds', 'inputProjection.unsentInputs']) {
+      expect(excludedDeps).toContain(dep);
+    }
     const memoStart = screen.indexOf('const derivedSettlingItems = useMemo(');
     const memoEnd = screen.indexOf('\n  );', memoStart);
     const memo = screen.slice(memoStart, memoEnd);
     expect(memo).toContain('previous: settlingBaseline.queue,');
-    expect(memo).toContain('locallyRemovedClientIds: locallyRemovedQueueClientIds,');
+    expect(memo).toContain('locallyRemovedClientIds: inputsThatDidNotDispatch,');
     // 依赖 ⊇ 输入。
     const deps = memo.slice(memo.indexOf('}),') + 3);
     expect(memo).toContain('hiddenClientIds: confirmedUserClientIds,');
-    for (const dep of ['settlingBaseline', 'locallyRemovedQueueClientIds', 'confirmedUserClientIds']) {
+    for (const dep of ['settlingBaseline', 'inputsThatDidNotDispatch', 'confirmedUserClientIds']) {
       expect(deps).toContain(dep);
     }
     // 自激防护:基线已是本帧 projection 时 layout effect 直接返回,否则 setState 会让

@@ -59,11 +59,12 @@ import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import {
   acquireFindInPage,
   getTextPreviewHost,
 } from '@/components/find-in-page/findInPageOwnership';
-import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { useAppShortcut, useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import {
   PlaintextEditor,
   type PlaintextEditorHandle,
@@ -73,6 +74,7 @@ import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEdit
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
+import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
 import { detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -217,6 +219,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   ref,
 ) {
   const { t } = useTranslation();
+  const saveFileShortcut = useAppShortcutDisplay('save-file');
   // chat-text-quote:正文根容器 ref,SelectionQuoteButton 用它判定选区归属。
   // 必须在所有条件 return 之前声明(hooks 顺序不可变)。
   const bodyRootRef = useRef<HTMLDivElement>(null);
@@ -939,17 +942,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   // ── Text branch ─────────────────────────────────────────────────────────
   const renderable = detectRenderable(relPath);
+  const imageRemoteOrigin: RemoteMediaOrigin | null = deviceId
+    ? { kind: 'device', deviceId }
+    : remoteHostId
+      ? { kind: 'ssh', remoteHostId, workdir }
+      : null;
   // Markdown live-preview 图片的相对路径基准 = 被预览文件自己的父目录(不是
   // workdir 根):`docs/readme.md` 里的 `![](./img/a.png)` 必须解析到
-  // `<workdir>/docs/img/a.png`。纯字符串推导,镜像 TextLightbox 的
-  // fileParentDir 逻辑,无需 IPC。
+  // `<workdir>/docs/img/a.png`。远程会话(device-link / SSH)一并计算远端父目录,
+  // 由 markdownImageLivePreview 经 imageRemoteOrigin 改写到 cindy-remote-media://
+  // (SSH 越出 workdir 自动拒绝,不会读控制端本机磁盘)。
   const imageBaseDir = (() => {
     if (!relPath || renderable.kind !== 'markdown') return undefined;
-    // 远程会话(SSH / device-link):workdir 是远端绝对路径,按它拼出来的
-    // xdt-file:// 指向控制端本地文件系统——路径恰好存在时会渲染出错误的
-    // 本地媒体。禁用行内图片解析(图片位保持占位),远程图片经取回管线
-    // 内联预览属后续任务。
-    if (remoteHostId || deviceId) return undefined;
     const abs = resolveLocalPath(relPath, workdir);
     const idx = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'));
     if (idx < 0) return workdir;
@@ -1135,6 +1139,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 initialScrollLine={scrollAnchor?.line}
                 initialScrollOffset={scrollAnchor?.offset}
                 imageBaseDir={imageBaseDir}
+                imageRemoteOrigin={imageRemoteOrigin}
                 onScroll={handleEditorScroll}
                 onChange={
                   editMode
@@ -1216,9 +1221,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               >
                 <Save className="mr-2 h-3.5 w-3.5 shrink-0" />
                 <span className="relative top-px">{t('ccAgent.workdirBrowse.fileBody.menuSave')}</span>
-                <span className="ml-auto pl-4 text-11 text-[var(--cmd-palette-item-meta)]">
-                  {window.electronAPI?.platform === 'darwin' ? '⌘S' : 'Ctrl+S'}
-                </span>
+                {saveFileShortcut ? (
+                  <span
+                    aria-hidden="true"
+                    className="ml-auto pl-4 text-11 text-[var(--cmd-palette-item-meta)]"
+                  >
+                    {saveFileShortcut}
+                  </span>
+                ) : null}
               </button>
             )}
           </div>,
@@ -1250,6 +1260,7 @@ function EditingChip({
   saving?: boolean;
 }) {
   const { t } = useTranslation();
+  const saveFileShortcut = useAppShortcutDisplay('save-file');
   // 保存中指示同样延迟门控:本地写盘 <50ms,闪一帧"保存中"反而像抖动;
   // 远程慢通道超过阈值后才切换文案 + 转圈(见 useDelayedFlag 注释)。
   const showSaving = useDelayedFlag(saving);
@@ -1263,7 +1274,7 @@ function EditingChip({
       : dirty
         ? t('ccAgent.workdirBrowse.fileBody.chip.editingUnsaved')
         : t('ccAgent.workdirBrowse.fileBody.chip.editing');
-  return (
+  const chip = (
     <div
       role="status"
       aria-live="polite"
@@ -1289,6 +1300,14 @@ function EditingChip({
       {text}
     </div>
   );
+  if (dirty && !showSaving && saveFileShortcut) {
+    return (
+      <Tip text={t('ccAgent.workdirBrowse.fileBody.menuSave')} shortcut={saveFileShortcut} side="bottom">
+        {chip}
+      </Tip>
+    );
+  }
+  return chip;
 }
 
 

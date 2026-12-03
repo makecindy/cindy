@@ -51,6 +51,7 @@ import {
   isProviderShareAgentDeviceId,
   providerShareIdOfAgentDeviceId,
 } from '../../../../shared/providerShare';
+import { PluginSessionIcon } from './PluginSessionIcon';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 
@@ -263,13 +264,15 @@ export function SessionStatusIcon({
     ? t('ccAgent.sidebar.hasDraft')
     : t('ccAgent.sidebar.hasPausedQueue');
 
-  const hideVendor = hideHarness && !identityIcon && !isArchived && !isOrcaLead && !isAttached;
+  const hideVendor = hideHarness && session.source !== 'plugin-page' && !identityIcon && !isArchived && !isOrcaLead && !isAttached;
   const showRunningIndicator = hideVendor && !hasSeparateStatusIndicator && isRunning;
   if (hideVendor && !showRunningIndicator && !showDraftIndicator && !(showAttentionDot && hasAttentionDot)) return null;
 
   return (
-    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? "size-[18px]" : "size-3")} aria-hidden={showRunningIndicator ? undefined : true}>
-      {identityIcon ?? (isArchived ? (
+    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-[18px]") : "size-3")} aria-hidden={showRunningIndicator ? undefined : true}>
+      {identityIcon ?? (session.source === 'plugin-page' ? (
+        <PluginSessionIcon source={session.pluginSession} deviceId={taskDeviceId} size={size ?? 12} />
+      ) : isArchived ? (
         <Archive
           size={size ?? 12}
           strokeWidth={1.75}

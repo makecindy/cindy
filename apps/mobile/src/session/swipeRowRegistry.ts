@@ -14,7 +14,21 @@ import {
 } from '@/session/sessionSelection';
 
 /** swipe / 选项菜单可触发的全部动作。rename 无补丁形态(走重命名弹窗),单独排除。 */
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'snooze' | 'wake';
+
+/**
+ * Where the options sheet was opened. The pinned section is a shortcut list without the inbox
+ * actions (snooze / wake; 2026-11-25 user decision). Every other row, including shared tasks and
+ * search results, keeps the list mode's default.
+ */
+export interface SessionOptionsContext {
+  pinnedSection: true;
+}
+
+/** Whether the options sheet offers the inbox actions. */
+export function sessionOptionsInboxMode(listInboxMode: boolean, context?: SessionOptionsContext): boolean {
+  return listInboxMode && context?.pinnedSection !== true;
+}
 
 export interface SwipeRowRegistry {
   /**
@@ -263,10 +277,10 @@ export function createPendingWriteTracker(): PendingWriteTracker {
 }
 
 /**
- * patch-meta 可写元数据及其宿主派生字段（snoozedAt 与截止时间成对同步）。
+ * patch-meta 可写元数据及其宿主派生字段（snoozedAt / archivedAt 随状态与延期成对同步）。
  * 消费方:writeGuardFields 的移行写(delete/archive)全字段取代。
  */
-export const SESSION_META_FIELDS = ['status', 'title', 'pinnedAt', 'snoozedUntil', 'snoozedAt'] as const;
+export const SESSION_META_FIELDS = ['status', 'title', 'pinnedAt', 'snoozedUntil', 'snoozedAt', 'archivedAt'] as const;
 
 /**
  * 写序登记字段:delete / archive 都是**移行**写——行从列表消失后,同会话 pending 的
@@ -344,13 +358,15 @@ export function buildSessionActionMenu(
   pinnedAt: string | null | undefined,
   status?: string | null,
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
+  allowAiRename = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
   return [
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
+    ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
-    ...(!pinnedAt && status !== 'archived' && snooze ? [
+    ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
       ...(taskSnoozeUntil(snooze) > Date.now() ? [{ action: 'wake' as const, label: i18n.t('devices.list.menu.inbox.wake') }] : []),
     ] : []),
@@ -361,7 +377,7 @@ export function buildSessionActionMenu(
 
 /** swipe 动作 → patchSessionMeta 补丁(rename 走重命名弹窗,不在此列)。 */
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'snooze' | 'wake'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'snooze' | 'wake'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

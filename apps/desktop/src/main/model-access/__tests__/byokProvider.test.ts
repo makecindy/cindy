@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { buildRegistry, isModelSelectableForNewRoute, type Catalog } from '@cindy/model-providers';
+import { checkModelRoute, pickEnabledFallbackModel } from '../../maker-host/model-route-guard.js';
 import { buildByokPricing } from '../byokPricing.js';
 import { resolveModelPricePresentation } from '../../../renderer/lib/modelPricePresentation.js';
 import { modelPriceDetailRows, modelPriceDiscountLabelValues } from '../../../renderer/lib/modelPriceFormat.js';
@@ -244,4 +246,34 @@ it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in pi
     expect(presentation.original).toBeUndefined();
     expect(presentation.discount).toBeUndefined();
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：buildByokProvider 把 v3 upstreamAccess 落到每个对话模型上；经
+//   buildRegistry 后，路由裁决 checkModelRoute 拒绝该模型(原因是「需上游申请」而非付费)，
+//   新路由准入与兜底选模型(新任务默认、IM / 自动化降级)跳过它，改选可用的模型。
+// - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md。
+// - 现有覆盖缺口：锁定此前只来自 Cindy AI 的 v5 requires_payment，组织供应商没有锁定来源。
+// - 最小失败输入：一个带 upstreamAccess 的供应商 + 一个可用供应商，均只提供 Pi 模型。
+// - tier：unit（纯投影与裁决，进程内）。
+it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
+  const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
+    applyUrl: 'https://apply.example.test/22' };
+  const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
+    models: [chatModel], upstreamAccess }, credential });
+  const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
+    models: [{ ...chatModel, id: 'byok-b/chat' }] }, credential: { ...credential, providerId: 'byok-b' } });
+  expect(locked.models.pi).toEqual([expect.objectContaining({
+    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess,
+  })]);
+  expect(isModelSelectableForNewRoute(locked.models.pi![0]!)).toBe(false);
+  expect(open.models.pi?.[0]).not.toHaveProperty('upstreamAccess');
+  expect(open.models.pi?.[0]?.availability).toBeUndefined();
+
+  const views = buildRegistry({ providers: [locked, open] } as Catalog, { 'byok-a': true, 'byok-b': true });
+  expect(checkModelRoute(views, 'pi', 'byok-a/chat', 'byok-a')).toEqual({
+    kind: 'reject', reason: 'upstream-application-required',
+  });
+  expect(checkModelRoute(views, 'pi', 'byok-b/chat', 'byok-b')).toEqual({ kind: 'pass' });
+  expect(pickEnabledFallbackModel(views, 'pi')).toEqual({ model: 'byok-b/chat', providerId: 'byok-b' });
 });

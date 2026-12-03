@@ -6,16 +6,22 @@
 //! event when a datagram arrives (`WSAEventSelect`) and a high-resolution waitable timer ends the wait on time; both are
 //! waited on at once, so the thread sleeps until one of them fires and no process-wide timer setting changes.
 #[cfg(unix)]
-pub(crate) fn readable(socket: &std::net::UdpSocket, timeout_ms: u32) -> bool {
+pub(crate) fn readable(sockets: &[&std::net::UdpSocket], timeout_ms: u32) -> bool {
     use std::os::fd::AsRawFd;
-    #[repr(C)] struct PollFd { fd: i32, events: i16, revents: i16 }
+    #[repr(C)] #[derive(Clone, Copy)] struct PollFd { fd: i32, events: i16, revents: i16 }
     #[cfg(target_vendor = "apple")] type Count = std::ffi::c_uint;
     #[cfg(not(target_vendor = "apple"))] type Count = std::ffi::c_ulong;
     const POLLIN: i16 = 0x0001;
     unsafe extern "C" { fn poll(fds: *mut PollFd, count: Count, timeout: i32) -> i32; }
-    let mut fd = PollFd { fd: socket.as_raw_fd(), events: POLLIN, revents: 0 };
-    // SAFETY: one initialized pollfd that outlives the call; the descriptor is this socket's.
-    unsafe { poll(&mut fd, 1, timeout_ms.min(i32::MAX as u32) as i32) > 0 && fd.revents & POLLIN != 0 }
+    if sockets.is_empty() { return false; }
+    let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; 2];
+    let count = sockets.len().min(fds.len());
+    for (slot, socket) in fds.iter_mut().zip(sockets.iter().take(count)) {
+        slot.fd = socket.as_raw_fd();
+    }
+    // SAFETY: `count` initialized pollfds that outlive the call; each descriptor belongs to its socket.
+    let rc = unsafe { poll(fds.as_mut_ptr(), count as Count, timeout_ms.min(i32::MAX as u32) as i32) };
+    rc > 0 && fds[..count].iter().any(|fd| fd.revents & POLLIN != 0)
 }
 
 #[cfg(windows)]
@@ -23,7 +29,7 @@ pub(crate) use windows::{SocketSignal, readable};
 
 #[cfg(windows)]
 mod windows {
-    use std::{ffi::c_void, net::UdpSocket, os::windows::io::AsRawSocket, ptr::null};
+    use std::{ffi::c_void, net::UdpSocket, os::windows::io::AsRawSocket, ptr::null, sync::Arc};
     type Handle = *mut c_void;
     const FD_READ: i32 = 0x01;
     const POLLRDNORM: i16 = 0x0100;
@@ -32,7 +38,7 @@ mod windows {
     const WAIT_OBJECT_0: u32 = 0;
     /// The plain timeout of the combined wait is only a backstop for a timer that failed to fire; two system ticks.
     const BACKSTOP_MS: u32 = 32;
-    #[repr(C)] struct PollFd { fd: usize, events: i16, revents: i16 }
+    #[repr(C)] #[derive(Clone, Copy)] struct PollFd { fd: usize, events: i16, revents: i16 }
     #[link(name = "ws2_32")] unsafe extern "system" {
         fn WSAPoll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
         fn WSACreateEvent() -> Handle;
@@ -48,7 +54,17 @@ mod windows {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
-    pub(crate) fn readable(socket: &UdpSocket, timeout_ms: u32) -> bool { poll(socket.as_raw_socket() as usize, timeout_ms) }
+    pub(crate) fn readable(sockets: &[&UdpSocket], timeout_ms: u32) -> bool {
+        if sockets.is_empty() { return false; }
+        let mut fds = [PollFd { fd: 0, events: POLLRDNORM, revents: 0 }; 2];
+        let count = sockets.len().min(fds.len());
+        for (slot, socket) in fds.iter_mut().zip(sockets.iter().take(count)) {
+            slot.fd = socket.as_raw_socket() as usize;
+        }
+        // SAFETY: `count` initialized WSAPOLLFDs that outlive the call; sockets remain open for the whole call.
+        let rc = unsafe { WSAPoll(fds.as_mut_ptr(), count as u32, timeout_ms.min(i32::MAX as u32) as i32) };
+        rc > 0 && fds[..count].iter().any(|fd| fd.revents & POLLRDNORM != 0)
+    }
     fn poll(socket: usize, timeout_ms: u32) -> bool {
         let mut fd = PollFd { fd: socket, events: POLLRDNORM, revents: 0 };
         // SAFETY: one initialized WSAPOLLFD that outlives the call; the socket is open for the caller's whole call.
@@ -84,27 +100,29 @@ mod windows {
             }
             Some(Self { socket, event })
         }
-        /// True as soon as a datagram is waiting, false after `timeout_ms` without one.
-        ///
-        /// A datagram that arrives after the readiness check below sets the event: the engine reads the socket until it
-        /// would block, and every read re-enables the arrival notice. A datagram already waiting is found by that check, so
-        /// resetting the event before it loses nothing; a reset by another thread waiting on the same event only costs that
-        /// thread one more check.
-        pub(crate) fn wait(&self, timeout_ms: u32) -> bool {
-            let socket = self.socket.as_raw_socket() as usize;
-            if poll(socket, 0) { return true; }
+        /// True as soon as a datagram is waiting on any signal, false after `timeout_ms` without one.
+        pub(crate) fn wait_many(signals: &[Arc<SocketSignal>], timeout_ms: u32) -> bool {
+            if signals.is_empty() { return false; }
+            let count = signals.len().min(2);
+            let any_ready = || signals[..count].iter().any(|s| poll(s.socket.as_raw_socket() as usize, 0));
+            if any_ready() { return true; }
             if timeout_ms == 0 { return false; }
             TIMER.with(|timer| {
                 let due = -(i64::from(timeout_ms) * 10_000);
                 if timer.0.is_null() || unsafe { SetWaitableTimer(timer.0, &due, 0, null(), null(), 0) } == 0 {
-                    return poll(socket, timeout_ms);
+                    let socks: Vec<&UdpSocket> = signals[..count].iter().map(|s| &s.socket).collect();
+                    return readable(&socks, timeout_ms);
                 }
-                let handles = [self.event, timer.0];
+                let mut handles = [std::ptr::null_mut(); 3];
+                for (i, s) in signals[..count].iter().enumerate() { handles[i] = s.event; }
+                handles[count] = timer.0;
                 let ready = loop {
-                    unsafe { WSAResetEvent(self.event); }
-                    if poll(socket, 0) { break true; }
-                    let woken = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms.saturating_add(BACKSTOP_MS)) };
-                    if woken != WAIT_OBJECT_0 { break poll(socket, 0); }
+                    for s in &signals[..count] { unsafe { WSAResetEvent(s.event); } }
+                    if any_ready() { break true; }
+                    let woken = unsafe {
+                        WaitForMultipleObjects((count + 1) as u32, handles.as_ptr(), 0, timeout_ms.saturating_add(BACKSTOP_MS))
+                    };
+                    if woken >= WAIT_OBJECT_0 + count as u32 { break any_ready(); }
                 };
                 unsafe { CancelWaitableTimer(timer.0); }
                 ready

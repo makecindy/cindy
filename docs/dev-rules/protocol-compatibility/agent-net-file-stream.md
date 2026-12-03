@@ -77,3 +77,14 @@ Agent-Net session and frees their slots」与「carries the next download on a r
 （`agentNetRequestLane`）。回复沿用请求的通道。画面、声音和输入本身仍走 WebRTC（用户 2026-11-17 确认保留）。
 会话断开时远程控制随之结束、只看不控的后台观看可以继续，这是有意的安全规则（信号断了被控端没法再确认这次控制），
 和 Device Link 中转断开时一样，没有改。
+
+
+## 后台服务接收本地插件包
+
+`device-link:file-peer` 的 `caps` 可选声明 `pluginPackages: true`。桌面本机文件选择器只在
+对端声明该能力时为 `offer` 加上 `purpose: 'plugin-package'`，以原 WebRTC 数据通道发送附件 RPC。
+后台服务的接收端只接受这个用途，单次连接仅接收一个不超过 128 MiB 的包。
+它沿用附件票据的 `begin/write/finish/cancel` 与摘要核对，票据绑定同账号控制设备；
+收到完整文件后仍须走插件管理的安装确认。后台服务不声明通用附件、媒体读取或
+`streamTransport`，普通聊天附件的传输选择沿原流程。未声明新能力的旧目标继续走原文件交付。
+该扩展只用既有业务通道与 ICE 配置读取，不增加中转消息、文件转存或定时请求。

@@ -43,7 +43,12 @@ describe('BrowserChrome tooltip lifecycle', () => {
     if (interaction === 'pending hover') expect(screen.queryByRole('tooltip')).toBeNull();
     else {
       const tip = screen.getByRole('tooltip');
-      expect(tip.textContent).toBe(`rightSidebar.browser.${label}`);
+      expect(tip.textContent).toContain(`rightSidebar.browser.${label}`);
+      if (label === 'goBack' || label === 'goForward' || label === 'reload') {
+        expect(tip.querySelector('kbd')?.textContent?.length).toBeGreaterThan(0);
+      } else {
+        expect(tip.querySelector('kbd')).toBeNull();
+      }
       expect(view.container.contains(tip)).toBe(false); // Real Tip/Radix body portal.
     }
 
@@ -59,6 +64,6 @@ describe('BrowserChrome tooltip lifecycle', () => {
     if (interaction === 'focus') act(() => trigger().focus());
     else hover();
     await tick(550);
-    expect(screen.getByRole('tooltip').textContent).toBe(`rightSidebar.browser.${label}`);
+    expect(screen.getByRole('tooltip').textContent).toContain(`rightSidebar.browser.${label}`);
   });
 });

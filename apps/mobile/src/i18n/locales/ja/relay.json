@@ -5,7 +5,12 @@
     "hint": "デバイス間はエンドツーエンドで暗号化されます。暗号化された接続のみを使う場合、両方のデバイスで Agent-Net を有効にしてください。",
     "updateRequired": "Agent-Net を使うには最新のアプリをインストールしてください。",
     "notConfigured": "このリレーはまだ Agent-Net に対応していません。更新するか V2 リレーに参加してください。",
-    "failed": "Agent-Net の設定を変更できませんでした。リレーの接続を確認して再試行してください。"
+    "failed": "Agent-Net の設定を変更できませんでした。リレーの接続を確認して再試行してください。",
+    "removedOff": "このスマートフォンはアカウントから削除されたため、Agent-Net をオフにしました。もう一度オンにすると再参加します。",
+    "refused": "Agent-Net がこのスマートフォンを拒否したため、当面は Agent-Net を使わずに接続します。再参加すると Agent-Net で接続し直します。",
+    "rejoin": "Agent-Net に再参加",
+    "rejoining": "Agent-Net に再参加しています…",
+    "rejoinFailed": "Agent-Net に再参加できませんでした。ネットワークを確認して、もう一度お試しください。"
   },
   "settings": {
     "sectionTitle": "リレーサービス",

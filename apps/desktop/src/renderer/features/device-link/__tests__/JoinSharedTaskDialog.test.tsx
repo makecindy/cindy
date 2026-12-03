@@ -15,6 +15,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true, user: { name: 'Account Guest' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: { getDeviceName: () => undefined, setDeviceSessions: state.setSessions, mergeDeviceSessions: state.mergeSessions, pinSessionOrigin: state.pin, captureSessionRead: state.captureRead, removeDevice: state.removeDevice, getVisibleMergedRemoteSessions: state.getSessions, getDeviceSessions: state.rawSessions }, isRemoteDeviceMarkedDisconnected: () => false }));
+vi.mock('../useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => null }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ bindSharedTaskPushOwner: state.bind, resetRemoteDataOwnerPushFence: state.reset }));
 const owned = [
   { sharedTaskId: 'own-1', sessionId: 'local-task', ownerAccountId: 'guest', hostDeviceId: 'pc', revision: 1, title: 'First owned task', local: true },
@@ -424,4 +425,54 @@ it('does not carry an incoming invitation into another account', async () => {
   expect(state.openLink).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
+});
+
+// Unit, Greptile PR #14077 review #3: an explicit bypass refresh requested while a
+// background 5s poll is still in flight must not be dropped by the slot.loading guard.
+it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
+  vi.useFakeTimers();
+  state.rawSessions.mockReturnValue([]);
+  let remoteDisabled = true;
+  state.invoke.mockImplementation(async (peer: string, _channel: string, [sessionId]: [string]) => {
+    if (peer === 'other-pc' && remoteDisabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control disabled');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+  let finishBgOwned!: (value: unknown) => void;
+  let ownedCalls = 0;
+  state.account.mockImplementation(async ({ action }: { action: string }) => {
+    if (action === 'owned') {
+      ownedCalls++;
+      // Call #2 is the 5s background poll; hold it open so user's explicit tab refresh collides with it.
+      if (ownedCalls === 2) return new Promise(resolve => { finishBgOwned = resolve; });
+      return ownedItems;
+    }
+    if (action === 'list') return joinedItems;
+    return {};
+  });
+
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  // Initial open probed other-pc and hit REMOTE_DISABLED -> other-pc is now in cooldown.
+  expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(1);
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+
+  // Trigger the 5s background poll (bypassRemoteDisabledCooldown=false) and hold it in flight.
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(finishBgOwned).toBeTypeOf('function');
+
+  // Host re-enables remote control; user clicks the owned tab (explicit bypass) while bg poll is in flight.
+  remoteDisabled = false;
+  fireEvent.click(screen.getByRole('tab', { name: /sharedTask\.tabOwned/ }));
+
+  // Finish the in-flight background poll: slot.pendingBypass must immediately trigger a bypass reload.
+  await act(async () => {
+    finishBgOwned(ownedItems);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(state.invoke.mock.calls.filter(([peer]) => peer === 'other-pc')).toHaveLength(2);
+  expect(screen.getByText(owned[1].title)).toBeTruthy();
 });

@@ -8,6 +8,7 @@ import manifest from '../shared/wallpaper-video-manifest.json';
 import { blobUrl } from './cindy-media/blobStore.desktop.js';
 import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 import { parsePluginAppearanceSource, type PluginAppearanceSource } from '../shared/pluginAppearance.js';
+import { readReferencedCompanionWallpaperUrls } from './companion-wallpaper-settings.js';
 
 const filePath = () => path.join(app.getPath('userData'), 'custom-wallpaper.json');
 let appearanceWallpaperReferences: () => string[] = () => [];
@@ -69,6 +70,7 @@ export function readReferencedClientWallpaperUrls(): string[] {
   return [
     customUrl,
     fallbackUrl,
+    ...readReferencedCompanionWallpaperUrls(),
     ...appearanceWallpaperReferences(),
     ...Object.values(manifest)
       .filter((item) => item.delivery === 'cdn')

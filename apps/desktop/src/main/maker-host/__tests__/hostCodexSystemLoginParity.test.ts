@@ -341,7 +341,7 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     const host = await hostRead(hst);
     expect(host).toEqual(desktop);
     expect(desktop).toMatchObject({
-      state: { authenticated: false, errorReason: 'no_oauth' },
+      state: { authenticated: false, errorReason: 'user_disconnected' },
       link: 'missing',
       systemUntouched: true,
     });

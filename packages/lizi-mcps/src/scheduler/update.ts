@@ -12,6 +12,7 @@ import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_s
 import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
+import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { stabilizePreRunHookForUpdate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
@@ -129,10 +130,18 @@ export function registerScheduleUpdateTool(
             .optional()
             .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
           source: webhookSourceSchema,
+          maxRuns: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .nullable()
+            .optional()
+            .describe('事件触发次数熔断上限（1–1000）。传 null = 清除上限，省略 = 保留原值；修改上限后会重新计数'),
         })
         .nullable()
         .optional()
-        .describe('Webhook 触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
+        .describe('Webhook / 事件触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
       preRunHook: z
         .object({
           command: z.string().min(1),
@@ -224,6 +233,7 @@ export function registerScheduleUpdateTool(
         return runOnDevice(deps, device, async () => undefined, {
           op: 'update',
           args: expected ? [id, remotePatch, expected] : [id, remotePatch],
+          map: (data) => attachRemoteMultiPrSessionWarning(deps, device!, data),
         });
       }
       return withScheduler(deps, async (scheduler) => {
@@ -278,7 +288,7 @@ export function registerScheduleUpdateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
-        return scheduler.updateFromCurrent(id, async (existing) => {
+        const updated = await scheduler.updateFromCurrent(id, async (existing) => {
           // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
           // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
           // 明确拒绝而不是写出一条跑不动的任务(codex review)。
@@ -326,6 +336,7 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        return attachMultiPrSessionWarning(scheduler, updated);
       });
     },
   });

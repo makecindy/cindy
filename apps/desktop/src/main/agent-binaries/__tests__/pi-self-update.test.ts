@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { installPiBinaryUpdate, parsePiRelease, piBinaryUpdateDefaults, piBinaryUpdateFailureStage, renameWithTransientRetry, type PiBinaryUpdateDeps } from '../pi-self-update.js';
+import { installPiBinaryUpdate, parsePiRelease, piBinaryUpdateDefaults, piBinaryUpdateFailureStage, type PiBinaryUpdateDeps } from '../pi-self-update.js';
+import { renameWithTransientRetry } from '../pi-publish-rename.js';
 
 const electronFetch = vi.hoisted(() => vi.fn());
 const readToken = vi.hoisted(() => vi.fn());

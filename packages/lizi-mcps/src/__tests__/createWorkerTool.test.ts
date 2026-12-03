@@ -173,6 +173,21 @@ describe('create_worker tool', () => {
     expect(createWorker).not.toHaveBeenCalled();
   });
 
+  // #13619, unit: a created Worker can have either a rejected or an unconfirmed first input.
+  it.each([['DELIVERY_UNKNOWN', 'unknown'], ['SEND_FAILED', 'not_delivered']])(
+    'reports the first task separately from creation for %s', async (code, expected) => {
+      const { registry, createWorker } = setup();
+      createWorker.mockResolvedValueOnce({ ok: true, workerId: 'w', workerSessionId: 's', dispatched: false,
+        dispatchOutcome: { kind: 'host-send', source: 'orca', context: 'initial_task', accepted: false,
+          code, message: 'remote receipt' } });
+      const result = parse(await registry.call('create_worker', {
+        role: 'developer', label: 'worker', initial_task: 'review',
+      }));
+      expect(result).toMatchObject({ worker_id: 'w', initial_task_state: expected, dispatched: false });
+      expect(result).not.toHaveProperty('queued_message_id');
+    },
+  );
+
   it('describes the subagent distinction before creating a worker', () => {
     const { registry } = setup();
 
@@ -209,6 +224,13 @@ describe('create_worker tool', () => {
         limit: { hard_limit: 3, occupied_slots: 3, remaining_slots: 0 },
       },
     });
+
+    // 满载只是不能新建：面向用户的句子要说清剩余额度、既有 Worker 照常可用、下一步怎么做。
+    const data = (parse(result) as { data: { user_report: string; suggestions: string[] } }).data;
+    expect(data.user_report).toContain('上限 3');
+    expect(data.user_report).toContain('剩余 0');
+    expect(data.user_report).toContain('既有 Worker 不受影响');
+    expect(data.suggestions).toContain('复用已有 Worker，通过 send_to_worker 继续派发任务。');
   });
 
   it('rejects non-slug labels at schema boundary before calling host', async () => {
@@ -358,4 +380,46 @@ it('accepts omitted agent and returns the resolved route and branch fallback', a
   const result = parse(await registry.call('create_worker', { role: 'developer', label: 'worker' }));
   expect(result).toMatchObject({ agent: 'pi', model: 'test-model', provider_id: 'provider', agent_device_id: 'device',
     defaults: { source: 'memory' }, worktree_source: { source_branch: 'main', fallback_reason: 'saved branch missing' } });
+});
+
+// 2026-12-01 回归：create_worker 须支持 model_group 透传与互斥校验，并在回执暴露实际绑定的 model_group。
+// 生产入口：registerCreateWorkerTool；最小输入：仅传 model_group+effort 与混传 agent/model 冲突；tier: unit。
+it('forwards model_group on create_worker, echoes resolved model_group, and rejects conflicting route overrides', async () => {
+  const { registry, createWorker } = setup();
+  createWorker.mockResolvedValueOnce({
+    ok: true,
+    workerId: 'worker-mg',
+    workerSessionId: 'session-mg',
+    resolved: {
+      agent: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    },
+  });
+  const ok = parse(await registry.call('create_worker', {
+    role: 'developer',
+    label: 'mg_worker',
+    model_group: 'frontline',
+    effort: 'high',
+  }));
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({
+    modelGroup: 'frontline',
+    effort: 'high',
+  }));
+  expect(ok).toMatchObject({ ok: true, model_group: 'frontline', model: 'gpt-6', provider_id: 'openai' });
+
+  for (const conflict of [
+    { role: 'developer', label: 'bad_1', model_group: 'frontline', agent: 'codex' },
+    { role: 'developer', label: 'bad_2', model_group: 'frontline', model: 'gpt-6' },
+    { role: 'developer', label: 'bad_3', model_group: 'frontline', execution_device_id: 'mac-2' },
+  ]) {
+    const res = await registry.call('create_worker', conflict);
+    expect(res.isError).toBe(true);
+    expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+  }
+  expect(createWorker).toHaveBeenCalledTimes(1);
 });

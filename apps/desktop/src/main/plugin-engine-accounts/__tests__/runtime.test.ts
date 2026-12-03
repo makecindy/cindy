@@ -1,7 +1,9 @@
+import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,14 +19,19 @@ import {
  * 测试价值
  * - 生产入口与可观察结果：插件引擎账号池的公开入口——acquirePluginEngineAccount(新任务选哪个账号、
  *   绑定任务留在原账号、满载报错)、withPluginEngineAccounts(启动失败换下一个账号、把账号目录交给引擎)、
- *   preparePluginEngineAccountForSend(发送前换号)、runPluginEngineAccountCommand(添加账号与失败回滚)。
+ *   preparePluginEngineAccountForSend / canSwitchPluginEngineTaskAccount / readPluginEngineSessionAccount
+ *   (本机与同账号远程 Agent 发送前换号及撞额度立即换号)、runPluginEngineAccountCommand(添加账号与失败回滚)。
  * - Bug／规则依据：docs/product-rules/subscription-account-pools.md「插件引擎的账号」(与内置账号池同一套分配、
- *   并发上限、暂停、任务固定账号、启动失败与发送前换号)；plugin-harnesses.md「引擎账号」。
- * - 现有覆盖缺口：新模块；内置账号池的测试只覆盖 Claude / Codex。
+ *   并发上限、暂停、任务固定账号、启动失败、发送前换号及同账号远程 Agent 换号)；plugin-harnesses.md「引擎账号」。
+ * - 现有覆盖缺口：新模块；内置账号池的测试只覆盖 Claude / Codex，原测试未覆盖仅有 native 绑定／旧默认登录时的
+ *   canSwitchPluginEngineTaskAccount 以及同账号远程 Agent 的换号探测与边界拒绝。
  * - 最小失败输入：两个已登录账号的引擎连开两个任务；第一个账号启动时报额度用完；绑定账号额度用完后再发送；
+ *   仅绑定 native 会话或旧默认登录的冷却账号查 canSwitchPluginEngineTaskAccount；控制端无本地池时远程 Agent 任务
+ *   撞额度／暂停／移出／关闭远程调用／分享访客／旧端拒绝；
  *   空闲一分钟后绑定账号已退出登录再发送；重新登录只回「已登录」不回身份；插件登录失败的添加；
- *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；
- *   同一登录加了两次并暂停其中排前的那个。
+ *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；已登出时读过一次额度后重新登录；
+ *   同一登录加了两次并暂停其中排前的那个；原有登录重新登录成别的账号后再点重新登录（命令行只回「已登录」）；
+ *   状态预读仍未结束时取消重新登录。
  * - tier：unit(内存设置文件、内存冷却、假的插件 worker；只有账号目录在 mkdtemp 临时目录里创建)。
  *   实测耗时：< 2s。
  */
@@ -32,8 +39,12 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[] }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  usage: new Map<string, GhostHarnessUsage | null>(),
+  usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
+  invalidateUsage: vi.fn(),
+  clearCooling: vi.fn(async () => undefined),
   harnesses: [] as Array<Record<string, unknown>>,
 }));
 
@@ -42,6 +53,10 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
+}));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'owner-a',
+  ownerScopedPath: (...parts: string[]) => path.join(h.root, ...parts),
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
@@ -67,21 +82,45 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
   writePluginEngineAccountCooling: async (next: Record<string, Record<string, unknown>>) => {
     for (const [engine, members] of Object.entries(next)) h.cooling[engine] = { ...h.cooling[engine], ...members };
   },
-  clearPluginEngineAccountCooling: async () => undefined,
+  clearPluginEngineAccountCooling: h.clearCooling,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
-  readPluginHarnessAccountStatus: async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null,
-  readPluginHarnessUsage: async () => null,
+  readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
+  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null): void }) => {
+    const id = dir ? path.basename(dir) : 'default';
+    const usage = h.usage.get(id);
+    const fallback = h.usageFallback.get(id);
+    if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null);
+    return usage ?? fallback ?? null;
+  },
+  invalidatePluginHarnessUsage: h.invalidateUsage,
   loginPluginHarnessAccount: h.login,
   cancelPluginHarnessAccountLogin: async () => undefined,
 }));
 
-const { acquirePluginEngineAccount, runPluginEngineAccountCommand, resetPluginEngineAccountsRuntimeForTests } =
-  await import('../runtime.js');
+const {
+  acquirePluginEngineAccount,
+  canSwitchHostedPluginEngineAccount,
+  checkLocalPluginEngineCandidateAvailable,
+  listPluginEnginePoolSources,
+  probeLocalPluginEngineCandidateAvailable,
+  readPluginEnginePoolAccountUsages,
+  readPluginEnginePoolView,
+  readPluginEngineTaskUsage,
+  readPluginEngineSessionAccount,
+  runPluginEngineAccountCommand,
+  resetPluginEngineAccountsRuntimeForTests,
+  onPluginEngineAccountsChanged,
+  warmPluginEnginePoolAccounts,
+} = await import('../runtime.js');
+const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
+const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
-const { preparePluginEngineAccountForSend } = await import('../failover.js');
-const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool } = await import('../store.js');
+const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
+const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
+const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
+const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
 
 const ENGINE = 'dsh-plugin:dsh';
 const PROVIDER = `acp-plugin:${ENGINE}`;
@@ -99,7 +138,11 @@ beforeEach(async () => {
   h.files.clear();
   h.cooling = {};
   h.status.clear();
+  h.usage.clear();
+  h.usageFallback.clear();
   h.login.mockReset();
+  h.invalidateUsage.mockReset();
+  h.clearCooling.mockReset();
   h.harnesses = [{ key: ENGINE, ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DSH', protocol: 'acp',
     availability: { state: 'available' }, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } }];
   resetPluginEngineAccountsRuntimeForTests();
@@ -113,6 +156,108 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  // #13766: within the five-second failure TTL, only the row explicitly retried may recover.
+  it('rechecks only the requested plugin account inside the failure cache period', async () => {
+    h.status.clear();
+    const read = (retryStatus?: string) => runPluginEngineAccountCommand(
+      parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus }, true),
+    );
+    const statuses = async (retryStatus?: string) =>
+      (await read(retryStatus)).accounts.filter(row => row.id === A || row.id === B).map(row => row.status);
+
+    expect(await statuses()).toEqual(['unavailable', 'unavailable']);
+    h.status.set(A, { state: 'signed-in' });
+    h.status.set(B, { state: 'signed-in' });
+    expect(await statuses()).toEqual(['unavailable', 'unavailable']);
+    expect(await statuses(B)).toEqual(['unavailable', 'ready']);
+    expect(h.login).not.toHaveBeenCalled();
+  });
+
+  // #13766: hold the first probe open so overlapping reads complete in a controlled order.
+  it('shares a pending account probe between concurrent retries', async () => {
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    probe.mockClear();
+    const pending = Promise.withResolvers<null>();
+    probe.mockReturnValueOnce(pending.promise);
+    const retry = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const views = Promise.all([retry(), retry()]);
+    pending.resolve(null);
+    for (const view of await views) expect(view.accounts.find(row => row.id === A)?.status).toBe('unavailable');
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a confirmed login when a pre-login probe finishes later', async () => {
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    const pending = Promise.withResolvers<null>();
+    probe.mockReturnValueOnce(pending.promise);
+    const beforeLogin = runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    h.login.mockResolvedValueOnce({ ok: true });
+    const login = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'confirm' });
+    expect(login.accounts.find(row => row.id === A)?.status).toBe('ready');
+    pending.resolve(null);
+    expect((await beforeLogin).accounts.find(row => row.id === A)?.status).toBe('ready');
+  });
+
+  // #13766 (unit): an immediate retry of an identity-only engine must see recovery inside the failure TTL.
+  it('rechecks the original account on explicit retry while passive reads reuse the failure', async () => {
+    h.harnesses[0]!.accounts = { methods: [] };
+    h.status.delete('default');
+    const read = { action: 'read', providerId: PROVIDER } as const;
+    expect((await runPluginEngineAccountCommand(read)).accounts[0]?.status).toBe('unavailable');
+    h.status.set('default', { state: 'signed-in' });
+    expect((await runPluginEngineAccountCommand(read)).accounts[0]?.status).toBe('unavailable');
+    expect((await runPluginEngineAccountCommand({ ...read, retryStatus: 'default' })).accounts[0]?.status).toBe('ready');
+  });
+
+  // Unit #13748: the same original id can name a host task and a borrowed-engine task.
+  // The paused original login, both bindings and the unassigned fallback have observable quotas.
+  it('reads the bound plugin account quota for host and borrowed tasks', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const hosted = hostSessionIdFor('desk', 'same-id');
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+    }));
+    for (const [id, remainingPercent] of [['default', 66], [A, 73], [B, 98]] as const) {
+      h.usage.set(id, { updatedAt: 1234, windows: [{ label: 'Quota', remainingPercent }] });
+    }
+    await writePluginEngineBindings(ENGINE, ['task:same-id'], A, PROVIDER);
+    await writePluginEngineBindings(ENGINE, [`task:${hosted}`], B, PROVIDER);
+    const read = (id: string) => readPluginEngineTaskUsage(ENGINE, id, { fallbackToOriginal: true });
+    expect(await read('same-id')).toEqual(h.usage.get(A));
+    expect(await read(hosted)).toEqual(h.usage.get(B));
+    expect(await read(hostSessionIdFor('other', 'same-id'))).toEqual(h.usage.get('default'));
+    expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
+  });
+
+  // 2026-11-29: after a re-login the quota stayed empty for about a minute, because the read made
+  // while the account was signed out stayed cached. Minimal input: a signed-out account read once
+  // (no quota), then signed in again while the plugin now reports its quota.
+  it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    h.status.set(A, { state: 'signed-out' });
+    h.usage.delete(A);
+    const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(before.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+    const quota = { updatedAt: 1234, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 34 }] };
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'a@example.com' } });
+      h.usage.set(path.basename(dir), quota);
+      return { ok: true };
+    });
+    const usageChanged = vi.fn();
+    const stop = onPluginEngineAccountsChanged((_providerId, change) => { if (change === 'usage') usageChanged(); });
+    try {
+      await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'k1', methodId: 'api-key', secret: 'sk-a' });
+      await vi.waitFor(() => expect(usageChanged).toHaveBeenCalled());
+      const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+      expect(after.accounts.find(account => account.id === A)?.usage).toEqual({ plugin: quota });
+    } finally {
+      stop();
+    }
+  });
+
   it('spreads new tasks over signed-in accounts, keeps a bound task on its account and stops at the limit', async () => {
     const first = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']);
     const second = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
@@ -152,6 +297,13 @@ describe('plugin engine account pool', () => {
     expect(starts.map(dir => dir && path.basename(dir))).toEqual([A, B]);
     expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(B);
     expect(Object.keys(h.cooling[ENGINE] ?? {})).toEqual([A]);
+    // The flattened routing catalog retains both accounts, but its per-model
+    // eligibility already agrees with startup before usage has been refreshed.
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual(expect.arrayContaining([expect.objectContaining({ id: A, usable: true })]));
+    expect(listPluginEnginePoolSources(PROVIDER, 'default')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+      expect.objectContaining({ id: B, usable: true }),
+    ]));
     // The cooled account is skipped for the next new task while another account can take it.
     const next = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
     expect(next!.accountId).toBe(B);
@@ -181,6 +333,49 @@ describe('plugin engine account pool', () => {
       ...pool, accounts: pool.accounts.map(account => account.id === moved ? { ...account, paused: true } : account),
     }));
     await expect(preparePluginEngineAccountForSend('t1', deps)).rejects.toThrow('No subscription account is available');
+  });
+
+  // model-groups.md §3.5, unit: the real route binding, pre-send step and ACP start must agree.
+  // The normal pool can see B even though this route picked only A. Neither quota nor pause lets it use B.
+  it.each(['limited', 'paused'] as const)('leaves a %s routed account to Smart Routing at send and startup', async (reason) => {
+    const sid = 'routed-task';
+    const model = 'dsh-v1';
+    const selection = { type: 'route', id: 'dsh-route' } as const;
+    const choose = (accountId: string) => bindModelGroupSession(sid, selection, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId,
+    }));
+    expect(choose(A)).toBe(true);
+    await writePluginEngineBindings(ENGINE, ['task:routed-task', 'native:native-a'], A, PROVIDER);
+    if (reason === 'paused') {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool, accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+      }));
+    } else {
+      const lease = await acquirePluginEngineAccount(PROVIDER, model, ['task:routed-task']);
+      lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, model, 'run');
+      lease!.release();
+    }
+    const rebuild = vi.fn();
+    const readSession = async () => ({ status: 'active', providerId: PROVIDER, agentKind: 'acp', model, sdkSessionId: 'native-a' });
+    expect(await preparePluginEngineAccountForSend(sid, { readSession, isRunning: () => false, rebuild })).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount(sid, readSession)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:routed-task')?.accountId).toBe(A);
+
+    const start = vi.fn(async (_options: StartSessionOptions) => ({ id: 'native-b' } as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+    await expect(agent.startSession(options)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(start).not.toHaveBeenCalled();
+
+    // An explicit route switch may start B, but cannot resume A's native history on B.
+    expect(choose(B)).toBe(true);
+    await expect(agent.startSession({ ...options, resumeSessionId: 'native-a' })).rejects.toThrow('The task subscription account changed');
+    const handle = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
+    expect(handle.id).toBe('native-b');
+    expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
   // An idle task's sign-in can lapse after its account was last read (review of #12242). Minimal
@@ -245,11 +440,65 @@ describe('plugin engine account pool', () => {
     expect(added.accounts.map(account => account.identity)).toEqual([undefined, 'a@example.com', 'b@example.com', 'c@example.com']);
     expect(added.pluginEngine?.methods.map(method => method.id)).toEqual(['api-key']);
 
-    h.login.mockResolvedValueOnce({ ok: false, error: 'invalid-secret' });
-    await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
-      .rejects.toThrow('login_failed');
+    // #13706: a failed worker reply can include private data. Only the fixed reason may escape.
+    const privateText = 'fixture-key person@example.invalid /home/fixture/private';
+    for (const [error, reason] of [
+      ['invalid-secret', 'login_invalid_secret'], ['unsupported', 'login_unsupported'],
+      ['busy', 'login_in_progress'], ['timeout', 'timeout'], ['cancelled', 'login_cancelled'],
+      ['failed', 'login_failed'], [privateText, 'login_failed'],
+    ]) {
+      h.login.mockResolvedValueOnce({ ok: false, error, message: privateText });
+      await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k2', methodId: 'api-key', secret: 'bad' }))
+        .rejects.toMatchObject({ message: reason });
+    }
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     expect(after.accounts).toHaveLength(4);
+  });
+
+  // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
+  // quota until the account was verified in a browser; the row showed no quota and no reason, and
+  // tasks still went to it. Minimal input: the plugin learns "verify first" only from the quota read
+  // that follows the sign-in. Observable: the added account's row, task assignment, and recovery.
+  it('shows the verification step of an account added before the provider allows it, and recovers once verified', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    let added = '';
+    let verified = false;
+    const readQuota = h.usage.get.bind(h.usage);
+    vi.spyOn(h.usage, 'get').mockImplementation((id: string) => {
+      if (id !== added) return readQuota(id);
+      // The plugin finds out from this read; its next status answer carries the page.
+      h.status.set(id, { state: 'signed-in', identity: { email: 'c@example.com' }, ...(verified ? {} : { verification: { url: page } }) });
+      return verified ? { updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: 60 }] } : null;
+    });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      added = path.basename(dir);
+      h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+      return { ok: true };
+    });
+    await runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k1', methodId: 'api-key', secret: 'sk-test' });
+    const row = async () => (await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER })).accounts.find(account => account.id === added);
+    await vi.waitFor(async () => expect(await row()).toMatchObject({
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page, identity: 'c@example.com',
+    }));
+
+    // No task goes to it while it waits for verification.
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === added ? account : { ...account, paused: true }),
+    }));
+    await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1'])).rejects.toThrow();
+
+    // Verified in the browser: coming back rechecks the account and its quota appears without waiting.
+    verified = true;
+    h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: added });
+    await vi.waitFor(async () => {
+      const ready = await row();
+      expect(ready).toMatchObject({ status: 'ready', usage: { plugin: { windows: [{ remainingPercent: 60 }] } } });
+      expect(ready?.authIssue).toBeUndefined();
+    });
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(added));
+    expect((await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']))!.accountId).toBe(added);
   });
 
   // Review of #12242: before any account setting is saved, the original login's identity was not
@@ -268,6 +517,71 @@ describe('plugin engine account pool', () => {
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
       .rejects.toThrow('account_mismatch');
+  });
+
+  // 2026-11-29: after a re-login ended as someone else, every further 「重新登录」 failed the same way at
+  // once (the CLI answered "already signed in" and opened no browser) and the row named the wrong
+  // account. Minimal input: the original login saved as me@example.com, the CLI signed in as
+  // other@example.com after a re-login.
+  it('names the expected account on a mismatch and refuses a sign-in the signed-in CLI cannot switch', async () => {
+    h.files.clear();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === 'default')?.lastConfirmedIdentity)
+      .toBe('me@example.com'));
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' } });
+      return { ok: true };
+    });
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_mismatch');
+
+    const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(view.accounts.find(account => account.id === 'default')).toMatchObject({
+      identity: 'me@example.com', signedInIdentity: 'other@example.com', authIssue: 'account-mismatch', status: 'signed-out',
+    });
+
+    h.login.mockClear();
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k2', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_signed_in_elsewhere');
+    expect(h.login).not.toHaveBeenCalled();
+
+    // Signed out in the CLI: the next sign-in runs, and the right account clears the guard.
+    h.status.set('default', { state: 'signed-out' });
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+      return { ok: true };
+    });
+    const after = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k3', methodId: 'api-key', secret: 'sk' });
+    expect(after.accounts.find(account => account.id === 'default')).toMatchObject({ identity: 'me@example.com', status: 'ready' });
+    expect(after.accounts.find(account => account.id === 'default')?.authIssue).toBeUndefined();
+  });
+
+  // Greptile review of #13824: cancel used to miss a re-login while its status pre-read was pending.
+  // Minimal input: a saved identity, a delayed plugin status response, and cancel before that response.
+  it('cancels during the sign-in status pre-read without starting plugin login', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === 'default'
+        ? { ...account, lastConfirmedIdentity: 'me@example.com' } : account),
+    }));
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    let releaseProbe: (() => void) | undefined;
+    let probeStarted: (() => void) | undefined;
+    const started = new Promise<void>(resolve => { probeStarted = resolve; });
+    const held = new Promise<void>(resolve => { releaseProbe = resolve; });
+    probe.mockImplementationOnce(async () => {
+      probeStarted?.();
+      await held;
+      return h.status.get('default')!;
+    });
+    const login = runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'slow', methodId: 'api-key' });
+    await started;
+    const cancel = runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'slow' });
+    releaseProbe?.();
+    await expect(login).rejects.toThrow('login_cancelled');
+    await cancel;
+    expect(h.login).not.toHaveBeenCalled();
   });
 
   // Review of #12242: a task of a taken-out provider merged back keeps that provider as its route, so
@@ -335,6 +649,604 @@ describe('plugin engine account pool', () => {
     h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] } }];
     expect(await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1'])).toBeNull();
   });
+
+  // Unit regression (provider-sharing.md): shared plugin engines (e.g. Antigravity) read only
+  // assignable signed-in accounts' usage without exposing account identities or directories,
+  // and distinguish non-reporting engines (`unsupported`) from unavailable ones (`[]`).
+  it('reads assignable signed-in account usages for shared plugin engines without leaking identity', async () => {
+    const now = Date.now();
+    h.usage.clear();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-out', identity: { email: 'b@example.com' } });
+    h.usage.set('default', { updatedAt: now, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 80, windowMinutes: 10_080 }] });
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Gemini Models · weekly', remainingPercent: 50, windowMinutes: 10_080 }] });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+    }));
+
+    const pooled = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(pooled).toEqual([{ usage: h.usage.get(A) }]);
+    expect(JSON.stringify(pooled)).not.toContain('example.com');
+
+    // Non-pooled (single-account) plugin engine with reportsUsage reads the base engine usage.
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: undefined }];
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([{ usage: h.usage.get('default') }]);
+
+    // Engine without reportsUsage is explicitly unsupported; unavailable engine returns empty.
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: undefined }];
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toBe('unsupported');
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, availability: { state: 'unavailable' } }];
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  });
+
+  // 2026-11-28 regression: canSwitchPluginEngineTaskAccount previously only read `task:${id}` inside
+  // canSwitchPluginEngineAccount, missing native-only bindings and pre-pool default tasks.
+  it('detects immediate switch eligibility for native-only and pre-pool default plugin engine tasks', async () => {
+    await writePluginEngineBindings(ENGINE, ['native:native-only'], A, PROVIDER);
+    const leaseA = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['native:native-only'], { resuming: true });
+    leaseA!.observeFailure({ message: 'Individual quota reached', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, 'gemini-4-neon', 'run');
+    leaseA!.release();
+
+    const nativeOnlyRow = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'gemini-4-neon', sdkSessionId: 'native-only' };
+    expect(await canSwitchPluginEngineTaskAccount('task-without-task-key', async () => nativeOnlyRow)).toBe(true);
+
+    // Pre-pool task with no stored binding falls back to the engine's original login ('default').
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'orig@example.com' } });
+    await writePluginEngineBindings(ENGINE, ['native:pre-pool-temp'], 'default', PROVIDER);
+    const pinnedDefault = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['native:pre-pool-temp'], { resuming: true });
+    pinnedDefault!.observeFailure({ message: 'Individual quota reached', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, 'gemini-4-neon', 'run');
+    pinnedDefault!.release();
+    const prePoolRow = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'gemini-4-neon', sdkSessionId: 'unbound-pre-pool' };
+    expect(await canSwitchPluginEngineTaskAccount('pre-pool-task', async () => prePoolRow)).toBe(true);
+  });
+
+  // 2026-11-28 (subscription-account-pools.md): same-account remote Agent plugin engine tasks fail
+  // over via the executing computer's session-account probe, even when the controller has no local pool.
+  it('hands off same-account remote Agent plugin engine tasks when blocked, paused, or removed, and degrades safely', async () => {
+    await writePluginEngineBindings(ENGINE, ['native:remote-native-1'], A, PROVIDER);
+    const leaseA = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['native:remote-native-1'], { resuming: true });
+    leaseA!.observeFailure({ message: 'Individual quota reached', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, 'gemini-4-neon', 'run');
+    leaseA!.release();
+
+    let remoteOffered = true;
+    const executorHarnesses = [...h.harnesses];
+    const invokeRemote = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const query = args[0] as { providerId: string; nativeSessionId?: string; model?: string };
+      // Simulate the executing computer having the plugin pool while the controller does not.
+      const prev = h.harnesses;
+      h.harnesses = executorHarnesses;
+      try {
+        const result = await readPluginEngineSessionAccount(query.providerId, query, {
+          remote: true,
+          ownComputer: true,
+          isRemoteOffered: () => remoteOffered,
+        });
+        return { ok: true, result };
+      } finally {
+        h.harnesses = prev;
+      }
+    });
+
+    // Controller computer has NO local plugin engine installed.
+    h.harnesses = [];
+    const remoteRow = {
+      status: 'active',
+      providerId: PROVIDER,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      sdkSessionId: 'remote-native-1',
+      agentDeviceId: 'own-mac-mini',
+    };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    const deps = { readSession: async () => remoteRow, isRunning: () => false, rebuild, invokeRemote };
+
+    // 1. Blocked on executor with B healthy -> immediate switch & pre-send rebuild; no identity leaked.
+    expect(await canSwitchPluginEngineTaskAccount('remote-t1', deps.readSession, invokeRemote)).toBe(true);
+    const firstReply = await invokeRemote.mock.results[0].value;
+    expect(JSON.stringify(firstReply.result)).not.toContain('example.com');
+    expect(await preparePluginEngineAccountForSend('remote-t1', deps)).toBe(true);
+    expect(rebuild).toHaveBeenCalledOnce();
+
+    // 2. Remote offering turned off on executor -> fails closed, does not touch context.
+    remoteOffered = false;
+    expect(await canSwitchPluginEngineTaskAccount('remote-t1', deps.readSession, invokeRemote)).toBe(false);
+    expect(await preparePluginEngineAccountForSend('remote-t1', deps)).toBe(false);
+    expect(rebuild).toHaveBeenCalledOnce();
+    remoteOffered = true;
+
+    // 3. Account A removed on executor with B paused -> no replacement, explicit failure without rebuild.
+    h.harnesses = executorHarnesses;
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts
+        .filter(account => account.id !== A)
+        .map(account => account.id === B ? { ...account, paused: true } : account),
+    }));
+    h.harnesses = [];
+    expect(await canSwitchPluginEngineTaskAccount('remote-t1', deps.readSession, invokeRemote)).toBe(false);
+    await expect(preparePluginEngineAccountForSend('remote-t1', deps)).rejects.toThrow('No subscription account is available');
+    expect(rebuild).toHaveBeenCalledOnce();
+
+    // 4. Unpause B -> removed A hands off cleanly to B.
+    h.harnesses = executorHarnesses;
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: false } : account),
+    }));
+    h.harnesses = [];
+    expect(await preparePluginEngineAccountForSend('remote-t1', deps)).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(2);
+
+    // 5. Provider-share guest, SSH remote host, and older executor (ok: false) never trigger handoff.
+    const guestRow = { ...remoteRow, agentDeviceId: 'share:share-1' };
+    const sshRow = { ...remoteRow, agentDeviceId: null, remoteHostId: 'ssh-host' };
+    expect(await preparePluginEngineAccountForSend('guest-t', { ...deps, readSession: async () => guestRow })).toBe(false);
+    expect(await preparePluginEngineAccountForSend('ssh-t', { ...deps, readSession: async () => sshRow })).toBe(false);
+    const oldHostInvoke = vi.fn(async () => ({ ok: false }));
+    expect(await canSwitchPluginEngineTaskAccount('remote-t1', deps.readSession, oldHostInvoke)).toBe(false);
+    expect(await preparePluginEngineAccountForSend('remote-t1', { ...deps, invokeRemote: oldHostInvoke })).toBe(false);
+  });
+
+  // The remote probe and fresh start must choose from the same provider as the bound account.
+  // Moving A out while leaving B on the original route is the smallest false-positive case.
+  it('probes the bound account provider before a remote handoff', async () => {
+    await writePluginEngineBindings(ENGINE, ['task:remote-t1'], A, PROVIDER);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'order' } },
+      placement: { [A]: 'ab12cd34' },
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+    }));
+    const keys = { sessionId: 'remote-t1', model: 'gemini-4-neon' };
+    const options = { remote: true, ownComputer: true, isRemoteOffered: () => true };
+    const isolated = await readPluginEngineSessionAccount(PROVIDER, keys, options);
+    expect(isolated).toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: false } });
+    await expect(acquirePluginEngineAccount(PROVIDER, keys.model, ['task:remote-t1'], { resuming: false }))
+      .rejects.toThrow('No subscription account is available');
+
+    // A sibling in the taken-out provider does not make that provider remotely offered.
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' } }));
+    expect(await readPluginEngineSessionAccount(PROVIDER, keys, options))
+      .toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: false } });
+
+    // Moving A back to the remotely offered provider makes B selectable on both paths.
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: {} }));
+    const available = await readPluginEngineSessionAccount(PROVIDER, keys, options);
+    expect(available).toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: true } });
+    const lease = await acquirePluginEngineAccount(PROVIDER, keys.model, ['task:remote-t1'], { resuming: false });
+    expect(lease?.accountId).toBe(B);
+    lease?.release();
+  });
+
+  // 2026-12-02 user report (unit): a persisted multi-day model cooldown kept an Antigravity account
+  // idle even after fresh /usage showed 100% remaining quota. Minimal input: persisted + in-session
+  // model cooldowns, stale vs fresh usage snapshots, low-headroom vs recovered windows, and an
+  // account-wide cooldown. Observable: stale model cooldown clears and account becomes selectable;
+  // stale snapshots, low headroom, and account-wide cooldowns stay protected.
+  it('clears obsolete model cooldowns when fresh quota shows headroom, while keeping stale/low-headroom/account-wide cooldowns', async () => {
+    const now = Date.now();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    // Persisted model cooldown loaded on startup + an account-wide cooldown on B.
+    h.cooling = {
+      [ENGINE]: {
+        [A]: { 'model:gemini-4-neon': now + 86_400_000, 'claude:opus': now + 86_400_000 },
+        [B]: { '': now + 120_000 },
+      },
+    };
+    resetPluginEngineAccountsRuntimeForTests();
+    const recoveredUsage = {
+      updatedAt: now + 1_000,
+      windows: [
+        { label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+        { label: 'Gemini · weekly', remainingPercent: 100, resetsAt: now + 604_800_000, models: ['gemini-4-neon'] },
+        // Low headroom (< 5%) on Claude must NOT clear the Claude cooldown.
+        { label: 'Claude · weekly', remainingPercent: 2, resetsAt: now + 86_400_000, models: ['claude-opus-5-5'] },
+      ],
+    };
+    h.usage.set(B, {
+      updatedAt: now + 1_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+
+    const olderUsage = { ...recoveredUsage, updatedAt: now - 5_000 };
+    h.usageFallback.set(A, olderUsage);
+    for (const probe of [undefined, null, olderUsage]) {
+      if (probe !== undefined) h.usage.set(A, probe);
+      const view = await readPluginEnginePoolView(PROVIDER, undefined, true);
+      expect(view.accounts.find(account => account.id === A)?.usage?.plugin).toEqual(olderUsage);
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: A, usable: false }),
+      ]));
+      expect(h.clearCooling).not.toHaveBeenCalled();
+    }
+
+    h.usage.set(A, recoveredUsage);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+    // Account-wide cooldown on B (auth/overload) is never cleared by usage.
+    expect(h.clearCooling).not.toHaveBeenCalledWith(ENGINE, B, expect.anything());
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: true }),
+      expect.objectContaining({ id: B, usable: false }),
+    ]));
+    // Low-headroom Claude scope remains cooled.
+    expect(listPluginEnginePoolSources(PROVIDER, 'claude-opus-5-5')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+    ]));
+
+    // An in-session limit cooldown must NOT be cleared by an older cached usage snapshot.
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', ['task:t1']);
+    expect(lease?.accountId).toBe(A);
+    const limitAt = Date.now();
+    lease!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: limitAt + 3_600_000 }, 'gemini-4-neon', 'run');
+    lease!.release();
+    h.clearCooling.mockClear();
+    h.usage.set(A, {
+      updatedAt: limitAt - 5_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: limitAt + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+    // Force a fresh read returning a stale cached snapshot (updatedAt <= limitAt): must NOT clear.
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).not.toHaveBeenCalled();
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+    ]));
+    // Once a truly newer snapshot (updatedAt > limitAt) reports restored quota, the cooldown clears.
+    h.usage.set(A, {
+      updatedAt: limitAt + 5_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: limitAt + 3_600_000, models: ['gemini-4-neon'] }],
+    });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+    expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: true }),
+    ]));
+  });
+
+  // 2026-12-02 (unit): when pluginHarnesses preserves the last valid quota across transient null
+  // probes, signing out or hitting a verification challenge must invalidate that preserved quota
+  // immediately on status read.
+  it('invalidates cached quota on sign-out without resetting backoff on repeated signed-out reads', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
+    const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(before.accounts.find(account => account.id === A)?.usage).toEqual({
+      plugin: expect.objectContaining({ windows: [expect.objectContaining({ remainingPercent: 80 })] }),
+    });
+    h.invalidateUsage.mockClear();
+
+    h.status.set(A, { state: 'signed-out' });
+    const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
+    expect(after.accounts.find(account => account.id === A)).toMatchObject({ status: 'signed-out' });
+    expect(after.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+
+    h.usage.set(A, null);
+    h.invalidateUsage.mockClear();
+    const repeated = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(repeated.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+    expect(h.invalidateUsage).not.toHaveBeenCalled();
+  });
+
+  it('shows a newly discovered verification challenge even if the quota probe returns cached usage', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const quota = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] };
+    h.usage.set(A, quota);
+    h.usageFallback.set(A, quota);
+    const before = await readPluginEnginePoolView(PROVIDER);
+    expect(before.accounts.find(account => account.id === A)).toMatchObject({ usage: { plugin: quota } });
+
+    const url = 'https://example.com/verify';
+    const readQuota = h.usage.get.bind(h.usage);
+    const usageProbe = vi.spyOn(h.usage, 'get').mockImplementation(id => {
+      if (id !== A) return readQuota(id);
+      h.status.set(A, { state: 'signed-in', verification: { url } });
+      return null;
+    });
+    try {
+      const after = await readPluginEnginePoolView(PROVIDER, undefined, true);
+      const account = after.accounts.find(entry => entry.id === A);
+      expect(account).toMatchObject({ status: 'unavailable', authIssue: 'verification-required', verificationUrl: url });
+      expect(account?.usage).toBeUndefined();
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(source => source.id === A)?.usable).toBe(false);
+    } finally {
+      usageProbe.mockRestore();
+    }
+  });
+
+  // 测试价值：与内置订阅账号池一致，其余账号暂停时唯一启用插件账号不应因冷却被锁死。
+  // 生产入口 acquirePluginEngineAccount；最小失败输入：池内其余账号 paused、唯一启用账号处于冷却；tier: unit。
+  it('does not lock out the sole unpaused plugin account with cooling when siblings are paused', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== A })),
+    }));
+    h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+    const solo = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(solo?.accountId).toBe(A);
+    solo?.release();
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: false } : account),
+    }));
+    const failover = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-neon', []);
+    expect(failover?.accountId).toBe(B);
+    failover?.release();
+  });
+
+  // 2026-12-02 智能路由跳过空池与登录在途槽位：所有账号被移出为独立连接后，原根连接返回 [] 而非 null，
+  // 无账号池能力的旧插件与已合并删除的独立连接仍返回 null。Tier: unit。
+  it('distinguishes emptied pooled plugin providers from unpooled or removed providers in listPluginEnginePoolSources', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'order' } },
+      placement: { default: 'ab12cd34', [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual([]);
+    expect(listPluginEnginePoolSources(`${PROVIDER}~ab12cd34`)?.map(item => item.id)).toEqual(['default', A, B]);
+    expect(listPluginEnginePoolSources(`${PROVIDER}~deadbeef`)).toBeNull();
+
+    h.harnesses = [{
+      key: 'legacy:acp',
+      ghostId: 'legacy',
+      harnessId: 'acp',
+      name: 'Legacy',
+      protocol: 'acp',
+      availability: { state: 'available' },
+    }];
+    expect(listPluginEnginePoolSources('acp-plugin:legacy:acp')).toBeNull();
+  });
+
+  it('preserves empty reported model sets, notifies on first explicit model report, and ignores order-only model diffs', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry =>
+        entry.id === A ? { ...entry, lastConfirmedIdentity: 'a@example.com' } : entry,
+      ),
+    }));
+    const firstReportEvents: Array<{ providerId: string; change?: string }> = [];
+    const offFirst = onPluginEngineAccountsChanged((providerId, change) => {
+      firstReportEvents.push({ providerId, ...(change ? { change } : {}) });
+    });
+    try {
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: [] });
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon', 'claude-sonnet-4-6'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
+      // Even though A already had matching lastConfirmedIdentity and no prior cached status snapshot,
+      // its first explicit models: [] report emits a structural notification.
+      expect(firstReportEvents.some(item => item.providerId === PROVIDER && !item.change)).toBe(true);
+    } finally {
+      offFirst();
+    }
+
+    const initial = listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon');
+    const slotA = initial?.find(item => item.id === A);
+    const slotB = initial?.find(item => item.id === B);
+    expect(slotA?.supportedModelIds).toEqual(new Set());
+    expect(slotA?.usable).toBe(false);
+    expect(slotB?.supportedModelIds).toEqual(new Set(['gemini-4-neon', 'claude-sonnet-4-6']));
+    expect(slotB?.usable).toBe(true);
+
+    const events: Array<{ providerId: string; change?: string }> = [];
+    const off = onPluginEngineAccountsChanged((providerId, change) => {
+      events.push({ providerId, ...(change ? { change } : {}) });
+    });
+    try {
+      // Reordered identical model set on B emits 0 structural notifications.
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['claude-sonnet-4-6', 'gemini-4-neon'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B }, true));
+      expect(events).toEqual([]);
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
+      await runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A }, true));
+      expect(events).toEqual([{ providerId: PROVIDER }]);
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(item => item.id === A)?.usable).toBe(true);
+    } finally {
+      off();
+    }
+  });
+
+  // PR #14927 Greptile P1 (discussion_r4772396117) + reviewer 对称核查：
+  // 1) 独立拿出的单账号非 default 连接重启后缓存为空(含插件响应慢于 2s 读预算)、以及唯一活跃账号带冷却记录时，
+  //    checkLocalPluginEngineCandidateAvailable 必须按需读取并等到在途状态返回，不误跳过已登录连接、也不因单账号冷却自锁；
+  // 2) 曾缓存 signed-out 的单账号在 60s TTL 过期后于外部恢复登录时，拒绝前重验状态并恢复可用；
+  // 3) warmPluginEnginePoolAccounts 只探测未暂停且过期的槽位，不唤醒已暂停或新鲜兄弟槽位；已移除后缀 fail-closed 返回 false。
+  it('probes cold/expired non-default plugin accounts on demand (including slow >2s reads and sole-account cooling) without waking paused siblings', async () => {
+    vi.useFakeTimers();
+    try {
+      const readStatusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      readStatusSpy.mockClear();
+
+      // 独立连接 ~ab12cd34 只含单个非 default 账号 A；根连接 default 已暂停，B 在根连接未暂停。
+      const extractedProvider = `${PROVIDER}~ab12cd34`;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+        providers: { ab12cd34: { strategy: 'order' } },
+        placement: { [A]: 'ab12cd34' },
+      }));
+      resetPluginEngineAccountsRuntimeForTests();
+
+      // 单活跃账号带冷却记录时：整池调用(accountId undefined)与 acquire 无 routedAccountId 一致，豁免冷却并等待 >2s 冷读取；
+      // 显式指定 accountId 时与 acquire({ routedAccountId }) 一致，严格遵守冷却门禁返回 false，以便外层路由切到备用来源。
+      h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+      let resolveSlowA!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowA = resolve; }),
+      );
+
+      await expect(probeLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon', undefined, { mode: 'cached' }))
+        .resolves.toEqual({ available: false, pending: true });
+      const pendingAvailable = checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon');
+      await vi.advanceTimersByTimeAsync(2_100);
+      resolveSlowA({ state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
+      await expect(pendingAvailable).resolves.toBe(true);
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+      // 紧接着同一分钟内再次检查整池：缓存新鲜，0 次额外插件状态读取，整池继续豁免冷却；
+      // 但显式指定 accountId=A 时与 acquirePluginEngineAccount({ routedAccountId: A }) 对齐（拒绝冷却账号）。
+      await expect(checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon')).resolves.toBe(true);
+      expect(listPluginEnginePoolSources(extractedProvider, 'gemini-4-neon')?.[0]?.usable).toBe(false);
+      await expect(checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon', A)).resolves.toBe(false);
+      await expect(acquirePluginEngineAccount(extractedProvider, 'gemini-4-neon', ['task:pinned-cool'], {
+        routedAccountId: A,
+        dryRun: true,
+      })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(acquirePluginEngineAccount(extractedProvider, 'gemini-4-neon', ['task:pool-cool'], {
+        dryRun: true,
+      })).resolves.toBeNull();
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+      h.cooling = {};
+
+      // 显式查已暂停槽位 default 或不存在的独立后缀：0 次插件调用，立即返回 false。
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', 'default')).resolves.toBe(false);
+      await expect(checkLocalPluginEngineCandidateAvailable(`${PROVIDER}~deadbeef`, 'gemini-4-neon')).resolves.toBe(false);
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+
+      // warmPluginEnginePoolAccounts 在根连接上只探测未暂停且冷的 B，不探测已暂停的 default。
+      h.status.set(B, { state: 'signed-out' });
+      await warmPluginEnginePoolAccounts(PROVIDER);
+      expect(readStatusSpy).toHaveBeenCalledTimes(2);
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B)).resolves.toBe(false);
+      // 60s 内负缓存仍新鲜：不重复探测。
+      expect(readStatusSpy).toHaveBeenCalledTimes(2);
+
+      // 跨过 60s TTL 后：只读目录不再把过期 models 当确定集合裁剪候选，且外部恢复登录后按过期重验恢复可用。
+      expect(listPluginEnginePoolSources(extractedProvider)?.[0]?.supportedModelIds).toEqual(new Set(['gemini-4-neon']));
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(listPluginEnginePoolSources(extractedProvider)?.[0]?.supportedModelIds).toBeUndefined();
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B)).resolves.toBe(true);
+      expect(readStatusSpy).toHaveBeenCalledTimes(3);
+
+      // 已有已确认登录正快照的非 default 账号（B）跨过 60s TTL 后若新一轮状态刷新慢于 2s 预算，
+      // 也在 2s 到期即沿用已有 signed-in 快照放行（pending: false），与 acquirePluginEngineAccount 一致，不进 26s 长等。
+      await vi.advanceTimersByTimeAsync(61_000);
+      let resolveSlowStalePositiveB!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowStalePositiveB = resolve; }),
+      );
+      const slowStalePositiveProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B, { mode: 'budget' });
+      await vi.advanceTimersByTimeAsync(2_050);
+      await expect(slowStalePositiveProbe).resolves.toEqual({ available: true, pending: false });
+      resolveSlowStalePositiveB({ state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
+      await Promise.resolve();
+
+      // 默认原始登录 default 冷启动且插件状态响应超过 2s 预算时：2s 到期即按 admissibleFor provisional 放行（pending: false），
+      // 与 acquirePluginEngineAccount 保持一致，不进入 26s 长等；后台状态返回后正常写入缓存。
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+        providers: undefined,
+        placement: undefined,
+      }));
+      resetPluginEngineAccountsRuntimeForTests();
+      let resolveSlowDefault!: (value: { state: 'signed-in'; identity: { email: string } }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowDefault = resolve; }),
+      );
+      const slowDefaultProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', undefined, { mode: 'budget' });
+      await vi.advanceTimersByTimeAsync(2_050);
+      await expect(slowDefaultProbe).resolves.toEqual({ available: true, pending: false });
+      resolveSlowDefault({ state: 'signed-in', identity: { email: 'default@example.com' } });
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：withPluginEngineAccounts(deviceHosted.guest: true) + canSwitchHostedPluginEngineAccount；
+  //   分享方删除、暂停、移出到私密子供应商或原账号不再提供当前模型后，受邀端续接旧会话在启动前按稳定码失败，宿主只读探测仅在
+  //   公开分享供应商内存在健康替代账号时返回 true，随后受邀端无 resumeSessionId 重开可自动绑定新账号且不越界到私密供应商。
+  // - 规则依据：docs/dev-rules/acp-plugin-harness.md、protocol-compatibility/plugin-harnesses.md「分享插件引擎的账号失效交接」。
+  // - 现有覆盖缺口：此前用例只测同账号远程（readPluginEngineSessionAccount），未测分享受邀端（guest）删号/停用/移出/模型不提供后的准入与替代探测。
+  // - 最小失败输入与 tier：unit（实测耗时：< 1s），guest 任务绑定账号 A 后分别删除、暂停、移至独立子供应商、模型不再提供、仅私密供应商有空闲号，以及无可用替代账号。
+  it.each(['removed', 'paused', 'moved-private', 'model-unsupported', 'private-only-spare', 'no-spare'] as const)(
+    'gates and probes shared guest plugin engine account handoff when bound account is %s',
+    async (mode) => {
+      await writePluginEngineBindings(ENGINE, ['task:guest-s1', 'native:guest-native-a'], A, PROVIDER);
+      if (mode === 'removed') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.filter(account => account.id !== A),
+        }));
+      } else if (mode === 'paused') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+        }));
+      } else if (mode === 'moved-private') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234' },
+        }));
+      } else if (mode === 'model-unsupported') {
+        h.status.set(A, { state: 'signed-in', models: ['other-model'] });
+        h.status.set(B, { state: 'signed-in', models: ['gemini-4-neon'] });
+      } else if (mode === 'private-only-spare') {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          providers: { priv1234: { strategy: 'rotate' } },
+          placement: { [A]: 'priv1234', [B]: 'priv1234' },
+        }));
+      } else {
+        await updatePluginEnginePool(ENGINE, pool => ({
+          ...pool,
+          accounts: pool.accounts
+            .filter(account => account.id !== A)
+            .map(account => ({ ...account, paused: true })),
+        }));
+      }
+
+      const start = vi.fn(async (options: StartSessionOptions) => ({
+        id: options.resumeSessionId ?? 'guest-native-b',
+      } as AgentSessionHandle));
+      const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+      const guestBase = {
+        providerId: PROVIDER,
+        sessionId: 'guest-s1',
+        model: 'gemini-4-neon',
+        workingDir: '/w',
+        deviceHosted: { guest: true },
+      } as unknown as StartSessionOptions;
+
+      await expect(agent.startSession({ ...guestBase, resumeSessionId: 'guest-native-a' }))
+        .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+      expect(start).not.toHaveBeenCalled();
+
+      const hasPublicSpare = mode !== 'no-spare' && mode !== 'private-only-spare';
+      const switchable = await canSwitchHostedPluginEngineAccount(PROVIDER, 'guest-s1', 'gemini-4-neon', 'guest-native-a');
+      expect(switchable).toBe(hasPublicSpare);
+
+      if (hasPublicSpare) {
+        const fresh = await agent.startSession(guestBase);
+        expect(fresh.id).toBe('guest-native-b');
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'task:guest-s1')?.accountId).toBe(B);
+        expect(readPluginEngineBinding(ENGINE, 'native:guest-native-b')?.accountId).toBe(B);
+        if (mode === 'removed') {
+          // Removing the live session's bound account before idle reclaim must reject the next send with the stable code.
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: pool.accounts.filter(account => account.id !== B),
+          }));
+          await expect(fresh.send({ type: 'user', content: 'next turn after live removal' }))
+            .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+        }
+      } else if (mode === 'private-only-spare') {
+        await expect(agent.startSession(guestBase)).rejects.toThrow();
+        expect(start).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 // plugin-security-and-authoring.md §5（存量升级无感）＋ provider-groups.md「选择方式」：旧版本存下的选法名字

@@ -58,12 +58,12 @@ describe('Bot group lane transactions', () => {
       CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT);
       INSERT INTO bot_profile_versions VALUES ('mimi',3,'{"permissions":"ask"}'), ('abu',1,'{"permissions":"ask"}');
       CREATE TABLE sessions (
-        id TEXT PRIMARY KEY, title TEXT, working_dir TEXT, project_dir TEXT, workspace_kind TEXT, model TEXT,
+        id TEXT PRIMARY KEY, title TEXT, title_source TEXT, working_dir TEXT, project_dir TEXT, workspace_kind TEXT, model TEXT,
         scheduled_model_baseline TEXT,
         effort TEXT, permission_mode TEXT, status TEXT NOT NULL, sdk_session_id TEXT,
         total_token_usage INTEGER, total_cost_usd REAL, context_tokens INTEGER,
         context_window INTEGER, fast_mode INTEGER, plan_mode_enabled INTEGER, cleared_at INTEGER,
-        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, user_send_at INTEGER, agent_kind TEXT, orca_role TEXT,
+        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, user_send_at INTEGER, agent_kind TEXT, orca_role TEXT,
         parent_session_id TEXT, forked_at_message_id TEXT, worktree_path TEXT, extra_dirs TEXT,
         remote_host_id TEXT, agent_device_id TEXT, provider_id TEXT, source TEXT NOT NULL, created_at INTEGER,
         updated_at INTEGER NOT NULL

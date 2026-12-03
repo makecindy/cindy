@@ -159,10 +159,9 @@ test('Node history provider reads the current owner database and refuses a stale
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: §29 only exposes services supplied by this execution host. Unlike a
-// temporarily unready Desktop, Node has no production scheduler. One approved
-// scheduler invocation must report unsupported rather than invite retry; the
-// existing gateway still rejects disabled installations before this result.
+// Unit: §29 only exposes services supplied by this execution host. A Node
+// launcher without the scheduler port must report unsupported rather than
+// invite retry. The gateway still checks whether the plugin is enabled first.
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
   const ghost = { enabled: true, dir: '/fixture/scheduler', approvedHostToolGroups: ['scheduler'],
     approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3,
@@ -327,6 +326,53 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
+// Test value (engineering-conventions §3.2): release-table 22b. The actual
+// Host cindy_helper provider must route a local Agent's runtime get/set through
+// the same control service used by Device Link. Without the assembly these two
+// calls fail with UNSUPPORTED_CAPABILITY before reaching the service.
+test('the Host cindy_helper uses its local session control service for runtime get and set', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('task','Task','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const profile = { agentKind: 'pi', model: 'fixture', providerId: null, agentDeviceId: null, effort: null, fastMode: false };
+  const calls = [];
+  const sessionControl = {
+    getSessionRuntime: async params => {
+      calls.push(['get', params]);
+      return { ok: true, runtime: { sessionId: 'task', phase: 'waiting', recordStatus: 'active',
+        source: 'persisted', attention: false, workflow: null, turnGeneration: null,
+        startedAtMs: null, lastActivityAtMs: null, currentActionSummary: null,
+        gracefulStopState: 'none', runtimeGeneration: 0, baselineProfile: profile, effectiveProfile: profile,
+        pendingMutation: null, fallbackEnabled: false } };
+    },
+    setSessionRuntime: async params => {
+      calls.push(['set', params]);
+      return { ok: true, status: 'applied', generation: 1, effectiveProfile: { ...profile, model: params.patch.model }, pendingMutation: null };
+    },
+  };
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
+    getSession: () => undefined, confirmations, t: key => key, sessionControl,
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) } });
+  const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'pi', workingDir: '', sessionId: 'task' });
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    const read = body(await agent.call('get_session_runtime', {}));
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.equal(read.effective.model, 'fixture');
+    const write = body(await agent.call('set_session_runtime', { model: 'next', expected_generation: 0 }));
+    assert.equal(write.ok, true, JSON.stringify(write));
+    assert.equal(write.effective.model, 'next');
+    assert.deepEqual(calls.map(([kind, params]) => [kind, params.targetSessionId]), [['get', 'task'], ['set', 'task']]);
+    assert.equal(calls[1][1].expectedGeneration, 0);
+  } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
+});
+
 // Integration: the Node provider previously exposed no project callbacks. Exercise
 // its actual MCP dispatch, shared core, isolated SQLite and temporary directories;
 // no Electron shim, credentials, Git service or real user paths are involved.
@@ -354,9 +400,13 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   };
   const changes = [];
   const confirmations = createHostConfirmations({ current: () => current });
+  const plugin = { enabled: true, dir: path.join(profile, 'project-tools'),
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { schemaVersion: 3, id: 'project-tools', name: 'Project tools', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', agent: { hostTools: ['control'] } } };
   const toolOptions = { profileDir: profile, ownerId: 'projects-owner', current: () => current,
     owner: () => getActiveDataOwnerPushStamp(), deviceId: () => 'this-host', onProjectsChanged: catalogChanged => { changes.push(catalogChanged); },
-    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    getGhost: id => id === 'project-tools' ? plugin : null, getSession: () => undefined, confirmations, t: key => key,
     taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
   };
   const service = createHostToolService({ ...toolOptions, profileHold });
@@ -522,8 +572,43 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal(changes.length, beforePushes);
   });
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Updated' })).ok, true);
+  // Integration: the installed plugin gateway has no caller task. One project
+  // read exposed a rejected owner-only call that the Agent-only cases missed.
+  const pluginCall = async (tool, args) => body(await service.request('project-tools', {
+    type: 'host-tool-request', server: 'cindy_helper', tool, args,
+  }, () => true));
+  const expectedName = 'Plugin updated';
+  const nameChange = { project_key: created.project_key, field: 'name', value: expectedName };
+  const pluginProject = await pluginCall('get_project_info', { project_key: created.project_key });
+  assert.equal(pluginProject.project?.name, 'Updated', JSON.stringify(pluginProject));
+  held = holdMessage;
+  assert.equal((await pluginCall('update_project_info', nameChange)).errorCode, 'PRECONDITION_FAILED');
+  held = null;
+  const pluginWrite = await pluginCall('update_project_info', nameChange);
+  assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+  // Integration: a successful admission is stale if the plugin is disabled
+  // while the existing sidebar store acquires its write lock.
+  await t.test('plugin project removal rechecks approval inside the visibility lock', async t => {
+    const open = fs.open;
+    const lock = ownerScopedUserDataPath('sidebar-settings.json.lock');
+    const mockedOpen = t.mock.method(fs, 'open', async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (file === lock && args[0] === 'wx') plugin.enabled = false;
+      return handle;
+    });
+    try {
+      assert.equal((await pluginCall('remove_project', { working_dir: created.working_dir })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(plugin.enabled, false);
+    } finally {
+      mockedOpen.mock.restore();
+      plugin.enabled = true;
+    }
+    const projects = await pluginCall('list_projects', { include_hidden: false });
+    assert.ok(projects.projects.some(item => item.working_dir === created.working_dir), JSON.stringify(projects));
+  });
   current = false;
   const stale = await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Wrong owner' });
   assert.equal(stale.ok, false);
-  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, 'Updated');
+  assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
+  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
 });

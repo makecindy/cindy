@@ -71,6 +71,7 @@ vi.mock('@/components/ui/tooltip', () => ({
 }));
 vi.mock('lucide-react', () => ({
   Monitor: () => null,
+  GripVertical: () => null,
   ChevronRight: () => null,
   MoreHorizontal: () => null,
   CircleMinus: () => null,
@@ -345,16 +346,43 @@ describe('ProviderGroupSection', () => {
     expect(screen.queryByTestId('member-quota')).toBeNull();
   });
 
-  // 2026-11-24：组里的几台电脑是一条自动路由，选法只在「智能路由」里改；这里只说明现状，不再有第二个控件。
-  it('states how the group assigns tasks without a second strategy control, and turns automatic switching off', async () => {
+  // 2026-11-28 用户裁决(取代 11-24 的「选法只在智能路由里改，这里只说明现状」)：组里的几台电脑怎么分就在供应商页里设置，
+  // 智能路由里只写现状。只提供「自动」「按顺序」；已选的旧选法照实显示，直到用户改掉。
+  // 失效后果：这一页又只剩一句说明、没有地方改；或旧选法一打开就被悄悄改掉。最小输入：一个选法为「轮流」的两台电脑的组。
+  it('sets how the group assigns tasks on this page, and turns automatic switching off', async () => {
     stored = { strategy: 'rotate', autoSwitch: true, members: [LOCAL, MINI] };
+    Element.prototype.scrollIntoView ??= () => undefined;
     render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
     await screen.findAllByTestId('provider-group-member');
-    expect(screen.getByTestId('route-strategy-note').textContent).toContain('modelGroups.auto.assignedBy');
-    expect(screen.queryByRole('radiogroup')).toBeNull();
     fireEvent.click(screen.getByRole('switch', { name: 'providerGroup.autoSwitch.label' }));
     await waitFor(() => expect(stored?.autoSwitch).toBe(false));
     expect(stored?.strategy).toBe('rotate');
+    const control = within(screen.getByTestId('route-strategy-control'));
+    await waitFor(() => expect(control.getByRole('combobox', { name: 'modelGroups.settings.pick' })).toHaveProperty('disabled', false));
+    fireEvent.click(control.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
+      'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.rotate.title',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'modelGroups.strategy.order.title' }));
+    await waitFor(() => expect(stored?.strategy).toBe('order'));
+  });
+
+  // 2026-11-28 用户裁决：电脑的先后放在供应商页里直接排(每行最左边一个手柄，键盘聚焦后按方向键挪一格)，智能路由里不再排。
+  // 本机与别的电脑各占各的位置：本机那一行没有手柄。
+  // 失效后果：电脑的先后没有地方能调，「按顺序」形同虚设；或本机被挪到别的电脑后面。最小输入：本机加两台别的电脑。
+  it('reorders the other computers from their rows, keeping this computer in place', async () => {
+    const STUDIO = { ...MINI, key: 'device:studio:anthropic-9z', agentDeviceId: 'studio', providerId: 'anthropic-9z', label: 'Mac Studio' };
+    stored = { strategy: 'order', autoSwitch: true, members: [LOCAL, MINI, STUDIO] };
+    render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
+    expect(await screen.findAllByTestId('provider-group-member')).toHaveLength(3);
+    const handles = screen.getAllByRole('button', { name: /^settings\.providers\.order\.handle/ });
+    expect(handles.map((handle) => handle.getAttribute('aria-label'))).toEqual([
+      expect.stringContaining('Mac mini'), expect.stringContaining('Mac Studio'),
+    ]);
+    await act(async () => { fireEvent.keyDown(handles[0]!, { key: 'ArrowUp' }); });
+    expect(stored?.members.map((member) => member.key)).toEqual([LOCAL.key, MINI.key, STUDIO.key]);
+    await act(async () => { fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' }); });
+    await waitFor(() => expect(stored?.members.map((member) => member.key)).toEqual([LOCAL.key, STUDIO.key, MINI.key]));
   });
 
   it('removes a computer after confirmation', async () => {
