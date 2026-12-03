@@ -1019,6 +1019,8 @@ import {
   readSessionWorkingDirFromDb,
   readSessionWorkingDirRow,
   listVisibleActiveSessionDirectoryGrants,
+  readCodexHistoryHasProductPrompt,
+  writeCodexHistoryHasProductPrompt,
 } from '../maker-host/session-storage.js';
 import { createLibraryExtraDirSyncCoalescer, libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
 import {
@@ -9993,7 +9995,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
         }
         mutable.startupUserPromptGeneration = latest.generation;
-      } catch { /* 预检快照兑底，保存即退役收敛 */ }
+      } catch { /* 预检快照兜底，保存即退役收敛 */ }
+    }
+    // Codex 冷恢复标记的竞态窗闭合（清扫写入与启动读标记无串行化，见
+    // user-prompt-runtime-invalidation 的冷清扫）：请求里的
+    // codexHistoryHasProductPrompt 是行快照，可能早于一次保存的清扫写入。
+    // admit 边界现读：true 则先清再显式传 false —— 与清扫写入同值幂等，
+    // 无论谁先谁后，本次启动都拿到「历史未含产品提示词」并在 resume 重投
+    // 最新 developerInstructions（投递回调随后把标记写回 true）。读取失败
+    // 维持请求快照原语义。
+    if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
+      try {
+        if (await readCodexHistoryHasProductPrompt(o.id)) {
+          await writeCodexHistoryHasProductPrompt(o.id, false);
+          (o as { codexHistoryHasProductPrompt?: boolean }).codexHistoryHasProductPrompt = false;
+        }
+      } catch { /* 行读取失败则维持请求快照语义 */ }
     }
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
