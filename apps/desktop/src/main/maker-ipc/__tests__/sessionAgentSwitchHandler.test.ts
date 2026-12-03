@@ -293,6 +293,26 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+// PR #11873 review, unit: Smart Routing already chose the local account and location for a
+// cross-engine candidate. A same-device source change must not run a second provider-group pick
+// that could move the pinned local account to another group computer.
+it('keeps a Smart Routing local-account candidate on its chosen computer', async () => {
+  let row = makeRow({ agentKind: 'claude-code', model: 'opus', providerId: 'anthropic', agentDeviceId: null });
+  const resolveProviderGroupTarget = vi.fn(async () => ({ agentDeviceId: 'mini', providerId: 'openai' }));
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => ({ ...row })),
+    resolveProviderGroupTarget,
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; }),
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit: vi.fn(async () => {}) },
+  });
+  expect(result).toMatchObject({ switched: true });
+  expect(resolveProviderGroupTarget).not.toHaveBeenCalled();
+  expect(row).toMatchObject({ agentKind: 'codex', providerId: 'openai', agentDeviceId: null });
+});
+
 // Unit, PR #14279: the local Worker switch uses an async admission guard. The existing
 // successful handoff only covers a caller that stays authorized while reading history.
 it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {

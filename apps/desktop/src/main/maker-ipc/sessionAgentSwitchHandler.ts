@@ -1314,7 +1314,9 @@ export async function performSessionAgentSwitch(
     params.applyNow === true &&
     params.providerGroupRelocation !== true &&
     (targetAgentDeviceId !== currentAgentDeviceId ||
-      (typeof normalizedProviderId === 'string' && normalizedProviderId !== row.providerId)) &&
+      // 同机明确选择另一个来源才组选；智能路由已定好账号与位置的候选不再二次组选。
+      (typeof normalizedProviderId === 'string' && normalizedProviderId !== row.providerId &&
+        !params.localSubscriptionAccount && params.preserveModelGroupBinding !== true)) &&
     deps.resolveProviderGroupTarget
   ) {
     const chosen = await readBeforeAgentSwitch(deps.resolveProviderGroupTarget(sessionId, {
