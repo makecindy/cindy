@@ -66,6 +66,8 @@ import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRou
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
   forgetSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
+import { isPeerRestarting as mockIsPeerRestarting, onPeerRestartRecovered as mockOnPeerRestartRecovered } from '../../device-link/index.js';
+import { commitVolatileAppSession, getActiveAppSession } from '../../appSessionState.js';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
 
 const payloadCompression = vi.hoisted(() => ({ enabled: false, paused: false, calls: 0, finish: undefined as (() => void) | undefined }));
@@ -5464,6 +5466,101 @@ describe('shared startup lease budget', () => {
     expect(f.disposed).toEqual(['ordinary']);
     await next.close();
     expect(f.disposed).toEqual(['ordinary', 'ordinary']);
+  });
+
+  // Regression (P1 #5): `authorizeSharedTaskHistory` without an AbortSignal (as called by
+  // fork.ts / register.ts) must fence retries against account/access-epoch switches so an
+  // account switch from user A to user B never sends user A's sessionId under user B's membership.
+  it('stops direct-locate retries immediately on account switch even without an AbortSignal', async () => {
+    vi.useFakeTimers();
+    const prevSession = getActiveAppSession();
+    let restarting = true;
+    vi.mocked(mockIsPeerRestarting).mockImplementation(() => restarting);
+    try {
+      commitVolatileAppSession('cloud', 'user-a');
+      const f = fixture();
+      let locateCalls = 0;
+      historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'direct-locate') {
+          locateCalls += 1;
+          throw Object.assign(new Error('locate timed out'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return { ok: true, result: {} };
+      });
+      const pending = authorizeSharedTaskHistory(f.owner, 'sess-user-a', 'codex', 'm')
+        .then(value => ({ value }), error => ({ error }));
+      await vi.advanceTimersByTimeAsync(0);
+      // probeSharedTask performs attempt 0 + immediate attempt 1, then enters backoff timer.
+      const callsBeforeSwitch = locateCalls;
+      expect(callsBeforeSwitch).toBe(2);
+
+      // Same computer switches from user A to user B while backoff timer is pending.
+      restarting = false;
+      commitVolatileAppSession('cloud', 'user-b');
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      const settled = await pending;
+      expect('error' in settled).toBe(true);
+      expect(String((settled as { error: unknown }).error)).toContain('[SHARED_TASK_RECOVERY_denied]');
+      expect(locateCalls).toBe(callsBeforeSwitch);
+    } finally {
+      vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
+      commitVolatileAppSession(prevSession.mode, prevSession.dataOwnerId);
+    }
+  });
+
+  // Regression (P1 #6): `allocate` is a non-idempotent write on O that mints a new server
+  // generation. While O is restarting, G must wait with a read-only `caps` probe first and
+  // send `allocate` at most once — never replaying `allocate` on uncertain delivery (`INVOKE_TIMEOUT`/`LINK_CLOSED`).
+  it('waits read-only while O is restarting and never replays allocate on uncertain delivery', async () => {
+    vi.useFakeTimers();
+    let restarting = true;
+    const wakeListeners = new Set<() => void>();
+    vi.mocked(mockIsPeerRestarting).mockImplementation(() => restarting);
+    vi.mocked(mockOnPeerRestartRecovered).mockImplementation((_peer, cb) => {
+      wakeListeners.add(cb);
+      return () => { wakeListeners.delete(cb); };
+    });
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 65536, maxPayloadBytes: 1000000,
+      virtualWorkspace: true, directGuestExecution: true, agents: [{ kind: 'codex', available: true }] };
+    try {
+      const f = fixture();
+      // Case A: O is restarting -> read-only caps waits until recovery, then allocate fires ONCE;
+      // when that single allocate suffers uncertain delivery (INVOKE_TIMEOUT), it must NOT replay.
+      let ownerCapsCalls = 0;
+      let allocateCalls = 0;
+      historyInvoke.mockImplementation(async (device, _channel, [request]) => {
+        if (device === f.owner && request.op === 'caps') {
+          ownerCapsCalls += 1;
+          if (ownerCapsCalls <= 2) throw Object.assign(new Error('owner restarting'), { code: 'DEVICE_OFFLINE' });
+          return { ok: true, result: caps };
+        }
+        if (request.op === 'allocate') {
+          allocateCalls += 1;
+          throw Object.assign(new Error('reply lost after commit'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return { ok: true, result: caps };
+      });
+      const pending = authorizeSharedTaskExecutor(f.owner, 'sess-uncertain-alloc', 'codex', 'm', 'executor-m')
+        .then(value => ({ value }), error => ({ error }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ownerCapsCalls).toBe(2);
+      expect(allocateCalls).toBe(0);
+
+      // O recovers online -> wakes read-only caps probe -> proceeds to single-shot allocate.
+      restarting = false;
+      for (const wake of [...wakeListeners]) wake();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const settled = await pending;
+      expect('error' in settled).toBe(true);
+      expect(String((settled as { error: unknown }).error)).toContain('[SHARED_TASK_RECOVERY_timeout]');
+      expect(ownerCapsCalls).toBe(3);
+      expect(allocateCalls).toBe(1);
+    } finally {
+      vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
+      vi.mocked(mockOnPeerRestartRecovered).mockImplementation(() => () => {});
+    }
   });
 });
 
