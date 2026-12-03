@@ -104,6 +104,7 @@ function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] =
     setWtBranchPreferenceSaving: noop, setWtBranchSync: noop, setWtBranchPreferenceError: noop,
     setWtBaseRepo: noop, setWtSourceBranch: noop, setWtSupportsRecoveryKeyDiscard: noop,
     setWtConfirmedIneligible: noop, setWtPreferenceSaving: noop,
+    setWtOneOff: noop, setWtExistingWorktree: noop, setWtUseMainOnce: noop,
     setRemoteDraftPluginEngine: noop, forgetRemoteAlternateDraftModel: noop,
     evictDeviceCapabilities: noop, evictDeviceProviders: noop, evictDeviceGitSafetySettings: noop,
     prefetchDeviceCapabilities: noop, prefetchDeviceProviders: noop, prefetchDeviceGitSafetySettings: noop,
