@@ -16,6 +16,7 @@ export const DELIVERY_COMMAND_TOOL_NAMES = new Set([
   'Bash',
   'shell',
   'exec_command',
+  'shell_command',
   'local_shell',
   'powershell',
 ]);

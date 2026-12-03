@@ -148,6 +148,24 @@ describe('buildDeliveryReceipt', () => {
     expect(judgeCommandOutcome({ text: 'Process exited with code 0' })).toBe('exit 0');
   });
 
+  it('keeps a failed imported Codex shell_command', () => {
+    const receipt = buildDeliveryReceipt({
+      title: 'Imported history',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'shell',
+          content: { toolName: 'shell_command', toolUseId: 'shell', input: { command: 'pnpm test' } },
+        },
+        { role: 'tool_result', toolUseId: 'shell', content: 'Process exited with code 1' },
+      ],
+    });
+    expect(receipt.verification.items).toEqual([
+      { command: 'pnpm test', outcome: 'exit 1', failed: true },
+    ]);
+    expect(receipt.conversationOnly).toBe(false);
+  });
+
   it('keeps a failed Pi PowerShell command', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Windows checks',
