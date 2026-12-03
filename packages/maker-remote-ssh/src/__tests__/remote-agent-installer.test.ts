@@ -223,12 +223,14 @@ describe('remote agent installer', () => {
   // #14430: the readiness fixture always provided curl, masking wget's lack
   // of SOCKS support. Run each shipped installer with isolated fake tools.
   it.each([
-    ['SOCKS5', 'socks5://example.invalid', false, ''],
-    ['SOCKS5H', 'socks5h://example.invalid', false, ''],
-    ['SOCKS with curl', 'socks5h://example.invalid', true, 'curl'],
-    ['HTTP', 'http://example.invalid', false, 'wget'],
-    ['direct', '', false, 'wget'],
-  ] as const)('chooses compatible downloaders for %s', async (_name, proxy, hasCurl, expected) => {
+    ['SOCKS5', 'socks5://example.invalid', false, '', ''],
+    ['SOCKS5H', 'socks5h://example.invalid', false, '', ''],
+    ['SOCKS with curl', 'socks5h://example.invalid', true, 'curl', ''],
+    ['HTTP', 'http://example.invalid', false, 'wget', ''],
+    ['direct', '', false, 'wget', ''],
+    ['SOCKS bypass', 'socks5://example.invalid', false, 'wget', 'unused.invalid,.ORG,GITHUB.COM'],
+    ['SOCKS suffix mismatch', 'socks5://example.invalid', false, '', 'odejs.org,ithub.com'],
+  ] as const)('chooses compatible downloaders for %s', async (_name, proxy, hasCurl, expected, bypass) => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-download-tool-'));
     try {
       const marker = path.join(root, 'download-tool');
@@ -236,7 +238,7 @@ describe('remote agent installer', () => {
         rmSync(marker, { force: true });
         const result = spawnSync(bash, ['-s', '--', ...args], {
           cwd: root, encoding: 'utf8',
-          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, https_proxy: proxy },
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, https_proxy: proxy, no_proxy: bypass },
           input: [
             'export HOME="$PWD"',
             'uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }',
