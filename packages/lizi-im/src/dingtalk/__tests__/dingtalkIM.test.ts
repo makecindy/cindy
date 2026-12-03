@@ -225,6 +225,40 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["    ```\n", ">     ```\n> "])("escapes an outside image after over-indented fence %s", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${prefix}![outside](https://example.com/image.png)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text.replace("![outside]", "!\\[outside]"));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["HTTPS", "HtTp"])("recognizes case-insensitive %s link schemes", async (scheme) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `[docs](${scheme}://example.com)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["", "- item\n\n", "- item\n---\n", "- item\n~~~\ncode\n~~~\n"])("preserves ordinary code after a finished %s list", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
@@ -345,7 +379,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["> ", "- ", "> - "])("preserves image examples in a %s container fence", async (prefix) => {
+  it.each(["> ", "- ", "> - ", "- - ", "> - - ", "- - > "])("preserves image examples in a %s container fence", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -647,7 +681,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["# ", "> ", "- ", "1. "])("preserves the %s block prefix on continuation messages", async (prefix) => {
+  it.each(["# ", "> ", "- ", "1. ", "- - ", "> - - ", "- > - "])("preserves the %s block prefix on continuation messages", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });

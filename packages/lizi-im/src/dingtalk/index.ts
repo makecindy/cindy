@@ -1122,10 +1122,31 @@ function formatMarkdownChunk(
   );
 }
 
+function markdownContainerPrefix(text: string): { length: number; quoteDepth: number; listIndents: number[] } {
+  let length = 0;
+  let quoteDepth = 0;
+  const listIndents: number[] = [];
+  for (;;) {
+    const quote = text.slice(length).match(/^ {0,3}>[ \t]?/);
+    if (quote) {
+      length += quote[0].length;
+      quoteDepth += 1;
+      continue;
+    }
+    const item = text.slice(length).match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
+    if (!item) break;
+    // Five or more spaces after a list marker leave indented code, rather
+    // than extending the list's content column by all of that whitespace.
+    length += item[0].length - (item[1].length > 4 ? item[1].length - 1 : 0);
+    listIndents.push(length);
+  }
+  return { length, quoteDepth, listIndents };
+}
+
 function markdownBlockPrefix(text: string): string {
-  return text.match(
-    /^(?: {0,3}>[ \t]?)+(?: {0,3}(?:#{1,6}|[-+*]|\d+\.)[ \t]+)?|^ {0,3}(?:#{1,6}|[-+*]|\d+\.)[ \t]+/,
-  )?.[0] ?? "";
+  const containers = markdownContainerPrefix(text);
+  const heading = text.slice(containers.length).match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
+  return text.slice(0, containers.length) + heading;
 }
 
 function safeMarkdownChunkBoundary(
@@ -1222,7 +1243,7 @@ function findMarkdownChunkSpans(text: string): {
     const start = labelOpeners.pop();
     if (start === undefined || index - start <= 1 || index - start > 513 ||
       (text[start - 1] === "!" && !markdownEscaped(text, start - 1)) ||
-      !/^\(https?:\/\//.test(syntax.slice(index + 1, index + 10))) continue;
+      !/^\(https?:\/\//i.test(syntax.slice(index + 1, index + 10))) continue;
     const destinationStart = index + 2;
     let end = destinationStart;
     let depth = 0;
@@ -1425,30 +1446,60 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
 function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
-  let list: { quoteDepth: number; indent: number } | undefined;
-  const fences = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d+\.)[ \t]+)?)(`{3,}|~{3,})([^\n]*)(?:\n|$)/;
+  const listIndents: number[] = [];
+  const blockBoundaries = markdownInlineBlockBoundaries(text);
+  let indentedBlock = false;
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const quote = line[0].match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-    const quoteDepth = quote.replace(/[^>]/g, "").length;
-    const content = line[0].slice(quote.length);
-    const indent = content.match(/^[ \t]*/)?.[0].length ?? 0;
-    if (fence && (quoteDepth < fence.quoteDepth ||
-      (fence.listIndent > 0 && content.trim() && indent < fence.listIndent))) {
+    const indent = quote.length + (line[0].slice(quote.length).match(/^[ \t]*/)?.[0].length ?? 0);
+    const blank = !line[0].slice(quote.length).trim();
+    if (!fence && !blank && blockBoundaries.has(line.index - 1)) {
+      while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
+    }
+    const parseLine = () => {
+      let low = 0;
+      let high = listIndents.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (listIndents[middle] <= indent) low = middle + 1;
+        else high = middle;
+      }
+      const base = Math.max(quote.length, listIndents[low - 1] ?? 0);
+      const containers = markdownContainerPrefix(line[0].slice(base));
+      return {
+        content: line[0].slice(base + containers.length).replace(/\r?\n$/, ""),
+        quoteDepth: quote.replace(/[^>]/g, "").length + containers.quoteDepth,
+        listIndents: containers.listIndents.map((value) => base + value),
+      };
+    };
+    let parsed = parseLine();
+    if (fence && (parsed.quoteDepth < fence.quoteDepth ||
+      (fence.listIndent > 0 && !blank && indent < fence.listIndent))) {
       ranges.push({ start: fence.start, end: line.index, block: true });
       fence = undefined;
+      if (!blank) while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
+      parsed = parseLine();
     }
     if (!fence) {
-      if (list && (quoteDepth !== list.quoteDepth || (content.trim() && indent < list.indent))) list = undefined;
-      const item = content.match(/^[ \t]*(?:[-+*]|\d+\.)[ \t]+/);
-      if (item) list = { quoteDepth, indent: item[0].length };
+      for (const contentColumn of parsed.listIndents) {
+        while (listIndents.length && listIndents[listIndents.length - 1] >= contentColumn) listIndents.pop();
+        listIndents.push(contentColumn);
+      }
+      const relativeIndent = parsed.content.match(/^[ \t]*/)?.[0].length ?? 0;
+      if (relativeIndent >= 4 && (indentedBlock || line.index === 0 || blockBoundaries.has(line.index - 1))) {
+        ranges.push({ start: line.index, end: line.index + line[0].length, block: true });
+        indentedBlock = true;
+        continue;
+      }
+      if (!blank) indentedBlock = false;
     }
-    const match = line[0].match(fences);
+    const match = parsed.content.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/);
     if (!match) continue;
     if (!fence) {
-      if (!isMarkdownFenceOpener(match[2], match[3])) continue;
-      fence = { start: line.index, marker: match[2][0], length: match[2].length, quoteDepth, listIndent: list?.indent ?? 0 };
-    } else if (quoteDepth === fence.quoteDepth && match[2][0] === fence.marker && match[2].length >= fence.length && !match[3].trim()) {
+      if (!isMarkdownFenceOpener(match[1], match[2])) continue;
+      fence = { start: line.index, marker: match[1][0], length: match[1].length, quoteDepth: parsed.quoteDepth, listIndent: listIndents.at(-1) ?? 0 };
+    } else if (parsed.quoteDepth === fence.quoteDepth && match[1][0] === fence.marker && match[1].length >= fence.length && !match[2].trim()) {
       ranges.push({ start: fence.start, end: line.index + line[0].length, block: true });
       fence = undefined;
     }
@@ -1460,7 +1511,7 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
   );
   const next = new Map<number, number>();
   const closing = new Map<number, number>();
-  const boundaries = [...markdownInlineBlockBoundaries(text)];
+  const boundaries = [...blockBoundaries];
   let boundaryIndex = boundaries.length - 1;
   for (let index = ticks.length - 1; index >= 0; index -= 1) {
     while (boundaryIndex >= 0 && boundaries[boundaryIndex] >= ticks[index].index) {
