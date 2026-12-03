@@ -766,6 +766,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 避免极端竞态下(AsyncStorage 比整轮 loadHome 还慢)用缓存复活已被 removeDevice 清掉的 shard。
   const lastSyncedAtRef = useRef<number | null>(null);
   const [devices, setDevices] = useState<DeviceView[]>([]);
+  const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
   const [deviceIdentityCacheReady, setDeviceIdentityCacheReady] = useState(false);
   // 首页列表缓存(设备+会话快照)是否已尝试种入:首次 loadHome 等它先落地,保证「先画缓存、
   // fresh 回来再覆盖」的顺序确定性(规则 7),缓存为空时该状态同样置 true、行为与现状一致。
@@ -802,6 +803,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // the normal read path revalidate; do not run ghost/mirror cleanup here.
     devicesRef.current = [];
     setDevices([]);
+    setDirectoryAuthoritative(false);
     lastSyncedAtRef.current = null;
     setLastSyncedAt(null);
     setRefreshing(true);
@@ -1047,6 +1049,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pinnedDragRef.current = null;
 
     setDevices([]);
+    setDirectoryAuthoritative(false);
     setHomeListCacheHydrated(false);
     setDisplayOrderSeed(null);
     setRefreshing(false);
@@ -1674,6 +1677,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
+      const directoryComplete = !staleDirectory && res.partial !== true;
       let budgetToken = 0;
       if (res.displayBudget) {
         budgetToken = armDirectoryBudget(directoryRequestedAt, res.displayBudget.remainingMs, res.stale !== true);
@@ -1687,6 +1691,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         // expiry timer will trigger a live re-read.
         devicesRef.current = [];
         setDevices([]);
+        setDirectoryAuthoritative(false);
         setRefreshing(true);
         return;
       }
@@ -1708,6 +1713,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 补当前显示范围。scope effect 看到的 owner 已在上面领取，不会重复派发。
       devicesRef.current = serverDevices;
       setDevices(serverDevices);
+      setDirectoryAuthoritative(directoryComplete && res.accountDirectory === true);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
         current,
         new Set(availableRows.map((item) => item.device.deviceId)),
@@ -1731,7 +1737,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 整表对账:REST 全量清单对“设备是否仍绑定”是权威。冷启动从缓存种入、
       // 随后被解绑(完全不在清单里)的设备不会出现在状态分类里,按差集硬清 shard;
       // 这与短暂 offline 不同,否则幽灵项会被快照回写无限续存。
-      if (!staleDirectory) {
+      if (directoryComplete) {
         const knownDeviceIds = new Set(deviceRows.map((item) => item.device.deviceId));
         const ghostDeviceIds = new Set<string>();
         for (const session of remoteSessionStore.getSessions()) {
@@ -1786,6 +1792,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       } else {
         devicesRef.current = [];
         setDevices([]);
+        setDirectoryAuthoritative(false);
       }
       if (selectedDeviceIdRef.current === selectedDeviceIdAtSyncStart) {
         setError(failures.length > 0 ? failures : null);
@@ -2180,6 +2187,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (rosterVersion === 0) return;
     devicesRef.current = [];
     setDevices([]);
+    setDirectoryAuthoritative(false);
     setDeviceConnectionStates({});
   }, [rosterVersion]);
 
@@ -2199,7 +2207,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 当前设备,首页归并进哪张卡、详情页就能看到同样这批会话(消除「卡片 N 条、点进去 N-1 条」)。
   useEffect(() => {
     remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
-  }, [devices]);
+    remoteSessionStore.setDeviceDirectory(
+      devices.map((device) => ({
+        deviceId: device.deviceId,
+        name: device.name,
+        online: device.online,
+        isSelf: device.isSelf,
+      })),
+      directoryAuthoritative,
+    );
+  }, [devices, directoryAuthoritative]);
 
   useEffect(() => {
     if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;
@@ -3888,7 +3905,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }) => (
     <HomeListRow
       inboxMode={taskListMode === 'inbox'}
-      inboxActions={section.key.startsWith('inbox-')}
+      inboxActions={section.key.startsWith('inbox-') && section.key !== 'inbox-working'}
+      workingSection={section.key === 'inbox-working'}
       expandedAutomationGroups={expandedAutomationGroups}
       isLastPinnedRow={section.key === 'pinned' && index === section.data.length - 1 && sections.length > 1}
       item={item}
@@ -4251,7 +4269,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
     if (clear?.status !== 'success') return;
     const launch = (origin: InboxClearOrigin) => {
-      playHaptic('commit');
+      if (!clear.skipCelebrationHaptic) playHaptic('success');
       setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
     };
     if (clear.origin) {
@@ -5883,6 +5901,7 @@ function HomeListRowInner({
   item,
   inboxMode,
   inboxActions,
+  workingSection = false,
   machineIdentity,
   nextIsBlock,
   onArchive,
@@ -5920,6 +5939,7 @@ function HomeListRowInner({
 }: {
   inboxMode: boolean;
   inboxActions: boolean;
+  workingSection?: boolean;
   expandedAutomationGroups: readonly string[];
   /** 置顶段的末行与下一段共用分隔线。 */
   isLastPinnedRow: boolean;
@@ -6050,6 +6070,7 @@ function HomeListRowInner({
       disableLongPressOptions={Boolean(pinnedDragGesture)}
       dragging={pinnedDragging}
       inboxMode={inboxMode}
+      workingSection={workingSection}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={nextIsBlock || isLastPinnedRow}
       item={item.item}
@@ -6076,6 +6097,7 @@ function HomeListRowInner({
   return (
     <SwipeableSessionRow
       inboxMode={inboxActions}
+      hideRightActions={workingSection}
       pinnedSection={item.source === 'pinned'}
       onSnooze={swipe.onSnooze}
       onComplete={swipe.onComplete}
@@ -6102,6 +6124,7 @@ export const HomeSessionRow = memo(HomeSessionRowInner, homeRowPropsEqual);
 function HomeSessionRowInner({
   accessibilityHint,
   inboxMode = false,
+  workingSection = false,
   asBlock = false,
   automationChildTestID,
   automationChildrenTestID,
@@ -6139,6 +6162,7 @@ function HomeSessionRowInner({
    */
   asBlock?: boolean;
   inboxMode?: boolean;
+  workingSection?: boolean;
   automationChildTestID?: string;
   automationChildrenTestID?: string;
   canMoveDown?: boolean;
@@ -6301,6 +6325,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
               break;
@@ -6317,6 +6342,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
             : onLongPress}
