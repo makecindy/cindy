@@ -369,8 +369,8 @@ export interface ProviderGroupBeforeSendOptions {
 
 /** 一次终态错误的处理结局(调用方据此结算换电脑期间先不呈现的那次错误)。 */
 export interface ProviderGroupTurnErrorHooks {
-  /** Async checks declined ownership before switching; true transfers back to interrupted-turn recovery. */
-  notHandled?(): boolean;
+  /** Group recovery declined or exhausted its candidates; true transfers to interrupted-turn recovery. */
+  notHandled?(token: number): boolean;
   /** 不换了，马上交回原有处理(报错与额度重置后自动继续)：先把错误放出来。 */
   beforeFallback?(): void;
   /** Per-turn fallback retains its caller's run identity even when the token is rearmed. */
@@ -630,6 +630,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
        * 不当成「问题不在连接」直接换。次数照算，那台反复断也只这 5 次。
        */
       connectionLost?: boolean;
+      /**
+       * 远端宿主刚重启时，设备可能已在线但插件引擎/供应商目录仍在预热，首次或短期探测会返回
+       * `unavailable`。开启后同样按退避窗口重试，等预热完成原地恢复；用尽仍不可用再 `gone`。
+       */
+      retryUnavailable?: boolean;
       /** 发送被停止：退避与现读都立刻停下。 */
       signal?: AbortSignal;
       /** 已经确认这台用不了(组的状态里冷却中、离线已久)：不等，直接 `gone`。只在确实连不上、要开始等时问。 */
@@ -648,7 +653,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     if (!options?.knownOffline) {
       const first = await probe();
       if (!current()) return 'stopped';
-      if (first === 'unavailable') return 'gone';
+      if (first === 'unavailable' && !options?.retryUnavailable) {
+        deps.log.info('provider group: the computer is unavailable; not waiting', { sessionId, member: memberKey });
+        return 'gone';
+      }
       if (first === 'ok') {
         if (!options?.connectionLost) return 'reachable';
         const attempt = nextReconnectAttempt(sessionId, memberKey);
@@ -682,7 +690,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         deps.log.info('provider group: the computer came back', { sessionId, member: memberKey, attempt });
         return 'back';
       }
-      if (state === 'unavailable') return 'gone';
+      if (state === 'unavailable' && !options?.retryUnavailable) {
+        deps.log.info('provider group: the computer became unavailable; switching', { sessionId, member: memberKey, attempt });
+        return 'gone';
+      }
     }
   }
 
@@ -857,7 +868,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
     cool(providerId, memberKey, cause, resetAt, model) {
       if (!isAccountCause(cause)) return;
-      router.markCooling(providerId, memberKey, coolUntil(cause, resetAt), cause === 'usage-limit' ? model : undefined);
+      router.markCooling(providerId, memberKey, coolUntil(cause, resetAt),
+        cause === 'usage-limit' || cause === 'overload' ? model : undefined);
     },
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;
@@ -947,7 +959,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       cool(providerId, memberKey, cause, resetAt, model) {
         // 连不上、起不来只由发现它的这台电脑自己避开(这一轮已试过)，不替全组判断：可能只是这台连不过去。
         if (!isAccountCause(cause)) return;
-        void remote.cool(ownerDeviceId, { providerId, memberKey, cause, resetAt, ...(cause === 'usage-limit' ? { model } : {}) }).catch((error) => {
+        void remote.cool(ownerDeviceId, {
+          providerId,
+          memberKey,
+          cause,
+          resetAt,
+          ...(cause === 'usage-limit' || cause === 'overload' ? { model } : {}),
+        }).catch((error) => {
           deps.log.warn('provider group: reporting a computer to cool down failed', { error: errorText(error) });
         });
       },
@@ -1340,13 +1358,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
 
-  /** true = 已由本机制处理(含它自己交回原有处理)；false = 不归它管，调用方照常交回。 */
+  /** true = 已处理；false = 交回原令牌；数字 = 用重新登记的令牌交回。 */
   async function failover(
     sessionId: string,
     signals: InterruptedTurnErrorSignals,
     token: number,
     hooks: ProviderGroupTurnErrorHooks | undefined,
-  ): Promise<boolean> {
+  ): Promise<boolean | number> {
     const decision = decide(sessionId, signals, 'run');
     if (decision.action !== 'switch') return false;
     // 交接会关闭旧会话(关闭撤销限额等待)：先取得这次错误的重试入口。终态错误后会话也可能在下面的检查期间自己关闭
@@ -1374,7 +1392,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             || !(await deps.isFailoverEligible(sessionId, { kind: 'restart', verifiedGroup: true }))) return false;
         }
         if (!lease) return true;
-        await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack) => {
+        let restartResult: boolean | number = true;
+        await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent) => {
           // Unlike a group relocation, this keeps the local Session alive. Its
           // original candidate must still exist: explicit close cancels it even
           // though the reusable recovery lease remains for a manual retry.
@@ -1386,7 +1405,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           // and probe the pinned M, without exposing its identity in the activity row.
           const outcome = await awaitReturn(sessionId, row, row.agentDeviceId!, restartIsCurrent, (attempt) => {
             hooks?.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
-          }, { connectionLost: true, ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}) }).catch((error: unknown) => {
+          }, {
+            connectionLost: true,
+            retryUnavailable: true,
+            ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}),
+          }).catch((error: unknown) => {
             // A pending probe can reject after explicit close. Do not let the
             // group's general fallback rearm a candidate that close cancelled.
             if (!restartIsCurrent()) return 'stopped' as const;
@@ -1409,10 +1432,12 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             hooks?.switching?.();
             const handled = await failoverRun(sessionId, signals, token, hooks,
               { ...decision, connection: null }, lease, run, directRecovery);
-            if (!handled) handBack();
+            if (handled !== true && isCurrent()) {
+              restartResult = handled;
+            }
           }
         });
-        return true;
+        return restartResult;
       }
       return await failoverRun(sessionId, signals, token, hooks, decision, lease, run, directRecovery);
     } finally {
@@ -1430,7 +1455,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     lease: object | null,
     run: SwitchRun,
     directRecovery: DirectGuestRecovery | null | undefined,
-  ): Promise<boolean> {
+  ): Promise<boolean | number> {
     const { cause } = decision;
     const existingBinding = deps.readBinding(sessionId);
     // A migrated mixed account group can have no computer-group binding (or a
@@ -1497,6 +1522,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     // 用户已接手时什么都不做。
     if (!lease) return true;
     const boundRow = { ...row, model: row.model };
+    let result: boolean | number = true;
     await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack, setAccountSwitchChecked) => {
       // 连不上先等那台恢复：恢复了留在原电脑继续这一轮(不交接)，等不到再换。
       if (decision.connection) {
@@ -1516,13 +1542,21 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         if (waited) hooks?.switching?.();
       }
-      await switchUntilSettled({
+      const outcome = await switchUntilSettled({
         sessionId, signals, decision, binding, source, config, row: boundRow, current, lease, isCurrent, handBack, hooks,
         setAccountSwitchChecked,
         onRelocationMutationStart: run.onRelocationMutationStart,
       });
+      if (outcome !== 'exhausted' || !isCurrent()) return;
+      if (signals.reason === 'remote_agent_restarted') {
+        const fallbackToken = deps.leaseRecovery(sessionId, token) === lease
+          ? token : deps.rearmContinue(sessionId, lease, null);
+        if (fallbackToken !== null) result = fallbackToken;
+      } else {
+        handBack();
+      }
     });
-    return true;
+    return result;
   }
 
   /**
@@ -1766,7 +1800,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     setAccountSwitchChecked: (checked: boolean) => void;
     onRelocationMutationStart?: () => void;
     hooks: ProviderGroupTurnErrorHooks | undefined;
-  }): Promise<void> {
+  }): Promise<'exhausted' | void> {
     const { sessionId, signals, decision, binding, source, config, row, current, lease, isCurrent, handBack, hooks } = input;
     const { cause } = decision;
     // 撞限、登录失效或过载的只是这台电脑上的一个账号：它的账号池里另一个账号此刻能接时，这台不冷却、不记试过，仍和其他
@@ -1817,8 +1851,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         deps.log.info('provider group: no computer left to switch to', { sessionId, cause, tried: tried().size });
         resetRound(sessionId);
-        handBack();
-        return;
+        return 'exhausted';
       }
       if (accountSwitch !== null && pick.member.key === current.key) {
         // 组策略挑中了原电脑：不交接到别处，续跑的发送前检查把任务交接到这台的另一个账号(与普通任务的账号间
@@ -2254,21 +2287,22 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async onTurnError(sessionId, signals, token, hooks) {
-      let handled = false;
+      let handled: boolean | number = false;
       try {
         handled = await failover(sessionId, signals, token, hooks);
       } catch (error) {
         deps.log.warn('provider group: automatic switch failed', { sessionId, error: errorText(error) });
       }
-      if (handled) {
+      if (handled === true) {
         deps.commitExternalAutomaticRecovery?.(sessionId);
         return;
       }
       deps.releaseExternalAutomaticRecovery?.(sessionId);
-      if (hooks?.notHandled?.()) return;
+      const fallbackToken = typeof handled === 'number' ? handled : token;
+      if (hooks?.notHandled?.(fallbackToken)) return;
       hooks?.beforeFallback?.();
-      if (hooks?.fallback) hooks.fallback(token);
-      else deps.fallback(sessionId, signals, token);
+      if (hooks?.fallback) hooks.fallback(fallbackToken);
+      else deps.fallback(sessionId, signals, fallbackToken);
     },
 
     async beforeSend(sessionId, options) {

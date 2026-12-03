@@ -485,7 +485,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   pathTo(deviceId: string): 'direct' | 'relay' | null { return this.peers.get(this.sessionDevice(deviceId) ?? deviceId)?.channel.path?.() ?? null; }
   /** A local dial can be in progress even when the cached directory marks the peer offline. */
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
-  peerSnapshot(deviceId: string): {
+  peerSnapshot(deviceId: string, mode?: 'passive'): {
     path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
     /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`), or `'webrtc'` for TURN; null until known. */
     peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
@@ -495,12 +495,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     const channel = this.peers.get(resolvedId)?.channel, path = channel?.path?.();
     if (!channel || !path) return null;
+    const metrics = channel.pathMetrics?.(mode);
     const rtt = channel.stats?.()?.srttUs;
-    const metrics = channel.pathMetrics?.();
+    const rttMs = metrics?.webrtcRttMs !== undefined
+      ? metrics.webrtcRttMs
+      : typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null;
     const usesSharedRelay = channel.usesSharedRelay?.() ?? (path === 'relay');
     return {
       path,
-      rttMs: typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null,
+      rttMs,
       usesSharedRelay,
       ...(metrics ? {
         directRttMs: metrics.directRttMs,
@@ -1118,7 +1121,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.pending.delete(deviceId);
     // The peer dialed again, after the simultaneous-dial window or to replace its own earlier dial: it no longer holds the
     // connection this one replaced.
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) this.reportLostLinkOpen(deviceId, previous);
+    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+      this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
+    } else if (!previous) {
+      // No connection to replace: the one the last link-open was written to has already closed (its onClose reported the
+      // peer offline before this redial, in either direction). A link-open queued meanwhile was just written here, not lost.
+      this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
+    }
     const direct = channel.directAddress?.();
     if (direct) this.options.onDirectAddress?.(deviceId, direct);
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);
@@ -1200,11 +1209,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * its link-open to the connection its computer had dropped; the computer dialed again and then dropped every reliable
    * frame as arriving before the link, until the request timed out 30 s later. Tell Device Link (LINK_OPEN_LOST), which
    * knows whether its caller still waits and writes the link-open again with its id. Invokes are not reported: they may
-   * have run.
+   * have run. 2026-12-02 (Nara iOS resume): the same loss when that connection closed first and the peer dialed again
+   * afterwards; `lost` says which earlier connections count.
    */
-  private reportLostLinkOpen(deviceId: string, lost: Peer): void {
+  private reportLostLinkOpen(deviceId: string, lost: (connection: number) => boolean): void {
     const last = this.lastLinkOpens.get(deviceId);
-    if (!last || last.via !== lost.connection || !this.sentRequests.has(last.id)) return;
+    if (!last || last.via === undefined || !lost(last.via) || !this.sentRequests.has(last.id)) return;
     this.lastLinkOpens.delete(deviceId);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', id: last.id,
       payload: { code: LINK_OPEN_LOST, message: 'link-open written to a replaced connection', dst: deviceId } } as Envelope);

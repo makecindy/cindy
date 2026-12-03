@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
+import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-brain/PluginUiContributions';
@@ -81,13 +82,45 @@ function LongInlineCodeFixture() {
   // max width. Mirrors the issue screenshot, where one long `*.tsx` name pushed
   // the whole paragraph outside the bubble edge.
   const longToken = 'src/renderer/features/workflow/components/JudgeAttributeFieldWithVeryLongName.tsx';
+  // #11631: ten independent inline-code fragments in one message. The report
+  // is about a *run* of fragments, not one long token, so the run has to be
+  // laid out too. Two shapes:
+  //  - every name fits on one line, the run breaks between fragments;
+  //  - one name is longer than a narrow message column, so the run can only
+  //    break *inside* a fragment — the shape the report shows, where the cut
+  //    landed in the middle of an identifier.
+  const serviceNames = [
+    'order-sync',
+    'inventory-ledger',
+    'payment-router',
+    'shipping-orchestrator',
+    'catalog-indexer',
+    'notification-relay',
+    'pricing-engine',
+    'tax-calculator',
+    'fulfillment-planner',
+    'customer-profile',
+  ];
+  const longServiceName = 'ShippingOrchestrationDispatchRegistryClientFacade';
   const content = [
     `工作区里还有另一处正在修改的改动不属于我，涉及 \`${longToken}\`、\`attributeJudge.ts\`、\`useWorkflowModelDict.ts\`。我都没有改动，也没有提交。`,
     '',
     `单个超长 token 独占一段时的极限情况：\`${'a'.repeat(220)}.tsx\``,
+    '',
+    `这一段是十个用顿号连起来的独立服务名：${serviceNames.map((name) => `\`${name}\``).join('、')}。`,
+    '',
+    `这一段里有一个名字比消息列还长：${[...serviceNames.slice(0, 5), longServiceName].map((name) => `\`${name}\``).join('、')}。`,
   ].join('\n');
   return <main className="p-4" data-ui-page-subject>
-    <section data-testid="long-inline"><MarkdownRenderer content={content} workingDir="" allowPrivilegedLinks={false} /></section>
+    {/* #11631 review: render through the real AssistantMessage, which defaults
+        allowPrivilegedLinks=true — plain inline code then goes through
+        InlineCodeWithTarget, the branch assistant replies actually use. Calling
+        MarkdownRenderer with allowPrivilegedLinks={false} exercised the other
+        <code> branch, so the real one could lose the wrap class unnoticed. */}
+    <section data-testid="long-inline"><AssistantMessage
+      pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={content} workingDir="" currentSessionId="fixture-bidi"
+      messageClientId="long-inline-code" agentKind="cc" /></section>
   </main>;
 }
 

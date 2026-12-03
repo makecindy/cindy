@@ -1020,7 +1020,7 @@ describe('guest provider access and usage', () => {
     const doneGate = new Promise<void>(resolve => { releaseDone = resolve; });
     const tunnel = vi.spyOn(runTunnel, 'createRunTunnel').mockResolvedValue({
       url: 'http://127.0.0.1:1', token: 'invalid-fixture', sendWs() {}, closeWs() {},
-      linkActivity: () => new TunnelLinkActivity().snapshot(), async close() {},
+      linkActivity: () => new TunnelLinkActivity().snapshot(), mcpHandshakes: () => ({}), async close() {},
     });
     const host = makeHost([], {
       events: async function* () {
@@ -1243,7 +1243,7 @@ describe('#6479 bounded resume projection', () => {
         return {
           url: 'http://127.0.0.1:1', token: '6479-invalid-fixture-token',
           sendWs() { throw new Error('Unexpected network path in #6479 regression'); },
-          closeWs() {}, linkActivity: () => activity.snapshot(), async close() {},
+          closeWs() {}, linkActivity: () => activity.snapshot(), mcpHandshakes: () => ({}), async close() {},
         };
       });
       const source = (platform === 'win32' ? path.win32 : path.posix).join(workingDir, 'note.md');

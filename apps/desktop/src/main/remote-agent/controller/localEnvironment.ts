@@ -20,7 +20,7 @@ export function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalM
       }
       targets.set(server.name, { url: server.url, headers });
     } else {
-      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {} });
+      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {}, localBridge: true });
     }
   }
   return targets;

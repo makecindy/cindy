@@ -49,8 +49,10 @@ import {
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop';
+import { desktopCloudComputerClient } from './cloudComputerClient';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { deviceLinkApiFetch, resolveDeviceLinkApiBase } from './deviceLinkApi.desktop.js';
+import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import {
   __resetDirectoryThrottleForTests,
   clearDirectoryRetryDeadline,
@@ -103,6 +105,7 @@ import {
   restoreController,
   broadcast,
   applyControllerDisplayNameListSnapshot,
+  noteControllerDisplayName,
   applyControllerPresenceListSnapshot,
   beginControllerDisplayNameDirectoryRefresh,
   captureControllerDisplayNameRequestEpoch,
@@ -501,6 +504,8 @@ export async function handleSetDeviceControlEnabled(
 
 type DeviceListResult = {
   devices: DeviceLinkDeviceView[];
+  /** This snapshot covers the account, not just a selected relay or transport. */
+  accountDirectory?: true;
   /** True only when this is the bounded last-known directory, not a fresh REST answer. */
   stale?: true;
   /**
@@ -615,10 +620,12 @@ export function handleListDevices(
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
       }, DIRECTORY_READ_TIMEOUT_MS);
       issuedSeq = currentDirectoryRetrySequence();
-      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean }>(
+      const officialRelay = activeSelfHostedRelay() === null;
+      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean; encryptedOnly?: true }>(
         '/api/device-link/devices',
         { timeoutMs: DIRECTORY_READ_TIMEOUT_MS, signal: controller.signal },
-      ).catch((error: unknown) => {
+      ).then(result => ({ ...result, accountDirectory: officialRelay && result.encryptedOnly !== true }))
+        .catch((error: unknown) => {
         // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
         // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
         // 目录压力。期限按桶身份(账号成员) + 中转记:换账号不该继承上一个账号的限流期限,
@@ -800,6 +807,7 @@ export function handleListDevices(
           return stale ? { ...device, online: false } : device;
         }),
         ...(stale ? { stale: true as const } : {}),
+        ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
         // 一条腿读到的目录:行是新鲜的,但缺席不算数 —— 渲染侧据此不剪枝、继续追问。
         ...(partial ? { partial: true as const } : {}),
         // Never drop an exhausted budget: absent means an old endpoint with no
@@ -910,11 +918,15 @@ export async function handleRenameDevice(
   } else {
     throwIpcError('INVALID_PARAMS', 'name is required');
   }
+  const owner = activeOwnerScopeKey();
   try {
     const renamed = await deps.apiFetch<{ deviceId: string; name: string; manualName?: string | null }>(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'PATCH', body: { name: nextName } },
     );
+    if (activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+      noteControllerDisplayName(deviceId, renamed.name, { selfName: null });
+    }
     return renamed;
   } catch (err) {
     rethrowServerError(err);
@@ -2432,6 +2444,22 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       baseUrl:() => getClientEndpoint('modelAccessApiBaseUrl'), cache:'no-store',
       timeoutMs:5000, redactErrorDetails:true, expectedErrors:[{status:403},{status:404}],
     });
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.power(payload);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const computerId =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { computerId?: unknown }).computerId
+        : undefined;
+    return desktopCloudComputerClient.reconnect(computerId);
   });
   ipcMain.handle(
     DEVICE_LINK_INVOKE.LIST_DEVICES,

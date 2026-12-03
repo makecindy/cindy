@@ -431,7 +431,7 @@ export interface CodexDownshiftModelRejection {
  * Intentionally carries no raw upstream body or user text.
  */
 export interface CodexUpstreamCapacitySignal {
-  code: 'server_is_overloaded' | 'slow_down' | 'at_capacity';
+  code: 'server_is_overloaded' | 'server_overloaded' | 'slow_down' | 'at_capacity';
   status?: number;
   retryAfterMs?: number;
   observedAt: number;
