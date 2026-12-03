@@ -20,6 +20,7 @@ const drafts = {
   },
 };
 import { applyScreenshotComposeRequest } from '../screenshotTaskHandoff';
+import { registerComposerTarget } from '../composerScreenshot';
 import { resolveScreenshotTranslationLanguage } from '../../../../shared/screenshotTranslation';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
@@ -165,14 +166,19 @@ describe('screenshot draft restoration', () => {
     await i18n.changeLanguage('en');
   });
 
-  // 用户需求：截图「添加到输入框」回到发起的输入框或当前打开的任务，不开新任务也不发送。
-  // 既有用例只覆盖新任务草稿；最小失败输入为带 target 的 attach，以及任务页 / 设置页路由。
-  // tier: unit，使用真实进程内草稿存储。
+  // 用户需求：截图「添加到输入框」回到发起的输入框或此刻可见的输入框，不开新任务也不发送。
+  // 评审指出按路由推断会漏掉排队消息编辑（queue-edit:* 草稿）与伙伴任务页（/bots/.../session/...）；
+  // 最小失败输入为：可见输入框用 queue-edit 键、伙伴页路由、只有隐藏的保活输入框。
+  // tier: unit，使用真实进程内草稿存储与真实输入框登记表；输入框元素只模拟可见性。
+  const composer = (visible: boolean) => () =>
+    ({ isConnected: true, checkVisibility: () => visible }) as unknown as HTMLElement;
   it.each([
-    ['composer target', { draftKey: 'task-a' }, '/settings', 'task-a', null],
-    ['visible task', undefined, '/cc-agent/task-b', 'task-b', null],
-    ['no open task', undefined, '/settings', NEW_MAKER_DRAFT_KEY, '/cc-agent/new'],
-  ] as const)('adds the screenshot to the %s input box', (_case, target, pathname, draftKey, route) => {
+    ['composer target', { draftKey: 'task-a' }, [], '/settings', 'task-a', null],
+    ['queue edit', undefined, [['task-b', false], ['queue-edit:task-b:c1', true]], '/cc-agent/task-b', 'queue-edit:task-b:c1', null],
+    ['buddy task', undefined, [['task-c', true]], '/bots/bot-1/session/task-c', 'task-c', null],
+    ['no visible', undefined, [['task-hidden', false]], '/settings', NEW_MAKER_DRAFT_KEY, '/cc-agent/new'],
+  ] as const)('adds the screenshot to the %s input box', (_case, target, composers, pathname, draftKey, route) => {
+    const unregister = composers.map(([key, visible]) => registerComposerTarget(key, composer(visible)));
     saveDraft(draftKey, original);
     const navigate = vi.fn();
     applyScreenshotComposeRequest({ ...request('attach', 'attach'), ...(target ? { target } : {}) }, navigate, pathname);
@@ -180,8 +186,10 @@ describe('screenshot draft restoration', () => {
     expect(JSON.stringify(draft?.text)).toContain('my original draft');
     expect(draft?.attachments.map((file) => file.url)).toEqual(['image:attach']);
     expect(takeComposerSubmitRequest(draftKey)).toBeNull();
+    for (const [key] of composers) if (key !== draftKey) expect(getDraft(key)).toBeUndefined();
     if (route) expect(navigate).toHaveBeenCalledWith(route);
     else expect(navigate).not.toHaveBeenCalled();
+    unregister.forEach((dispose) => dispose());
     clearDraft(draftKey);
   });
 });

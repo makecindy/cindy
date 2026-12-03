@@ -3,8 +3,9 @@
  *
  * main 已把截图按粘贴图片同一条草稿链路入仓, 这里只写草稿:
  * - 「添加到输入框」: 截图追加到输入框草稿, 不改文字也不发送。从输入框「+」发起的
- *   截图回到发起的那个输入框; 从全局快捷键发起时添加到当前打开的任务, 没有打开的
- *   任务就添加到新任务输入框;
+ *   截图回到发起的那个输入框; 从全局快捷键发起时添加到主窗口此刻可见的输入框 (按它
+ *   实际使用的草稿键, 含排队消息编辑与伙伴任务页), 没有可见的输入框就添加到新任务
+ *   输入框;
  * - 「问 Cindy」: 截图追加到新任务草稿, 保留已有文字与附件, 用户自己写问题再发;
  * - 「翻译 / 解释 / 提取文字」: 一键出结果 —— 截图 + 预设提示词作为新任务直接发出
  *   (用户点的就是这个动作, 不再叠确认)。发送走输入框的普通发送路径
@@ -16,7 +17,7 @@
  */
 
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
-import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
+import { resolveVisibleComposerDraftKey } from './composerScreenshot';
 import i18n from '@/i18n';
 import { resolveScreenshotTranslationLanguage, screenshotTranslationLanguageName } from '../../../shared/screenshotTranslation';
 import { requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
@@ -138,7 +139,7 @@ export function applyScreenshotComposeRequest(
   if (!isDataOwnerPushStampCurrent(request.ownerStamp)) return;
   if (request.action === 'attach') {
     const draftKey = request.target?.draftKey
-      ?? resolveAgentIslandVisibleSessionIdFromPath(pathname)
+      ?? resolveVisibleComposerDraftKey()
       ?? NEW_MAKER_DRAFT_KEY;
     // 新任务草稿可能正被上一次「翻译」等保管着, 先放回原稿再追加。
     if (draftKey === NEW_MAKER_DRAFT_KEY) finishPendingRestore?.();

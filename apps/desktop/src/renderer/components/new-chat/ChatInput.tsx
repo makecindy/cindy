@@ -332,7 +332,7 @@ import {
   type ComposerSuggestionAction,
   type ComposerSuggestionEntry,
 } from '@/lib/composerSuggestion';
-import { canStartComposerScreenshot, startComposerScreenshot } from '@/features/region-screenshot/composerScreenshot';
+import { canStartComposerScreenshot, registerComposerTarget, startComposerScreenshot } from '@/features/region-screenshot/composerScreenshot';
 import {
   addRecentWritableDir,
   countUserExtraDirs,
@@ -1739,6 +1739,10 @@ export function ChatInput({
     remoteHostId,
     deviceLinkDeviceId,
   });
+  // 快捷键截图「添加到输入框」按可见输入框的实际草稿键投递; 与「+ → 截图…」同样只收本机附件。
+  useEffect(() => storageKey && localAttachmentPickerEnabled
+    ? registerComposerTarget(storageKey, () => mergedCardRef.current)
+    : undefined, [storageKey, localAttachmentPickerEnabled]);
   const suggestionFileInputRef = useRef<HTMLInputElement>(null);
 
   // ── 「+」合成打开统一建议面板(Codex 模式)────────────────────────────
