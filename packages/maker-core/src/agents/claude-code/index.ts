@@ -6327,7 +6327,12 @@ export class ClaudeCodeAgent extends BaseAgent {
               const rawApiId = rawType === 'assistant' ? frame.message?.id
                 : frame.event?.type === 'message_start' ? frame.event.message?.id : undefined;
               const apiId = typeof rawApiId === 'string' && rawApiId.length > 0 ? rawApiId : null;
-              const requestReceipt = requestingSteers && apiId && apiId !== requestingSteers.afterApiMessageId
+              // Native requesting precedes this request's streamed start. A
+              // proxy may reuse the previous response ID, so the paired start
+              // is also a receipt; a late full envelope with that old ID is not.
+              const startsRequestedResponse = rawType === 'stream_event' && frame.event?.type === 'message_start';
+              const requestReceipt = requestingSteers && apiId &&
+                (apiId !== requestingSteers.afterApiMessageId || startsRequestedResponse)
                 ? requestingSteers : null;
               // Consume only native input receipts, never all steers merely
               // because a new request/generation starts. A late old-request

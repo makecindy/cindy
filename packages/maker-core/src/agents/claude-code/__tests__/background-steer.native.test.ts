@@ -19,7 +19,11 @@ const binaryPath = process.env.CINDY_CLAUDE_TEST_BINARY;
 describe.skipIf(!binaryPath)(
   "background interruption with real Claude runtime",
   () => {
-    it.each([false, true])("delivers a correction while running (Stop after consumption: %s)", async (stopAfterConsumption) => {
+    it.each([
+      { stopAfterConsumption: false, reuseResponseId: false },
+      { stopAfterConsumption: true, reuseResponseId: false },
+      { stopAfterConsumption: true, reuseResponseId: true },
+    ])("delivers a correction while running ($stopAfterConsumption, reused ID: $reuseResponseId)", async ({ stopAfterConsumption, reuseResponseId }) => {
       const root = await mkdtemp(
         path.join(tmpdir(), "cindy-background-steer-native-"),
       );
@@ -42,7 +46,8 @@ describe.skipIf(!binaryPath)(
           {
             type: "message_start",
             message: {
-              id: `msg_${++responseId}`,
+              // #15185: proxy placeholder IDs are not request identities.
+              id: reuseResponseId ? "msg_gateway_placeholder" : `msg_${++responseId}`,
               type: "message",
               role: "assistant",
               model,

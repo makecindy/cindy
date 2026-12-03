@@ -517,7 +517,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   // #14996, unit: real adapter Stop output, rather than a tracker helper. Earlier
   // coverage never folded a UUID-stamped steer into a still-running tool turn.
   // Minimal failure: consume A in this turn, buffer B, Stop must return only B.
-  it.each(['assistant', 'stream_event', 'singular', 'batch', 'sidechain', 'unrelated', 'untagged-new-turn', 'request-receipt', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'] as const)('reclaims only unacknowledged steers after a %s consumption receipt', async (mode) => {
+  it.each(['assistant', 'stream_event', 'singular', 'batch', 'sidechain', 'unrelated', 'untagged-new-turn', 'request-receipt', 'request-reused-id', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'] as const)('reclaims only unacknowledged steers after a %s consumption receipt', async (mode) => {
     const { handle, stream, events, collected } = await startSessionWithStream();
     try {
       await handle.send({ type: 'user', content: 'start' });
@@ -525,15 +525,22 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       stream.emit(assistantText('initial response ready'));
       await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('initial response ready')), 'initial response');
       await handle.steer!({ type: 'user', content: 'consumed' }, { messageUuid: 'steer-a' });
-      await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
-      const frame = mode !== 'stream_event'
+      if (mode !== 'request-reused-id') await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+      const frame = mode !== 'stream_event' && mode !== 'request-reused-id'
         ? assistantText('acknowledged')
         : { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'request-2' } } };
       if (mode.startsWith('request-')) {
         stream.emit({ type: 'system', subtype: 'status', status: 'requesting', ...(mode === 'request-missing' ? {} : { user_message_uuids: ['steer-a'] }),
           ...(mode === 'request-sidechain' ? { parent_tool_use_id: 'child-tool' } : {}),
         });
-        if (mode !== 'request-only') frame.message = { ...(frame.message as Record<string, unknown>), id: mode === 'request-old-frame' ? 'request-1' : 'request-2' };
+        if (mode !== 'request-only' && mode !== 'request-reused-id') frame.message = { ...(frame.message as Record<string, unknown>), id: mode === 'request-old-frame' ? 'request-1' : 'request-2' };
+        // #15185 review: a gateway may reuse its placeholder response ID.
+        // Only the new request's start may acknowledge its captured UUIDs;
+        // the old full-envelope case above must still preserve both steers.
+        if (mode === 'request-reused-id') {
+          await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+          frame.event = { type: 'message_start', message: { id: 'request-1' } };
+        }
       }
       if (mode === 'untagged-new-turn' || mode === 'request-result') stream.emit(turnResult());
       const receipt = mode === 'untagged-new-turn' || mode.startsWith('request-') ? {}
