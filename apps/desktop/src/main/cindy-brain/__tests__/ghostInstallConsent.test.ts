@@ -21,7 +21,6 @@ import {
   confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
   confirmedUiCapability,
-  verifyGhostPackageApproval,
   type GhostInstallConsentPrompt,
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
