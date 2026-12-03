@@ -26,10 +26,13 @@
 - 预检超时或失败（`state: 'timed-out' | 'check-failed'`）必须继续携带旧字段 `dirty: true`
   且省略 `canDiscardChanges`，确保只读旧字段的旧桌面端与手机端保持 fail-closed、不静默归档，
   且不向用户提供丢弃勾选项。
-- 新控制端（桌面单条/批量归档与删除、Agent Island、离线收件箱回放、手机自动归档与离线回放）
-  优先按 `state` 区分未提交改动、进行中 Git 操作/冲突与未确认状态，并对 `null`、`undefined`、
-  非对象、缺少布尔 `hasWorktree`/`dirty` 或未识别 `state` 一律 fail-closed 为未确认，仅在显式
-  `hasWorktree === false`、`state === 'clean'` 或旧端 `dirty === false` 时判定干净。
+- 新控制端对交互式归档确认入口（桌面单条/批量归档与删除、Agent Island）优先按 `state`
+  区分未提交改动、进行中 Git 操作/冲突、预检超时与预检失败；对后台/离线非交互门禁（桌面与手机
+  离线收件箱回放、手机静默自动归档），`dirty` 与 `git-operation` 均安全拦截不静默归档（离线回放
+  沿用既有退回待处理提示交由用户手动确认）。全部新控制端对 `null`、`undefined`、非对象、缺少布尔
+  `hasWorktree`/`dirty`、`state: 'clean'` 与 `dirty: true` 冲突或未识别 `state` 一律 fail-closed 为
+  未确认，仅在显式 `hasWorktree === false`、`state === 'clean'` 且 `dirty === false`，或旧端无
+  `state` 且 `dirty === false` 时判定干净。
 - 旧控制端忽略未知可选字段；新控制端连旧被控端时回退读取 `{ dirty, unmerged, canDiscardChanges }`。
   通道复用既有 `worktree:removal-preview` 白名单，官方与自建中转原样透传加密载荷，无需升级。
 

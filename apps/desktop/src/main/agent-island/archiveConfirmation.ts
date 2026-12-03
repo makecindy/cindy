@@ -37,7 +37,7 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
       return result.result as WorktreeRemovalPreview;
     }
     return getRemovalPreview(sessionId);
-  })().then(value => value && typeof value.hasWorktree === 'boolean' && typeof value.dirty === 'boolean' ? value : null)
+  })().then(value => value && typeof value.hasWorktree === 'boolean' && (value.hasWorktree === false || typeof value.dirty === 'boolean') ? value : null)
     .catch(() => null);
   const boundNames = withBudget(
     (async (): Promise<string[]> => {
@@ -103,9 +103,19 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
     [] as string[],
   );
   const [worktree, names] = await Promise.all([preview, boundNames]);
+  const isKnownState =
+    worktree !== null
+    && (worktree.state === undefined
+      || worktree.state === 'clean'
+      || worktree.state === 'dirty'
+      || worktree.state === 'git-operation'
+      || worktree.state === 'timed-out'
+      || worktree.state === 'check-failed');
+  const isContradictoryClean =
+    worktree !== null && worktree.hasWorktree && worktree.state === 'clean' && worktree.dirty;
   const isConfirmedClean = worktree !== null && (
     !worktree.hasWorktree
-    || worktree.state === 'clean'
+    || (worktree.state === 'clean' && !worktree.dirty)
     || (worktree.state === undefined && !worktree.dirty)
   );
   if (isConfirmedClean && names.length === 0) return true;
@@ -114,15 +124,18 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
       .replaceAll('{{names}}', names.map(name => t('ccAgent.sidebar.confirmArchive.scheduleName').replaceAll('{{name}}', name))
         .join(t('ccAgent.sidebar.confirmArchive.scheduleNameSeparator')))
     : '';
-  const worktreeWarning = worktree === null || worktree.state === 'check-failed'
-    ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
-    : worktree.state === 'timed-out'
-      ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
-      : worktree.state === 'git-operation'
-        ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
-        : worktree.hasWorktree && worktree.dirty
-          ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-          : '';
+  const worktreeWarning =
+    worktree !== null && !worktree.hasWorktree
+      ? ''
+      : worktree === null || !isKnownState || isContradictoryClean || worktree.state === 'check-failed'
+        ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+        : worktree.state === 'timed-out'
+          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
+          : worktree.state === 'git-operation'
+            ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+            : worktree.state === 'dirty' || worktree.dirty
+              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+              : '';
   const result = await dialog.showMessageBox({
     type: 'question', message: t('ccAgent.sidebar.confirmArchive.title'),
     detail: [t('ccAgent.sidebar.confirmArchive.description'),

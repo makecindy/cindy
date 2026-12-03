@@ -78,6 +78,26 @@ describe('island archive confirmation (unit)', () => {
     }
   });
 
+  it('fails closed as unknown for contradictory dirty+clean, missing dirty, or unrecognized state payloads', async () => {
+    for (const payload of [
+      { hasWorktree: true, dirty: true, state: 'clean' },
+      { hasWorktree: true, state: 'clean' },
+      { hasWorktree: true, dirty: false, state: 'future-state' },
+    ]) {
+      h.confirm.mockClear();
+      h.preview.mockResolvedValueOnce(payload);
+      expect(await confirmIslandArchive('s1', null)).toBe(false);
+      expect(h.confirm).toHaveBeenCalledOnce();
+      expect(h.confirm.mock.calls[0][0].detail).toContain('unknownWorktreeWarning');
+      expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
+    }
+
+    h.confirm.mockClear();
+    h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: false });
+    expect(await confirmIslandArchive('s1', null)).toBe(true);
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
   it('reads preflights from the task owner and presents the confirmation locally', async () => {
     h.invoke.mockImplementation(async (_device, channel) => ({ ok: true,
       result: channel === 'worktree:removal-preview' ? { hasWorktree: false, dirty: false }
