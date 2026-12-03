@@ -32,7 +32,7 @@ import {
   getDeviceLinkStatus,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
-import { loadDesktopIceServers } from '../remote-desktop/iceConfig.js';
+import { loadDesktopVideoIceConfig } from '../remote-desktop/iceConfig.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -50,7 +50,7 @@ import { RemoteViewerConnection } from './connection.js';
 import { EmbeddedLiveScreens } from './embedded.js';
 import type { PluginLiveScreenViews } from './pluginViews.js';
 import { LIVE_SCREEN_RELAY } from '../../shared/liveScreenView.js';
-import { ViewerCredentials } from './credentials.js';
+import { disposeIdleViewerCredentials, ViewerCredentials } from './credentials.js';
 import { readViewerPreferences, writeViewerPreferences } from './preferences.js';
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
@@ -131,7 +131,7 @@ export class RemoteDesktopViewerWindows {
     available: () => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending(),
     selfDeviceId: getSelfDeviceId,
     request: requestRemote,
-    ice: loadDesktopIceServers,
+    ice: loadDesktopVideoIceConfig,
   });
   private locale: SupportedLocale | null = null;
   constructor(
@@ -194,6 +194,7 @@ export class RemoteDesktopViewerWindows {
       e.controller.dispose();
     }
     this.entries.clear();
+    disposeIdleViewerCredentials();
   }
   private setInputCaptured(entry: Entry, captured: boolean): void {
     entry.inputCaptured = captured;
@@ -495,12 +496,13 @@ export class RemoteDesktopViewerWindows {
     });
     ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
       const entry = this.entry(event);
+      let peerDeviceId: string;
       try {
-        entry.connection.beginMedia(generation, attempt);
+        peerDeviceId = entry.connection.beginMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
-      const result = await loadDesktopIceServers();
+      const result = await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);
       } catch {

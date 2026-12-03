@@ -1,5 +1,6 @@
 import type {
   DesktopInput,
+  RemoteDesktopCursor,
   RemoteDesktopCursorFrame,
   DesktopPermission,
   RemoteDesktopVideoSettings,
@@ -28,6 +29,8 @@ export const DESKTOP_LOCAL = {
   PERMISSIONS: 'remote-desktop:permissions',
   OPEN_PERMISSION: 'remote-desktop:open-permission',
   DISMISS_GUIDE: 'remote-desktop:dismiss-permission-guide',
+  /** Main → main window: the permission guide opened or closed; re-read `STATE`. */
+  GUIDE_CHANGED: 'remote-desktop:permission-guide-changed',
 } as const;
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
@@ -46,6 +49,7 @@ export interface DesktopHostCommand {
   /** Local-only: retain the system-selected Wayland stream for this lease. */
   portalCapture?: boolean;
   attemptId?: string;
+  retire?: true;
   candidates?: RemoteDesktopIceCandidate[];
   after?: number;
   nativeCapture?: boolean;
@@ -95,12 +99,24 @@ export type LocalDesktopPermissions = RemoteDesktopPermissions & {
 };
 export interface RemoteDesktopApi {
   state(checkWindowsSupport?: boolean): Promise<DesktopLocalState>;
+  /** The permission guide opened or closed in Main. Replaces polling `state()`. */
+  onPermissionGuideChanged(listener: () => void): () => void;
   enable(enabled: boolean): Promise<void>;
   windowsSupport(enabled: boolean): Promise<void>;
   stop(): Promise<void>;
   permissions(): Promise<LocalDesktopPermissions>;
   openPermission(permission: DesktopPermission): Promise<void>;
   dismissPermissionGuide(): Promise<void>;
+}
+/** A native capture frame. `change` is the share (0–1) of the picture that
+ * changed since the caller's previous frame, when the capture helper knows it. */
+export interface NativeCaptureFrame extends RemoteDesktopCursorFrame {
+  change?: number;
+}
+/** The picture the caller already drew is still current; only the pointer may have moved. */
+export interface NativeUnchangedFrame {
+  unchanged: true;
+  cursor: RemoteDesktopCursor | null;
 }
 /** Narrow bridge exposed only to the dedicated capture surface. */
 export interface DesktopCaptureApi {
@@ -109,7 +125,12 @@ export interface DesktopCaptureApi {
   onCommand(listener: (command: DesktopHostCommand) => void): () => void;
   reply(id: string, result: DesktopHostReply): Promise<void>;
   viewHeartbeat(lease: string): Promise<void>;
-  nativeFrame(lease: string): Promise<string | RemoteDesktopCursorFrame | null>;
+  /** `keyframe` asks for the full picture even when it has not changed, after
+   * the caller cleared or lost what it drew. */
+  nativeFrame(
+    lease: string,
+    keyframe?: boolean,
+  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   /**
    * A live screen lease's next frame-stream messages (`[type][payload]`), `[]`

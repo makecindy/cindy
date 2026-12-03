@@ -549,6 +549,12 @@
     }
   },
   "menu": {
+    "fork": "Fork task",
+    "forkDescription": "Start a new task with the conversation through the last completed reply.",
+    "forkFailed": "Couldn’t fork this task",
+    "forkNoReply": "No completed reply was found in the recent history. Open the task to choose a reply.",
+    "forkPending": "The computer hasn’t confirmed creation yet. You can check this request again.",
+    "forkCheckList": "Check the task list before starting another fork. The computer may already have created it.",
     "moveToProject": "Move task",
     "moveFailed": "Failed to move task",
     "moveRunning": "This task is running. Move it after it finishes.",

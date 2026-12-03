@@ -549,6 +549,12 @@
     }
   },
   "menu": {
+    "fork": "Aufgabe verzweigen",
+    "forkDescription": "Eine neue Aufgabe mit dem Gespräch bis zur letzten abgeschlossenen Antwort beginnen.",
+    "forkFailed": "Aufgabe konnte nicht verzweigt werden",
+    "forkNoReply": "Im jüngsten Verlauf wurde keine abgeschlossene Antwort gefunden. Öffne die Aufgabe, um eine Antwort auszuwählen.",
+    "forkPending": "Der Computer hat die Erstellung noch nicht bestätigt. Du kannst den Status erneut prüfen.",
+    "forkCheckList": "Prüfe die Aufgabenliste, bevor du eine weitere Verzweigung erstellst. Möglicherweise hat der Computer die Aufgabe bereits erstellt.",
     "moveToProject": "Aufgabe verschieben",
     "moveFailed": "Aufgabe konnte nicht verschoben werden",
     "moveRunning": "Diese Aufgabe läuft. Verschiebe sie, sobald sie beendet ist.",

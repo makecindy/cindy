@@ -34,8 +34,10 @@ function legacyAccountsFixture(id: string) {
     remove: (targetId: string, key: string) => { data.delete(targetId + ' ' + key); },
   };
   const readLegacyEncryptedSecret = vi.fn(() => ({ status: 'available', value: 'fake-legacy-refresh-token' }));
+  const reconcilePluginHarnesses = vi.fn<(ghosts: InstalledGhost[]) => void>();
+  const spawnIfResident = vi.fn();
   const log = { info: vi.fn(), warn: vi.fn() };
-  const manager = { list: () => [ghost], reconcilePendingRootNamespaces: async () => {},
+  const manager = { list: vi.fn(() => [ghost]), reconcilePendingRootNamespaces: async () => {},
     readLegacyFirstPartyEligible: () => qualified,
     readApprovedInstallReceipt: (targetId: string, revision: string) => targetId === id &&
       ghost.approval?.state === 'approved' && ghost.approval.revision === revision
@@ -43,7 +45,7 @@ function legacyAccountsFixture(id: string) {
   };
   const api = loadActivation({ manager, installedGhostStoragePart, isCindyOfficialTrustInfo,
     findGhostForPhysicalStoragePart: (targetId: string) => installedGhostStoragePart(ghost) === targetId ? ghost : null,
-    spawnIfResident: vi.fn(), getActiveAppSession: () => ({ dataOwnerId: 'owner' }),
+    reconcilePluginHarnesses, spawnIfResident, getActiveAppSession: () => ({ dataOwnerId: 'owner' }),
     getAppCapabilities: () => ({ canUseCindyAccountServices: true }), hasLegacyOwnerNamespaceClaim: () => true,
     app: { getPath: () => '/test-user-data' }, path, log, readLegacyEncryptedSecret,
     readLegacyJson: () => ({ status: 'available', value: { email: 'fake@example.com',
@@ -55,12 +57,20 @@ function legacyAccountsFixture(id: string) {
     CINDY_GITHUB_GHOST_ID: 'cindy-github', CINDY_GITLAB_GHOST_ID: 'cindy-gitlab',
     getGhostSetupChangeBus: () => ({ emit: vi.fn() }),
   });
-  return { ...api, ghost, vault, data, readLegacyEncryptedSecret, secretKey,
+  return { ...api, ghost, vault, data, readLegacyEncryptedSecret, secretKey, manager, reconcilePluginHarnesses, spawnIfResident,
     replaceSource: () => { qualified = false; data.clear(); ghost.approval = { state: 'approved', revision: 'replacement' }; },
   };
 }
 
 describe('legacy account activation source boundaries', () => {
+  it('reconciles plugin engines with the startup snapshot before spawning resident plugins', () => {
+    const fixture = legacyAccountsFixture(FILO_GOOGLE_GHOST_ID);
+    expect(fixture.activateGhostsAndMigrateLegacyAccounts()).toBe('completed');
+    expect(fixture.manager.list).toHaveBeenCalledTimes(1);
+    expect(fixture.reconcilePluginHarnesses).toHaveBeenCalledExactlyOnceWith(fixture.manager.list.mock.results[0].value);
+    expect(fixture.reconcilePluginHarnesses).toHaveBeenCalledBefore(fixture.spawnIfResident);
+  });
+
   it('does not import legacy Google accounts into Filo', () => {
     const fixture = legacyAccountsFixture(FILO_GOOGLE_GHOST_ID);
     expect(fixture.activateGhostsAndMigrateLegacyAccounts()).toBe('completed');
