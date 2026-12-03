@@ -8184,6 +8184,127 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  // Unit, PR #15099 Codex Wave-6 (refresh server index on in-place reply text/ref edits + update versioned follow cache):
+  // Existing server-index tests only changed replyCount/readSignature and never tested unfollow + reopen cache fallback.
+  // Minimal input: 1 live thread edited from PR #10 to PR #20 (same replyCount/createdAt) + 1 historical followed thread unfollowed before reopen with failed head refresh.
+  it('refreshes server-indexed PR refs on in-place reply edits and updates versioned follow pageCache across scopes', async () => {
+    const editedId = '80000000-0000-4000-8000-0000000000a1';
+    const histId = '80000000-0000-4000-8000-0000000000a2';
+    const now = Date.now();
+    const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
+    const pr20 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 20, url: 'https://github.com/makecindy/cindy/pull/20' };
+    const makeEditedRow = (pr: typeof pr10, text: string) => ({
+      rootId: editedId,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: 'Release checklist',
+      rootCreatedAt: now - 60_000,
+      replyCount: 1,
+      following: false,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      refs: [pr],
+      lastReplySeq: '20',
+      lastReply: { authorName: 'Bob', text, createdAt: now - 5_000 },
+    });
+    const histFollowed = {
+      rootId: histId,
+      rootAuthorName: 'Carol',
+      rootAuthorBotId: null,
+      rootText: 'Historical followed thread',
+      rootCreatedAt: now - 120_000,
+      replyCount: 3,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '5',
+      lastReply: { authorName: 'Carol', text: 'Old note', createdAt: now - 10_000 },
+    };
+
+    let prRef = pr10;
+    let replyText = 'Check https://github.com/makecindy/cindy/pull/10';
+    let failNextQuery = false;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (failNextQuery) return Promise.resolve({ ok: false, errorCode: 'NETWORK_ERROR' });
+      const rows = [makeEditedRow(prRef, replyText), histFollowed];
+      return Promise.resolve({ ok: true, threads: rows, hasMore: false, nextBefore: null, scope: input.scope });
+    });
+    const followThread = vi.fn().mockResolvedValue({ ok: true, following: false });
+    const getPrStatuses = vi.fn().mockResolvedValue([]);
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, {
+      listThreads,
+      followThread,
+    });
+    (window.electronAPI as unknown as { gitContext?: { getPrStatuses?: unknown } }).gitContext = { getPrStatuses };
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      historyRevision: 'rev-follow-cache',
+      threads: [makeEditedRow(pr10, replyText)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('#10');
+    expect(panel.querySelector('[data-thread-ref-number="10"]')).toBeTruthy();
+
+    // Populate both 'all' and 'mine' versioned cache entries before unfollowing.
+    fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    await waitFor(() => expect(listThreads).toHaveBeenCalledWith({ groupId: 'g1', scope: 'all', limit: 20 }));
+    fireEvent.click(within(panel).getByRole('tab', { name: 'bots.groupChat.server.thread.filterMine' }));
+    await waitFor(() => expect(within(panel).getByText('Historical followed thread')).toBeTruthy());
+
+    // 1) In-place edit on the latest reply changes only text + PR ref (same replyCount & createdAt).
+    vi.useFakeTimers();
+    try {
+      prRef = pr20;
+      replyText = 'Check https://github.com/makecindy/cindy/pull/20';
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        historyRevision: 'rev-follow-cache',
+        threads: [makeEditedRow(pr20, replyText)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(panel.querySelector('[data-thread-ref-number="20"]')).toBeTruthy();
+      expect(panel.querySelector('[data-thread-ref-number="10"]')).toBeNull();
+      expect(getPrStatuses).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ prNumber: 20 })]));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 2) Unfollow the historical thread (absent from live group.threads), then close & reopen while head fetch fails.
+    const followBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.following' });
+    fireEvent.click(followBtn);
+    await waitFor(() => expect(followThread).toHaveBeenCalledWith({ groupId: 'g1', rootId: histId, following: false }));
+    await waitFor(() => expect(within(panel).queryByText('Historical followed thread')).toBeNull());
+
+    failNextQuery = true;
+    fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('bot-group-threads-button'));
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    await waitFor(() => expect(within(reopened).getByText('Release checklist')).toBeTruthy());
+    expect(within(reopened).queryByText('Historical followed thread')).toBeNull();
+
+    // Switching to 'all' also reads the updated versioned cache entry with following: false.
+    fireEvent.click(within(reopened).getByRole('tab', { name: 'bots.groupChat.server.thread.filterAll' }));
+    await within(reopened).findByText('Historical followed thread');
+    expect(within(reopened).queryByRole('button', { name: 'bots.groupChat.server.thread.following' })).toBeNull();
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

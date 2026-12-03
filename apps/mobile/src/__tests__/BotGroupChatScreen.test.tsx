@@ -5046,6 +5046,65 @@ it('paginates server-indexed threads in BotGroupThreadListSheet with Load more a
   expect(listThreads).toHaveBeenLastCalledWith({ scope: 'mine', before: '120', limit: 20 }, expect.anything());
 });
 
+// Unit, PR #15099 Codex Wave-6 (refresh server-indexed PR refs on in-place reply edits):
+// Existing mobile server-index test only covered pagination, not live invalidation when a reply's PR URL changes in place.
+// Minimal input: 1 server-indexed thread whose latest reply edits PR #10 -> PR #20 with identical replyCount and createdAt.
+it('refreshes server-indexed thread PR refs on mobile when a live reply is edited in place', async () => {
+  const now = Date.now();
+  const pr10 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 10, url: 'https://github.com/makecindy/cindy/pull/10' };
+  const pr20 = { kind: 'pr' as const, provider: 'github' as const, host: 'github.com', owner: 'makecindy', repo: 'cindy', number: 20, url: 'https://github.com/makecindy/cindy/pull/20' };
+  const makeSummary = (pr: typeof pr10, text: string) => ({
+    rootId: 'root-pr-edit',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Release thread',
+    rootCreatedAt: now - 60_000,
+    replyCount: 1,
+    following: false,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    refs: [pr],
+    lastReplySeq: '10',
+    lastReply: { authorName: 'Bob', text, createdAt: now - 5_000 },
+  });
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({ threads: [makeSummary(pr10, 'See #10')], hasMore: false, nextBefore: null })
+    .mockResolvedValueOnce({ threads: [makeSummary(pr20, 'See #20')], hasMore: false, nextBefore: null });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [makeSummary(pr10, 'See #10')],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.ref.pr.root-pr-edit')?.textContent).toContain('#10');
+
+  vi.useFakeTimers();
+  try {
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeSummary(pr20, 'See #20')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+    expect(byId('botGroup.threadIndex.ref.pr.root-pr-edit')?.textContent).toContain('#20');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

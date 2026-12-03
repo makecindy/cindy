@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { mergeBotGroupServerThreadHeadPage, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
+import {
+  botGroupLiveThreadsSignature,
+  mergeBotGroupLiveThreadOverlay,
+  mergeBotGroupServerThreadHeadPage,
+  type BotGroupThreadSummary,
+} from '@cindy/maker-shared/botGroupChat';
 import { chatRateLimitDeadline, type ChatThreadListOptions, type ChatThreadListPage } from '@/chat/chatServerClient';
 import {
   botGroupCodeRefLabel,
@@ -146,50 +151,6 @@ function ThreadRow({
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
 
-function liveThreadsSignatureOf(threads: readonly BotGroupThreadSummary[]): string {
-  return threads.map(item => `${item.rootId}:${item.rootText}:${item.replyCount}:${item.unread.count}:${item.unread.mentioned ? 1 : 0}:${item.following ? 1 : 0}:${item.lastReply?.createdAt ?? 0}`).join('|');
-}
-
-function mergeLiveThreads(
-  serverItems: readonly BotGroupThreadSummary[],
-  liveThreads: readonly BotGroupThreadSummary[],
-  filter: BotGroupThreadFilter,
-  includeLiveOnly: boolean,
-): BotGroupThreadSummary[] {
-  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
-  const seen = new Set<string>();
-  const merged = serverItems.map(item => {
-    seen.add(item.rootId);
-    const live = liveById.get(item.rootId);
-    if (!live) return item;
-    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
-    // Live threads only count unread replies inside the newest 100-message snapshot window; never
-    // let a window-truncated 0 clear an authoritative non-zero server unread count.
-    const unreadCount = Math.max(item.unread.count, live.unread.count);
-    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
-    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
-    return {
-      ...item,
-      ...(live.rootText ? { rootText: live.rootText } : {}),
-      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
-      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
-      ...(live.following !== undefined ? { following: live.following } : {}),
-      replyCount: Math.max(item.replyCount, live.replyCount),
-      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
-      ...(live.participated ? { participated: true } : {}),
-      ...(live.mentionedMe ? { mentionedMe: true } : {}),
-    };
-  });
-  if (includeLiveOnly) {
-    for (const live of liveThreads) {
-      if (seen.has(live.rootId)) continue;
-      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
-      merged.unshift(live);
-    }
-  }
-  return merged;
-}
-
 export function BotGroupThreadListSheet({
   visible,
   groupId,
@@ -250,7 +211,7 @@ export function BotGroupThreadListSheet({
     loadMoreError: boolean;
   }>({ status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
   const liveInvalidationKey = useMemo(
-    () => `${liveThreadsSignatureOf(threads)}\n${threadReadSignature ?? ''}`,
+    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}`,
     [threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
@@ -524,7 +485,7 @@ export function BotGroupThreadListSheet({
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeLiveThreads(serverState.items, threads, filter, !debouncedQuery);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;

@@ -553,6 +553,97 @@ export function mergeBotGroupServerThreadHeadPage(
   };
 }
 
+function threadCodeRefKey(ref: BotGroupThreadCodeRef): string {
+  return `${ref.kind}:${ref.provider ?? 'github'}:${ref.host ?? ''}:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`;
+}
+
+function mergeThreadCodeRefs(
+  liveRefs: readonly BotGroupThreadCodeRef[] | undefined,
+  serverRefs: readonly BotGroupThreadCodeRef[] | undefined,
+): BotGroupThreadCodeRef[] | undefined {
+  if (!liveRefs?.length) return serverRefs ? [...serverRefs] : undefined;
+  if (!serverRefs?.length) return [...liveRefs];
+  const seen = new Set<string>();
+  const merged: BotGroupThreadCodeRef[] = [];
+  for (const ref of [...liveRefs, ...serverRefs]) {
+    const key = threadCodeRefKey(ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(ref);
+  }
+  return merged;
+}
+
+/**
+ * Fingerprint of live snapshot thread summaries used to invalidate the server-indexed thread list.
+ * Includes reply text and extracted code refs so in-place edits (e.g. changing a PR/Issue URL
+ * without changing replyCount or createdAt) still trigger a coalesced head refresh.
+ */
+export function botGroupLiveThreadsSignature(threads: readonly BotGroupThreadSummary[]): string {
+  return threads.map(item => [
+    item.rootId,
+    item.rootText,
+    item.rootKind ?? '',
+    item.replyCount,
+    item.unread.count,
+    item.unread.mentioned ? 1 : 0,
+    item.following ? 1 : 0,
+    item.participated ? 1 : 0,
+    item.mentionedMe ? 1 : 0,
+    item.lastMention?.messageId ?? '',
+    item.lastReply?.createdAt ?? 0,
+    item.lastReply?.text ?? '',
+    item.refs?.length ? item.refs.map(ref => `${threadCodeRefKey(ref)}:${ref.url}`).join(',') : '',
+  ].join('\u001f')).join('\u001e');
+}
+
+/**
+ * Overlay fresher live snapshot summaries onto server-indexed thread rows without letting a
+ * 100-message window truncate historical unread counts or older code refs.
+ */
+export function mergeBotGroupLiveThreadOverlay(
+  serverItems: readonly BotGroupThreadSummary[],
+  liveThreads: readonly BotGroupThreadSummary[],
+  filter: 'mine' | 'all',
+  includeLiveOnly: boolean,
+): BotGroupThreadSummary[] {
+  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
+  const seen = new Set<string>();
+  const merged = serverItems.map(item => {
+    seen.add(item.rootId);
+    const live = liveById.get(item.rootId);
+    if (!live) return item;
+    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
+    // window-truncated 0 wipe out a non-zero server unread count. Authoritative read clears arrive
+    // via the live-invalidation server refresh.
+    const unreadCount = Math.max(item.unread.count, live.unread.count);
+    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
+    const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
+    return {
+      ...item,
+      ...(live.rootText ? { rootText: live.rootText } : {}),
+      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
+      ...(live.following !== undefined ? { following: live.following } : {}),
+      replyCount: Math.max(item.replyCount, live.replyCount),
+      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(mergedRefs ? { refs: mergedRefs } : {}),
+      ...(live.participated ? { participated: true } : {}),
+      ...(live.mentionedMe ? { mentionedMe: true } : {}),
+    };
+  });
+  if (includeLiveOnly) {
+    for (const live of liveThreads) {
+      if (seen.has(live.rootId)) continue;
+      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
+      merged.unshift(live);
+    }
+  }
+  return merged;
+}
+
 /** Spoken summaries and distinct responders have independent limits. */
 export const BOT_GROUP_THREAD_PREVIEW_REPLIES = 2;
 export const BOT_GROUP_THREAD_PREVIEW_RESPONDERS = 3;

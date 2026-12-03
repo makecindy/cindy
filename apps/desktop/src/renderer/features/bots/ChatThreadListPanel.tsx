@@ -28,6 +28,8 @@ import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  botGroupLiveThreadsSignature,
+  mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMemberView,
   type BotGroupThreadCodeRef,
@@ -304,49 +306,8 @@ export type ServerThreadListPageCache = {
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
 
-function liveThreadsSignatureOf(threads: readonly BotGroupThreadSummary[]): string {
-  return threads.map(item => `${item.rootId}:${item.rootText}:${item.replyCount}:${item.unread.count}:${item.unread.mentioned ? 1 : 0}:${item.following ? 1 : 0}:${item.lastReply?.createdAt ?? 0}`).join('|');
-}
-
-function mergeLiveThreadOverlay(
-  serverItems: readonly BotGroupThreadSummary[],
-  liveThreads: readonly BotGroupThreadSummary[],
-  filter: BotGroupThreadFilter,
-  includeLiveOnly: boolean,
-): BotGroupThreadSummary[] {
-  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
-  const seen = new Set<string>();
-  const merged = serverItems.map(item => {
-    seen.add(item.rootId);
-    const live = liveById.get(item.rootId);
-    if (!live) return item;
-    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
-    // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
-    // window-truncated 0 wipe out a non-zero server unread count. Authoritative read clears arrive
-    // via the live-invalidation server refresh.
-    const unreadCount = Math.max(item.unread.count, live.unread.count);
-    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
-    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
-    return {
-      ...item,
-      ...(live.rootText ? { rootText: live.rootText } : {}),
-      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
-      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
-      ...(live.following !== undefined ? { following: live.following } : {}),
-      replyCount: Math.max(item.replyCount, live.replyCount),
-      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
-      ...(live.participated ? { participated: true } : {}),
-      ...(live.mentionedMe ? { mentionedMe: true } : {}),
-    };
-  });
-  if (includeLiveOnly) {
-    for (const live of liveThreads) {
-      if (seen.has(live.rootId)) continue;
-      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
-      merged.unshift(live);
-    }
-  }
-  return merged;
+function serverThreadPageCacheKey(groupId: string, historyRevision: string | undefined, scope: BotGroupThreadFilter): string {
+  return `${groupId}:${historyRevision ?? ''}:${scope}`;
 }
 
 export function ChatThreadListPanel({
@@ -394,7 +355,9 @@ export function ChatThreadListPanel({
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
   const [reloadNonce, setReloadNonce] = useState(0);
   const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
-  const cacheKey = `${groupId}:${historyRevision ?? ''}:${filter}`;
+  const historyRevisionRef = useRef(historyRevision);
+  historyRevisionRef.current = historyRevision;
+  const cacheKey = serverThreadPageCacheKey(groupId, historyRevision, filter);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     refreshing: boolean;
@@ -422,7 +385,7 @@ export function ChatThreadListPanel({
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const liveInvalidationKey = useMemo(
-    () => `${liveThreadsSignatureOf(threads)}\n${threadReadSignature ?? ''}`,
+    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}`,
     [threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
@@ -493,7 +456,7 @@ export function ChatThreadListPanel({
     headInFlightRef.current = true;
     pendingLiveRefreshRef.current = false;
     const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
-    const keyForCache = `${revPrefix}${filter}`;
+    const keyForCache = serverThreadPageCacheKey(groupId, historyRevision, filter);
     if (mode === 'query') {
       if (pageCache) {
         const roomPrefix = `${groupId}:`;
@@ -707,7 +670,7 @@ export function ChatThreadListPanel({
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;
@@ -818,12 +781,14 @@ export function ChatThreadListPanel({
           setServerState(previous => ({
             ...previous,
             items: previous.items.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+            olderItems: previous.olderItems.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
           }));
           if (pageCache) {
             for (const scope of ['mine', 'all'] as const) {
-              const entry = pageCache.get(`${groupId}:${scope}`);
+              const scopeCacheKey = serverThreadPageCacheKey(groupId, historyRevisionRef.current, scope);
+              const entry = pageCache.get(scopeCacheKey);
               if (entry) {
-                pageCache.set(`${groupId}:${scope}`, {
+                pageCache.set(scopeCacheKey, {
                   ...entry,
                   threads: entry.threads.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
                 });
