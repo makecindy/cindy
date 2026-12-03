@@ -1206,6 +1206,7 @@ function findMarkdownChunkSpans(text: string): {
   formatting: MarkdownChunkSpan[];
 } {
   const code = markdownCodeRanges(text);
+  const blockBoundaries = markdownInlineBlockBoundaries(text);
   const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
   const labelOpeners: number[] = [];
@@ -1270,7 +1271,7 @@ function findMarkdownChunkSpans(text: string): {
       continue;
     }
     if (text[index] === "\n") {
-      if (markdownInlineBlockBoundary(text, index)) active.clear();
+      if (blockBoundaries.has(index)) active.clear();
       continue;
     }
     const marker = text[index];
@@ -1353,24 +1354,59 @@ function markdownEscaped(text: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
-function markdownInlineBlockBoundary(text: string, newline: number): boolean {
-  const previousLine = text.slice(text.lastIndexOf("\n", newline - 1) + 1, newline);
-  const nextEnd = text.indexOf("\n", newline + 1);
-  const nextLine = text.slice(newline + 1, nextEnd < 0 ? text.length : nextEnd);
-  const previousPrefix = markdownBlockPrefix(previousLine);
-  const nextPrefix = markdownBlockPrefix(nextLine);
-  const previousQuote = previousPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-  const nextQuote = nextPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-  const previousContent = previousLine.slice(previousQuote.length);
-  const nextContent = nextLine.slice(nextQuote.length);
+function markdownInlineBlockBoundaries(text: string): Set<number> {
+  const boundaries = new Set<number>();
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
-  const continuesQuote = previousQuote && /^(?: {0,3}>[ \t]?)+$/.test(nextPrefix) &&
-    previousQuote.replace(/[^>]/g, "") === nextQuote.replace(/[^>]/g, "") &&
-    !heading.test(previousContent);
-  return !previousContent.trim() || !nextContent.trim() ||
-    Boolean(nextPrefix && !continuesQuote) || heading.test(previousContent) || heading.test(nextContent) ||
-    /^ {0,3}(?:=+|-+)[ \t]*$/.test(nextContent) ||
-    /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(nextContent);
+  let previous: { content: string; quoteDepth: number } | undefined;
+  let listIndents: number[] = [];
+  for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
+    if (!line[0]) continue;
+    const quote = line[0].match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+    let quoteDepth = quote.replace(/[^>]/g, "").length;
+    let content = line[0].slice(quote.length).replace(/\r?\n$/, "");
+    const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
+    // List continuation indentation is a container, not an indented code
+    // block. Keep all nesting levels so a four-space nested heading is seen.
+    let low = 0;
+    let high = listIndents.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (listIndents[middle] <= indent) low = middle + 1;
+      else high = middle;
+    }
+    let containerIndent = Math.max(quote.length, listIndents[low - 1] ?? 0);
+    content = content.slice(containerIndent - quote.length);
+    let startsList = false;
+    for (;;) {
+      const nestedQuote = content.match(/^(?: {0,3}>[ \t]?)+/)?.[0];
+      if (nestedQuote) {
+        containerIndent += nestedQuote.length;
+        quoteDepth += nestedQuote.replace(/[^>]/g, "").length;
+        content = content.slice(nestedQuote.length);
+      }
+      const item = content.match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+(?=\S)/);
+      if (!item) break;
+      // Only an ordered item numbered 1 can interrupt a paragraph. Other
+      // numbers can still start a list after a block or continue an old list.
+      if (!listIndents.length && previous?.content.trim() && !heading.test(previous.content) &&
+        /^ {0,3}\d/.test(item[0]) && !/^ {0,3}1[.)]/.test(item[0])) break;
+      containerIndent += item[0].length;
+      while (listIndents.length && listIndents[listIndents.length - 1] >= containerIndent) listIndents.pop();
+      listIndents.push(containerIndent);
+      content = content.slice(item[0].length);
+      startsList = true;
+    }
+    if (previous && quoteDepth !== previous.quoteDepth && !startsList) listIndents = [];
+    if (previous && (!previous.content.trim() || !content.trim() || startsList ||
+      (quoteDepth > 0 && quoteDepth !== previous.quoteDepth) ||
+      heading.test(previous.content) || heading.test(content) ||
+      /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
+      /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content))) {
+      boundaries.add(line.index - 1);
+    }
+    previous = { content, quoteDepth };
+  }
+  return boundaries;
 }
 
 function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
@@ -1411,9 +1447,7 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
   );
   const next = new Map<number, number>();
   const closing = new Map<number, number>();
-  const boundaries = [...text.matchAll(/\n/g)]
-    .filter((match) => markdownInlineBlockBoundary(text, match.index))
-    .map((match) => match.index);
+  const boundaries = [...markdownInlineBlockBoundaries(text)];
   let boundaryIndex = boundaries.length - 1;
   for (let index = ticks.length - 1; index >= 0; index -= 1) {
     while (boundaryIndex >= 0 && boundaries[boundaryIndex] >= ticks[index].index) {

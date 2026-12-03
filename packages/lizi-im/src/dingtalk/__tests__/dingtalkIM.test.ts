@@ -225,7 +225,11 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  it.each(["## Next", "- Next", "> Next", "1. Next"])("ends inline code before the %s block when image upload fails", async (block) => {
+  it.each([
+    ["", "## Next"], ["", "- Next"], ["", "> Next"], ["", "1. Next"],
+    ["- - ", "    ## Next"],
+    ["- - > ", "    > ## Next"],
+  ])("ends inline code in %s before the %s block when image upload fails", async (prefix, block) => {
     const { host } = makeHost();
     const fetchRemoteImage = vi.fn().mockRejectedValue(new Error("unavailable"));
     host.media = {
@@ -236,7 +240,7 @@ describe("DingTalkIM", () => {
     };
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const text = `# Result\n\`lead ![alt](https://example.com/image.png)\n${block}\ntrailing\``;
+    const text = `# Result\n${prefix}\`lead ![alt](https://example.com/image.png)\n${block}\n${" ".repeat(prefix.length)}trailing\``;
     try {
       await im.init();
       await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
@@ -288,11 +292,12 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["> ", "- "])("preserves inline code across a %s soft continuation", async (prefix) => {
+  it.each([
+    ["> ", "> "], ["- ", "  "], ["- - ", "    "], ["- - > ", "    > "], ["", "2. "],
+  ])("preserves inline code across a %s / %s soft continuation", async (prefix, continuation) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const continuation = prefix === "- " ? "  " : prefix;
     const text = `# Result\n${prefix}\`lead\n${continuation}![alt](url)\``;
     try {
       await im.init();
