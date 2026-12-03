@@ -34,15 +34,19 @@ function createHarness() {
   const persisted: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const outcomes: Array<{ sessionId: string; clientId: string; outcome: AutoResumeOutcome }> = [];
   const guardRollbacks: string[] = [];
-  const abandons: Array<{ sessionId: string; message?: string }> = [];
+  const abandons: Array<{ sessionId: string; message?: string; persistId?: string }> = [];
   const surfaced: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const orcaFinalized: Array<{ sessionId: string; payload: OrcaSuppressedTerminal }> = [];
   const orcaFinalizedRestored: boolean[] = [];
   const autoResumeFailed: Array<{ sessionId: string; attemptToken?: number }> = [];
   const groupFinalized: BotGroupLaneTerminal[] = [];
   const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+  let persistSeq = 0;
   const deps: AutoResumeBookkeepingDeps = {
-    persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
+    persistSuppressedError: (sessionId, detail) => {
+      persisted.push({ sessionId, detail });
+      return `persisted-err-${++persistSeq}`;
+    },
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
     finalizeOrcaSuppressedTerminal: (sessionId, payload, restoredRecovery) => {
       orcaFinalized.push({ sessionId, payload });
@@ -51,8 +55,12 @@ function createHarness() {
     finalizeBotGroupSuppressedTerminal: terminal => groupFinalized.push(terminal),
     markOutcome: (sessionId, clientId, outcome) => outcomes.push({ sessionId, clientId, outcome }),
     rollbackGuardPendingResume: (sessionId) => guardRollbacks.push(sessionId),
-    abandonTakeover: (sessionId, message) =>
-      abandons.push({ sessionId, ...(message !== undefined ? { message } : {}) }),
+    abandonTakeover: (sessionId, message, _attemptToken, persistId) =>
+      abandons.push({
+        sessionId,
+        ...(message !== undefined ? { message } : {}),
+        ...(persistId !== undefined ? { persistId } : {}),
+      }),
     onAutoResumeFailed: (sessionId, attemptToken) => autoResumeFailed.push({ sessionId, attemptToken }),
     log: (message, fields) => logs.push({ message, fields }),
   };
@@ -234,7 +242,7 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.persisted).toHaveLength(1);
     expect(h.surfaced).toEqual([{ sessionId: 's1', detail: { message: 'boom' } }]);
     expect(h.outcomes).toEqual([{ sessionId: 's1', clientId: 'c-1', outcome: 'failed' }]);
-    expect(h.abandons).toEqual([{ sessionId: 's1', message: 'boom' }]);
+    expect(h.abandons).toEqual([{ sessionId: 's1', message: 'boom', persistId: 'persisted-err-1' }]);
   });
 
   it('finalize(surfaceError=false):仍补落,但不重新呈现错误(用户已自己接手)', () => {

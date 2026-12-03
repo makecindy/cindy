@@ -217,6 +217,9 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
     .sort((a, b) => HIGH_RISK_CLASS_ORDER.indexOf(classOf(a)) - HIGH_RISK_CLASS_ORDER.indexOf(classOf(b)));
   const secretCount = pinned.filter((item) => item.key.startsWith("node:secret:")).length;
   const highRiskLines: string[] = [];
+  if (consent.runningEngineTurnCount !== undefined) {
+    highRiskLines.push(t("plugins.management.runningEngineTasksWarning", { count: consent.runningEngineTurnCount }));
+  }
   const seenClasses = new Set<string>();
   for (const item of pinned) {
     const highRiskClass = item.key.startsWith("node:secret:") ? "node:secret" : item.key;
@@ -231,6 +234,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
   }
   return {
     title: facts.name + " · " + formatPluginVersion(facts.version),
+    allowLabel: consent.runningEngineTurnCount !== undefined ? t("plugins.management.confirmUpdateRunningEngine") : undefined,
     /**
      * New installs say where the plugin goes; updates keep the computer name only. A source switch updates the plugin
      * already there (confirmed like a first install), so it keeps the computer name too.

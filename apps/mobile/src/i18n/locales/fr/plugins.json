@@ -196,6 +196,8 @@
     "uninstallBody": "Cette action supprime le plugin, ses identifiants et ses paramètres privés de {{device}}. Les éléments de la bibliothèque et le contenu des tâches existantes sont conservés.",
     "reject": "Annuler",
     "allow": "Autoriser et continuer",
+    "confirmUpdateRunningEngine": "Interrompre et mettre à jour",
+    "runningEngineTasksWarning": "Tâches actives utilisant le moteur de ce plugin : {{count}}. La mise à jour redémarre le moteur et interrompt ces tâches.",
     "review": "Vérifier la source et les autorisations",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "Version qui sera installée : {{version}}",

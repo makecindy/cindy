@@ -404,7 +404,6 @@
     "forkConfirm": "Iniciar nova sessão",
     "forkCancel": "Cancelar",
     "modelSwitchPreparation": {
-      "pending": "Próxima mensagem",
       "preparing": "A preparar…",
       "failed": "Falha ao mudar",
       "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."

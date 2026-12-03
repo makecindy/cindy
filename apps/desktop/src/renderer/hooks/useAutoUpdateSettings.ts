@@ -1,31 +1,47 @@
 import { useCallback, useEffect, useState } from 'react';
+import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 
 export interface AutoUpdateSettingsState {
   autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
   isCustomized: boolean;
   defaultAutoRelaunchOnIdle: boolean;
+  defaultAutoUpdateWindow: AutoUpdateWindow | null;
   /**
    * Whether the idle switch can take effect on this installation. False for a
    * Linux system `.deb`, which needs a password to install; null until read.
    */
   unattendedInstallSupported: boolean | null;
+  timeZone: string | null;
   loading: boolean;
 }
 
 const INITIAL: AutoUpdateSettingsState = {
   autoRelaunchOnIdle: false,
+  autoUpdateWindow: null,
   isCustomized: false,
   defaultAutoRelaunchOnIdle: false,
+  defaultAutoUpdateWindow: null,
   unattendedInstallSupported: null,
+  timeZone: null,
   loading: true,
 };
 
 function normalize(payload: AutoUpdateSettingsPayload): AutoUpdateSettingsState {
   return {
     autoRelaunchOnIdle: payload.autoRelaunchOnIdle === true,
+    autoUpdateWindow:
+      payload.autoUpdateWindow === null || payload.autoUpdateWindow === undefined
+        ? null
+        : parseAutoUpdateWindow(payload.autoUpdateWindow),
     isCustomized: payload.isCustomized === true,
     defaultAutoRelaunchOnIdle: payload.defaultAutoRelaunchOnIdle === true,
+    defaultAutoUpdateWindow:
+      payload.defaultAutoUpdateWindow === null || payload.defaultAutoUpdateWindow === undefined
+        ? null
+        : parseAutoUpdateWindow(payload.defaultAutoUpdateWindow),
     unattendedInstallSupported: payload.unattendedInstallSupported !== false,
+    timeZone: typeof payload.timeZone === 'string' && payload.timeZone.trim() ? payload.timeZone.trim() : null,
     loading: false,
   };
 }
@@ -33,6 +49,7 @@ function normalize(payload: AutoUpdateSettingsPayload): AutoUpdateSettingsState 
 export function useAutoUpdateSettings(): {
   state: AutoUpdateSettingsState;
   setAutoRelaunchOnIdle: (enabled: boolean) => Promise<void>;
+  setAutoUpdateWindow: (window: AutoUpdateWindow | null) => Promise<void>;
   reset: () => Promise<void>;
 } {
   const [state, setState] = useState<AutoUpdateSettingsState>(INITIAL);
@@ -58,10 +75,17 @@ export function useAutoUpdateSettings(): {
     setState(normalize(payload));
   }, []);
 
+  const setAutoUpdateWindow = useCallback(async (autoUpdateWindow: AutoUpdateWindow | null) => {
+    const payload = await window.electronAPI.setAutoUpdateSettings({
+      autoUpdateWindow,
+    });
+    setState(normalize(payload));
+  }, []);
+
   const reset = useCallback(async () => {
     const payload = await window.electronAPI.resetAutoUpdateSettings();
     setState(normalize(payload));
   }, []);
 
-  return { state, setAutoRelaunchOnIdle, reset };
+  return { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset };
 }

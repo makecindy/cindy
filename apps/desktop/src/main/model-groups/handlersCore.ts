@@ -1,3 +1,4 @@
+import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 /**
  * 模型组统一请求处理器(纯 Node，零 Electron 依赖，Desktop 与 Node Host 共用，见 architecture-invariants §5)。
@@ -212,7 +213,19 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
                 : {}),
             }
           : {};
+        // A same-engine ACP picker writes its concrete model before binding.
+        // Retire a previously staged route only after verifying that model on
+        // the owning host; a deferred cross-engine/location pick still uses
+        // the pending registry, and must not lose its intent here.
+        const current = agentKind === 'acp' && ports.cancelDeferredRouteChoice
+          ? await ports.readSessionTarget(sessionId) : null;
+        assertCurrent();
         if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, bindOptions)) {
+          if (current?.status === 'active' && current.model === model &&
+              isSameAcpModelRoute(current, { agentKind, providerId, agentDeviceId })) {
+            await ports.cancelDeferredRouteChoice?.(sessionId);
+            assertCurrent();
+          }
           ports.markPendingModelGroupPick?.(sessionId, pickedKey);
         }
         if (!agentDeviceId && ports.pinLocalSource) {

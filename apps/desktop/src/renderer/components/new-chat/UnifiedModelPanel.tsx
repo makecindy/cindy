@@ -513,6 +513,8 @@ export interface UnifiedModelPanelProps {
    * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
   narrowRows?: boolean;
+  /** Keep intrinsic sizing independent of responsive row layout in route fields. */
+  keepWidthSizer?: boolean;
   /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   /**
@@ -625,6 +627,7 @@ function UnifiedModelPanelContent({
   panelElement,
   overlayClassName,
   narrowRows = false,
+  keepWidthSizer = false,
   compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
@@ -2202,7 +2205,7 @@ function UnifiedModelPanelContent({
    * wide layout, so switching to narrow rows can never shrink the panel that triggered it.
    */
   const widthSizerActive =
-    !deferCatalog && (narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
+    !deferCatalog && (keepWidthSizer || narrowRows || windowed || listRail.kind !== 'all' || query.trim() !== '');
   const widthSizerSections = useMemo(
     () =>
       widthSizerActive

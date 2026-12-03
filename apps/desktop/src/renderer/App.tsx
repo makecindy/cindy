@@ -77,6 +77,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  getDraftPermissionPreference,
   applyAppDefaultModelSelection,
   appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
@@ -185,6 +186,8 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
     selectedPluginEngine: draft.pluginEngine ?? undefined,
+    selectedModelGroup: draft.modelGroup ?? undefined,
+    permissionMode: getDraftPermissionPreference(draft),
     selectedRoute: appDefaultModelRouteForDraft(draft),
     lastByVendor: {
       cc: {

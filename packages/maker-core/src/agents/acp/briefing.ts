@@ -11,6 +11,11 @@
 
 /** The Cindy MCP server that carries the installed-plugin gateway (ghost_list / ghost_info / ghost_call). */
 export const CINDY_PLUGIN_GATEWAY_MCP_SERVER = 'cindy';
+/** The Cindy MCP server that owns timers and recurring schedules outside the active turn. */
+export const CINDY_SCHEDULER_MCP_SERVER = 'cindy_scheduler';
+
+const CINDY_SCHEDULER_TURN_GUIDANCE =
+  'In Cindy, finish your turn instead of keeping a turn open with a built-in timer or sleep when waiting for replies from other tasks or the user (queued messages cannot be delivered until the turn ends, and callbacks wake this session automatically). Use the `cindy_scheduler` MCP server for delayed or recurring checks.';
 
 /** A Skill the task can use, as the host discovered it for the built-in Pi engine. */
 export interface PluginEngineBriefingSkill {
@@ -411,5 +416,8 @@ export function renderPluginEngineCapabilityBriefing(
       ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
       : '',
     formatPluginEngineSkillList(input.skills),
+    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+      ? CINDY_SCHEDULER_TURN_GUIDANCE
+      : '',
   ].filter(Boolean).join('\n\n');
 }

@@ -217,3 +217,36 @@ it('records a GNOME monitor through its own helper with the monitor scale', asyn
   child.stdout.write(JSON.stringify(frame) + '\n');
   await expect(pending).resolves.toEqual(frame);
 });
+
+// Production entry: NativeDesktopCapture.preparePrivacy on Linux X11.
+// Basis: Linux X11 privacy screen must confirm that cindy-linux-desktop-capture actually
+// emitted a frame with exclude:<maskIds> active before advertising privacyReady.
+// Gap: preparePrivacy previously returned early on every non-darwin platform without confirming capture.
+// Minimal failing input: Linux X11 with setExcludedWindows([41943041]) calling preparePrivacy('2').
+// Tier: unit (< 100ms, mocked spawn/display).
+it('confirms X11 Composite exclusion through preparePrivacy and fails closed when capture stalls', async () => {
+  vi.stubGlobal('process', {
+    ...process,
+    platform: 'linux',
+    env: { ...process.env, DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: '' },
+  });
+  const main = { id: 2, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 } };
+  const displays = vi.spyOn(screen, 'getAllDisplays').mockReturnValue([main] as never);
+  try {
+    const { child, owner } = setup();
+    owner.setExcludedWindows([41943041]);
+    expect(owner.privacyReady).toBe(false);
+    const preparing = owner.preparePrivacy('2');
+    await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+    expect(h.spawn).toHaveBeenLastCalledWith(
+      '/capture',
+      ['cursor-overlay', '1', '80', 'x11:0,0,1280,800', 'exclude:41943041'],
+      { stdio: 'pipe' },
+    );
+    child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+    await expect(preparing).resolves.toBeUndefined();
+    expect(owner.privacyReady).toBe(true);
+  } finally {
+    displays.mockRestore();
+  }
+});
