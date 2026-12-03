@@ -1359,11 +1359,10 @@ export function ChatInput({
     return pluginEngines?.engines.find((engine) => isSamePluginEngineChoice(engine, active))?.permissionModes
       ?? PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES;
   }, [pluginEngineSession, pluginEngines, sessionId]);
-  // Keep the existing draft/editor mounted during a voice call, locking text
-  // editing, attachments, dictation and send while keeping next-turn runtime
-  // controls (model, effort, permission/plan mode) and Stop Task interactive.
-  const disabled = disabledProp || voiceConversationActive;
-  const runtimeControlsDisabled = Boolean(disabledProp);
+  // Keep the composer fully editable during a voice call so the user can type,
+  // attach files, and send/queue/steer messages normally alongside voice.
+  const disabled = Boolean(disabledProp);
+  const runtimeControlsDisabled = disabled;
   // device-link 远程会话:null = 已确认本地会话,undefined = 所有权尚未解析,string = 远程会话。
   // 预测守卫用原始值区分 null vs undefined,下游通路继续用 ?? undefined 归一化。
   const deviceLinkDeviceId = _deviceLinkDeviceId;
@@ -3632,10 +3631,15 @@ export function ChatInput({
   const voiceConversationButtonRef = useRef<HTMLButtonElement>(null);
   const wasVoiceConversationActive = useRef(voiceConversationActive);
   useEffect(() => {
-    if (wasVoiceConversationActive.current && !voiceConversationActive && onStartVoiceConversation)
+    if (
+      wasVoiceConversationActive.current &&
+      !voiceConversationActive &&
+      onStartVoiceConversation &&
+      !editor?.isFocused
+    )
       voiceConversationButtonRef.current?.focus();
     wasVoiceConversationActive.current = voiceConversationActive;
-  }, [voiceConversationActive, onStartVoiceConversation]);
+  }, [voiceConversationActive, onStartVoiceConversation, editor]);
   const handleVoiceInputStart = useCallback((): boolean => {
     // 同步 claim 录音后立刻返回是否占用；授权确认（beforeStart）与启动提示音
     // 由 useVoiceInput 的后台启动流程继续处理。
@@ -9606,19 +9610,20 @@ export function ChatInput({
   const mainSlotIsStop =
     !queueEditActive &&
     showStopButton &&
-    (sendDispatchInFlight || voiceConversationActive || (!canSend && !voiceBusyOnCurrentComposer));
+    (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
     showStopButton &&
-    !voiceConversationActive &&
     (canSend || voiceBusyOnCurrentComposer) &&
     !sendDispatchInFlight;
   // Companion-only idle action: keep the existing send/stop slots and voice-release
-  // target. Recording/refinement and queue editing must never become "start call".
+  // target. Recording/refinement, active call on this session, and queue editing
+  // must never become "start call".
   // A recommendation is still a suggestion: keep the call available until the
   // user accepts it into the draft. Its Tab/click acceptance and Enter send remain available.
   const mainSlotIsVoice = Boolean(
     onStartVoiceConversation &&
+      !voiceConversationActive &&
       !queueEditActive &&
       !mainSlotIsStop &&
       !hasComposerPayload &&
@@ -10279,7 +10284,7 @@ export function ChatInput({
                     deviceId={deviceLinkDeviceId ?? undefined}
                     disabled={permissionControlsDisabled}
                     shortcut={
-                      !isCreateAgentVariant && !permissionControlsDisabled && !voiceConversationActive
+                      !isCreateAgentVariant && !permissionControlsDisabled
                         ? cyclePermissionShortcut || undefined
                         : undefined
                     }

@@ -1238,7 +1238,9 @@ it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside th
   expect(h.editor!.getText()).toBe('');
 
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  expect(screen.queryByText(prompt)).toBeNull();
+  // Voice calls keep the composer unlocked, so prompt recommendations remain visible and usable.
+  expect(screen.getByText(prompt)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
   view.rerender(<ChatInput {...inputProps} />);
   expect(screen.getByText(prompt)).toBeTruthy();
   await act(async () => {
@@ -1291,22 +1293,21 @@ it('switches one companion action between call and send, retaining focus and dis
   // Voice availability cannot disable a valid text send.
   expect(call.disabled).toBe(false);
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  // The call now leaves the composer visible. Its production mutation lock
-  // must reject text sends (not just dim the controls) while retaining drafts.
-  expect(h.editor?.isEditable).toBe(false);
-  expect((send as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(send);
-  expect(onSend).not.toHaveBeenCalled();
-  expect(h.editor?.getText()).toBe('Keep this draft');
-  view.rerender(<ChatInput {...inputProps} voiceConversationActive={false} />);
+  // Active voice calls leave the composer fully editable so the user can type and send normally.
   expect(h.editor?.isEditable).toBe(true);
-  expect(h.editor?.getText()).toBe('Keep this draft');
-  expect(document.activeElement).toBe(call);
-
+  expect((send as HTMLButtonElement).disabled).toBe(false);
   await act(async () => { fireEvent.click(send); });
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   expect(onSend.mock.calls[0][0]).toBe('Keep this draft');
+  // Once sent (empty composer during an active call), keep the disabled Send slot instead of a duplicate Start Call icon.
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
+  expect((screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Ending the voice call while not editing restores the Start Call slot and focuses it.
+  view.rerender(<ChatInput {...inputProps} voiceConversationActive={false} />);
+  expect(h.editor?.isEditable).toBe(true);
   expect(screen.getByRole('button', { name: 'bots.voiceMode.startConversation' })).toBe(call);
+  expect(document.activeElement).toBe(call);
   expect(fireEvent.keyDown(call, { key: 'Enter', repeat: true })).toBe(false);
   expect(onStartVoiceConversation).toHaveBeenCalledOnce();
   view.rerender(<ChatInput {...inputProps} voiceConversationDisabled />);
@@ -1318,7 +1319,7 @@ it('switches one companion action between call and send, retaining focus and dis
   await act(async () => {});
 });
 
-it('keeps stop task, model/effort and permission controls interactive during a voice call while locking text and dictation', async () => {
+it('keeps typing, sending, dictation, stop task, model/effort and permission controls interactive during a voice call', async () => {
   const onSend = vi.fn().mockResolvedValue(true);
   const onStop = vi.fn();
   const onStartVoiceConversation = vi.fn();
@@ -1326,7 +1327,6 @@ it('keeps stop task, model/effort and permission controls interactive during a v
   const inputProps = {
     ...companionProps(),
     hideRuntimeControls: false,
-    initialModel: 'gpt-6-astra',
     initialEffort: 'medium' as const,
     initialPermissionMode: 'default' as const,
     onSend,
@@ -1337,38 +1337,39 @@ it('keeps stop task, model/effort and permission controls interactive during a v
   const view = render(<ChatInput {...inputProps} voiceConversationActive isStreaming />);
   await waitFor(() => expect(h.editor).not.toBeNull());
 
-  // Text editing and dictation remain locked so they cannot clash with the live voice call.
-  expect(h.editor?.isEditable).toBe(false);
+  // Text editing and dictation stay unlocked so the user can type or send normally during a voice call.
+  expect(h.editor?.isEditable).toBe(true);
   const dictation = screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' }) as HTMLButtonElement;
-  expect(dictation.disabled).toBe(true);
+  expect(dictation.disabled).toBe(false);
 
   // Model / effort and permission selectors remain interactive for the next turn.
   const modelSelector = screen.getByTestId('model-selector') as HTMLButtonElement;
   const permissionSelector = screen.getByTestId('permission-selector') as HTMLButtonElement;
   expect(modelSelector.disabled).toBe(false);
   expect(permissionSelector.disabled).toBe(false);
-  expect(permissionSelector.dataset.shortcut).toBe('');
   await act(async () => { await h.selectPermissionMode?.('acceptEdits'); });
   expect(onPermissionModeDidChange).toHaveBeenCalledWith('acceptEdits');
 
-  // Stop task stays in the composer's primary action slot even if a draft exists.
+  // When empty and streaming, Stop stays in the primary slot.
   const stopButtons = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
   expect(stopButtons).toHaveLength(1);
   expect(stopButtons[0]!.disabled).toBe(false);
   fireEvent.click(stopButtons[0]!);
   expect(onStop).toHaveBeenCalledTimes(1);
 
-  await act(async () => { h.editor?.commands.setContent('<p>Unsent draft</p>'); });
+  // Typing a draft while streaming switches the primary slot to Send/Queue and moves Stop to the secondary slot.
+  await act(async () => { h.editor?.commands.setContent('<p>Typed during voice call</p>'); });
   const stopWithDraft = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
   expect(stopWithDraft).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: 'newChat.sendButton.send' })).toBeNull();
-  fireEvent.click(stopWithDraft[0]!);
-  expect(onStop).toHaveBeenCalledTimes(2);
-  expect(onSend).not.toHaveBeenCalled();
-  expect(h.editor?.getText()).toBe('Unsent draft');
+  const sendWithDraft = screen.getByRole('button', { name: /newChat\.sendButton\.(send|queue|steer)/ }) as HTMLButtonElement;
+  expect(sendWithDraft.disabled).toBe(false);
+  await act(async () => { fireEvent.click(sendWithDraft); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toBe('Typed during voice call');
 
-  // Explicit read-only / disabled prop still locks model and permission selectors.
+  // Explicit read-only / disabled prop still locks editor, model and permission selectors.
   view.rerender(<ChatInput {...inputProps} voiceConversationActive disabled />);
+  expect(h.editor?.isEditable).toBe(false);
   expect((screen.getByTestId('model-selector') as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByTestId('permission-selector') as HTMLButtonElement).disabled).toBe(true);
 });

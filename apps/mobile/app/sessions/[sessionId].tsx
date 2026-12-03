@@ -6021,6 +6021,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     // 开始语音输入和打字一样，是要发消息的信号。
     prewarmAgentOnTyping();
@@ -6434,6 +6435,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || voiceRecordingActiveRef.current
       || voiceState === 'listening'
       || voiceIsProcessing
+      || mobileVoiceCallStore.isActiveOrVisible(mobileVoiceCallStore.getState())
     ) return;
     if (!deviceId) return;
     const retained = failedVoiceRetry.peek();
@@ -13171,23 +13173,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
               {!sessionResourceCards.blocked ? (
-                isVoiceCallForThisSession ? (
-                  <View
-                    style={{
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      paddingBottom: spacing.xs,
-                    }}
-                  >
-                    <MobileVoiceCallBar
-                      mode="inline"
-                      canStopTask={canStopCurrentRun}
-                      stoppingTask={stopPending}
-                      onStopTask={stopSession}
-                    />
-                  </View>
-                ) : (
-                          <SessionComposerInput
-                canShowVoiceCallButton={canShowVoiceCallButton}
+                <>
+                  {isVoiceCallForThisSession ? (
+                    <View
+                      style={{
+                        paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                        paddingBottom: spacing.xs,
+                      }}
+                    >
+                      <MobileVoiceCallBar mode="inline" />
+                    </View>
+                  ) : null}
+                  <SessionComposerInput
+                    canShowVoiceCallButton={canShowVoiceCallButton}
+                    dictationBlockedByVoiceCall={isVoiceCallForThisSession || isVoiceCallActiveElsewhere}
                 promptRecommendation={promptRecommendation}
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
@@ -13236,8 +13235,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 onInputTopLayout={handleComposerInputTopLayout}
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
-              />
-                )
+                  />
+                </>
                         ) : null}
             </>
         )}
@@ -14121,6 +14120,8 @@ interface SessionComposerControls {
 }
 interface SessionComposerInputProps {
   canShowVoiceCallButton?: boolean;
+  /** Hide dictation mic while a mobile voice call holds the native phone audio session. */
+  dictationBlockedByVoiceCall?: boolean;
   promptRecommendation?: string | null;
   onDismissPromptRecommendation: () => void;
   source: ComposerDraftSource;
@@ -14174,6 +14175,7 @@ interface SessionComposerInputProps {
 /** High-frequency editor, dictation, timer and resize state stops at this boundary. */
 function SessionComposerInput({
   canShowVoiceCallButton = false,
+  dictationBlockedByVoiceCall = false,
   promptRecommendation,
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, canUndoVoiceRefinement, onUndoVoiceRefinement, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
@@ -14199,7 +14201,7 @@ function SessionComposerInput({
   const composerScrollEnabledRef = useRef(false);
   const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);
   const composerTrigger = useMemo(() => detectComposerTrigger(draft), [draft]);
-  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
+  const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;
   const voiceIsListening = voiceState === 'listening';
   const voiceIsProcessing = voiceState === 'submitting' || voiceState === 'refining';
   const voiceIsBusy = voiceIsListening || voiceIsProcessing;
