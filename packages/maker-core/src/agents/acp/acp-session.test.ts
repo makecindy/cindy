@@ -477,13 +477,14 @@ describe('openAcpSession handshake', () => {
       method: 'session/new' as const,
       caps: {},
       openOpts: {},
-      rpcError: Object.assign(new Error('Post "http://alice:secret@127.0.0.1:54620": proxy connect failed'), {
+      rpcError: Object.assign(new Error("connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620"), {
         code: -32603,
         data: { _meta: { cindy: { kind: 'network-error', proxy: 'http://alice:secret@127.0.0.1:54620/path' } } },
       }),
       expectClass: AcpNetworkError,
       expectProxy: 'http://127.0.0.1:54620',
       expectNetworkish: true,
+      forbidWords: ['alice', "se'cret"],
     },
     {
       name: 'session/new strips account/policy keywords (HTTP 407 / quota / overload) from network-error detail',
@@ -1826,7 +1827,7 @@ describe('AcpSession stop and failure', () => {
       kind: 'network-error',
       proxy: '127.0.0.1:54620',
       message: 'proxy connect refused',
-      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy 127.0.0.1:54620: proxy connect refused' },
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy 127.0.0.1:54620' },
       forbidAccountSignals: true,
     },
     {
@@ -1835,7 +1836,7 @@ describe('AcpSession stop and failure', () => {
       message: 'Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).',
       expected: {
         reason: 'acp-request-failed',
-        message: 'Antigravity could not load available models: upstream unreachable via outbound proxy 127.0.0.1:54620 (connect ECONNREFUSED 127.0.0.1:54620).',
+        message: 'upstream unreachable via outbound proxy 127.0.0.1:54620 (ECONNREFUSED)',
       },
       forbidAccountSignals: true,
     },
@@ -1847,6 +1848,20 @@ describe('AcpSession stop and failure', () => {
         reason: 'acp-request-failed',
         message: 'upstream unreachable via outbound proxy http://127.0.0.1:54620',
       },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: 'http://quota.proxy.example:8080',
+      message: 'proxy connect failed',
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy' },
+      forbidAccountSignals: true,
+    },
+    {
+      kind: 'network-error',
+      proxy: '[::1]:54620',
+      message: "connect ECONNREFUSED http://alice:se'cret@127.0.0.1:54620 (HTTP 401)",
+      expected: { reason: 'acp-request-failed', message: 'upstream unreachable via outbound proxy [::1]:54620 (ECONNREFUSED)' },
       forbidAccountSignals: true,
     },
     { kind: 'something-new', message: 'upstream said no', expected: { reason: 'acp-request-failed' } },

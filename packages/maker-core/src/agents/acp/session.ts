@@ -380,27 +380,17 @@ export class AcpAccountError extends Error {
   }
 }
 
-const ACP_URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi;
-/**
- * Free-text patterns that downstream failurePolicy / ErrorBanner classify as account auth, quota,
- * overload or synthetic Cindy codes. Strip untrusted `peerMessage` detail when it carries these
- * words so `kind: 'network-error'` (for example HTTP 407 Proxy Authentication Required) can never
- * contaminate account cooling or misroute the error banner.
- */
-const ACP_NETWORK_DETAIL_UNSAFE_RE = /^\s*\[[A-Z0-9_]+\]|\b(?:authentication[_ ](?:failed|error|required)|proxy authentication required|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token|token (?:has been )?revoked|rate[\s_-]?limit|usage[\s_-]?limit|quota|too\s*many\s*requests|at capacity|overloaded_error|currently overloaded|insufficient|payment\s+required|spend(?:ing)?[\s_-]?cap)\b/i;
+const ACP_NETWORK_ERRNO_RE = /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN)\b/;
+const ACP_DISPLAYABLE_PROXY_RE = /^(?:(?:https?|socks4a?|socks5h?):\/\/)?(?:localhost|\d+(?:\.\d+){3}|\[[0-9a-f:.]+\])(?::\d+)?$/i;
 
 function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string): string {
-  const sanitized = detail?.trim().replace(ACP_URL_USERINFO_RE, '$1');
-  const safeDetail = sanitized && !ACP_NETWORK_DETAIL_UNSAFE_RE.test(sanitized) ? sanitized : undefined;
-  if (safeDetail && isNetworkishErrorMessage(safeDetail)) return safeDetail;
-  if (classified.proxy) {
-    return safeDetail
-      ? `upstream unreachable via outbound proxy ${classified.proxy}: ${safeDetail}`
-      : `upstream unreachable via outbound proxy ${classified.proxy}`;
-  }
-  return safeDetail
-    ? `Network error: upstream unreachable (${safeDetail})`
-    : 'Network error: upstream unreachable.';
+  const proxy = classified.proxy;
+  const endpoint = proxy && ACP_DISPLAYABLE_PROXY_RE.test(proxy) ? ` ${proxy}` : '';
+  const message = proxy
+    ? `upstream unreachable via outbound proxy${endpoint}`
+    : 'Network error: upstream unreachable';
+  const errno = detail?.match(ACP_NETWORK_ERRNO_RE)?.[0];
+  return errno ? `${message} (${errno})` : message;
 }
 
 /**
@@ -410,7 +400,7 @@ function formatAcpNetworkErrorMessage(classified: AcpCindyError, detail?: string
  */
 export class AcpNetworkError extends Error {
   readonly proxy?: string;
-  constructor(readonly classified: AcpCindyError, readonly cause?: unknown) {
+  constructor(classified: AcpCindyError, cause?: unknown) {
     const detail = cause instanceof AcpRpcError ? cause.peerMessage : undefined;
     super(formatAcpNetworkErrorMessage(classified, detail));
     this.name = 'AcpNetworkError';
