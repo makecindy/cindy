@@ -11,7 +11,7 @@
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { earliestExpiringPerAccount, expiringLeft, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import { selectPluginWindowsForModel, type PluginQuotaWindow } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
 import { buildMenubarRouting, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
@@ -865,7 +865,9 @@ class Builder {
     const unusedAtReset = resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
     const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
-    const { unusedAtReset: _dropUnused, ...rest } = base;
+    const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
+      && resetsAtMs !== null && resetsAtMs > this.input.nowMs;
+    const { unusedAtReset: _dropUnused, expiringPercent: _dropExpiring, ...rest } = base;
     return {
       ...rest,
       value: String(Math.round(remaining)),
@@ -875,6 +877,7 @@ class Builder {
       whenLevel,
       resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
+      ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
     };
   }
 
@@ -1030,6 +1033,8 @@ class Builder {
     const unusedAtReset = seenAtMs === null && limit.window.resetsAtMs !== null
       && willLeaveQuotaUnused({ usedPercent: 100 - remaining, windowMs: limit.window.windowMinutes * 60_000, leftMs: limit.leftMs });
     const whenLevel = panelLevel(resetTimeLevel(limit.leftMs, unusedAtReset));
+    const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
+      && limit.window.resetsAtMs !== null && limit.window.resetsAtMs > this.input.nowMs;
     return {
       ...base,
       name,
@@ -1043,6 +1048,7 @@ class Builder {
       whenLevel,
       resetsAtMs: seenAtMs !== null ? null : limit.window.resetsAtMs,
       ...(unusedAtReset ? { unusedAtReset: true } : {}),
+      ...(isExpiring ? { expiringPercent: Math.round(remaining) } : {}),
       ...(seenAtMs !== null ? { stale: true } : {}),
       accessibilityLabel: reserve
         ? `${this.t('a11y.reserve', { name: `${source.brand} ${name}` })} · ${source.creditsUnlimited ? this.t('fact.unlimited') : source.credits?.toLocaleString(this.input.locale, { maximumSignificantDigits: 21 })} ${this.t('cell.credits')}`
@@ -1691,10 +1697,38 @@ class Builder {
     };
   }
 
+  private flatExpiring(sources: readonly MenubarSourceCell[]): {
+    headlineExpiringPercent: number;
+    headlineExpiringBadge: string;
+    headlineExpiringDetail: string;
+  } | null {
+    const sharedIds = new Set(
+      this.visible
+        .filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription' && Boolean(source.shared))
+        .map((source) => source.id),
+    );
+    const items = sources.flatMap((cell) => {
+      if (sharedIds.has(cell.id) || cell.stale || cell.unusedAtReset !== true || cell.whenLevel === 'normal') return [];
+      if (typeof cell.expiringPercent !== 'number' || typeof cell.resetsAtMs !== 'number' || cell.resetsAtMs <= this.input.nowMs) return [];
+      return [{ key: cell.id, remaining: cell.expiringPercent, resetsAt: cell.resetsAtMs }];
+    });
+    const unique = earliestExpiringPerAccount(items);
+    const percent = expiringLeft(unique);
+    if (percent === null || unique.length === 0) return null;
+    const count = unique.length;
+    return {
+      headlineExpiringPercent: percent,
+      headlineExpiringBadge: this.t('routing.expiringBadge', { count, n: count }),
+      headlineExpiringDetail: this.t('headline.sentence', { text: this.t('routing.expiring', { count, n: count }) }),
+    };
+  }
+
   build(): MenubarView {
     const headline = this.headline();
     const tasks = this.tasks();
     const routing = this.routing(headline);
+    const sources = this.cells();
+    const expiring = this.flatExpiring(sources);
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
@@ -1705,7 +1739,9 @@ class Builder {
       headlinePrimary: headline.primary,
       headlineSecondary: headline.secondary,
       headlineAlert: headline.alert,
-      sources: this.cells(),
+      providersLabel: this.t('routing.scopeMerged'),
+      ...(expiring ?? {}),
+      sources,
       ...(routing ? { routing } : {}),
       details: this.details(),
       taskSummary: tasks.summary,

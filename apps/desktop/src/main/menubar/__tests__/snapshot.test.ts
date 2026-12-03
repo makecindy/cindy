@@ -988,4 +988,27 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes['m:auto:anthropic'].cell.accountCount).toBe(4);
     expect(routing.nodes['m:auto:anthropic'].headlineSecondary).toBe('Anthropic · Mac mini has the most left.');
   });
+
+  it('populates unified compact flat header fields and expiring pill metadata without routes', () => {
+    const own = codex('own', 20, { windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 }] });
+    const shared = codex('shared', 10, {
+      shared: { label: 'Alex', note: 'Shared' },
+      windows: [{ kind: 'week', usedPercent: 10, resetsAtMs: NOW + 10 * HOUR, windowMinutes: 10_080 }],
+    });
+    const calm = codex('calm', 40, { windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 }] });
+    const view = buildMenubarView(input([own, shared, calm]));
+    expect(view.routing).toBeUndefined();
+    expect(view.providersLabel).toBe('Providers');
+    expect(view.headlineExpiringPercent).toBe(80);
+    expect(view.headlineExpiringBadge).toBe('1 expiring');
+    expect(view.headlineExpiringDetail).toBe('1 quota expiring unused.');
+    expect(view.sources.find((cell) => cell.id === 'own')?.expiringPercent).toBe(80);
+    expect(view.sources.find((cell) => cell.id === 'shared')?.expiringPercent).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'calm')?.expiringPercent).toBeUndefined();
+
+    const calmView = buildMenubarView(input([calm]));
+    expect(calmView.providersLabel).toBe('Providers');
+    expect(calmView.headlineExpiringPercent).toBeUndefined();
+    expect(calmView.headlineExpiringBadge).toBeUndefined();
+  });
 });

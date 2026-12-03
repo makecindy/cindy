@@ -33,9 +33,9 @@ export const QUOTA_PANEL_DESIGN = {
     panelGlow2: ['#ffffff8c', '#fff4e40a'],
     wellTop: ['#ffffffb3', '#f2efe912'],
     wellBottom: ['#ffffff80', '#f2efe906'],
-    wellShade: ['#00000014', '#00000080'],
-    /** Light caught by the glass of a tube (rim and a narrow band); never painted on the liquid. */
-    sheen: ['#ffffff9e', '#f2efe929'],
+    wellShade: ['#0000000f', '#00000057'],
+    /** Soft ambient light caught by the glass of a tube (hairline rim + feathered wash). */
+    sheen: ['#ffffff73', '#f2efe91c'],
     brand: ['#f70121', '#f70121'],
     warn: ['#f3a115', '#f3a115'],
     error: ['#ef4444', '#ef4444'],

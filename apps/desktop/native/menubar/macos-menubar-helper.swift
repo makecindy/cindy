@@ -260,6 +260,11 @@ struct MBView: Decodable, Equatable {
   let headlineSecondary: String?
   /// The second line warns about sources running low; it gets the warning dot.
   let headlineAlert: Bool?
+  /// Section label for the unified compact flat header ("Providers" / "供应商").
+  let providersLabel: String?
+  let headlineExpiringPercent: Double?
+  let headlineExpiringBadge: String?
+  let headlineExpiringDetail: String?
   let sources: [MBCell]
   /// Optional for older main: without it the quota area is the flat list of `sources`.
   let routing: MBRouting?
@@ -379,9 +384,9 @@ enum Palette {
   /// Glass well behind the liquid.
   static var wellTop: Color { shared("wellTop", dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))) }
   static var wellBottom: Color { shared("wellBottom", dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))) }
-  static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))) }
-  /// Light caught by the glass itself (rim and a narrow band); the liquid stays one flat tone.
-  static var sheen: Color { shared("sheen", dynamic(NSColor(white: 1, alpha: 0.62), hex(warmWhite, 0.16))) }
+  static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.06), NSColor(white: 0, alpha: 0.34))) }
+  /// Soft ambient light caught by the glass itself (hairline rim and feathered wash).
+  static var sheen: Color { shared("sheen", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.11))) }
   /// Red of the Cindy logo's ">" mark (the logo red, not a state color).
   static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
   /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
@@ -1795,7 +1800,7 @@ struct TubeView: View {
       } else {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
           .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
-            .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
+            .shadow(.inner(color: Palette.wellShade, radius: 2.5, y: 1)))
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
@@ -1815,9 +1820,9 @@ struct TubeView: View {
         .animation(fillAnimation, value: liquid)
         GlassSheen(radius: Self.outerRadius)
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
-          // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
-          // selection; the headline names the source it marks.
-          .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
+          // The recommended tube: a quiet 1pt tertiary-gray outline so it distinguishes the
+          // roomiest source without reading as a harsh rim or selection.
+          .strokeBorder(emphasized ? Palette.ink3 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
       }
     }
     .background {
@@ -2004,30 +2009,55 @@ enum TubeEntry {
   case settle
 }
 
-/// Light on the glass, never on the liquid: a rim that is brightest at the top-left and a narrow
-/// band down the left side. It is what makes the well read as glass rather than a drawn outline.
+/// Soft satin light on the glass: a continuous cylindrical sheen and a delicate hairline rim,
+/// giving subtle depth without a hard specular stripe or harsh edge over the liquid.
 struct GlassSheen: View {
   let radius: CGFloat
 
   var body: some View {
-    GeometryReader { proxy in
-      let size = proxy.size
-      ZStack(alignment: .topLeading) {
-        RoundedRectangle(cornerRadius: radius, style: .circular)
-          .strokeBorder(
-            LinearGradient(
-              stops: [.init(color: Palette.sheen, location: 0), .init(color: Palette.sheen.opacity(0.25), location: 0.3), .init(color: .clear, location: 0.62)],
-              startPoint: .topLeading, endPoint: .bottomTrailing),
-            lineWidth: 1)
-        if size.width >= 24 {
-          Capsule()
-            .fill(LinearGradient(colors: [Palette.sheen.opacity(0.85), Palette.sheen.opacity(0)], startPoint: .top, endPoint: .bottom))
-            .frame(width: 2.5, height: max(0, size.height * 0.42))
-            .offset(x: 5.5, y: 9)
-            .blur(radius: 0.6)
-        }
-      }
+    let shape = RoundedRectangle(cornerRadius: radius, style: .circular)
+    ZStack {
+      // Continuous cylindrical reflection across the upper-left curve (no discrete bar or seam).
+      shape
+        .fill(
+          LinearGradient(
+            stops: [
+              .init(color: Palette.sheen.opacity(0.06), location: 0),
+              .init(color: Palette.sheen.opacity(0.30), location: 0.20),
+              .init(color: Palette.sheen.opacity(0.10), location: 0.44),
+              .init(color: .clear, location: 0.74),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+          )
+        )
+        .mask(
+          LinearGradient(
+            stops: [
+              .init(color: .white, location: 0),
+              .init(color: .white.opacity(0.45), location: 0.34),
+              .init(color: .clear, location: 0.68),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+          )
+        )
+      // Hairline rim catch at the top-left curve.
+      shape
+        .strokeBorder(
+          LinearGradient(
+            stops: [
+              .init(color: Palette.sheen.opacity(0.72), location: 0),
+              .init(color: Palette.sheen.opacity(0.16), location: 0.28),
+              .init(color: .clear, location: 0.56),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          ),
+          lineWidth: 0.5
+        )
     }
+    .clipShape(shape)
     .allowsHitTesting(false)
   }
 }
@@ -2324,28 +2354,50 @@ struct MainPage: View {
         // Merged providers or custom routes exist: the quota area is their tree, one layer at a time.
         RouteSection(store: store, routing: routing, layer: layer, controller: controller)
       } else {
-      Headline(
-        primary: view.headlinePrimary,
-        secondary: view.headlineSecondary,
-        alert: view.headlineAlert == true,
-        short: store.short
-      )
-        .padding(EdgeInsets(top: store.short ? 6 : 10, leading: 20, bottom: 0, trailing: 20))
+        // Unified compact header for flat users (no merged providers or custom routes): matches
+        // single-scope RouteSection without the legacy display headline.
+        let headerTitle = view.providersLabel ?? ""
+        let hasFlatHeader = !headerTitle.isEmpty || (view.headlineExpiringPercent != nil && !(view.headlineExpiringBadge ?? "").isEmpty)
+        if hasFlatHeader {
+          FlatHeaderBar(
+            title: headerTitle,
+            expiringPercent: view.headlineExpiringPercent,
+            expiringBadge: view.headlineExpiringBadge,
+            expiringTooltip: view.headlineExpiringDetail ?? view.headlineSecondary
+          )
+          .padding(EdgeInsets(top: store.short ? 2 : 4, leading: 18, bottom: 0, trailing: 14))
+        }
 
-      // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
-      // listed as quiet rows so an empty tube never stands in for missing data.
-      let measured = view.sources.filter { $0.fill != nil }
-      let unmeasured = view.sources.filter { $0.fill == nil }
-      if !measured.isEmpty {
-        Cells(store: store, cells: measured)
-          .padding(.horizontal, 16)
-          .padding(.top, store.short ? 10 : 14)
-      }
-      if !unmeasured.isEmpty {
-        UnmeasuredSources(store: store, cells: unmeasured)
-          .padding(.horizontal, 10)
-          .padding(.top, measured.isEmpty ? 12 : 4)
-      }
+        // Only sources with a level get a tube; the rest (not read yet, pay-as-you-go) are
+        // listed as quiet rows so an empty tube never stands in for missing data.
+        let measured = view.sources.filter { $0.fill != nil }
+        let unmeasured = view.sources.filter { $0.fill == nil }
+        if !measured.isEmpty {
+          Color.clear
+            .frame(height: store.short ? 6 : 10)
+            .accessibilityHidden(true)
+          Cells(store: store, cells: measured)
+            .padding(.horizontal, 16)
+        }
+        if !unmeasured.isEmpty {
+          UnmeasuredSources(store: store, cells: unmeasured)
+            .padding(.horizontal, 10)
+            .padding(.top, measured.isEmpty ? (store.short ? 6 : 10) : 4)
+        }
+        if measured.isEmpty && unmeasured.isEmpty {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(view.headlinePrimary)
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(Palette.ink2)
+            if let secondary = view.headlineSecondary, !secondary.isEmpty {
+              Text(secondary)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Palette.ink3)
+            }
+          }
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(EdgeInsets(top: 10, leading: 18, bottom: 4, trailing: 18))
+        }
       }
 
       TaskOverview(store: store, view: view, controller: controller)
@@ -2558,46 +2610,6 @@ private struct QuotaPieWedge: Shape {
   }
 }
 
-struct Headline: View {
-  let primary: String
-  let secondary: String?
-  var alert = false
-  var expiringPercent: Double? = nil
-  var short = false
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(primary)
-        .font(.system(size: short ? 19 : 21, weight: .semibold))
-        .tracking(-0.5)
-        .lineSpacing(1)
-      if let secondary {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-          if alert {
-            if let expiringPercent {
-              QuotaLeftPieView(percent: expiringPercent, size: short ? 9 : 10)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1 : 1.5) }
-            } else {
-              // Centered on the x-height of the first line, so it sits right on wrapped text too.
-              Circle()
-                .fill(Palette.warn)
-                .frame(width: 7, height: 7)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + (short ? 1.5 : 2) }
-            }
-          }
-          Text(secondary)
-            .font(.system(size: short ? 14.5 : 16, weight: .semibold))
-            .tracking(-0.3)
-            .foregroundStyle(Palette.ink3)
-        }
-      }
-    }
-    .fixedSize(horizontal: false, vertical: true)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-  }
-}
-
 struct Caption<Trailing: View>: View {
   let title: String
   let detail: String
@@ -2618,9 +2630,16 @@ struct Cells: View {
   let cells: [MBCell]
 
   var body: some View {
+    let showEmphasis = cells.count > 1
     HStack(alignment: .top, spacing: cells.count > 6 ? 4 : 8) {
       ForEach(Array(cells.enumerated()), id: \.element.id) { index, cell in
-        CellView(cell: cell, index: index, fillToken: store.fillToken, tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)) {
+        CellView(
+          cell: cell,
+          index: index,
+          fillToken: store.fillToken,
+          tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
+          allowEmphasis: showEmphasis
+        ) {
           store.go(.detail(cell.id))
         }
       }
@@ -2692,6 +2711,8 @@ struct CellView: View {
   let index: Int
   let fillToken: Int
   var tubeHeight: CGFloat = 96
+  /// False when a lone flat tube stands alone so it does not outline itself as "most left".
+  var allowEmphasis = true
   /// Set for a tube of the routing tree: it arrives from another layer, and may pour out of a tube.
   var route: RouteCellContext? = nil
   let action: () -> Void
@@ -2737,7 +2758,7 @@ struct CellView: View {
             fill: cell.kind == "payg" ? nil : cell.fill,
             level: cell.level,
             reserve: cell.reserve,
-            emphasized: cell.emphasized,
+            emphasized: allowEmphasis && cell.emphasized,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3069,9 +3090,77 @@ struct RouteCellContext {
   }
 }
 
-/// Above the tubes: the scope switch at the top of the tree, the way back once inside it.
-/// Scope tabs at the top of the tree, or the breadcrumb back out of a layer, with an inline
-/// expiring-quota pill on the right whenever unused quota is resetting soon.
+/// Compact amber pill shared by both the routing header and the unified flat header whenever
+/// unused quota is resetting soon.
+struct ExpiringPill: View {
+  let percent: Double
+  let badge: String
+  let tooltip: String
+
+  var body: some View {
+    HStack(spacing: 5) {
+      QuotaLeftPieView(percent: percent, size: 9)
+      Text(badge)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(Palette.warn)
+        .lineLimit(1)
+    }
+    .padding(.leading, 6)
+    .padding(.trailing, 8)
+    .frame(height: 22)
+    .background(
+      Capsule()
+        .fill(Palette.warn.opacity(0.13))
+        .overlay(Capsule().strokeBorder(Palette.warn.opacity(0.24), lineWidth: 0.5))
+    )
+    .fixedSize()
+    .help(tooltip)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(tooltip)
+    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+  }
+}
+
+/// Compact section header for the flat view (no merged providers or custom routes), matching the
+/// single-scope `RouteBar` geometry and expiring pill so new and power users share one visual chrome.
+struct FlatHeaderBar: View {
+  let title: String
+  let expiringPercent: Double?
+  let expiringBadge: String?
+  let expiringTooltip: String?
+
+  var body: some View {
+    if let percent = expiringPercent, let badge = expiringBadge, !badge.isEmpty {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          leading.fixedSize(horizontal: true, vertical: false)
+          Spacer(minLength: 4)
+          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge)
+        }
+        .frame(minHeight: 28)
+
+        VStack(alignment: .leading, spacing: 4) {
+          leading.frame(maxWidth: .infinity, alignment: .leading)
+          ExpiringPill(percent: percent, badge: badge, tooltip: expiringTooltip ?? badge)
+        }
+      }
+    } else {
+      leading
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+  }
+
+  private var leading: some View {
+    Text(title)
+      .font(.system(size: 12.5, weight: .semibold))
+      .foregroundStyle(Palette.ink2)
+      .lineLimit(1)
+      .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// Above the tubes: the scope switch at the top of the tree, the way back once inside it,
+/// with an inline expiring-quota pill on the right whenever unused quota is resetting soon.
 struct RouteBar: View {
   @ObservedObject var store: MenubarStore
   let routing: MBRouting
@@ -3085,13 +3174,13 @@ struct RouteBar: View {
         HStack(spacing: 8) {
           leading.fixedSize(horizontal: true, vertical: false)
           Spacer(minLength: 4)
-          expiringPill(percent: percent, badge: badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge)
         }
         .frame(minHeight: 28)
 
         VStack(alignment: .leading, spacing: 4) {
           leading.frame(maxWidth: .infinity, alignment: .leading)
-          expiringPill(percent: percent, badge: badge)
+          ExpiringPill(percent: percent, badge: badge, tooltip: layer.headlineSecondary ?? badge)
         }
       }
     } else {
@@ -3126,29 +3215,6 @@ struct RouteBar: View {
         .foregroundStyle(Palette.ink2)
         .lineLimit(1)
     }
-  }
-
-  private func expiringPill(percent: Double, badge: String) -> some View {
-    HStack(spacing: 5) {
-      QuotaLeftPieView(percent: percent, size: 9)
-      Text(badge)
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(Palette.warn)
-        .lineLimit(1)
-    }
-    .padding(.leading, 6)
-    .padding(.trailing, 8)
-    .frame(height: 22)
-    .background(
-      Capsule()
-        .fill(Palette.warn.opacity(0.13))
-        .overlay(Capsule().strokeBorder(Palette.warn.opacity(0.24), lineWidth: 0.5))
-    )
-    .fixedSize()
-    .help(layer.headlineSecondary ?? badge)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(layer.headlineSecondary ?? badge)
-    .transition(.opacity.combined(with: .scale(scale: 0.94)))
   }
 }
 

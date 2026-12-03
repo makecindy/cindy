@@ -321,6 +321,14 @@ export interface MenubarView {
   headlineSecondary: string | null;
   /** The second line is about sources running low or resetting, so it carries the warning mark. */
   headlineAlert: boolean;
+  /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
+  providersLabel?: string;
+  /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
+  headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for flat view; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
+  /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
+  headlineExpiringDetail?: string;
   sources: MenubarSourceCell[];
   /**
    * Present when the user has a merged provider or a custom route. `sources` and the headline
