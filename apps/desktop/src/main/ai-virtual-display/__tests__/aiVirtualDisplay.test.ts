@@ -1,0 +1,496 @@
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  isSharedTaskPeer,
+  providerShareGuestPeer,
+  sharedTaskGuestPeer,
+} from '@cindy/device-link';
+import {
+  AiVirtualDisplayError,
+  AiVirtualDisplayService,
+  LinuxAiVirtualDisplayBackend,
+  MacOsAiVirtualDisplayBackend,
+  WindowsAiVirtualDisplayBackend,
+  type LinuxHelperProcess,
+  type MacOsHelperProcess,
+} from '../index';
+import { createInboundDispatch } from '../../device-link/dispatch';
+
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
+/**
+ * Deterministic in-memory child process stub for macOS / Linux native helper tests.
+ * No real child processes or wall-clock sleeps are used.
+ */
+function createFakeHelper(onLine?: (line: string, emitOut: (obj: unknown) => void) => void) {
+  const proc = new EventEmitter() as EventEmitter & MacOsHelperProcess & LinuxHelperProcess;
+  const stdout = new EventEmitter() as EventEmitter & NodeJS.ReadableStream;
+  const stdin = new EventEmitter() as EventEmitter & NodeJS.WritableStream;
+  const writes: string[] = [];
+  const emitOut = (obj: unknown) => {
+    stdout.emit('data', Buffer.from(`${JSON.stringify(obj)}\n`));
+  };
+  (stdin as unknown as { write: (chunk: string) => boolean }).write = (chunk: string) => {
+    writes.push(chunk);
+    for (const line of chunk.split('\n').filter(Boolean)) {
+      onLine?.(line, emitOut);
+    }
+    return true;
+  };
+  (stdin as unknown as { end: () => void }).end = () => {
+    queueMicrotask(() => proc.emit('exit', 0));
+  };
+  proc.stdin = stdin as unknown as MacOsHelperProcess['stdin'];
+  proc.stdout = stdout as unknown as MacOsHelperProcess['stdout'];
+  proc.stderr = { resume: vi.fn() };
+  proc.kill = vi.fn(() => {
+    queueMicrotask(() => proc.emit('exit', 0));
+    return true;
+  });
+  return { proc, writes, emitOut };
+}
+
+/**
+ * Protects persistent AI virtual display backends (macOS CoreGraphics, Linux Hyprland/Xvfb,
+ * Windows unsupported stub), single-flight lifecycle serialization, non-focus-stealing window
+ * routing, and same-account device-link dispatch isolation against shared-task guests.
+ */
+describe('MacOsAiVirtualDisplayBackend', () => {
+  it('creates an independent extended display, moves a window without stealing focus, and destroys cleanly', async () => {
+    const displays = [
+      { id: 1, label: 'Built-in Retina Display', bounds: { x: 0, y: 0, width: 1512, height: 982 }, size: { width: 1512, height: 982 }, scaleFactor: 2 },
+    ];
+    let helper!: ReturnType<typeof createFakeHelper>;
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: false,
+      appPath: () => path.join('app-root'),
+      userDataPath: () => path.join('user-data'),
+      readFile: async () => Buffer.from('// helper source'),
+      access: async () => undefined,
+      mkdir: async () => undefined,
+      rename: async () => undefined,
+      exec: async (_file, args) => {
+        if (args[0] === '--probe') return { stdout: '{"available":true}\n', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+      spawnHelper: () => {
+        helper = createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; width?: number; height?: number; pid?: number };
+          if (cmd.op === 'create') {
+            displays.push({
+              id: 77,
+              label: 'Cindy AI Canvas',
+              bounds: { x: 1512, y: 0, width: cmd.width!, height: cmd.height! },
+              size: { width: cmd.width!, height: cmd.height! },
+              scaleFactor: 1,
+            });
+            emit({ ok: true, id: 77, x: 1512, y: 0, width: cmd.width, height: cmd.height, scaleFactor: 1 });
+          } else if (cmd.op === 'move-window') {
+            if (cmd.pid === 999) {
+              emit({ ok: false, error: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED' });
+            } else {
+              emit({ ok: true, moved: true, focusPreserved: true });
+            }
+          }
+        });
+        return helper.proc;
+      },
+      getAllDisplays: () => displays,
+      now: () => 1_700_000_000_000,
+      sleep: async () => undefined,
+    });
+
+    const probe = await backend.probe();
+    expect(probe).toMatchObject({
+      supported: true,
+      platform: 'darwin',
+      backend: 'macos-cg-virtual-display',
+      capabilities: { create: true, routeWindow: true, routeBrowser: true, remoteDesktopView: true, nonFocusStealing: true },
+    });
+
+    const onExit = vi.fn();
+    const created = await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, onExit);
+    expect(created).toEqual({
+      displayId: '77',
+      label: 'Cindy AI Canvas',
+      backend: 'macos-cg-virtual-display',
+      geometry: { x: 1512, y: 0, width: 1920, height: 1080, scaleFactor: 1 },
+      createdAt: 1_700_000_000_000,
+      remoteDesktopDisplayId: '77',
+    });
+    expect(JSON.parse(helper.writes[0])).toEqual({
+      op: 'create',
+      width: 1920,
+      height: 1080,
+      label: 'Cindy AI Canvas',
+    });
+
+    const moved = await backend.routeWindow({ pid: 4242, title: 'Chrome' });
+    expect(moved).toEqual({ moved: true, target: 'window', displayId: '77', focusPreserved: true });
+
+    await expect(backend.routeWindow({ pid: 999 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+    });
+
+    await backend.destroy();
+    expect(backend.getActiveDisplay()).toBeNull();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when CoreGraphics SPI probe reports unavailable', async () => {
+    const backend = new MacOsAiVirtualDisplayBackend({
+      platform: 'darwin',
+      isPackaged: true,
+      resourcesPath: () => path.join('resources'),
+      access: async () => undefined,
+      exec: async () => ({ stdout: '{"available":false}\n', stderr: '' }),
+    });
+    const probe = await backend.probe();
+    expect(probe.supported).toBe(false);
+    expect(probe.unsupportedCode).toBe('VIRTUAL_DISPLAY_UNAVAILABLE');
+  });
+});
+
+describe('LinuxAiVirtualDisplayBackend', () => {
+  it('allocates a free Xvfb display with isolated Xauthority and cleans up on destroy', async () => {
+    const occupied = new Set<string>([
+      path.join('/tmp/.X11-unix', 'X99'),
+    ]);
+    let spawnedArgs: string[] = [];
+    const removed: string[] = [];
+    const execCalls: Array<{ file: string; args: string[] }> = [];
+
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : name === 'xauth' ? '/usr/bin/xauth' : null),
+      exists: async (target) => occupied.has(target),
+      mkdtemp: async () => path.join('/tmp', 'cindy-xvfb-test'),
+      writeFile: async () => undefined,
+      rm: async (target) => {
+        removed.push(target);
+      },
+      exec: async (file, args) => {
+        execCalls.push({ file, args });
+        return { stdout: '', stderr: '' };
+      },
+      spawnProcess: (_file, args) => {
+        spawnedArgs = args;
+        occupied.add(path.join('/tmp/.X11-unix', 'X100'));
+        return createFakeHelper().proc;
+      },
+      randomHex: () => 'deadbeef0123456789abcdef01234567',
+      now: () => 1_700_000_000_100,
+      sleep: async () => undefined,
+      x11SocketDir: '/tmp/.X11-unix',
+      x11LockDir: '/tmp',
+    });
+
+    const probe = await backend.probe();
+    expect(probe).toMatchObject({
+      supported: true,
+      platform: 'linux',
+      backend: 'linux-xvfb',
+      capabilities: { create: true, routeBrowser: true, routeWindow: false, nonFocusStealing: true },
+    });
+
+    const created = await backend.create({ width: 1600, height: 900, label: 'Headless AI' }, vi.fn());
+    expect(created).toEqual({
+      displayId: 'xvfb::100',
+      label: 'Headless AI',
+      backend: 'linux-xvfb',
+      geometry: { x: 0, y: 0, width: 1600, height: 900, scaleFactor: 1 },
+      createdAt: 1_700_000_000_100,
+      x11Display: ':100',
+    });
+    expect(spawnedArgs).toContain(':100');
+    expect(spawnedArgs).toContain('-nolisten');
+    expect(spawnedArgs).toContain('tcp');
+    expect(spawnedArgs).toContain('-auth');
+    expect(execCalls[0]?.file).toBe('/usr/bin/xauth');
+
+    await expect(backend.routeWindow({ pid: 123 })).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_ROUTE_FAILED',
+    });
+
+    await backend.destroy();
+    expect(backend.getActiveDisplay()).toBeNull();
+    expect(removed).toEqual([path.join('/tmp', 'cindy-xvfb-test')]);
+  });
+
+  it('supports Hyprland headless output with silent window routing', async () => {
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: { HYPRLAND_INSTANCE_SIGNATURE: 'sig-123' },
+      isPackaged: false,
+      appPath: () => path.join('app'),
+      findExecutable: async (name) =>
+        name === 'hyprctl' ? '/usr/bin/hyprctl' : name === 'python3' ? '/usr/bin/python3' : null,
+      isReadable: async () => true,
+      spawnProcess: () =>
+        createFakeHelper((line, emit) => {
+          const cmd = JSON.parse(line) as { op: string; width?: number; height?: number };
+          if (cmd.op === 'create') {
+            emit({
+              ok: true,
+              id: 'hyprland:CindyAI-abcdef012345',
+              name: 'CindyAI-abcdef012345',
+              x: 2560,
+              y: 0,
+              width: cmd.width,
+              height: cmd.height,
+              scaleFactor: 1,
+            });
+          } else if (cmd.op === 'move-window') {
+            emit({ ok: true, moved: true, focusPreserved: true });
+          }
+        }).proc,
+      now: () => 1_700_000_000_200,
+    });
+
+    expect((await backend.probe()).backend).toBe('linux-hyprland-headless');
+    const created = await backend.create({ width: 1920, height: 1080, label: 'Cindy AI Canvas' }, vi.fn());
+    expect(created.remoteDesktopDisplayId).toBe('hyprland:CindyAI-abcdef012345');
+    const moved = await backend.routeWindow({ windowId: '0x1a2b3c' });
+    expect(moved).toEqual({
+      moved: true,
+      target: 'window',
+      displayId: 'hyprland:CindyAI-abcdef012345',
+      focusPreserved: true,
+    });
+    await backend.destroy();
+  });
+
+  it('fails closed with VIRTUAL_DISPLAY_DEPENDENCY_MISSING when neither Hyprland nor Xvfb is installed', async () => {
+    const backend = new LinuxAiVirtualDisplayBackend({
+      platform: 'linux',
+      env: {},
+      findExecutable: async () => null,
+    });
+    const probe = await backend.probe();
+    expect(probe.supported).toBe(false);
+    expect(probe.unsupportedCode).toBe('VIRTUAL_DISPLAY_DEPENDENCY_MISSING');
+    expect(probe.unsupportedReason).toContain('Xvfb');
+    await expect(
+      backend.create({ width: 1920, height: 1080, label: 'AI' }, vi.fn()),
+    ).rejects.toMatchObject({ errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING' });
+  });
+});
+
+describe('WindowsAiVirtualDisplayBackend', () => {
+  it('explicitly fails closed with VIRTUAL_DISPLAY_UNSUPPORTED_PLATFORM', async () => {
+    const backend = new WindowsAiVirtualDisplayBackend();
+    const probe = await backend.probe();
+    expect(probe).toMatchObject({
+      supported: false,
+      platform: 'win32',
+      backend: 'windows-unsupported',
+      unsupportedCode: 'VIRTUAL_DISPLAY_UNSUPPORTED_PLATFORM',
+    });
+    await expect(backend.create()).rejects.toMatchObject({
+      errorCode: 'VIRTUAL_DISPLAY_UNSUPPORTED_PLATFORM',
+    });
+  });
+});
+
+describe('AiVirtualDisplayService', () => {
+  it('serializes concurrent create calls, routes browser, and focuses remote desktop view', async () => {
+    let active: ReturnType<LinuxAiVirtualDisplayBackend['getActiveDisplay']> = null;
+    let createCalls = 0;
+    const gate = Promise.withResolvers<void>();
+    const backend = {
+      platform: 'darwin' as const,
+      probe: async () => ({
+        supported: true,
+        platform: 'darwin' as const,
+        backend: 'macos-cg-virtual-display' as const,
+        capabilities: {
+          create: true,
+          routeWindow: true,
+          routeBrowser: true,
+          remoteDesktopView: true,
+          nonFocusStealing: true,
+        },
+      }),
+      create: async (opts: { width: number; height: number; label: string }) => {
+        createCalls += 1;
+        await gate.promise;
+        active = {
+          displayId: '42',
+          label: opts.label,
+          backend: 'macos-cg-virtual-display',
+          geometry: { x: 1920, y: 0, width: opts.width, height: opts.height, scaleFactor: 1 },
+          createdAt: 100,
+          remoteDesktopDisplayId: '42',
+        };
+        return active;
+      },
+      getActiveDisplay: () => active,
+      destroy: async () => {
+        active = null;
+      },
+    };
+    const routeBrowserToDisplay = vi.fn(async (display) => ({
+      moved: true,
+      target: 'browser' as const,
+      displayId: display.displayId,
+      focusPreserved: true,
+    }));
+    const focusRemoteDesktopDisplay = vi.fn(async () => ({ switched: true }));
+    const service = new AiVirtualDisplayService(backend, {
+      routeBrowserToDisplay,
+      focusRemoteDesktopDisplay,
+    });
+
+    const p1 = service.create({ width: 1920, height: 1080 });
+    const p2 = service.create({ width: 1280, height: 720 });
+    gate.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(createCalls).toBe(1);
+    expect(r1.created).toBe(true);
+    expect(r2.created).toBe(false);
+    expect(service.getBrowserPlacement()?.displayId).toBe('42');
+
+    const routed = await service.handleRequest({ op: 'route-window', target: 'browser' });
+    expect(routed).toEqual({
+      ok: true,
+      op: 'route-window',
+      result: { moved: true, target: 'browser', displayId: '42', focusPreserved: true },
+    });
+
+    const focused = await service.handleRequest({ op: 'focus-remote-view' });
+    expect(focused).toEqual({
+      ok: true,
+      op: 'focus-remote-view',
+      result: { active: true, displayId: '42', remoteDesktopDisplayId: '42', switched: true },
+    });
+
+    expect(await service.handleRequest({ op: 'invalid' })).toMatchObject({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_INVALID_PARAMS',
+    });
+  });
+
+  it('rejects AI_VIRTUAL_DISPLAY_CHANNEL for shared-task guests while allowing same-account controllers', async () => {
+    const requestAiVirtualDisplay = vi.fn(async () => ({
+      ok: true as const,
+      op: 'status' as const,
+      status: {
+        supported: true,
+        platform: 'linux' as const,
+        backend: 'linux-xvfb' as const,
+        active: false,
+        display: null,
+        capabilities: {
+          create: true,
+          routeWindow: false,
+          routeBrowser: true,
+          remoteDesktopView: false,
+          nonFocusStealing: true,
+        },
+      },
+    }));
+
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      executeTaskTags: vi.fn(async () => ({ ok: true, tags: [] })) as never,
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestAiVirtualDisplay,
+      readDeviceLinkSettings: () => ({
+        agentNetEnabled: true,
+        agentNetOnlyEncrypted: false,
+        remoteDesktopEnabled: false,
+        remoteControlEnabled: true,
+        keepAwake: false,
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        lastKnownDeviceNames: {},
+      }),
+      noteControllerAccessAllowed: vi.fn(),
+      noteControllerAccessDenied: vi.fn(),
+      syncRemoteControlAccessGeneration: vi.fn(),
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: async (_ch, value) => value,
+      projectRemoteBotPush: async (_ch, p) => p,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: (src) =>
+        isSharedTaskPeer(src)
+          ? ({
+              author: { sessionId: 's1', displayName: 'Guest' },
+              isCurrent: () => true,
+            } as never)
+          : null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => {
+        throw new Error('denied');
+      },
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({
+        ok: false,
+        error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Shared task request denied' },
+      }),
+      MAX_SHARED_TASK_TOPICS: 4,
+      refreshSharedTaskPeer: vi.fn(async () => undefined),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: vi.fn(async () => ({
+        topics: [],
+        verified: new Set<string>(),
+        isFresh: () => true,
+      })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        register: vi.fn(),
+        unregister: vi.fn(),
+        tapBroadcast: vi.fn(),
+        emit: vi.fn(),
+        setListener: vi.fn(),
+        isInstalled: () => false,
+        installBroadcastTap: vi.fn(),
+      } as never,
+      RECOVERY_CHECKPOINT_MARKER: '\n\n[CINDY_RECOVERY_CHECKPOINT v1]',
+      sanitizeBotAuthorizationMetaForRemote: (v) => v,
+      projectInteractionDismissedForRemote: (v) => v,
+      projectInteractionRequestForRemote: (v) => v,
+      remoteWorkingDirRejectionToIpcError: () => ({ code: 'PERMISSION_DENIED', message: 'denied' }),
+    });
+
+    // Shared-task guest and provider-share guest must be rejected and never reach requestAiVirtualDisplay.
+    const sharedGuest = sharedTaskGuestPeer('task-1', 'member-1', 'guest-dev-1');
+    const guestResult = await dispatch.runInvoke(sharedGuest, {
+      channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+      args: [{ op: 'status' }],
+    });
+    expect(guestResult.ok).toBe(false);
+    expect(requestAiVirtualDisplay).not.toHaveBeenCalled();
+
+    const shareGuest = providerShareGuestPeer('share-1', 'member-2', 'guest-dev-2');
+    const shareGuestResult = await dispatch.runInvoke(shareGuest, {
+      channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+      args: [{ op: 'status' }],
+    });
+    expect(shareGuestResult.ok).toBe(false);
+    expect(requestAiVirtualDisplay).not.toHaveBeenCalled();
+
+    // Same-account controller succeeds cleanly.
+    const ownerResult = await dispatch.runInvoke('same-account-device-1', {
+      channel: AI_VIRTUAL_DISPLAY_CHANNEL,
+      args: [{ op: 'status' }],
+    });
+    expect(ownerResult).toMatchObject({ ok: true, result: { ok: true, op: 'status' } });
+    expect(requestAiVirtualDisplay).toHaveBeenCalledExactlyOnceWith('same-account-device-1', {
+      op: 'status',
+    });
+  });
+});
+
+// Keep AiVirtualDisplayError referenced for type/export verification.
+expect(new AiVirtualDisplayError('VIRTUAL_DISPLAY_UNAVAILABLE', 'x').errorCode).toBe(
+  'VIRTUAL_DISPLAY_UNAVAILABLE',
+);

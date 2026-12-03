@@ -25514,5 +25514,31 @@
         "restoreDetail": "Services resume automatically as soon as the device comes online."
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI Virtual Display",
+    "description": "Run Agent browser automation and desktop work on an isolated display without stealing focus from your main screen.",
+    "statusRunning": "Running",
+    "statusIdle": "Off",
+    "statusUnsupported": "Unavailable",
+    "start": "Start virtual display",
+    "stop": "Stop",
+    "routeBrowser": "Move Agent browser here",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics extended display",
+      "linux-hyprland-headless": "Linux Hyprland headless display",
+      "linux-xvfb": "Linux Xvfb headless display",
+      "windows-unsupported": "Windows (not supported yet)",
+      "unsupported": "Unavailable"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requires a signed Virtual Display Driver and is planned for a separate update.",
+    "linuxDependencyHint": "Install Xvfb (for example, xvfb or xorg-server-xvfb) or run Cindy under Hyprland to enable the AI virtual display.",
+    "errorGeneric": "Could not update the AI virtual display. Check system permissions or dependencies and try again.",
+    "routeBrowserSuccess": "Agent browser moved to the AI virtual display without taking focus.",
+    "routeBrowserXvfbHint": "Use DISPLAY {{display}} to launch a headless browser on this virtual display.",
+    "routeBrowserMissing": "No running Cindy managed browser was found. Start Browser Use first.",
+    "permissionRequired": "Grant Accessibility permission in System Settings to move windows without stealing focus."
   }
 }

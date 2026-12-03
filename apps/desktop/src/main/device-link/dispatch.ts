@@ -164,8 +164,9 @@ import {
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import type { requestAiVirtualDisplay } from '../ai-virtual-display';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -531,6 +532,7 @@ export interface InboundDispatchPorts {
   app: Pick<typeof app, "getVersion">;
   remoteDesktop?: Pick<typeof remoteDesktop, 'stop' | 'signalingLost'>;
   requestRemoteDesktop?: typeof requestRemoteDesktop;
+  requestAiVirtualDisplay?: typeof requestAiVirtualDisplay;
   remoteCredentialHost?: Pick<typeof remoteCredentialHost, 'close' | 'closeAll' | 'dispose'>;
   readDeviceLinkSettings: typeof readDeviceLinkSettings;
   noteControllerAccessAllowed: typeof noteControllerAccessAllowed;
@@ -630,6 +632,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     app,
     remoteDesktop,
     requestRemoteDesktop = unavailable('requestRemoteDesktop'),
+    requestAiVirtualDisplay = unavailable('requestAiVirtualDisplay'),
     remoteCredentialHost,
     readDeviceLinkSettings,
     noteControllerAccessAllowed,
@@ -6415,6 +6418,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
+  }
+  if (payload.channel === AI_VIRTUAL_DISPLAY_CHANNEL) {
+    // 仅限同账号授权设备：严禁向共享任务访客或供应商分享受邀者开放。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    try { return { ok: true, result: await timing.measure('handler', () => requestAiVirtualDisplay(src, payload.args?.[0])) }; }
+    catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'VIRTUAL_DISPLAY_UNAVAILABLE' } }; }
   }
 
   // Review sessions may be mirrored to controllers for visibility, but their

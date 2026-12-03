@@ -1,0 +1,57 @@
+import type {
+  AiVirtualDisplayBackendKind,
+  AiVirtualDisplayCapabilities,
+  AiVirtualDisplayErrorCode,
+  AiVirtualDisplayInfo,
+  AiVirtualDisplayPlatform,
+  AiVirtualDisplayRouteResult,
+} from '@cindy/device-link';
+
+/**
+ * Structured error thrown by AI virtual display backends and service.
+ * Always carries a stable protocol errorCode for IPC and device-link transport.
+ */
+export class AiVirtualDisplayError extends Error {
+  constructor(
+    public readonly errorCode: AiVirtualDisplayErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AiVirtualDisplayError';
+  }
+}
+
+export interface AiVirtualDisplayProbe {
+  supported: boolean;
+  platform: AiVirtualDisplayPlatform;
+  backend: AiVirtualDisplayBackendKind;
+  unsupportedCode?: AiVirtualDisplayErrorCode;
+  unsupportedReason?: string;
+  capabilities: AiVirtualDisplayCapabilities;
+}
+
+export interface AiVirtualDisplayCreateOptions {
+  width: number;
+  height: number;
+  label: string;
+}
+
+export interface AiVirtualDisplayRouteWindowOptions {
+  pid?: number;
+  windowId?: string;
+  title?: string;
+}
+
+/**
+ * Clean, daemon-agnostic backend contract so macOS CoreGraphics, Linux
+ * (Hyprland headless / Xvfb), and future Windows IDD or remote-daemon adapters
+ * plug in without coupling to unmerged upstream daemon internals.
+ */
+export interface AiVirtualDisplayBackend {
+  readonly platform: AiVirtualDisplayPlatform;
+  probe(): Promise<AiVirtualDisplayProbe>;
+  create(options: AiVirtualDisplayCreateOptions, onUnexpectedExit: () => void): Promise<AiVirtualDisplayInfo>;
+  getActiveDisplay(): AiVirtualDisplayInfo | null;
+  routeWindow?(options: AiVirtualDisplayRouteWindowOptions): Promise<AiVirtualDisplayRouteResult>;
+  destroy(): Promise<void>;
+}

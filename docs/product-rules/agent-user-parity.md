@@ -194,6 +194,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 社区插件贡献 | 当前安装快照准备、提交审核/当前进度、本人列表/详情/留存内容 | 有（2026-10-15） | 无 |
 | SSH 主机 | 列出、查状态、执行命令、添加主机、重新读取 ~/.ssh/config（与设置页同一实现；只用 ssh-agent／私钥，密码登录先用 `ssh-copy-id` 经终端代输入装公钥） | 有（添加与重读 2026-10-29） | 无 |
 | SSH 主机 | 编辑、删除、安装远端 Agent、Agent Proxy | 无 | 无 |
+| AI 独立虚拟屏 | 查询支持与几何、启停独立扩展/无头虚拟屏、不抢焦点迁入浏览器或指定窗口（`devices.ai-virtual-display` → `get_ai_virtual_display`、`start_ai_virtual_display`、`stop_ai_virtual_display`、`move_window_to_ai_virtual_display`；写操作受任务权限档位控制，Windows 明确返回不支持） | 有（macOS / Linux，共享任务访客不可用） | 有（`device` 指定同账号在线电脑，走 `device-link:ai-virtual-display:v1`，旧宿主 `CHANNEL_NOT_ALLOWED` 降级为 `UNSUPPORTED_BY_HOST`） |
 
 Worker 工具省略 working_dir 时保持继承 Lead 任务记录目录，不跟随之后 cd 进入的 worktree。
 面板默认识别实际目录属于 UI 行为；Agent 通过显式 working_dir 共用已有 worktree，
