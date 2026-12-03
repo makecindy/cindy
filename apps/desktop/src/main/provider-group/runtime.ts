@@ -239,7 +239,13 @@ function runtimeForActiveOwner(): OwnerRuntime {
       const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
       const share = shareId ? receivedShare(shareId) : undefined;
       if (!share || share.status !== 'active' || !share.hostOnline || !share.hostCapable || !shareQuotaReader) return null;
-      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now());
+      const providerKind = share.providerId === 'anthropic' || share.providerId.startsWith('anthropic-sub-')
+        ? 'claude'
+        : share.providerId === 'openai' || share.providerId.startsWith('openai-sub-')
+          ? 'openai'
+          : undefined;
+      return providerGroupShareQuotaFromInsights(await shareQuotaReader(share.shareId), Date.now(),
+        providerKind ? { providerKind } : undefined);
     },
     isCurrent,
     captureCurrent: (member) => {
