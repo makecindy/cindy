@@ -413,6 +413,9 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
     // Reading transfers the whole owner batch, including receipts for resumed calls.
     const billing = ctx.getSubagentTaskUsage?.(taskId, ctx.getSdkSessionId())?.billing;
     if (!billing || billing.sdkSessionId !== ctx.getSdkSessionId()) continue;
+    // Without a provider ID, this SDK segment could already account for any
+    // receipt from the owner, including one matching another SDK segment.
+    if (anonymousOwners.has(taskId) || anonymousOwners.has(undefined)) continue;
     // Compare only eligible receipts within this SDK session and task. Re-delivery
     // can repeat the same usage, but conflicting evidence cannot identify a request.
     const candidates = new Map<string, UsageSegment[]>();
@@ -441,7 +444,6 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         const latest = ctx.turn.subagentTasks.get(parentToolUseId);
         if (!sdkId || latest?.taskId !== taskId || latest.startedAt <= invocation.startedAt) continue;
       }
-      if (!sdkId && (anonymousOwners.has(taskId) || anonymousOwners.has(undefined))) continue;
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       const group = candidates.get(id);
       if (group) group.push(request);

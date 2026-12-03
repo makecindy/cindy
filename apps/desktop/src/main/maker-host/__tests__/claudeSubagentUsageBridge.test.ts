@@ -553,7 +553,7 @@ it.each([
   },
 );
 
-it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'previous-parent-assistant', 'both-parents-same-id', 'anonymous-previous-parent', 'unregistered-id', 'same-turn-overlap'])(
+it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'previous-parent-assistant', 'both-parents-same-id', 'same-parent-anonymous', 'anonymous-previous-parent', 'unregistered-id', 'same-turn-overlap'])(
   'charges a resumed background task only for requests belonging to its current invocation (%s)',
   async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
@@ -606,17 +606,22 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
       if (mode === 'previous-parent' || overlappingSdkId) reserve(2, 'still-running')();
     });
     const bothParents = mode === 'both-parents-same-id';
+    const anonymousOverlap = mode === 'same-parent-anonymous';
+    if (anonymousOverlap) reserve(2, 'still-running')();
     if (bothParents || mode === 'previous-parent-assistant' || mode === 'anonymous-previous-parent') {
       reserve(2, 'still-running')();
       emit({ type: 'assistant', parent_tool_use_id: 'first-parent', message: { ...(mode === 'anonymous-previous-parent' ? {} : { id: 'still-running' }), model, usage, content: [] } });
     }
-    if (bothParents) {
+    if (bothParents || anonymousOverlap) {
       emit({ type: 'stream_event', parent_tool_use_id: 'new-parent', event: {
         type: 'message_start', message: { id: 'still-running', model, usage },
       } });
       emit({ type: 'stream_event', parent_tool_use_id: 'new-parent', event: {
         type: 'message_delta', usage: { output_tokens: 10 },
       } });
+    }
+    if (anonymousOverlap) {
+      emit({ type: 'assistant', parent_tool_use_id: 'new-parent', message: { model, usage, content: [] } });
     }
     if (mode === 'late-finish') finishOld();
     if (mode === 'fresh' || mode === 'reused-id') reserve(2, mode === 'reused-id' ? 'old' : 'fresh', mode === 'reused-id' ? 200 : 100)();
@@ -658,6 +663,10 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
     }
     expect(charges).toHaveLength(3);
     expect(charges[1]?.amount).toBe(0.002);
+    if (anonymousOverlap) {
+      expect(charges[2]?.amount).toBe(0.002);
+      return;
+    }
     if (bothParents) {
       expect(charges[2]?.amount).toBe(0.002);
       expect(charges[2]?.ids).toEqual([
