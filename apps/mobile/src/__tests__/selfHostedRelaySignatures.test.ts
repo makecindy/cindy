@@ -12,6 +12,7 @@
  * - 实测耗时：单独运行 1.8 秒,用例本身 38ms(apps/mobile 下 npx vitest run src/__tests__/selfHostedRelaySignatures.test.ts)。
  */
 import { randomBytes } from 'node:crypto';
+import { ed25519 } from '@noble/curves/ed25519';
 import { hexToBytes } from '@noble/hashes/utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -47,7 +48,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// RFC 8032 §7.1, TEST 1. Reuse the signer across all inputs, as consecutive relay frames do.
+// RFC 8032 §7.1 TEST 1。像连续中转帧一样复用同一个公钥对象。
 it('accepts the RFC 8032 signature and rejects altered messages, signatures and noncanonical scalars', () => {
   const publicKey = hexToBytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
   const r = 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155';
@@ -62,12 +63,12 @@ it('accepts the RFC 8032 signature and rejects altered messages, signatures and 
   wrongSignature[32] ^= 1;
   expect(verify(publicKey, message, wrongSignature)).toBe(false);
 
-  // S + L is equivalent modulo the group order but must be rejected on input.
+  // S + L 与 S 模群阶同余，但严格验签必须拒绝这种编码。
   const noncanonical = hexToBytes(r + '4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b');
   expect(verify(publicKey, message, noncanonical)).toBe(false);
 });
 
-// An identity key would make the public-key term vanish. Strict noble verification rejects it.
+// 单位元公钥会让验签等式中的公钥项消失，noble 严格验签会拒绝它。
 it('rejects small-order signer keys and noncanonical point encodings', () => {
   const message = new Uint8Array();
   const identity = new Uint8Array(32);
@@ -77,7 +78,7 @@ it('rejects small-order signer keys and noncanonical point encodings', () => {
   const verify = mobileRelayAuthCrypto.ed25519VerifyFrame;
   expect(verify(identity, message, signature)).toBe(false);
 
-  // y = p + 1 also encodes the identity under ZIP-215's reduction rule.
+  // 按 ZIP-215 的约简规则，y = p + 1 也会被解码为单位元。
   const noncanonical = hexToBytes('ee' + 'ff'.repeat(30) + '7f');
   expect(verify(noncanonical, message, signature)).toBe(false);
 });
@@ -234,6 +235,59 @@ it('dispatches only owner-certified, untampered permission frames and rejects re
     }));
   } finally {
     client.stop();
+  }
+});
+
+// 生产证书刷新入口：重复核对原样证书后，下一批有效帧应复用已有预计算。tier: unit。
+it('reuses signer precomputations after refreshing unchanged certificates', async () => {
+  const owner = createRelaySigningKey(nodeRelayAuthCrypto);
+  const phone = createRelaySigningKey(nodeRelayAuthCrypto);
+  const relayId = 'relay-refresh';
+  const phoneId = 'phone-1';
+  const peers = Array.from({ length: 24 }, (_, index) => {
+    const deviceId = `peer-${index}`;
+    const { seed, publicKey } = createRelaySigningKey(nodeRelayAuthCrypto);
+    return {
+      cert: issueRelayDeviceCert(nodeRelayAuthCrypto, owner.seed, {
+        relayId, deviceId, publicKey, role: 'member', issuedAt: 1,
+      }),
+      sender: new RelayFrameAuthenticator({
+        crypto: nodeRelayAuthCrypto, relayId, deviceId, seed, ownerPublicKey: owner.publicKey,
+      }),
+    };
+  });
+  const certs = peers.map(({ cert }) => cert);
+  vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ certs })));
+  setActiveSelfHostedRelay({
+    relayId, name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential',
+    signing: { deviceId: phoneId, ownerPublicKey: owner.publicKey, seed: phone.seed },
+  });
+
+  const precompute = vi.spyOn(ed25519.Point.prototype, 'precompute');
+  try {
+    const auth = currentSelfHostedRelayFrameAuth()!;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(precompute).not.toHaveBeenCalled();
+    const verifyBatch = () => {
+      for (const { cert, sender } of peers) {
+        const frame: Envelope = { v: PROTOCOL_VERSION, kind: 'push', id: 'auth-refresh', src: cert.deviceId, dst: phoneId,
+          payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'request' } } };
+        expect(auth.verify({ ...frame, auth: sender.sign(frame) })).toBe(true);
+      }
+    };
+    verifyBatch();
+    expect(precompute).toHaveBeenCalledTimes(peers.length);
+    verifyBatch();
+    expect(precompute).toHaveBeenCalledTimes(peers.length);
+
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(currentSelfHostedRelayFrameAuth()).toBe(auth);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    verifyBatch();
+    expect(precompute).toHaveBeenCalledTimes(peers.length);
+  } finally {
+    precompute.mockRestore();
   }
 });
 

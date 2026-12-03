@@ -366,7 +366,10 @@ export class RelayFrameAuthenticator {
     let rejected = 0;
     for (const raw of certs) {
       const cert = verifyRelayDeviceCert(this.crypto, this.ownerPublicKey, this.relayId, raw);
-      const publicKey = cert ? decodeBase64Url(cert.publicKey) : null;
+      const previous = cert ? this.signers.get(cert.deviceId) : undefined;
+      const publicKey = cert && (previous?.cert.publicKey === cert.publicKey
+        ? previous.publicKey
+        : decodeBase64Url(cert.publicKey));
       if (!cert || !publicKey) {
         rejected++;
         continue;
