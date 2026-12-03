@@ -35,7 +35,7 @@ const MAX_BUCKETS = 64;
  * 认为是并发子代理流，响应序可能与派发序不一致，弃样不校准。
  * 顺序回回的间隔至少是上一次请求的时延（远大于该值）。
  */
-const BURST_MS = 250;
+
 /** 门控阈值：前瞻残差中位数不超过该比例才对外展示数字。 */
 export const RESIDUAL_GATE = 0.015;
 
@@ -349,16 +349,17 @@ export class TokenMeterLedger {
       for (const bucket of buckets) {
         if (cursor + bucket.rows.length > pending.length) return [];
         if (bucket.calibratable === false) calibratable = false;
+        // 同一窗口桶内 ≥2 行即响应序不可证（CC 的用量行按响应事件序插入，并发子请求
+        // 的派发间隔再大也证明不了顺序）：fail-closed，配对照做但不进训练。
+        if (bucket.rows.length > 1) calibratable = false;
         for (let i = 0; i < bucket.rows.length; i += 1) {
-          const entry = pending[cursor + i]!;
           actuals.push(bucket.rows[i]!.input);
-          if (i > 0 && entry.at - pending[cursor + i - 1]!.at < BURST_MS) calibratable = false;
         }
         cursor += bucket.rows.length;
       }
       if (cursor !== pending.length) return [];
     } else {
-      // 累计快照：同键后到者替换，按首次出现顺序即派发顺序。
+      // 累计快照：同键后到者替换，按首次出现顺序即派发顺序（键就是关联凭证）。
       const rows: Array<{ key: string | null; input: number }> = [];
       for (const bucket of buckets) {
         if (bucket.calibratable === false) calibratable = false;
@@ -369,10 +370,7 @@ export class TokenMeterLedger {
         }
       }
       if (rows.length !== pending.length) return [];
-      for (let i = 0; i < rows.length; i += 1) {
-        actuals.push(rows[i]!.input);
-        if (i > 0 && pending[i]!.at - pending[i - 1]!.at < BURST_MS) calibratable = false;
-      }
+      for (const row of rows) actuals.push(row.input);
     }
     return this.score(session, pending, actuals, calibratable);
   }
@@ -409,13 +407,18 @@ export class TokenMeterLedger {
     samples: number;
     residuals: number;
     fit: TokenEstimatorFit | null;
+    /** 已记录待配对的请求数（诊断用：卡住的 pending 意味着回合没走到配对）。 */
+    pending: number;
   } {
     const state = this.routes.get(routeKeyOf(route));
-    if (!state) return { samples: 0, residuals: 0, fit: null };
+    if (!state) return { samples: 0, residuals: 0, fit: null, pending: 0 };
+    let pending = 0;
+    for (const session of this.sessions.values()) pending += session.pending.length;
     return {
       samples: state.estimator.samples,
       residuals: state.residuals.length,
       fit: fitEstimator(state.estimator, TOKEN_METER_RENDER_VERSION),
+      pending,
     };
   }
 }

@@ -123,14 +123,16 @@ export interface TokenMeterRecordInput {
 export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
   setImmediate(() => {
     try {
+      // request-too-large 等路径下请求体不可见（input.request 缺失）；
+      // 零特征样本会教坏路由系数，宁可不计。
+      if (!input.origBody) return;
       const ownerId = input.readOwnerId();
       const measure = (
-        body: Record<string, unknown> | undefined,
+        body: Record<string, unknown>,
       ): {
         counts: FeatureCounts;
         unfilled: number;
       } => {
-        if (!body) return { counts: emptyFeatureCounts(), unfilled: 0 };
         if (!input.restorePlaceholders)
           return { counts: featureCountsOfRequestBody(body), unfilled: 0 };
         return measureRetained(body, input.retention, ownerId);

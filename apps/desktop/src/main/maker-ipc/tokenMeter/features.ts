@@ -126,7 +126,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
 
-/** 整串占位符（`__cindy_retained__:<token>`）的特征由调用方解析，避免持有原文。 */
+/** 整串保留占位符（`__cindy_retained__:<16hex>`），与宿主 retention 的铸造格式一致。 */
+const RETAINED_TOKEN_RE = /^__cindy_retained__:[0-9a-f]{16}$/;
+
 /**
  * 字符串值的占位符还原回调，三态：
  * - `undefined`：不是占位符（或无需还原），调用方照常统计该字符串；
@@ -157,6 +159,18 @@ function countUnknown(
   resolve: FeatureCountsResolver | undefined,
 ): void {
   try {
+    if (resolve) {
+      const prepared = prepareUnknownValue(counts, value, resolve);
+      // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
+      if (prepared.unresolved) return;
+      const serialized = JSON.stringify(prepared.value, (key, item) => {
+        if (SKIP_KEYS.has(key)) return undefined;
+        if (typeof item === 'string' && item.startsWith('data:')) return undefined;
+        return item;
+      });
+      countText(counts, serialized ?? '', resolve);
+      return;
+    }
     const serialized = JSON.stringify(value, (key, item) => {
       if (SKIP_KEYS.has(key)) return undefined;
       if (typeof item === 'string' && item.startsWith('data:')) return undefined;
@@ -166,6 +180,53 @@ function countUnknown(
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
+}
+
+/**
+ * 深扫 unknown 块里的整串保留占位符（如 Gemini functionResponse 的嵌套结果串）：
+ * 还原成功的计入原文特征并在副本中置空（字面量不再计入 JSON，两侧对称），
+ * 返回 `unresolved: true` 表示存在还原不全的占位符（调用方 fail closed）。
+ * 不改入参：请求体对象在旁路里只读，序列化前需要置空时走浅拷贝路径。
+ */
+function prepareUnknownValue(
+  counts: FeatureCounts,
+  value: unknown,
+  resolve: FeatureCountsResolver,
+): { value: unknown; unresolved: boolean } {
+  if (typeof value === 'string') {
+    if (!RETAINED_TOKEN_RE.test(value)) return { value, unresolved: false };
+    const resolved = resolve(value);
+    if (!resolved) return { value, unresolved: true };
+    addFeatureCounts(counts, resolved);
+    return { value: '', unresolved: false };
+  }
+  if (Array.isArray(value)) {
+    let copy: unknown[] | null = null;
+    let unresolved = false;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = prepareUnknownValue(counts, value[i], resolve);
+      unresolved ||= item.unresolved;
+      if (item.value !== value[i] && copy === null) {
+        copy = value.slice(0, i);
+      }
+      if (copy !== null) copy.push(item.value);
+    }
+    return { value: copy ?? value, unresolved };
+  }
+  if (value && typeof value === 'object') {
+    let copy: Record<string, unknown> | null = null;
+    let unresolved = false;
+    for (const [key, item] of Object.entries(value)) {
+      const prepared = prepareUnknownValue(counts, item, resolve);
+      unresolved ||= prepared.unresolved;
+      if (prepared.value !== item && copy === null) {
+        copy = { ...(value as Record<string, unknown>) };
+      }
+      if (copy !== null) copy[key] = prepared.value;
+    }
+    return { value: copy ?? value, unresolved };
+  }
+  return { value, unresolved: false };
 }
 
 const TEXT_BLOCK_TYPES = new Set(['text', 'thinking', 'input_text', 'output_text', 'summary_text']);

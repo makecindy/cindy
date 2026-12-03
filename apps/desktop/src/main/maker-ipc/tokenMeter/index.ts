@@ -101,6 +101,7 @@ export class TokenMeter {
     samples: number;
     residuals: number;
     fit: TokenEstimatorFit | null;
+    pending: number;
   } {
     return this.ledger.inspectRoute(route);
   }

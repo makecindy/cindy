@@ -38,13 +38,15 @@ export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsag
   }
 
   // Claude Code 把逐请求用量放在 done 事件顶层的 usageSegments（每边界只报增量桶，
-  // 元素字段名与 Pi 一致），逐边界追加；usageSegmentsComplete=false 同样不进训练。
+  // 元素字段名与 Pi 一致），逐边界追加。CC 子请求可并发重叠：派发序≠响应序，
+  // 计量侧看不到响应流，无法证明顺序 → CC 窗口一律不进训练（估计照常发布，
+  // saved 只靠先验与无截距差值，不受影响）。
   const fromClaudeCode = perRequestInputs(data.usageSegments);
   if (fromClaudeCode) {
     return {
       inputTokens: fromClaudeCode,
       mode: 'window',
-      calibratable: data.usageSegmentsComplete !== false,
+      calibratable: false,
     };
   }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { measureRetained } from '../tokenMeter/attach.js';
+import { measureRetained, scheduleTokenMeterRecord } from '../tokenMeter/attach.js';
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
 import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import {
@@ -18,14 +18,22 @@ import {
   type FeatureCounts,
 } from '../tokenMeter/features.js';
 import { RESIDUAL_GATE, TokenMeterLedger, type TokenMeterRouteKey } from '../tokenMeter/ledger.js';
-import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
-import { FEATURE_PRIOR, MIN_FIT_SAMPLES } from '../tokenMeter/priors.js';
+import { resetTokenMeter, tokenMeter } from '../tokenMeter/index.js';
 
 const ROUTE: TokenMeterRouteKey = {
   agentKind: 'pi',
   providerId: 'provider-test',
   model: 'model-test',
 };
+
+/** 计量入账走 setImmediate 旁路：等两拍确保回调已跑完。 */
+async function waitForMeterBypass(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+}
+import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
+import { FEATURE_PRIOR, MIN_FIT_SAMPLES } from '../tokenMeter/priors.js';
+
+
 
 /** A route whose real tokens follow a fixed composition, so a fitted model can be checked
  *  against a known answer instead of against its own output. */
@@ -120,6 +128,91 @@ describe('token meter features', () => {
     );
     const actual = measureRetained(resolvable as Record<string, unknown>, retention, undefined);
     expect(actual.counts).toEqual(expected);
+  });
+
+  it('resolves retained tokens nested inside unknown blocks before serialization', () => {
+    // Gemini functionResponse 的嵌套结果串被替换成整串占位符后，容器对象
+    // 走 countUnknown 序列化；深扫必须先还原原文，而不是把 JSON 字面量当正文。
+    const token = '__cindy_retained__:fedcba9876543210';
+    const body = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { functionResponse: { name: 'read', response: { output: token } } },
+          ],
+        },
+      ],
+    };
+    const retainedText = ' retained chinese 汉字内容 plus ascii tail ';
+    const retention = {
+      meta: (t: string) =>
+        t === 'fedcba9876543210'
+          ? ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' } as never)
+          : undefined,
+      readFull: (t: string) => (t === 'fedcba9876543210' ? retainedText : undefined),
+    } as unknown as ToolResultRetention;
+    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(result.unfilled).toBe(0);
+    expect(result.counts.latin).toBeGreaterThan(0);
+    expect(result.counts.han).toBeGreaterThan(0);
+    // 与文本还原口径严格相等：同一原文、同一特征计数。
+    const expected = featureCountsOfRequestBody(
+      rehydrateModelRequestPayload(body, (t) => retention.readFull(t, 'owner-1')) as Record<
+        string,
+        unknown
+      >,
+    );
+    expect(result.counts).toEqual(expected);
+  });
+
+  it('fails the sample closed when an unknown block holds an unresolvable token', () => {
+    const token = '__cindy_retained__:0f0f0f0f0f0f0f0f';
+    const body = {
+      contents: [{ parts: [{ functionResponse: { response: { output: token } } }] }],
+    };
+    const retention = {
+      meta: () => undefined,
+      readFull: () => undefined,
+    } as unknown as ToolResultRetention;
+    const result = measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(result.unfilled).toBe(1);
+  });
+
+  it('skips metering when the request body is unavailable', async () => {
+    // request-too-large 等路径下 input.request 缺失：宁可不计，不能记零特征样本。
+    resetTokenMeter();
+    const retention = {
+      meta: () => undefined,
+      readFull: () => undefined,
+    } as unknown as ToolResultRetention;
+    scheduleTokenMeterRecord({
+      sessionId: 'session-1',
+      route: ROUTE,
+      origBody: undefined,
+      sentBody: undefined,
+      restorePlaceholders: false,
+      retention,
+      readOwnerId: () => undefined,
+      bodyOnly: false,
+    });
+    await waitForMeterBypass();
+    expect(tokenMeter().inspect(ROUTE).samples).toBe(0);
+    expect(tokenMeter().inspect(ROUTE).pending).toBe(0);
+
+    // 正向对照：同一路由有请求体时照常入账（进 pending 等配对）。
+    scheduleTokenMeterRecord({
+      sessionId: 'session-1',
+      route: ROUTE,
+      origBody: { messages: [{ role: 'user', content: 'hello world' }] },
+      sentBody: undefined,
+      restorePlaceholders: false,
+      retention,
+      readOwnerId: () => undefined,
+      bodyOnly: false,
+    });
+    await waitForMeterBypass();
+    expect(tokenMeter().inspect(ROUTE).pending).toBe(1);
   });
 
   it('puts DEL and astral pairs in "other" instead of punctuation or latin', () => {
@@ -341,7 +434,7 @@ describe('token meter estimator', () => {
   });
 });
 
-/** 记一条请求样本：latin 正文、折叠 savedChars 个字符；派发时间递增，避免被判成并发。 */
+/** 记一条请求样本：latin 正文、折叠 savedChars 个字符；派发时间递增，保证确定性。 */
 let recordAt = 1_700_000_000_000;
 function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
   recordAt += 1_000;
@@ -602,9 +695,9 @@ describe('token meter usage collection', () => {
     expect(ledger.takeSettlements('session-1')).toHaveLength(1);
   });
 
-  it('drops samples but still publishes estimates when a window looks concurrent', () => {
-    // 并发子代理流的响应到达序可能与派发序不一致；位置配对会教坏系数，
-    // 但估计值只依赖特征，仍可发布（样本不入账，残差门控保持关闭）。
+  it('drops samples but still publishes estimates when a window bucket holds several rows', () => {
+    // CC 的用量行按响应事件序插入；并发子请求即使派发间隔很大（这里 2s），
+    // 响应到达序也不可证：窗口桶 ≥2 行一律 fail-closed。估计仍可发布。
     const ledger = new TokenMeterLedger();
     const base = 1_700_000_000_000;
     for (let i = 0; i < 3; i += 1) {
@@ -616,7 +709,7 @@ describe('token meter usage collection', () => {
         'session-1',
         ROUTE,
         { orig, sent, unchanged: false, bodyOnly: false },
-        base + i,
+        base + i * 2_000,
       );
     }
     ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000, 20_000, 10_000) });
@@ -625,6 +718,15 @@ describe('token meter usage collection', () => {
     expect(settlements).toHaveLength(3);
     expect(ledger.inspectRoute(ROUTE).samples).toBe(0);
     expect(ledger.inspectRoute(ROUTE).residuals).toBe(0);
+  });
+
+  it('still calibrates single-row window buckets emitted per boundary', () => {
+    // 逐边界单行窗口（行序 = 桶序 = 响应序）可证相关：照常入账。
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000) });
+    expect(ledger.takeSettlements('session-1')).toHaveLength(1);
+    expect(ledger.inspectRoute(ROUTE).samples).toBeGreaterThan(0);
   });
 
   it('ignores turn-total fallbacks when pairing', () => {

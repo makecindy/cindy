@@ -96,6 +96,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       model: input.route.model,
     };
     const noteMeter = (sentRequest?: Record<string, unknown>): void => {
+      // request-too-large 等路径拿不到原始体：插件回退后原生钩子直发原体，
+      // 这里若记零特征样本会拿真实用量去训练零字符请求，漏计优于污染路由。
+      if (!input.request) return;
       scheduleTokenMeterRecord({
         sessionId: input.sessionId,
         route: meterRoute,
