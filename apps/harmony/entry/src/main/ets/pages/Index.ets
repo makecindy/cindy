@@ -10,6 +10,7 @@ import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { AccountSwitcher, AccountAvatar } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
@@ -136,6 +137,7 @@ struct Index {
   @State codeSent: boolean = false;
   @State consent: boolean = false;
   @State @Watch('scheduleRoutes') panel: string = '';
+  private managementDesktopId: string = '';
   @State drawerOpen: boolean = false;
   @State query: string = '';
   @State companionsExpanded: boolean = false;
@@ -255,6 +257,7 @@ struct Index {
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
     }
+    if (this.panel === 'manage-desktop' && (state.account !== this.view.account || !state.devices.some((d:Item)=>d.id===this.managementDesktopId && !d.offline) || state.relay !== 'online')) this.closePanel();
     if (!state.linked && ['task-files', 'task-desktop'].includes(this.panel)) this.panel = '';
     if (this.selectedFile && !this.selectedFile.messageId && this.previewItems.length && this.view.pendingUploads?.length) {
       const prev = this.selectedFile;
@@ -409,7 +412,8 @@ struct Index {
         if (this.sharePicker()) next.push('share');
         if (this.panel === 'settings' || this.panel === 'device-name') next.push('settings');
         if (this.panel === 'device-name') next.push('device-name');
-        if(this.panel==='shared-guest'||this.panel.startsWith('manage-'))next.push(this.panel);
+        if (this.panel === 'manage-desktop') next.push('manage-devices', 'manage-desktop');
+        else if (this.panel === 'shared-guest' || this.panel.startsWith('manage-')) next.push(this.panel);
         if (this.view.task && ['task-files', 'task-desktop'].includes(this.panel)) next.push(this.panel);
         if (this.selectedFile) next.push('preview');
       }
@@ -479,6 +483,7 @@ struct Index {
     this.pageVisible = false;
     this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
+    if (this.panel === 'manage-desktop') this.closePanel();
     if (this.panel === 'task-desktop' || this.panel === 'buddy-call') this.panel = '';
     this.workspace.endCompanionCall().catch(()=>{});
     this.workspace.cancelVoice();
@@ -1557,6 +1562,7 @@ struct Index {
   }
 
   private closePanel(): void {
+    if (this.panel === 'manage-desktop') { this.managementDesktopId = ''; this.panel = 'manage-devices'; return; }
     if(this.panel==='buddy-call')this.workspace.endCompanionCall().catch(()=>{});
     if (this.panel === 'rename') { this.renameGeneration++; this.suggesting = false; }
     if (this.panel === this.childPanel && this.childPanel) {
@@ -1723,6 +1729,7 @@ struct Index {
     if (this.panel.startsWith('home-')) return this.homeLabel(this.panel.slice(5));
     switch (this.panel) {
       case 'hosts': case 'new-host': return $r('app.string.select_host');
+      case 'accounts': return $r('app.string.manage_accounts');
       case 'settings': return $r('app.string.settings');
       case 'companion-display': return $r('app.string.companions');
       case 'display': return $r('app.string.display_options');
@@ -1879,27 +1886,58 @@ struct Index {
   }
 
   @Builder
+  drawerRow(icon:Resource, title:Resource, id:string, open:()=>void, danger:boolean=false, value:ResourceStr='') {
+    Button({type:ButtonType.Normal}) {
+      Row({space:12}) {
+        SymbolGlyph(icon).fontSize(20).fontColor([danger?$r('app.color.danger'):$r('app.color.muted')]).accessibilityLevel('no')
+        Text(title).fontSize(16*this.uiScale).lineHeight(22*this.uiScale).fontWeight(FontWeight.Medium)
+          .fontColor(danger?$r('app.color.danger'):$r('app.color.ink')).layoutWeight(1).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+        if(value){Text(value).fontSize(13*this.uiScale).fontColor($r('app.color.muted')).constraintSize({maxWidth:'50%'}).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})}
+      }.width('100%').padding({left:12,right:12,top:8,bottom:8})
+    }.id(id).width('100%').constraintSize({minHeight:48}).padding(0).backgroundColor(Color.Transparent)
+      .onClick(()=>{this.drawerOpen=false;open();})
+  }
+
+  @Builder
   drawer() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Text(this.view.account).layoutWeight(1).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).maxLines(1)
-        IconAction({ icon: $r('sys.symbol.xmark'), label: $r('app.string.close'), onTap: () => { this.drawerOpen = false; } })
-      }.width('100%').padding({ left: 12 })
-      Scroll() { Column({ space: 8 }) {
-      OptionRow({ label: $r('app.string.search'), value: '', action: () => { this.drawerOpen = false; this.showSearch = true; }, control: 'drawer-search' })
-      OptionRow({ label: $r('app.string.select_host'), value: this.scope ? this.hostName(this.scope) : $r('app.string.all_hosts'), action: () => {
-        this.drawerOpen = false; this.panel = 'hosts';
-      }, control: 'scope' })
-      ForEach(['devices','accounts','usage','schedules','plugins','resources'],(kind:string)=>{
-        OptionRow({label:this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('manage_'+kind),
-          value:'',action:()=>{this.drawerOpen=false;this.panel='manage-'+kind;},control:'drawer-'+kind})
-      })
-      OptionRow({label:$r('app.string.guest_title'),value:'',action:()=>{this.drawerOpen=false;this.panel='shared-guest';},control:'drawer-shared'})
-      OptionRow({ label: $r('app.string.settings'), value: '', action: () => { this.drawerOpen = false; this.notice = ''; this.panel = 'settings'; }, control: 'settings' })
-      }.width('100%') }.width('100%').layoutWeight(1)
-      OptionRow({ label: $r('app.string.sign_out'), value: '', action: () => { this.drawerOpen = false; this.confirmLogout(); }, control: 'drawer-logout' })
-    }.width('100%').height('100%').backgroundColor($r('app.color.panel'))
-      .padding({ top: 8, left: 12, right: 12, bottom: 8 })
+    Scroll() {
+      Column(){
+        Row({space:12}) {
+          AccountAvatar({name:this.view.account,image:this.view.accountAvatar})
+          Column({space:2}){
+            Text(this.view.account).fontSize(18*this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).maxLines(1)
+              .textOverflow({overflow:TextOverflow.Ellipsis})
+            if(this.view.accountEmail && this.view.accountEmail!==this.view.account) {
+              Text(this.view.accountEmail).fontSize(13*this.uiScale).fontColor($r('app.color.faint')).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.close'),onTap:()=>{this.drawerOpen=false;}})
+        }.width('100%').padding({left:12,top:12,bottom:16})
+        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,bottom:4})
+        this.drawerRow($r('sys.symbol.magnifyingglass'),$r('app.string.search'),'drawer-search',()=>{this.showSearch=true;})
+        this.drawerRow($r('sys.symbol.timer'),$r('app.string.manage_schedules'),'drawer-schedules',()=>{this.panel='manage-schedules';})
+        this.drawerRow($r('sys.symbol.puzzle'),$r('app.string.manage_plugins'),'drawer-plugins',()=>{this.panel='manage-plugins';})
+        this.drawerRow($r('sys.symbol.desktop'),$r('app.string.manage_devices'),'drawer-devices',()=>{this.panel='manage-devices';})
+        this.drawerRow($r('sys.symbol.gearshape'),$r('app.string.settings'),'settings',()=>{this.notice='';this.panel='settings';})
+        this.drawerRow($r('sys.symbol.person_2'),$r('app.string.manage_accounts'),'drawer-accounts',()=>{this.panel='accounts';})
+        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,top:4,bottom:4})
+        this.drawerRow($r('sys.symbol.rectangle_on_rectangle'),$r('app.string.select_host'),'scope',()=>{this.panel='hosts';},false,this.scope?this.hostName(this.scope):$r('app.string.all_hosts'))
+        this.drawerRow($r('sys.symbol.folder'),$r('app.string.manage_resources'),'drawer-resources',()=>{this.panel='manage-resources';})
+        this.drawerRow($r('sys.symbol.link'),$r('app.string.guest_title'),'drawer-shared',()=>{this.panel='shared-guest';})
+        this.drawerRow($r('sys.symbol.square_grid_2x2'),$r('app.string.manage_usage'),'drawer-usage',()=>{this.panel='manage-usage';})
+        Divider().strokeWidth('1px').color($r('app.color.line')).margin({left:8,right:8,top:4,bottom:4})
+        this.drawerRow($r('sys.symbol.arrow_right'),$r('app.string.sign_out'),'drawer-logout',()=>this.confirmLogout(),true)
+      }.width('100%').padding({left:8,right:8,bottom:8})
+    }.width('100%').height('100%').scrollBar(BarState.Auto).align(Alignment.Top).backgroundColor($r('app.color.canvas'))
+  }
+
+  private confirmSwitchAccount(id?:string):void {
+    const owner=this.view.account;
+    this.getUIContext().showAlertDialog({title:$r('app.string.manage_accounts'),message:$r('app.string.manage_account_switch'),
+      primaryButton:{value:$r('app.string.cancel'),action:()=>{}},
+      secondaryButton:{value:$r('app.string.manage_allow'),action:()=>{
+        if(this.panel==='accounts'&&this.view.account===owner)this.run(async()=>{await this.workspace.switchAccount(id);this.panel='';});
+      }}});
   }
 
   private confirmLogout(): void {
@@ -1912,7 +1950,10 @@ struct Index {
 
   @Builder
   sheetOptions() {
-    if (this.panel === 'hosts' || this.panel === 'new-host') {
+    if (this.panel === 'accounts') {
+      AccountSwitcher({name:this.view.account,email:this.view.accountEmail,avatar:this.view.accountAvatar,saved:this.view.savedAccounts||[],
+        busy:this.busy,select:(id?:string)=>this.confirmSwitchAccount(id)})
+    } else if (this.panel === 'hosts' || this.panel === 'new-host') {
       List() {
         if (this.panel === 'hosts') {
           ListItem() { ChoiceRow({ label: $r('app.string.all_hosts'), group: 'hosts', selected: !this.scope, action: () => { this.changeScope(''); this.panel = ''; }, control: 'all-hosts' }) }.sheetInset()
@@ -2171,7 +2212,7 @@ struct Index {
   }
 
   private sheetGutter(): number {
-    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'permission'].includes(this.panel) ? 0 : 16;
+    return ['hosts', 'new-host', 'projects', 'browse', 'filter', 'detail', 'model', 'permission', 'accounts'].includes(this.panel) ? 0 : 16;
   }
 
   @Builder
@@ -2866,10 +2907,14 @@ struct Index {
       NavDestination() { this.cloudConversation() }
         .title(this.cloudTitle(), { backgroundColor: $r('app.color.canvas') }).menus(this.groupMenu())
         .onBackPressed(() => this.onBackPress())
+    } else if (page === 'manage-desktop') {
+      TaskDesktopPage({workspace:this.workspace, deviceId:this.managementDesktopId, close:()=>this.closePanel()})
     } else if(page.startsWith('manage-')) {
-      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7),devices:this.view.devices,close:()=>this.closePanel()})
+      HomeManagementPage({workspace:this.workspace,openTask:async(host:string,id:string)=>{this.closePanel();await this.openRow({id,host,title:''});},kind:page.slice(7),locale:this.interfaceLocale,devices:this.view.devices,
+        openDesktop:(id:string)=>{this.managementDesktopId=id;this.panel='manage-desktop';},
+        showDeviceTasks:(id:string)=>this.run(async()=>{const owner=this.view.account;await this.selectHost(id);if(this.view.account===owner && this.view.device===id)this.changeScope(id);}),close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
-      SharedGuestPage({workspace:this.workspace, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
+      SharedGuestPage({workspace:this.workspace,locale:this.interfaceLocale, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
         locale: this.interfaceLocale, close: () => this.closePanel(), addToDraft: (path:string) => {

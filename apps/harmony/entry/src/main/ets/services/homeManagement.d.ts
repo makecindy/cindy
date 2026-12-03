@@ -1,9 +1,20 @@
 import { Row } from './workspace';
+export const offlinePreviewCount: number;
+export function managementText(locale: string, key: string, values?: Record<string, string | number>): string;
+export interface ManagedDevice {
+  section: string;
+  rawName: string;
+  ready: boolean;
+  status: string;
+  subtitle: string;
+  fields: Row[];
+}
 export interface ManageRow {
   id: string;
   title: string;
   detail: string;
   actions: string[];
+  device?: ManagedDevice;
 }
 export interface ScheduleFields {
   name: string;

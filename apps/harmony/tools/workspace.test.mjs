@@ -771,6 +771,34 @@ test('a task desktop drops queued input after release and retires its original l
     assert.equal(switched.controlling,false);
     await assert.rejects(nextViewer.clipboard('copy'), /VIEW_ONLY/);
     await nextViewer.stop();
+
+    // The device information page has no selected task. Opening it must use the
+    // named computer and queued controls must stop when the page or access is lost.
+    app.show({relay:'online',device:'other-computer',task:'',linked:false,taskTools:false,devices:[{id:'host',title:'Computer'}]});
+    let shown=true, ready=false, opens=0;
+    app.client.isLinkReady=id=>id==='host'&&ready;
+    app.client.openLink=async id=>{assert.equal(id,'host');opens++;ready=true;};
+    assert.throws(()=>app.deviceDesktop('unavailable',()=>true));
+    const managed=app.deviceDesktop('host',()=>shown);
+    assert.equal((await managed.connect()).controlling,false);
+    assert.equal(opens,1);
+    await managed.control(true);
+    app.directoryRead=new Set(['host']);
+    await assert.rejects(managed.input(tap),/VIEW_ONLY/);
+    assert.throws(()=>app.deviceDesktop('host',()=>true));
+    app.directoryRead.clear();shown=false;
+    await assert.rejects(managed.frame(),/VIDEO_STOPPED/);
+    await managed.stop();assert.equal(ops.at(-1),'stop');
+
+    // A newly opened link may finish after the owner has switched accounts.
+    let finishOpen;
+    ready=false;
+    app.client.openLink=()=>new Promise(resolve=>{finishOpen=resolve;});
+    const pending=app.deviceDesktop('host',()=>true).connect();
+    const requestsBeforeSwitch=ops.length;
+    app.authEpoch++;finishOpen();
+    await assert.rejects(pending,/VIDEO_STOPPED/);
+    assert.equal(ops.length,requestsBeforeSwitch);
   } finally { delete globalThis.harmonyPorts; }
 });
 
@@ -2907,7 +2935,14 @@ test('park accounts and restore across restarts without exposing tokens or delet
 // confirmations and the active connection, including deleting a fixture schedule.
 test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
-  const devices=[{deviceId:'phone',name:'Phone',platform:'harmonyos',isSelf:true},{deviceId:'host',name:'Computer',platform:'darwin'},{deviceId:'old',name:'Old device',platform:'android'}];
+  // Four offline computers, an online computer with the same name, and two registered phones.
+  // A phone must remain manageable without displacing a computer in the recent-offline preview.
+  const devices=[
+    {deviceId:'phone',name:'Phone',platform:'harmonyos',isSelf:true},
+    {deviceId:'host',name:'Computer',platform:'darwin',online:true,remoteControlEnabled:true,deviceInfo:{modelLabel:'Fixture model'}},
+    {deviceId:'old',name:'Old device',platform:'android'},
+    ...[1,4,2,3].map(day=>({deviceId:'offline-'+day,name:day===4?'Computer':'Device '+day,platform:'linux',lastSeenAt:'2025-01-0'+day+'T10:00:00Z'})),
+  ];
   const edits=[],ops=[];
   globalThis.harmonyPorts={directoryUrl:'https://directory.invalid/devices',
     request:async(url,_body,_token,method)=>{
@@ -2943,6 +2978,14 @@ test('manage devices, usage, automations and advertised resources using the conf
   const directory=app.management.open('devices');
   const catalog=await directory.list();
   assert.equal(catalog.find(r=>r.id==='phone').detail,'harmonyos');
+  assert.deepEqual(catalog.filter(r=>r.device.section==='other').map(r=>r.id).sort(),['old','phone']);
+  assert.deepEqual(catalog.filter(r=>r.device.section==='offline').map(r=>r.id),[4,3,2,1].map(day=>'offline-'+day));
+  const computer=catalog.find(r=>r.id==='host');
+  assert.equal(computer.device.section,'online');assert.equal(computer.device.status,'Controllable');
+  assert.equal(computer.device.fields.find(f=>f.id==='model').detail,'Fixture model');
+  assert.notEqual(computer.title,catalog.find(r=>r.id==='offline-4').title);
+  assert.equal(computer.device.rawName,'Computer');
+  await assert.rejects(directory.device('remove','phone'),error=>error.feedbackKey==='action_unavailable');
   await directory.device('rename','host','Renamed');await directory.device('remove','old');
   assert.deepEqual(edits,['host','old']);assert.equal(devices[1].name,'Renamed');
   const usage=app.management.open('usage','host');

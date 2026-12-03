@@ -130,6 +130,7 @@ export class Workspace {
   taskFileSearch(): TaskSearch;
   taskMedia(path: string, kind: string, visible: () => boolean, onCancel?: (abort: () => void) => void): Promise<PreviewAsset>;
   taskDesktop(): DesktopViewer;
+  deviceDesktop(host: string, visible: () => boolean): DesktopViewer;
   addReference(task: string, id: string): void;
   answerCards(): import('./richCards').TaskAnswerCards | undefined;
   visibleHomePr(host:string,id:string,on:boolean):void;

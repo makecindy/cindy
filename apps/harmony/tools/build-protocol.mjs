@@ -7,6 +7,22 @@ import { legalFiles } from './distribution-files.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+// Ship just the Android directory labels used by the native pages, including status/relative time.
+const managementMessages = {};
+for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
+  const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
+  const devices = JSON.parse(readFileSync(resolve(directory, 'devices.json'), 'utf8'));
+  const { status, detail, lastSeen, emptyTitle, emptyCopy } = devices.presentation.deviceList;
+  const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
+  const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
+  const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
+  const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
+  managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+    availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
+    unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
+    installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
+    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans };
+}
 const bundle = await build({
   absWorkingDir: root,
   stdin: {
@@ -85,7 +101,9 @@ const bundle = await build({
       export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
       export { resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
-      export { isMobilePlatform } from './packages/maker-shared/src/deviceList.ts';
+      export const managementMessages = ${JSON.stringify(managementMessages)};
+      export { isMobilePlatform, deviceDisplayName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
+      export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
       export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
       export { isSyntheticTriggerText } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { buildTaskDeepLink } from './packages/maker-shared/src/brandIdentity.ts';

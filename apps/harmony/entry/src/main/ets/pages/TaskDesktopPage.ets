@@ -8,6 +8,7 @@ import { titleTypography } from './titleTypography';
 @Component
 export struct TaskDesktopPage {
   workspace?: Workspace;
+  @Prop deviceId: string = '';
   close: () => void = () => {};
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @State source: string = '';
@@ -121,7 +122,8 @@ export struct TaskDesktopPage {
     this.problem = undefined; this.lastFrame = Date.now();
     let viewer: DesktopViewer | undefined;
     try {
-      viewer = this.workspace!.taskDesktop();
+      const epoch = this.viewEpoch;
+      viewer = this.deviceId ? this.workspace!.deviceDesktop(this.deviceId, () => this.viewEpoch === epoch) : this.workspace!.taskDesktop();
       this.viewer = viewer;
       const connection = await viewer.connect(displayId);
       if (this.viewer !== viewer) return;

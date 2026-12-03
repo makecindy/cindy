@@ -1624,6 +1624,13 @@ export class Workspace {
     return new TaskFileSearch((ch, args) => this.invoke(ch, args, version), this.state.taskDirectory);
   }
   taskMedia(path, kind, visible, onCancel) { return taskMedia(this, this.state.taskDirectory, path, kind, visible, onCancel); }
+  deviceDesktop(host, visible) {
+    const owner = this.session?.id, epoch = this.authEpoch;
+    const permitted = () => !!owner && this.session?.id === owner && this.authEpoch === epoch &&
+      !isSharedTaskPeer(host) && this.available(host) && !this.directoryRead?.has(host) && visible();
+    if (!permitted()) throw feedbackError('action_unavailable');
+    return desktopViewer(this, host, permitted);
+  }
   taskDesktop() {
     if (!this.state.task || !this.state.linked || !this.state.taskTools) throw new Error('TASK_UNAVAILABLE');
     return desktopViewer(this);

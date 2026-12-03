@@ -1,4 +1,5 @@
 import { request as httpRequest } from './platform';
+import { openControllerLink } from './controllerLink';
 import { deviceLinkApiBaseUrl, resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
   filterFileNameMatches, FILE_INLINE_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, buildLegacyAttachmentOssRef, exportDeviceFile,
   normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, resolveProjectIcon,
@@ -18,11 +19,12 @@ export async function projectMark(invoke, projectKey, owner) {
   return { letters: PROJECT_EMOJIS.includes(value) ? value : parseProjectLetters(value)?.text };
 }
 
-export function desktopViewer(workspace) {
+export function desktopViewer(workspace, host = workspace.state.device, devicePageCurrent) {
   const { version, client } = workspace;
   const owner = workspace.session?.id;
-  const { device: host, task } = workspace.state;
-  const current = () => workspace.client === client && workspace.version === version && workspace.state.task === task && workspace.state.linked;
+  const task = workspace.state.task;
+  const current = () => workspace.client === client && workspace.session?.id === owner && (devicePageCurrent ? devicePageCurrent() :
+    workspace.version === version && workspace.state.device === host && workspace.state.task === task && workspace.state.linked);
   // Keep the issuing transport for teardown. A start receipt arriving after navigation
   // still belongs to this viewer and must reach the shared lease cleanup.
   const request = async (operation, beforeSend) => {
@@ -48,6 +50,11 @@ export function desktopViewer(workspace) {
   return {
     async connect(displayId) {
       cancelInput();
+      if (devicePageCurrent && !client.isLinkReady(host)) {
+        if (!current()) throw new Error('DESKTOP_VIDEO_STOPPED');
+        await openControllerLink(client, host);
+        if (!current()) throw new Error('DESKTOP_VIDEO_STOPPED');
+      }
       const { caps, lease } = await session.connect({ displayId, isCurrent: current, control: !displayId });
       capabilities=caps;
       accepting = lease.controlling;

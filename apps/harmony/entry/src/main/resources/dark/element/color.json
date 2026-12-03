@@ -33,6 +33,10 @@
       "value": "#999999"
     },
     {
+      "name": "border_strong",
+      "value": "#8A8A8A"
+    },
+    {
       "name": "line",
       "value": "#383838"
     },

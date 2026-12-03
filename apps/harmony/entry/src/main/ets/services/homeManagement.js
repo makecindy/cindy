@@ -10,6 +10,8 @@ import {
   createPluginManagementClient,
   marketItemMatchesPlugin,
   DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL,
+  buildDeviceManagementSections, deviceManagementStatusText, deviceDisplayName, toDeviceListItems,
+  toDeviceListItem, platformLabel, managementMessages, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT,
 } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
@@ -18,6 +20,22 @@ const fail = () => {
 };
 const text = (value, locale) => (value ? resolveRemoteText(value, locale) : '');
 const row = (id, title, detail = '', actions = []) => ({ id, title, detail, actions });
+export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
+
+function directoryLanguage(locale = '') {
+  const tag = locale.replace(/_/g, '-');
+  if (/lzh/i.test(tag)) return 'zh-Hans-x-lzh';
+  if (/^zh/i.test(tag)) return /hant|tw|hk|mo/i.test(tag) ? 'zh-TW' : 'zh-CN';
+  if (/^pt/i.test(tag)) return /br/i.test(tag) ? 'pt-BR' : 'pt-PT';
+  return tag.split('-')[0].toLowerCase();
+}
+
+export function managementText(locale, key, values = {}) {
+  const path = key.split('.');
+  const lookup = (messages) => path.reduce((value, part) => value?.[part], messages);
+  const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
+  return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
+}
 export class HomeManagement {
   constructor(app) {
     this.app = app;
@@ -69,26 +87,54 @@ class ManagementView {
     check();
     return result;
   }
-  async directory() {
+  async readDirectory() {
     this.guard();
     const token = await this.app.token();
     this.guard();
     const raw = await request(directoryUrl, null, token);
     this.guard();
     if (!Array.isArray(raw?.devices)) fail();
-    this.rows = new Map(raw.devices.filter((d) => typeof d.deviceId === 'string').map((d) => [d.deviceId, d]));
-    return [...this.rows.values()].map((d) =>
-      row(
-        d.deviceId,
-        d.name || d.deviceId,
-        d.platform || '',
-        d.isSelf || d.deviceId === this.app.id ? ['rename'] : ['rename', 'remove'],
-      ),
-    );
+    this.rows = new Map(raw.devices.filter((d) => typeof d?.deviceId === 'string' && d.deviceId)
+      .map(d => [d.deviceId, { ...d, name: d.name || '', isSelf: !!d.isSelf || d.deviceId === this.app.id }]));
+    return [...this.rows.values()];
+  }
+  deviceActions(device) {
+    return device ? device.isSelf ? ['rename'] : ['rename', 'remove'] : [];
+  }
+  async directory() {
+    const roster = await this.readDirectory();
+    const now = Date.now(), locale = this.app.locale || 'zh-CN';
+    const label = (key, values) => managementText(locale, key, values);
+    const localizer = {
+      translate: (key, fallback, values) => label(key.replace('devices.presentation.deviceList.', ''), values) || fallback,
+      formatDate: date => date.toLocaleDateString(locale),
+    };
+    const revoked = this.app.directoryRead || new Set();
+    const computers = toDeviceListItems(roster, now, revoked, localizer);
+    const sections = buildDeviceManagementSections(computers);
+    const computerIds = new Set(computers.map(item => item.device.deviceId));
+    const present = (item, section) => {
+      const d = item.device, unknown = label('unknown'), info = d.deviceInfo || {};
+      const title = deviceDisplayName(d.deviceId, d.name, section === 'other' ? label('unknown') : label('unnamed'), roster);
+      const result = row(d.deviceId, title, d.platform || '', this.deviceActions(d));
+      const status = section === 'other' && d.online && !d.isSelf ? label('currentlyOnline') : item.statusLabel;
+      result.device = { section, rawName: d.name, ready: item.canOpen, status,
+        subtitle: section === 'other' && (d.online || d.isSelf) ? status : deviceManagementStatusText(item),
+        fields: Object.entries({ name: d.name || title, status, platform: d.platform && platformLabel(d.platform),
+          model: info.modelLabel, systemVersion: info.osVersion, appVersion: d.appVersion, cpu: info.cpuLabel,
+          memory: info.memoryGb ? info.memoryGb + ' GB' : '', lastSeen: d.online ? label('currentlyOnline') :
+            item.state === 'offline' ? item.statusDetail : '', deviceId: d.deviceId })
+          .map(([id, value]) => row(id, label('fields.' + id), value || unknown)) };
+      return result;
+    };
+    return [
+      ...sections.online.map(item => present(item, 'online')), ...sections.offline.map(item => present(item, 'offline')),
+      ...roster.filter(d => !computerIds.has(d.deviceId)).map(d => present(toDeviceListItem(d, now, revoked, localizer), 'other')),
+    ];
   }
   async device(action, id, value) {
-    const allowed = (await this.directory()).find((d) => d.id === id)?.actions || [];
-    if (!allowed.includes(action)) fail();
+    await this.readDirectory();
+    if (!this.deviceActions(this.rows.get(id)).includes(action)) fail();
     const token = await this.app.token();
     this.guard();
     let receipt;

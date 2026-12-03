@@ -1,7 +1,13 @@
-import { Workspace, Row as GuestRow, GuestPage } from '../services/workspace';
+import { IconAction, PillAction } from './Controls';
+import { ManagementListRow } from './ManagementRows';
+import { titleTypography } from './titleTypography';
+import { managementText } from '../services/homeManagement';
+import { Workspace, Row as GuestRow } from '../services/workspace';
 
 @Component
 export struct SharedGuestPage {
+  @StorageProp('uiTypeScale') private uiScale:number=1;
+  @Prop locale:string='zh-CN';
   workspace?: Workspace;
   close: () => void = () => {};
   @Prop @Watch('lostAccess') lost: number = 0;
@@ -147,43 +153,52 @@ export struct SharedGuestPage {
     return true;
   }
 
+  @Builder refreshMenu() {
+    IconAction({icon:$r('sys.symbol.arrow_clockwise'),label:$r('app.string.refresh'),controlId:'guest-refresh',
+      available:!this.busy,onTap:()=>{ if(this.taskId)this.refreshLive();else this.refreshList(); }}).margin({right:12})
+  }
+
   build() {
     NavDestination() {
-      Column({ space: 8 }) {
+      Column() {
         if (!this.taskId) {
-          TextInput({ text: this.invite, placeholder: $r('app.string.guest_invitation') })
-            .id('guest-invitation').onChange((value: string) => { this.invite = value; })
-          Button($r('app.string.guest_join')).id('guest-join').enabled(!this.busy && !!this.invite.trim()).onClick(() => this.openTask())
+          Row({space:8}) {
+            TextInput({text:this.invite,placeholder:$r('app.string.guest_invitation')})
+              .id('guest-invitation').layoutWeight(1).fontSize(16*this.uiScale).backgroundColor($r('app.color.chip'))
+              .fontColor($r('app.color.ink')).onChange((value:string)=>{this.invite=value;})
+            PillAction({label:$r('app.string.guest_join'),prominent:true,available:!this.busy&&!!this.invite.trim(),onTap:()=>this.openTask()})
+              .id('guest-join')
+          }.width('100%').padding({left:16,right:16,top:12,bottom:12})
           List() {
-            ForEach(this.list, (row: GuestRow) => {
-              ListItem() {
-                Button(row.title || $r('app.string.guest_title')).enabled(!this.busy).onClick(() => this.openTask(row.id))
-              }
-            }, (row: GuestRow) => row.id)
-          }.layoutWeight(1)
+            ForEach(this.list,(row:GuestRow,i:number)=>{
+              ListItem(){
+                ManagementListRow({title:row.title||$r('app.string.guest_title'),icon:$r('sys.symbol.person_2'),chevron:true,
+                  active:!this.busy,control:'guest-task-'+row.id,open:()=>this.openTask(row.id)})
+              }.margin({left:16,right:16}).borderRadius({topLeft:i===0?16:0,topRight:i===0?16:0,
+                bottomLeft:i===this.list.length-1?16:0,bottomRight:i===this.list.length-1?16:0}).clip(true)
+            },(row:GuestRow,i:number)=>JSON.stringify([row.id,row.title,i,this.list.length]))
+            if(!this.list.length&&!this.busy&&!this.problem){
+              ListItem(){Text(managementText(this.locale,'joinedEmpty')).fontSize(15*this.uiScale).fontColor($r('app.color.muted')).padding(16)}
+            }
+          }.id('guest-list').width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+            .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:32,endMargin:32}).contentEndOffset(24)
         } else {
           List() {
-            if (this.before) {
-              ListItem() {
-                Button($r('app.string.older')).enabled(!this.busy).onClick(() => this.earlier())
-              }
-            }
-            ForEach(this.rows, (row: GuestRow) => {
-              ListItem() {
-                Text(row.title || row.detail || '').fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp).padding(8)
-              }
-            }, (row: GuestRow) => JSON.stringify([row.id, row.title, row.detail]))
-          }.layoutWeight(1)
-          Row() {
-            TextInput({ text: this.draft }).layoutWeight(1).onChange((value: string) => { this.draft = value; })
-            Button($r('app.string.send')).enabled(!this.busy && !!this.draft.trim()).onClick(() => this.send())
-          }
+            if(this.before){ListItem(){PillAction({label:$r('app.string.older'),available:!this.busy,onTap:()=>this.earlier()})}}
+            ForEach(this.rows,(row:GuestRow)=>{
+              ListItem(){Text(row.title||row.detail||'').fontSize(16*this.uiScale).fontColor($r('app.color.ink'))
+                .copyOption(CopyOptions.InApp).padding({left:16,right:16,top:8,bottom:8})}
+            },(row:GuestRow)=>JSON.stringify([row.id,row.title,row.detail]))
+          }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+          Row({space:8}) {
+            TextInput({text:this.draft,placeholder:$r('app.string.message')}).layoutWeight(1).fontSize(16*this.uiScale)
+              .fontColor($r('app.color.ink')).backgroundColor($r('app.color.panel')).onChange((value:string)=>{this.draft=value;})
+            PillAction({label:$r('app.string.send'),prominent:true,available:!this.busy&&!!this.draft.trim(),onTap:()=>this.send()})
+          }.width('100%').padding({left:16,right:16,top:8,bottom:8})
         }
-        Button($r('app.string.refresh')).enabled(!this.busy).onClick(() => {
-          if (this.taskId) this.refreshLive(); else this.refreshList();
-        })
-        if (this.problem) { Text(this.problem).id('guest-error').fontColor($r('app.color.ink')) }
-      }.padding(12).width('100%').height('100%').backgroundColor($r('app.color.canvas'))
-    }.title(this.title || $r('app.string.guest_title')).onBackPressed(() => this.back())
+        if(this.problem){Text(this.problem).id('guest-error').width('100%').padding(12).fontSize(14*this.uiScale).fontColor($r('app.color.danger'))}
+      }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+    }.title(this.title||this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.guest_title').id),
+      titleTypography(this.uiScale,$r('app.color.canvas'))).menus(this.refreshMenu()).onBackPressed(()=>this.back())
   }
 }

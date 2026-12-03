@@ -1,10 +1,14 @@
 import { Workspace, Row as DeviceRow } from '../services/workspace';
-import { ManagementView, ManageRow, ResourceDetail, ResourceAction, ManagedField } from '../services/homeManagement';
-import { PillAction } from './Controls';
+import { ManagementView, ManageRow, ResourceDetail, ResourceAction, ManagedField, managementText } from '../services/homeManagement';
+import { IconAction, PillAction } from './Controls';
+import { DeviceManagementList, ManagementListRow } from './ManagementRows';
+import { titleTypography } from './titleTypography';
 
 @Component
 export struct HomeManagementPage {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   workspace?:Workspace;
+  @Prop locale:string='zh-CN';
   @Prop kind:string='';
   @Prop devices:DeviceRow[]=[];
   close:()=>void=()=>{};
@@ -17,6 +21,17 @@ export struct HomeManagementPage {
   @State private collection?:ManageRow=undefined;
   @State private collectionActions:ResourceAction[]=[];
   openTask:(host:string,id:string)=>Promise<void>=async()=>{};
+  showDeviceTasks:(id:string)=>void=()=>{};
+  openDesktop:(id:string)=>void=()=>{};
+  private canOpenComputer(row:ManageRow):boolean {
+    return !!row.device?.ready && this.devices.some((d:DeviceRow)=>d.id===row.id && !d.offline);
+  }
+  @State private offlineExpanded:boolean=false;
+  @State private otherExpanded:boolean=false;
+  @State private query:string='';
+  @State private statusFilter:string='all';
+  private listScroller:ListScroller=new ListScroller();
+  private renameOrigin:string='main';
   @State private cursor:string='';
   @State private detail?:ResourceDetail=undefined;
   @State private action?:ResourceAction=undefined;
@@ -27,11 +42,13 @@ export struct HomeManagementPage {
   @State private zone:string='';
   private session?:ManagementView;
   private labels(k:string):string {return this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('manage_'+k);}
-  private chooseHost():boolean {return !['accounts','devices'].includes(this.kind);}
+  private copy(key:string):string {return managementText(this.locale,key);}
+  private chooseHost():boolean {return this.kind!=='devices';}
   aboutToAppear():void{if(!this.chooseHost())this.selectHost('');}
   aboutToDisappear():void{this.session?.close();this.session=undefined;}
   private selectHost(id:string):void {
     this.session?.close();this.host=id;this.busy=false;this.rows=[];this.problem='';this.layer='main';this.selected=undefined;
+    this.query='';this.statusFilter='all';
     this.session=this.workspace!.management.open(this.kind,id);
     this.run(async(s:ManagementView)=>{this.rows=await s.list();});
   }
@@ -55,18 +72,16 @@ export struct HomeManagementPage {
   }
   private async perform(s:ManagementView,r:ManageRow,action:string):Promise<void>{
     this.selected=r;
-    if(this.kind==='accounts'){
-      if(await this.confirm(r.title,this.labels('account_switch')))await this.workspace!.switchAccount(r.id||undefined);
-      return;
-    }
     if(this.kind==='resources'){
       if(this.layer==='main'){this.collection=r;await this.loadCollection(s,false);}
       else{this.detail=await s.detail(r.id);this.layer='resource';}
       return;
     }
     if(this.kind==='devices'){
-      if(action==='rename'){this.name=r.title;this.layer='rename';}
-      else if(await this.confirm(r.title,this.labels('remove_explain'))){await s.device('remove',r.id);this.rows=await s.list();}
+      if(action==='rename'){this.renameOrigin=this.layer;this.name=r.device?.rawName || '';this.layer='rename';}
+      else if(action==='remove' && await this.confirm(r.title,this.labels('remove_explain'))){
+        await s.device('remove',r.id);this.rows=await s.list();this.layer='main';this.selected=undefined;
+      }
       return;
     }
     if(this.kind==='schedules'){
@@ -82,13 +97,19 @@ export struct HomeManagementPage {
     }
   }
   private async save(s:ManagementView):Promise<void>{
-    if(this.layer==='rename'){await s.device('rename',this.selected!.id,this.name);}
+    if(this.layer==='rename'){
+      const id=this.selected!.id;await s.device('rename',id,this.name);this.rows=await s.list();
+      this.selected=this.rows.find((item:ManageRow)=>item.id===id);
+      this.layer=this.selected?this.renameOrigin:'main';return;
+    }
     else{await s.writeSchedule(this.selected?.id||'',{name:this.name,prompt:this.prompt,cron:this.cron,zone:this.zone});}
     this.layer='main';this.selected=undefined;
     this.rows=await s.list();
   }
   private back():boolean{
     if(this.busy){this.session?.close();this.close();return true;}
+    if(this.layer==='rename'){this.layer=this.renameOrigin;return true;}
+    if(this.layer==='device'){this.layer='main';this.selected=undefined;return true;}
     if(this.layer==='fields'){this.layer=this.selected?'resource':'collection';return true;}
     if(this.layer==='resource'){this.run((s:ManagementView)=>this.loadCollection(s,false));return true;}
     if(this.layer!=='main'){this.layer='main';this.selected=undefined;this.run(async(s:ManagementView)=>{this.rows=await s.list();});return true;}
@@ -109,38 +130,144 @@ export struct HomeManagementPage {
       else{TextInput({text:this.values[f.id]||''}).onChange((v:string)=>this.updateField(f.id,v))}
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
-  @Builder entry(r:ManageRow) {
-    Column({space:4}){
-      if(['accounts','resources'].includes(this.kind)){
-        Button(r.title).backgroundColor(Color.Transparent).fontColor($r('app.color.ink')).onClick(()=>this.run((s:ManagementView)=>this.perform(s,r,'')))
-      }else{Text(r.title).fontSize(17).fontColor($r('app.color.ink'))}
-      if(r.detail){Text(r.detail).fontSize(14).fontColor($r('app.color.muted'))}
-      if(r.actions.length){Flex({wrap:FlexWrap.Wrap}){
-        ForEach(r.actions,(a:string)=>{PillAction({label:this.labels(a),available:!this.busy,onTap:()=>this.run((s:ManagementView)=>this.perform(s,r,a))})})
-      }}
-    }.id('management-row-'+r.id).width('100%').alignItems(HorizontalAlign.Start).padding({top:8,bottom:8})
+  private title():string {
+    if(this.layer==='device') return this.selected?.title || this.copy('details');
+    if(this.layer==='rename') return this.labels('rename');
+    if(this.layer==='schedule') return this.labels(this.selected?.id?'edit':'add');
+    if(this.layer==='history') return this.labels('history');
+    if(this.layer==='fields') return this.action?.title||this.labels(this.kind);
+    if(this.layer==='resource') return this.detail?.title||this.labels(this.kind);
+    if(this.layer==='collection') return this.collection?.title||this.labels(this.kind);
+    return this.labels(this.kind);
   }
-  build(){NavDestination(){Column({space:6}){
-    if(this.chooseHost()&&!this.host){
-      List(){ForEach(this.devices,(d:DeviceRow)=>{ListItem(){PillAction({label:d.title,available:!d.offline,onTap:()=>this.selectHost(d.id)})}.id('management-host-'+d.id)},(d:DeviceRow)=>d.id)
-        if(!this.devices.length){ListItem(){Text($r('app.string.manage_empty'))}}
-      }.id('management-hosts').layoutWeight(1).width('100%')
-    }else if(this.layer==='rename'||this.layer==='schedule'){
-      Scroll(){Column({space:8}){
-        TextInput({text:this.name,placeholder:$r('app.string.manage_name')}).onChange((v:string)=>{this.name=v})
-        if(this.layer==='schedule'){
-          TextArea({text:this.prompt,placeholder:$r('app.string.manage_prompt')}).onChange((v:string)=>{this.prompt=v})
-          TextInput({text:this.cron,placeholder:$r('app.string.manage_cron')}).onChange((v:string)=>{this.cron=v})
-          TextInput({text:this.zone,placeholder:$r('app.string.manage_zone')}).onChange((v:string)=>{this.zone=v})
+  private filtered():ManageRow[] {
+    if(this.layer!=='main' || (this.kind!=='schedules' && this.kind!=='plugins')) return this.rows;
+    const query=this.query.trim().toLocaleLowerCase();
+    return this.rows.filter((r:ManageRow)=>(!query||r.title.toLocaleLowerCase().includes(query)) &&
+      (this.kind!=='schedules'||this.statusFilter==='all'||r.detail===this.statusFilter));
+  }
+  private act(row:ManageRow, action:string):void {
+    this.run((s:ManagementView)=>this.perform(s,row,action));
+  }
+  private menu(row:ManageRow):MenuElement[] {
+    return row.actions.map((key:string):MenuElement=>({value:this.labels(key),action:()=>this.act(row,key)}));
+  }
+  private sectionRows(prefix:string):ManageRow[] {
+    const rows=this.filtered();
+    return prefix ? rows.filter((row:ManageRow)=>row.id.startsWith(prefix)) : rows;
+  }
+  @Builder rowGroup(prefix:string, heading:string) {
+    if(this.sectionRows(prefix).length){
+      if(heading){ListItem(){Text(heading).fontSize(13*this.uiScale).fontColor($r('app.color.faint')).fontWeight(FontWeight.Medium)
+        .width('100%').padding({left:28,right:20,top:12,bottom:8})}}
+      ListItemGroup() {
+        ForEach(this.sectionRows(prefix),(r:ManageRow)=>{
+          ListItem(){
+            ManagementListRow({title:r.title, subtitle:this.kind==='schedules'&&this.layer==='main'?
+              this.copy('filters.'+r.detail)||r.detail:r.detail,
+              icon:this.kind==='schedules'?$r('sys.symbol.clock'):this.kind==='resources'?$r('sys.symbol.folder'):undefined,
+              control:'management-row-'+r.id, active:!this.busy, menu:this.menu(r),
+              chevron:this.kind==='resources', open:this.kind==='resources'?()=>this.act(r,''):
+                this.kind==='schedules'&&this.layer==='main'?()=>this.act(r,'history'):undefined})
+          }
+        },(r:ManageRow)=>JSON.stringify(r))
+      }.margin({left:16,right:16}).border({width:'1px',color:$r('app.color.line'),radius:12}).clip(true)
+        .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16})
+    }
+  }
+
+  @Builder deviceDetails(r:ManageRow) {
+    List({space:16}) {
+      ListItemGroup() {
+        ForEach(r.device?.fields||[],(field:DeviceRow)=>{
+          ListItem(){Row({space:12}){
+            Text(field.title).fontSize(16*this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+            Text(field.detail).fontSize(15*this.uiScale).fontColor($r('app.color.muted')).textAlign(TextAlign.End)
+              .constraintSize({maxWidth:'65%'}).copyOption(CopyOptions.InApp)
+          }.id('management-field-'+field.id).width('100%').constraintSize({minHeight:52}).padding({left:16,right:16,top:10,bottom:10})}
+        },(field:DeviceRow)=>JSON.stringify(field))
+      }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
+        .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16,endMargin:16})
+      ListItemGroup() {
+        ForEach(r.actions,(action:string)=>{
+          ListItem(){ ManagementListRow({title:this.labels(action),control:'device-detail-'+action, destructive:action==='remove',
+            icon:action==='rename'?$r('sys.symbol.square_and_pencil'):$r('sys.symbol.trash'),open:()=>this.act(r,action)}) }
+        },(action:string)=>action)
+        if(this.canOpenComputer(r)) {
+          ListItem(){ ManagementListRow({title:this.copy('tasks'),chevron:true,control:'device-detail-tasks',open:()=>this.showDeviceTasks(r.id)}) }
+          ListItem(){ ManagementListRow({title:$r('app.string.task_desktop'),chevron:true,control:'device-detail-desktop',open:()=>this.openDesktop(r.id)}) }
         }
-        PillAction({label:$r('app.string.save'),available:!this.busy&&!!this.name.trim(),onTap:()=>this.run((s:ManagementView)=>this.save(s))})
-      }}.layoutWeight(1)
+      }.margin({left:16,right:16}).backgroundColor($r('app.color.panel')).borderRadius(16).clip(true)
+        .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:16,endMargin:16})
+    }.id('device-details').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(16).contentEndOffset(24)
+  }
+  @Builder menus() {
+    if(this.layer==='device' && this.selected && this.canOpenComputer(this.selected)) {
+      IconAction({icon:$r('sys.symbol.desktop'),label:$r('app.string.task_desktop'),controlId:'management-desktop',
+        onTap:()=>{if(this.selected && this.canOpenComputer(this.selected))this.openDesktop(this.selected.id);}}).margin({right:12})
+    } else if(this.kind==='schedules'&&this.host&&this.layer==='main') {
+      IconAction({icon:$r('sys.symbol.plus'),label:$r('app.string.manage_add'),controlId:'management-add',available:!this.busy,
+        onTap:()=>this.act({id:'',title:'',detail:'',actions:[]},'add')}).margin({right:12})
+    }
+  }
+  @Builder editor() {
+    Scroll(){Column({space:8}){
+      TextInput({text:this.name,placeholder:$r('app.string.manage_name')}).id('management-name').maxLength(this.layer==='rename'?64:undefined).fontSize(16*this.uiScale).onChange((v:string)=>{this.name=v})
+      if(this.layer==='schedule'){
+        TextArea({text:this.prompt,placeholder:$r('app.string.manage_prompt')}).onChange((v:string)=>{this.prompt=v})
+        TextInput({text:this.cron,placeholder:$r('app.string.manage_cron')}).onChange((v:string)=>{this.cron=v})
+        TextInput({text:this.zone,placeholder:$r('app.string.manage_zone')}).onChange((v:string)=>{this.zone=v})
+      }
+      PillAction({label:$r('app.string.save'),prominent:true,available:!this.busy&&!!this.name.trim() && (this.layer!=='rename'||this.name.trim()!==this.selected?.device?.rawName),onTap:()=>this.run((s:ManagementView)=>this.save(s))})
+    }.padding(16).width('100%')}.width('100%').height('100%').scrollBar(BarState.Auto)
+  }
+  @Builder devicePages() {
+    Stack() {
+      // Keep the native list mounted so Back returns to the same device and scroll offset.
+      DeviceManagementList({rows:this.rows,locale:this.locale,busy:this.busy,failed:!!this.problem,
+        offlineExpanded:$offlineExpanded,otherExpanded:$otherExpanded,scroller:this.listScroller,
+        refresh:()=>this.run(async(s:ManagementView)=>{this.rows=await s.list();}),
+        open:(r:ManageRow)=>{this.selected=r;this.layer='device';},
+        act:(r:ManageRow,key:string)=>this.act(r,key)})
+        .visibility(this.layer==='main'?Visibility.Visible:Visibility.Hidden)
+      if(this.selected && (this.layer==='device' || (this.layer==='rename' && this.renameOrigin==='device'))) {
+        Column() { this.deviceDetails(this.selected) }
+          .width('100%').height('100%').visibility(this.layer==='device'?Visibility.Visible:Visibility.Hidden)
+      }
+      if(this.layer==='rename') { this.editor() }
+    }.width('100%').layoutWeight(1)
+  }
+  build(){NavDestination(){Column(){
+    if(this.problem){
+      Column({space:8}) {
+        Text(this.problem).id('management-problem').fontSize(14*this.uiScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+        PillAction({label:$r('app.string.refresh'),onTap:()=>this.selectHost(this.host)})
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({left:16,right:16,top:12,bottom:8})
+    } else if(this.busy&&!this.rows.length) {
+      LoadingProgress().id('management-loading').width(24).height(24).color($r('app.color.muted')).margin(12)
+    }
+    if(this.chooseHost()&&!this.host){
+      List(){
+        ForEach(this.devices,(d:DeviceRow,i:number)=>{
+          ListItem(){
+            ManagementListRow({title:d.title,subtitle:d.offline?this.copy('status.offline'):'',icon:$r('sys.symbol.desktop'),chevron:!d.offline,
+              active:!d.offline, control:'management-host-'+d.id,open:()=>this.selectHost(d.id)})
+          }.margin({left:16,right:16}).borderRadius({topLeft:i===0?16:0,topRight:i===0?16:0,
+            bottomLeft:i===this.devices.length-1?16:0,bottomRight:i===this.devices.length-1?16:0}).clip(true)
+        },(d:DeviceRow,i:number)=>JSON.stringify([d.id,d.title,d.offline,i,this.devices.length]))
+        if(!this.devices.length){ListItem(){Text($r('app.string.no_hosts')).fontSize(15*this.uiScale)
+          .fontColor($r('app.color.muted')).width('100%').padding(16)}}
+      }.id('management-hosts').layoutWeight(1).width('100%').scrollBar(BarState.Auto).contentStartOffset(16).contentEndOffset(24)
+        .divider({strokeWidth:'1px',color:$r('app.color.line'),startMargin:32,endMargin:32})
+    }else if(this.kind==='devices'){
+      this.devicePages()
+    }else if(this.layer==='schedule'){
+      Column() { this.editor() }.width('100%').layoutWeight(1)
     }else if(this.layer==='resource'&&this.detail){
       Scroll(){Column({space:8}){
-        Text(this.detail.title).fontColor($r('app.color.ink')).fontSize(20)
         Text(this.detail.detail).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
         ForEach(this.detail.actions,(a:ResourceAction)=>{PillAction({label:a.title,onTap:()=>{this.action=a;this.values={};this.layer='fields';}})})
-      }.width('100%').alignItems(HorizontalAlign.Start)}.layoutWeight(1)
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)}.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
     }else if(this.layer==='fields'&&this.action){
       Scroll(){Column({space:8}){
         ForEach(this.action.fields,(f:ManagedField)=>{this.fields(f)},(f:ManagedField)=>f.id)
@@ -159,21 +286,34 @@ export struct HomeManagementPage {
           }
           if (id){this.detail=await s.detail(id);this.layer='resource';} else {await this.loadCollection(s,false);}
         })})
-      }}.layoutWeight(1)
+      }.padding(16).width('100%')}.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
     }else{
       if(this.layer==='collection'){
         ForEach(this.collectionActions,(a:ResourceAction)=>{PillAction({label:a.title,onTap:()=>{this.selected=undefined;this.action=a;this.values={};this.layer='fields';}})},(a:ResourceAction)=>a.id)
       }
-      if(this.kind==='schedules'&&this.layer==='main'){PillAction({label:$r('app.string.manage_add'),onTap:()=>this.run((s:ManagementView)=>this.perform(s,{id:'',title:'',detail:'',actions:[]},'add'))})}
-      if(this.kind==='accounts'){PillAction({label:$r('app.string.manage_account_add'),onTap:()=>this.run((s:ManagementView)=>this.perform(s,{id:'',title:this.labels('account_add'),detail:'',actions:[]},''))})}
-      List(){ForEach(this.rows,(r:ManageRow)=>{ListItem(){this.entry(r)}},(r:ManageRow)=>JSON.stringify([r.id,r.title,r.detail,r.actions]))
+      if((this.kind==='schedules'||this.kind==='plugins')&&this.layer==='main') {
+        Search({value:this.query,placeholder:this.copy(this.kind==='plugins'?'searchPlugins':'searchSchedules')})
+          .id('management-search').fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip'))
+          .margin({left:16,right:16,top:12,bottom:8}).onChange((value:string)=>{this.query=value;})
+        if(this.kind==='schedules') {
+          Row({space:8}){ForEach(['all','active','paused'],(key:string)=>{
+            PillAction({label:this.copy('filters.'+key),prominent:this.statusFilter===key,onTap:()=>{this.statusFilter=key;}})
+          },(key:string)=>key)}.padding({left:16,right:16,bottom:8}).width('100%')
+        }
+      }
+      List(){
+        if(this.kind==='plugins'){
+          this.rowGroup('installed:',this.copy('installed'))
+          this.rowGroup('market:',this.labels('install'))
+        }else if(this.kind==='usage'){
+          this.rowGroup('plan:',this.copy('plans'))
+          this.rowGroup('day:',this.labels('usage'))
+        }else{this.rowGroup('','')}
         if(this.layer==='collection'&&this.cursor){ListItem(){PillAction({label:$r('app.string.older'),onTap:()=>this.run((s:ManagementView)=>this.loadCollection(s,true))})}}
-        if(!this.rows.length&&!this.busy&&!this.problem){ListItem(){Text($r('app.string.manage_empty')).fontColor($r('app.color.muted')).padding(12)}}
-      }.id('management-list').layoutWeight(1).width('100%').divider({strokeWidth:0.5,color:$r('app.color.chip')})
+        if(!this.filtered().length&&!this.busy&&!this.problem){ListItem(){Text($r('app.string.manage_empty')).fontSize(15*this.uiScale)
+          .fontColor($r('app.color.muted')).padding(16)}}
+      }.id('management-list').layoutWeight(1).width('100%').scrollBar(BarState.Auto).contentStartOffset(12).contentEndOffset(24)
     }
-    if(this.busy){LoadingProgress().id('management-loading').width(32).height(32)}
-    if(this.problem){Text(this.problem).id('management-problem').fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
-      PillAction({label:$r('app.string.refresh'),onTap:()=>this.selectHost(this.host)})}
-  }.width('100%').height('100%').padding(12).backgroundColor($r('app.color.canvas'))}
-    .title(this.layer==='collection'?this.collection?.title||this.labels(this.kind):this.labels(this.kind)).onBackPressed(()=>this.back())}
+  }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))}
+    .title(this.title(),titleTypography(this.uiScale,$r('app.color.canvas'))).menus(this.menus()).onBackPressed(()=>this.back())}
 }
