@@ -371,6 +371,9 @@ describe('plugin engine account pool', () => {
     expect(models(A)).toEqual([]);
     await publish('gemini-neon');
     expect(models(A)).toEqual([]);
+    await handle.send({ type: 'user', content: 'Do not reuse a different login' });
+    await publish('gemini-neon');
+    expect(models(A)).toEqual([]);
     await handle.close();
   });
 
@@ -476,7 +479,11 @@ describe('plugin engine account pool', () => {
     expect(models()).toEqual([]);
     const afterLogin = await startQuotaHandle('gemini-neon', 'new-login-quota-task');
     await afterLogin.handle.send({ type: 'user', content: 'Gemini after sign-in' });
-    expect(models()).toEqual(['gemini-neon']);
+    await handle.send({ type: 'user', content: 'Resume Claude in the existing task' });
+    expect(models()).toEqual(expect.arrayContaining(['gemini-neon', 'claude-sonnet-2']));
+    await afterLogin.publish('gemini-neon');
+    await publish('claude-sonnet-2');
+    expect(models()).toEqual(['claude-sonnet-2']);
     await Promise.all([handle.close(), other.handle.close(), afterLogin.handle.close()]);
   });
 

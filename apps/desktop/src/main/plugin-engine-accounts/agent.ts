@@ -77,7 +77,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           lease.assertDispatchable();
-          lease.running(true, target.model ?? '');
+          lease.beginTurn(target.model ?? '');
           try {
             return await target.send(...args);
           } catch (error) {

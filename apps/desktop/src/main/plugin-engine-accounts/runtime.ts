@@ -708,6 +708,7 @@ export interface PluginEngineAccountLease {
    */
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
+  beginTurn(model: string): void;
   running(active: boolean, model?: string): void;
   updateRunningModel(model: string): void;
   /** An empty list is a positive receipt whose quota model was not fully identified. */
@@ -939,7 +940,7 @@ export async function acquirePluginEngineAccount(
       throw new Error('Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
-  const quotaLogin = state.status.get(key)?.quotaLogin;
+  let quotaLogin = state.status.get(key)?.quotaLogin;
   const setRunning = (value: boolean, currentModel?: string) => {
     if (released) return;
     const was = active.has(token);
@@ -1028,6 +1029,17 @@ export async function acquirePluginEngineAccount(
       active.set(token, undefined);
       state.pendingStarts.set(taskKey, { accountId: selected, token, until: Date.now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
       handedOff = true;
+    },
+    beginTurn(model) {
+      if (released) return;
+      // A new prompt on an idle handle may reuse the same account after re-login.
+      // A queued send or engine notification cannot relabel work already dispatched.
+      const snapshot = state.status.get(key);
+      if (active.get(token) === undefined && snapshot && !snapshot.failed && snapshot.quotaLogin
+        && snapshot.quotaLogin.identity === quotaLogin?.identity) {
+        quotaLogin = snapshot.quotaLogin;
+      }
+      setRunning(true, model);
     },
     running: setRunning,
     updateRunningModel(model) {
