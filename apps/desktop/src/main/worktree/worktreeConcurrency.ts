@@ -24,7 +24,7 @@ interface QueueWaiter {
   onAbort?: () => void;
 }
 
-interface MultiboxWaiter extends QueueWaiter {
+interface HeavyWaiter extends QueueWaiter {
   repoKey?: string;
 }
 
@@ -35,10 +35,19 @@ interface RepoQueueState {
 
 const repoQueues = new Map<string, RepoQueueState>();
 
-let multiboxLimit = MULTIBOX_MAX_CONCURRENCY;
-let multiboxActive = 0;
-const activeMultiboxRepos = new Set<string>();
-const multiboxWaiters: MultiboxWaiter[] = [];
+interface HeavyQueue {
+  limit: number;
+  active: number;
+  activeRepos: Set<string>;
+  waiters: HeavyWaiter[];
+}
+
+function createHeavyQueue(limit: number): HeavyQueue {
+  return { limit, active: 0, activeRepos: new Set(), waiters: [] };
+}
+
+const multibox = createHeavyQueue(MULTIBOX_MAX_CONCURRENCY);
+const checkout = createHeavyQueue(2);
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -162,6 +171,23 @@ export async function withMultiboxHeavyOpQueue<T>(
   fn: () => Promise<T>,
   options?: MultiboxQueueOptions,
 ): Promise<T> {
+  return withHeavyQueue(multibox, fn, options);
+}
+
+/** The native checkout budget is independent of Multibox and has no per-repo restriction. */
+export function withCheckoutQueue<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  onQueueWaitStart?: () => void,
+): Promise<T> {
+  return withHeavyQueue(checkout, fn, { signal, onQueueWaitStart });
+}
+
+async function withHeavyQueue<T>(
+  queue: HeavyQueue,
+  fn: () => Promise<T>,
+  options?: MultiboxQueueOptions,
+): Promise<T> {
   const signal = options?.signal;
   if (signal?.aborted) {
     throw createAbortError(signal.reason);
@@ -173,25 +199,26 @@ export async function withMultiboxHeavyOpQueue<T>(
   }
 
   const canAcquire =
-    multiboxActive < multiboxLimit && (!repoKey || !activeMultiboxRepos.has(repoKey));
+    queue.active < queue.limit && (!repoKey || !queue.activeRepos.has(repoKey));
 
   if (canAcquire) {
-    multiboxActive += 1;
-    if (repoKey) activeMultiboxRepos.add(repoKey);
+    queue.active += 1;
+    if (repoKey) queue.activeRepos.add(repoKey);
   } else {
     options?.onQueueWaitStart?.();
+    if (signal?.aborted) throw createAbortError(signal.reason);
     await new Promise<void>((resolve, reject) => {
-      const waiter: MultiboxWaiter = { resolve, reject, signal, repoKey };
+      const waiter: HeavyWaiter = { resolve, reject, signal, repoKey };
       if (signal) {
         const onAbort = () => {
-          const idx = multiboxWaiters.indexOf(waiter);
-          if (idx !== -1) multiboxWaiters.splice(idx, 1);
+          const idx = queue.waiters.indexOf(waiter);
+          if (idx !== -1) queue.waiters.splice(idx, 1);
           reject(createAbortError(signal.reason));
         };
         waiter.onAbort = onAbort;
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      multiboxWaiters.push(waiter);
+      queue.waiters.push(waiter);
     });
   }
 
@@ -199,21 +226,21 @@ export async function withMultiboxHeavyOpQueue<T>(
   const release = () => {
     if (released) return;
     released = true;
-    if (repoKey) activeMultiboxRepos.delete(repoKey);
-    multiboxActive = Math.max(0, multiboxActive - 1);
+    if (repoKey) queue.activeRepos.delete(repoKey);
+    queue.active = Math.max(0, queue.active - 1);
     // Wake eligible waiters in FIFO order, skipping waiters whose repository is
     // still held by another active slot so distinct repos never starve behind it.
-    while (multiboxActive < multiboxLimit) {
-      const idx = multiboxWaiters.findIndex(
-        (waiter) => !waiter.repoKey || !activeMultiboxRepos.has(waiter.repoKey),
+    while (queue.active < queue.limit) {
+      const idx = queue.waiters.findIndex(
+        (waiter) => !waiter.repoKey || !queue.activeRepos.has(waiter.repoKey),
       );
       if (idx === -1) break;
-      const [next] = multiboxWaiters.splice(idx, 1);
+      const [next] = queue.waiters.splice(idx, 1);
       if (next.signal && next.onAbort) {
         next.signal.removeEventListener('abort', next.onAbort);
       }
-      multiboxActive += 1;
-      if (next.repoKey) activeMultiboxRepos.add(next.repoKey);
+      queue.active += 1;
+      if (next.repoKey) queue.activeRepos.add(next.repoKey);
       next.resolve();
     }
   };
@@ -223,8 +250,8 @@ export async function withMultiboxHeavyOpQueue<T>(
     throw createAbortError(signal.reason);
   }
 
-  options?.onQueueAcquired?.();
   try {
+    options?.onQueueAcquired?.();
     return await fn();
   } finally {
     release();
@@ -239,12 +266,12 @@ export async function isRepoWorktreeQueueBusy(baseRepo: string): Promise<boolean
 
 /** Whether any heavy Multibox operation is currently active in this process. */
 export function hasActiveMultiboxHeavyOp(): boolean {
-  return multiboxActive > 0;
+  return multibox.active > 0;
 }
 
 /** Whether all process-wide Multibox heavy-op slots are currently saturated. */
 export function isMultiboxHeavyOpQueueBusy(): boolean {
-  return multiboxActive >= multiboxLimit;
+  return multibox.active >= multibox.limit;
 }
 
 /**
@@ -258,15 +285,15 @@ export async function isWorktreeCreationQueueBusy(
 ): Promise<boolean> {
   if (useMultibox && isMultiboxHeavyOpQueueBusy()) return true;
   const key = await canonicalRepoKey(baseRepo);
-  if (useMultibox && activeMultiboxRepos.has(key)) return true;
+  if (useMultibox && multibox.activeRepos.has(key)) return true;
   return repoQueues.get(key)?.active === true;
 }
 
 /** Test-only reset to ensure clean isolation between unit tests. */
 export function resetWorktreeConcurrencyForTest(limit = MULTIBOX_MAX_CONCURRENCY): void {
   repoQueues.clear();
-  activeMultiboxRepos.clear();
-  multiboxWaiters.length = 0;
-  multiboxActive = 0;
-  multiboxLimit = limit;
+  multibox.activeRepos.clear();
+  multibox.waiters.length = 0;
+  multibox.active = 0;
+  multibox.limit = limit;
 }

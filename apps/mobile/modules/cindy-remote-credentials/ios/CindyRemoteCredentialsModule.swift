@@ -10,6 +10,7 @@ public final class CindyRemoteCredentialsModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("CindyRemoteCredentials")
+    Constant("localUnlockIdentity") { true }
     Events("invalidated")
     AsyncFunction("savedUnlockSettings") { (realm: String, membership: String, authDevice: String, target: String) async throws -> [String: Bool] in
       try await self.client.savedSettings(realm: realm, membership: membership, authDevice: authDevice, target: target)

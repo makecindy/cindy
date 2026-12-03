@@ -6,7 +6,11 @@ import path from 'node:path';
 
 import { cleanProcessEnv } from '@cindy/maker-core';
 import { claudeLongLivedTokenFile } from '@cindy/maker-core/claude-cli-login-status';
-import { hasProxyEnvConfig, parseOutboundProxyUrl } from '@cindy/anthropic-compat-proxy';
+import {
+  CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
+  hasProxyEnvConfig,
+  parseOutboundProxyUrl,
+} from '@cindy/anthropic-compat-proxy';
 
 import { createLogger } from '../logger.js';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
@@ -108,7 +112,12 @@ async function claudeCliNetworkEnv(): Promise<Record<string, string>> {
     return {};
   }
   const noProxy: Record<string, string> = fromEnv ? {} : { NO_PROXY: LOOPBACK_NO_PROXY, no_proxy: LOOPBACK_NO_PROXY };
-  return { HTTPS_PROXY: bridge, https_proxy: bridge, ...noProxy };
+  return {
+    HTTPS_PROXY: bridge,
+    https_proxy: bridge,
+    [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: bridge,
+    ...noProxy,
+  };
 }
 
 function cliBinaryPath(): string | null {

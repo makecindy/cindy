@@ -40,8 +40,10 @@ import {
   createAcpMcpResultBackfiller,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
@@ -49,8 +51,19 @@ import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor'
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
+import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
+import {
+  createMcpHandshakeTracker,
+  mcpHandshakeOutcome,
+  isRemoteExecMcpUnreadyError,
+  parseMcpHandshakeRequest,
+  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  unreadyStartupMcpServers,
+} from '../execMcpHandshake';
+import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
+import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import type {
   RemoteAgentOpenPayload,
@@ -60,7 +73,7 @@ import type {
   RemoteAgentWireImportFile,
   RemoteAgentWirePersonal,
 } from '../wire';
-import { encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
+import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
@@ -131,6 +144,7 @@ export interface PreparedRemoteMcp {
 }
 
 export interface StartRemoteAgentDeps {
+  runtimeSelectionDeviceId?: string;
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   nativeHistoryBackup?: boolean;
@@ -159,6 +173,7 @@ export interface StartRemoteAgentDeps {
    * 本机 MCP 身份要立即看到，所以登记时必须保留同一个引用。
    */
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
+  fetchMcp?: typeof fetch;
   /** 本机「每轮改动对比」的抓取钩子(按任务绑定)。 */
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
   /** 读取要同步到对方影子目录的项目说明类文件。 */
@@ -398,6 +413,26 @@ function isNativeSessionId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && id !== '<pending>' && id !== '<failed>';
 }
 
+/**
+ * 远端 Agent 在闲置回收或重启后重连时，若本机控制端仍有存活或未读的 cindy_exec 后台命令，
+ * 构造一次性客观说明随首条 send 附带，避免远端引擎自带的 "server restart" 提示误导模型重跑命令。
+ * 仅携带 bash_id 与状态，不含命令文本、本机路径或输出内容。
+ */
+export function formatReconnectLocalBackgroundJobsNote(
+  jobs: readonly LocalBackgroundJobReconnectSummary[],
+): string | undefined {
+  if (jobs.length === 0) return undefined;
+  const items = jobs.map((job) => {
+    if (job.status === 'running') return `${job.id} (running)`;
+    if (job.status === 'timed_out') return `${job.id} (timed out)`;
+    if (job.status === 'failed') return `${job.id} (failed to run)`;
+    return job.exitCode !== null
+      ? `${job.id} (completed, exit code ${job.exitCode})`
+      : `${job.id} (completed)`;
+  });
+  return `[Note: The remote agent reconnected, but these controller-local cindy_exec background commands were not stopped: ${items.join(', ')}. Disregard any remote "server restart" notice for them and use BashOutput to inspect them.]`;
+}
+
 function isConfirmedRunEnd(reason: string, idleReclaimed?: boolean): boolean {
   // The executor reports idleReclaimed even if native close fails: only quiet
   // runs are reclaimed, and the next send starts a new run.
@@ -595,6 +630,22 @@ async function prepareAndStartRemoteAgentSession(
           ...(reportBackgroundWork ? { onBackgroundWorkChanged: reportBackgroundWork } : {}),
         }
       : {}),
+    // 把本机执行器(cindy_exec)后台命令的开始/结束/停止推送到事件流，使后台任务面板与快照保持一致。
+    onBackgroundTaskUpdate: (update) => {
+      controller?.emitLocalEvent({
+        type: 'agent_task_update',
+        ...(pluginEngine ? {} : { source: builtinKind }),
+        data: {
+          provider: 'claude-code',
+          taskId: update.taskId,
+          taskType: 'local_bash',
+          backgroundCommandKind: update.backgroundCommandKind,
+          status: update.status,
+          title: update.title,
+          outputFile: update.outputFile,
+        },
+      });
+    },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     // 只有 Claude Code 经 cindy_exec 使用这组工具。
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
@@ -659,7 +710,7 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments });
+  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
@@ -694,6 +745,8 @@ async function prepareAndStartRemoteAgentSession(
   let active: RemoteAgentRunClient | null = null;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
+  /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
+  let reconnectLocalBgNoticePending = false;
   /** 进行中的、要对方参与的调用数(期间不让出名额)。 */
   let inflight = 0;
   let lastActivity = Date.now();
@@ -806,6 +859,7 @@ async function prepareAndStartRemoteAgentSession(
   let localDisposal: Promise<void> | null = null;
   const disposeLocal = (): Promise<void> => {
     clearInterval(reportingTimer);
+    reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
     // Attempt every cleanup even if one fails. Preserve the settled result so
@@ -837,6 +891,40 @@ async function prepareAndStartRemoteAgentSession(
     let projectionReady = false;
     let opened = false;
     const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
+    // 插件引擎启动期间经隧道到达本机的 MCP 握手；旧版对方电脑不拦时由这里拦（#13143）。
+    const startupHandshakes = createMcpHandshakeTracker();
+    // 对方在启动引擎前请这台在本机把握手做好（见 mcpStartupPrewarm.ts）。预备好的服务记作已就绪：
+    // 引擎对它们的握手由对方在本机答复，到不了这里，是否连上由对方的门禁按引擎的真实请求判定。
+    const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
+      const antigravity = isAntigravityProviderId(providerId);
+      const prewarm = await prewarmStartupMcp({
+        servers: [CINDY_EXEC_MCP_SERVER, ...[...mcp.servers]
+          .filter(([, target]) => target.localBridge)
+          .map(([name]) => name)],
+        route: async (request, routeSignal) => {
+          const reply = await router({
+            method: request.method, path: request.path, headers: request.headers,
+            ...(request.body ? { body: request.body.toString('base64') } : {}),
+          }, routeSignal);
+          return reply.type === 'http'
+            ? { status: reply.status, headers: reply.headers, ...(reply.body ? { body: Buffer.from(reply.body, 'base64') } : {}) }
+            : { status: 502, headers: [] };
+        },
+        clientName: antigravity ? ANTIGRAVITY_MCP_CLIENT_NAME : 'cindy-remote-agent',
+        ...(antigravity ? {} : { anyClientExcept: ANTIGRAVITY_MCP_CLIENT_NAME }),
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
+        signal,
+      });
+      if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
+      for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
+        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+      }
+      return {
+        type: 'http', status: 200, headers: [['content-type', 'application/json']],
+        body: Buffer.from(JSON.stringify({ servers: prewarm })).toString('base64'),
+      };
+    };
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
     const capture = reconnectOfferCapture.getStore();
@@ -912,7 +1000,27 @@ async function prepareAndStartRemoteAgentSession(
           return { type: 'error', error: { code: 'REMOTE_AGENT_EXPIRED', message: 'This connection has been released.' } };
         }
         touch();
-        if (request.type === 'http') return router(request, signal);
+        if (request.type === 'http') {
+          if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
+            return prewarmForStartup(signal);
+          }
+          if (pluginEngine && !opened) {
+            const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
+            const handshake = parseMcpHandshakeRequest(request.method, request.path, reqBody);
+            if (handshake) {
+              const settle = startupHandshakes.begin(handshake, signal);
+              try {
+                const reply = await router(request, signal);
+                settle?.(reply.type !== 'http' ? 'failed'
+                  : mcpHandshakeOutcome(reply.status, reply.body ? Buffer.from(reply.body, 'base64') : undefined));
+                return reply;
+              } finally {
+                settle?.('failed');
+              }
+            }
+          }
+          return router(request, signal);
+        }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
           if (reconnect && restartResumeRequired && expected === expectedResume) {
@@ -1019,6 +1127,26 @@ async function prepareAndStartRemoteAgentSession(
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       }
       const started = parseStartedInfo(raw, kind);
+      if (payload.requireRuntimeSelection) {
+        assertRemoteRuntimeSelectionReceipt(raw.runtimeSelectionReceipt, {
+          deviceId: deps.runtimeSelectionDeviceId, providerId: payload.options.providerId,
+          requestedModel: payload.options.model, wireModelId: opts.remoteRuntimeWireModelId,
+          effort: payload.options.effort ?? null,
+          fastMode: payload.options.fastMode ?? false,
+        }, started.model);
+      }
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish()) : [];
+      if (unreadyMcp.length) {
+        // 只记个数：自定义 MCP 的名字由用户起，不进日志。
+        deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {
+          runId: client.runId,
+          execReady: !unreadyMcp.includes('cindy_exec'),
+          unreadyServers: unreadyMcp.length,
+        });
+        if (active === client) active = null;
+        await closeStartedRun(client).catch(() => undefined);
+        throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+      }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
         // 'closed' even on failure, so only its successful receipt can clean up.
@@ -1056,21 +1184,27 @@ async function prepareAndStartRemoteAgentSession(
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
       if (!remoteStarted && token && isCurrent()) {
-        if (startupStopped && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED') {
+        const pluginAccountStopped = startupStopped && pluginEngine && (
+          error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+          || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+          || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
+        );
+        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);
           });
         } else {
           // Other failures (for example an expired login) retain their existing
-          // offer path. This caller may only replay a confirmed quota rejection.
+          // offer path. This caller may only replay a confirmed quota rejection
+          // (or a confirmed plugin-engine account rejection).
           deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
           deps.groupSwitch?.offer(token);
         }
       }
       // The adapter can initialize MCP before startup returns. This typed
       // error proves the attempt stopped; a generic start-failed frame does not.
-      if (startupStopped && isCurrent()) closeRunMcpInstance(client.runId);
+      if ((startupStopped || isRemoteExecMcpUnreadyError(error)) && isCurrent()) closeRunMcpInstance(client.runId);
       if (active === client) active = null;
       if (remoteStarted && !client.isClosed) {
         // An invalid started descriptor or a local bootstrap error can occur
@@ -1186,6 +1320,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
+      ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions),
       workspace: {
         workingDir: opts.workingDir,
@@ -1243,6 +1378,9 @@ async function prepareAndStartRemoteAgentSession(
       if (caps.virtualWorkspace !== true) {
         throw new Error('[REMOTE_AGENT_UNSUPPORTED] The other computer does not support the virtual workspace required to protect local paths.');
       }
+      if (!reconnect && opts.requireRemoteRuntimeSelection && caps.runtimeSelectionReceipt !== true) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer before changing this task’s runtime settings.');
+      }
       // 不认识插件引擎的旧版本会把打开请求判成无效；先说清楚要更新，绝不改用那台的内置引擎。
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
@@ -1266,19 +1404,32 @@ async function prepareAndStartRemoteAgentSession(
       const firstRun = reserveRun();
       const payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
-      try {
-        const client = await timing.measure('remote-open', () =>
-          openRun(payload, reconnect, onOpened, reporting, firstRun),
-        );
-        status = 'ok';
-        return client;
-      } catch (error) {
-        if (!deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
-        const client = await timing.measure('remote-open', () =>
-          openRun(payload, reconnect, onOpened, reporting, reserveRun()),
-        );
-        status = 'ok';
-        return client;
+      let retriedRunLimit = false;
+      let retriedMcpUnready = false;
+      let runId = firstRun;
+      for (;;) {
+        try {
+          const client = await timing.measure('remote-open', () =>
+            openRun(payload, reconnect, onOpened, reporting, runId),
+          );
+          status = 'ok';
+          return client;
+        } catch (error) {
+          if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
+            retriedMcpUnready = true;
+            requireOpen();
+            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete cindy_exec MCP handshake', {
+              kind,
+              reconnect,
+            });
+            runId = reserveRun();
+            continue;
+          }
+          if (retriedRunLimit || !deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
+          retriedRunLimit = true;
+          requireOpen();
+          runId = reserveRun();
+        }
       }
     } finally {
       if (reconnect) timing.finish(status);
@@ -1377,6 +1528,7 @@ async function prepareAndStartRemoteAgentSession(
         };
         const client = await connectWithRecovery();
         restartResumeRequired = false;
+        reconnectLocalBgNoticePending = true;
         return client;
       } catch (error) {
         // Automatic recovery failed. A later explicit retry may use the normal
@@ -1448,6 +1600,7 @@ async function prepareAndStartRemoteAgentSession(
       controller = createRemoteAgentHandle({
         link,
         started,
+        runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,
         sharedReconnectSendEvidence: () => {
           const capture = reconnectOfferCapture.getStore();
           return capture && capture.sessionId === opts.sessionId ? capture.evidence : undefined;
@@ -1457,10 +1610,31 @@ async function prepareAndStartRemoteAgentSession(
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
+          reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
           // 停止前启动的后台命令跑完也不再唤醒会话，不再算作仍在工作。
           executor.syncBackgroundWork();
         },
+        listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
+        stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
+        // 仅插件引擎(ACP，如 Antigravity)冷重连时会注入误导性的远端 "server restart" 提示；
+        // 内置引擎不需要且保持用户消息原文逐字节不变。说明仅在 send 确认受理后消费，被拒绝/取消时保留给下次重试。
+        ...(pluginEngine ? {
+          peekReconnectLocalBackgroundJobsNote: () => {
+            if (!reconnectLocalBgNoticePending) return undefined;
+            const note = formatReconnectLocalBackgroundJobsNote(executor.listLocalBackgroundJobsForReconnectNotice());
+            if (!note) {
+              reconnectLocalBgNoticePending = false;
+              return undefined;
+            }
+            return {
+              note,
+              consume: () => {
+                reconnectLocalBgNoticePending = false;
+              },
+            };
+          },
+        } : {}),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。

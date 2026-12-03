@@ -124,8 +124,12 @@ interface SessionActivityState {
   engineActivityAt: number;
   /** 插件引擎已开始、还没报完成的工具调用。 */
   engineOpenTools: Set<string>;
-  /** 已通知 Agent Island 的「插件引擎仍在回合外工作」。 */
+  /** 插件引擎本身（未完成工具 / turnScope:'background'）是否在回合外工作。 */
   engineActive: boolean;
+  /** 本机执行器(cindy_exec)工作类后台命令在回合外运行中(含 5s 续跑空窗)。 */
+  executorCommandWorkActive: boolean;
+  /** 已通知 Agent Island 的聚合状态(engineActive || executorCommandWorkActive)。 */
+  islandBackgroundWorkActive: boolean;
   /** 最近一次快照:该会话是否有仍在运行、会自己结束的后台命令(不含长驻服务)。 */
   commandWork: boolean;
   /** 本机执行器(cindy_exec)上报有仍会唤醒会话的后台命令的那些执行器(reporterId)。 */
@@ -173,6 +177,8 @@ function ensureState(sessionId: string): SessionActivityState {
       engineActivityAt: 0,
       engineOpenTools: new Set(),
       engineActive: false,
+      executorCommandWorkActive: false,
+      islandBackgroundWorkActive: false,
       commandWork: false,
       executorCommandWork: new Set(),
       commandWorkActive: false,
@@ -240,6 +246,21 @@ function setActive(
   }
 }
 
+function syncIslandBackgroundWork(
+  sessionId: string,
+  st: SessionActivityState,
+  turnStarting: boolean,
+): void {
+  const next = st.engineActive || st.executorCommandWorkActive;
+  if (st.islandBackgroundWorkActive === next) return;
+  st.islandBackgroundWorkActive = next;
+  try {
+    pluginEngineListener?.(sessionId, next, { turnStarting });
+  } catch (err) {
+    log.warn('plugin engine background work listener threw', { sessionId, error: String(err) });
+  }
+}
+
 function setEngineActive(
   sessionId: string,
   st: SessionActivityState,
@@ -248,11 +269,7 @@ function setEngineActive(
 ): void {
   if (st.engineActive === next) return;
   st.engineActive = next;
-  try {
-    pluginEngineListener?.(sessionId, next, { turnStarting });
-  } catch (err) {
-    log.warn('plugin engine background work listener threw', { sessionId, error: String(err) });
-  }
+  syncIslandBackgroundWork(sessionId, st, turnStarting);
 }
 
 /**
@@ -395,10 +412,20 @@ export function hasWorkingBackgroundCommand(
   );
 }
 
-function setCommandWorkActive(sessionId: string, st: SessionActivityState, next: boolean): void {
+function setCommandWorkActive(
+  sessionId: string,
+  st: SessionActivityState,
+  next: boolean,
+  turnStarting = false,
+): void {
   if (st.commandWorkOffTimer) {
     clearTimeout(st.commandWorkOffTimer);
     st.commandWorkOffTimer = null;
+  }
+  const nextExecutorWork = next && st.executorCommandWork.size > 0;
+  if (st.executorCommandWorkActive !== nextExecutorWork) {
+    st.executorCommandWorkActive = nextExecutorWork;
+    syncIslandBackgroundWork(sessionId, st, turnStarting);
   }
   if (st.commandWorkActive === next) return;
   st.commandWorkActive = next;
@@ -416,17 +443,17 @@ function hasCommandWork(st: SessionActivityState): boolean {
 function evaluateCommandWork(sessionId: string, st: SessionActivityState): void {
   if (st.turnRunning) {
     // 回合在跑:列表本来就显示运行中,这一层让位。
-    setCommandWorkActive(sessionId, st, false);
+    setCommandWorkActive(sessionId, st, false, true);
     return;
   }
   if (hasCommandWork(st)) {
-    setCommandWorkActive(sessionId, st, true);
+    setCommandWorkActive(sessionId, st, true, false);
     return;
   }
   if (!st.commandWorkActive || st.commandWorkOffTimer) return;
   st.commandWorkOffTimer = setTimeout(() => {
     st.commandWorkOffTimer = null;
-    if (st.turnRunning || !hasCommandWork(st)) setCommandWorkActive(sessionId, st, false);
+    if (st.turnRunning || !hasCommandWork(st)) setCommandWorkActive(sessionId, st, false, st.turnRunning);
   }, COMMAND_WORK_END_GRACE_MS);
 }
 

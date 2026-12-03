@@ -85,7 +85,7 @@ export type ProviderShareListing<T> = T[] & {
   shareBudgets?: readonly { shareId: string; remainingMs: number }[];
   retryAfterMs?: number;
   /** Local authority receipt; never serialized onto a transport. */
-  authorityCurrent?(): boolean;
+  authorityCurrent?(sourceKey?: string): boolean;
   /** Stable local source identity, retained by Host across directory rebuilds. */
   authoritySource?(shareId: string): string | undefined;
   authorityConfirmed?(sourceKey: string): boolean;
