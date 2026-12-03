@@ -138,7 +138,7 @@ import { prepareRemoteAgentInstall } from './codex-install-lifecycle.js';
 import { getRemoteCodexLiveTurnChecker } from '../maker-host/remote-session-start-ensure.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
-import { watchNetworkChanges } from '../device-link/networkChanges.js';
+import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import { isDeviceHostKeyAlias } from '../ssh-access/deviceHostNames.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
 
@@ -1727,7 +1727,10 @@ function startNetworkRecovery(): void {
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
   const stopWatch = watchNetworkChanges(() => retry('network'));
-  const onResume = () => retry('resume');
+  const onResume = () => {
+    nudgeNetworkWatch();
+    retry('resume');
+  };
   powerMonitor?.on?.('resume', onResume);
   stopNetworkRecovery = () => {
     stopWatch();
