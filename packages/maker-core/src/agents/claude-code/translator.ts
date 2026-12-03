@@ -456,6 +456,21 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         merged.push({ ...request, id });
       } else if (!merged[index]?.complete) {
         const previous = merged[index]!;
+        // A complete receipt can fill missing counters, but a lower counter can
+        // belong to an earlier HTTP request that reused this provider message ID.
+        if (request.complete && (
+          request.model !== previous.model ||
+          request.inputTokens < previous.inputTokens ||
+          request.outputTokens < previous.outputTokens ||
+          (request.cacheReadTokens ?? 0) < (previous.cacheReadTokens ?? 0) ||
+          (request.cacheCreateTokens ?? 0) < (previous.cacheCreateTokens ?? 0) ||
+          (request.cacheCreate1hTokens ?? 0) < (previous.cacheCreate1hTokens ?? 0)
+        )) {
+          if (request.model === previous.model && request.priceVariant !== previous.priceVariant) {
+            merged[index] = { ...previous, ambiguousPriceVariant: true };
+          }
+          continue;
+        }
         merged[index] = request.complete ? { ...request, id } : {
           ...request, id,
           inputTokens: Math.max(previous.inputTokens, request.inputTokens),
@@ -1710,6 +1725,9 @@ function handleAssistant(
           segmentId,
           generation: ctx.turn.generation,
         });
+      }
+      if (assistantRequestId) {
+        (ctx.turn.messageIdBySegment ??= new Map()).set(segmentId, assistantRequestId);
       }
       const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
       const priceVariant =

@@ -552,7 +552,7 @@ it.each([
   },
 );
 
-it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'unregistered-id', 'same-turn-overlap'])(
+it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'previous-parent-assistant', 'unregistered-id', 'same-turn-overlap'])(
   'charges a resumed background task only for requests belonging to its current invocation (%s)',
   async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
@@ -604,6 +604,10 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
       if (mode === 'unregistered-id') reserve(2, 'old', 200)();
       if (mode === 'previous-parent' || overlappingSdkId) reserve(2, 'still-running')();
     });
+    if (mode === 'previous-parent-assistant') {
+      reserve(2, 'still-running')();
+      emit({ type: 'assistant', parent_tool_use_id: 'first-parent', message: { id: 'still-running', model, usage, content: [] } });
+    }
     if (mode === 'late-finish') finishOld();
     if (mode === 'fresh' || mode === 'reused-id') reserve(2, mode === 'reused-id' ? 'old' : 'fresh', mode === 'reused-id' ? 200 : 100)();
     const currentInput = (overlappingSdkId || mode === 'reused-id' || mode === 'unregistered-id') ? 200 : 100;
@@ -646,6 +650,11 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
       expect(charges[2]?.ids).toEqual([expect.stringMatching(/^claude:\d+:new-parent$/)]);
       return;
     }
+    if (mode === 'previous-parent-assistant') {
+      expect(charges[2]?.amount).toBe(0.002);
+      expect(charges[2]?.ids).toEqual([expect.stringMatching(/^claude:\d+:first-parent$/)]);
+      return;
+    }
     const fresh = mode === 'fresh' || mode === 'reused-id';
     expect(charges[2]?.amount).toBe(mode === 'reused-id' ? 0.004 : fresh ? 0.002 : null);
     expect(charges[2]?.ids).toEqual(fresh ? [`claude:proxy/${mode === 'reused-id' ? 'old' : 'fresh'}:new-parent`] : []);
@@ -654,10 +663,10 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
 
 // #12615 unit regression: existing reused-ID coverage forwards both requests through
 // the SDK. Price two observed HTTP receipts with one or zero SDK boundaries instead.
-it.each(['sdk-sees-later', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
+it.each(['sdk-sees-later', 'truncated-later', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
   'settles same-ID receipts using their owner and unambiguous usage (%s)', async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
-    const sdkSeesLater = mode === 'sdk-sees-later' || mode === 'ambiguous-tariff';
+    const sdkSeesLater = mode === 'sdk-sees-later' || mode === 'truncated-later' || mode === 'ambiguous-tariff';
     const separate = mode === 'two-owners' || mode === 'one-owner-streamed';
     const models = separate ? ['model-a', 'model-b'] : ['model-a'];
     const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
@@ -681,7 +690,8 @@ it.each(['sdk-sees-later', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-ow
       const sink = openObservation(bridge, reqId, model, model);
       const frames = [
         { type: 'message_start', message },
-        { type: 'message_delta', usage: { output_tokens: usage.output_tokens } }, { type: 'message_stop' },
+        { type: 'message_delta', usage: { output_tokens: usage.output_tokens } },
+        ...(mode === 'truncated-later' && reqId === 2 ? [] : [{ type: 'message_stop' }]),
       ];
       sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
       sink?.onEnd?.();
