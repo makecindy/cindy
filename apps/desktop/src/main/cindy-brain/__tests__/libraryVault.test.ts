@@ -2210,7 +2210,7 @@ describe('LibraryVault', () => {
           await realRename(src, dst);
         });
 
-        const res = await driveFakeRetryTimers(() => (op === 'write'
+        const res = await driveFakeRetryTimers((): Promise<unknown> => (op === 'write'
           ? vault.write({ path: 'docs/victim.txt', content: 'escaped' })
           : vault.delete({ path: 'docs/victim.txt' })));
         expect(usageAttempts).toBe(1);
