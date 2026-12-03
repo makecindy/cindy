@@ -1969,7 +1969,7 @@ describe('opening the providers page on Smart routing', () => {
     const config = { routes: [], sourceRoutes: [ROUTE] };
     const retry = Promise.withResolvers<typeof config>();
     const getRoutes = vi.fn().mockRejectedValueOnce(new Error('routes unavailable')).mockReturnValue(retry.promise);
-    Object.assign(window.electronAPI, { modelGroups: { get: getRoutes } });
+    Object.assign(window.electronAPI, { modelGroups: { get: getRoutes, decisions: vi.fn(async () => []) } });
 
     const first = renderPage('?tab=providers');
     const firstList = screen.getByTestId('provider-list-scroll');
@@ -1984,6 +1984,8 @@ describe('opening the providers page on Smart routing', () => {
     expect(screen.getByRole('button', { name: 'modelGroups.title' }).getAttribute('aria-current')).toBe('true');
     expect(second.onRoutingChange).toHaveBeenCalledWith(true);
     expect(getRoutes).toHaveBeenCalledTimes(2);
+    // Exercise the real lazy page's preload effect before the test cleans up.
+    await waitFor(() => expect(window.electronAPI.modelGroups.decisions).toHaveBeenCalled());
   });
 
   it('leaves the user where they are when they acted before the routes were read', async () => {
