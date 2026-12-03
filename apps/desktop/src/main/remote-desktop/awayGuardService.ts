@@ -200,7 +200,7 @@ export function isAwayCoverUp(): boolean {
  * keep things off the display must treat startup as covered too.
  */
 export function isAwayCoverMasked(): boolean {
-  return controller?.masked === true;
+  return controller?.masked === true || heldLockFailureCover;
 }
 
 /** Reuse the persistent local cover; remote lease cleanup must not remove it. */
@@ -212,6 +212,12 @@ export async function coverRemoteDesktopExit(): Promise<void> {
 }
 
 let holdLockFailure: (() => void) | null = null;
+/**
+ * A lock someone at this computer asked for was not confirmed: the cover stays up with the
+ * lock-failed note, but the controller's own mask state already went back to `none`, so the
+ * held windows must count as a cover for callers that keep overlays off the display.
+ */
+let heldLockFailureCover = false;
 /**
  * A lock someone at this computer asked for was not confirmed (local privacy exit):
  * take the same persistent cover, show the lock-failed note and keep it until the OS
@@ -525,6 +531,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       log.info('away guard owner verification', { result });
       if (result === 'verified') {
         heldUntilLocked = false;
+        heldLockFailureCover = false;
         masks.stop();
         controller?.masksEnded();
         restoreFront();
@@ -537,6 +544,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const holdUntilLocked = () => {
     heldUntilLocked = true;
+    heldLockFailureCover = true;
     disarmOwnerPrompt();
     masks.holdInput();
     void masks
@@ -551,6 +559,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     // An OS unlock also proves the owner passed the system lock. Remember both
     // transitions so a late failed lock attempt cannot put its old cover back.
     lockTransition++;
+    heldLockFailureCover = false;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
     stopMasksUnderLockScreen();

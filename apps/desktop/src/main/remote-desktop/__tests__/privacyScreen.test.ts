@@ -119,7 +119,7 @@ vi.mock('electron', () => ({
 
 import { PrivacyScreen } from '../privacyScreen';
 import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import { isAwayCoverMasked, registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   screen.removeAllListeners();
@@ -584,10 +584,14 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await settle();
     expect(held.destroyed).toBe(false);
     expect(held.page).toContain('awayGuard.lockFailed.status');
+    // Review P1: a refused lock keeps the windows up while the controller reports no mask,
+    // so a region-screenshot overlay would otherwise start above the still-visible cover.
+    expect(isAwayCoverMasked()).toBe(true);
     // The prior lock notification may have been missed; unlock is OS evidence too.
     powerMonitor.emit('unlock-screen');
     await settle();
     expect.soft(held.destroyed).toBe(true);
+    expect.soft(isAwayCoverMasked()).toBe(false);
     powerMonitor.emit('lock-screen');
 
     for (const trigger of ['helper', 'disable'] as const) {
