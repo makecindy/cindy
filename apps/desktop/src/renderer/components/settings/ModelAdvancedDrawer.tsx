@@ -205,8 +205,11 @@ export function ModelAdvancedDrawer({
   const canEnable = canEnableProp ?? selectionAvailable;
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
   const pricePendingRef = useRef(false);
-  const [protocolSaving, setProtocolSaving] = useState(false);
-  const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
+  // Whole-config writes (protocol / image capability / reasoning declaration) all rebuild
+  // the provider config from the same view. Serialize them so a later write cannot apply
+  // a stale snapshot and undo an earlier save.
+  const configSaveInFlightRef = useRef(false);
+  const [configSaving, setConfigSaving] = useState(false);
   // 开关/档位写的是 renderer 本地存储，订阅 version 才能在写后重渲染。
   useModelVisibilityVersion();
   useProviderModelMemoryVersion();
@@ -332,7 +335,7 @@ export function ModelAdvancedDrawer({
     return DECLARABLE_EFFORTS.filter((effort) => configured?.includes(effort));
   }, [explicitReasoning, primaryModel]);
   const declaredReasoningDefaultCandidate = explicitReasoning
-    ? primaryModel?.userModelConfig?.reasoningDefaultEffort
+    ? (primaryModel?.userModelConfig?.reasoningDefaultEffort ?? primaryModel?.defaultEffort)
     : primaryModel?.defaultEffort;
   const declaredReasoningDefault =
     declaredReasoningDefaultCandidate && DECLARABLE_EFFORTS.includes(declaredReasoningDefaultCandidate as PiReasoningEffort)
@@ -366,33 +369,43 @@ export function ModelAdvancedDrawer({
     reasoningDefault !== savedReasoningDefault ||
     (!explicitReasoning && reasoningDraft.length > 0);
   const saveReasoningEfforts = async () => {
-    if (!row || !canEditProtocol || reasoningSaving) return;
+    if (!row || !canEditProtocol || reasoningSaving || configSaveInFlightRef.current) return;
     const efforts = [...reasoningDraft];
     const defaultEffort =
       reasoningDefault && efforts.includes(reasoningDefault) ? reasoningDefault : efforts[0] ?? null;
     const edit: CustomModelEdit = { kind: 'reasoning-efforts', efforts, defaultEffort };
+    const edits = chatAgents.flatMap((agent) => {
+      const model = row.byAgent[agent];
+      return model ? [{ agent, modelId: model.id, edit }] : [];
+    });
+    configSaveInFlightRef.current = true;
+    setConfigSaving(true);
     setReasoningSaving(true);
     try {
       if (source) {
-        for (const agent of chatAgents) {
-          const model = row.byAgent[agent];
-          if (!model) continue;
-          if (!await source.editModel(provider, agent, model.id, edit)) throw new Error('save failed');
+        // One remote config write for every engine when the instance supports it; the
+        // per-edit fallback keeps older instances working (each edit re-reads the config).
+        if (source.editModels) {
+          if (!await source.editModels(provider, edits)) throw new Error('save failed');
+        } else {
+          for (const item of edits) {
+            if (!await source.editModel(provider, item.agent, item.modelId, item.edit)) throw new Error('save failed');
+          }
         }
       } else {
         // One config snapshot for every engine: saving them one by one would let the
         // later whole-runtime write undo the earlier one.
         const config = providerViewToCustomProviderConfig(provider);
-        for (const agent of chatAgents) {
-          const model = row.byAgent[agent];
-          if (!model) continue;
-          if (!applyCustomModelEdit(config, agent, model.id, edit)) throw new Error('save failed');
+        for (const item of edits) {
+          if (!applyCustomModelEdit(config, item.agent, item.modelId, item.edit)) throw new Error('save failed');
         }
         if (!(await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok) throw new Error('save failed');
       }
     } catch {
       toast.error(t('settings.providers.custom.toast.saveFailed'));
     } finally {
+      configSaveInFlightRef.current = false;
+      setConfigSaving(false);
       setReasoningSaving(false);
     }
   };
@@ -411,7 +424,8 @@ export function ModelAdvancedDrawer({
   const videoCapability = videoModel?.userModelConfig?.mode === 'video_generation'
     ? videoModel.userModelConfig.modalities?.input.includes('image') ? 'edit' : 'generate' : 'default';
   /** One model edit: applied here to this device's config, or by the other device itself. */
-  const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit, setSaving: (saving: boolean) => void) => {
+  const saveModelEdit = async (agent: AgentKind, modelId: string, edit: CustomModelEdit) => {
+    if (configSaveInFlightRef.current) return;
     let save: () => Promise<boolean>;
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
     else {
@@ -419,22 +433,26 @@ export function ModelAdvancedDrawer({
       if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
       save = async () => (await updateCustomProvider(config, {}, { source: 'manual-settings' })).ok;
     }
-    setSaving(true);
+    configSaveInFlightRef.current = true;
+    setConfigSaving(true);
     try {
       if (!await save()) toast.error(t('settings.providers.custom.toast.saveFailed'));
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
-    finally { setSaving(false); }
+    finally {
+      configSaveInFlightRef.current = false;
+      setConfigSaving(false);
+    }
   };
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;
     const sourceModel = kind === 'image' ? imageModel : videoModel;
-    if (imageCapabilitySaving || !agent || !sourceModel || (value !== 'default' && value !== 'generate' && value !== 'edit')) return;
-    await saveModelEdit(agent, sourceModel.id, { kind: 'capability', media: kind, value }, setImageCapabilitySaving);
+    if (configSaveInFlightRef.current || !agent || !sourceModel || (value !== 'default' && value !== 'generate' && value !== 'edit')) return;
+    await saveModelEdit(agent, sourceModel.id, { kind: 'capability', media: kind, value });
   };
   const setModelApi = async (agent: AgentKind, api: string) => {
-    if (protocolSaving || !canEditProtocol || !row?.byAgent[agent]) return;
+    if (configSaveInFlightRef.current || !canEditProtocol || !row?.byAgent[agent]) return;
     const choice = row.byAgent[agent]?.availableInterfaces?.find(item => item.profileId === api);
-    await saveModelEdit(agent, row.byAgent[agent]!.id, { kind: 'interface', api, profile: !!choice }, setProtocolSaving);
+    await saveModelEdit(agent, row.byAgent[agent]!.id, { kind: 'interface', api, profile: !!choice });
   };
 
   const [ctxDraft, setCtxDraft] = useState('');
@@ -777,9 +795,9 @@ export function ModelAdvancedDrawer({
                 className="mb-2"
                 truncateOptions
                 value={row.id}
-                disabled={ctx.loading || protocolSaving}
+                disabled={ctx.loading || configSaving}
                 onValueChange={(id) => {
-                  if (ctx.loading || ctxDirtyRef.current || protocolSaving || pricePendingRef.current) return;
+                  if (ctx.loading || ctxDirtyRef.current || configSaving || pricePendingRef.current) return;
                   const member = memberRows.find((candidate) => candidate.id === id);
                   if (member) onSelectMember?.(member);
                 }}
@@ -888,7 +906,7 @@ export function ModelAdvancedDrawer({
                                           className="mt-1"
                                           value={field.value}
                                           options={field.options}
-                                          disabled={protocolSaving}
+                                          disabled={configSaving}
                                           // Automatic keeps showing the protocol it resolves to.
                                           triggerAdornment={field.value === 'auto' ? (
                                             <span className="shrink-0 text-[var(--text-tertiary)]">{protocolLabel(protocol.outbound)}</span>
@@ -1161,7 +1179,7 @@ export function ModelAdvancedDrawer({
                             size="compact"
                             width="sm"
                             value={imageCapability}
-                            disabled={imageCapabilitySaving || !selectionAvailable || paymentRequired}
+                            disabled={configSaving || !selectionAvailable || paymentRequired}
                             onValueChange={value => void setImageCapability(value)}
                             options={(['default', 'generate', 'edit'] as const).map(value => ({
                               value, label: t(`settings.providers.models.advanced.imageCapability.${value}`),
@@ -1181,7 +1199,7 @@ export function ModelAdvancedDrawer({
                             size="compact"
                             width="sm"
                             value={videoCapability}
-                            disabled={imageCapabilitySaving || !selectionAvailable || paymentRequired}
+                            disabled={configSaving || !selectionAvailable || paymentRequired}
                             onValueChange={value => void setImageCapability(value, 'video')}
                             options={(['default', 'generate', 'edit'] as const).map(value => ({
                               value, label: t(`settings.providers.models.advanced.videoCapability.${value}`),
@@ -1295,7 +1313,7 @@ export function ModelAdvancedDrawer({
                             <Checkbox
                               checked={reasoningDraft.includes(effort)}
                               onChange={(event) => toggleReasoningEffort(effort, event.currentTarget.checked)}
-                              disabled={reasoningSaving || paymentRequired || !selectionAvailable}
+                              disabled={configSaving || paymentRequired || !selectionAvailable}
                               aria-label={t(`effortLevels.${effort}`)}
                             />
                           </Row>
@@ -1306,7 +1324,7 @@ export function ModelAdvancedDrawer({
                             size="compact"
                             width="sm"
                             value={reasoningDefault ?? ''}
-                            disabled={reasoningSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
+                            disabled={configSaving || !reasoningDraft.length || paymentRequired || !selectionAvailable}
                             onValueChange={(value) => setReasoningDefault(value as PiReasoningEffort)}
                             options={reasoningDraft.map((effort) => ({
                               value: effort,

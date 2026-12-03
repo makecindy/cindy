@@ -40,7 +40,9 @@ export function applyCustomModelEdit(
   if (!runtime || !model) return false;
   if (edit.kind === 'reasoning-efforts') {
     if (!edit.efforts.length) {
-      delete model.reasoning;
+      // "Nothing selected" is an explicit declaration, not "fall back to catalog": a
+      // discovered or inherited tier list would otherwise reappear after refresh.
+      model.reasoning = false;
       delete model.reasoningEfforts;
       delete model.reasoningDefaultEffort;
       return true;

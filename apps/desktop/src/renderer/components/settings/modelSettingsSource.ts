@@ -32,6 +32,15 @@ export interface ModelSettingsSource {
     modelId: string,
     edit: CustomModelEdit,
   ): Promise<boolean>;
+  /**
+   * Applies several engine edits from one save as a single config write, so a later
+   * failure cannot leave the engines with different declarations. Absent on devices
+   * that predate the batch channel; callers then fall back to `editModel` per engine.
+   */
+  editModels?(
+    provider: ProviderView,
+    edits: ReadonlyArray<{ agent: AgentKind; modelId: string; edit: CustomModelEdit }>,
+  ): Promise<boolean>;
   /** Context limit and price override calls, in the local preload shapes. */
   maker: Pick<
     Maker,

@@ -1,7 +1,7 @@
 // Unit: one model edit shared by the local model panel and the cloud instance, so both
 // save the same config for the same choice.
 import { describe, expect, it } from 'vitest';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import { buildUserProvider, type CustomProviderConfig } from '@cindy/model-providers';
 import { applyCustomModelEdit } from '../customModelEdit';
 
 const config = (): CustomProviderConfig =>
@@ -82,13 +82,23 @@ describe('applyCustomModelEdit', () => {
       defaultEffort: 'max',
     });
     expect(value.runtimes.pi!.models[0]!.reasoningDefaultEffort).toBe('low');
-    // Empty means "do not send an effort"; the model falls back to the supplier default.
+    // Empty means "do not send an effort", even when discovery still reports tiers.
+    value.runtimes.pi!.models[0]!.discoveredMetadata = { efforts: ['high', 'max'], defaultEffort: 'high' };
     expect(applyCustomModelEdit(value, 'pi', 'm', {
       kind: 'reasoning-efforts',
       efforts: [],
       defaultEffort: null,
     })).toBe(true);
-    expect(value.runtimes.pi!.models[0]).toEqual({ id: 'm', name: 'M', api: 'openai-completions', piApi: 'openai-completions' });
+    expect(value.runtimes.pi!.models[0]).toMatchObject({
+      id: 'm',
+      reasoning: false,
+      discoveredMetadata: { efforts: ['high', 'max'], defaultEffort: 'high' },
+    });
+    expect(value.runtimes.pi!.models[0]!.reasoningEfforts).toBeUndefined();
+    expect(value.runtimes.pi!.models[0]!.reasoningDefaultEffort).toBeUndefined();
+    const projected = buildUserProvider(value).models.pi![0]!;
+    expect(projected.efforts).toEqual([]);
+    expect(projected.defaultEffort).toBeNull();
   });
   it('changes nothing for a missing model or an unknown API', () => {
     const value = config();

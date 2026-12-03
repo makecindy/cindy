@@ -66,6 +66,14 @@ export interface ProviderSettingsChannelDeps {
     request: { providerId: string; agent: AgentKind; modelId: string; edit: CustomModelEdit },
     execution: ManagementExecution,
   ): Promise<void>;
+  /** Same, but all edits land in one config write and one catalog refresh. */
+  editModels?(
+    request: {
+      providerId: string;
+      edits: ReadonlyArray<{ agent: AgentKind; modelId: string; edit: CustomModelEdit }>;
+    },
+    execution: ManagementExecution,
+  ): Promise<void>;
   /** Staged wizard and connection-form steps; secrets and logins apply on the CIS ticket. */
   setup?: ProviderSetup;
   modelAccess?(): CloudModelAccessControl | null;
@@ -302,6 +310,16 @@ export function createProviderSettingsChannel(deps: ProviderSettingsChannelDeps)
         );
         run.assertCurrent();
         return { ok: true, ownerGeneration: owner.ownerGeneration, catalogChanged: true };
+      case 'model-edit-batch': {
+        const editModels = deps.editModels;
+        if (!editModels) throw new Error('[UNSUPPORTED] batch model edits are unavailable');
+        await editModels(
+          { providerId: request.providerId, edits: request.edits },
+          run,
+        );
+        run.assertCurrent();
+        return { ok: true, ownerGeneration: owner.ownerGeneration, catalogChanged: true };
+      }
       case 'share': {
         const value = await deps.shareCommand(request.command);
         run.assertCurrent();

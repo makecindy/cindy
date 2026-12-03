@@ -229,6 +229,12 @@ export function useCloudProviderCatalog({
         supported.has('model-edit')
           ? write({ op: 'model-edit', providerId: _provider.id, agent, modelId, edit })
           : Promise.resolve(false),
+      ...(supported.has('model-edit-batch')
+        ? {
+            editModels: (_provider, edits) =>
+              write({ op: 'model-edit-batch', providerId: _provider.id, edits: [...edits] }),
+          }
+        : {}),
       maker: {
         getModelContextLimit: (target) => modelCall('context-get')(target),
         setModelContextLimit: (target, limit) => modelCall('context-set')(target, limit),

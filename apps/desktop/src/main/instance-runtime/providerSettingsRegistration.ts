@@ -1,8 +1,9 @@
 import { statfs } from 'node:fs/promises';
 import { app } from 'electron';
-import { storedCustomProviderId } from '@cindy/model-providers';
+import { storedCustomProviderId, type AgentKind } from '@cindy/model-providers';
 import { resolveProviderLogoKind, type ProviderLogoRouting } from '@cindy/model-providers/branding';
-import { applyCustomModelEdit } from '../../shared/customModelEdit.js';
+import { applyCustomModelEdit, type CustomModelEdit } from '../../shared/customModelEdit.js';
+import type { ManagementExecution } from '../host-settings/management.js';
 import * as authManager from '../authManager.js';
 import { projectRoutingForDisplay, setCloudPrivateInvokeHandler } from '../device-link/dispatch.desktop.js';
 import { callCloudManagement } from '../host-settings/managementCalls.js';
@@ -38,6 +39,36 @@ export function registerCloudProviderSettings(): () => void {
       return owner ? `${owner.dataOwnerId}:${owner.ownerGeneration}` : null;
     },
   });
+  /**
+   * Read-modify-write once for one or several engine edits. The single-edit and batch
+   * channels share it so a batch save cannot leave engines on different declarations.
+   */
+  const commitModelEdits = async (
+    { providerId, edits }: {
+      providerId: string;
+      edits: ReadonlyArray<{ agent: AgentKind; modelId: string; edit: CustomModelEdit }>;
+    },
+    execution: ManagementExecution,
+  ) => {
+    const config = await getCustomProvider(storedCustomProviderId(providerId));
+    execution.assertCurrent();
+    if (!config) throw new Error('[NOT_FOUND] custom provider is gone');
+    for (const { agent, modelId, edit } of edits) {
+      if (!applyCustomModelEdit(config, agent, modelId, edit))
+        throw new Error('[INVALID_PARAMS] model edit does not apply');
+    }
+    const result = (await callCloudManagement(
+      'maker:provider:custom:update',
+      [config, {}, { source: 'manual-settings' }],
+      execution,
+    )) as { ok?: unknown; confirmationRequired?: unknown } | null;
+    if (result?.ok !== true)
+      throw new Error(
+        result?.confirmationRequired
+          ? '[PRECONDITION_FAILED] the change waits for running tasks; retry later'
+          : '[INTERNAL] the provider was not updated',
+      );
+  };
   setCloudPrivateInvokeHandler(
     createProviderSettingsChannel({
       isInstanceOwner,
@@ -66,24 +97,9 @@ export function registerCloudProviderSettings(): () => void {
       setup,
       modelAccess: cloudModelAccessControl,
       xdKey: providerSecretStorageKey('xd'),
-      async editModel({ providerId, agent, modelId, edit }, execution) {
-        const config = await getCustomProvider(storedCustomProviderId(providerId));
-        execution.assertCurrent();
-        if (!config) throw new Error('[NOT_FOUND] custom provider is gone');
-        if (!applyCustomModelEdit(config, agent, modelId, edit))
-          throw new Error('[INVALID_PARAMS] model edit does not apply');
-        const result = (await callCloudManagement(
-          'maker:provider:custom:update',
-          [config, {}, { source: 'manual-settings' }],
-          execution,
-        )) as { ok?: unknown; confirmationRequired?: unknown } | null;
-        if (result?.ok !== true)
-          throw new Error(
-            result?.confirmationRequired
-              ? '[PRECONDITION_FAILED] the change waits for running tasks; retry later'
-              : '[INTERNAL] the provider was not updated',
-          );
-      },
+      editModel: ({ providerId, agent, modelId, edit }, execution) =>
+        commitModelEdits({ providerId, edits: [{ agent, modelId, edit }] }, execution),
+      editModels: commitModelEdits,
     }),
   );
   // The owner's cloud page edits the instance prompt like the local page (text stays on DeviceLink).

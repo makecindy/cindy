@@ -501,6 +501,46 @@ describe('model advanced editor', () => {
     }
   });
 
+  it('keeps the effective model default when no explicit default is stored', () => {
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{
+        id: 'private-chat', name: 'Private', reasoning: true, reasoningEfforts: ['low', 'medium', 'high'],
+      }] },
+    } }), connected: true } as ProviderView;
+    const primary = source.models.pi![0]!;
+    expect(primary.defaultEffort).toBe('medium');
+    expect(primary.userModelConfig?.reasoningDefaultEffort).toBeUndefined();
+    render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    expect(screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelReasoningDefault' }).textContent)
+      .toContain('effortLevels.medium');
+  });
+
+  it('serializes whole-config saves while a reasoning declaration is saving', async () => {
+    let finishSave!: (value: { ok: boolean }) => void;
+    const update = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { finishSave = resolve; }));
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{ id: 'private-chat', name: 'Private' }] },
+    } }), connected: true } as ProviderView;
+    try {
+      const primary = source.models.pi![0]!;
+      render(<ModelAdvancedDrawer provider={source} row={{ id: primary.id, name: primary.name, avail: ['pi'], byAgent: { pi: primary } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      const protocol = screen.getByRole('combobox', { name: 'Pi · settings.providers.custom.fields.wireProtocol' });
+      expect(protocol.hasAttribute('disabled')).toBe(false);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.high' }));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+      await waitFor(() => expect(protocol.hasAttribute('disabled')).toBe(true));
+      finishSave({ ok: true });
+      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(protocol.hasAttribute('disabled')).toBe(false));
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
   it('rejects ordinary managed GGUF edits above the backend maximum', async () => {
     const previous = window.electronAPI;
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {

@@ -69,6 +69,7 @@ function setup(overrides: Partial<ProviderSettingsChannelDeps> = {}) {
     readEfforts: async () => ({ 'codex:*': { shown: 'high' } }),
     applyEffort: vi.fn(async () => {}),
     editModel: vi.fn(async () => {}),
+    editModels: vi.fn(async () => {}),
     shareCommand: vi.fn(async (command) => ({ command })),
     ...overrides,
   };
@@ -382,6 +383,23 @@ describe('cloud provider settings channel', () => {
     ).resolves.toMatchObject({ catalogChanged: true });
     expect(f.deps.editModel).toHaveBeenLastCalledWith(
       { providerId: 'web-1', agent: 'codex', modelId: 'm', edit: reasoningEdit },
+      expect.objectContaining({ assertCurrent: expect.any(Function) }),
+    );
+    // A multi-engine save is one batch write, not one commit per engine.
+    const batch = [
+      { agent: 'codex', modelId: 'm', edit: reasoningEdit },
+      { agent: 'pi', modelId: 'm', edit: reasoningEdit },
+    ] as const;
+    await expect(
+      f.channel.handle('controller', {
+        op: 'model-edit-batch',
+        ownerGeneration: 7,
+        providerId: 'web-1',
+        edits: batch,
+      }),
+    ).resolves.toMatchObject({ catalogChanged: true });
+    expect(f.deps.editModels).toHaveBeenCalledWith(
+      { providerId: 'web-1', edits: batch },
       expect.objectContaining({ assertCurrent: expect.any(Function) }),
     );
     f.call.mockResolvedValueOnce({ detections: [] });

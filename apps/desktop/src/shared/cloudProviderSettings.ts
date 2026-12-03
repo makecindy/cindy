@@ -28,6 +28,7 @@ export const CLOUD_PROVIDER_SETTINGS_OPS = [
   'image-input',
   'effort',
   'model-edit',
+  'model-edit-batch',
   'cli-scan',
   'share',
   'presets',
@@ -89,6 +90,28 @@ export interface CloudProviderSetupSecrets {
 
 const id = z.string().min(1).max(256);
 const agent = z.enum(['claude-code', 'codex', 'pi']);
+const reasoningEffort = z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+/** One custom-model edit; shared by the single and batch writes. */
+const modelEdit = z.discriminatedUnion('kind', [
+  z
+    .strictObject({
+      kind: z.literal('interface'),
+      api: z.string().min(1).max(128),
+      profile: z.boolean(),
+    }),
+  z
+    .strictObject({
+      kind: z.literal('capability'),
+      media: z.enum(['image', 'video']),
+      value: z.enum(['default', 'generate', 'edit']),
+    }),
+  z
+    .strictObject({
+      kind: z.literal('reasoning-efforts'),
+      efforts: z.array(reasoningEffort).max(16),
+      defaultEffort: reasoningEffort.nullable(),
+    }),
+]);
 const modelTarget = z.strictObject({ providerId: id, agent, modelId: id });
 const ownerGeneration = z.number().int().nonnegative();
 const json = z.record(z.string(), z.unknown());
@@ -189,26 +212,18 @@ export const cloudProviderSettingsRequestSchema = z.discriminatedUnion('op', [
       providerId: id,
       agent,
       modelId: id,
-      edit: z.discriminatedUnion('kind', [
-        z
-          .strictObject({
-            kind: z.literal('interface'),
-            api: z.string().min(1).max(128),
-            profile: z.boolean(),
-          }),
-        z
-          .strictObject({
-            kind: z.literal('capability'),
-            media: z.enum(['image', 'video']),
-            value: z.enum(['default', 'generate', 'edit']),
-          }),
-        z
-          .strictObject({
-            kind: z.literal('reasoning-efforts'),
-            efforts: z.array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])).max(16),
-            defaultEffort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']).nullable(),
-          }),
-      ]),
+      edit: modelEdit,
+    }),
+  /** One save over several engines: applied to one config snapshot, then one refresh. */
+  z
+    .strictObject({
+      op: z.literal('model-edit-batch'),
+      ownerGeneration,
+      providerId: id,
+      edits: z
+        .array(z.strictObject({ agent, modelId: id, edit: modelEdit }))
+        .min(1)
+        .max(8),
     }),
   z.strictObject({ op: z.literal('cli-scan'), ownerGeneration }),
   z.strictObject({ op: z.literal('presets'), ownerGeneration }),
