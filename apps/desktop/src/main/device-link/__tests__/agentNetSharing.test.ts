@@ -77,7 +77,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing } from '../agentNetSharing.js';
-import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
+import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
@@ -2966,4 +2966,57 @@ it('bounds transient renewal backoff by remaining lease lifetime so recovery bef
     h.connection.stop();
     h.stop();
   }
+});
+
+// Unit (server-channel-review / sh-prod executor /prepare 404): a non-host executor
+// device never pins another host's Agent-Net share in vault.routes during listOwned(),
+// so isAgentNetProviderShare used to return false and leak /prepare to legacy server.
+it('recognizes non-host Agent-Net provider shares via cached origin lists and live executor proofs', async () => {
+  state.allowLegacy = true;
+  expect(isLegacyProviderShareAvailabilityAllowed()).toBe(true);
+  const old = state.api;
+  state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  const route = selectedAgentNetSharingRoute('provider-share')!;
+  rememberAgentNetSharingService(route);
+  const createdAt = new Date().toISOString();
+  // Executor device ('self-device') lists owned shares hosted on another device ('owner-pc') from Agent-Net origin.
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).includes('/sharing-origins')) return Response.json({ origins: [] });
+    return Response.json({
+      shares: [{
+        shareId: 'agent-net-other-host', hostDeviceId: 'owner-pc', providerId: 'group-1', providerLabel: 'Group',
+        createdAt, members: [], requests: [],
+      }],
+    });
+  });
+  state.card.mockImplementation(async (reqPath: string) => {
+    if (reqPath === '/api/me/identity-card') return unitIdentityCard();
+    if (reqPath === '/api/device-link/provider-shares') {
+      return { shares: [{ shareId: 'legacy-v1-share', hostDeviceId: 'owner-pc', providerId: 'group-2', providerLabel: 'Legacy', createdAt, members: [], requests: [] }] };
+    }
+    throw new Error(`unexpected ${reqPath}`);
+  });
+  await providerShareApi.listOwned();
+  expect(agentNetSharingRoute('provider-share', 'agent-net-other-host')).toBeNull();
+  expect(isAgentNetProviderShare('agent-net-other-host')).toBe(true);
+  expect(isAgentNetProviderShare('legacy-v1-share')).toBe(false);
+
+  // Even without a cached list or vault route, a live relay-signed executor proof identifies a native Agent-Net share.
+  const owner = generateIdentity('owner-pc'), guest = generateIdentity('guest-pc');
+  const { root, bootstrap } = createPrivateNetwork('Executor proof fixture', owner);
+  const executor = state.api.identity;
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject,
+    identity: executor, role: 'member' });
+  state.api = new AgentNetClient(state.api.base, executor, certificate, bootstrap.rootPublicKey);
+  const guestPeer = providerShareGuestPeer('proof-only-share', 'm2', 'guest-pc');
+  const value = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'provider-share', resourceId: 'proof-only-share',
+    guest, scope: { memberId: 'm2', guestSubject: 'guest-account', memberVersion: 1 } });
+  const plain = { ...value, executors: [{ generation: randomUUID(), expiresAt: Date.now() + 60_000, certificate }] };
+  const delegation: Delegation = { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
+  state.scopedTarget.mockImplementation((peer: string) => peer === guestPeer ? { delegation } : null);
+  expect(isAgentNetProviderShare('proof-only-share')).toBe(false);
+  expect(isAgentNetProviderShare('proof-only-share', guestPeer)).toBe(true);
+
+  state.allowLegacy = false;
+  expect(isLegacyProviderShareAvailabilityAllowed()).toBe(false);
 });

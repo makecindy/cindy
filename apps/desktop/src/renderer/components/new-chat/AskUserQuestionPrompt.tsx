@@ -46,6 +46,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { cn } from '@/lib/utils';
 import type { AskUserDraft, AskUserViewerState, PendingAskUser } from '@/lib/makerChatStore';
@@ -157,6 +158,8 @@ function AutoGrowingAnswerTextarea({
 // ---------------------------------------------------------------------------
 
 interface AskUserQuestionPromptProps {
+  /** Only the task owning hardware actions may consume window-level shortcuts. */
+  keyboardShortcutsEnabled?: boolean;
   voiceBridge?: VoiceQuestionBridge;
   /**
    * The card belongs to an Orca lead. When no card holds focus, the voice
@@ -244,6 +247,7 @@ export function AskUserQuestionPrompt({
 }
 
 function AskUserQuestionForm({
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   sessionId,
   allowImageAttachments = false,
   pending,
@@ -261,6 +265,10 @@ function AskUserQuestionForm({
   hostVisible = true,
 }: AskUserQuestionPromptProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const fileContext = useChatSessionFile();
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;
@@ -1234,6 +1242,7 @@ function AskUserQuestionForm({
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       // File previews can keep focus on their question or option link. Their keys
       // must never select or skip an answer, including during the closing fade.
@@ -1307,6 +1316,7 @@ function AskUserQuestionForm({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [
+    keyboardShortcutsEnabled,
     referencePreviewOpen,
     viewerState,
     options,
